@@ -24,6 +24,7 @@ import pytest
 from klayout_tools import lvs_batch as lb
 from klayout_tools.evidence_canonicalize import canonicalize
 from lvs_batch_support import LIBRARY, git
+from test_lvs import _make_fake_pdk_library
 from test_lvs_batch import (
     _batch,
     _doc,
@@ -284,27 +285,25 @@ DEF = (
 
 
 def _design_request(repo: Path) -> Path:
-    """The ``pads`` request moved into ``design/`` with its inputs, so every
-    path in it is relative to ``design/`` while the upload root is the
-    checkout: the request's spelling and the root-relative one differ."""
+    """Keep the LEF one directory above the request and the DEF beside it."""
     design = repo / "design"
     design.mkdir()
-    for name in ("layout", "ref.v", "mylib.spice", "mylib.lef"):
+    for name in ("layout", "ref.v", "mylib.spice"):
         git(repo, "mv", name, f"design/{name}")
     (design / "top.def").write_text(DEF)
     body = json.loads(_doc(repo).read_text())
     body["layout"]["def_pins"] = "top.def"
+    body["layout"]["abstract_cell_lef"] = "../mylib.lef"
     path = design / "lvs.json"
     path.write_text(json.dumps(body))
     _commit(repo, "design", "design")
     return path
 
 
-def test_def_pins_keeps_the_spelling_the_request_used(
+def test_replay_preserves_request_relative_def_and_parent_lef(
     repo, fake, capsys, monkeypatch
 ) -> None:
-    """The runner receives ``design/top.def``; the report echoes ``top.def``
-    as a local run does, so a replay from the request's directory finds it."""
+    """Replay must find the DEF and reproduce the cell's resolved LEF path."""
     doc = _design_request(repo)
     monkeypatch.chdir(repo / "design")
     local_out, batch_out = (
@@ -314,7 +313,9 @@ def test_def_pins_keeps_the_spelling_the_request_used(
     local_rc, local = _run(
         capsys, ["lvs", str(doc), "--format", "json", "-o", str(local_out)]
     )
+    assert local_rc == 0, local
     assert local["def_pins"] == "top.def"
+    assert local["abstracted_cells"][0]["lef_path"] == str(doc.parent / "../mylib.lef")
 
     rc, batch = _run(
         capsys,
@@ -352,10 +353,23 @@ def test_def_pins_keeps_the_spelling_the_request_used(
         {"reference": {"netlist": None}},
         {"reference": {"pin_order_files": "mylib.spice"}},
         {"reference": {"pin_order_files": []}},
+        {"reference": {"pin_order_files": None}},
+        {"options": {"runset_timeout_s": 1}},
+        {"options": {"klayout_binary": "/usr/bin/klayout"}},
+        {"options": {"abstract_cell_name_binding": False}},
     ],
-    ids=["string-reference", "no-netlist", "bare-pin-order-string", "empty-pin-order"],
+    ids=[
+        "string-reference",
+        "no-netlist",
+        "bare-pin-order-string",
+        "empty-pin-order",
+        "no-pin-source",
+        "runset-timeout",
+        "runset-binary",
+        "runset-name-binding",
+    ],
 )
-def test_reference_errors_are_the_local_ones(repo, fake, capsys, changes) -> None:
+def test_request_errors_are_the_local_ones(repo, fake, capsys, changes) -> None:
     """A structured request error naming the field, from this host and before
     any S3 write -- not a traceback, and not a clean verdict."""
     variant = _variant(repo, **changes)
@@ -387,3 +401,93 @@ def test_explicit_progress_is_forwarded_to_the_runner(
     command = f"klt lvs {lb.BATCH_REQUEST_FILENAME} --format json{switch}"
     assert command in fake.job_json["cmd"]
     assert f"{command} --" not in fake.job_json["cmd"]
+
+
+def test_pin_order_file_uses_local_path_normalization(repo, fake, capsys) -> None:
+    doc = _variant(
+        repo, reference={"pin_order_files": [" mylib.spice ", "mylib.spice"]}
+    )
+    local_rc, local = _run(capsys, ["lvs", doc, "--format", "json"])
+    rc, batch = _run(capsys, _batch_inline(doc))
+    assert rc == local_rc == 0
+    assert _without_remote(batch) == local
+    assert fake.runner_requests[-1]["reference"]["pin_order_files"] == ["mylib.spice"]
+
+
+@pytest.fixture
+def pdk_libs(tmp_path, monkeypatch):
+    root = _make_fake_pdk_library(tmp_path, "sky130A", "pads", LIBRARY)
+    _make_fake_pdk_library(tmp_path, "sky130A", "macros", EXTRA)
+    monkeypatch.setenv("PDK_ROOT", root)
+    return Path(root) / "sky130A" / "libs.ref"
+
+
+@pytest.mark.parametrize("explicit", [None, ["mylib.spice"]], ids=["pdk", "mixed"])
+def test_pdk_library_bytes_are_verifiable_on_collection_host(
+    repo, fake, capsys, pdk_libs, explicit
+) -> None:
+    doc = _variant(
+        repo,
+        reference={
+            "pdk": "sky130A",
+            "library": [" pads ", "macros"],
+            "pin_order_files": explicit,
+        },
+    )
+    out = repo / "report.json"
+    rc, report = _run(capsys, _batch_inline(doc, "-o", str(out)))
+    assert rc == 0, report
+    check = ["lvs", "--check", str(out), "--format", "json"]
+    assert _run(capsys, check)[0] == 0
+    (pdk_libs / "macros/spice/macros.spice").write_text("* changed macro library")
+    rc, checked = _run(capsys, check)
+    assert rc == 3
+    assert [c["field"] for c in checked["checks"] if not c["match"]] == [
+        "provenance.pin_order_sources[1].sha256"
+    ]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda p: p.pop("pin_order_sources"),
+        lambda p: p["pin_order_sources"].pop(1),
+        lambda p: p["pin_order_sources"][1].update(library="pads"),
+        lambda p: p["pin_order_sources"][1].pop("sha256"),
+        lambda p: p["pin_order_sources"][1].update(sha256="invalid"),
+        lambda p: p["pin_order_sources"][1].pop("path"),
+        lambda p: p["pin_order_sources"][1].update(
+            path={"path": None, "scope": "external"}
+        ),
+        lambda p: p["pin_order_sources"][1].update(path="$PDK_ROOT/"),
+    ],
+    ids=[
+        "no-sources",
+        "missing-library",
+        "other-library",
+        "missing-hash",
+        "invalid-hash",
+        "missing-path",
+        "redacted-path",
+        "empty-pdk-token",
+    ],
+)
+@pytest.mark.parametrize("explicit", [None, ["mylib.spice"]], ids=["pdk", "mixed"])
+def test_incomplete_pdk_library_evidence_is_refused(
+    repo, fake, capsys, pdk_libs, edit, explicit
+) -> None:
+    doc = _variant(
+        repo,
+        reference={
+            "pdk": "sky130A",
+            "library": ["pads", "macros"],
+            "pin_order_files": explicit,
+        },
+    )
+    _tamper(fake, lambda report: edit(report["provenance"]))
+    out = repo / "report.json"
+    rc, error = _run(capsys, _batch_inline(doc, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert any("macros" in problem for problem in error["error"]["input_mismatches"])
+    assert not out.exists()

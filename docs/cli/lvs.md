@@ -4884,6 +4884,9 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   path — it selects the runner image's PDK variant, whose own install
   resolves the library — while a pin-order library tracked in the checkout
   goes through `reference.pin_order_files` and needs no PDK at all.
+  Supply at least one of those pin-order sources. Batch also checks the
+  engine-specific options before upload and rejects `options.runset_timeout_s`,
+  `options.klayout_binary` and `options.abstract_cell_name_binding`.
 - **What comes back.** The runner's report becomes this run's report, with
   its provenance bound to your checkout. The runner extracts the tree into a
   git-less scratch directory, so its own `layout` / `reference` envelopes
@@ -4905,8 +4908,10 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `environment.layout_sha256`, `environment.reference_sha256` and the
   `sha256` of every staged pin-order source, and each staged include of a
   pin-order library must appear in that source's `includes` with its staged
-  digest. `provenance.deck` must name the requested `layout.deck` and carry
-  a `content_hash`: `--check` re-hashes the deck only from that block, so a
+  digest. Each requested PDK library must have a named source record with a
+  `$PDK_ROOT/` file path and SHA-256 digest, including when the request also
+  supplies tracked pin-order files. `provenance.deck` must name the requested
+  `layout.deck` and carry a `content_hash` that `--check` can verify, so a
   report without it is not evidence. A report that disagrees is exit `1`
   with `error.code: batch_report_input_mismatch` and
   `error.input_mismatches[]`, never a verdict. A layout edited on this host

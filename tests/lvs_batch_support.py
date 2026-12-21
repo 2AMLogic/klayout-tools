@@ -170,4 +170,5 @@ def build_repo(root: Path) -> Path:
     git(root, "add", "-A")
     git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "pads")
     (root / "layout" / "scratch.gds").write_bytes(b"untracked")
+    (root / "untracked.spice").write_text(LIBRARY)
     return root

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tarfile
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -26,6 +27,7 @@ from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
+from .pdk_root_token import PDK_ROOT_TOKEN
 
 #: ``error.code`` for a collected report whose input digests are not those of
 #: the bytes the job was given.
@@ -195,6 +197,37 @@ def _source_problems(
     return problems
 
 
+def _pdk_source_path(path: Any) -> bool:
+    """Can a verifying host locate this file relative to its PDK root?"""
+    prefix = PDK_ROOT_TOKEN + "/"
+    if not isinstance(path, str) or not path.startswith(prefix) or "\x00" in path:
+        return False
+    return all(part not in ("", ".", "..") for part in path[len(prefix) :].split("/"))
+
+
+def _pdk_library_problems(sources: list[Any], libraries: Sequence[str]) -> list[str]:
+    """Every requested runner library needs evidence that cheap check can rehash."""
+    problems = []
+    for library in libraries:
+        records = [
+            (i, source)
+            for i, source in enumerate(sources)
+            if isinstance(source, dict) and source.get("library") == library
+        ]
+        if not records:
+            problems.append(
+                f"no provenance.pin_order_sources entry names library {library!r}"
+            )
+        for index, source in records:
+            where = f"provenance.pin_order_sources[{index}] for library {library!r}"
+            if not _pdk_source_path(source.get("path")):
+                problems.append(f"{where} needs a file path under {PDK_ROOT_TOKEN}")
+            digest = source.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                problems.append(f"{where} needs a SHA-256 digest")
+    return problems
+
+
 def _pin_order_problems(
     report: dict[str, Any],
     pinned: dict[str, Any],
@@ -202,9 +235,9 @@ def _pin_order_problems(
     root: str,
 ) -> list[str]:
     """Every staged pin-order library must have a record in the report."""
-    problems: list[str] = []
     sources = get_path(report, ("provenance", "pin_order_sources"))
     sources = sources if isinstance(sources, list) else []
+    problems = _pdk_library_problems(sources, pinned["libraries"])
     for rel in pinned["pin_order_files"]:
         staged_path = os.path.realpath(os.path.join(root, rel))
         records = [
@@ -242,7 +275,7 @@ def verify_staged_inputs(
     graded with the deck unverified. The report's paths are read
     after :func:`klayout_tools._batch_common.rewrite_runner_paths`, so a
     staged file appears under ``root``. Runner-side PDK libraries are not
-    staged and are left to ``--check``."""
+    staged. Each needs a recorded path and digest for ``--check``."""
     problems = [
         *_input_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
@@ -256,6 +289,31 @@ def verify_staged_inputs(
             job_id=job_id,
             details={"input_mismatches": problems},
         )
+
+
+def _restore_layout_paths(
+    report: dict[str, Any], spellings: Mapping[str, str]
+) -> dict[str, Any]:
+    """Restore request echoes and the resolved LEF paths that replay compares."""
+    restored: dict[str, Any] = {}
+    for key in ("abstract_cell_lef", "def_pins"):
+        echoed = report.get(key)
+        if isinstance(echoed, str):
+            restored[key] = spellings.get(echoed, echoed)
+        elif isinstance(echoed, list):
+            restored[key] = [
+                spellings.get(item, item) if isinstance(item, str) else item
+                for item in echoed
+            ]
+    cells = report.get("abstracted_cells")
+    if isinstance(cells, list):
+        restored["abstracted_cells"] = [
+            {**cell, "lef_path": spellings.get(cell["lef_path"], cell["lef_path"])}
+            if isinstance(cell, dict) and isinstance(cell.get("lef_path"), str)
+            else cell
+            for cell in cells
+        ]
+    return restored
 
 
 def bind_to_caller(
@@ -279,18 +337,10 @@ def bind_to_caller(
     repo_root = common_repo_root([layout, reference], find_repo_root=find_checkout_root)
     bound: dict[str, Any] = {
         **report,
+        **_restore_layout_paths(report, spellings),
         "layout": env_provenance.repo_relative_path(layout, repo_root=repo_root),
         "reference": env_provenance.repo_relative_path(reference, repo_root=repo_root),
     }
-    for key in ("abstract_cell_lef", "def_pins"):
-        echoed = report.get(key)
-        if isinstance(echoed, str):
-            bound[key] = spellings.get(echoed, echoed)
-        elif isinstance(echoed, list):
-            bound[key] = [
-                spellings.get(item, item) if isinstance(item, str) else item
-                for item in echoed
-            ]
     conversion = report.get("reference_conversion")
     if isinstance(conversion, dict) and isinstance(
         conversion.get("pin_order_files"), list

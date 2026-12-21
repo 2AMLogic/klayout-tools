@@ -18,8 +18,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from . import _batch_common, _batch_tree, sim_batch
+from ._paths import resolve_relative
+from .lvs import _requested_pin_order_libraries, _resolve_reference_pin_order_files
+from .lvs_abstract_cells import layout_str_list
 from .lvs_base import LvsError
 from .lvs_netgen_includes import library_includes
+from .lvs_run_options import _refuse_runset_only_options
 
 BACKEND_ENV = "KLT_LVS_BACKEND"
 
@@ -37,33 +41,12 @@ BATCH_JOB_TOOL = "klayout"
 SUPPORTED_ENGINE = "klayout"
 SUPPORTED_REFERENCE_FORM = "gate-level-verilog"
 
-#: ``(section, key)`` request fields naming one input file, and a list of
-#: input files: each must be a git-tracked file under the batch root, and is
-#: sent to the runner root-relative.
+#: Scalar file fields sent to the runner relative to the batch root.
 INPUT_FILE_FIELDS = (
     ("layout", "file"),
     ("layout", "def_pins"),
     ("reference", "netlist"),
 )
-INPUT_FILE_LIST_FIELDS = (
-    ("layout", "abstract_cell_lef"),
-    ("reference", "pin_order_files"),
-)
-#: List-shaped fields the local parser reads *only* as a non-empty list of
-#: paths (a bare string or an empty list is a request error there, so it is
-#: one here, before any S3 write), with the local parser's own message. The
-#: other list fields (``abstract_cell_lef``) also take a bare string.
-LIST_ONLY_FIELDS = {
-    ("reference", "pin_order_files"): (
-        "request.reference.pin_order_files must be a non-empty list of "
-        ".spice/.cdl path strings -- omit the key entirely to resolve pin "
-        "orders from request.reference.library alone"
-    ),
-}
-#: List fields naming a SPICE library the compare reads through its
-#: ``.include`` directives: each included file is an input too, so it must be
-#: uploaded for the runner to pin the same closure a local run does.
-LIBRARY_FIELDS = (("reference", "pin_order_files"),)
 #: ``(section, key)`` request fields the runner cannot honour, with why.
 REFUSED_FIELDS = {
     ("reference", "pdk_root"): (
@@ -194,14 +177,13 @@ def package(
 
 class Staged(NamedTuple):
     """What :func:`stage` selected: the input ``tree``, the ``request`` the
-    runner receives, the caller's ``spellings`` of its input paths and, per
-    library in :data:`LIBRARY_FIELDS`, the root-relative ``includes`` its
-    ``.include`` closure pulls in."""
+    runner receives, the caller's ``spellings`` of its input paths, and the
+    input bindings the caller expects in the report."""
 
     tree: _batch_tree.TrackedTree
     request: dict[str, Any]
     spellings: dict[str, str]
-    includes: dict[str, tuple[str, ...]]
+    pinned: dict[str, Any]
 
 
 class _Inputs:
@@ -252,45 +234,35 @@ class _Inputs:
         return tuple(found)
 
 
-def _list_value(section: str, key: str, given: Any) -> list[Any] | None:
-    """The list a list-shaped request field names (a bare string is one
-    entry, except where :data:`LIST_ONLY_FIELDS` says the local parser refuses
-    it), or ``None`` for a field that is omitted."""
-    only = LIST_ONLY_FIELDS.get((section, key))
-    if given is None or (not given and only is None):
-        return None
-    if only is not None and (not isinstance(given, list) or not given):
-        raise LvsBatchError(only)
-    value = [given] if isinstance(given, str) else given
-    if not isinstance(value, list):
-        raise LvsBatchError(
-            f"request.{section}.{key} must be a path string or a list of path strings"
-        )
-    return value
-
-
 def _stage_inputs(
     request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
     """Make every input path field of ``runner_request`` root-relative.
     Returns the caller's spelling of each path and each library's includes."""
     spellings: dict[str, str] = {}
-    includes: dict[str, tuple[str, ...]] = {}
     for section, key in INPUT_FILE_FIELDS:
         value = (request.get(section) or {}).get(key)
         if value is not None:
             rel = inputs.path(value, f"request.{section}.{key}")
             runner_request[section][key] = rel
             spellings[rel] = value
-    for section, key in INPUT_FILE_LIST_FIELDS:
-        value = _list_value(section, key, (request.get(section) or {}).get(key))
-        if value is None:
-            continue
-        rels = [inputs.path(item, f"request.{section}.{key}") for item in value]
-        runner_request[section][key] = rels
-        spellings.update(zip(rels, value, strict=True))
-        if (section, key) in LIBRARY_FIELDS:
-            includes.update({rel: inputs.closure(rel) for rel in rels})
+    lefs = layout_str_list(request["layout"], "abstract_cell_lef")
+    if lefs:
+        rels = []
+        for given in lefs:
+            resolved = resolve_relative(given, inputs.base_dir)
+            rel = inputs.path(resolved, "request.layout.abstract_cell_lef")
+            rels.append(rel)
+            spellings[rel] = given
+            # Per-cell lef_path records the resolved spelling, including any "..".
+            spellings[os.path.join(inputs.root, rel)] = resolved
+        runner_request["layout"]["abstract_cell_lef"] = rels
+
+    files = _resolve_reference_pin_order_files(request["reference"], inputs.base_dir)
+    rels = [inputs.path(path, "request.reference.pin_order_files") for path in files]
+    if rels:
+        runner_request["reference"]["pin_order_files"] = rels
+    includes = {rel: inputs.closure(rel) for rel in rels}
     return spellings, includes
 
 
@@ -306,12 +278,9 @@ def stage(
     """:func:`package`, plus ``{root-relative: as the caller spelled it}`` for
     every input path field -- the spelling the report's request echoes are
     restored to (:func:`klayout_tools.lvs_batch_report.bind_to_caller`) -- and
-    each pin-order library's include closure (:data:`LIBRARY_FIELDS`), which
-    must be uploaded for the runner to read what a local run reads. A bare
-    string in a list-shaped field names one file, as the local parser reads
-    it (except where :data:`LIST_ONLY_FIELDS` says it does not); the runner
-    always receives the list form."""
+    the expected pin-order sources and their include closures."""
     _check_shape(request)
+    base_dir = os.path.abspath(base_dir)
     layout = _abs(request["layout"]["file"], base_dir)
     if not os.path.isfile(layout):
         raise LvsBatchError(f"layout file not found: {layout}")
@@ -326,7 +295,14 @@ def stage(
         if key not in CALLER_SIDE_FIELDS
     }
     inputs = _Inputs(base_dir, root, set(files), set(selected))
-    spellings, includes = _stage_inputs(request, runner_request, inputs)
+    try:
+        _refuse_runset_only_options(request.get("options"), SUPPORTED_ENGINE)
+        spellings, includes = _stage_inputs(request, runner_request, inputs)
+        pinned = pinned_inputs(runner_request, includes)
+    except LvsBatchError:
+        raise
+    except LvsError as exc:
+        raise LvsBatchError(str(exc)) from exc
     tree = _batch_tree.measure_tree_within_cap(
         root,
         selected,
@@ -335,7 +311,7 @@ def stage(
         select_hint="the layout, the reference, the pin-order library and its "
         "includes, and the abstraction LEF",
     )
-    return Staged(tree, runner_request, spellings, includes)
+    return Staged(tree, runner_request, spellings, pinned)
 
 
 def pinned_inputs(
@@ -344,13 +320,15 @@ def pinned_inputs(
 ) -> dict[str, Any]:
     """The staged inputs a report pins, by the field that pins them, and the
     deck it is bound to. ``pin_order_includes`` is each pin-order library's
-    include closure as :func:`stage` resolved it (:attr:`Staged.includes`)."""
+    include closure as :func:`stage` resolved it."""
     reference = runner_request["reference"]
+    files = list(reference.get("pin_order_files") or ())
     return {
         "layout": runner_request["layout"]["file"],
         "deck": runner_request["layout"]["deck"],
         "reference": reference["netlist"],
-        "pin_order_files": list(reference.get("pin_order_files") or ()),
+        "pin_order_files": files,
+        "libraries": _requested_pin_order_libraries(reference.get("library"), files),
         "pin_order_includes": {
             library: tuple(members) for library, members in (includes or {}).items()
         },
@@ -416,9 +394,6 @@ __all__ = [
     "CALLER_SIDE_FIELDS",
     "DEFAULT_TIMEOUT_S",
     "INPUT_FILE_FIELDS",
-    "INPUT_FILE_LIST_FIELDS",
-    "LIBRARY_FIELDS",
-    "LIST_ONLY_FIELDS",
     "LvsBatchError",
     "REFUSED_FIELDS",
     "SUPPORTED_ENGINE",

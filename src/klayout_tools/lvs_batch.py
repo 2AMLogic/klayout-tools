@@ -72,7 +72,6 @@ from .lvs_batch_job import (
     build_job_spec,
     build_tarball,
     package,
-    pinned_inputs,
     stage,
 )
 from .lvs_batch_report import (
@@ -168,7 +167,7 @@ def run_lvs_batch(
     lvs``."""
     if timeout_s <= 0:
         raise LvsBatchError(f"--batch-timeout-s must be positive (got {timeout_s})")
-    tree, runner_request, spellings, includes = stage(
+    tree, runner_request, spellings, pinned = stage(
         request,
         base_dir,
         batch_root=batch_root,
@@ -190,7 +189,6 @@ def run_lvs_batch(
         enforce=True,
     )
     job_id = _batch_common.make_job_id("lvs")
-    pinned = pinned_inputs(runner_request, includes)
 
     with tempfile.TemporaryDirectory(prefix="klt-lvs-batch-") as scratch:
         tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
@@ -201,7 +199,11 @@ def run_lvs_batch(
                 pinned["layout"],
                 pinned["reference"],
                 *pinned["pin_order_files"],
-                *(m for members in includes.values() for m in members),
+                *(
+                    m
+                    for members in pinned["pin_order_includes"].values()
+                    for m in members
+                ),
             ],
             err_cls=LvsBatchError,
         )
