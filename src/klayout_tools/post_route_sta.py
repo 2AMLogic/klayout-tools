@@ -321,6 +321,7 @@ from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
+from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
 from ._sta_multicycle import (
     validate_multicycle_paths as _validate_multicycle_paths,
 )
@@ -2978,8 +2979,7 @@ def _build_sta_session_lines(
     )
     # Issue #6921: after the I/O delays/false paths, before every report
     # (the port check keeps its stop-the-session precedence).
-    lines += multicycle_lines or []
-    lines += design.parasitic_lines(clock_port)
+    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(clock_port))
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",
