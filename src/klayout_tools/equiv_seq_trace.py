@@ -42,6 +42,14 @@ _PORT_DECL_RE = re.compile(
 _MODULE_START_RE = re.compile(r"^\s*module\s+(\S+)\s*\(")
 _MODULE_END_RE = re.compile(r"^\s*endmodule\s*$")
 
+#: The first and last line of a `function` or `task` written inside a module.
+#: Its arguments are declared with the same `input`/`output` lines as the
+#: module's ports, and `write_verilog` renders every `$pmux` cell as such a
+#: function with arguments `a`, `b` and `s` (issue #10173). Both words are
+#: Verilog keywords, so no other line of a module body starts with one.
+_SUBROUTINE_START_RE = re.compile(r"^\s*(?:function|task)\b")
+_SUBROUTINE_END_RE = re.compile(r"^\s*end(?:function|task)\b")
+
 #: A Verilog-2005 *simple* identifier: no escape needed when emitting it
 #: into generated source. Anything else (a flattened hierarchical name
 #: `q.x`, a bit-blasted `q[0]`, a path-shaped `top/u1/z`) must be written as
@@ -63,6 +71,12 @@ def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
     but treated the same as ``output`` everywhere else in this module (rare
     at the gate-level netlists this engine targets; not specially modelled).
 
+    Only the module's own declarations count. The argument declarations of
+    a ``function`` or ``task`` inside it are skipped (issue #10173): read as
+    ports they are passed to stage 2's ``sat -show``, which fails on a name
+    the miter does not have, and they hide a same-named internal wire from
+    stage 1's cut-point refinement.
+
     Port names are returned with Yosys's leading ``\\`` escape stripped --
     the same spelling :func:`_parse_unproven_equiv_signals` produces, which
     is what makes ``_run_sequential``'s "is this unproven signal a top-level
@@ -81,6 +95,7 @@ def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
 
     ports: dict[str, str] = {}
     in_module = False
+    in_subroutine = False
     for line in text.splitlines():
         if not in_module:
             match = _MODULE_START_RE.match(line)
@@ -89,6 +104,12 @@ def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
             continue
         if _MODULE_END_RE.match(line):
             break
+        if in_subroutine:
+            in_subroutine = not _SUBROUTINE_END_RE.match(line)
+            continue
+        if _SUBROUTINE_START_RE.match(line):
+            in_subroutine = True
+            continue
         match = _PORT_DECL_RE.match(line)
         if match:
             direction, name = match.groups()
