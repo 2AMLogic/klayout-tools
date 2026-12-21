@@ -24,6 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from ._unionfind import UnionFind
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -131,22 +133,21 @@ def group_owned_ports(
 def _reached_roots(graph: ResistanceGraph, joined: set[str]) -> dict[str, set[str]]:
     """Merged node -> the conductor components its own attachments reach,
     with every merged node removed from the graph's connectivity."""
-    parent = {node.id: node.id for node in graph.nodes}
-
-    def root(node: str) -> str:
-        while parent[node] != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
+    components = UnionFind()
     for edge in graph.edges:
         if edge.a not in joined and edge.b not in joined:
-            parent[root(edge.a)] = root(edge.b)
+            components.union(edge.a, edge.b)
+    # Removing a card node also removes any physical via edges that reused
+    # it. Restore connectivity only among pieces touched by the same cut.
+    for pieces in graph.shared_landing_pieces:
+        for piece in pieces[1:]:
+            components.union(pieces[0], piece)
     reached: dict[str, set[str]] = {node: set() for node in joined}
     for edge in graph.edges:
-        for port, other in ((edge.a, edge.b), (edge.b, edge.a)):
-            if port in joined:
-                reached[port].add(root(other))
+        if edge.kind == "in_plane":
+            for port, piece in ((edge.a, edge.b), (edge.b, edge.a)):
+                if port in joined:
+                    reached[port].add(components.find(piece))
     return reached
 
 

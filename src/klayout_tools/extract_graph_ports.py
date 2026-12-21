@@ -460,7 +460,7 @@ def _resistance_graph_and_owners(
         port_owners = list(grouping.owners)
         if len(grouping.ports) < len(ports):
             grouped_mismatch = _grouped_terminal_mismatch(
-                matrix.terminals, device_count, external_pins
+                matrix.terminals, port_owners, device_count, external_pins
             )
     terminal_mismatch = grouped_mismatch or (
         len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners)

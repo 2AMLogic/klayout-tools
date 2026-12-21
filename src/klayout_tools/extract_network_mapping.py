@@ -25,9 +25,21 @@ def _pair_ownership_mismatch(owners: Sequence[PortOwner]) -> bool:
 
 
 def _grouped_terminal_mismatch(
-    terminals: Sequence[str], device_count: int, external_pins: int
+    terminals: Sequence[str],
+    owners: Sequence[PortOwner],
+    device_count: int,
+    external_pins: int,
 ) -> bool:
-    """Grouping must preserve each external pin and both endpoints of a scalar."""
+    """Check the grouped ports can represent the emitted card terminals and pins."""
+    # Only an owned port or an unclaimed device face can supply a device
+    # endpoint. An open via still counts towards the graph cap.
+    claimed = {name for _, _, name in owners}
+    cards = {(device, terminal) for device, terminal, _ in owners}
+    free_faces = sum(
+        name.startswith("device@") and name not in claimed for name in terminals
+    )
+    if len(cards) + free_faces != device_count:
+        return True
     if external_pins != sum(name.startswith("pin:") for name in terminals):
         return True
     return len(terminals) == 2 and device_count + external_pins != 2
