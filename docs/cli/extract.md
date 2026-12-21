@@ -8826,11 +8826,11 @@ PDK itself publishes. The reported ohms are therefore traceable back to a
 judgeable input instead of an opaque constant. Read that `source` before
 quoting a number from this block in a design decision.
 
-A deck whose PDK family has no curated stackup (`sg13g2` today) reports
-`resistivity_ohm_cm: null` and every `resistance_ohm: null`, with the tap
-geometry still reported and a warning naming the gap. **No default
-resistivity is substituted** — that would produce exactly the opaque
-constant this feature exists to replace.
+A deck whose PDK family has no curated stackup, or a curated one that states
+no resistivity (asap7, issue #10062), reports `resistivity_ohm_cm: null` and
+every `resistance_ohm: null`, with the tap geometry still reported and a
+warning naming the gap. **No default resistivity is substituted** — that
+would produce exactly the opaque constant this feature exists to replace.
 
 #### Order of magnitude: why the numbers look large
 
@@ -9133,8 +9133,8 @@ treat the key as optional.
 | `model` | string | Always `"two_contact_half_space"` — names the closed form, so a consumer can tell this estimate apart from any later N-terminal network solve (issue #2515), which will carry a different discriminator rather than silently redefining this one. |
 | `net` | string | The `--substrate-spreading` value, echoed back. |
 | `net_id` | integer | The `cluster_id` of the net island actually measured — the lowest, when one layout label is shared by several electrically distinct nets (same tie-break `--mom-net` uses, issue #811). |
-| `pdk_family` | string \| null | The curated stackup family the resistivity came from (`"sky130"`, `"gf180mcu"`). `null` for a deck whose family has no curated stackup. |
-| `resistivity_ohm_cm` | number \| null | The substrate resistivity used (issue #2560). `null` for an uncurated family — **no default is substituted**, and every `pairs[].resistance_ohm` is then `null` too. |
+| `pdk_family` | string \| null | The curated stackup family the resistivity came from (`"sky130"`, `"gf180mcu"`, or `"sg13g2"`/`"sg13cmos5l"` with IHP's published 50 Ω·cm bulk figure). `null` for a deck whose family has no curated stackup; `"asap7"` for an asap7 deck, whose entry states no resistivity. |
+| `resistivity_ohm_cm` | number \| null | The substrate resistivity used (issue #2560). `null` for an uncurated family or one that publishes none (asap7) — **no default is substituted**, and every `pairs[].resistance_ohm` is then `null` too. |
 | `substrate_thickness_um` | number \| null | The curated substrate's own thickness (`z1_um - z0_um`), used only to flag pairs whose separation leaves the semi-infinite half-space assumption (`exceeds_half_space_depth`). Not consumed by the formula itself. |
 | `source` | string \| null | The curated stackup substrate entry's full `source` prose, verbatim — what makes the reported ohms traceable rather than opaque. For both curated families it states that the resistivity is a textbook typical value rather than a figure the open PDK publishes. **Read it before quoting a number from this block.** |
 | `taps` | array\<object\> | One entry per substrate-tap contact cluster on this net, sorted by `(x_um, y_um)` for deterministic indices: `{"x_um", "y_um", "area_um2", "radius_um"}`. `radius_um` is the equal-area disc radius `sqrt(area_um2/pi)`; position is the cluster's bounding-box centre. |
