@@ -5,7 +5,7 @@ routed) design, independent of `klt place-and-route`'s own in-flow STA
 (issue #1099).
 
 ```
-klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--format text|json]
+klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--work-dir DIR] [--format text|json]
 ```
 
 ## Why this exists
@@ -63,6 +63,9 @@ document**, not positional file args.
   Optional — omit to use `find_pdk()`'s own default search order.
 - `--pdk-root` — explicit PDK install root; overrides `$PDK_ROOT` and the
   search order.
+- `--work-dir DIR` — directory for everything the run writes (default:
+  `.klt/sta/` next to the request file). See
+  [Scratch directory](#scratch-directory---work-dir-issue-10184).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 Runs `openroad` as a subprocess (`openroad -no_init -exit -metrics <file>.json
@@ -1024,8 +1027,10 @@ timing numbers that corner's session reports:
 ```
 
 - **One file per corner**, `.klt/sta/<def stem>.<corner>.sdf` next to the
-  request file. A scalar `pdk.corner` (or neither field) writes one file and
-  reports `sdf` at the top level.
+  request file (`DIR/<def stem>.<corner>.sdf` with
+  [`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)). A scalar
+  `pdk.corner` (or neither field) writes one file and reports `sdf` at the
+  top level.
 - **Same command and flags as `post_route_sdf`** — one shared helper emits
   `write_sdf -divider . -include_typ <path>` in both verbs, immediately after
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
@@ -2810,10 +2815,63 @@ Because `def` never changes either way, every corner analyses the identical
 placed-and-routed geometry — a real characterization of one design, not of N
 different place-and-route outcomes.
 
+## Scratch directory (`--work-dir`, issue #10184)
+
+By default a run writes into `.klt/sta/` **next to the request file**: one
+generated `sta_*.tcl` and one OpenROAD `*_metrics.json` per session, the
+per-invocation logs under `openroad-logs/` (next section), any stub or bound
+macro LEF, and any [`sdf`](#post-route-sdf-per-corner-sdf-issue-2886). That
+is wrong for a request kept in a directory that must not change, such as
+committed, append-only evidence that is being re-run as a control.
+
+```sh
+klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
+```
+
+- **`DIR` itself is used**, with the same file names and no `.klt/sta/`
+  beneath it, and is created if missing. A relative `DIR` resolves from the
+  **current directory**, not the request's. An empty `DIR` is a usage error
+  (exit 2), so an unset shell variable never falls back to either directory.
+- **The request directory is not written to.** Its `def`/`verilog`/`spef`
+  (and every other request-relative path) still resolve from the request
+  file's own directory, exactly as without the flag.
+- **Paths in the report keep the existing contract.** The `engine_log`
+  record (`corners[].engine_log` per corner) and `sdf` name the relocated
+  files with the same `{path, scope}` envelope, still relative to the
+  repository that contains the **request**:
+  - `DIR` inside that repository: `scope: "repo"` paths that resolve to the
+    files on disk, e.g.
+    `{"path": "build/sta/openroad-logs/<invocation_id>/stdout.log", "scope": "repo"}`.
+  - `DIR` anywhere else (outside every repository, or inside a different
+    one, the caller's included): `{"path": null, "scope": "external"}`. The
+    location is withheld as for any out-of-repo path; the caller already
+    knows `DIR`, and `engine_log.invocation_id` names the log directory
+    `DIR/openroad-logs/<invocation_id>/`, `engine_log.script_name` the
+    script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
+- **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
+  later run in the same `DIR` overwrites same-named scripts and metrics while
+  every invocation keeps its own log directory. Use one `DIR` per request
+  when running several at once: two requests whose DEFs share a file name
+  generate the same script names.
+- **Containerized `openroad`.** `openroad` reads its script from `DIR` and
+  writes its metrics there. The documented wrapper
+  (`scripts/install-openroad-docker.sh`) bind-mounts the invocation directory
+  and the system temp directory read-write, so keep `DIR` under one of them;
+  a `DIR` outside every mount is not visible inside the container (see the
+  mount-gap note under [Retained OpenROAD logs](#retained-openroad-logs)).
+- **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
+  `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
+  creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
+
+Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
+Additive: no response field and no `schema_version` changes.
+
 ## Retained OpenROAD logs
 
 Each STA script invocation retains `stdout.log`, `stderr.log`, and
-`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`, beside its
+`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`
+(`DIR/openroad-logs/<invocation_id>/` with
+[`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)), beside its
 generated script. A retry creates a new invocation ID and preserves previous
 logs. Single-corner JSON responses add `engine_log`; multi-corner responses
 add `corners[].engine_log` for each actual session.
@@ -2829,7 +2887,7 @@ the repository containing the request file (#6764) — the same root the
 input-path fields use, never the invoking directory, so one request yields
 one committed report from any cwd. For withheld `external` paths, find
 `openroad-logs/<invocation_id>/` beside the generated script in the request's
-`.klt/sta/` directory.
+`.klt/sta/` directory, or in `DIR` when the run was given `--work-dir DIR`.
 
 Engine and missing-metrics errors retain their original diagnosis and append
 ` -- openroad invocation: <JSON entry>` to `error.message`. Retention
@@ -2935,6 +2993,17 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 - `--rerun` without `--check` is an error (exit 1).
 - **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
   `klt sta` run does. `--check` alone touches nothing.
+- **`--rerun --work-dir DIR` (issue #10184)** runs in `DIR` instead and leaves
+  the request's directory untouched (see
+  [Scratch directory](#scratch-directory---work-dir-issue-10184)). `DIR` is
+  the caller's choice for this run, so the diff then also excludes where the
+  files the run wrote ended up: `sdf.path` / `sdf.scope` (top level and per
+  `corners[]` entry) and `provenance.derived_macro_lefs[].path` / `.scope`.
+  A report committed from the default layout, or from any other `DIR`,
+  therefore still reads `match`. Whether an `sdf` exists, its `time_unit`,
+  and a derived LEF's `filename` / `content_hash` are still compared, as is
+  every input path. Without `--work-dir` those locations are compared as
+  before. A plain `--check` accepts the flag and creates nothing.
 
 Both modes emit the shared `--check` / `--rerun` payloads
 (`schema_version`, `mode`, `report`, `status: "match" | "drifted"`, plus
