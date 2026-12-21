@@ -253,6 +253,7 @@ from .gen_pcells import (
     _build_pdk_cell_pcell,
     _build_res_array_pcell,
     _build_resistor_strip_pcell,
+    _build_spiral_inductor_pcell,
     _build_well_island_pcell,
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
@@ -265,6 +266,7 @@ from .gen_ring_layout import (
     _validate_standalone_ring_implant_gap,
 )
 from .gen_spec import _GeneratorSpec
+from .gen_spiral_inductor_spec import SPIRAL_INDUCTOR_SPEC
 from .pdk import PdkNotFoundError, find_pdk
 
 if TYPE_CHECKING:
@@ -3211,8 +3213,7 @@ def generate(request: dict[str, Any]) -> dict[str, Any]:
         "navigable_regions": described.get("navigable_regions", []),
         "drc_hints": described["drc_hints"],
         "warnings": described["warnings"],
-        **({"expected": described["expected"]} if "expected" in described else {}),
-        **({"hbt": described["hbt"]} if "hbt" in described else {}),
+        **{k: described[k] for k in ("expected", "hbt", "inductor") if k in described},
         # Issue #2035: the shared `provenance` block every other verb's
         # report already carries -- see this function's docstring. A `gen`
         # request involves no rule/model deck and no single input layout
@@ -3394,13 +3395,10 @@ def _build_pcell_classes() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Assemble every reference generator's ``PCellDeclarationHelper``
     subclass into one name -> class mapping.
 
-    Thin composer over the per-family ``_build_<family>_pcell()`` factory
-    functions, relocated (issue #1698) into their own submodules under
-    ``klayout_tools.gen_pcells`` -- see that package's docstring for the
-    rationale. Each factory still does its own local
-    ``import klayout.db as kdb`` so no factory pays the import cost until
-    it's actually called, and this function's own ``dict[str, type[...]]``
-    return shape is unchanged from before the split.
+    Thin composer over the per-family ``_build_<family>_pcell()`` factories
+    in ``klayout_tools.gen_pcells`` (issue #1698; see that package's
+    docstring). Each factory imports ``klayout.db`` locally, so none pays
+    the load cost until called.
     """
     pcell_classes: dict[str, type[kdb.PCellDeclarationHelper]] = {}
     pcell_classes.update(_build_resistor_strip_pcell())
@@ -3416,6 +3414,7 @@ def _build_pcell_classes() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     pcell_classes.update(_build_bond_pad_pcell())
     pcell_classes.update(_build_esd_device_pcell())
     pcell_classes.update(_build_diode_pcell())
+    pcell_classes.update(_build_spiral_inductor_pcell())
     pcell_classes.update(_build_asap7_pcells())
     return pcell_classes
 
@@ -3619,5 +3618,6 @@ GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         describe=_diode_describe,
         layer_params=_diode_layer_params,
     ),
+    "spiral_inductor": SPIRAL_INDUCTOR_SPEC,
     **ASAP7_SPECS,
 }
