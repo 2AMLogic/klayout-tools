@@ -312,12 +312,14 @@ def cut_inductor_windings(
     found = [_find(layout, top_cell, deck, entry, metals) for entry in deck.inductors]
     valid = [kdb.Region() for _ in deck.inductors]
     warnings: list[list[str]] = [[] for _ in deck.inductors]
-    candidates: dict[tuple[tuple[int, int], kdb.Polygon], list[tuple[int, _Found]]] = {}
+    candidates: dict[
+        tuple[tuple[int, int], kdb.PolygonWithProperties], list[tuple[int, _Found]]
+    ] = {}
     for index, item in enumerate(found):
         if item is None:
             continue
-        for drawn_marker in item.labelled.each():
-            key = (deck.inductors[index].marker, kdb.Polygon(drawn_marker))
+        for polygon in item.labelled.each():
+            key = (deck.inductors[index].marker, polygon)
             candidates.setdefault(key, []).append((index, item))
     for (_, polygon), entries in candidates.items():
         marker = kdb.Region(polygon)
