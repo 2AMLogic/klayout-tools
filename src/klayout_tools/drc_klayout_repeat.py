@@ -28,10 +28,8 @@ REPEAT_MAX = 50
 
 
 def check_repeat_engine(engine: str) -> None:
-    """Refuse ``--repeat`` for an engine whose run it does not repeat: only
-    ``--engine klayout``'s native deck run is repeated, so ``curated`` and
-    ``both`` raise :class:`DrcError` rather than silently ignore the flag."""
-    if engine != "klayout":
+    """Repeating a deck requires a native run, alone or in a cross-check."""
+    if engine not in ("klayout", "both"):
         raise DrcError(
             f"--repeat is not supported with --engine {engine}: it repeats "
             "the native deck run only (see docs/cli/drc.md, 'Pinning the "
@@ -86,7 +84,7 @@ def _run_record(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _warn_unstable(runs: list[dict[str, Any]]) -> None:
+def _warn_unstable(runs: list[dict[str, Any]], repeat_path: str) -> None:
     distinct = len({run["marker_set_sha256"] for run in runs})
     tally = Counter(run["violation_count"] for run in runs)
     counts = ", ".join(
@@ -97,20 +95,22 @@ def _warn_unstable(runs: list[dict[str, Any]]) -> None:
         f"klt: warning: --repeat {len(runs)}: the native deck's marker set "
         f"varied across {len(runs)} runs ({distinct} distinct marker sets; "
         f"violation counts {counts}). The recorded verdict is run 1's; the "
-        "per-run fingerprints are in `repeat.runs`. This variance is KLayout "
+        f"per-run fingerprints are in `{repeat_path}.runs`. This variance is KLayout "
         "engine behaviour that klt detects but does not diagnose -- see "
         "docs/cli/drc.md, 'Pinning the KLayout application'."
     )
 
 
-def repeat_block(runs: list[dict[str, Any]]) -> dict[str, Any]:
+def repeat_block(
+    runs: list[dict[str, Any]], *, repeat_path: str = "repeat"
+) -> dict[str, Any]:
     """The envelope's ``repeat`` block: the requested count, ``stable``
     (exactly one distinct marker set), that distinct count and the per-run
     records. An unstable set also emits the stderr warning, through
     :func:`klayout_tools._warn.warn` so ``--format json`` defers it (#6935)."""
     distinct = len({run["marker_set_sha256"] for run in runs})
     if distinct > 1:
-        _warn_unstable(runs)
+        _warn_unstable(runs, repeat_path)
     return {
         "requested": len(runs),
         "stable": distinct == 1,
@@ -120,7 +120,10 @@ def repeat_block(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run_drc_klayout_engine_repeated(
-    *args: Any, repeat: int | None = None, **kwargs: Any
+    *args: Any,
+    repeat: int | str | None = None,
+    repeat_path: str = "repeat",
+    **kwargs: Any,
 ) -> dict[str, Any]:
     """:func:`run_drc_klayout_engine(*args, **kwargs)`, run ``repeat`` times
     with identical arguments when ``repeat`` is given -- sequentially, no
@@ -128,7 +131,8 @@ def run_drc_klayout_engine_repeated(
     additive top-level ``repeat`` block from :func:`repeat_block`. Exit code
     and ``status`` are run 1's exactly as today; ``repeat.stable`` is the
     machine-readable signal. Without ``repeat`` the single run's envelope is
-    returned as is, with no ``repeat`` key.
+    returned as is, with no ``repeat`` key. The instability warning uses
+    ``repeat_path`` to locate the block in the caller's report.
 
     Any run that raises -- a deck error ``--allow-deck-errors`` did not
     tolerate, a timeout -- fails the whole invocation with that error, as a
@@ -144,4 +148,4 @@ def run_drc_klayout_engine_repeated(
     runs = [_run_record(first)]
     for _ in range(repeat - 1):
         runs.append(_run_record(run_drc_klayout_engine(*args, **kwargs)))
-    return {**first, "repeat": repeat_block(runs)}
+    return {**first, "repeat": repeat_block(runs, repeat_path=repeat_path)}

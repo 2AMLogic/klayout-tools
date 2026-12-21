@@ -2498,6 +2498,80 @@ verified for this path. Each chip has one retry.
 [sky130-riscv-soc #37](https://github.com/2AMLogic/sky130-riscv-soc/issues/37),
 [sky130-npu #43](https://github.com/2AMLogic/sky130-npu/issues/43).
 
+##### Why zero-capacity GCells survive the detour (issue #10149)
+
+The checked detour adds a diagnostic and a second router; it does not change
+what FastRoute pays for a blocked edge. On sky130-npu#43 and
+sky130-riscv-soc#37 it therefore changes nothing. On klt 0.10.8 with
+OpenROAD `26Q3-1510-g6cb3f2b704` and sky130A, FastRoute reproduces each
+design's own congestion report byte for byte, `route_blocked_gcell_overflow`
+fires (3,161 edges on 56 nets; 85 edges on 14 nets) and the CUGR retry is
+rejected for fractional overflow (1,538.08 wire and 83.98 via; 1,719.10).
+
+`tests/fixtures/place_and_route/blocked_gcell_sram_stack.lef` reduces the
+shared cause. It keeps the sky130 OpenRAM SRAM's routing geometry, 699.89 ×
+677.565 µm with `met1`-`met4` obstructed over the interior, **no `met5`
+obstruction** and 0.38 µm `met4` pins on the north and south edges. Two
+copies stacked at sky130-npu's bank 0 and bank 1 coordinates leave a 15.4 µm
+(two GCell) channel that holds bank 0's north pins and bank 1's south pins
+and opens only at its east end. With 64 standard cells and 32 nets per bus,
+measured on the pinned engine and sky130A:
+
+- Every interior GCell has zero capacity on all five signal layers. The LEF
+  removes `met1`-`met4`. The engine removes `met5` as well: it blocks the
+  top signal layer wherever the layer below it is obstructed, one GCell
+  beyond the footprint. Strip the `met4` obstruction from the same LEF and
+  `met4` and `met5` carry tracks everywhere. A sky130 macro obstructed
+  through `met4` therefore has no over-the-top layer, whatever
+  `set_routing_layers -signal` names.
+- The channel's mouth holds 63 tracks (`met1` 41, `met3` 20, `met5` 2). Its
+  lower row lies outside both footprints and still has no `met5` track.
+- At 32 nets per bus FastRoute sends pin nets through the interiors:
+  `route_blocked_gcell_overflow`, 189 blocked edges on 8 named nets, every
+  record `capacity:0 usage:1`. The CUGR retry stays off the blocked GCells
+  and ends with 347.91 fractional overflow on legal resources, worst on
+  `met2` in the GCell row that holds bank 1's south pins; 200 iterations
+  leave 521.20. FastRoute with 200 iterations reports 877 blocked edges
+  instead of 189. Neither router's budget is the limit.
+- At 24 nets per bus the same stack routes with FastRoute alone: zero
+  overflow and zero route DRC violations.
+
+This is insufficient capacity under competing demand. A net on a stacked
+SRAM's channel-side pin has two ways out: the channel, or the interior. Once
+the pin nets that need the channel outnumber its tracks, the interior's
+finite price wins, and no retry creates tracks. `macros[].keepout` is a
+placement blockage and adds none either. sky130-npu's channel carries 110
+such pins against the same 63 tracks.
+
+What the reduced case does not establish: the exact threshold of either
+block, since placement decides which nets share a channel, and anything
+about designs whose macros are obstructed below the top signal layer, where
+that layer stays available over the interior. It also does not show that
+either block routes once its channels are relieved of that demand.
+
+The limit is documented rather than fixed. klt cannot make FastRoute treat a
+zero-capacity edge as impassable, and the CUGR retry starts every net over,
+so it inherits the whole design's congestion rather than relieving it. When
+`blocked_gcell_segments` names nets inside a macro footprint, count that
+macro's channel-side pins against the channel they face.
+
+Recommended workaround, each a downstream decision:
+
+- **sky130-npu#43**: banks 0 and 1 are stacked 15.4 µm apart with 110 pins
+  facing the channel between them. Give those pins more than one open side,
+  or widen the channel. Each GCell row of channel adds about 32 tracks
+  (`met1` 20, `met3` 10, `met5` 2), so a gap of five rows or more roughly
+  doubles what the two-row channel offers. The same applies to any further
+  stacked pair.
+- **sky130-riscv-soc#37**: the 73-80 µm gaps already hold far more tracks
+  than their 144 facing pins need. There the 85 blocked edges on 14 nets sit
+  beside 75 units of ordinary overflow outside the footprints, so the
+  zero-capacity segments are where FastRoute gave up on nets in a design
+  that is congested on its legal resources. Relieving that congestion comes
+  first; the blocked segments follow it.
+
+See `tests/test_place_and_route_blocked_gcell_sram_live.py`.
+
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
 A caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` is
