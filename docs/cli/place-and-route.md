@@ -234,9 +234,10 @@ from `work` (it is already under `$PWD`); native OpenROAD reads the same
 paths from either and is unaffected. Because the list is read off each
 script, `klt sta`'s launches get the same treatment for their LEF, Liberty,
 DEF, Verilog and SPEF inputs (`request.spef`, scalar or per-corner map, is
-resolved against the request directory like a macro LEF). An input that is a
-symbolic link also lists the directory of every link on the way to the file
-it names, because the container resolves each hop with only its own mounts;
+resolved against the request directory like a macro LEF). A symbolic link
+anywhere in an input's path (the file itself or a directory above it) also
+lists each directory the link chain leads through, because the container
+resolves each hop with only its own mounts;
 a directory whose name contains a newline is never listed, since the
 variable cannot represent it — that run fails as it did before. The
 variable is read by the wrapper, not forwarded

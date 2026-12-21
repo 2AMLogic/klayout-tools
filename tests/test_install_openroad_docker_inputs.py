@@ -106,7 +106,7 @@ def test_wrapper_keeps_access_mode_of_input_dir_under_pwd(tmp_path, off_tmp):
 
 @pytest.mark.parametrize("root", ["tmpdir", "tmp"])
 def test_wrapper_keeps_access_mode_of_input_dir_under_a_fixed_mount(
-    tmp_path, off_tmp, root
+    tmp_path, off_tmp, request, root
 ):
     """An input directory already under ``$TMPDIR`` (read-write) or ``/tmp``
     (read-write, mounted beside a different ``$TMPDIR``) keeps that mode: the
@@ -115,12 +115,15 @@ def test_wrapper_keeps_access_mode_of_input_dir_under_a_fixed_mount(
     _install(tmp_path, {"TMPDIR": str(tmp_path)})
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
-    covered = tmpdir if root == "tmpdir" else tmp_path
-    assert str(covered).startswith("/tmp/")  # a pytest tmp_path is under /tmp
+    if root == "tmpdir":
+        covered, covering = tmpdir, f"{tmpdir}:{tmpdir}"
+    else:  # pytest's own tmp_path need not be under /tmp; this input must be
+        covered = Path(tempfile.mkdtemp(prefix="klt-input-mounts-", dir="/tmp"))
+        request.addfinalizer(lambda: shutil.rmtree(covered, ignore_errors=True))
+        covering = "/tmp:/tmp"
     (covered / "macro.lef").write_text("MACRO sram_8x8\nEND sram_8x8\n")
     argv = _run_wrapper(tmp_path, route, _input_env(tmp_path, str(covered)))
     mounts = _mounts(argv)
-    covering = f"{tmpdir}:{tmpdir}" if root == "tmpdir" else "/tmp:/tmp"
     assert covering in mounts
     assert not any(m.startswith(f"{covered}:") and m.endswith(":ro") for m in mounts)
 
@@ -136,6 +139,21 @@ def test_wrapper_keeps_access_mode_of_input_dir_under_pdk_root(tmp_path, off_tmp
     mounts = _mounts(argv)
     assert f"{pdk}:{pdk}:ro" in mounts
     assert f"{pdk}/libs.ref:{pdk}/libs.ref:ro" not in mounts
+
+
+@pytest.mark.parametrize("below", ["", "liberty"])
+def test_wrapper_binds_the_cache_root_once_for_an_input_in_it(tmp_path, off_tmp, below):
+    """Docker rejects a duplicate destination before starting the engine, so
+    an input directly in the klt cache root adds no second bind, and one
+    below it keeps the root's read-only mount."""
+    views, route = _sibling_layout(off_tmp)
+    cache = off_tmp / "cache"
+    held = cache / below
+    held.mkdir(parents=True)
+    _install(tmp_path, {"TMPDIR": str(tmp_path)})
+    env = _input_env(tmp_path, str(held), KLT_CACHE_DIR=str(cache))
+    mounts = _mounts(_run_wrapper(tmp_path, route, env))
+    assert [m for m in mounts if m.startswith(str(cache))] == [f"{cache}:{cache}:ro"]
 
 
 def test_wrapper_mounts_parent_of_pwd_read_only(tmp_path, off_tmp):
@@ -258,4 +276,37 @@ def test_installed_launcher_mounts_what_the_engine_launch_hands_it(
     if launch_from == "route":
         assert f"{views}:{views}:ro" in mounts
     else:
+        assert not any(m.startswith(f"{views}:") for m in mounts)
+
+
+@pytest.mark.parametrize("launch_from", ["route", "work"])
+def test_installed_launcher_mounts_the_target_of_a_linked_directory(
+    tmp_path, off_tmp, launch_from
+):
+    """``work/route/views -> ../views``: the path the script names is under
+    ``$PWD`` from ``work/route``, but the directory it leads to is not and is
+    mounted read-only. From ``work`` both are under the read-write ``$PWD``."""
+    views, route = _sibling_layout(off_tmp)
+    (route / "views").symlink_to("../views")
+    _install(tmp_path, {"TMPDIR": str(tmp_path)})
+    (tmp_path / "tmpdir").mkdir()
+    cwd = route if launch_from == "route" else route.parent
+    (cwd / "stage.tcl").write_text(f"read_lef {route / 'views' / 'macro.lef'}\nexit\n")
+    env = _input_env(tmp_path, None)
+    env["PATH"] = f"{tmp_path / 'dest'}{os.pathsep}{env['PATH']}"
+    env["PYTHONPATH"] = str(_SRC)
+    completed = subprocess.run(
+        [sys.executable, "-c", _DRIVER],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    mounts = _mounts((tmp_path / "run-argv.log").read_text().splitlines())
+    assert f"{cwd}:{cwd}" in mounts
+    assert not any(m.startswith(f"{route / 'views'}:") for m in mounts)
+    assert (f"{views}:{views}:ro" in mounts) == (launch_from == "route")
+    if launch_from == "work":
         assert not any(m.startswith(f"{views}:") for m in mounts)

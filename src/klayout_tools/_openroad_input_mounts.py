@@ -33,10 +33,11 @@ read-write ``$PWD`` mount anyway -- a read-only mount over it would only turn
 directory like a macro LEF, while the SPEF of ``klt place-and-route``'s
 timing session sits in the output directory and is already under that mount.
 
-A symbolic-link input is followed hop by hop (:func:`_file_directories`):
-the container resolves each link with only its own mounts, so a link whose
-target directory is unmounted dangles there. A directory whose name holds
-the separator is never listed (:func:`input_directories`).
+A symbolic link anywhere in an input's path -- the file itself or a directory
+above it -- is followed hop by hop (:func:`_link_spellings`): the container
+resolves each link with only its own mounts, so a link whose target is
+unmounted dangles there. A directory whose name holds the separator is never
+listed (:func:`input_directories`).
 """
 
 from __future__ import annotations
@@ -53,20 +54,25 @@ INPUT_DIRS_ENV = "KLT_OPENROAD_INPUT_DIRS"
 
 _INPUT_LINE_SEP = "\n"
 
+#: What Tcl separates words on. Narrower than ``str.isspace``: a no-break
+#: space or U+2028 is part of a word, and splitting a path there would hand
+#: over a directory above the one that holds the input.
+_TCL_SEPARATORS = " \t\n\v\f\r"
+
 #: The Tcl commands whose arguments are host-resolved input files, at the
 #: start of a line (Tcl ignores leading whitespace before a command).
 _INPUT_READ_RE = re.compile(
-    r"(?:read_liberty|read_lef|read_verilog|read_def|read_spef)\s"
+    rf"(?:read_liberty|read_lef|read_verilog|read_def|read_spef)[{_TCL_SEPARATORS}]"
 )
 
 #: What a backslash introduces in a word :func:`tcl_literal` wrote.
-_TCL_BACKSLASH = {"n": "\n", "r": "\r", "t": "\t"}
+_TCL_BACKSLASH = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
 
 
 def tcl_words(text: str) -> Iterator[str]:
     """Split ``text`` into Tcl words as :func:`tcl_literal` writes them:
-    backslash introduces the next character literally, unescaped whitespace
-    separates words."""
+    backslash introduces the next character literally, and an unescaped
+    :data:`_TCL_SEPARATORS` character separates words."""
     word: list[str] = []
     i, length = 0, len(text)
     while i < length:
@@ -74,7 +80,7 @@ def tcl_words(text: str) -> Iterator[str]:
         if char == "\\" and i + 1 < length:
             i += 1
             word.append(_TCL_BACKSLASH.get(text[i], text[i]))
-        elif char.isspace():
+        elif char in _TCL_SEPARATORS:
             if word:
                 yield "".join(word)
                 word = []
@@ -90,29 +96,49 @@ def tcl_words(text: str) -> Iterator[str]:
 _MAX_LINK_HOPS = 40
 
 
-def _file_directories(file: str) -> Iterator[str]:
-    """The directories the engine must reach to open ``file``: its own and,
-    when it is a symbolic link, that of every link on the way to the file it
-    finally names.
-
-    The container resolves each hop with only the mounts it has, so
-    ``views/blk.lef -> ../real/blk.lef`` dangles there unless ``real`` is
-    mounted too, however readable it is on the host. A relative target is
-    taken from the link's own directory, as the kernel does.
-    """
-    path = file
-    for _ in range(_MAX_LINK_HOPS):
-        yield os.path.dirname(path)
+def _follow_first_link(path: str) -> str | None:
+    """``path`` with its shallowest symbolic-link component replaced by the
+    link's target (relative to the link's own directory, as the kernel
+    takes it); ``None`` when no component is a link."""
+    walked = os.sep  # holds no link, so ``..`` from it is the real parent
+    names = path.split(os.sep)
+    for index, name in enumerate(names):
+        step = os.path.normpath(os.path.join(walked, name))
         try:
-            target = os.readlink(path)
-        except OSError:  # not a link (or gone): nothing further to reach
+            target = os.readlink(step)
+        except OSError:  # not a link (or absent): walk on through it
+            walked = step
+            continue
+        return os.path.join(walked, target, *names[index + 1 :])
+    return None
+
+
+def _link_spellings(file: str) -> Iterator[str]:
+    """``file``, then the path it becomes after each link on the way to the
+    file it finally names, whether that link is the file or a directory
+    above it.
+
+    The container resolves each hop with only the mounts it has, so both
+    ``views/blk.lef -> ../real/blk.lef`` and ``route/views -> ../views``
+    dangle there unless the target is mounted too, however readable it is on
+    the host. Every hop is kept, not just the last: an intermediate link may
+    itself sit outside every mount.
+    """
+    path: str | None = file
+    for _ in range(_MAX_LINK_HOPS):
+        if path is None:
             return
-        path = os.path.normpath(os.path.join(os.path.dirname(path), target))
+        plain = os.path.normpath(path)
+        # Collapsing ``link/..`` textually would name some other directory;
+        # a later hop spells that one correctly.
+        if plain == path or os.path.realpath(plain) == os.path.realpath(path):
+            yield plain
+        path = _follow_first_link(path)
 
 
 def input_directories(files: Iterable[str | None]) -> tuple[str, ...]:
     """The distinct directories needed to open ``files`` (each file's own
-    and those of its symbolic-link hops), first-seen order.
+    and those its symbolic links lead through), first-seen order.
 
     ``None`` and empty entries are skipped. A filesystem root is never
     handed over: mounting it would expose the whole host filesystem to the
@@ -128,7 +154,8 @@ def input_directories(files: Iterable[str | None]) -> tuple[str, ...]:
     for file in files:
         if not file:
             continue
-        for directory in _file_directories(file):
+        for spelling in _link_spellings(file):
+            directory = os.path.dirname(spelling)
             if _INPUT_LINE_SEP in directory:
                 continue
             if directory and os.path.dirname(directory) != directory:
@@ -147,7 +174,7 @@ def script_input_directories(script_path: str) -> tuple[str, ...]:
     paths = [
         word
         for line in lines
-        if _INPUT_READ_RE.match(line.strip())
+        if _INPUT_READ_RE.match(line.lstrip(_TCL_SEPARATORS))
         for word in tcl_words(line)
         if os.path.isabs(word)
     ]

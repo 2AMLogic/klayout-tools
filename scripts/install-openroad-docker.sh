@@ -286,6 +286,8 @@ for m in "\${MOUNTED_PATHS[@]}"; do
 done
 if [[ -n "\$KLT_CACHE_ROOT" && "\$CACHE_DUPE" -eq 0 ]]; then
     MOUNTS+=(-v "\$KLT_CACHE_ROOT:\$KLT_CACHE_ROOT:ro")
+    # Recorded so an input in it gets no second bind below (issue #10205).
+    MOUNTED_PATHS+=("\$KLT_CACHE_ROOT")
 fi
 # Request-supplied inputs (issue #10205): klt resolves every engine input on
 # the host and names it by absolute path in the Tcl it writes, so a macro

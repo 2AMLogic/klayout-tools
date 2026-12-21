@@ -20,13 +20,17 @@
   so the paths in the Tcl resolve unchanged. A directory already under one
   of those mounts keeps that mount's access mode, the filesystem root is
   never mounted, and a directory that does not exist is ignored rather than
-  created by Docker. An input that is a symbolic link also lists the
-  directory of every link on the way to the file it names (`views/blk.lef ->
-  ../real/blk.lef` lists `real` too), since the container resolves each hop
-  with only its own mounts; and a directory whose name contains a newline is
-  never listed -- the variable cannot represent it, and split at the newline
-  its tail would name some other directory for the wrapper to mount -- so
-  that run fails as it did before this change. The same request therefore runs from `work/route` and
+  created by Docker. A symbolic link anywhere in
+  an input's path, the file itself or a directory above it, also lists each
+  directory the link chain leads through (`views/blk.lef -> ../real/blk.lef`
+  lists `real` too, and `route/views -> ../views` lists `views`), since the
+  container resolves each hop with only its own mounts; and a directory whose
+  name contains a newline is never listed -- the variable cannot represent
+  it, and split at the newline its tail would name some other directory for
+  the wrapper to mount -- so that run fails as it did before this change.
+  Generated Tcl now also escapes a vertical tab or form feed in a path or
+  name, which Tcl would otherwise split into two words.
+  The same request therefore runs from `work/route` and
   from `work`; native OpenROAD is unaffected. `macros[].gds` is not listed
   (the DEF->GDS merge reads it on the host), nor are `read_db` checkpoints
   (their invocation writes beside them), and outputs must still stay under

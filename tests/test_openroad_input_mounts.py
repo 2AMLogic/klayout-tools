@@ -147,6 +147,67 @@ def test_input_directories_skip_a_link_target_directory_with_a_newline(tmp_path)
     assert mounts.input_directories([str(views / "m.lef")]) == (str(views),)
 
 
+def test_input_directories_follow_a_symlinked_parent_directory(tmp_path):
+    """``route/views -> ../views``: the file is no link, but the container
+    reaches it only through one, so the target directory is needed too."""
+    route, views = tmp_path / "route", tmp_path / "views"
+    route.mkdir()
+    views.mkdir()
+    (views / "macro.lef").write_text("VERSION 5.7 ;\n", encoding="utf-8")
+    (route / "views").symlink_to("../views")
+    assert mounts.input_directories([str(route / "views" / "macro.lef")]) == (
+        str(route / "views"),
+        str(views),
+    )
+
+
+def test_input_directories_follow_links_in_parents_and_files_together(tmp_path):
+    """A link to a path that itself runs through a linked directory, ending
+    at a linked file: every hop is listed, since any one may be the only one
+    a mount covers."""
+    for name in ("route", "store/v1/views", "real"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "route" / "views").symlink_to("../current/views")
+    (tmp_path / "current").symlink_to("store/v1")
+    (tmp_path / "store/v1/views/blk.lef").symlink_to("../../../real/blk.lef")
+    assert mounts.input_directories([str(tmp_path / "route/views/blk.lef")]) == tuple(
+        str(tmp_path / name)
+        for name in ("route/views", "current/views", "store/v1/views", "real")
+    )
+
+
+def test_input_directories_resolve_dot_dot_after_a_linked_directory(tmp_path):
+    """``blk.lef -> hop/../blk.lef``, ``hop`` a link: ``..`` is the parent of
+    what ``hop`` names, so the textual collapse (back to ``views``) is not
+    what gets listed."""
+    for name in ("views", "deep/inner"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "views" / "hop").symlink_to("../deep/inner")
+    (tmp_path / "views" / "blk.lef").symlink_to("hop/../blk.lef")
+    assert mounts.input_directories([str(tmp_path / "views" / "blk.lef")]) == (
+        str(tmp_path / "views"),
+        str(tmp_path / "deep"),
+    )
+
+
+@pytest.mark.parametrize(
+    "char",
+    ["\u00a0", "\u2028", "\u3000", "\x1c", "\x85", "\v", "\f"],
+    ids=["nbsp", "line-sep", "ideographic", "fs", "nel", "vtab", "formfeed"],
+)
+def test_script_input_directories_keep_odd_whitespace_in_the_word(tmp_path, char):
+    """Python calls all of these whitespace; splitting on one would name the
+    directory above the input's. Tcl splits only on the last two, which
+    ``tcl_literal`` therefore escapes."""
+    views = tmp_path / f"macro{char}views"
+    script = tmp_path / "pnr_top_floorplan.tcl"
+    script.write_text(
+        f"read_lef {tcl_literal(str(views / 'block.lef'))}\n", encoding="utf-8"
+    )
+    assert mounts.script_input_directories(str(script)) == (str(views),)
+    assert not {"\v", "\f"} & set(tcl_literal(str(views)))
+
+
 def test_script_input_directories_reads_every_input_command(tmp_path):
     script = tmp_path / "pnr_top_floorplan.tcl"
     script.write_text(
