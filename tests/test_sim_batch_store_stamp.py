@@ -45,6 +45,22 @@ def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
     assert sb._compare_pdk_stamps(doc["pdk"], sources)["reason"] == "scheme_differs"
 
 
+def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
+    tmp_path,
+):
+    """Moved from ``test_sim_batch`` with its isolated ``HOME`` (#10102): the
+    stamp fallback now reaches installs under ``~/.ciel``, so "no PDK on the
+    worker" must not see the host's."""
+    doc = _run_capture_program(
+        tmp_path, ngspice_script=None, env={"HOME": str(tmp_path)}
+    )
+    assert doc["simulator"]["selected_path"] is None
+    assert doc["simulator"]["version_banner"] is None
+    assert doc["pdk"]["stamp_sha256"] is None
+    assert doc["omp_num_threads"] is None
+    assert doc["diagnostics"]
+
+
 # --------------------------------------------------------------------------- #
 # Issue #5474: with no root pinned, stamp the install the search order resolves
 # --------------------------------------------------------------------------- #

@@ -4184,7 +4184,8 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | `capture` | `ok`, `absent` (older worker, no artifact, poll timeout) or `malformed`. When not `ok`, preflight observations are `null`. The worker's simulation report supplies `ngspice_init` and `threads_per_worker` independently. |
 | `simulator` | `requested_binary`, `binary_source` (`request` / `KLT_NGSPICE_BINARY` / `PATH`), `selected_path` (binary actually selected on the worker), `version_banner` (full `--version` text, bounded to 2000 chars), `version_probe` (`ok` / `timeout` / `exit_N` / `error` / `unavailable`). Regular ngspice batch captures include `binary_sha256` when the worker resolves the executable. It is a lowercase SHA-256 digest, or `null` if hashing failed. Older captures, unresolved executables, deck-list requests and Xyce requests omit the key. |
 | `ngspice_init` | Issue #6045. Corner-mode worker report's `{source, lines, sha256}` (on a deck-list report, issue #9908: the worker's deck report's block, `null` when the worker generated no init or reported none): path-free `source` is `request`, `thread_pin`, `home` or `none`; `lines` is retained only for klt-written `request`/`thread_pin` files, never home contents. Digest is `sha256:<hex>` (`null` for `none`). Missing/legacy, Xyce or malformed observations are `null`. Collected from the worker's simulation report after execution, independently of preflight `capture`, including recovered failed jobs and each fleet shard. Init lines are bounded to 256 entries, 2000 characters per entry and 32768 characters total including newlines; oversized content is rejected as `null`, never truncated beside its full-file digest. The client's `environment.ngspice_init.source` remains `runner`; SSH and deck-mode provenance are outside this field's scope. |
-| `model_inputs` | Under `options.stage_model_inputs`: `[{name, sha256}]` digests of the staged model files in `$EDA_INPUT_DIR` (bounded to 64); `null` otherwise or when an older worker does not report it. Lifted to `environment.remote.runner_model_inputs`. **Staged files only**: a runner-resolved, image-baked `.osdi` (issue #3819) is never staged, so it can never appear here -- its digest is `environment.remote.runner_osdi_preload` instead. |
+| `model_inputs` | Under `options.stage_model_inputs`: `[{name, sha256}]` digests of the staged model files in `$EDA_INPUT_DIR` -- a sample bounded to the first 64 files; `model_inputs_closure` covers the rest. `null` otherwise or when an older worker does not report it. Lifted to `environment.remote.runner_model_inputs`. **Staged files only**: a runner-resolved, image-baked `.osdi` (issue #3819) is never staged, so it can never appear here -- its digest is `environment.remote.runner_osdi_preload` instead. |
+| `model_inputs_closure` | Under `options.stage_model_inputs` (issue #10090): `{count, sha256}` -- how many staged files the worker hashed (every one, up to the stager's 512-file cap) and a SHA-256 over their sorted `(name, sha256)` pairs, which `pdk_stamp_comparison` recomputes from `environment.staged_model_inputs`. `null` otherwise, from an older worker, or when any file failed to hash. |
 | `pdk` | `variant` is the requested PDK and `root` is the worker’s `$PDK_ROOT`. The worker probes `$PDK_ROOT/<variant>/SOURCES` for the revision stamp. It reports `stamp_scheme: "sources-sha256"`, the digest in `stamp_sha256`, and bounded text in `stamp_text`. If that file is unreadable, the store marker supplies `stamp_scheme: "store-version-sha256"`, the SHA-256 of its trimmed version string, and `stamp_text: "store:<version>"` -- read from the PDK the worker resolved, by the same nearest-marker rule as `install` (inside the variant tree, then beside its real path; a nearer marker that is present but unusable is not skipped, issue #10102), or, with no resolved tree, from the parent of the real path of `$PDK_ROOT/<variant>` (issue #5318). Stamp fields are `null` when neither probe yields a revision. Under `options.stage_model_inputs`, `models_staged` is true. The worker reports `stamp_scope` as `image` when models are staged or when a deck’s `.include` or `.lib` closure stages one of that unit’s declared `inputs[]` (issue #7981). Otherwise `stamp_scope` is `executed`. The worker also reports `install` and `store_layout` for the PDK it discovers. |
 | `cpu_model` | First `model name` from the worker's `/proc/cpuinfo`, else `null`. CPU count stays `physical_cores` / `concurrency` from `status.json`. |
 | `omp_num_threads` | The worker's ambient `OMP_NUM_THREADS` at preflight, before klt launches ngspice. A successful capture reports `null` when unset. |
@@ -4386,16 +4387,32 @@ or resume hashes the files available to the collecting client.
 
 When `pdk.models_staged` is true the image stamp says nothing about the
 executed models, so `pdk_stamp_comparison` instead compares the client's
-`environment.staged_model_inputs` digests with the worker's `model_inputs`
-(`basis: "staged_model_inputs"`, each `fleet[]` member independently): `match`
-when every staged file has a worker entry with the same name and sha256;
-`mismatch` (with `warning` and the `differing` names) when a digest differs or
-is missing; `not_comparable` with `reason` `client_staged_inputs_unavailable`,
-`worker_model_inputs_unavailable` or `worker_model_inputs_truncated` (more
-staged files than the bounded worker list). `client_stamp` carries the
-submitter's own `SOURCES` stamp (`variant`, `stamp_scheme`, `stamp_sha256`)
-when readable, so a caller can pin the PDK revision. klt does not fail the run
-on a mismatch; the caller decides.
+`environment.staged_model_inputs` digests with the worker's
+(`basis: "staged_model_inputs"`, each `fleet[]` member independently). The
+worker hashes every staged file -- up to the stager's own 512-file cap, so a
+closure the stager accepts is covered in full (issue
+[#10090](https://github.com/2AMLogic/klayout-tools/issues/10090); sky130's
+model library is 319 files) -- and reports
+`worker_environment.model_inputs_closure`: `{count, sha256}`, a digest over
+the sorted `(name, sha256)` pairs of every file it hashed. The client
+recomputes that digest from its own list, so the comparison does not depend
+on how many per-file entries the capture can carry;
+`worker_environment.model_inputs` (and `environment.remote.runner_model_inputs`)
+keep a bounded 64-entry sample that names differing files. `match` when the
+closure digests agree; `mismatch` with `warning` and the `differing` names
+when a sampled file's digest differs or is missing; `mismatch` with
+`warning` and `worker_file_count` (no `differing`) when the closure digests
+differ beyond what the sample can name. `not_comparable` names why:
+`client_staged_inputs_unavailable` means the report carries no
+`staged_model_inputs`; `client_staged_inputs_incomplete` means an entry lacks
+`name` or `sha256` (dropped evidence never reads `match`);
+`worker_model_inputs_unavailable` means the worker hashed nothing;
+`variant_differs` means the worker's `pdk.variant` is not the request's
+`models.pdk`; `worker_model_inputs_truncated` means a capture written by an
+older client -- no closure digest, and more staged files than its sample.
+`client_stamp` carries the submitter's own `SOURCES` stamp (`variant`,
+`stamp_scheme`, `stamp_sha256`) when readable, so a caller can pin the PDK
+revision. klt does not fail the run on a mismatch; the caller decides.
 A deck-list job that reads a declared input reports `stamp_scope: "image"`
 with `models_staged: false` (issue #7981). The scope alone does not switch
 `pdk_stamp_comparison` to the digest basis -- only `options.stage_model_inputs`
