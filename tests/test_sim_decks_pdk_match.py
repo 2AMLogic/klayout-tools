@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_decks import (
@@ -39,7 +40,7 @@ from test_sim_decks_worker_env import (
 
 
 def _no_local_pdk(monkeypatch, tmp_path):
-    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+    scrub_pdk_search_space(monkeypatch)
 
 
 class _StampFleet(_MultiFleet):
