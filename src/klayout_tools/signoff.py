@@ -186,7 +186,7 @@ from .signoff_evidence_pin import (
     declared_hash_unbound_disclosure,
     generic_artifact_binding,
     generic_binding_check,
-    lvs_layout_refusal,
+    layout_stream_refusal,
     pin_disclosure,
     provenance_input_block,
     rehash_evidence_file,
@@ -3273,7 +3273,7 @@ def build_tier_report(
     whether that input hash was itself checked against the artifact the
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
-    only ever compared to another claim; disclosure only, never graded on
+    only ever compared to another claim; graded only by :func:`layout_stream_refusal`
     -- see :func:`_verify_input_artifact`), and ``exit_status``: for a file-backed entry
     this is *inferred* as ``0`` (a readable, classifiable, non-error
     envelope implies the producing command exited zero -- every ``klt``
@@ -4355,7 +4355,7 @@ def _bind_anchored_citation(
     generator_exec: GeneratorExecution | None = None,
     execution_detail: dict[str, Any] | None = None,
 ) -> str | None:
-    """Refuse an LVS citation with a stale reference or, for item 4, a stale layout.
+    """Refuse a stale ``lvs`` reference or, for items 2-4, a stale layout stream.
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
@@ -4365,11 +4365,11 @@ def _bind_anchored_citation(
     """
     if check_kind == "lvs":
         reference_refusal = reference_drift.refusal(resolution, execution_detail)
-        return reference_refusal or lvs_layout_refusal(item_id, resolution)
+        return reference_refusal or layout_stream_refusal(item_id, resolution)
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return None
+        return layout_stream_refusal(item_id, resolution)
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
