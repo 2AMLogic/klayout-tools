@@ -505,6 +505,7 @@
         "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
+        "klayout_tools.functional_verification_sdf_timingcheck",
         "klayout_tools.functional_verification_sdf_unit_syntax",
         "klayout_tools.functional_verification_sdf_units",
         "klayout_tools.functional_verification_search_path",
