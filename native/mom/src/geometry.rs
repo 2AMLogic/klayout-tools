@@ -3,6 +3,7 @@
 //! matrix fill in `solver.rs`.
 
 use crate::contract::{BoxRequest, ConductorRequest};
+use oriented_path::ConductorTopology;
 
 /// Oriented series paths for mixed-axis windings (L/U traces, square
 /// spirals) -- increment (iii), issue #2728: a separate representation
@@ -403,11 +404,8 @@ pub struct SeriesSegment {
 
 /// One box (of a conductor, which may contribute more than one -- see the
 /// "PEEC bar/filament discretisation" module docs above) reduced to "bar"
-/// terms. `pub(crate)` (rather than module-private): both `discretize_bars`
-/// (PEEC filament discretisation) and `fullwave::classify_conductors` (the
-/// frequency-domain retarded solve, #893) need this shared shape -- see
-/// `classify_shared_axis_bars` below, the common validation both paths call
-/// through.
+/// terms for the static and full-wave meshers.
+#[derive(Debug)]
 pub(crate) struct Bar {
     pub(crate) axis: usize,
     pub(crate) axis_lo_um: f64,
@@ -463,7 +461,7 @@ pub(crate) fn classify_bar(name: &str, b: &BoxRequest) -> Result<Bar, String> {
     })
 }
 
-/// Validate that every box, of every conductor, is individually bar-shaped
+/// Validate that every box of this conductor is individually bar-shaped
 /// (see `MIN_BAR_ASPECT_RATIO`), and that every box of a *multi-box*
 /// conductor shares its conductor's one current-flow axis and `[lo, hi]`
 /// extent along it (#1841's "increment (i)" -- "multi-box conductors
@@ -495,76 +493,48 @@ pub(crate) fn classify_bar(name: &str, b: &BoxRequest) -> Result<Bar, String> {
 /// function: its parallel-bundle checks stay exactly as they are. The static
 /// PEEC solve (`discretize_bars`, #2729) routes such a conductor to the
 /// series-path model, and so does the full-wave sweep
-/// (`classify_full_wave_bars`, #2730); a winding therefore never reaches this
-/// function.
+/// (`classify_full_wave_bars`, #2730).
 ///
-/// Returns one entry **per box** (not per conductor, now that a conductor
-/// may contribute more than one), in request order (conductor order, then
-/// box order within each conductor). Each entry is
-/// `(conductor_index, conductor_name, Bar)`: `conductor_index` is the
-/// owning conductor's position in `conductors` (not the entry's own
-/// position in `bars`, which no longer lines up 1:1 with conductor
-/// position) -- this is what lets `discretize_bars` attribute a box's
-/// filaments back to the right conductor, and what lets
-/// `classify_full_wave_bars` aggregate a multi-box conductor's boxes into
-/// one equivalent wire.
-pub(crate) fn classify_bars(
-    conductors: &[ConductorRequest],
+/// Returns bars in box order, tagged with the owning conductor's request
+/// index and name for both meshers.
+fn classify_bars(
+    conductor_index: usize,
+    c: &ConductorRequest,
 ) -> Result<Vec<(usize, &str, Bar)>, String> {
-    if conductors.is_empty() {
-        return Err("at least one conductor is required".to_string());
+    // Diagnose individual boxes before checking relationships between them.
+    let mut bars = Vec::new();
+    for b in &c.boxes {
+        bars.push((conductor_index, c.name.as_str(), classify_bar(&c.name, b)?));
     }
-
-    let mut bars: Vec<(usize, &str, Bar)> = Vec::new();
-    for (conductor_index, c) in conductors.iter().enumerate() {
-        if c.boxes.is_empty() {
+    let Some(((_, _, first), rest)) = bars.split_first() else {
+        return Err(format!(
+            "conductor {:?}: this bar-shaped-conductor discretisation requires every \
+             conductor to have at least one box (got 0)",
+            c.name
+        ));
+    };
+    let (axis, lo, hi) = (first.axis, first.axis_lo_um, first.axis_hi_um);
+    for (_, _, bar) in rest {
+        if bar.axis != axis {
             return Err(format!(
-                "conductor {:?}: this bar-shaped-conductor discretisation requires every \
-                 conductor to have at least one box (got 0)",
-                c.name
+                "conductor {:?}: this bar-shaped-conductor discretisation requires a \
+                 multi-box conductor's own boxes to share the same current-flow axis -- \
+                 its first box is along {}, but a later box is along {}; mixed-axis \
+                 geometry within one conductor (e.g. a coax shield's four wall segments, \
+                 an L-shaped loop) needs the general Ruehli mesh, a follow-up beyond \
+                 this MVP's one-axis-per-conductor bar model",
+                c.name, AXIS_NAMES[axis], AXIS_NAMES[bar.axis]
             ));
         }
-        for b in &c.boxes {
-            bars.push((conductor_index, c.name.as_str(), classify_bar(&c.name, b)?));
-        }
-    }
-
-    // Increment (i)'s within-conductor discipline (#1841): a multi-box
-    // conductor's own boxes must be parallel, co-spanning bars -- otherwise
-    // the conductor has no single bar length (`BarLayout::conductor_length_um`,
-    // the DC-resistance length) and no single equivalent thin wire for the
-    // full-wave solve. `bars` is grouped by conductor (they were pushed in
-    // conductor order above), so each conductor's slice is contiguous.
-    let mut group_start = 0usize;
-    for c in conductors {
-        let group = &bars[group_start..group_start + c.boxes.len()];
-        group_start += c.boxes.len();
-        let (axis, lo, hi) = {
-            let first = &group[0].2;
-            (first.axis, first.axis_lo_um, first.axis_hi_um)
-        };
-        for (_, _, bar) in group.iter().skip(1) {
-            if bar.axis != axis {
-                return Err(format!(
-                    "conductor {:?}: this bar-shaped-conductor discretisation requires a \
-                     multi-box conductor's own boxes to share the same current-flow axis -- \
-                     its first box is along {}, but a later box is along {}; mixed-axis \
-                     geometry within one conductor (e.g. a coax shield's four wall segments, \
-                     an L-shaped loop) needs the general Ruehli mesh, a follow-up beyond \
-                     this MVP's one-axis-per-conductor bar model",
-                    c.name, AXIS_NAMES[axis], AXIS_NAMES[bar.axis]
-                ));
-            }
-            if (bar.axis_lo_um - lo).abs() > EPS_UM || (bar.axis_hi_um - hi).abs() > EPS_UM {
-                return Err(format!(
-                    "conductor {:?}: this bar-shaped-conductor discretisation requires a \
-                     multi-box conductor's own boxes to share the same length and axial \
-                     alignment -- its first box spans [{lo:.4}, {hi:.4}] um along {}, but a \
-                     later box spans [{:.4}, {:.4}] um; offset/unequal-length bars within \
-                     one conductor need the general Ruehli mesh, a follow-up beyond this MVP",
-                    c.name, AXIS_NAMES[axis], bar.axis_lo_um, bar.axis_hi_um
-                ));
-            }
+        if (bar.axis_lo_um - lo).abs() > EPS_UM || (bar.axis_hi_um - hi).abs() > EPS_UM {
+            return Err(format!(
+                "conductor {:?}: this bar-shaped-conductor discretisation requires a \
+                 multi-box conductor's own boxes to share the same length and axial \
+                 alignment -- its first box spans [{lo:.4}, {hi:.4}] um along {}, but a \
+                 later box spans [{:.4}, {:.4}] um; offset/unequal-length bars within \
+                 one conductor need the general Ruehli mesh, a follow-up beyond this MVP",
+                c.name, AXIS_NAMES[axis], bar.axis_lo_um, bar.axis_hi_um
+            ));
         }
     }
 
@@ -621,40 +591,24 @@ fn to_xyz_on_axis(axis: usize, axial: f64, u: f64, v: f64) -> [f64; 3] {
     out
 }
 
-/// A classified conductor ready for the static or full-wave mesher.
-enum Plan<'a> {
-    /// A parallel bundle: one entry per box, in box order, every entry tagged
-    /// with the conductor's request-level index.
-    Bundle(Vec<(usize, &'a str, Bar)>),
-    /// A series winding.
-    Path(oriented_path::OrientedPath),
-}
-
 /// Classify the conductor's topology and tag each box or path with its request index.
 ///
 /// Topology checks the polygon outline first (#9434). If the outline is
 /// rejected and the boxes form a valid bundle, report the outline error alone.
 /// If both classifiers reject the conductor, append the topology error to
 /// the legacy `classify_bars` error.
-fn plan_conductor<'a>(conductor_index: usize, c: &'a ConductorRequest) -> Result<Plan<'a>, String> {
-    match oriented_path::classify_conductor_topology(conductor_index, c) {
-        Ok(oriented_path::ConductorTopology::ParallelBundle) => {
-            let mut bars = classify_bars(std::slice::from_ref(c))?;
-            // `classify_bars` sees one conductor at a time, so its own index
-            // is always 0: re-tag every box with the request-level index.
-            for entry in &mut bars {
-                entry.0 = conductor_index;
-            }
-            Ok(Plan::Bundle(bars))
-        }
-        Ok(oriented_path::ConductorTopology::OrientedPath(path)) => Ok(Plan::Path(path)),
-        Err(path_err) => Err(match classify_bars(std::slice::from_ref(c)) {
+fn plan_conductor(
+    conductor_index: usize,
+    c: &ConductorRequest,
+) -> Result<ConductorTopology<'_>, String> {
+    oriented_path::classify_conductor_topology(conductor_index, c).map_err(|path_err| {
+        match classify_bars(conductor_index, c) {
             Err(legacy) => {
                 format!("{legacy} (it is not a supported series winding either: {path_err})")
             }
             Ok(_) => path_err,
-        }),
-    }
+        }
+    })
 }
 
 /// Discretise every conductor's box(es) into bar/filament layouts, target
@@ -682,7 +636,7 @@ pub fn discretize_bars(
     }
 
     // Keep one plan per conductor, in request order.
-    let mut plans: Vec<Plan> = Vec::with_capacity(conductors.len());
+    let mut plans = Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
         plans.push(plan_conductor(conductor_index, c)?);
     }
@@ -694,7 +648,7 @@ pub fn discretize_bars(
     // below.)
     let mut estimated_total: u64 = 0;
     for plan in &plans {
-        if let Plan::Bundle(bars) = plan {
+        if let ConductorTopology::ParallelBundle(bars) = plan {
             for (_, _, bar) in bars {
                 let n0 = face_segment_count(
                     bar.transverse_um[0].1 - bar.transverse_um[0].0,
@@ -722,7 +676,7 @@ pub fn discretize_bars(
     let mut conductor_length_um = vec![0.0; conductors.len()];
     for plan in &plans {
         match plan {
-            Plan::Bundle(bars) => {
+            ConductorTopology::ParallelBundle(bars) => {
                 let first = filaments.len();
                 for (conductor_index, name, bar) in bars {
                     let before = filaments.len();
@@ -754,7 +708,7 @@ pub fn discretize_bars(
                 let n = (filaments.len() - first) as f64;
                 filament_weight.extend(std::iter::repeat_n(1.0 / n, filaments.len() - first));
             }
-            Plan::Path(path) => append_series_path(
+            ConductorTopology::OrientedPath(path) => append_series_path(
                 path,
                 filament_size_um,
                 &mut filaments,
@@ -997,11 +951,11 @@ pub fn classify_full_wave_bars(
         Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
         match plan_conductor(conductor_index, c)? {
-            Plan::Bundle(one) => {
+            ConductorTopology::ParallelBundle(one) => {
                 bars.extend(one);
                 windings.push(None);
             }
-            Plan::Path(path) => windings.push(Some(path)),
+            ConductorTopology::OrientedPath(path) => windings.push(Some(path)),
         }
     }
     let any_winding = windings.iter().any(Option::is_some);

@@ -340,7 +340,12 @@ RULE_POWER_MERGED_DOMAINS = "power.merged_domains"
 #: Stated in the report as a stable identifier so a record reader can tell
 #: which derivation a ``power_pins`` list came from without reading this
 #: module; a future rule would be a new value here, never a silent change of
-#: meaning for this one.
+#: meaning for this one. Issue #10160 refined which cells stand as separate
+#: evidence under this value and the per-library one, as issue #8297's
+#: zero-pin skip did, and is documented with the rule instead of adding a
+#: value: the fillers and tap cells a reference instantiates count as one cell
+#: (``docs/cli/lvs.md``, "Fillers and tap cells are counted together", names
+#: the one kind of reference whose result changed).
 POWER_PINS_RULE_EVERY_INSTANTIATED_MASTER = "declared-by-every-instantiated-master"
 
 #: ``power_connectivity.power_pins_derivation.rule`` (issue #2707): the rule
