@@ -2075,9 +2075,12 @@ or unknown to the fleet tag) fails with `error.code:
 "batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
 bucket-redacted stderr. A job that was **accepted into the queue but never
 provisioned** (`--job-status` reads `state: "pending"` — for example after a
-`--wait-for-capacity` budget ran out) is refused the same way
-([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): the fleet's
-cancel verb short-circuits before the `status.json` write that would keep
+`--wait-for-capacity` budget ran out) is cancelled like any other on a fleet
+provisioner since 2am#8954: with no instance to terminate only `status.json`
+is marked `cancelled`, and no later launch of the job can create an instance.
+An older provisioner refuses it with the code above instead
+([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): its cancel
+verb short-circuits before the `status.json` write that would keep
 `reconcile` from later launching it, so the client cannot withdraw a queued
 job, and `klt` never writes `status.json` itself. After that refusal, klt adds
 `error.hint` if `status.json` explicitly reports `pending`, or if S3 confirms
@@ -2356,7 +2359,11 @@ Right after `launch` succeeds — before the first poll — the client writes
 `batch-receipt.json` into the artifacts directory (`options.artifacts_dir`,
 default `<request dir>/.klt/sim`; a sharded run writes
 `batch-receipt-<job-id>.json` per shard). It holds `job_id`,
-`jobs_prefix`, `region`, `profile`, `launched_at` (UTC), `request_sha256`,
+`jobs_prefix`, `region`, `profile`, `launched_at` (UTC),
+`allocation_confirmed` (present as `true` when the launch summary or the
+fleet inventory confirmed an instance for this job;
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
+`request_sha256`,
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
@@ -2459,7 +2466,72 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   [#3520](https://github.com/2AMLogic/klayout-tools/issues/3520)) additionally
   re-submits such a request up to `N` more times with doubling backoff
   (5s, 10s, ...). Only those two codes are retried -- never another failure,
-  and never on local ngspice.
+  and never on local ngspice. The same passes cover a job that stayed
+  `pending` past the whole `--wait-for-capacity` budget ("Stuck or
+  interrupted members" below;
+  [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)). A
+  poll timeout qualifies when the job has exceeded the launch budget. A unit
+  reporting a capacity refusal qualifies even between scheduler polls or with
+  only a request-level wait budget. For both capacity refusal codes and poll
+  timeouts, the worker confirms that each outstanding job is still queued.
+  It checks for an explicit pending state, or a missing `status.json` with an
+  existing `job.json`, and reads the fleet instance inventory to confirm no
+  instance is allocated. A successful launch can precede the first harness
+  status write; an acknowledged launch stays under observation during boot.
+  The client saves positive allocation evidence by job ID in the submit receipt
+  or the shard's `batch-shards.json` entry. An instance seen while checking
+  another request on the same fleet counts, even if the owning member already
+  returned or the shard attaches later and subsequent inventories omit it.
+  This includes launches made by `--submit-only` and by a shard retry. A
+  re-attached shard checks that evidence again before every paid launch
+  attempt, including after a capacity refusal's backoff and after waiting for
+  a subprocess slot, and keeps polling the original job once an instance has
+  been identified.
+  On `--resume` the worker keeps a
+  confirmed job even if its harness still reports `pending` or the fleet
+  inventory temporarily omits its instance.
+  After each shard cancellation, the worker rechecks the next shard before
+  cancelling it. If that shard has started, the member keeps its job ID for
+  recovery and stops the retry. When a sharded corner or deck request has
+  collected results from a completed sibling, the next pass reuses those
+  results and submits only the unfinished units. A deck resume with one batch
+  job left retries that job on its own. Before reusing a partial result, the
+  worker checks the request document, including options the fingerprint omits
+  such as `options.ngspice_init`, together with the corner checkpoint
+  fingerprint or, for decks, the contents of the decks, declared inputs and
+  staged includes. A change during backoff ends the retry with
+  `resume_fingerprint_mismatch` before a replacement is submitted or a corner
+  checkpoint is written. A deck file edited after that check is caught too:
+  its staged copy, the bytes that are uploaded, must match the digest the
+  check recorded, or the retry ends with the same code before anything is
+  uploaded.
+  If the state or fleet inventory is unreadable, the worker preserves the
+  job and keeps its ID in the member entry. Before each re-submit the
+  worker requires a provisioner with an atomic `cancel-queued <job id> --apply`
+  operation. It must refuse if a launch or allocation won the race, prevent a
+  later launch of a withdrawn job, and return JSON with the matching `job_id`
+  and `state: "cancelled"` on success. A provisioner that only offers manual
+  `cancel` cannot perform this retry, and the client never substitutes that
+  verb, which also terminates a running instance. The fleet side is tracked in
+  [#10053](https://github.com/2AMLogic/klayout-tools/issues/10053), so a stall
+  retry is client groundwork until a compatible provisioner revision is
+  verified. Against a provisioner whose parser answers `unknown argument:
+  cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
+  raised a capacity refusal is still re-submitted, as before this verb, and
+  the refused job stays queued for `klt sim --cancel <job id>`. Cleanup of
+  that earlier job does not consume or veto a later retry. A returned
+  report that carried a refusal or a poll timeout ends the pass instead. Either
+  way a notice on stderr names the jobs left queued, and the member retains
+  the outstanding IDs.
+  After confirmed withdrawal, the worker announces the pass on stderr
+  (`klt sim: <request>: batch job <id> did not launch within <N>s (still
+  pending); cancelled <id> and re-submitting the member (retry 1 of 3) in
+  5s`) and the entry carries an additive integer `capacity_retries` -- how
+  many fresh attempts started, present only when at least one did. If the
+  fleet cannot confirm cancellation, the member ends in error with the
+  outstanding job IDs for recovery. Its error carries the fleet's refusal
+  code, or `batch_cancel_failed` when the fleet supplied no code. An
+  interruption during backoff leaves that retry unspent.
 
   On a **sharded single request** (`remote.hosts > 1`, or a split job)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
@@ -2559,11 +2631,20 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
   its job id stays in `job_ids` and the manifest so it can be read with
-  `--job-status` and re-attached (`--attach <job id>`, or `--attach
-  <batch-shards.json>` for a sharded member). A job that is still `pending`
-  cannot be cancelled from the client — `--cancel` refuses it, see
-  [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
-  "`--cancel JOB_ID`". Finished members keep their results.
+  `--job-status`. Such a job has no instance to collect from -- `--attach`
+  only waits on it -- so the message names the recovery that runs: `klt sim
+  --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
+  and no later launch of it creates an instance), then a fresh submit. With
+  `--capacity-retries N` and a provisioner supporting queued-only withdrawal
+  (above), the set does both itself up to `N` times:
+  the stalled member is handed back to its own worker, which cancels the job
+  and submits the request again while holding its `--max-in-flight` slot
+  ("Capacity refusals"). A confirmed pending job that exhausts its passes
+  reports `not_launched` even when the final poll returns between scheduler
+  scans. When the set closes a member, a shard still copying
+  inputs stops before publishing its job descriptor. If the descriptor upload
+  is already in flight, the entry and manifest retain its job ID for recovery.
+  Queued shards cannot launch after closure. Finished members keep their results.
   A shard whose launch the fleet refused for capacity (`batch_no_capacity` /
   `batch_concurrency_cap`) while a capacity-retry pass can still re-launch it
   ([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); the default
@@ -2733,9 +2814,11 @@ failed, nothing errored) or `error` (any request errored or was refused, or any
 request's own status was `error`/`not_checked`/`inconclusive`). Entries also
 carry additive fields that appear only when they apply: `interrupted: true`
 (the client stopped the member), `shards[]` (per-shard summary, below),
-`expected_report` (a `not_launched` member that holds a job) and
+`expected_report` (a `not_launched` member that holds a job),
 `interrupted_retries` (how many `--retry-interrupted` resumes the member used,
-at least `1`).
+at least `1`) and `capacity_retries` (how many `--capacity-retries` re-submits
+the set spent on the member, at least `1`; issue
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)).
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits
@@ -12907,7 +12990,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `unknown`          | Anything else that prevented a trustworthy result (e.g. ngspice not installed/spawnable). |
 | `budget_exceeded`  | The corner never started: the sweep's own `options.wall_clock_budget_s` was exceeded first. See "Wall-clock budget, orphan safety, and resume" above. |
 | `orphaned`         | The corner never started: the launching process exited before its turn. See "Wall-clock budget, orphan safety, and resume" above. |
-| `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). See "Fleet sharding" above. |
+| `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). A batch capacity refusal also carries `cause_code` (`batch_no_capacity` or `batch_concurrency_cap`), including after shard retry passes are exhausted. See "Fleet sharding" above. |
 | `batch_launch_credentials` | Issue [#9871](https://github.com/2AMLogic/klayout-tools/issues/9871). The corner's sharded `batch` job never started because AWS credential resolution or EC2 IMDS failed during S3 upload or provisioner launch. Distinct from `lost_shard`: the message names the failing stage and remedy without quoting raw credential-bearing stderr (`status: "error"`, `engine_exit_code: null`, `runtime_s: 0.0`), healthy sibling shards finish normally, and affected corners stay outstanding for `--resume`. See "Fleet sharding" above for the `AWS_METADATA_SERVICE_TIMEOUT` / `AWS_METADATA_SERVICE_NUM_ATTEMPTS` defaults (`10` / `10`) and caller override rules. |
 | `batch_job_failed` | The corner never started, or its report was never written: the `batch` backend's fleet job reached a terminal `failed` state with an exit code outside `klt sim`'s own `0`/`3`/`4` (see "Batch backend" above). |
 | `batch_job_timeout` | The corner never completed: the `batch` job exceeded its own `timeout_seconds` on the fleet instance and was killed by 2am's harness. |

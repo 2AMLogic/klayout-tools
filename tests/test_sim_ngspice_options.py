@@ -17,6 +17,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch
+from klayout_tools.sim_batch_capacity import CapacityWait, CapacityWaitObserved
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -275,7 +276,7 @@ def test_echo_check_fails_on_extra_echoed_option():
 def test_batch_job_with_stale_runner_echo_fails_loudly(tmp_path, monkeypatch):
     """A runner that predates the field returns a report without the echo."""
     monkeypatch.setattr(sim_batch, "submit_job", lambda *a, **k: None)
-    monkeypatch.setattr(sim_batch, "launch_job", lambda *a, **k: None)
+    monkeypatch.setattr(sim_batch, "launch_job", lambda *a, **k: CapacityWaitObserved())
     monkeypatch.setattr(sim_batch, "poll_status", lambda *a, **k: {"state": "done"})
     monkeypatch.setattr(sim_batch, "collect_outputs", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -290,7 +291,10 @@ def test_batch_job_with_stale_runner_echo_fails_loudly(tmp_path, monkeypatch):
     with pytest.raises(sim.SimError, match="options.ngspice_options.gminsteps"):
         sim_batch._run_batch_job(
             config=types.SimpleNamespace(
-                runner_version_check="off", job_timeout_s=None, max_launch_attempts=None
+                runner_version_check="off",
+                job_timeout_s=None,
+                max_launch_attempts=None,
+                capacity_wait=CapacityWait(),
             ),
             job_id="job-1",
             corner_points=[sim.CornerPoint(None, {}, 27)],

@@ -58,8 +58,8 @@ class _SetClock:
         poll_status = sim_batch.poll_status
 
         class _Tracker(tracker_cls):
-            def __init__(self) -> None:
-                super().__init__(clock=clock.monotonic)
+            def __init__(self, *, inventory) -> None:
+                super().__init__(clock=clock.monotonic, inventory=inventory)
 
         def _poll_status(*args, **kwargs):
             kwargs.setdefault("monotonic", clock.monotonic)

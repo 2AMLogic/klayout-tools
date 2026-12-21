@@ -3836,7 +3836,12 @@ that member, present only when at least one was used (a recovered member reads
 `status: "pass"` with `interrupted_retries: 1`; a member still interrupted
 after the budget reads `status: "error"`, `exit_code: 4` and the budget's
 count). Without the flag (or with `N = 0`) no entry carries `interrupted_retries`
-and the payload is unchanged.
+and the payload is unchanged. Likewise `capacity_retries` -- how many
+`--capacity-retries` re-submits the set spent on that member, present only
+when at least one was spent, whether the member then finished, failed or
+ended `not_launched`
+([#9993](https://github.com/2AMLogic/klayout-tools/issues/9993); additive, no
+`schema_version` bump).
 
 A matching failed receipt or a structured runner error can establish that a
 shard failed when its `status.json` is unreadable. The shard row then has

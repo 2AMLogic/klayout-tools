@@ -17,7 +17,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BatchClientInterrupted
+from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
 
@@ -26,6 +26,24 @@ if TYPE_CHECKING:
     from .sim_batch import _BatchFleetRun
 
 Merged = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
+
+def refused_shard_result(
+    points: list[CornerPoint],
+    measurements_spec: list[dict[str, Any]],
+    error: BatchError,
+    budget_note: str,
+) -> Merged:
+    """Keep the capacity refusal structured through either shard merge pass.
+
+    The shard is still lost to this invocation until a later pass recovers it.
+    A batch-set can use the cause to withdraw the queued job before resubmitting.
+    """
+    reason = f"shard lost: {error}{budget_note} [{error.code}]"
+    corners = [_lost_shard_corner(p, measurements_spec, reason) for p in points]
+    for corner in corners:
+        corner["diagnostics"][0]["cause_code"] = error.code
+    return corners, None, None
 
 
 def retry_capacity_refused(
