@@ -58,6 +58,13 @@ def _log(tmp_path) -> str:
     return (tmp_path / "measure" / STDERR_LOG_NAME).read_text(encoding="utf-8")
 
 
+def _log_bytes(tmp_path) -> bytes:
+    try:
+        return (tmp_path / "measure" / STDERR_LOG_NAME).read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
 #: Writes a report of its netlist edits and a progress line per request, then
 #: the measurement document.
 _PROGRESSES = (
@@ -192,12 +199,29 @@ _HANGS = (
     sys.platform == "win32", reason="signal-0 liveness probe is POSIX only"
 )
 def test_measure_command_timeout_kills_the_command_and_keeps_what_it_said(
-    tmp_path, capsys
+    tmp_path, capsys, monkeypatch
 ):
-    with pytest.raises(PexError, match="did not finish within 0.5s"):
-        _measure(tmp_path, _HANGS, timeout_s=0.5)
+    """The cap expires only once the command is ready (its pid recorded and
+    its line kept), so the test does not race a wall-clock cap."""
+    real_wait = subprocess.Popen.wait
+    measure = tmp_path / "measure"
+    expired = []
 
-    pid = int((tmp_path / "measure" / "pid").read_text())
+    def wait(self, *args, **kwargs):
+        if expired or "timeout" not in kwargs:
+            return real_wait(self, *args, **kwargs)
+        expired.append(True)
+        for _ in range(400):
+            if (measure / "pid").exists() and _log_bytes(tmp_path):
+                break
+            time.sleep(0.05)
+        raise subprocess.TimeoutExpired(self.args, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait)
+    with pytest.raises(PexError, match="did not finish within 600s"):
+        _measure(tmp_path, _HANGS, timeout_s=600)
+
+    pid = int((measure / "pid").read_text())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert _log(tmp_path) == "request 3 submitted\n"

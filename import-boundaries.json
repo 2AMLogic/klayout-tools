@@ -1001,6 +1001,7 @@
         "klayout_tools.pex_device_delta",
         "klayout_tools.pex_delta_rows",
         "klayout_tools.pex_measure_command",
+        "klayout_tools.pex_measure_stderr",
         "klayout_tools.pex_model_mismatch",
         "klayout_tools.pex_net_map",
         "klayout_tools.pex_merged_leg",

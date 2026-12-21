@@ -81,7 +81,11 @@ def test_cli_pex_measure_command_retries_partial_grid(
     assert main(args) == 1
     failed = capsys.readouterr()
     assert failed.out == ""
-    assert "grid interrupted" in json.loads(failed.err)["error"]["message"]
+    # The harness's own stderr is forwarded ahead of the envelope (#10124);
+    # the envelope is the trailing JSON object that starts at column 0.
+    assert "[extracted] grid interrupted\n" in failed.err
+    envelope = failed.err[failed.err.rindex("\n{") + 1 :]
+    assert "grid interrupted" in json.loads(envelope)["error"]["message"]
     first_attempt = log.read_text().splitlines()
     assert first_attempt == [
         "schematic cold",

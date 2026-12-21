@@ -8,21 +8,17 @@ import math
 import os
 import shlex
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Sequence
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO
 
 from . import output_lock
 from ._jsonnum import is_number
 from .pex_errors import PexError
+from .pex_measure_stderr import STDERR_LOG_NAME, tee_stderr
 
 _MEASUREMENT_STATUSES = ("pass", "fail", "error")
-
-#: Where a measure command's stderr is kept, inside its ``$KLT_PEX_ARTIFACTS_DIR``
-#: (issue #10124).
-STDERR_LOG_NAME = "stderr.log"
 
 
 def _measurement_number(raw: Any) -> float | None:
@@ -157,9 +153,9 @@ def run_measure_command(
     """Run one netlist and return its normalized measurements and exit status.
 
     The command's stderr reaches this process's own stderr as it is written,
-    one ``[<side>] <line>`` per line, and is kept in full as
-    ``<artifacts_dir>/stderr.log``; only a tail of it goes into an error
-    message (issue #10124).
+    one ``[<side>] <line>`` per line, and is kept byte for byte as
+    ``<artifacts_dir>/klt-measure-stderr.log``; only a tail of it goes into an
+    error message (issue #10124, see :mod:`.pex_measure_stderr`).
     """
     argv = [*command, netlist_path]
     command_label = shlex.join(command)
@@ -190,16 +186,16 @@ def run_measure_command(
         ) from exc
 
     stdout: list[bytes] = []
-    stderr_lines: list[str] = []
+    stderr_chunks: list[bytes] = []
     readers = [
         threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
         threading.Thread(
-            target=_tee_stderr,
+            target=tee_stderr,
             args=(
                 proc.stderr,
                 side,
                 os.path.join(artifacts_dir, STDERR_LOG_NAME),
-                stderr_lines,
+                stderr_chunks,
             ),
             daemon=True,
         ),
@@ -222,7 +218,7 @@ def run_measure_command(
         proc.wait()
         raise
 
-    stderr = "".join(stderr_lines)
+    stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if proc.returncode != 0:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited "
@@ -273,51 +269,6 @@ def _read_all(stream: BinaryIO, chunks: list[bytes]) -> None:
         chunks.append(stream.read())
     finally:
         stream.close()
-
-
-def _tee_stderr(stream: BinaryIO, side: str, log_path: str, lines: list[str]) -> None:
-    """Forward the command's stderr as it arrives and keep a copy (a reader
-    thread's target).
-
-    Each line goes to :data:`sys.stderr` as ``[<side>] <line>`` and, as
-    written, to ``log_path``. A failing sink is dropped rather than allowed
-    to stop the draining, since a pipe nobody reads would block the command.
-    """
-    text = io.TextIOWrapper(stream, encoding="utf-8", errors="replace")
-    try:
-        log: TextIO | None = open(log_path, "w", encoding="utf-8")
-    except OSError as exc:
-        log = None
-        _append(
-            sys.stderr,
-            f"[{side}] klt pex: could not save this command's stderr to "
-            f"{log_path}: {exc}\n",
-        )
-    sink: TextIO | None = sys.stderr
-    try:
-        for line in text:
-            lines.append(line)
-            log = _append(log, line)
-            sink = _append(
-                sink,
-                f"[{side}] {line}" if line.endswith("\n") else f"[{side}] {line}\n",
-            )
-    finally:
-        text.close()
-        if log is not None:
-            log.close()
-
-
-def _append(sink: TextIO | None, chunk: str) -> TextIO | None:
-    """Write ``chunk`` straight through to ``sink``; ``None`` once it failed."""
-    if sink is None:
-        return None
-    try:
-        sink.write(chunk)
-        sink.flush()
-    except (OSError, ValueError):
-        return None
-    return sink
 
 
 def _as_text(raw: bytes) -> str:
