@@ -29,13 +29,15 @@ from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
 )
-from klayout_tools.functional_verification_sdf import _scan_sdf_diagnostics
 from klayout_tools.functional_verification_sdf_cond_twin import (
     SDF_COND_UNSUPPORTED_REASONS,
     SDF_WARN_VVP_ARG,
     _reject_twinless_cond_arcs,
     _sdf_cond_entries,
     _sdf_cond_twinless,
+)
+from klayout_tools.functional_verification_sdf_diagnostics import (
+    _scan_sdf_diagnostics,
 )
 from klayout_tools.functional_verification_sdf_pipeline import verify_sdf_diagnostics
 

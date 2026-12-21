@@ -1890,7 +1890,10 @@ surface. Instead, `em-limits` scans every `libs_ref` entry that ships a
 `techlef/` subdirectory at all, independent of naming convention. A library
 with no `techlef/` directory (primitive-device, I/O-pad, hard-macro IP
 libraries — verified against real sky130/gf180mcu installs) is naturally
-excluded: it has no tech LEF to parse.
+excluded: it has no tech LEF to parse. (`klt pdk stackup` alone also reads the
+corner-invariant `lef/*_tech.lef` that IHP-Open-PDK stages instead of a
+`techlef/` directory, issue #10062; this command deliberately does not, so an
+IHP install still reports an empty `sources` here.)
 
 ### Design choice: live-parsed, not a curated table
 
@@ -2067,6 +2070,16 @@ substrate: substrate (silicon), top at z = 0 um, bottom at z = -725 um, epsilon_
 The stack is emitted top-down in text (the way a cross-section is drawn) and
 **bottom-up (ascending z) in JSON**, which is the contract.
 
+IHP's epi-on-bulk wafer is the one layered substrate, so its text output adds
+one line per `substrate_layers` element after the homogeneous summary:
+
+```
+$ klt pdk stackup --pdk ihp-sg13g2 | grep substrate
+substrate: substrate (silicon), top at z = 0 um, bottom at z = -753.75 um, epsilon_r = 11.9, resistivity = 50 ohm*cm
+  substrate layer bulk (silicon): z = -753.75 .. -3.75 um, epsilon_r = 11.9, resistivity = 50 ohm*cm
+  substrate layer epi (silicon): z = -3.75 .. 0 um, epsilon_r = 11.9, resistivity = 20 ohm*cm
+```
+
 ### Curated vs. derived: why this is not a pure live parse
 
 `klt pdk em-limits` (above) is a pure live parse and deliberately owns no
@@ -2082,14 +2095,15 @@ per-unit-area/edge coefficients, which a field solver cannot consume as an
 | Field | Source |
 | --- | --- |
 | `conductors[].lef_thickness_um` | **Derived live** from the install's tech LEFs (`THICKNESS`) at the selected `--corner`. |
-| `conductors[].sheet_resistance_ohm_per_sq` | **Derived live** (`RESISTANCE RPERSQ`, routing layers). Corner-dependent — sky130's `met1` is 0.105/0.125/0.145 Ω/□ at min/nom/max. |
-| `conductors[].via_resistance_ohm` | **Derived live** (`RESISTANCE`, cut layers — ohms per cut, the only resistance a via layer states). |
-| `conductors[].conductivity_S_per_m` | **Derived**, `1 / (R_s · thickness)` against the *emitted* thickness, so a solver meshing the emitted geometry recovers the PDK's own `RESISTANCE RPERSQ` exactly. |
+| `conductors[].sheet_resistance_ohm_per_sq` | **Derived live** (`RESISTANCE RPERSQ`, routing layers). Corner-dependent — sky130's `met1` is 0.105/0.125/0.145 Ω/□ at min/nom/max. Where the tech LEF declares none, the family's **curated** published figure instead (`resistance_source: "curated"`, issue #10062). |
+| `conductors[].via_resistance_ohm` | **Derived live** (`RESISTANCE`, cut layers — ohms per cut, the only resistance a via layer states), else **curated** on the same terms. |
+| `conductors[].conductivity_S_per_m` | **Derived**, `1 / (R_s · thickness)` against the *emitted* thickness, from whichever sheet resistance was reported, so a solver meshing the emitted geometry recovers it exactly. |
 | `conductors[].z0_um`, `curated_thickness_um`, `gds_layer` | **Curated** — no tech LEF states an elevation. |
-| `dielectrics[]`, `substrate` | **Curated** — no tech LEF states a dielectric at all. |
+| `dielectrics[]`, `substrate`, `substrate_layers` | **Curated** — no tech LEF states a dielectric or a substrate at all. |
 
-Every curated value is transcribed from a file the open PDK itself ships, and
-`curated_source.references` names those files in the output. For sky130 they
+Every curated value is transcribed from a file the open PDK itself ships (or,
+for the predictive ASAP7, from its authors' published papers), and
+`curated_source.references` names those sources in the output. For sky130 they
 are open_pdks' own `libs.tech/magic/sky130A.tech` (its `height <types> <z0>
 <thickness>` stanza — the elevation table magic uses for 3D extraction — and
 its `defaultareacap` coefficients), `libs.tech/klayout/tech/xsect/sky130.xs`
@@ -2097,17 +2111,25 @@ its `defaultareacap` coefficients), `libs.tech/klayout/tech/xsect/sky130.xs`
 `libs.tech/klayout/tech/sky130A.map` (GDS layer/datatype). Nothing is NDA'd
 and nothing is guessed; the per-entry provenance, including the arithmetic
 corroborating ε_r = 3.9 against the same install's own area-capacitance
-coefficients, is documented on `_SKY130_STACKUP` in
+coefficients, is documented on the `_SKY130_STACKUP` table in
 `src/klayout_tools/pdk_stackup_sky130.py` and re-derived in
-`tests/test_pdk_stackup.py`. Where no open source states a value — the
-passivation nitride's ε_r, every dielectric's loss tangent — the field is
-`null`, never a guess.
+`tests/test_pdk_stackup.py` (each family's table lives in its own data-only
+module next to that arithmetic: `pdk_stackup_sky130.py`, `pdk_stackup_gf180mcu.py`,
+`pdk_stackup_ihp.py` and `pdk_stackup_asap7.py`).
+Where no open source states a value — sky130's passivation nitride ε_r, every
+dielectric's loss tangent, asap7's substrate doping — the field is `null`,
+never a guess.
 
 **An uncurated variant is an explicit error, not a partial stack** (exit
 `1`): a stackup missing its z axis is not a usable field-solver input, so
-`klt pdk stackup --pdk ihp-sg13g2` fails with a message naming which families
-*are* curated rather than emitting the electrical half alone. Curated today:
-`gf180mcu` (issue #1616) and `sky130`.
+`klt pdk stackup --pdk ihp130` (lambdapdk's `ihp130` — a different IHP
+process) fails with a message naming which families *are* curated rather than
+emitting the electrical half alone. Curated today (issue #10062 added the last
+three): `gf180mcu` (issue #1616), `sky130`, `asap7`, `sg13g2` and `sg13cmos5l`,
+each matched by variant prefix, so a future `sky130C`/`gf180mcuE` is covered
+without a code change. The IHP tables list both their install-directory
+spelling (`ihp-sg13g2`) and the bare family name the decks use (`sg13g2`),
+since neither is a prefix of the other.
 
 gf180mcu's curated table is a different stack shape, not a renumbered copy of
 sky130's: it has **no local-interconnect layer** (no `li1`/`mcon` equivalent —
@@ -2123,8 +2145,63 @@ gf180mcu-specific published source — the per-entry provenance note on
 sky130's 3.9 — corroborated the same way, against each variant's own
 `libs.tech/magic/<variant>.tech` `defaultareacap` coefficients (the first,
 unconditioned "Nominal capacitances" `variants ()` block) — because gf180mcu
-is a different, older process node with a different BEOL, not because 3.9
-was assumed to transfer.
+is a different, older process node with a different BEOL, not because 3.9 was
+assumed to transfer.
+
+**IHP `sg13g2` / `sg13cmos5l`** (issue #10062) are transcribed from one
+pinned upstream, IHP-Open-PDK `v.0.4.0` (`266cbed6`, Apache-2.0), and every
+number is stated there more than once: the process specifications' "Layer
+Thickness Values" tables give the elevations (`TILD0` 640 nm, `TMET1` 420 nm,
+`TILD1`–`TILD4` 540 nm, `TMET2`–`TMET5` 490 nm, `TILDTM1` 850 nm, `TTM1`
+2 µm, `TILTM2` 2.8 µm, `TTM2` 3 µm, `TPASS1` 1.5 µm oxide + `TPASS2` 0.4 µm
+SiN), IHP's own KLayout XSection script `xsect/sg13g2_for_EM.xs` and its
+openEMS/Palace solver stackups repeat the same z axis, and the ITF files
+(`libs.tech/parasitics/itf/<process>_typ.itf`) carry the ε_r (4.1 on every
+oxide, 6.6 on the nitride passivation), the sheet and per-via resistances, and
+dielectric thicknesses that equal each embedded conductor plus the gap above
+it — the arithmetic that shows they describe one stack. `sg13cmos5l` is the
+CMOS-only variant: the same levels up to `Metal4`, then `TopVia1` straight to
+`TopMetal1` (no `Metal5`, `Via4`, `TopVia2` or `TopMetal2`). Conductors keep
+the tech LEF's own spelling (`Metal1` … `TopMetal2`), the first conductor is
+`Metal1` (no contact level), and unlike sky130 the passivation's ε_r is
+published (6.6, not `null`). IHP is also the first family whose wafer is
+layered: see "`substrate_layers`" below.
+
+**ASAP7** (issue #10062) is a *predictive* PDK whose BEOL is stated by its
+authors' papers rather than an install file: the MEJ paper shipped in
+`asap7_pdk_r1p7` gives the 2:1 metal aspect ratio and the Table 1 widths
+(M1–M3 18 nm, M4–M5 24 nm, M6–M7 32 nm, M8–M9 40 nm, so 36 / 48 / 64 / 80 nm
+thick), ISQED 2017 Table II the 1.1× isolator heights, the low-k ILD
+ε_r = 2.9 and the sheet/via resistances (1.20 / 0.77 / 0.50 / 0.36 Ω/□;
+17.2 / 11.8 / 8.2 / 6.3 Ω, the latter corroborated exactly by OpenROAD's
+`setRC.tcl`), and the PDK layer map the GDS layers. Its 1× tech LEF is pure
+geometry, so **every** reported asap7 number is curated and each conductor's
+`resistance_source` is `curated`. Where no open source states a quantity it is
+`null`, never a guess: the substrate doping (`resistivity_ohm_cm`), the wafer
+thickness (`z0_um`) and the PMD/MOL height under M1 — which is why asap7's
+`z = 0` is the *bottom of M1*, the lowest published interface, not the silicon
+surface. `V9` and `Pad` are not emitted (no published width for either), and
+the top slab stops at M9's top (no published passivation over it).
+
+### `substrate_layers`: a layered wafer, additively (issue #10062)
+
+`substrate` is unchanged and stays the single homogeneous block every existing
+reader consumes. `substrate_layers` is the additive bottom-to-top view of the
+same wafer, one element per physical layer, with the same field set as
+`substrate`: for a uniform bulk (sky130, gf180mcu, asap7) it is exactly
+`[substrate]`; for IHP it is two contiguous elements sharing a boundary at
+z = −3.75 µm — `bulk` (−753.75 … −3.75 µm, 50 Ω·cm) and `epi` (−3.75 … 0 µm,
+20 Ω·cm), each with ε_r = 11.9, exactly as IHP's process specification draws
+the wafer and as its openEMS/Palace stackups model it (`Substrate`
+Conductivity 2.0 S/m, `EPI` 5.0 S/m, `EPI` dielectric 3.75 µm). The legacy
+IHP `substrate` carries the **bulk** figure (IHP's own "Substrate Resistivity
+RSBLK", target 50 Ω·cm) over the whole interval, because a consumer that must
+treat the wafer as one homogeneous half-space — `klt extract`'s
+spreading-resistance estimate — is dominated by the bulk for every current
+path longer than the epi is thick; the epi's 20 Ω·cm exists only in
+`substrate_layers`. A layered solver consumes `substrate_layers` directly
+(that is the `klt mom` work tracked in #10058); nothing that reads `substrate`
+has to change.
 
 ### Variant resolution: a family is not one stack
 
@@ -2139,6 +2216,10 @@ family, because same-family variants do not share a BEOL (issue #10063):
 | `gf180mcuB` | **4** metals (`met1`–`met4`); top slab `ild5` ends at 5.23 µm | `gf180mcuB.tech`, lines 3118–3124 |
 | `gf180mcuC` | 5 metals, `met5` 1.0025 µm | `gf180mcuC.tech`, lines 3279–3287 |
 | `gf180mcuD` | 5 metals, `met5` 1.0025 µm (same stanza as C) | `gf180mcuD.tech`, lines 3279–3287 |
+
+IHP's `sg13g2` and `sg13cmos5l` tables also resolve their exact
+`ihp-sg13g2` and `ihp-sg13cmos5l` install names, and ASAP7 resolves
+`asap7` directly.
 
 `sky130A` and `gf180mcuD` are each their **family's default table**. Any
 other same-family name resolves to it, with a `warnings` entry saying so
@@ -2196,8 +2277,9 @@ is live-derived, and a real sky130B install states `RESISTANCE 4.50` in its
 `--corner` (default `nom`) selects which parasitic corner's tech LEFs the
 live-derived fields are read from; `available_corners` reports every corner
 the install actually ships. A corner no tech LEF provides is **not** an error
-— the curated geometry is still emitted, the derived fields are `null`, and a
-warning names the available corners.
+— the curated geometry is still emitted, the electrical fields use the
+curated resistance where available (otherwise `null`), and a warning
+names the available corners.
 
 `--thickness` selects which of two published film thicknesses drives the
 emitted geometry (`thickness_um`, and therefore `z1_um`). open_pdks states
@@ -2272,6 +2354,18 @@ the field.
     "loss_tangent": null,
     "source": "permittivity: relative permittivity of crystalline silicon at 300 K …"
   },
+  "substrate_layers": [
+    {
+      "name": "substrate",
+      "material": "silicon",
+      "z0_um": -725.0,
+      "z1_um": 0.0,
+      "resistivity_ohm_cm": 10.0,
+      "permittivity": 11.9,
+      "loss_tangent": null,
+      "source": "permittivity: relative permittivity of crystalline silicon at 300 K …"
+    }
+  ],
   "conductors": [
     {
       "name": "met1",
@@ -2287,6 +2381,7 @@ the field.
       "lef_thickness_um": 0.35,
       "sheet_resistance_ohm_per_sq": 0.125,
       "via_resistance_ohm": null,
+      "resistance_source": "tech-lef",
       "conductivity_S_per_m": 22222222.22,
       "agrees": {
         "thickness_um": true,
@@ -2321,23 +2416,25 @@ the field.
 | `available_corners` | array of string | Every corner suffix found across the install's tech LEFs, sorted. |
 | `curated_source` | object | `{description, references}` — the published, open sources the curated fields were transcribed from, for the resolved variant (or for the family default when the variant has no table of its own — `warnings` says which). |
 | `sources` | array of object | `{cell_library, corner, tech_lef}` per tech LEF actually parsed (same shape as `em-limits`). Empty when the install ships none. |
-| `substrate` | object | `{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`. `z1_um` is the elevation origin (`0.0`). `z0_um` is the nominal *physical* wafer thickness (negative, below the origin; SEMI M1 200 mm, -725 um). It is **not** an effective depth for spreading-resistance calculations: treat it as an upper bound and choose an effective depth yourself — an open modeling question the `source` string documents explicitly rather than resolving (issue #2560). |
-| `substrate.resistivity_ohm_cm` | float | Bulk resistivity in Ω·cm. No open sky130/gf180mcu source publishes a doping/resistivity figure, so this is a labeled textbook-typical value for a lightly-doped p-type CMOS substrate (for sky130, the lightly-doped p-epi layer, not the heavily-doped P+ handle wafer that makes up most of the `z0_um` depth), not a process-specific measurement — see `source` for the full caveat (issue #2560). |
+| `substrate` | object | `{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`. Unchanged since issue #2560 and still the block every existing reader consumes. `z1_um` is the elevation origin (`0.0`). `z0_um` is the nominal *physical* wafer thickness (negative, below the origin; SEMI M1 200 mm, -725 um for sky130/gf180mcu; IHP's own published 750 um bulk + 3.75 um epi = -753.75; `null` for asap7, which publishes none). It is **not** an effective depth for spreading-resistance calculations: treat it as an upper bound and choose an effective depth yourself — an open modeling question the `source` string documents explicitly rather than resolving (issue #2560). For asap7 the origin is the *bottom of M1*, not the silicon surface: the PMD/MOL height between them is unpublished, and the `source` says so. |
+| `substrate.resistivity_ohm_cm` | float \| null | Bulk resistivity in Ω·cm. No open sky130/gf180mcu source publishes a doping/resistivity figure, so for them this is a labeled textbook-typical value for a lightly-doped p-type CMOS substrate (for sky130, the lightly-doped p-epi layer, not the heavily-doped P+ handle wafer that makes up most of the `z0_um` depth), not a process-specific measurement — see `source` for the full caveat (issue #2560). For IHP it is the published bulk figure, 50 (`RSBLK` target); the 20 Ω·cm epi is reported only in `substrate_layers`. For asap7 it is `null`: no open source states a doping, and no typical value is substituted. |
+| `substrate_layers` | array of object | **Additive** (issue #10062): the same wafer bottom-to-top, one element per physical layer, each with exactly the `substrate` field set (`{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`). Always present: `[substrate]` for a uniform bulk (sky130, gf180mcu, asap7); two contiguous elements for IHP — `bulk` (-753.75 … -3.75 um, 50 Ω·cm) and `epi` (-3.75 … 0 um, 20 Ω·cm), ε_r 11.9 — sharing their boundary at the bulk–epi interface and together spanning exactly the `substrate` interval. It is PDK report data for the layered `klt mom` substrate solver tracked in #10058 ([`mom.md`](mom.md#deriving-a-stackup-from-an-installed-pdk)); the MVP solver does not read it yet. |
 | `conductors` | array of object | Every conductor/via level, **ascending z**. |
 | `conductors[].kind` | string | `"conductor"` (routing metal) or `"via"` (cut layer). |
 | `conductors[].gds_layer` | string \| null | `"<layer>/<datatype>"` — the GDS layer this level's shapes live on, so the entry can be turned straight into a [`klt mom`](mom.md#spec-file) `stackup[]` entry. |
 | `conductors[].z0_um`, `z1_um`, `thickness_um` | float | The emitted geometry. `z1_um == z0_um + thickness_um` always. |
 | `conductors[].thickness_source` | string | Which reading `thickness_um` used for **this** layer (`"curated"` \| `"tech-lef"`). |
 | `conductors[].curated_thickness_um`, `lef_thickness_um` | float \| null | The two published readings. `lef_thickness_um` is `null` when no tech LEF at the selected corner declares one (always the case for cut layers). |
-| `conductors[].sheet_resistance_ohm_per_sq` | float \| null | Live-derived `RESISTANCE RPERSQ`. `null` on cut layers and when no tech LEF was read. |
-| `conductors[].via_resistance_ohm` | float \| null | Live-derived per-cut `RESISTANCE`. `null` on routing layers. |
-| `conductors[].conductivity_S_per_m` | float \| null | `1 / (R_s · thickness_um · 1e-6)`. `null` whenever `sheet_resistance_ohm_per_sq` is. Spelled the same way [`klt mom`](mom.md#spec-file)'s `conductivity_S_per_m` is, deliberately. |
+| `conductors[].sheet_resistance_ohm_per_sq` | float \| null | Live-derived `RESISTANCE RPERSQ` when the tech LEF declares it; otherwise the curated published figure where the family's table states one (IHP's ITF, asap7's ISQED Table II — issue #10062). `null` on cut layers and where neither source states one (sky130/gf180mcu without a tech LEF). `resistance_source` says which. |
+| `conductors[].via_resistance_ohm` | float \| null | Live-derived per-cut `RESISTANCE`, else the curated published per-via figure on the same terms. `null` on routing layers and where neither source states one. |
+| `conductors[].resistance_source` | string \| null | **Additive** (issue #10062): `"tech-lef"` when the install's tech LEF declared the resistance (it always wins when it does); `"curated"` when it did not and the curated table reports the upstream PDK's own published figure instead — every asap7 conductor, since its 1× tech LEF is pure geometry — with a warning naming each reported value; `null` when neither states one. |
+| `conductors[].conductivity_S_per_m` | float \| null | `1 / (R_s · thickness_um · 1e-6)`, from whichever `sheet_resistance_ohm_per_sq` was reported. `null` whenever `sheet_resistance_ohm_per_sq` is. Spelled the same way [`klt mom`](mom.md#spec-file)'s `conductivity_S_per_m` is, deliberately. |
 | `conductors[].agrees` | object | `{thickness_um, sheet_resistance_ohm_per_sq, via_resistance_ohm}`, each `true`/`false`/`null` — whether every tech LEF at this corner that declared the field agreed. `null` means no source declared it. On a disagreement the **more resistive** reading is reported (min thickness, max resistance) and a warning is emitted, so a disagreement never silently flatters the electrical model. |
-| `dielectrics` | array of object | A contiguous z partition from the substrate surface to the top of the passivation, **ascending z**. Conductors are *embedded in* these slabs — the slab states what fills the space laterally between wires on that level, not only between levels. |
+| `dielectrics` | array of object | A contiguous z partition from the table's elevation origin to the top of the stack, **ascending z**. Conductors are *embedded in* these slabs — the slab states what fills the space laterally between wires on that level, not only between levels. |
 | `dielectrics[].permittivity` | float \| null | Relative permittivity (ε_r). `null` where no open PDK source states one. |
-| `dielectrics[].loss_tangent` | float \| null | Always `null` today: no sky130 loss tangent is published in any open, non-NDA source. |
+| `dielectrics[].loss_tangent` | float \| null | Always `null` today: no curated family's open sources publish a dielectric loss tangent (the `DielectricLossTangent="0"` of IHP's solver stackups is the solver's lossless-material default, not a characterization). |
 | `dielectrics[].note` | string \| null | A caveat about this slab's model where one applies (e.g. sky130's passivation is deposited conformally over the top metal, so treating the whole level as one uniform slab is an approximation). |
-| `warnings` | array of string | Non-fatal findings: family-default fallback (the resolved variant has no table of its own), curated/tech-LEF thickness disagreement, cross-library disagreement, no tech LEF found, requested corner not shipped. Never affects the exit code. |
+| `warnings` | array of string | Non-fatal findings: family-default fallback (the resolved variant has no table of its own), curated/tech-LEF thickness disagreement, cross-library disagreement, curated resistance used, no tech LEF found, requested corner not shipped. Never affects the exit code. |
 
 ### Scope: BEOL only
 
@@ -2353,6 +2450,15 @@ them into one coordinate system would emit a stack that is *wrong* rather
 than merely incomplete. sky130's redistribution layer (magic `mrdl`) is
 likewise omitted — it appears in neither the tech LEFs nor `sky130A.map`, so
 neither its electrical model nor its GDS layer could be stated.
+
+IHP's tables start at `Metal1` the same way gf180mcu's do (the `Cont`,
+`GatPoly` and `Activ` levels are FEOL and are not emitted; the MIM capacitor
+inside the `TopVia1` level is below what one slab per level can resolve), and
+their `z = 0` is the silicon surface, the origin of IHP's own EM cross-sections.
+asap7's `z = 0` is the exception to "a substrate reference plane at `z = 0`":
+it is the bottom of M1, because no open ASAP7 source states the PMD/MOL height
+between the silicon surface and M1. Its elevations are therefore exact relative
+to one another and unquantified relative to the true surface.
 
 ## Library API
 
@@ -2423,11 +2529,11 @@ report = stackup(variant="sky130B")  # that variant's own geometry + its own LEF
 report = stackup()  # $PDK, else the first sorted variant at the first matching root
 
 try:
-    stackup(variant="ihp-sg13g2")
+    stackup(variant="ihp130")
 except PdkStackupError as exc:
-    ...  # "no curated stackup for PDK variant 'ihp-sg13g2' … Curated families: gf180mcu, sky130"
+    ...  # "no curated stackup for PDK variant 'ihp130' … Curated families: asap7, gf180mcu, sg13cmos5l, sg13g2, sky130"
 
-supported_families()  # ["gf180mcu", "sky130"]
+supported_families()  # ["asap7", "gf180mcu", "sg13cmos5l", "sg13g2", "sky130"]
 ```
 
 `stackup(variant, root)` resolves the install exactly as `find_pdk(variant,

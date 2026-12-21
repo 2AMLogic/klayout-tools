@@ -34,12 +34,21 @@ So this module layers two sources, and says per field which is which:
   enumeration (:func:`klayout_tools.pdk_em.discover_tech_lefs`) ``em_limits`` uses.
   These are **corner-dependent** in real installs (sky130's ``met1`` sheet resistance is
   0.105/0.125/0.145 Ω/□ at min/nom/max), hence the ``corner`` argument.
-- **Curated, checked in here** — ``z0_um``/``z1_um`` elevation and dielectric
-  ``permittivity``, which no tech LEF states. Each curated entry cites the
-  published, open, non-NDA'd source it was transcribed from (see
-  :data:`_SKY130_STACKUP`). The tables live beside their provenance in
-  :mod:`klayout_tools.pdk_stackup_sky130` and
-  :mod:`klayout_tools.pdk_stackup_gf180mcu`.
+- **Curated, checked in** — ``z0_um``/``z1_um`` elevation and dielectric
+  ``permittivity``, which no tech LEF states, plus the substrate. Each curated
+  entry cites the published, open, non-NDA'd source it was transcribed from.
+- **Curated, a fallback only** — resistance. Where the upstream PDK states a
+  sheet or per-via resistance but its tech LEF does not (asap7's 1x tech LEF
+  is pure geometry), the curated published value is reported instead and
+  ``conductors[].resistance_source`` says so; a tech LEF that declares the
+  field always wins.
+
+The curated tables are data-only modules, grouped by upstream PDK:
+:mod:`klayout_tools.pdk_stackup_sky130` and
+:mod:`klayout_tools.pdk_stackup_gf180mcu`,
+:mod:`klayout_tools.pdk_stackup_ihp` (sg13g2, sg13cmos5l) and
+:mod:`klayout_tools.pdk_stackup_asap7` (issue #10062). This module resolves those
+tables and assembles the report.
 
 Per-variant, not per-family (issue #10063)
 ------------------------------------------
@@ -48,7 +57,7 @@ A family prefix is not one stack. open_pdks builds ``sky130A`` and ``sky130B``
 with different BEOLs (``sky130B`` adds the ReRAM module, thickening ``via1`` from
 0.27 to 0.565 µm and lifting met2-met5 by 0.295 µm), and the four gf180mcu
 variants ship 3, 4, 5 and 5 routing metals. So the curated geometry is keyed by
-**resolved variant** first: :data:`_VARIANT_STACKUPS` maps each of the six curated
+**resolved variant** first: :data:`_VARIANT_STACKUPS` maps each of the six open_pdks
 variants to the table transcribed from that variant's own
 ``libs.tech/magic/<variant>.tech``. A same-family name with no table of its own -- an
 install literally named ``sky130`` or ``gf180mcu``, or a future ``sky130C`` -- falls
@@ -56,7 +65,8 @@ back to the family's default table (:data:`_STACKUPS`: ``sky130A``'s and
 ``gf180mcuD``'s geometry), exactly as every variant was resolved before, and the
 report says so in ``warnings``. The family level is kept for
 :func:`supported_families`, the uncurated-family error message and :func:`substrate`,
-which is the same for every variant of a family.
+which is the same for every variant of a family. IHP and ASAP7 tables
+cover their published process names and documented install spellings.
 
 An install whose family has no curated table entry raises
 :class:`PdkStackupError` rather than emitting a partial stack — a stackup with no z
@@ -65,19 +75,19 @@ axis is not a usable field-solver input, and emitting one silently would be wors
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
-from ._text import read_text as _read_text
-from .lef_header import parse_lef_header
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_em import discover_tech_lefs
+from .pdk_stackup_asap7 import ASAP7_STACKUP
+from .pdk_stackup_conductors import resolve_conductors
 from .pdk_stackup_gf180mcu import (
     _GF180MCU_STACKUP,
     _GF180MCUA_STACKUP,
     _GF180MCUB_STACKUP,
     _GF180MCUC_STACKUP,
 )
+from .pdk_stackup_ihp import SG13CMOS5L_STACKUP, SG13G2_STACKUP
 from .pdk_stackup_sky130 import _SKY130_STACKUP, _SKY130B_STACKUP
 
 __all__ = [
@@ -86,6 +96,7 @@ __all__ = [
     "DEFAULT_CORNER",
     "DEFAULT_THICKNESS_SOURCE",
     "THICKNESS_SOURCES",
+    "RESISTANCE_SOURCES",
     "supported_families",
     "stackup",
 ]
@@ -120,38 +131,30 @@ DEFAULT_THICKNESS_SOURCE = "curated"
 #: ``tests/test_pdk_stackup.py`` can re-derive it rather than trusting prose.
 VACUUM_PERMITTIVITY_AF_PER_UM = 8.8541878128
 
-#: Tolerance for calling two tech LEFs' values for the same field "equal".
-#: Same rationale as :data:`klayout_tools.pdk_em._EM_VALUE_ABS_TOL`.
-_VALUE_ABS_TOL = 1e-9
-
-#: Tolerance for "the curated stack thickness and the tech LEF's declared
-#: ``THICKNESS`` agree". Deliberately loose (1 nm) -- these are two different
-#: published numbers for the same physical film (sky130's ``met1`` is 0.36 um
-#: in open_pdks' magic tech file vs. 0.35 um in its tech LEFs), and the point
-#: of the check is to *surface* that spread as a warning, not to hide it.
-_THICKNESS_ABS_TOL = 1e-9
-
-# --------------------------------------------------------------------------- #
-# Curated data tables live beside their provenance, one module per family:
-# :mod:`klayout_tools.pdk_stackup_sky130` and
-# :mod:`klayout_tools.pdk_stackup_gf180mcu`. This module registers them and
-# owns every resolution and live-derivation rule.
-# --------------------------------------------------------------------------- #
+#: Accepted ``conductors[].resistance_source`` values (issue #10062).
+#: ``"tech-lef"``: the install's own tech LEF declared the field.
+#: ``"curated"``: no tech LEF at the requested corner did, and the curated
+#: table states the upstream PDK's own published figure instead -- asap7's
+#: 1x tech LEF is pure geometry, so every asap7 resistance is reported this
+#: way. ``None`` when neither source states one (sky130/gf180mcu without a
+#: tech LEF: their open sources publish no resistance outside the LEF).
+RESISTANCE_SOURCES = ("tech-lef", "curated")
 
 #: Every curated family, keyed by family name, with the table that an
 #: install named exactly after the family and any other same-family variant
 #: without a table of its own resolve to. Adding a family is a pure data
 #: change plus its own provenance block -- no logic below is family-specific.
 _STACKUPS: dict[str, dict[str, Any]] = {
+    "asap7": ASAP7_STACKUP,
     "gf180mcu": _GF180MCU_STACKUP,
+    "sg13cmos5l": SG13CMOS5L_STACKUP,
+    "sg13g2": SG13G2_STACKUP,
     "sky130": _SKY130_STACKUP,
 }
 
 #: Every table with a specific resolved variant's own geometry, keyed by
-#: case-folded variant name (issue #10063). Built from each table's own
-#: ``variant`` -- the one place a curated variant is declared -- so adding a
-#: variant is its table plus its provenance block, and
-#: :func:`_resolve_table` needs no list of its own.
+#: case-folded variant name (issue #10063) and built from each open_pdks
+#: table's own ``variant``. IHP and ASAP7 names are registered below.
 _VARIANT_STACKUPS: dict[str, dict[str, Any]] = {
     table["variant"].lower(): table
     for table in (
@@ -163,6 +166,37 @@ _VARIANT_STACKUPS: dict[str, dict[str, Any]] = {
         _GF180MCU_STACKUP,
     )
 }
+
+# IHP's deck and install names and ASAP7's family name identify their own
+# curated geometry. Other prefixed names still use the family fallback.
+_VARIANT_STACKUPS.update(
+    {
+        name: table
+        for table in (ASAP7_STACKUP, SG13G2_STACKUP, SG13CMOS5L_STACKUP)
+        for name in table["variant_prefixes"]
+    }
+)
+
+
+def _substrate_layers(table: dict[str, Any]) -> list[dict[str, Any]]:
+    """The substrate bottom-to-top, one element per physical layer: the
+    table's own ``substrate_layers`` where the wafer is layered (IHP's 3.75
+    um epi on its bulk), else the legacy uniform ``substrate`` entry itself
+    (issue #10062). The legacy ``substrate`` block is left untouched; this
+    array is the additive view a layered solver consumes."""
+    return [
+        dict(layer) for layer in table.get("substrate_layers", (table["substrate"],))
+    ]
+
+
+def _fallback_warning(table: dict[str, Any], head: str) -> str:
+    """``head`` plus the tail stating what falling back to the curated table
+    does for this family. Conductivity is derived from a sheet resistance, so
+    it survives the fallback only where the table carries a curated one."""
+    tail = "thickness and resistance fall back to the curated table"
+    if not table.get("curated_resistance"):
+        tail += " and conductivity is unavailable"
+    return f"{head}: {tail}"
 
 
 class PdkStackupError(Exception):
@@ -188,10 +222,12 @@ def _resolve_family(variant: str) -> dict[str, Any]:
     variant list so a same-family name without a table of its own (a future
     ``sky130C``, an install literally named ``gf180mcu``) is still covered
     by that family's default table without a code change, while a genuinely
-    different process (``ihp-sg13g2``) still fails loudly. It is the
+    different process (``ihp130``) still fails loudly. It is the
     *fallback* behind :func:`_resolve_table`: a variant with its own table
     (``sky130B``, ``gf180mcuA``) must never reach it, because a family
     prefix is not one stack (issue #10063).
+    IHP tables list both the install-directory spelling (``ihp-sg13g2``)
+    and the bare family name (``sg13g2``).
     """
     lowered = variant.lower()
     for table in _STACKUPS.values():
@@ -209,8 +245,8 @@ def _resolve_family(variant: str) -> dict[str, Any]:
 def _resolve_table(variant: str) -> dict[str, Any]:
     """Map a resolved variant name to the curated table that covers it.
 
-    A variant with a table transcribed from its own files (the six entries
-    of :data:`_VARIANT_STACKUPS`, matched case-folded) gets that table;
+    A variant with a table transcribed from its own sources (entries of
+    :data:`_VARIANT_STACKUPS`, matched case-folded) gets that table;
     every other name falls back to its family's default table through
     :func:`_resolve_family`. The caller tells the two apart with
     :func:`_variant_table`, so the fallback is reported, never silent.
@@ -245,79 +281,6 @@ def substrate(variant: str) -> dict[str, Any]:
     """
     table = _resolve_table(variant)
     return {"family": table["family"], **table["substrate"]}
-
-
-def _measure_tech_lefs(
-    sources: list[dict[str, str]],
-) -> dict[str, list[dict[str, Any]]]:
-    """Parse every tech LEF in ``sources``, keyed by LEF layer name.
-
-    Each value is one entry per source that declared the layer, carrying the
-    live-derived fields this module reports: ``thickness_um``,
-    ``resistance_rpersq`` (routing layers) and ``resistance_ohms`` (per cut,
-    via layers).
-    """
-    measured: dict[str, list[dict[str, Any]]] = {}
-    for source in sources:
-        text = _read_text(source["tech_lef"])
-        if text is None:
-            continue
-        for layer in parse_lef_header(text)["layers"]:
-            measured.setdefault(layer["name"], []).append(
-                {
-                    "cell_library": source["cell_library"],
-                    "corner": source["corner"],
-                    "tech_lef": source["tech_lef"],
-                    "thickness_um": layer["thickness_um"],
-                    "resistance_rpersq": layer["resistance_rpersq"],
-                    "resistance_ohms": layer["resistance_ohms"],
-                }
-            )
-    return measured
-
-
-def _reduce(
-    entries: list[dict[str, Any]], field: str, *, pick: str
-) -> tuple[float | None, bool | None]:
-    """Reduce one live-derived field across every tech LEF that declared it.
-
-    Returns ``(value, agrees)``. ``agrees`` is ``None`` when no source
-    declared the field at all, ``True`` when every source that did agrees
-    within :data:`_VALUE_ABS_TOL`, else ``False``.
-
-    When sources within one corner disagree, ``pick`` selects the **more
-    resistive** (pessimistic) reading, so a disagreement never silently
-    flatters the resulting electrical model: ``"min"`` for a thickness (a
-    thinner film is more resistive), ``"max"`` for a resistance. This mirrors
-    :func:`klayout_tools.pdk_em._summarize_em_field`'s ``conservative`` pick,
-    which likewise resolves cross-library disagreement in the safe direction
-    rather than by file ordering. The disagreement itself is always reported
-    (``agrees``, plus a top-level warning), never only papered over.
-    """
-    present = [entry[field] for entry in entries if entry[field] is not None]
-    if not present:
-        return None, None
-    agrees = all(
-        math.isclose(value, present[0], abs_tol=_VALUE_ABS_TOL) for value in present
-    )
-    return (min(present) if pick == "min" else max(present)), agrees
-
-
-def _conductivity(
-    sheet_resistance_ohm_per_sq: float | None, thickness_um: float | None
-) -> float | None:
-    """Bulk conductivity in S/m from a sheet resistance and the **emitted**
-    thickness: ``sigma = 1 / (R_s * t)``.
-
-    Deliberately paired with the ``thickness_um`` this command emits (not with
-    the tech LEF's own declared thickness, when the two differ): a field
-    solver meshes the emitted geometry, so pairing sigma with the emitted
-    thickness is what makes the solved sheet resistance reproduce the PDK's
-    own ``RESISTANCE RPERSQ``. ``None`` when either input is missing or zero.
-    """
-    if not sheet_resistance_ohm_per_sq or not thickness_um:
-        return None
-    return 1.0 / (sheet_resistance_ohm_per_sq * thickness_um * 1e-6)
 
 
 def stackup(
@@ -363,13 +326,20 @@ def stackup(
                 "name", "material", "z0_um", "z1_um", "resistivity_ohm_cm",
                 "permittivity", "loss_tangent", "source"
             },
+            "substrate_layers": [
+                {
+                    "name", "material", "z0_um", "z1_um", "resistivity_ohm_cm",
+                    "permittivity", "loss_tangent", "source"
+                },
+                ...  # bottom-to-top; one element per physical layer
+            ],
             "conductors": [
                 {
                     "name", "kind", "material", "lef_layer", "gds_layer",
                     "z0_um", "z1_um", "thickness_um", "thickness_source",
                     "curated_thickness_um", "lef_thickness_um",
                     "sheet_resistance_ohm_per_sq", "via_resistance_ohm",
-                    "conductivity_S_per_m", "agrees"
+                    "resistance_source", "conductivity_S_per_m", "agrees"
                 },
                 ...
             ],
@@ -381,11 +351,20 @@ def stackup(
             "warnings": [str, ...],
         }
 
-    ``conductors``/``dielectrics`` are both emitted in ascending-z order, and
-    ``dielectrics`` is a contiguous partition of z from the substrate surface
-    (``z0_um == 0``) to the top of the stack -- the passivation for sky130,
-    the variant's top metal for gf180mcu -- with conductors embedded inside
-    those slabs (see :data:`_SKY130_STACKUP`).
+    ``conductors``/``dielectrics``/``substrate_layers`` are all emitted in
+    ascending-z order, and ``dielectrics`` is a contiguous partition of z
+    from the table's elevation origin (``z0_um == 0``) to the top of the
+    stack, with conductors embedded inside those slabs (see
+    :data:`_SKY130_STACKUP`).
+
+    ``substrate`` is the legacy single homogeneous block, unchanged (issue
+    #10062: its fields are a JSON contract). ``substrate_layers`` is the
+    additive bottom-to-top view of the same wafer -- the one element
+    ``substrate`` itself for a uniform bulk (sky130, gf180mcu, asap7), two
+    contiguous elements sharing a boundary at the bulk-epi interface for
+    IHP's 3.75 um epi on a 50 ohm-cm bulk -- so a layered solver can consume
+    the epi-over-bulk structure without every existing ``substrate`` reader
+    changing.
 
     ``thickness`` selects which of the two published film thicknesses drives
     the emitted geometry (``thickness_um`` and therefore ``z1_um``) --
@@ -398,6 +377,14 @@ def stackup(
     actually used -- requesting ``"tech-lef"`` for a layer no tech LEF
     declares a ``THICKNESS`` for falls back to ``"curated"`` rather than
     emitting a null-thickness layer.
+
+    ``sheet_resistance_ohm_per_sq``/``via_resistance_ohm``/``conductivity_S_per_m``
+    come from the tech LEF whenever it declares them (``resistance_source``
+    ``"tech-lef"``); where it declares nothing and the curated table states
+    the upstream PDK's own published figure, that is reported instead
+    (``"curated"``, with a warning) and the conductivity is derived from it;
+    where neither states one the fields are ``null`` (``resistance_source``
+    ``null``) -- see :data:`RESISTANCE_SOURCES`.
 
     Raises :class:`PdkNotFoundError` when no install resolves,
     :class:`PdkStackupError` when one resolves but its family has no curated
@@ -412,7 +399,13 @@ def stackup(
     table = _resolve_table(info["variant"])
 
     libs_ref = info["assets"]["libs_ref"]
-    all_sources = discover_tech_lefs(libs_ref) if libs_ref is not None else []
+    # IHP stages one corner-invariant tech LEF under `<lib>/lef/` with no
+    # `techlef/` directory at all; `em_limits` deliberately still skips it.
+    all_sources = (
+        discover_tech_lefs(libs_ref, include_lef_dir=True)
+        if libs_ref is not None
+        else []
+    )
     available_corners = sorted({source["corner"] for source in all_sources})
     sources = [source for source in all_sources if source["corner"] == corner]
 
@@ -426,82 +419,20 @@ def stackup(
         )
     if not all_sources:
         warnings.append(
-            "no tech LEF found under this install's libs.ref: thickness and"
-            " resistance fall back to the curated table and conductivity is"
-            " unavailable"
+            _fallback_warning(table, "no tech LEF found under this install's libs.ref")
         )
     elif not sources:
         warnings.append(
-            f"no tech LEF for corner '{corner}' (available:"
-            f" {', '.join(available_corners)}): thickness and resistance fall"
-            f" back to the curated table and conductivity is unavailable"
-        )
-
-    measured = _measure_tech_lefs(sources)
-
-    conductors: list[dict[str, Any]] = []
-    for name, kind, lef_layer, gds_layer, material, z0, curated_t in table[
-        "conductors"
-    ]:
-        entries = measured.get(lef_layer, []) if lef_layer else []
-        lef_thickness, thickness_agrees = _reduce(entries, "thickness_um", pick="min")
-        sheet_resistance, resistance_agrees = _reduce(
-            entries, "resistance_rpersq", pick="max"
-        )
-        via_resistance, via_agrees = _reduce(entries, "resistance_ohms", pick="max")
-
-        if thickness == "tech-lef" and lef_thickness is not None:
-            effective_t, thickness_source = lef_thickness, "tech-lef"
-        else:
-            effective_t, thickness_source = curated_t, "curated"
-
-        if lef_thickness is not None and not math.isclose(
-            lef_thickness, curated_t, abs_tol=_THICKNESS_ABS_TOL
-        ):
-            warnings.append(
-                f"{name}: tech LEF THICKNESS {lef_thickness:g} um differs from"
-                f" the curated stack thickness {curated_t:g} um"
-                + (
-                    "; z1_um follows the tech LEF, so this level is not flush"
-                    " with the next curated z0_um"
-                    if thickness_source == "tech-lef"
-                    else "; z1_um follows the curated (gap-free) value"
-                )
+            _fallback_warning(
+                table,
+                f"no tech LEF for corner '{corner}' (available:"
+                f" {', '.join(available_corners)})",
             )
-        for field, agrees in (
-            ("THICKNESS", thickness_agrees),
-            ("RESISTANCE RPERSQ", resistance_agrees),
-            ("RESISTANCE", via_agrees),
-        ):
-            if agrees is False:
-                warnings.append(
-                    f"{name}: tech LEFs at corner '{corner}' disagree on"
-                    f" {field}; the more resistive value is reported"
-                )
-
-        conductors.append(
-            {
-                "name": name,
-                "kind": kind,
-                "material": material,
-                "lef_layer": lef_layer,
-                "gds_layer": gds_layer,
-                "z0_um": z0,
-                "z1_um": z0 + effective_t,
-                "thickness_um": effective_t,
-                "thickness_source": thickness_source,
-                "curated_thickness_um": curated_t,
-                "lef_thickness_um": lef_thickness,
-                "sheet_resistance_ohm_per_sq": sheet_resistance,
-                "via_resistance_ohm": via_resistance,
-                "conductivity_S_per_m": _conductivity(sheet_resistance, effective_t),
-                "agrees": {
-                    "thickness_um": thickness_agrees,
-                    "sheet_resistance_ohm_per_sq": resistance_agrees,
-                    "via_resistance_ohm": via_agrees,
-                },
-            }
         )
+
+    conductors = resolve_conductors(
+        table, sources, corner=corner, thickness=thickness, warnings=warnings
+    )
 
     dielectrics = [
         {
@@ -531,6 +462,7 @@ def stackup(
         },
         "sources": sources,
         "substrate": dict(table["substrate"]),
+        "substrate_layers": _substrate_layers(table),
         "conductors": conductors,
         "dielectrics": dielectrics,
         "warnings": warnings,
