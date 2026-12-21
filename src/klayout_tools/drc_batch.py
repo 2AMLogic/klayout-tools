@@ -318,7 +318,7 @@ def _with_partial(
     """``exc`` with the run's completed-rule findings attached, or ``exc``
     itself when there is nothing to recover: no rule had completed, or the
     engine is not the curated one (``klayout`` / ``both`` do not checkpoint).
-    No checkpoint at all gives :func:`_predating_runner`'s error instead. The
+    A timeout without a checkpoint may get :func:`_predating_runner`'s note. The
     artifact (:func:`drc_checkpoint.read_partial`) is written to
     :func:`_partial_path`; its path and a rule-count summary join
     ``error.details`` (``partial_report``, ``partial_rules``). A failure to
@@ -366,9 +366,10 @@ def _with_partial(
 
 
 def _predating_runner(exc: DrcBatchError, collected: str, job_id: str) -> DrcBatchError:
-    """``exc`` naming why a stopped run left no checkpoint -- the runner
-    image's klt predates it -- or ``exc`` itself when that is not the reason
-    (the runner is current, or its version did not come back)."""
+    """Add the missing-checkpoint explanation only to a timeout from a runner
+    known to predate the checkpoint. Return the original error otherwise."""
+    if exc.code != _batch_common.BATCH_JOB_TIMEOUT_CODE:
+        return exc
     runner = sim_batch.read_runner_identity(collected).get("runner_klt_version")
     if not drc_checkpoint.runner_predates(runner):
         return exc

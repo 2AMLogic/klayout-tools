@@ -50,6 +50,9 @@ def _records(path: Path) -> list[dict]:
     [
         ("0.10.0", True),
         ("0.9.2", True),
+        ("0.10.1", True),
+        ("0.10.2", False),
+        ("0.10.2.dev1", False),
         ("0.10.3", False),
         ("0.10.10.dev67+g7d8ee69283f6", False),
         ("1.0.0", False),

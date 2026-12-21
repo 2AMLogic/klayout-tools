@@ -51,10 +51,10 @@ CHECKPOINT_SCHEMA = "klt.drc.checkpoint/1"
 PARTIAL_SCHEMA = "klt.drc.partial/1"
 
 #: The first klt release whose runner writes the checkpoint (#9786 landed
-#: after 0.10.0 and first shipped in 0.10.3). The *runner* writes it, so a
+#: after 0.10.1 and first shipped in 0.10.2). The *runner* writes it, so a
 #: batch image pinned below this release leaves none, whatever the client's
 #: version: the runner-version gate compares major.minor only.
-CHECKPOINT_MIN_RELEASE = (0, 10, 3)
+CHECKPOINT_MIN_RELEASE = (0, 10, 2)
 
 _RELEASE = re.compile(r"\s*(\d+)\.(\d+)\.(\d+)")
 

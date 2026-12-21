@@ -785,17 +785,17 @@ checkpoint becomes a `klt.drc.partial/1` artifact:
   (`remote_state: timeout`, `remote_exit_code: 124`) whichever timer ended
   it: the fleet harness files the runner's exit 124 under its own `timeout`
   state. `error.partial_report_error` says why no artifact exists when one
-  was recovered but could not be written, or when the runner image predates
-  the checkpoint (below); the timeout is still reported.
+  was recovered but could not be written, or when a stopped run's runner
+  image predates the checkpoint (below).
 - **No rule finished yet** (the first rule is the slow one), or the engine is
   not `curated` (`klayout` and `both` write no checkpoint): nothing is
   recovered and the error is the plain timeout.
 - **The runner image predates the checkpoint.** The *runner* writes it, so a
-  batch image whose klt is older than 0.10.3 leaves none whatever the
+  batch image whose klt is older than 0.10.2 leaves none whatever the
   client's version (the runner-version gate compares major.minor only; the
   fleet's sim image was pinned at 0.10.0 on 2026-12-21). The error keeps the
   timeout and appends `no partial results: the batch runner (klt <version>)
-  predates the per-rule checkpoint (klt 0.10.3); update the runner image`,
+  predates the per-rule checkpoint (klt 0.10.2); update the runner image`,
   with the same text in `error.partial_report_error`.
 
 | Field | Meaning |

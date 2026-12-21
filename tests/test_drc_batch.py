@@ -63,7 +63,7 @@ class _ExecutingRunner(FakeS3BatchRunner):
     #: mid-run (issue #9786): the job fails with exit 124 and no report.
     killed_by: tuple[type[BaseException], ...] = ()
     #: What the runner's identity file reports, and whether its klt writes a
-    #: checkpoint at all (an image pinned below klt 0.10.3 writes none).
+    #: checkpoint at all (an image pinned below klt 0.10.2 writes none).
     runner_version: str = CLIENT_VERSION
     checkpoint: bool = True
 

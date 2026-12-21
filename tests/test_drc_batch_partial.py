@@ -32,7 +32,8 @@ AFTER_FINDING = FINDING_RULE + 1
 IN_FINDING = FINDING_RULE
 #: A batch image pinned below the first release whose runner checkpoints.
 OLD_RUNNER = "0.10.0"
-CURRENT_RUNNER = ".".join(str(part) for part in drc_checkpoint.CHECKPOINT_MIN_RELEASE)
+#: The first release with the checkpoint, pinned independently of the gate.
+CURRENT_RUNNER = "0.10.2"
 
 
 class Killed(BaseException):
@@ -201,8 +202,26 @@ def test_a_runner_too_old_for_the_checkpoint_is_named(
     assert not {"partial_report", "partial_rules"} & set(error["error"])
     why = error["error"]["partial_report_error"]
     assert why == drc_checkpoint.predates_note(OLD_RUNNER)
-    assert f"klt {OLD_RUNNER}" in why and "update the runner image" in why
+    assert f"klt {OLD_RUNNER}" in why and f"klt {CURRENT_RUNNER}" in why
+    assert "update the runner image" in why
     assert error["error"]["message"].endswith(f"no partial results: {why}")
+
+
+def test_an_old_runner_failure_is_reported_without_the_checkpoint_note(
+    neg, fake, capsys, monkeypatch
+) -> None:
+    fake.runner_version, fake.checkpoint = OLD_RUNNER, False
+
+    def fail(rule, setup, state) -> None:
+        raise drc.DrcError("deck exploded")
+
+    monkeypatch.setattr(drc, "_evaluate_rule", fail)
+    rc, error = _run(capsys, _batch(neg))
+
+    assert rc == 1 and error["error"]["code"] == "batch_job_failed"
+    assert "deck exploded" in error["error"]["message"]
+    assert "partial_report_error" not in error["error"]
+    assert "update the runner image" not in error["error"]["message"]
 
 
 def test_without_output_the_partial_lands_in_the_temp_dir(
@@ -267,9 +286,9 @@ def test_only_the_curated_engine_is_recovered(tmp_path, engine) -> None:
     assert os.path.exists(enriched.details["partial_report"])
 
 
-@pytest.mark.parametrize("version", [OLD_RUNNER, "0.9.2"])
+@pytest.mark.parametrize("version", [OLD_RUNNER, "0.10.1", "0.9.2"])
 def test_no_checkpoint_from_an_older_runner_is_explained(tmp_path, version) -> None:
-    """The runner writes no checkpoint before klt 0.10.3: its collected
+    """The runner writes no checkpoint before klt 0.10.2: its collected
     identity is what tells that apart from a first rule still running."""
     collected = tmp_path / "outputs"
     collected.mkdir()
@@ -287,9 +306,18 @@ def test_no_checkpoint_from_an_older_runner_is_explained(tmp_path, version) -> N
     assert str(enriched).startswith("boom\nno partial results: the batch runner")
 
 
-@pytest.mark.parametrize("identity", [None, CURRENT_RUNNER, "not-a-version"])
-def test_no_checkpoint_from_a_current_or_unknown_runner_is_unexplained(
-    tmp_path, identity
+@pytest.mark.parametrize(
+    ("identity", "code"),
+    [
+        (None, "batch_job_timeout"),
+        (CURRENT_RUNNER, "batch_job_timeout"),
+        ("not-a-version", "batch_job_timeout"),
+        (OLD_RUNNER, "batch_job_failed"),
+        (OLD_RUNNER, "input_not_found"),
+    ],
+)
+def test_no_checkpoint_when_the_version_does_not_explain_the_error(
+    tmp_path, identity, code
 ) -> None:
     collected = tmp_path / "outputs"
     collected.mkdir()
@@ -297,7 +325,7 @@ def test_no_checkpoint_from_a_current_or_unknown_runner_is_unexplained(
         (collected / sim_batch.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
             json.dumps({"runner_klt_version": identity})
         )
-    exc = drc_batch.DrcBatchError("boom", code="batch_job_failed", job_id="j")
+    exc = drc_batch.DrcBatchError("boom", code=code, job_id="j")
     assert (
         drc_batch._with_partial(
             exc, str(collected), {"file": "x.gds"}, str(tmp_path), "j"
