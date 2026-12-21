@@ -52,6 +52,11 @@ scripts/
   _gf180_single_pin_checks.py     # its pure half: pinned reproducer inputs, 2x2-dbu marker scan, DEF single-pin reader, refusal parser
   _gf180_single_pin_verdict.py    # its acceptance verdict: the three boxes, the control's grade, the job's exit code
   _gf180_single_pin_job.py        # its job environment: the klt runner, the shipped wheel's venv, the ciel-provisioned gf180mcuD PDK, the CLI
+  sky130_sram_spef_live_bench.py  # Spot repo-script driver that benches the post_route_spef extraction of the #9312 shape before and after #9491 (#9372; record in docs/design/sky130-sram-spef-live-run.md)
+  _sky130_sram_spef_checks.py     # its pure half: the regenerated 120-cell + SRAM netlist and its request, the SPEF body comparison, wheel identity
+  _sky130_sram_spef_verdict.py    # its acceptance verdict: the before/after comparison and the job's exit code
+  _sky130_sram_spef_leg.py        # its in-venv leg: the real `klt place-and-route` in process, the pass's run_extract narrated and timed
+  _sky130_sram_spef_job.py        # its job environment: the process runner, the wheels' venvs, the PDK root, the evidence registry, the one-module wheel check
   aws/build-remote-sim-ami.sh    # build/publish the remote-sim AMI (see docs/cli/sim.md)
 ```
 
