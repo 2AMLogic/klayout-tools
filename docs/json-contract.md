@@ -156,7 +156,19 @@ same entry keys through the shared validator. See
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
-(exit 1) from a build with this validation that predates the field.
+(exit 1) from a build with this validation that predates the field. One key
+is exempt from the shared unknown-field check -- at the top level of every
+request document `klt lvs`, `klt drc`, `klt extract`, `klt route` and
+`klt sta` take, and inside the `klt lvs` sections named above: the
+`_comment` annotation (issue #10096), the same inert key `klt synthesize`,
+`klt place-and-route` and `klt erc`/`power`/`mom` accept. Any JSON value
+goes; it is never read, validated or echoed. This is the one annotation
+key, not a prefix rule: `_typo` and `_other` are unknown fields like any
+other. Through 0.10.9 the four other verbs rejected it -- `klt drc`, `klt
+extract` and `klt route` since their own unknown-field checks landed
+(before 0.10.0), `klt lvs` since #9675 (0.10.1) -- while `klt sta` accepted
+it from #10036 on; it is accepted everywhere in the next release after
+`v0.10.9`.
 
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
