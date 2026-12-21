@@ -5537,9 +5537,14 @@ compared circuit's own `each_net()` enumeration (see
 | `layout_locations` | array\<object\> \| omitted | Issue #9502. Present only on a `net.merged` / `net.split` entry of an inline-extraction (`layout.file`) run, and only when at least one of the layout nets the entry's own compare events tie it to could be located. One item per located layout net, `{"net": <string>, "cell": <string>, "layer": <integer>, "datatype": <integer>, "bbox_um": {"left", "bottom", "right", "top": <float>}}` — the bounding box of the net's **first drawn conductor shape** in top-cell coordinates (micrometres, the same `bbox_um` shape `klt extract` reports): the first of the deck's interconnect layers in stack order (`poly`, `contact`, each metal and the via below it, then `nwell`/`tap`) that the net has a shape on, and on that layer the shape whose box sorts first by `(left, bottom, right, top)`, so the same layout always reports the same box. A location is a point to jump to, not a reconstruction of the net. For a `net.merged` entry — whose `net.layout` is `null` — the items name the layout net that absorbed the leftover reference net(s) under `net`; for a `net.split` entry they list the entry's own leftover layout net first, then the fragment(s) the comparer still paired with the reference net, so the break lies between the two boxes. The key is **omitted, never `null`**: for every other category, for a pre-extracted `layout.netlist` compare (no layout was read), for a net drawn on no conductor layer (a bare device terminal), and on `"engine": "netgen"` / `"klayout-runset"`. See "`net.merged` / `net.split`: layout locations and `--markers`" below. |
 
 `mismatches` is sorted by `(category, side, device.layout, device.reference,
-net.layout, net.reference)` (missing fields sort first) so repeated runs
-against the same inputs produce identical, diff-clean output — the same
-canonical-ordering guarantee `klt drc` makes about `violations`.
+net.layout, net.reference, device.class)` (missing fields sort first) so
+repeated runs against the same inputs produce identical, diff-clean output —
+the same canonical-ordering guarantee `klt drc` makes about `violations`.
+`device.class` is the final tie-break (issue #10234): the class-level
+`topology` rows for a device class with no counterpart on the other side —
+the `error` and the zero-instance `warning` alike — name only their class, so
+on either side they come out in class-name order rather than in the
+comparer's own event order.
 
 ### `net_correspondence[]` entries
 
@@ -8049,7 +8054,8 @@ despite a name/identity conflict. Six classification sites inside
   The class is named in `device.class` (`device.layout`/`device.reference`
   stay `null`, as for `device.unmatched`) and appended to `description`
   (`... counterpart: 'nfet'`), so several unmapped classes are
-  distinguishable; `device.class` is `null` if the class has no name.
+  distinguishable — and, within a side, ordered by class name (issue
+  #10234); `device.class` is `null` if the class has no name.
   Downgraded to `"warning"` when that side's netlist has zero actual
   instances of the class (`klt extract` always registers both
   `nfet`/`pfet` device classes even when a layout only instantiates one
