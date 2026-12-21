@@ -133,12 +133,21 @@ def _antenna_coverage(
 #: option table checked (S8D, S8P/SP8P/S8P-10R, S8TM/S8TMC/S8TMA-5R,
 #: S8P12/S8PIR/S8PF-10R, S8TNV-5R -- `docs/rules/antenna/table-I{a,e,c,g,b}-
 #: antenna-rules-*.csv`), so this one table applies to every sky130 stack
-#: variant, not just S8D specifically. met3-and-above limits *do* vary by
-#: stack option (0.8-2.0 range across the checked tables) and are
+#: variant, not just S8D specifically. met3-and-above limits are
 #: intentionally not transcribed here -- a candidate follow-on, not a
 #: silent omission (matching `decks/sky130.py`'s own convention of calling
 #: out every deliberately-uncovered rule rather than pretending full
-#: coverage).
+#: coverage). Not because the limit varies: every published upper-metal
+#: row is 400 in "Max EA/A w/o diode", the same as met1/met2. What varies
+#: by stack option is the tables' `FLT` column (the final layer thickness
+#: in um per `docs/rules/antenna/definitions.csv` -- not a ratio; it turns
+#: a perimeter into an etched sidewall area) and which upper-metal rows a
+#: stack publishes under which rule id (S8D names its met3 row `.indm.1`;
+#: only the S8P/S8P12 tables publish rows above met3, and S8P12's
+#: `met5.1` row is described as Met4). `klt erc` cannot tell which stack
+#: option a layout was fabricated for, so callers supply those limits per
+#: spec through `antenna_limits` (issue #10217; docs/cli/erc.md, "Sky130
+#: antenna-ratio limits").
 #:
 #: `licon1`/`mcon`/`via1` are kept here for citation completeness but are
 #: never matched against a `stackup` role in practice: those are `klt erc`
