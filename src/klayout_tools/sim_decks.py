@@ -839,11 +839,11 @@ def run_deck_unit(
     ``cwd=unit_dir`` makes ngspice read it; a ``.spiceinit`` the unit staged
     itself follows the generated lines
     (:func:`sim_spiceinit.write_deck_spiceinit`).
-    Streams are captured as raw bytes and written unmodified; a timeout
-    keeps whatever the engine emitted before it was killed; a spawn failure
-    leaves empty stream files so the result shape is uniform. Never raises
-    for anything the *engine* did -- only evidence, statuses, and
-    diagnostics.
+    Streams are captured as raw bytes and written unmodified to the unit's
+    ``stdout.bin`` / ``stderr.bin`` as they arrive (:func:`_spawn_engine`,
+    issue #10199); a timeout keeps whatever the engine emitted before it was
+    killed; a spawn failure leaves empty stream files so the result shape is
+    uniform. Never raises for anything the *engine* did -- evidence only.
     """
     from .sim import _probe_engine_version
 
@@ -880,13 +880,6 @@ def run_deck_unit(
         binary=ngspice_binary,
     )
     duration_s = round(time.monotonic() - started, 3)
-
-    for name, payload in (
-        (DECK_STDOUT_FILENAME, spawn.stdout),
-        (DECK_STDERR_FILENAME, spawn.stderr),
-    ):
-        with open(os.path.join(unit_dir, name), "wb") as handle:
-            handle.write(payload)
 
     # `ngspice -b <deck>` prints no version banner, so the stdout extraction
     # finds nothing; ask the binary itself (issue #4543). A unit whose engine
@@ -1063,49 +1056,56 @@ def _spawn_engine(
     diagnostics: list[dict[str, str]],
     binary: str,
 ) -> _EngineSpawn:
-    """Run ``ngspice -b <deck>`` with ``unit_dir`` as cwd, capturing the
-    raw stream bytes. A timeout kills the engine and keeps its partial
-    output; a spawn failure records a diagnostic and leaves both streams
-    empty. Never raises for anything the engine (or its absence) did."""
-    try:
-        completed = subprocess.run(
-            argv,
-            cwd=unit_dir,
-            capture_output=True,
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired as exc:
-        diagnostics.append(
-            {
-                "severity": "error",
-                "code": "timeout",
-                "message": (
-                    f"ngspice did not complete within {timeout_s:g}s, "
-                    "killed -- partial streams preserved"
-                ),
-            }
-        )
-        return _EngineSpawn(
-            stdout=exc.stdout or b"",
-            stderr=exc.stderr or b"",
-            exit_code=None,
-            timed_out=True,
-        )
-    except FileNotFoundError as exc:
-        diagnostics.append(
-            {
-                "severity": "error",
-                "code": "engine_not_found",
-                "message": f"could not launch ngspice ({binary}): {exc}",
-            }
-        )
-        return _EngineSpawn(stdout=b"", stderr=b"", exit_code=None, timed_out=False)
+    """Run ``ngspice -b <deck>`` with ``unit_dir`` as cwd, the engine's
+    stdout and stderr going straight into the unit's ``stdout.bin`` and
+    ``stderr.bin`` (issue #10199): both files are open before the engine
+    spawns and hold what it printed as it printed it, so a runner killed
+    from outside -- a Spot reclaim, a job-ceiling kill, an instance loss --
+    still leaves the transcript in the tree the harness uploads. The bytes
+    are read back once the engine is gone; the files are never reopened for
+    writing. A timeout keeps the engine's partial output; a spawn failure
+    records a diagnostic and leaves both streams empty. Never raises for
+    anything the engine (or its absence) did."""
+    exit_code: int | None = None
+    timed_out = False
+
+    def fail(code: str, message: str) -> None:
+        diagnostics.append({"severity": "error", "code": code, "message": message})
+
+    with (
+        open(os.path.join(unit_dir, DECK_STDOUT_FILENAME), "wb") as out,
+        open(os.path.join(unit_dir, DECK_STDERR_FILENAME), "wb") as err,
+    ):
+        try:
+            process = subprocess.Popen(argv, cwd=unit_dir, stdout=out, stderr=err)
+        except FileNotFoundError as exc:
+            fail("engine_not_found", f"could not launch ngspice ({binary}): {exc}")
+            return _EngineSpawn(stdout=b"", stderr=b"", exit_code=None, timed_out=False)
+        try:
+            exit_code = process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            process.kill()
+            process.wait()
+            fail(
+                "timeout",
+                f"ngspice did not complete within {timeout_s:g}s, killed -- partial "
+                "streams preserved",
+            )
     return _EngineSpawn(
-        stdout=completed.stdout or b"",
-        stderr=completed.stderr or b"",
-        exit_code=completed.returncode,
-        timed_out=False,
+        stdout=_read_stream(unit_dir, DECK_STDOUT_FILENAME),
+        stderr=_read_stream(unit_dir, DECK_STDERR_FILENAME),
+        exit_code=exit_code,
+        timed_out=timed_out,
     )
+
+
+def _read_stream(unit_dir: str, name: str) -> bytes:
+    """The bytes on disk in ``<unit_dir>/<name>``: the copy the diagnostics
+    and version probe read back once the engine is gone. The file, never
+    reopened for writing, is the evidence."""
+    with open(os.path.join(unit_dir, name), "rb") as handle:
+        return handle.read()
 
 
 def _unit_status(spawn: _EngineSpawn, diagnostics: list[dict[str, str]]) -> str:

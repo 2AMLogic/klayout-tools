@@ -212,8 +212,13 @@ def test_blocking_run_reports_finished_decks_from_their_records(tmp_path, monkey
     assert cut["diagnostics"][0]["code"] == _FALLBACK
     message = cut["diagnostics"][0]["message"]
     assert "finished 'timeout' (job exceeded 3600s)" in message
-    # Nothing stale, partial or foreign is left to read as this run's evidence.
-    assert not any((outdir / name).exists() for name in ("cut", "stray"))
+    # The cut-off deck keeps the fallback verdict over its cut transcript,
+    # flagged partial and named in the diagnostic; nothing else is installed.
+    assert (cut["stdout_partial"], cut["stderr_partial"]) == (True, True)
+    assert "output: stdout.bin, stderr.bin -- the unit left no valid" in message
+    assert (outdir / cut["stdout"]).read_bytes() == b"ngspice-46 stu"
+    assert _tree(outdir / "cut") == {"stdout.bin": b"ngspice-46 stu", "stderr.bin": b""}
+    assert not (outdir / "stray").exists()
 
 
 @pytest.mark.parametrize("report", ["missing", "empty"])
@@ -309,14 +314,17 @@ def test_a_unit_without_valid_evidence_falls_back_on_its_own(
     tmp_path, monkeypatch, damage
 ):
     """Each kind of bad evidence costs only its own unit: the deck beside it
-    is still recovered, and nothing of the damaged tree is installed."""
+    is still recovered, and nothing of the damaged tree is installed as a
+    result -- only its streams come back, flagged partial."""
     fleet = _KilledFleet({"done": [damage], "cut": [_cut_off]})
     _install(monkeypatch, fleet)
     report = _run(tmp_path, _request(tmp_path))
     done, boom, _cut = report["units"]
     assert (done["status"], done["duration_s"]) == ("error", None)
     assert done["diagnostics"][0]["code"] == _FALLBACK
-    assert not (tmp_path / "out" / "done").exists()
+    installed = tmp_path / "out" / "done"
+    assert {p.name for p in installed.iterdir()} <= {"stdout.bin", "stderr.bin"}
+    assert done["stdout_partial"]
     assert (boom["status"], boom["exit_code"]) == ("error", 3)
     assert isinstance(boom["duration_s"], float)
     recovery = report["environment"]["remote"][_RECOVERY]
@@ -329,28 +337,31 @@ def test_a_unit_without_valid_evidence_falls_back_on_its_own(
 def test_an_older_runner_without_records_keeps_the_all_units_fallback(
     tmp_path, monkeypatch
 ):
-    """Every unit a ``batch_job_timeout`` with no duration, no recovery
-    record, no unit directory: the report such a job always produced."""
+    """No record to report from: every unit a ``batch_job_timeout`` with no
+    duration, its transcript beside it flagged partial -- the verdict such a
+    job always produced, now with the evidence the upload held."""
     no_records = {unit_id: [_drop("unit.json")] for unit_id in ("done", "boom", "cut")}
     fleet = _KilledFleet(no_records)
     _install(monkeypatch, fleet)
     report = _run(tmp_path, _request(tmp_path))
     assert (report["status"], report["passed"], report["errored"]) == ("error", 0, 3)
     remote = report["environment"]["remote"]
-    assert remote["state"] == "timeout" and _RECOVERY not in remote
+    assert remote["state"] == "timeout" and remote[_RECOVERY]["recovered_ids"] == []
     for unit in report["units"]:
         assert unit["duration_s"] is None
         assert unit["diagnostics"][0]["code"] == _FALLBACK
-        assert not (tmp_path / "out" / unit["id"]).exists()
+        assert (unit["stdout_partial"], unit["stderr_partial"]) == (True, True)
 
 
 def test_a_failed_job_is_not_recovered_from_unit_records(tmp_path, monkeypatch):
-    """Recovery is the ceiling kill's: a job that failed keeps the existing
-    ``batch_job_failed`` report even where unit records came back."""
+    """Recovery from records is the ceiling kill's: a job that failed keeps
+    the ``batch_job_failed`` verdict on every deck even where unit records
+    came back -- their streams may be flagged partial, never a verdict."""
     fleet = _KilledFleet(status=_FAILED)
     _install(monkeypatch, fleet)
     report = _run(tmp_path, _request(tmp_path))
-    assert report["errored"] == 3 and _RECOVERY not in report["environment"]["remote"]
+    assert report["errored"] == 3
+    assert report["environment"]["remote"][_RECOVERY]["recovered_ids"] == []
     assert {u["diagnostics"][0]["code"] for u in report["units"]} == {
         "batch_job_failed"
     }
@@ -396,8 +407,9 @@ def test_terminal_shards_recover_like_a_single_job(tmp_path, monkeypatch):
     remote = blocking["environment"]["remote"]
     assert remote["split"] and [s["state"] for s in remote["shards"]] == ["failed"] * 3
     assert [u["status"] for u in blocking["units"]] == ["pass", "error", "error"]
+    cut_streams = {"cut": ["stdout.bin", "stderr.bin"]}
     assert remote["shards"][0][_RECOVERY]["recovered_ids"] == ["done"]
-    assert _RECOVERY not in remote["shards"][2]
+    assert remote["shards"][2][_RECOVERY]["partial_streams"] == cut_streams
 
     shard_map = str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
     attached = _run(tmp_path, request, attach_job_id=shard_map, max_units_per_job=1)
@@ -406,7 +418,7 @@ def test_terminal_shards_recover_like_a_single_job(tmp_path, monkeypatch):
     attached_shards = attached["environment"]["remote"]["shards"]
     assert [s["state"] for s in attached_shards] == ["failed"] * 3
     assert attached_shards[0][_RECOVERY]["recovered_ids"] == ["done"]
-    assert _RECOVERY not in attached_shards[2]
+    assert attached_shards[2][_RECOVERY]["partial_streams"] == cut_streams
 
 
 def test_a_merged_run_stays_failed_when_a_recovered_shard_shows_no_error(
