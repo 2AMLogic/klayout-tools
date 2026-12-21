@@ -529,9 +529,11 @@ with no new solver. Two things the map forces, both measured on the issue's
 own reproducer: the proof passes carry `-undef`, because Yosys's decoder
 turns a gate state that is not one of the mapped codes into an undefined
 value that a two-valued solver resolves to a valid code — proving a
-two-hot or zero-hot mutant; and a reset base case is proven before any
-map-based `"equivalent"` verdict, because the map, not the netlist, says
-which gate state is the RTL's reset state. A hierarchical design, whose
+two-hot or zero-hot mutant; and before any map-based `"equivalent"` verdict
+the re-encoded value is proven never to contradict the register, and a
+corresponding start (an asynchronous reset, or agreeing initial values) is
+proven, because the map, not the netlist, says which gate state is the
+RTL's. A synchronous-reset-only machine has no such start yet. A hierarchical design, whose
 map names a submodule's bare signal while the flattened netlists carry the
 instance-qualified one, is not rewritten and stays unproven. See
 [`docs/cli/equiv.md`](../cli/equiv.md), "FSM encoding map".

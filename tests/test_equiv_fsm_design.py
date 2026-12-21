@@ -1,0 +1,90 @@
+"""What a map-based ``klt equiv`` proof reads from the paired design (issue
+#10176): which plans, refusals and aliases
+:func:`klayout_tools.equiv_fsm_design.plan_proof` produces from a minimal
+analysis export. No Yosys; ``tests/test_equiv_fsm_encoding_soundness_yosys.py``
+runs the proofs themselves.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools.equiv_fsm_design import plan_proof
+
+
+def _paired(cells: dict, netnames: dict | None = None) -> dict:
+    """A minimal analysis export: one recoded register ``state`` compared by
+    ``$eqx``, plus ``cells`` and ``netnames``."""
+
+    compare = {
+        "type": "$eqx",
+        "port_directions": {"A": "input", "B": "input", "Y": "output"},
+        "connections": {"A": [2], "B": [3], "Y": [9]},
+    }
+    base = {
+        "state_gold": {"bits": [2]},
+        "state_decoded": {"bits": [3]},
+        "state_encoded": {"bits": [4]},
+        "state_gate": {"bits": [5]},
+    }
+    module = {
+        "ports": {},
+        "netnames": {**base, **(netnames or {})},
+        "cells": {"cmp": compare, **cells},
+    }
+    return {"modules": {"equiv_reset": module}}
+
+
+def _flop(kind: str, reset: int, **parameters) -> dict:
+    port = "ARST" if kind.startswith("$adff") else "R"
+    return {"type": kind, "connections": {port: [reset]}, "parameters": parameters}
+
+
+@pytest.mark.parametrize(
+    ("cells", "reason"),
+    [
+        ({"a": _flop("$dffsr", 6)}, "has a reset this check does not read"),
+        (
+            {"a": _flop("$_DFF_PP0_", 6), "b": _flop("$_DFF_PN0_", 6)},
+            "opposite polarity",
+        ),
+        # A reset, but nothing drives the re-encoded value.
+        ({"a": _flop("$_DFF_PP0_", 6)}, "cannot be isolated"),
+    ],
+)
+def test_a_pair_the_proof_cannot_cover_is_inconclusive(cells, reason):
+    status, why = plan_proof(_paired(cells), ("state",))
+    assert status == "inconclusive"
+    assert reason in why
+
+
+def test_a_recoded_register_the_pairing_does_not_compare_is_inconclusive():
+    document = _paired({})
+    del document["modules"]["equiv_reset"]["netnames"]["state_decoded"]
+    status, why = plan_proof(document, ("state",))
+    assert status == "inconclusive" and "does not compare" in why
+
+
+def test_a_map_that_recodes_nothing_leaves_the_verdict_unchecked():
+    status, why = plan_proof(_paired({}), ("absent",))
+    assert status == "unchecked" and "re-encoded no state register" in why
+
+
+def test_the_plan_aliases_the_nets_the_proof_constrains():
+    decode = {
+        "type": "$not",
+        "port_directions": {"A": "input", "Y": "output"},
+        "connections": {"A": [5], "Y": [4]},
+    }
+    # A derived reset with no public name is still constrained by alias.
+    document = _paired({"a": _flop("$adff", 7, ARST_POLARITY="0"), "d": decode})
+
+    plan = plan_proof(document, ("state", "state"))
+
+    assert plan.signals == ["state"]
+    assert plan.resets == {"klt_reset_0": "0"}
+    assert plan.reset_nets == {"klt_reset_0": "0"}
+    assert plan.faithful == [("klt_encoded_0", "klt_gate_0")]
+    isolated = document["modules"]["klt_fsm_map"]
+    assert list(isolated["cells"]) == ["d"]
+    assert isolated["ports"]["klt_state"]["bits"] == [5]

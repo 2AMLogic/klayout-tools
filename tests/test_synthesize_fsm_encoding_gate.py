@@ -204,6 +204,32 @@ def test_sequential_gate_proves_a_recoded_design(tmp_path, _pdk_env):
     assert gate_request["fsm_encoding"] == str(encoding)
 
 
+#: The detector with its register named as Yosys names one inside a generate
+#: block (``g[0].state``) and as an escaped identifier (``fsm-reg``).
+_GENERATED_RTL = _SEQDET_RTL.replace(
+    "  reg [1:0] state;\n",
+    "  genvar i;\n  generate for (i = 0; i < 1; i = i + 1) begin : g\n"
+    "  reg [1:0] state;\n",
+).replace("endmodule", "  end endgenerate\nendmodule")
+_ESCAPED_RTL = _SEQDET_RTL.replace("state", "\\fsm-reg ")
+
+
+@pytest.mark.parametrize(
+    ("rtl", "name"), [(_GENERATED_RTL, "g[0].state"), (_ESCAPED_RTL, "fsm-reg")]
+)
+def test_sequential_gate_reads_the_names_synth_writes(tmp_path, _pdk_env, rtl, name):
+    request = _seqdet_request(tmp_path)
+    _write(tmp_path / "seqdet.v", rtl)
+
+    report = run_synthesize(
+        request, verify_equivalence=True, equiv_engine="yosys-sequential"
+    )
+
+    assert report["equivalence"]["status"] == "equivalent"
+    encoding = _fsm_encoding_path(request, report)
+    assert encoding.read_text(encoding="utf-8").startswith(f".fsm seqdet {name}\n")
+
+
 def test_sequential_gate_fails_hard_on_the_state_d_mutant(
     tmp_path, monkeypatch, _pdk_env
 ):

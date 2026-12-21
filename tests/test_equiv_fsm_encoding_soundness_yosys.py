@@ -1,0 +1,262 @@
+"""Ways a map-based ``klt equiv`` proof could say ``"equivalent"`` about two
+designs that differ, or refuse two that agree (issue #10176), with real Yosys
+and no PDK. The pair is the binary counter and hand-written one-hot ring
+counter of ``tests/test_equiv_fsm_encoding.py``.
+
+- a wildcard in the map lets the gate's logic read a state the gate is not in;
+- without a corresponding start (an asynchronous reset, or declared initial
+  values that agree) the induction's step proves nothing about the designs;
+- a bus reset, a map path with a space and the names Yosys writes for
+  generate blocks and escaped identifiers must all still prove.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv_verdict import require_equivalence
+from test_equiv_fsm_encoding import _COUNTER_MAP, _COUNTER_RTL, _RING_NEXT, _RING_RTL
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("yosys") is None, reason="yosys is not installed on this machine"
+)
+
+#: The map's idle code with one bit left open: `0011` also reads as idle.
+_WILDCARD_MAP = _COUNTER_MAP.replace(".map 00 0001", ".map 00 00-1")
+
+#: Enters `4'b0011` on the fourth edge after reset and diverges from the
+#: counter on the sixth, though it agrees with it from every listed code.
+_WILDCARD_MUTANT_RTL = _RING_RTL.replace(
+    _RING_NEXT, "state <= {state[2:0], state[3]} | {2'b00, state[3], 1'b0};"
+)
+
+
+def _report(
+    tmp_path: Path,
+    gold: str,
+    gate: str,
+    encoding: str = _COUNTER_MAP,
+    map_name: str = "map.enc",
+) -> dict:
+    for name, text in (("gold.v", gold), ("gate.v", gate), (map_name, encoding)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "gold": {"sources": ["gold.v"], "top": "top"},
+                "gate": {"sources": ["gate.v"], "top": "top"},
+                "engine": "yosys-sequential",
+                "fsm_encoding": map_name,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run_equiv(str(request))
+
+
+def _codes(report: dict) -> list[str]:
+    return [diagnostic["code"] for diagnostic in report["diagnostics"]]
+
+
+def _assert_refused(report: dict, code: str) -> None:
+    assert report["status"] == "inconclusive"
+    assert code in _codes(report)
+    with pytest.raises(RuntimeError, match="did not reach a verdict"):
+        require_equivalence(
+            report,
+            error_cls=RuntimeError,
+            counterexample_prefix="x",
+            no_verdict_prefix="y",
+        )
+
+
+# --------------------------------------------------------------------------- #
+# The substitution
+# --------------------------------------------------------------------------- #
+
+
+def test_a_wildcard_row_never_hides_a_state_the_gate_reaches(tmp_path):
+    report = _report(tmp_path, _COUNTER_RTL, _WILDCARD_MUTANT_RTL, _WILDCARD_MAP)
+
+    _assert_refused(report, "fsm_map_unfaithful")
+    assert report["reset_check"]["status"] == "failed"
+
+
+def test_an_unfaithful_map_is_refused_even_beside_a_correct_gate(tmp_path):
+    """The check is over every register value, not the reachable ones: it
+    cannot tell that this gate never enters the open code."""
+
+    report = _report(tmp_path, _COUNTER_RTL, _RING_RTL, _WILDCARD_MAP)
+
+    _assert_refused(report, "fsm_map_unfaithful")
+
+
+def test_the_one_hot_wildcards_synth_writes_are_faithful(tmp_path):
+    """`synth -encfile` leaves every other bit of a one-hot code open; each
+    such value is covered by another row, so it re-encodes to `x`."""
+
+    dashed = ".fsm top state\n.map 00 ---1\n.map 01 --1-\n.map 10 -1--\n.map 11 1---\n"
+    report = _report(tmp_path, _COUNTER_RTL, _RING_RTL, dashed)
+
+    assert report["status"] == "equivalent"
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_map_that_recodes_nothing_changes_nothing(tmp_path):
+    stray = _COUNTER_MAP.replace("state", "absent")
+
+    report = _report(tmp_path, _COUNTER_RTL, _COUNTER_RTL, stray)
+
+    assert report["status"] == "equivalent"
+    assert report["reset_check"]["status"] == "unchecked"
+    assert _codes(report) == ["fsm_reset_unchecked"]
+
+
+# --------------------------------------------------------------------------- #
+# The start
+# --------------------------------------------------------------------------- #
+
+_ASYNC = "posedge clk or posedge rst"
+
+
+def _no_reset(rtl: str, init: str | None = None, extra: str = "") -> str:
+    """``rtl`` with its reset branch gone and ``state`` initialized to
+    ``init``."""
+
+    head, body = rtl.split("always", 1)
+    start = body.index("state <=", body.index("else"))
+    end = body.index(";", start) + 1
+    declaration = head.rstrip()
+    if init is not None:
+        declaration = declaration.replace("state;", f"state = {init};")
+    tail = body[end:]
+    return f"{declaration}\n  {extra}\n  always @(posedge clk) {body[start:end]}{tail}"
+
+
+def test_initial_values_that_disagree_are_never_equivalent(tmp_path):
+    report = _report(
+        tmp_path,
+        _no_reset(_COUNTER_RTL, "2'b00"),
+        _no_reset(_RING_RTL, "4'b1000"),
+    )
+
+    _assert_refused(report, "fsm_reset_mismatch")
+    assert "declared initial values" in report["reset_check"]["reason"]
+
+
+def test_initial_values_that_agree_establish_the_start(tmp_path):
+    report = _report(
+        tmp_path,
+        _no_reset(_COUNTER_RTL, "2'b00"),
+        _no_reset(_RING_RTL, "4'b0001"),
+    )
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["status"] == "proven"
+    assert report["reset_check"]["resets"] == {}
+
+
+@pytest.mark.parametrize(("gold", "gate"), [("2'b00", None), (None, "4'b0001")])
+def test_a_start_only_one_side_declares_is_never_equivalent(tmp_path, gold, gate):
+    report = _report(
+        tmp_path, _no_reset(_COUNTER_RTL, gold), _no_reset(_RING_RTL, gate)
+    )
+
+    assert report["status"] == "inconclusive"
+
+
+def test_no_reset_and_no_initial_value_is_never_equivalent(tmp_path):
+    report = _report(tmp_path, _no_reset(_COUNTER_RTL), _no_reset(_RING_RTL))
+
+    _assert_refused(report, "fsm_reset_inconclusive")
+
+
+def test_another_registers_initial_value_does_not_anchor_the_state(tmp_path):
+    """The mapped register is `x` from such a start, and `x === x` holds: the
+    query for a start with it defined is what stops the proof."""
+
+    extra = "reg seen = 1'b0;\n  always @(posedge clk) seen <= 1'b1;"
+    report = _report(
+        tmp_path,
+        _no_reset(_COUNTER_RTL, extra=extra),
+        _no_reset(_RING_RTL, extra=extra),
+    )
+
+    _assert_refused(report, "fsm_reset_inconclusive")
+
+
+def test_a_reset_overrides_the_initial_values_of_what_it_drives(tmp_path):
+    gold = _COUNTER_RTL.replace("reg [1:0] state;", "reg [1:0] state = 2'b00;")
+    gate = _RING_RTL.replace("reg [3:0] state;", "reg [3:0] state = 4'b1000;")
+    assert gold != _COUNTER_RTL and gate != _RING_RTL
+
+    report = _report(tmp_path, gold, gate)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["resets"] == {"rst": "1"}
+
+
+def test_a_register_the_reset_does_not_drive_keeps_its_initial_value(tmp_path):
+    """What technology mapping does to such a value: the netlist drops it,
+    and the register powers up unknown where the RTL says ``0``."""
+
+    def toggling(rtl: str, init: str) -> str:
+        rtl = rtl.replace("output done);", "output done, output reg odd);")
+        return rtl.replace(
+            "  assign done",
+            f"  initial begin {init} end\n"
+            "  always @(posedge clk) odd <= ~odd;\n  assign done",
+        )
+
+    report = _report(
+        tmp_path, toggling(_COUNTER_RTL, "odd = 1'b0;"), toggling(_RING_RTL, "")
+    )
+
+    _assert_refused(report, "fsm_reset_mismatch")
+
+
+# --------------------------------------------------------------------------- #
+# Names and paths
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("declared", "used"), [("[1:0]", "rst[1]"), ("[4:5]", "rst[4]")]
+)
+def test_one_bit_of_a_bus_can_be_the_reset(tmp_path, declared, used):
+    def bus(rtl: str) -> str:
+        rtl = rtl.replace("input rst,", f"input {declared} rst,")
+        rtl = rtl.replace(_ASYNC, f"posedge clk or posedge {used}")
+        return rtl.replace("if (rst)", f"if ({used})")
+
+    report = _report(tmp_path, bus(_COUNTER_RTL), bus(_RING_RTL))
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["resets"] == {used: "1"}
+
+
+def test_a_map_path_with_a_space_proves(tmp_path):
+    report = _report(tmp_path, _COUNTER_RTL, _RING_RTL, map_name="map file.enc")
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["fsm_encoding"] == str(tmp_path / "map file.enc")
+    for key in ("script_path", "reset_design_path"):
+        assert Path(report["artifacts"][key]).is_file()
+
+
+@pytest.mark.parametrize("name", ["\\fsm-reg ", "\\g[0].state "])
+def test_an_escaped_or_generated_register_name_proves(tmp_path, name):
+    def renamed(rtl: str) -> str:
+        return rtl.replace("state", name)
+
+    encoding = _COUNTER_MAP.replace("state", name[1:].strip())
+    report = _report(tmp_path, renamed(_COUNTER_RTL), renamed(_RING_RTL), encoding)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["signals"] == [name[1:].strip()]

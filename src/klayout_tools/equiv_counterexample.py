@@ -81,7 +81,9 @@ def _write_sequential_stage2_script(
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    options = _equiv_make_options(encfile=encfile)
+    options = _equiv_make_options(
+        encfile=encfile, staging_dir=os.path.dirname(script_path)
+    )
     lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")

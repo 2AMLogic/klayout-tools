@@ -20,15 +20,17 @@
   resolves to a valid code -- the same recipe without it proves the issue's
   two-hot mutant and a zero-hot one, which the engine now leaves
   `inconclusive`, never `equivalent`; and every map-based `equivalent`
-  verdict passes a reset base case first (new `reset_check` block and
-  `artifacts.reset_{design,script,log}_path`): with every asynchronous
-  reset net held active, the re-encoded registers decode to the RTL's reset
-  values one and two cycles in. A base case that fails or times out is
-  `inconclusive` (`fsm_reset_mismatch`, `fsm_reset_inconclusive`); one that
-  cannot be established -- no asynchronous reset, a reset net without a
-  name, a flip-flop type whose reset is not read, a map matching no register
-  -- is `unchecked` behind a `fsm_reset_unchecked` warning, and the
-  induction's verdict stands. The map's contents are hashed into
+  verdict passes a further check first (new `reset_check` block and
+  `artifacts.reset_{design,script,log}_path`): the re-encoded value never
+  contradicts the gate's register (`fsm_map_unfaithful` otherwise), and the
+  pair corresponds from its start -- every asynchronous reset held active,
+  or without one the declared initial values. A mismatch
+  (`fsm_reset_mismatch`), no start at all -- neither an asynchronous reset
+  nor an initial value, so a synchronous-reset-only state machine does not
+  reach `equivalent` -- a reset that is not read, or a timeout
+  (`fsm_reset_inconclusive`) is `inconclusive`. Only a map that re-encoded
+  no register is `unchecked` behind a `fsm_reset_unchecked` warning.
+  The map's contents are hashed into
   `provenance.input.aux_content_hash` and the stage-1 fingerprint, so an
   edited map invalidates a cached proof and drifts `--check`, and a resumed
   run re-proves the base case even when it adopts an `all_proven` record.

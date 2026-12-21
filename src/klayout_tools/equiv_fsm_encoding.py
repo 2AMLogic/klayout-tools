@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,14 +39,17 @@ FSM_ENCODING_ENGINE = "yosys-sequential"
 
 _rpath = RequestPaths(EquivError)
 
+#: ``<module> <signal>`` are RTLIL names without their leading backslash: any
+#: run of non-blanks (``g[0].state``, the escaped ``fsm-reg``).
 _FSM_LINE_RE = re.compile(r"^\.fsm\s+(\S+)\s+(\S+)$")
 _MAP_LINE_RE = re.compile(r"^\.map\s+([01-]+)\s+([01-]+)$")
 
-#: A Verilog identifier, optionally a flattened hierarchy path (``u.state``):
-#: what ``equiv_make`` looks up in the prepared modules. Yosys accepts any
-#: non-blank RTLIL name here; this narrower rule is what ``synth -encfile``
-#: writes, and it keeps the diagnostic for a hand-edited file early.
-_SIGNAL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$")
+#: Characters that make Yosys split or cut a script argument. It reads no
+#: quoting for ``-encfile`` (the quotes become part of the file name).
+_UNSAFE_PATH_RE = re.compile(r"[\s\"';#]")
+
+#: The name an unsafe map path is staged under, beside the engine's scripts.
+STAGED_ENCODING = "equiv_seq_fsm_encoding.enc"
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,7 @@ def parse_fsm_encoding(text: str) -> FsmEncoding:
             continue
         where = f"request.{FSM_ENCODING_FIELD} line {number}"
         fsm, maps = _FSM_LINE_RE.match(line), _MAP_LINE_RE.match(line)
-        if fsm and _SIGNAL_RE.match(fsm.group(2)):
+        if fsm:
             entries.append((fsm.group(1), fsm.group(2), []))
         elif maps and entries:
             entries[-1][2].append((maps.group(1), maps.group(2)))
@@ -125,6 +129,22 @@ def load_fsm_encoding(path: str) -> FsmEncoding:
             f"could not read request.{FSM_ENCODING_FIELD} '{path}': {exc}"
         ) from exc
     return parse_fsm_encoding(text)
+
+
+def script_safe_encoding(path: str, staging_dir: str | None) -> str:
+    """``path`` as one Yosys script argument: itself when it already is one,
+    else a copy of the map under :data:`STAGED_ENCODING` in ``staging_dir``."""
+
+    if staging_dir is None or not _UNSAFE_PATH_RE.search(path):
+        return path
+    staged = os.path.join(staging_dir, STAGED_ENCODING)
+    try:
+        shutil.copyfile(path, staged)
+    except OSError as exc:
+        raise EquivError(
+            f"could not stage request.{FSM_ENCODING_FIELD} '{path}': {exc}"
+        ) from exc
+    return staged
 
 
 def resolve_fsm_encoding(

@@ -76,9 +76,8 @@ def _write_sequential_stage1_script(
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
     lines.append(f"write_verilog -noattr {netlist_path}")
-    lines.append(
-        f"equiv_make{_equiv_make_options(blacklist_path, encfile)} gold gate equiv"
-    )
+    options = _equiv_make_options(blacklist_path, encfile, os.path.dirname(script_path))
+    lines.append(f"equiv_make{options} gold gate equiv")
     lines.append("hierarchy -top equiv")
     # `clk2fflogic` (not `async2sync`): handles single- and multi-clock,
     # sync- and async-reset designs uniformly via Yosys's own formal-

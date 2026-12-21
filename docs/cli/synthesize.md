@@ -1707,8 +1707,10 @@ pairs registers by name, cannot prove it on its own. Under
 `<top>_fsm.enc` as the request's `fsm_encoding` whenever Yosys wrote one, and
 `klt equiv` decodes the re-encoded register through it — with undef modelling
 on the proof passes, since without it a netlist that reaches a code the map
-does not list is proven wrong, and with a reset base case the run must pass
-before it reports equivalence. A design with no state machine (or one Yosys
+does not list is proven wrong, and with a check that the re-encoding is
+faithful and the two start in corresponding states. **That start needs an
+asynchronous reset (or initial values both sides declare): a state machine
+that only resets synchronously ends `"inconclusive"`.** A design with no state machine (or one Yosys
 did not recode) produces the same request as before. The map reaches the
 `yosys` engine never: that engine rejects any design with a register anyway.
 See `docs/cli/equiv.md`, "FSM encoding map".

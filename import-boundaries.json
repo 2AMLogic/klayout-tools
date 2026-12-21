@@ -294,6 +294,7 @@
         "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
+        "klayout_tools.equiv_fsm_design",
         "klayout_tools.equiv_fsm_encoding",
         "klayout_tools.equiv_fsm_reset",
         "klayout_tools.equiv_opaque",

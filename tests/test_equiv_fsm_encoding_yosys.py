@@ -87,7 +87,8 @@ def test_map_proves_the_recoded_pair_and_its_reset_base_case(tmp_path, gate):
     for key in ("reset_design_path", "reset_script_path", "reset_log_path"):
         assert os.path.isfile(report["artifacts"][key])
     script = Path(report["artifacts"]["reset_script_path"]).read_text()
-    assert "-set \\rst 1'b1" in script
+    assert "-prove-x klt_encoded_0 klt_gate_0" in script
+    assert "-set klt_reset_0 1'b1" in script
     assert "-enable_undef" in script and "-prove-asserts" in script
 
 
@@ -218,10 +219,10 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
     assert outcome.diagnostic["code"] == "fsm_reset_mismatch"
 
 
-def test_a_synchronous_reset_leaves_the_base_case_unchecked(tmp_path):
+def test_a_synchronous_reset_is_never_equivalent(tmp_path):
     """A synchronous reset is folded into the next-state logic, where this
-    check cannot identify it: the induction's verdict then stands alone,
-    behind the warning that says so."""
+    check cannot identify it: with no start to stand on, the induction's
+    verdict does not stand alone."""
 
     sync = "posedge clk or posedge rst"
     request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
@@ -229,10 +230,10 @@ def test_a_synchronous_reset_leaves_the_base_case_unchecked(tmp_path):
     gold.write_text(_COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8")
     report = run_equiv(request)
 
-    assert report["status"] == "equivalent"
-    assert report["reset_check"]["status"] == "unchecked"
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"]["status"] == "inconclusive"
     assert report["reset_check"]["resets"] is None
-    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_unchecked"]
+    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_inconclusive"]
     assert "asynchronous reset" in report["diagnostics"][0]["message"]
 
 
@@ -248,15 +249,15 @@ def test_text_output_names_the_map_and_the_base_case(tmp_path, capsys, gate):
     assert "reason:" not in out
 
 
-def test_text_output_explains_an_unchecked_base_case(tmp_path, capsys):
+def test_text_output_explains_an_unestablished_base_case(tmp_path, capsys):
     sync = "posedge clk or posedge rst"
     request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
     (tmp_path / "gold.v").write_text(
         _COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8"
     )
 
-    assert main(["equiv", request]) == 0
+    assert main(["equiv", request]) == 4
 
     out = capsys.readouterr().out
-    assert "reset_check: unchecked  signals=[]\n" in out
-    assert "  reason: no flip-flop has an asynchronous reset" in out
+    assert "reset_check: inconclusive  signals=[]\n" in out
+    assert "  reason: no corresponding start can be established" in out

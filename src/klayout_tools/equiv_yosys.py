@@ -24,6 +24,7 @@ from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
 from ._verilog_params import chparam_lines, read_verilog_line
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import script_safe_encoding
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -256,18 +257,21 @@ def _side_prep_lines(
 
 
 def _equiv_make_options(
-    blacklist_path: str | None = None, encfile: str | None = None
+    blacklist_path: str | None = None,
+    encfile: str | None = None,
+    staging_dir: str | None = None,
 ) -> str:
     """The ``equiv_make`` options the ``"yosys-sequential"`` engine's script
     writers share: ``-blacklist`` (stage 1's cut-point refinement, issue
     #1353) and ``-encfile`` (the FSM encoding map, issue #10176). Empty for
-    the request that has neither, so that script is unchanged."""
+    the request that has neither, so that script is unchanged. A map whose
+    path Yosys would split is staged under ``staging_dir`` first."""
 
     options = ""
     if blacklist_path:
         options += f" -blacklist {blacklist_path}"
     if encfile:
-        options += f" -encfile {encfile}"
+        options += f" -encfile {script_safe_encoding(encfile, staging_dir)}"
     return options
 
 

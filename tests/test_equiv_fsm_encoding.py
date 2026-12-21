@@ -34,7 +34,11 @@ import pytest
 
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_sequential
 from klayout_tools.equiv import EquivError
-from klayout_tools.equiv_fsm_encoding import parse_fsm_encoding, resolve_fsm_encoding
+from klayout_tools.equiv_fsm_encoding import (
+    parse_fsm_encoding,
+    resolve_fsm_encoding,
+    script_safe_encoding,
+)
 from klayout_tools.equiv_stage import stage_fingerprint
 
 HAVE_YOSYS = shutil.which("yosys") is not None
@@ -400,20 +404,46 @@ def test_an_unchecked_base_case_is_a_warning_beside_the_verdict(tmp_path):
 
 
 def test_reset_check_classification():
-    model = "4. Executing SAT pass\nSAT solving finished - model found:\n"
-    no_model = "4. Executing SAT pass\nSAT solving finished - no model found.\n"
-    proof = "5. Executing SAT pass\nSAT proof finished - {}!\n"
+    def query(found: bool) -> str:
+        verdict = "model found:" if found else "no model found."
+        return f"4. Executing SAT pass\nSAT solving finished - {verdict}\n"
+
+    def proof(holds: bool) -> str:
+        verdict = "no model found: SUCCESS" if holds else "model found: FAIL"
+        return f"5. Executing SAT pass\nSAT proof finished - {verdict}!\n"
+
     classify = equiv_fsm_reset._classify
-    assert classify(model + proof.format("no model found: SUCCESS")) == ("proven", None)
-    assert (
-        classify(no_model + proof.format("no model found: SUCCESS"))[0] == "unchecked"
-    )
-    assert classify(model + proof.format("model found: FAIL"))[0] == "failed"
-    assert classify(model + proof.format("model found: FAIL"))[1].startswith(
-        "after reset the re-encoded state registers do not decode"
-    )
-    assert (
-        classify(model + "5. Executing SAT pass\nInterrupted SAT solver: TIMEOUT!\n")[0]
-        == "inconclusive"
-    )
-    assert classify("nothing")[0] == "inconclusive"
+    faithful, held = proof(True), query(True) + proof(True)
+    assert classify(faithful + held, "reset") == ("proven", None)
+    assert classify(proof(False) + held, "reset")[0] == "unfaithful"
+    vacuous = classify(faithful + query(False) + proof(True), "reset")
+    assert vacuous[0] == "inconclusive" and "reset nets" in vacuous[1]
+    status, reason = classify(faithful + query(True) + proof(False), "reset")
+    assert status == "failed"
+    assert reason.startswith("after reset the re-encoded state registers do not decode")
+    status, reason = classify(faithful + query(True) + proof(False), "initial")
+    assert status == "failed" and reason.startswith("from the declared initial values")
+    timeout = "5. Executing SAT pass\nInterrupted SAT solver: TIMEOUT!\n"
+    assert classify(timeout + held, "reset")[0] == "inconclusive"
+    assert classify(faithful + query(True) + timeout, "reset")[0] == "inconclusive"
+    assert classify("nothing", "reset")[0] == "inconclusive"
+    assert classify(faithful, "reset")[0] == "inconclusive"
+
+
+@pytest.mark.parametrize("signal", ["g[0].state", "fsm-reg", "u.state", "a$b"])
+def test_parse_accepts_every_signal_name_yosys_writes(signal):
+    parsed = parse_fsm_encoding(f".fsm top {signal}\n.map 0 01\n.map 1 10\n")
+    assert parsed.signals == (signal,)
+
+
+def test_only_a_map_path_yosys_would_split_is_staged(tmp_path):
+    plain = _write(tmp_path / "map.enc", _COUNTER_MAP)
+    assert script_safe_encoding(plain, str(tmp_path)) == plain
+    spaced = _write(tmp_path / "map file.enc", _COUNTER_MAP)
+    staging = tmp_path / "out"
+    staging.mkdir()
+    staged = script_safe_encoding(spaced, str(staging))
+    assert staged == str(staging / "equiv_seq_fsm_encoding.enc")
+    assert Path(staged).read_text(encoding="utf-8") == _COUNTER_MAP
+    with pytest.raises(EquivError, match="could not stage"):
+        script_safe_encoding(spaced, str(tmp_path / "absent"))

@@ -274,7 +274,11 @@ keeps the synthesized encoding), and `klt synthesize --verify-equivalence
 --equiv-engine yosys-sequential` passes it through on its own. The file
 format is Yosys's own (`yosys -h fsm_recode`); klt validates it up front —
 a malformed line, a pattern of the wrong width or a file naming no state
-machine is a request error, not a Yosys abort inside stage 1.
+machine is a request error, not a Yosys abort inside stage 1. `<module>` and
+`<signal>` are any name Yosys writes, `g[0].state` and an escaped identifier
+included; a map path with a space in it is staged under
+`.klt/equiv/equiv_seq_fsm_encoding.enc` for the scripts, since `equiv_make`
+reads no quoting.
 
 With a map, and only then, the engine changes in three ways:
 
@@ -297,8 +301,8 @@ With a map, and only then, the engine changes in three ways:
    Its start stays the all-zero anchor, which a re-encoded register does
    not correspond on; since this stage can only ever *find* a divergence
    and never declare one absent, that costs evidence, not soundness.
-3. **The reset base case is proven** (below) before any map-based
-   `"equivalent"` verdict is returned.
+3. **The re-encoding and the start are proven** (below) before any
+   map-based `"equivalent"` verdict is returned.
 
 The register-transition check (issue #8185) does not read the map: for a
 re-encoded pair its name-based register map is still incomplete and it
@@ -310,42 +314,52 @@ flattened netlists carry the instance-qualified one (`u.state`), and the
 pair then stays unproven, i.e. `"inconclusive"`. Hierarchical designs need
 the map rewritten to the flattened names by hand.
 
-**Reset base case.** `equiv_induct` proves a step, not a start: the
-circuits will not diverge *after* they have compared equal for
-`induction_depth` cycles. With a recoded register the map, not the
-netlist, says which gate state corresponds to the RTL's reset state — a
-netlist resetting to a code the map does not list would step correctly
-from a state it can never reach. So every map-based `"equivalent"` verdict
-passes one more proof, `reset_check` in the response:
+**Reset base case.** `equiv_induct` proves a step, not a start, and under a
+map it proves that step about a gate whose logic reads the register *decoded
+and encoded again* in place of the register itself. So every map-based
+`"equivalent"` verdict passes one more check, `reset_check` in the response:
 
 1. *Analyze.* Both sides are prepared as for stage 1, paired with
    `equiv_make -make_assert -encfile`, and exported as Yosys JSON. From it
-   the check reads every flip-flop's **asynchronous** reset net with its
-   active level, and the `$eqx` cells that decode a mapped register.
-2. *Prove.* After `clk2fflogic`, with every reset net held active, every
-   register undefined at the start (`-set-init-undef -enable_undef`: a
-   register neither side resets is `x` on both and `$eqx` calls that
-   equal, while the decode of an unmapped code is `x` and equals nothing)
-   and every input a defined Boolean, `sat -seq 2 -prove-asserts`: one and
-   two cycles under reset, every pair compares equal. A plain model query
-   first shows a start exists in which every mapped register is defined
-   one cycle under reset, so the proof cannot hold on `x === x` or by
-   contradiction.
+   the check reads the decoder and encoder, every flip-flop's
+   **asynchronous** reset net with its active level, and whether any
+   register declares an initial value.
+2. *The re-encoding is faithful.* For every value of the gate register, each
+   defined bit of the re-encoded value equals the register's own
+   (`sat -prove-x`); a value the map does not list re-encodes to `x`, which
+   `-undef` treats as proving nothing. A map that fails this — a wildcard
+   that no other row covers, such as `.map 00 00-1` beside exact rows — had
+   the induction evaluate the gate's logic on a state it is not in, and the
+   run is `"inconclusive"` with `fsm_map_unfaithful`. The check covers every
+   register value, reachable or not, so such a map is refused even beside a
+   gate that never enters the open code. The one-hot wildcards `synth
+   -encfile` writes pass it.
+3. *The pair has a corresponding start.* After `clk2fflogic`, with every
+   register undefined unless it declares an initial value
+   (`-set-init-undef -enable_undef`) and every input a defined Boolean,
+   every pair compares equal for `max(2, induction_depth) + 1` steps: with
+   every asynchronous reset net held active when the pair has one, else from
+   the declared initial values. Under reset, an initial value stays in force
+   on every register the reset does not drive — so one that technology
+   mapping dropped from the netlist is a mismatch. A plain model query first
+   shows that start exists with the mapped registers defined, so the proof
+   cannot hold on `x === x` or by contradiction.
 
-A proof that fails — the gate's reset state does not decode to the RTL's —
-is **never** `"equivalent"`: the run reports `"inconclusive"` with the
-`fsm_reset_mismatch` error diagnostic. When no start can be established
-this way the check is `unchecked` and the induction's verdict stands as it
-would without a map, behind the `fsm_reset_unchecked` warning that names
-why: no asynchronous reset to anchor it (a synchronous reset is folded
-into the next-state logic and cannot be identified), a reset net without a
-name, a flip-flop type whose reset is not read (separate set and reset, or
-an asynchronous load), or a map that matched no register. A timeout or a
-Yosys error in the check is `"inconclusive"` like everywhere else in this
-command (`fsm_reset_inconclusive`). A resumed run re-proves the base case
-even when it adopts a cached `all_proven` record, so a cached stage-1
-proof never yields `"equivalent"` past a reset state the map does not
-correspond on.
+A check that fails or cannot be established is **never** `"equivalent"`: the
+run reports `"inconclusive"`. A mismatch at the start is
+`fsm_reset_mismatch` — including, without a reset or on a register the reset
+does not drive, an initial value only one side declares.
+`fsm_reset_inconclusive` names why no start could be established: **no
+asynchronous reset and no initial value** (a synchronous reset is folded into
+the next-state logic and cannot be identified, so a design that only resets
+synchronously does not reach `"equivalent"` through a map), a reset that does
+not reach the mapped registers, a flip-flop type whose reset is not read
+(separate set and reset, or an asynchronous load), or a timeout or Yosys
+error. The one `unchecked` outcome is a map that re-encoded no register at
+all: the induction then ran as it does without a map, and its verdict stands
+behind the `fsm_reset_unchecked` warning. A resumed run repeats the check
+even when it adopts a cached `all_proven` record, so a cached stage-1 proof
+never yields `"equivalent"` past it.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
@@ -662,16 +676,16 @@ Present on every map-based run (see "FSM encoding map", "Reset base case"):
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (every comparison holds one and two cycles under reset, from a start in which every mapped register is defined), `"failed"` (the solver found a reset state whose re-encoded registers do not decode to the gold's reset values — the run is `"inconclusive"`), `"unchecked"` (no start can be established this way; the induction's verdict stands behind the `fsm_reset_unchecked` warning) or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
-| `signals` | array\<string\> | The map's state registers the pairing really decodes (`<signal>_gold` against `<signal>_decoded`); `[]` when the check stopped before reading them. |
-| `resets` | object \| null | `{reset net: active level}` of every asynchronous reset the proof held active — `{"rst_n": "0"}` for an active-low reset — or `null` when the check found none to anchor with or stopped earlier. |
-| `reason` | string \| null | Every status but `proven`: the timeout, the error, or why no start could be established. `null` when proven. |
+| `status` | string | `"proven"` (the re-encoding is faithful and every comparison holds from the start), `"failed"` (the map is unfaithful, or the start does not correspond — the run is `"inconclusive"`), `"unchecked"` (the map re-encoded no register, so the verdict is the one a run without a map reaches) or `"inconclusive"` (no start can be established, a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
+| `signals` | array\<string\> | The state registers the pairing re-encodes; `[]` when the check stopped before planning its proof. |
+| `resets` | object \| null | `{reset net: active level}` of every asynchronous reset the proof held active — `{"rst_n": "0"}` for an active-low reset, `{"rst[1]": "1"}` for one bit of a bus; `{}` when the start is the declared initial values alone; `null` when the check stopped before proving. |
+| `reason` | string \| null | Every status but `proven`: what differs, the timeout, the error, or why no start could be established. `null` when proven. |
 | `elapsed_s` | number | Wall-clock seconds the check itself took, both of its Yosys runs included. The envelope's `elapsed_s` includes it; run-scoped bookkeeping, excluded from the `--rerun` diff like every `elapsed_s`. |
 
 The check contributes at most one `diagnostics` entry: none when it
-proved; `warning` `fsm_reset_unchecked` when it could not run; `error`
-`fsm_reset_mismatch` or `fsm_reset_inconclusive` when its outcome turned the
-run `"inconclusive"`.
+proved; `warning` `fsm_reset_unchecked` when the map re-encoded nothing;
+`error` `fsm_map_unfaithful`, `fsm_reset_mismatch` or
+`fsm_reset_inconclusive` when its outcome turned the run `"inconclusive"`.
 
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
