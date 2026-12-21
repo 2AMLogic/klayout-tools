@@ -120,11 +120,11 @@ def test_unresolvable_pdk_install_raises_mom_error():
 
 def test_uncurated_family_raises_mom_error(monkeypatch, tmp_path):
     root = tmp_path / "install"
-    _make_install(root, "ihp-sg13g2")
+    _make_install(root, "ihp130")
     monkeypatch.setenv("PDK_ROOT", str(root))
 
     with pytest.raises(MomError, match="no curated stackup"):
-        _resolve_stackup_from_pdk({"pdk": "ihp-sg13g2", "layers": ["m1"]}, "spec.json")
+        _resolve_stackup_from_pdk({"pdk": "ihp130", "layers": ["m1"]}, "spec.json")
 
 
 def test_malformed_request_raises_mom_error(_pdk_root):
