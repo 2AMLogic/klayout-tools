@@ -272,9 +272,9 @@ def test_bar_test_uses_curated_film_when_lef_is_absent(tmp_path, pdk_root):
         pdk_root,
         "gf180mcuD",
         width_um=0.83,
-        spacing_um=0.3,
+        spacing_um=0.46,
         turns=1.0,
-        outer_diameter_um=4.455,
+        outer_diameter_um=4.615,
     )
     mom = report["inductor"]["mom"]
     assert mom["thickness_um"] == pytest.approx(1.0025)
