@@ -2098,7 +2098,7 @@ its `defaultareacap` coefficients), `libs.tech/klayout/tech/xsect/sky130.xs`
 and nothing is guessed; the per-entry provenance, including the arithmetic
 corroborating ε_r = 3.9 against the same install's own area-capacitance
 coefficients, is documented on `_SKY130_STACKUP` in
-`src/klayout_tools/pdk_stackup.py` and re-derived in
+`src/klayout_tools/pdk_stackup_sky130.py` and re-derived in
 `tests/test_pdk_stackup.py`. Where no open source states a value — the
 passivation nitride's ε_r, every dielectric's loss tangent — the field is
 `null`, never a guess.
