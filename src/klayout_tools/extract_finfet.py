@@ -70,7 +70,7 @@ from .extract_abstract import (
     _def_net_name_probes,
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
-from .extract_net_locations import netlist_outliving_extractor
+from .extract_net_locations import extracted_netlist
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -846,10 +846,9 @@ def _extract_with_parasitics(
     declared_pins: frozenset[str] | None = None,
     join_same_named_nets: bool = False,
     ignore_devices: tuple[tuple[str, ...], list[dict[str, Any]] | None] = ((), None),
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
     **parasitics_options: Any,
-) -> tuple[
-    kdb.Netlist, list[str], tuple[list[dict[str, Any]], list[dict[str, Any]]] | None
-]:
+) -> tuple[kdb.Netlist, list[str], _ParasiticNets | None]:
     """:func:`extract_finfet_netlist` plus parasitics when given."""
     import klayout.db as kdb
 
@@ -878,7 +877,7 @@ def _extract_with_parasitics(
         _def_net_name_probes(layout, top_cell, deck.metals) if def_net_names else {}
     )
     _extract_connected_netlist(l2n, join_same_named_nets)
-    netlist = netlist_outliving_extractor(l2n)
+    netlist = l2n.netlist()
     drop_ignored_cell_devices(
         layout, top_cell, deck, netlist.circuit_by_name(top_cell.name), *ignore_devices
     )
@@ -922,7 +921,7 @@ def _extract_with_parasitics(
             **parasitics_options,
         )
     )
-    return netlist, warnings, parasitic_nets
+    return extracted_netlist(l2n, extractor_out), warnings, parasitic_nets
 
 
 # --- Integration points used by extract.py / klt lvs ----------------------- #
@@ -995,6 +994,7 @@ def extract_netlist_tuple(
             options.get("ignore_devices_in_cells", ()),
             options.get("ignored_device_cells_out"),
         ),
+        extractor_out=options.get("extractor_out"),
         **parasitics_options,
     )
     head = (netlist, warnings, parasitic_nets)

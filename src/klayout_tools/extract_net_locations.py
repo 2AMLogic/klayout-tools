@@ -8,9 +8,6 @@ caller that takes only the netlist has no way back to that object once
 :class:`LayoutNetLocations` is the handle that holds the extractor and the
 deck it was built from for a caller that will not know which nets to look up
 until *later*: ``klt lvs`` learns that from the compare it runs afterwards.
-:func:`netlist_outliving_extractor` is what keeps the same extractor alive for
-every other caller -- on the netlist itself, in place of the ``dup()`` that
-used to detach it (issue #10084).
 
 Read-back is by ``Net.cluster_id`` -- the same identity
 ``nets[].label_positions_um`` already keys on (issue #1540).
@@ -21,6 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import _bbox_um_rounded
+from .extract_progress import stage
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -164,26 +162,17 @@ class LayoutNetLocations:
         return None
 
 
-def netlist_outliving_extractor(l2n: kdb.LayoutToNetlist) -> kdb.Netlist:
-    """``l2n``'s netlist, valid for as long as it is held -- without a copy.
+def extracted_netlist(
+    l2n: kdb.LayoutToNetlist, extractor_out: list[kdb.LayoutToNetlist] | None
+) -> kdb.Netlist:
+    """Return the native netlist when the caller retains its extractor.
 
-    KLayout destroys the netlist with the ``LayoutToNetlist`` that owns it:
-    once the extractor is collected, every circuit, net and device handle
-    dies with ``Object has been destroyed already``. ``Netlist.dup()`` is how
-    :func:`~klayout_tools.extract._extract_netlist` used to detach it, but on
-    KLayout 0.30.14 that copy grows faster than the design: the two an
-    extraction made were 79 % of an 84.6 s run at 102,400 abstracted instances
-    (issue #10084). Holding the extractor on the netlist costs nothing: KLayout
-    keeps one Python object per netlist however the netlist is fetched back
-    (``l2n.netlist()``, ``circuit.netlist()``), so the attribute set here
-    travels with the object every caller already holds.
-
-    The trade is memory, not time: the extractor's shape database now lives
-    as long as the netlist, where the copy let it go when ``_extract_netlist``
-    returned. That is the lifetime ``klt lvs`` already gives it through
-    :class:`LayoutNetLocations`, and the copy it replaces was a second whole
-    netlist -- the peak resident size of the 102,400-instance run did not move.
+    KLayout holds the Python netlist wrapper until the extractor dies. Keeping
+    the extractor on that wrapper creates a cycle Python cannot collect.
+    Callers that need an independently owned netlist get a timed copy.
     """
-    netlist = l2n.netlist()
-    netlist._klt_extractor = l2n  # type: ignore[attr-defined]
-    return netlist
+    if extractor_out is None:
+        with stage("netlist_copy", note="no further output until it returns"):
+            return l2n.netlist().dup()
+    extractor_out.append(l2n)
+    return l2n.netlist()

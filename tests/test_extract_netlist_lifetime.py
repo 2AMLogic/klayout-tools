@@ -1,29 +1,23 @@
-"""The extracted netlist outlives its extractor without a whole-netlist copy
-(issue #10084).
-
-``Netlist.dup()`` on KLayout 0.30.14 grows faster than the design: on the
-102,400-instance abstract-cell block it was 66.8 s of an 84.6 s run, called
-twice -- at the end of ``_extract_netlist`` to detach the netlist from the
-``LayoutToNetlist`` that owns it, and again in ``_record_writer_spellings`` to
-probe the SPICE writer's node spellings on a copy. The netlist now keeps its
-extractor alive instead of being copied, and the spelling probe writes the
-netlist itself, adding and removing its placeholder devices around the write.
+"""Extract and LVS borrow the native netlist for one operation (#10084).
+Standalone callers get an independently owned netlist. The spelling probe
+writes either netlist in place and removes its temporary devices afterward.
 """
 
 from __future__ import annotations
 
 import gc
 import io
+import weakref
 from unittest.mock import patch
 
 import klayout.db as kdb
 import pytest
 
 import klayout_tools.extract_netlist_spellings as spellings
-from klayout_tools.extract import _extract_netlist, get_extraction_deck, run_extract
-from klayout_tools.extract_net_locations import netlist_outliving_extractor
+from klayout_tools.extract import extract_netlist_from_layout, run_extract
 from klayout_tools.extract_netlist_spellings import _record_writer_spellings
 from klayout_tools.extract_progress import StageTimer, active_timer
+from test_asap7_finfet import _draw_device
 from test_extract import _make_inverter_layout, _write_gds
 
 #: What ``_record_writer_spellings`` writes for :func:`_netlist`: a repeated
@@ -80,39 +74,69 @@ def _refuse(netlist: kdb.Netlist) -> kdb.Netlist:
     raise AssertionError("a whole-netlist dup() on the extraction path")
 
 
-def test_extract_never_copies_the_whole_netlist(tmp_path):
-    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
-    with patch.object(kdb.Netlist, "dup", _refuse):
-        report = run_extract(path, "sky130", parasitics=True)
+@pytest.mark.parametrize(
+    ("deck", "layout"), [("sky130", _make_inverter_layout), ("asap7", _draw_device)]
+)
+def test_extract_releases_the_netlist_and_extractor_without_copying(
+    tmp_path, deck, layout
+):
+    path = _write_gds(layout(), tmp_path / "device.gds")
+    refs = []
+    get_netlist = kdb.LayoutToNetlist.netlist
+
+    def observe(l2n):
+        netlist = get_netlist(l2n)
+        refs.append((weakref.ref(l2n), weakref.ref(netlist)))
+        return netlist
+
+    with (
+        patch.object(kdb.LayoutToNetlist, "netlist", observe),
+        patch.object(kdb.Netlist, "dup", _refuse),
+    ):
+        report = run_extract(path, deck, parasitics=True)
     assert report["netlist_sha256"]
-
-
-def test_netlist_stays_valid_once_its_extractor_is_gone():
-    layout = _make_inverter_layout()
-    netlist = _extract_netlist(
-        layout, layout.top_cell(), get_extraction_deck("sky130"), None
-    )[0]
     gc.collect()
-    circuits = [circuit.name for circuit in netlist.each_circuit()]
-    assert circuits == ["TOP"]
-    assert any(
-        True for circuit in netlist.each_circuit() for _ in circuit.each_device()
-    )
+    assert refs
+    assert all(owner() is None and netlist() is None for owner, netlist in refs)
 
 
-def test_netlist_outliving_extractor_keeps_the_netlist_valid():
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("top")
-    top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 100, 100))
-    l2n = kdb.LayoutToNetlist("top", layout.dbu)
-    l2n.connect(kdb.Region(top.begin_shapes_rec(layout.layer(1, 0))))
-    l2n.extract_netlist()
-
-    netlist = netlist_outliving_extractor(l2n)
-    del l2n
+@pytest.mark.parametrize(
+    ("deck", "layout"), [("sky130", _make_inverter_layout), ("asap7", _draw_device)]
+)
+def test_standalone_netlist_outlives_extraction(tmp_path, deck, layout):
+    path = _write_gds(layout(), tmp_path / "device.gds")
+    timer = StageTimer()
+    with active_timer(timer):
+        netlist = extract_netlist_from_layout(path, deck)[0]
+    assert "netlist_copy" in timer.report()["stages"]
     gc.collect()
-    assert [circuit.name for circuit in netlist.each_circuit()] == ["top"]
+    assert netlist.top_circuit().name == "TOP"
+    assert any(True for _ in netlist.top_circuit().each_device())
+    netlist_ref = weakref.ref(netlist)
+    del netlist
+    gc.collect()
+    assert netlist_ref() is None
+
+
+def test_borrowed_netlist_lives_for_the_callers_scope(tmp_path):
+    path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+
+    def use_netlist():
+        extractors = []
+        with patch.object(kdb.Netlist, "dup", _refuse):
+            netlist = extract_netlist_from_layout(
+                path, "sky130", extractor_out=extractors
+            )[0]
+        (owner,) = extractors
+        gc.collect()
+        assert netlist is owner.netlist()
+        assert netlist.top_circuit().name == "TOP"
+        return weakref.ref(owner), weakref.ref(netlist)
+
+    owner_ref, netlist_ref = use_netlist()
+    gc.collect()
+    assert owner_ref() is None
+    assert netlist_ref() is None
 
 
 def test_writer_spellings_are_probed_without_copying_the_netlist():

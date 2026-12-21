@@ -1301,6 +1301,8 @@ two things let a caller tell a slow run from a hang and budget the step:
   spellings back before the deck is opened, issue #9279 -- once for a kept
   deck and once more with `--parasitics`, to name the report's nodes; absent
   under `--no-netlist` without `--parasitics`),
+  `netlist_copy` (only when a library caller requests an independently owned
+  netlist by omitting `extractor_out` from `extract_netlist_from_layout`),
   `netlist_write` (includes the temporary deck under `--no-netlist`),
   `netlist_hash` (raw-file SHA-256, or temporary deck cleanup), and
   `netlist_normalized_hash` (the numbering-independent

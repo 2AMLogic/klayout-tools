@@ -101,6 +101,8 @@ def _resolve_layout_stage(
     opts: _LvsRunOptions,
     progress: bool | str,
     coverage: dict[str, Any] | None = None,
+    *,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> _LayoutStage:
     """Resolve the layout netlist and take the pre-flatten snapshots.
 
@@ -146,6 +148,7 @@ def _resolve_layout_stage(
         coverage,
         join_same_named_nets=opts.join_same_named_nets,
         net_locations=net_locations,
+        extractor_out=extractor_out,
         engine=opts.engine,
         ignore_devices_in_cells=opts.ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells,

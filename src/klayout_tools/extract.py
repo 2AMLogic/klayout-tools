@@ -305,7 +305,7 @@ from .extract_mom_crosscheck import (
     _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
 )
 from .extract_mos_capacitor import _resolve_mos_capacitors
-from .extract_net_locations import netlist_outliving_extractor
+from .extract_net_locations import extracted_netlist
 from .extract_net_renames import (
     LvsNetNames,
     apply_lvs_net_names,
@@ -2265,6 +2265,7 @@ def run_extract(
     unsupported_devices: list[dict[str, Any]] = []
     probe_results: list[dict[str, Any]] = []
     dotted_renames: list[tuple[str, str, str]] = []
+    extractors: list[kdb.LayoutToNetlist] = []
 
     (
         netlist,
@@ -2328,6 +2329,7 @@ def run_extract(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames,
+        extractor_out=extractors,
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
@@ -3214,6 +3216,7 @@ def extract_netlist_from_layout(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3238,6 +3241,10 @@ def extract_netlist_from_layout(
     for the 17-tuple slots (including ``net_label_positions`` #1540,
     ``device_instance_paths`` #1666, ``def_pin_promotion`` #2473,
     ``substrate_spreading`` #2561, and ``pin_renames`` #2854).
+
+    Pass a list via ``extractor_out`` to borrow the native netlist. Keep the
+    list alive while using the netlist or its children. Omitting the list
+    returns an independently owned netlist.
 
     ``abstract_cell_patterns``/``abstract_cell_lef_paths`` (the
     ``--abstract-cells``/``--abstract-cell-lef`` flags, issue #620): when
@@ -3618,6 +3625,7 @@ def extract_netlist_from_layout(
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
+        extractor_out=extractor_out,
         ignore_devices_in_cells=ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells_out,
     )
@@ -5109,6 +5117,7 @@ def _extract_netlist(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -7389,27 +7398,19 @@ def _extract_netlist(
     # API (only `layout`'s own static instance tree plus each device's own
     # `trans`), so it is computed straight from the same final top circuit,
     # read back exactly as `run_extract`'s own `_describe_devices` call will.
-    # `Device.id()` is read off the very netlist returned below -- no copy
-    # intervenes -- so this mapping keys correctly against the devices
-    # `run_extract` later reads.
+    # KLayout preserves device ids when a caller requests a detached copy.
     device_instance_paths = (
         _device_instance_paths(top_cell, final_circuit_for_labels)
         if final_circuit_for_labels is not None
         else {}
     )
 
-    # Issue #9502: hand `l2n` and the deck to the caller's handle, so `klt
-    # lvs` can read net shapes back after its compare (see
-    # `LayoutNetLocations`).
+    # LVS reads shapes from this extractor after the compare (#9502).
     if net_locations is not None:
         net_locations.bind(l2n, deck)
 
-    # KLayout destroys the netlist with the `l2n` that owns it, which would
-    # be collected once this function returns. The netlist keeps the extractor
-    # alive instead of paying for a `dup()` that grows faster than the design
-    # (issue #10084) -- see `netlist_outliving_extractor`.
     return (
-        netlist_outliving_extractor(l2n),
+        extracted_netlist(l2n, extractor_out),
         warnings,
         parasitic_nets,
         black_box_regions,
