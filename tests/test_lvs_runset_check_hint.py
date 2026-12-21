@@ -63,17 +63,21 @@ def test_runset_deck_remedy_names_no_flag(tmp_path, monkeypatch, fake_klayout):
 
     by_field = {c["field"]: c for c in check_lvs_report(str(report_path))["checks"]}
 
+    roots = (
+        f"request-file-relative paths resolve against {report_dir}; a plain path "
+        f"resolves against the current working directory ({os.getcwd()}), not the "
+        'report\'s directory; a repo-scoped echo ({path, scope: "repo"}) resolves '
+        f"against the checkout containing the report ({report_dir})"
+    )
+
     runset = by_field["provenance.runset.content_hash"]["input_not_found"]
     assert runset["path"] == "pdk.lvs"
-    assert runset["hint"] == (
-        "run --check from the report's directory; "
-        f"request-file-relative paths resolve against {report_dir}"
-    )
+    assert runset["hint"] == f"run --check from the report's directory; {roots}"
 
     layout = by_field["environment.layout_sha256"]["input_not_found"]
     assert layout["hint"] == (
         "run --check from the report's directory, or pass --layout/an absolute path; "
-        f"request-file-relative paths resolve against {report_dir}"
+        + roots
     )
 
 

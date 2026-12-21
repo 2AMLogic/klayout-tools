@@ -8954,7 +8954,7 @@ path hint identifies where the verifier looked.
     "found_relative_to_report": "/work/pair/design.gds",
     "resolved_against": "/work",
     "resolved_repo_root": null,
-    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair"
+    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair; a plain path resolves against the current working directory (/work), not the report's directory; a repo-scoped echo ({path, scope: \"repo\"}) resolves against the checkout containing the report (/work/pair)"
   }
 }
 ```
@@ -8973,14 +8973,17 @@ path hint identifies where the verifier looked.
 - `resolved_against` — the directory a relative recorded path was anchored
   to (the current working directory); `null` for an absolute path, which
   has no anchor, and for a repo-scoped echo no checkout placed.
-- `hint` — never `null` for a path recorded relative to something (#10218).
-  When the input exists alongside the report, names the report
-  directory and the override for the missing input; missing everywhere,
-  names the root it was resolved against -- the current working directory
-  for a plain path, or, for a repo-scoped echo whose report sits outside
-  every checkout, the advice to run `--check` on a report kept inside the
-  checkout. An absolute path not beside the report keeps `null`, as does a
-  `$PDK_ROOT/` token no root could place.
+- `hint` — when the input exists alongside the report, names the report
+  directory and the override for the missing input, then both roots
+  (#10218): the current working directory for a plain path and the report's
+  checkout for a repo-scoped echo. A plain relative path missing everywhere
+  gets the two roots alone. A repo-scoped echo whose report sits outside
+  every checkout gets the advice to run `--check` on a report kept inside
+  the checkout. The value is `null` for an absolute path not beside the
+  report, for a `$PDK_ROOT/` token no root could place, and for a
+  repo-scoped echo whose checkout exists but does not hold the recorded
+  file (`path` and `resolved` are then the absolute path looked for under
+  that checkout).
 - `resolved_repo_root` (issue #5845) — when `--check` resolves a repo-scoped
   input, this names the repo root it discovered from the committed report's
   directory. On a nested-repo report, use this field to check which tree

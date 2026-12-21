@@ -111,7 +111,10 @@ def test_relative_path_beside_report_is_a_hint_never_silently_used(tmp_path, els
     assert entry["hint"] == (
         "run --check from the report's directory, or pass an absolute path as "
         "the positional <file> argument; request-file-relative paths resolve "
-        f"against {tmp_path}"
+        f"against {tmp_path}; a plain path resolves against the current working "
+        f"directory ({elsewhere}), not the report's directory; a repo-scoped "
+        'echo ({path, scope: "repo"}) resolves against the checkout containing '
+        f"the report ({tmp_path})"
     )
 
 

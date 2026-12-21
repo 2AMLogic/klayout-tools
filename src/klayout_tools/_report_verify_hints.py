@@ -33,10 +33,11 @@ _UNPLACED_REPO_PATH_HINT = (
     "the checkout"
 )
 
-#: Issue #10218: the ``hint`` for a plain path that misses at its cwd anchor
-#: and has no copy beside the report. No remedy applies there (the one built
-#: on ``override_hint`` needs that copy), but the anchor is what separates
-#: this from real drift.
+#: Issue #10218: the roots ``--check`` resolves against, for a path that
+#: misses at its cwd anchor -- what separates this from real drift. It follows
+#: the remedy when a copy sits beside the report, and is the whole ``hint``
+#: when none does (no remedy applies: the one built on ``override_hint`` needs
+#: that copy).
 _CWD_ANCHORED_HINT = (
     "a plain path resolves against the current working directory ({cwd}), "
     "not the report's directory; a repo-scoped echo "
@@ -76,13 +77,14 @@ def input_not_found_entry(
       anchored on; ``None`` for every other echo shape and whenever
       ``override`` supplied the reported ``path`` (issue #6461: anchored on
       the cwd, not a repo root).
-    - ``hint`` -- never ``None`` for a path recorded relative to something
-      (issue #10218). With the input beside the report, how to reach it;
-      with the input missing everywhere, which root it was resolved against.
-      ``None`` for an absolute path that is not beside the report, and for a
-      ``$PDK_ROOT/`` token no root could place (not a cwd-anchored path).
-      ``override_hint=None`` (issue #6840) means no override flag exists for
-      this input, and the remedy names no flag.
+    - ``hint`` -- with the input beside the report, how to reach it, then the
+      root each echo shape resolves against (issue #10218); with a plain or
+      unplaced path missing everywhere, which root it was resolved against.
+      ``None`` for a path looked for as absolute and not beside the report
+      (one recorded absolute, or a repo-scoped echo whose checkout exists but
+      lacks the file), and for a ``$PDK_ROOT/`` token no root could place
+      (not a cwd-anchored path). ``override_hint=None`` (issue #6840) means
+      no override flag exists for this input, and the remedy names no flag.
     """
     report_dir = os.path.dirname(os.path.abspath(report_path))
     remedy = (
@@ -105,7 +107,15 @@ def input_not_found_entry(
     else:
         resolved = path if token else os.path.abspath(path)
         if found_relative_to_report is not None:
-            hint = f"{remedy}; request-file-relative paths resolve against {report_dir}"
+            # Only a relative path has a report-relative copy, so there is
+            # always a cwd to name here.
+            anchors = _CWD_ANCHORED_HINT.format(
+                cwd=resolved_against, report_dir=report_dir
+            )
+            hint = (
+                f"{remedy}; request-file-relative paths resolve against "
+                f"{report_dir}; {anchors}"
+            )
         elif resolved_against is None or token:
             # A `$PDK_ROOT/` token no root could place is not anchored on the cwd.
             hint = None

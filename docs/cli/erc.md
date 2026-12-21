@@ -4176,15 +4176,19 @@ not emit.) Because `--check` is mutually exclusive with the positional
 inputs, `klt erc` offers no input-override flag, so the `hint`'s remedy names
 only the report's directory to run `--check` from -- no "or pass …" clause,
 as for `klt lvs --check`'s runset deck and unlike its layout and reference
-or `klt drc --check`'s input. The `hint` is `null` only for an absolute path
-that is not beside the report. A repo-scoped `file` whose report sits
+or `klt drc --check`'s input. With the input beside the report the remedy is
+followed by both roots. The `hint` is `null` for an absolute path that is
+not beside the report, and for a repo-scoped `file` whose checkout exists
+but does not hold the recorded file (`path` and `resolved` are then the
+absolute path looked for under it). A repo-scoped `file` whose report sits
 outside every checkout resolves to no path at all; that line is diagnosed
 too (`resolved` is the recorded path, `resolved_against` is `null`) with a
 hint to run `--check` on a report kept inside the checkout, rather than
 left as a bare `actual: null` that reads as drift. The deck line
 (`provenance.deck.content_hash`, `--deck` runs) carries no such block; it
 resolves packaged decks by name. `--format text` prints each as `actual:
-None (input not found: <path>)`, followed by a `note:` line with the hint.
+None (input not found: <path>)`, followed by a `note:` line saying where the
+file is when it sits beside the report and otherwise giving the hint, if any.
 
 ```json
 {

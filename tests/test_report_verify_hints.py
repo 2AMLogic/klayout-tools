@@ -9,6 +9,7 @@ import os
 import pytest
 
 from klayout_tools._report_verify_hints import (
+    _CWD_ANCHORED_HINT,
     input_hash_check,
     input_not_found_entry,
     stale_pin,
@@ -159,7 +160,8 @@ def test_input_not_found_without_override_hint_names_no_flag(tmp_path):
     )
     assert entry["hint"] == (
         "run --check from the report's directory; "
-        f"request-file-relative paths resolve against {tmp_path}"
+        f"request-file-relative paths resolve against {tmp_path}; "
+        + _CWD_ANCHORED_HINT.format(cwd=os.getcwd(), report_dir=tmp_path)
     )
 
 
@@ -172,17 +174,16 @@ def test_input_not_found_default_hint_pins_the_layout_wording(tmp_path):
     )
     assert entry["hint"] == (
         "run --check from the report's directory, or pass --layout/an absolute path; "
-        f"request-file-relative paths resolve against {tmp_path}"
+        f"request-file-relative paths resolve against {tmp_path}; "
+        + _CWD_ANCHORED_HINT.format(cwd=os.getcwd(), report_dir=tmp_path)
     )
 
 
 def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
     tmp_path, monkeypatch
 ):
-    """The flag-less remedy still appears only when the input sits beside the
-    report (issue #6840 edge cases) -- but since issue #10218 a relative echo
-    missing everywhere keeps a hint: the cwd it was resolved against. The
-    absolute shape (#6223's) has no anchor to explain and stays ``null``."""
+    """No copy beside the report, so no remedy (issue #6840) -- but a relative
+    echo names its cwd (issue #10218); an absolute one (#6223) stays ``null``."""
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
@@ -207,8 +208,7 @@ def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
 
 
 def test_input_hash_check_unplaced_repo_scoped_echo_under_the_opt_in(tmp_path):
-    """The same echo through ``klt lvs --check``'s opt-in: no checkout placed
-    the path, so no repo root is named and the sixth key stays ``null``."""
+    """``klt lvs``'s opt-in: no checkout placed it, so the sixth key is null."""
     report = str(tmp_path / "pair" / "report.json")
 
     missing = input_hash_check(
@@ -292,7 +292,8 @@ def test_erc_check_input_not_found_pins_the_five_key_shape(tmp_path, monkeypatch
         "resolved_against": str(elsewhere),
         "hint": (
             "run --check from the report's directory; "
-            f"request-file-relative paths resolve against {pair}"
+            f"request-file-relative paths resolve against {pair}; "
+            + _CWD_ANCHORED_HINT.format(cwd=elsewhere, report_dir=pair)
         ),
     }
     assert "input_not_found" not in _check(result, "provenance.spec.content_hash")

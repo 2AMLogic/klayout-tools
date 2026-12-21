@@ -82,6 +82,15 @@ def moved_erc_report(tmp_path):
     )
 
 
+def _two_roots(cwd, report_dir):
+    return (
+        "a plain path resolves against the current working directory "
+        f"({cwd}), not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing '
+        f"the report ({report_dir})"
+    )
+
+
 def _unplaced_file_hint(report_dir):
     return (
         'the recorded path is repo-scoped (scope: "repo") and resolves against '
@@ -121,6 +130,13 @@ def test_erc_check_moved_report_matrix_explains_every_null_actual(
         assert missing["hint"] is not None
         if kind == "beside":
             assert missing["found_relative_to_report"] is not None
+            assert missing["resolved_against"] == str(cwd)
+            # The recovery advice, and both roots.
+            assert missing["hint"] == (
+                "run --check from the report's directory; request-file-relative "
+                f"paths resolve against {moved_erc_report.reports}; "
+                + _two_roots(cwd, moved_erc_report.reports)
+            )
         else:
             assert missing["found_relative_to_report"] is None
             assert missing["resolved_against"] == (
@@ -179,12 +195,31 @@ def test_erc_check_cwd_anchored_spec_names_the_cwd_and_the_other_root(
         "resolved": str(moved_erc_report.elsewhere / "basic.erc.json"),
         "found_relative_to_report": None,
         "resolved_against": str(moved_erc_report.elsewhere),
-        "hint": (
-            "a plain path resolves against the current working directory "
-            f"({moved_erc_report.elsewhere}), not the report's directory; a "
-            'repo-scoped echo ({path, scope: "repo"}) resolves against the '
-            f"checkout containing the report ({moved_erc_report.scratch})"
-        ),
+        "hint": _two_roots(moved_erc_report.elsewhere, moved_erc_report.scratch),
+    }
+
+
+def test_erc_check_placed_repo_file_missing_from_its_checkout_has_no_hint(
+    moved_erc_report, monkeypatch
+):
+    """The documented exception to the non-null ``hint``: the report is inside
+    its checkout, so the repo-scoped ``file`` is joined to that root and looked
+    for as an absolute path. When the recorded file is gone, ``resolved`` names
+    what was looked for and there is no remedy or further root to add."""
+    gds = moved_erc_report.checkout / "basic.gds"
+    gds.rename(moved_erc_report.checkout / "renamed.gds")
+    monkeypatch.chdir(moved_erc_report.elsewhere)
+
+    missing = _check(check_erc_report(moved_erc_report.inside), _INPUT)[
+        "input_not_found"
+    ]
+
+    assert missing == {
+        "path": str(gds),
+        "resolved": str(gds),
+        "found_relative_to_report": None,
+        "resolved_against": None,
+        "hint": None,
     }
 
 
