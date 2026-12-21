@@ -806,6 +806,10 @@ Consequences:
 - A derived `expr` reads the engine's stored vector, not the rounded text
   printed for an earlier `expr`: with default digits `vout` prints as
   `0.6666778`, yet `(vout - 0.6666778) * 1e9` evaluates to `-22.59...`, not `0`.
+  That holds for `expr` results only. A `.meas` card declared inside an
+  `analysis_steps[]` step is capped at seven significant digits both as
+  reported and as read through `<step>.<name>`; see
+  [Step-scoped `.meas` cards](#step-scoped-meas-cards-analysis_steps) below.
 - Defaults are unchanged: with no `ngspice_init`, formatting is whatever the
   installed ngspice defaults to.
 - For a bounded transient interval, use [windowed transient expression reductions](#windowed-transient-expression-reductions).
@@ -890,6 +894,51 @@ on a host whose `PATH` ngspice is older. The report does not record the
 requested or effective formatting digits (no precision field); that is
 deliberately deferred, since requested settings do not prove the effective
 ones for arbitrary netlists or ambient init files.
+
+#### Step-scoped `.meas` cards (`analysis_steps[]`)
+
+A `.meas` card declared inside an `analysis_steps[]` step runs as ngspice's
+control-scope `meas` command. That command prints its result line at
+`measureprec` digits, but it stores the result as a vector by first formatting
+it with C `%e` -- six decimals, seven significant digits -- and `klt sim`
+reports that stored vector. A `<step>.<name>` reference in a derived `expr`
+reads the same vector. So inside a step a card is capped at seven significant
+digits, both as reported and as read, whatever `measureprec`, `numdgt` or
+`NGSPICE_MEAS_PRECISION` is set to. The scalar `analysis` form is not affected:
+it reports the printed line. The report stays self-consistent -- a derived
+figure equals what the reported values give -- but it carries the card's
+rounding, up to `5e-7` of the card's value.
+
+Verified live on ngspice 42 and 47 with the divider above, `tran 1n 100n` and
+the card `.meas tran vavg AVG v(out) FROM=50n TO=100n`, isolated `HOME`:
+
+| Where the card runs | `measureprec=12` | Result line in the log | Reported value |
+|---|---|---|---|
+| scalar `analysis` | honoured on 47 | `6.666777774074e-01` | `0.6666777774074` |
+| `analysis_steps[]` step | honoured on 47 | `6.666777774074e-01` | `0.6666778` |
+
+On 42, which ignores `measureprec`, the line is `6.666778e-01` and both forms
+report `0.6666778`. Beside the card in the same step, `{"name": "vmean",
+"expr": "mean(v(out))"}` with `numdgt=12` reports `0.6666777774074`, and a
+derived `wave.vavg - wave.vmean` reports `2.26e-08` where the exact difference
+is `0`: the card's rounding, read back through its stored vector. Widening only
+the reported card value would not fix that -- it would leave the derived figure
+disagreeing with the reported values -- so the values are kept as they are.
+
+When a step result needs more than seven significant digits:
+
+- Declare it as a step-scoped `expr` with `numdgt` whenever the quantity is an
+  expression over the step's own sweep (`mean(v(out))`, `vecmax(v(out))`,
+  `vecmin(v(out))`, ...): its vector is the solver's double. These are not
+  the card reductions under another name: `mean()` is the unweighted mean of
+  the saved points, where a card's `AVG` is time-weighted.
+- A card-only form (a `FROM`/`TO` window, `FIND ... AT=`, `WHEN`,
+  `TRIG`/`TARG`) at more digits needs the scalar `analysis` form, which
+  reports the line: run that measurement as its own request with
+  `measureprec`. A scalar [`windowed`](#windowed-transient-expression-reductions)
+  reduction also expands to a `.meas` card and is refused inside a step.
+- Build a derived figure that has to resolve a small difference from `expr`
+  results, not from cards.
 
 ## Xyce engine
 
@@ -10279,8 +10328,12 @@ Each part guards against a plausible but wrongly paired number:
   Step failure is read from these markers, not guessed from measurements.
 - **Plot-qualified references.** A step-qualified reference
   (`light.vout`) becomes ngspice's own plot-qualified vector
-  (`{$klt_plot_0}.vout`), so it always reads that step's solve at full
-  double precision, not a printed and rounded copy.
+  (`{$klt_plot_0}.vout`), so it always reads that step's own solve, never a
+  printed and rounded copy of an `expr` result. The one exception is a
+  step-scoped `.meas` card: ngspice stores the `meas` result as a seven
+  significant digit vector, so a reference to a card reads that rounding
+  ([Measurement output precision](#measurement-output-precision-measureprec--numdgt),
+  [Step-scoped `.meas` cards](#step-scoped-meas-cards-analysis_steps)).
 - **Unique log keys.** Each step result is copied to `<step>__<name>`, so two
   steps that both measure `vout` are harvested separately.
 - **Derived expressions run last**, in a fresh empty plot. A bare node
