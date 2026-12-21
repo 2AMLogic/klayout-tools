@@ -75,7 +75,7 @@ type Split = (Vec<[f64; 3]>, Vec<f64>);
 pub(super) fn classify_polygon_conductor(
     conductor_index: usize,
     conductor: &ConductorRequest,
-) -> Result<ConductorTopology, String> {
+) -> Result<ConductorTopology<'_>, String> {
     let name = conductor.name.as_str();
     let (boxes, outlines) = (conductor.boxes.len(), conductor.polygons.len());
     if boxes != outlines {
