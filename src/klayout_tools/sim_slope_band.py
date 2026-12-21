@@ -139,9 +139,9 @@ def analyze_slope_band(
 
     The anchor point is the sweep point whose ``x`` is nearest ``anchor``; the
     run grows outward from it while each neighbouring point's own slope is in
-    the closed band. Edges are the outermost **in-band sample points** -- no
-    interpolation -- so the reported span never exceeds the true one by
-    construction (a finer sweep, not a convention, buys resolution).
+    the closed band. Edges are the outermost **in-band sample points** with no
+    edge interpolation. The reported span describes the sampled grid and
+    cannot certify that the continuous slope stays in band between samples.
 
     ``*_lo`` / ``*_hi`` are the smaller / larger of the two edge values, and
     ``*_span = *_hi - *_lo``. ``edge_lo_at`` / ``edge_hi_at`` describe the

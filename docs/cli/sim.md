@@ -8231,15 +8231,23 @@ supply-relative limits. Older runners cannot grade an object-valued bound.
 
 ### Continuous swept parameters: `klt sim` is sampling-only
 
-Issue [#10125](https://github.com/2AMLogic/klayout-tools/issues/10125). `klt
-sim` evaluates a measurement at discrete points: the expanded corner points,
-their Monte Carlo samples and, inside one solve, the times, frequencies or DC
-sweep values the engine itself steps through. When a `.meas` is swept over a
-continuous parameter (a voltage, a temperature), the report carries the value
-at each sampled point and nothing about the response between adjacent
-samples. No request field and no report field returns an interval enclosure
-of a `.meas` over a parameter rectangle, a Lipschitz or `|dy/dx|` bound with
-a validity range, or a validated numerical error allowance.
+Issue [#10125](https://github.com/2AMLogic/klayout-tools/issues/10125). For
+qualification over continuous corner or step parameters (a voltage, a
+temperature), `klt sim` is sampling-only. A swept `.meas` is reported at the
+sampled corner and step points and their Monte Carlo samples, with no
+interpolation across those axes. No request field and no report field returns
+an interval enclosure of a `.meas` over a parameter rectangle, a Lipschitz or
+`|dy/dx|` bound with a validity range, or a validated numerical error allowance.
+
+Within a single solve, reductions such as `crossings` and `.meas` cards using
+`AT=` or `WHEN` can linearly interpolate between the engine's own points.
+These estimates assume a linear response between the bracketing samples and
+provide no enclosure or bound on an unseen excursion between them. The
+[`measurements[].search`](#bisection--threshold-search-measurementssearch)
+form adaptively bisects a source or `.param` to a `tol` bracket, reporting
+`lo`, `hi` and `converged`. Locating a unique threshold assumes that the
+predicate is monotone, which `klt sim` does not verify. The bracket supplies
+no enclosure of the response over the parameter span.
 
 - **A "holds throughout the span" claim cannot be derived from `klt sim`
   output alone.** Every sampled vertex passing, the largest observed secant,
