@@ -12,6 +12,7 @@ from ._openroad_io_delay import io_delay_lines
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_feedback import parse_feedback_paths
 from .post_route_sta_errors import PostRouteStaError
 
 VIRTUAL_CLOCK_NAME = "klt_virtual_clk"
@@ -190,10 +191,18 @@ class ClockConstraints:
             "unclocked_registers": metrics.get("timing__unclocked__registers"),
         }
 
-    def stage_inventory(self, metrics: dict[str, Any]) -> dict[str, Any]:
+    def stage_inventory(
+        self, metrics: dict[str, Any], stdout: str = ""
+    ) -> dict[str, Any]:
         """The clock fields of one ``stages[]`` entry: ``clock_roots`` plus
-        :meth:`coverage`."""
-        return {"clock_roots": self.inventory(metrics), **self.coverage(metrics)}
+        :meth:`coverage`, and -- read off the stage's own stdout block, which
+        only ``cts`` emits (issue #10098) -- the generated clocks'
+        ``feedback_paths``."""
+        return {
+            "clock_roots": self.inventory(metrics),
+            **self.coverage(metrics),
+            **parse_feedback_paths(stdout),
+        }
 
     def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own

@@ -18,6 +18,12 @@ import os
 
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_feedback import (
+    feedback_after_lines,
+    feedback_before_lines,
+    feedback_reconnect_lines,
+    feedback_report_lines,
+)
 from .place_and_route_timing_repair import TimingRepairMargins
 
 
@@ -81,11 +87,24 @@ def cts_stage_lines(
     clock is declared; a lone root clock is left for TritonCTS to find, as
     before.
 
-    ``repair_timing -hold`` also carries the requested ``-setup_margin``/
-    ``-hold_margin`` flags (issue #8464): the setup margin protects the
-    slack ``place`` built from hold-buffer insertion, the hold margin sets
-    the target hold slack. With neither requested the line is the bare
-    ``repair_timing -hold``."""
+    For a generated clock, the loads on its root net that start a path back
+    into the divider's own inputs -- the toggle flip-flop's feedback gate --
+    are detached before the tree and reconnected to the root net after it
+    (issue #10098, :mod:`klayout_tools.place_and_route_feedback`), so the
+    tree buffers the register sinks alone and the feedback gate input stays
+    on the divider's Q net. The stage brackets the tree with the slack of
+    that path and measures it again after repair.
+
+    After the tree and the parasitics it re-estimates, ``repair_timing``
+    runs again: the ``place`` stage's own repair, now with the real tree in
+    the timing, so a loop the tree changed is resized or left as a reported
+    residual (issue #10098). ``repair_timing -hold`` then runs as before.
+    Each carries the requested ``-setup_margin``/``-hold_margin`` flags
+    (issue #8464): the setup margin protects the slack ``place`` built from
+    hold-buffer insertion, the hold margin sets the target hold slack. The
+    hold-only pass stays last: hold repair refuses to create a setup
+    violation unless asked to, so it never undoes the setup repair. With
+    neither margin requested the lines are the bare calls."""
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -101,6 +120,7 @@ def cts_stage_lines(
     explicit_roots = len(clocks.ports) > 1 or bool(clocks.generated)
     net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
     generated_names = " ".join(row["name"] for row in clocks.generated)
+    repair = margins or TimingRepairMargins()
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -120,19 +140,25 @@ def cts_stage_lines(
         "    }",
         "}",
         "if {[llength $klt_cts_nets] > 0} {",
+        *feedback_before_lines(clocks.generated),
         f"clock_tree_synthesis -root_buf {buf_cell} -buf_list {buf_cell} "
         f"-sink_clustering_enable -obstruction_aware{net_filter}",
         # Post-CTS parasitics must be re-estimated (the clock tree just
-        # added real buffers/wire) *before* hold repair runs -- hold
-        # slack is only meaningful once a real clock tree (with real
-        # skew) exists, the general reason production flows run
-        # hold-fixing immediately after CTS, not before (survey
-        # section 2.7/3.2, `docs/design/place-and-route-improvements-
-        # survey.md`). `repair_timing -hold` inserts hold buffers,
-        # which `detailed_placement` below then legalizes alongside
-        # CTS's own buffers -- one legalization pass covers both.
+        # added real buffers/wire) *before* repair runs -- slack is only
+        # meaningful once a real clock tree (with real skew) exists, the
+        # general reason production flows run hold-fixing immediately after
+        # CTS, not before (survey section 2.7/3.2,
+        # `docs/design/place-and-route-improvements-survey.md`). The
+        # feedback loads reconnect first, so the estimate sees the final
+        # connectivity (`feedback_reconnect_lines`). The repairs' buffers
+        # `detailed_placement` below then legalizes alongside CTS's own
+        # buffers -- one legalization pass covers both.
+        *feedback_reconnect_lines(clocks.generated),
         "estimate_parasitics -placement",
-        (margins or TimingRepairMargins()).repair_timing_line("-hold"),
+        *feedback_after_lines(clocks.generated),
+        repair.repair_timing_line(),
+        repair.repair_timing_line("-hold"),
+        *feedback_report_lines(clocks.generated),
         "} else {",
         'puts "klt place-and-route: declared clocks have no '
         "sequential (registered) fanout -- skipping "

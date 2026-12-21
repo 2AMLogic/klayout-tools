@@ -1186,7 +1186,7 @@ def _run_single_corner(
                 error_cls=PlaceAndRouteError,
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
-            inventory = clocks.stage_inventory(metrics)
+            inventory = clocks.stage_inventory(metrics, completed.stdout or "")
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1575,7 +1575,7 @@ def _run_single_corner(
         row_rail_layer=row_rail_info["layer"],
     )
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, last_stage))
+    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))

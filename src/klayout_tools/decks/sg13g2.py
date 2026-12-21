@@ -168,7 +168,8 @@ Recognised today:
   family :class:`~klayout_tools.decks.CapacitorDevice` cannot represent --
   see "MoM capacitors" below and ``EXTRACTION_DECK``'s own
   ``mom_capacitors`` note for the full derivation.
-- **Spiral inductor** (#6726) -- ``inductor`` (``inductor2``), ``sg13g2_inductor.py``.
+- **Spiral inductors** (#6726, #10071) -- ``inductor`` (``inductor2``) and the
+  centre-tapped ``inductor3``, ``sg13g2_inductor.py``.
 
 Still unrecognised, each tracked as its own follow-on issue rather than left
 a silent gap (a device class this deck cannot recognise extracts as ordinary
@@ -184,12 +185,11 @@ device, never a wrong device with a plausible value):
   are now a standalone follow-on rather than a blocked one.
 - ``schottky_nbl1`` -- see "Schottky diode (``schottky_nbl1``) --
   investigated, declined" below -- plus the ``isolbox`` isolation device,
-  the ``sg13_hv_svaricap`` varactor, ``inductor3``, ESD devices, and the RF MOS
-  variants, none of which is tracked yet. (ESD devices were investigated in
-  issue #3858 and declined natively -- see ``UNMODELED_DEVICE_MARKERS``
-  below: ``klt extract`` warns when ``Recog.esd`` 99/30 carries shapes, and
-  ``scr1`` has no upstream LVS extraction at all.) (``rfcmim``, the RF MIM variant,
-  *is* recognised as of issue #1454 -- as its 2-terminal plate-to-plate
+  the ``sg13_hv_svaricap`` varactor, ESD devices, and the RF MOS variants, none of which
+  is tracked yet. (ESD devices were investigated in issue #3858 and declined natively --
+  see ``UNMODELED_DEVICE_MARKERS`` below: ``klt extract`` warns when ``Recog.esd`` 99/30
+  carries shapes, and ``scr1`` has no upstream LVS extraction at all.) (``rfcmim``, the
+  RF MIM variant, *is* recognised as of issue #1454 -- as its 2-terminal plate-to-plate
   core, not its full 3-terminal RF network; see "MIM capacitors" below.)
 
 ### MIM capacitors -- deferred (#1233), unblocked (#1243), recognised (#1454)
@@ -482,7 +482,7 @@ from . import (
     RuleProvenance,
     UnmodelledDeviceFamily,
 )
-from .sg13g2_inductor import INDUCTOR
+from .sg13g2_inductor import INDUCTOR, INDUCTOR3
 from .sg13g2_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #9653)
 from .sg13g2_unmodeled import (  # noqa: F401  (size-split re-export, #5916)
     UNMODELED_DEVICE_MARKERS,
@@ -2499,7 +2499,7 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_sg13g2_lvs_provenance("diode_extraction.lvs", "dpantenna"),
         ),
     ),
-    inductors=(INDUCTOR,),  # `inductor2` (issue #6726)
+    inductors=(INDUCTOR, INDUCTOR3),  # `inductor2` (#6726), `inductor3` (#10071)
     # Device families this deck deliberately does not recognise (issue
     # #3137): the SiGe HBT (see "SiGe HBTs -- investigated, declined" in the
     # module docstring). A drawn HBT's Activ matches the `dantenna` predicates
