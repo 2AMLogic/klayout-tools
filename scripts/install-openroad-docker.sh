@@ -86,6 +86,24 @@
 # `~` or `~/` in KLT_CACHE_DIR expands to ${HOME:-/tmp} before mkdir or
 # comparison; unlike Python's expanduser, `~user` is left literal.
 #
+# And it mounts the directories of request-supplied inputs (issue #10205):
+# `klt place-and-route` resolves every input on the HOST and names it by
+# absolute path in the generated Tcl (`read_lef`/`read_liberty`/
+# `read_verilog`/`read_def`), including files the request itself supplies
+# such as a macro LEF or Liberty in a sibling directory of the request file.
+# With only the mounts above, a request run from its own directory failed on
+# its first stage with `[ERROR ORD-0001] <path> does not exist.` for a file
+# the caller could read. Each run, klt lists those directories in
+# KLT_OPENROAD_INPUT_DIRS (newline-separated; src/klayout_tools/
+# _openroad_input_mounts.py) and the wrapper mounts each one outside the
+# mounts above read-only at the identical path. A directory already under a
+# mount keeps that mount's access mode, the filesystem root is never
+# mounted, and only an existing directory is mounted (docker creates a
+# missing bind-mount source as root, issue #3151). The value is read here
+# and never forwarded into the container; a hand-set value serves a direct
+# `openroad` invocation the same way. A wrapper generated before this change
+# ignores the variable, so its users keep the common-ancestor workaround.
+#
 # The wrapper forwards a narrow allowlist of the caller's environment into the
 # container (issue #3821): `PLATFORM_DIR` (the ORFS idiom, read by Tcl as
 # `$::env(PLATFORM_DIR)`) when it is set -- even if empty -- and every variable
@@ -95,7 +113,8 @@
 # host state and break reproducibility). Because values are verbatim, a
 # host-path `PLATFORM_DIR` only resolves in the container if it lies under a
 # mounted path ($PWD, $PDK_ROOT, $TMPDIR, plus /tmp itself when $TMPDIR
-# differs from it -- issue #5878 -- or the klt cache root).
+# differs from it -- issue #5878 -- the klt cache root, or a request-supplied
+# input directory -- issue #10205).
 #
 # Container lifetime (issue #5726): the container is started with `--cidfile`
 # and is killed by the wrapper's own EXIT/INT/TERM/HUP handler whenever the
@@ -170,7 +189,9 @@ cat >"$WRAPPER" <<WRAPPER_EOF
 # see this generator's own header comment for why), a \$TMPDIR mount, and
 # /tmp itself kept mounted whenever \$TMPDIR differs from it (issue #5878),
 # and the klt cache root that holds the merged Liberty file a list-form
-# descriptor's \`liberty\` entry produces (issue #5626).
+# descriptor's \`liberty\` entry produces (issue #5626), and the directories
+# of request-supplied inputs that klt lists in KLT_OPENROAD_INPUT_DIRS
+# (issue #10205).
 #
 # Runs the image by PINNED DIGEST, never by the moving \`:latest\` tag, so this
 # wrapper keeps executing the exact OpenROAD build it was installed against
@@ -265,6 +286,46 @@ done
 if [[ -n "\$KLT_CACHE_ROOT" && "\$CACHE_DUPE" -eq 0 ]]; then
     MOUNTS+=(-v "\$KLT_CACHE_ROOT:\$KLT_CACHE_ROOT:ro")
 fi
+# Request-supplied inputs (issue #10205): klt resolves every engine input on
+# the host and names it by absolute path in the Tcl it writes, so a macro
+# LEF or Liberty outside every mount above is readable by klt and invisible
+# here ([ERROR ORD-0001] <path> does not exist). Each run, klt lists the
+# directories holding those files in KLT_OPENROAD_INPUT_DIRS, one per line;
+# a hand-set value serves a direct \`openroad\` invocation the same way. Every
+# directory not already under a mount above is bind-mounted at the identical
+# path, read-only. One already covered keeps that mount's access mode (a
+# read-only mount nested in the read-write \$PWD would make that part of the
+# working tree unwritable). Docker mounts a parent before a child nested in
+# it, so a read-only parent of \$PWD or \$TMPDIR leaves those read-write. Only
+# an existing directory is mounted: docker creates a missing bind-mount
+# source as root (issue #3151), so a stale or malformed entry is ignored
+# instead of materialised. The filesystem root is never mounted. The
+# variable is read here and not forwarded into the container.
+EXTRA_INPUT_DIRS=()
+if [[ -n "\${KLT_OPENROAD_INPUT_DIRS:-}" ]]; then
+    while IFS= read -r dir; do
+        if [[ -n "\$dir" ]]; then
+            EXTRA_INPUT_DIRS+=("\$dir")
+        fi
+    done <<< "\${KLT_OPENROAD_INPUT_DIRS}"
+fi
+is_covered() {
+    local path="\$1" m
+    for m in "\${MOUNTED_PATHS[@]}"; do
+        m="\$(strip_trailing_slashes "\$m")"
+        if [[ "\$m" == / || "\$path" == "\$m" || "\$path" == "\$m/"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+for dir in "\${EXTRA_INPUT_DIRS[@]+"\${EXTRA_INPUT_DIRS[@]}"}"; do
+    dir="\$(strip_trailing_slashes "\$dir")"
+    if [[ "\$dir" != / && -d "\$dir" ]] && ! is_covered "\$dir"; then
+        MOUNTS+=(-v "\$dir:\$dir:ro")
+        MOUNTED_PATHS+=("\$dir")
+    fi
+done
 # Forward PLATFORM_DIR and OPENROAD_* by name (issue #3821).
 ENV_ARGS=()
 if [[ -n "\${PLATFORM_DIR+x}" ]]; then

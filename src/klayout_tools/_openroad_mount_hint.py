@@ -53,7 +53,10 @@ def outside_cwd_note(path: str) -> str:
     path under the klt cache root (the merged `.lib` a list-form liberty
     descriptor produces) gets its own remediation: "run from a common
     ancestor" is unachievable for a cache path, so point at regenerating the
-    wrapper or relocating `KLT_CACHE_DIR` instead."""
+    wrapper or relocating `KLT_CACHE_DIR` instead. Issue #10205: a wrapper
+    from a current installer also mounts the input directories each `klt`
+    launch announces, so an input that still gets here means a wrapper
+    predating that, or a path `klt` writes rather than reads."""
     cwd = os.path.realpath(os.getcwd())
     real = os.path.realpath(path)
     if _under(real, cwd):
@@ -72,7 +75,10 @@ def outside_cwd_note(path: str) -> str:
         f"; '{path}' is outside the invocation directory '{cwd}', and the "
         "container wrapper mounts only $PWD, $PDK_ROOT, $TMPDIR (plus /tmp "
         "when $TMPDIR differs) and the klt cache root -- run from a common "
-        "ancestor of the request and its inputs"
+        "ancestor of the request and its inputs, or re-run "
+        "scripts/install-openroad-docker.sh: a wrapper it writes since issue "
+        "#10205 also mounts the input directories each klt launch announces "
+        "(KLT_OPENROAD_INPUT_DIRS)"
     )
 
 

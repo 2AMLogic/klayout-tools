@@ -1,0 +1,225 @@
+"""The input directories ``klt`` hands the container launcher for each
+OpenROAD invocation (issue #10205): read back off the generated script, the
+``KLT_OPENROAD_INPUT_DIRS`` value, and its retained record."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import _openroad_engine as engine
+from klayout_tools import _openroad_input_mounts as mounts
+from klayout_tools import _openroad_logs
+from klayout_tools._tcl import tcl_literal
+from klayout_tools.env_provenance_repo import NO_REPO_ROOT
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+
+def test_tcl_words_invert_tcl_literal():
+    """One word per backslash-escaped path, exactly as written: the
+    separators and Tcl specials ``tcl_literal`` escapes come back, and
+    unescaped whitespace still separates words."""
+    path = "/w/my views/sram [1]#1.lef"
+    words = list(mounts.tcl_words(f"-corner tt_025C_1v80 {tcl_literal(path)} # note"))
+    assert words == ["-corner", "tt_025C_1v80", path, "#", "note"]
+    assert list(mounts.tcl_words("")) == []
+    assert list(mounts.tcl_words("  a\\tb  c ")) == ["a\tb", "c"]
+
+
+def test_input_directories_are_distinct_parents_in_first_seen_order():
+    files = ["/w/lib/a.lef", "/w/lib/b.lef", "/w/views/sram.lef", None, ""]
+    assert mounts.input_directories(files) == ("/w/lib", "/w/views")
+
+
+@pytest.mark.parametrize("root_file", ["/top.lef", "/", "//x.lef"])
+def test_input_directories_never_hand_over_a_filesystem_root(root_file):
+    assert mounts.input_directories([root_file, "/w/top.lef"]) == ("/w",)
+
+
+def test_script_input_directories_reads_every_input_command(tmp_path):
+    script = tmp_path / "pnr_top_floorplan.tcl"
+    script.write_text(
+        "read_liberty /pdk/lib/top__tt.lib\n"
+        f"read_liberty {tcl_literal(str(tmp_path / 'my views' / 'sram_tt.lib'))}\n"
+        "  read_lef /pdk/techlef/top.tlef\n"
+        "read_lef /pdk/lef/top.lef\n"
+        "read_def -floorplan_initialize /w/def/top.def\n"
+        "read_verilog /w/synth/top.v\n",
+        encoding="utf-8",
+    )
+    assert mounts.script_input_directories(str(script)) == (
+        "/pdk/lib",
+        str(tmp_path / "my views"),
+        "/pdk/techlef",
+        "/pdk/lef",
+        "/w/def",
+        "/w/synth",
+    )
+
+
+def test_script_input_directories_skip_commands_the_invocation_writes_beside(
+    tmp_path,
+):
+    """``read_db``/``read_spef`` name files in the output directory the
+    same invocation writes to; a relative path is no container-path
+    problem; comments, other commands and mid-line words are not inputs."""
+    script = tmp_path / "pnr_top_route.tcl"
+    script.write_text(
+        "read_db /w/out/top.odb\n"
+        "read_spef /w/out/top.spef\n"
+        "read_verilog synth/top.v\n"
+        "# read_lef /commented/top.lef\n"
+        "puts {read_lef /printed/top.lef}\n"
+        "if {[catch {read_lef /caught/top.lef} msg]} { puts $msg }\n"
+        "write_def /w/out/top.def\n",
+        encoding="utf-8",
+    )
+    assert mounts.script_input_directories(str(script)) == ()
+
+
+def test_script_input_directories_of_an_unreadable_script(tmp_path):
+    assert mounts.script_input_directories(str(tmp_path / "absent.tcl")) == ()
+    binary = tmp_path / "binary.tcl"
+    binary.write_bytes(b"\xff\xfe\x00r\x00e\x00a\x00d")
+    assert mounts.script_input_directories(str(binary)) == ()
+
+
+def _live_logs(tmp_path: Path, input_dirs, repo_root=NO_REPO_ROOT):
+    return _openroad_logs._LiveLogs(
+        str(tmp_path / "stage.tcl"),
+        str(tmp_path / "metrics.json"),
+        invocation_id="inputs-test",
+        script_hash=None,
+        repo_root=repo_root,
+        input_dirs=input_dirs,
+    )
+
+
+@pytest.fixture
+def close_logs():
+    made = []
+
+    def make(tmp_path, input_dirs, repo_root=NO_REPO_ROOT):
+        logs = _live_logs(tmp_path, input_dirs, repo_root)
+        made.append(logs)
+        return logs
+
+    yield make
+    for logs in made:
+        for handle in logs.handles.values():
+            if handle is not None:
+                handle.close()
+
+
+def test_wrapper_environment_lists_input_dirs_one_per_line(tmp_path, close_logs):
+    env = close_logs(tmp_path, ("/w/views", "/w/my dir")).wrapper_environment()
+    assert env[mounts.INPUT_DIRS_ENV] == "/w/views\n/w/my dir"
+
+
+def test_live_logs_reads_input_dirs_off_its_script_by_default(tmp_path, close_logs):
+    (tmp_path / "stage.tcl").write_text(
+        f"read_lef {tcl_literal(str(tmp_path / 'views' / 'sram.lef'))}\n"
+        "read_db /w/out/top.odb\n",
+        encoding="utf-8",
+    )
+    logs = close_logs(tmp_path, None)
+    assert logs.input_dirs == (str(tmp_path / "views"),)
+    assert logs.wrapper_environment()[mounts.INPUT_DIRS_ENV] == str(tmp_path / "views")
+
+
+def test_wrapper_environment_replaces_an_inherited_value(
+    tmp_path, close_logs, monkeypatch
+):
+    monkeypatch.setenv(mounts.INPUT_DIRS_ENV, "/stale")
+    env = close_logs(tmp_path, ("/w/views",)).wrapper_environment()
+    assert env[mounts.INPUT_DIRS_ENV] == "/w/views"
+
+
+def test_no_input_dirs_leaves_an_inherited_value_and_records_nothing(
+    tmp_path, close_logs, monkeypatch
+):
+    monkeypatch.setenv(mounts.INPUT_DIRS_ENV, "/hand-set")
+    logs = close_logs(tmp_path, ())
+    env = logs.wrapper_environment()
+    assert env[mounts.INPUT_DIRS_ENV] == "/hand-set"
+    assert mounts.INPUT_DIRS_ENV not in logs.record["env_overrides"]
+
+
+def test_record_normalizes_each_input_dir_like_the_argv_paths(tmp_path, close_logs):
+    """The record is committable (issue #6764): a directory inside the
+    request's checkout is recorded repo-relative, one outside as
+    ``<external>``, one line per directory, while the launch itself gets the
+    real host paths."""
+    logs = close_logs(
+        tmp_path,
+        (str(tmp_path / "views"), "/elsewhere", f"{tmp_path}//my dir/"),
+        repo_root=str(tmp_path),
+    )
+    env = logs.wrapper_environment()
+    assert env[mounts.INPUT_DIRS_ENV] == (
+        f"{tmp_path}/views\n/elsewhere\n{tmp_path}//my dir/"
+    )
+    assert logs.record["env_overrides"][mounts.INPUT_DIRS_ENV] == (
+        "views\n<external>\nmy dir"
+    )
+    _, final = logs.finish("exited", 0, {})
+    assert final["env_overrides"][mounts.INPUT_DIRS_ENV] == (
+        "views\n<external>\nmy dir"
+    )
+    assert "/elsewhere" not in json.dumps(final)
+
+
+def test_run_openroad_hands_the_script_inputs_to_the_engine_launch(
+    tmp_path, monkeypatch
+):
+    seen = {}
+    real_popen = engine.Popen
+
+    def factory(argv, **kwargs):
+        seen["env"] = kwargs["env"]
+        return real_popen([sys.executable, "-c", "pass"], **kwargs)
+
+    monkeypatch.setattr(engine, "Popen", factory)
+    views = tmp_path / "views"
+    script = tmp_path / "pnr_top_floorplan.tcl"
+    script.write_text(
+        f"read_lef {tcl_literal(str(views / 'sram.lef'))}\nexit\n", encoding="utf-8"
+    )
+
+    result = engine.run_openroad(
+        str(script),
+        str(tmp_path / "metrics.json"),
+        error_cls=RuntimeError,
+        container_id_wait_s=0.0,
+    )
+    assert seen["env"][mounts.INPUT_DIRS_ENV] == str(views)
+    assert result.engine_log["env_overrides"][mounts.INPUT_DIRS_ENV] == "<external>"
+    assert str(views) not in json.dumps(result.engine_log)
+
+
+def test_run_openroad_sets_no_input_dirs_for_a_script_without_inputs(
+    tmp_path, monkeypatch
+):
+    seen = {}
+    real_popen = engine.Popen
+
+    def factory(argv, **kwargs):
+        seen["env"] = kwargs["env"]
+        return real_popen([sys.executable, "-c", "pass"], **kwargs)
+
+    monkeypatch.setattr(engine, "Popen", factory)
+    monkeypatch.delenv(mounts.INPUT_DIRS_ENV, raising=False)
+    script = tmp_path / "pnr_top_route.tcl"
+    script.write_text("read_db /w/out/top.odb\nexit\n", encoding="utf-8")
+    result = engine.run_openroad(
+        str(script),
+        str(tmp_path / "metrics.json"),
+        error_cls=RuntimeError,
+        container_id_wait_s=0.0,
+    )
+    assert mounts.INPUT_DIRS_ENV not in seen["env"]
+    assert mounts.INPUT_DIRS_ENV not in result.engine_log["env_overrides"]
