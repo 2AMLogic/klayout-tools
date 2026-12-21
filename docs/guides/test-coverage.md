@@ -24,7 +24,8 @@ there is no summary table or artifact, and the three coverage steps are
 skipped, not failed. A floor breach therefore surfaces in the **merge queue**
 -- the group's `Tests (Python 3.12)` check fails on `Coverage floor (ratchet)`
 and the PR is ejected from the queue -- rather than on the PR. To see where a
-change stands before queuing it, run a module-scoped subset locally (below).
+change stands before queuing it, run the
+[scoped check](#pre-queue-scoped-check) on a module-scoped subset locally.
 
 ## Running it locally
 
@@ -39,7 +40,8 @@ python scripts/coverage_summary.py coverage.json
 Configuration lives in `pyproject.toml` (`[tool.coverage.run]` /
 `[tool.coverage.report]`): `source = ["klayout_tools"]`, `branch = true`,
 and `_vendor/` omitted. A subset run reports low numbers for everything it did
-not touch; that is expected.
+not touch; that is expected. To hold only the modules a subset *did* touch to
+their floors, use the [scoped check](#pre-queue-scoped-check).
 
 ## The floor (ratchet)
 
@@ -69,3 +71,120 @@ initial seed used five completed `main` runs from 2026-11-10.
 Wall-clock: the check reads an existing JSON file and takes well under a
 second; it adds no test time (coverage collection itself was measured in
 #3223, and is the part #8489 took off PR runs).
+
+## Pre-queue scoped check
+
+Because PR CI collects no coverage, a breach is otherwise first seen when the
+merge queue ejects the PR, and costs a Doctor pass, a Judge pass and a second
+queue attempt (issue #10132). Before requesting review of a PR that adds or
+modifies `src/klayout_tools/*.py`, run the floor check yourself: on only the
+changed modules, from only the tests that exercise them.
+
+`scripts/check_coverage_baseline.py --module <path>` (repeatable) compares
+just the named modules of a subset report against the same per-module floors,
+`tolerance_pct` and `new_module_floor_pct` the queue uses, and never the
+total. A subset can only *lower* a module's coverage, so the exit status
+means:
+
+- **0** -- every selected module is at or above its floor, so it will be in
+  the queue's full run too (within the limits below).
+- **1** -- a selected module is below its floor: the test selection missed a
+  line the full suite exercises, or the change added one no test reaches. A
+  prompt to check, not proof of a breach.
+- **2** -- the result is not usable: a `--module` is not a measured, existing
+  `src/klayout_tools/*.py` path; a selected module is absent from the report;
+  or `--module` was combined with `--update-baseline`.
+
+### Recipe (Python 3.12, no native extras)
+
+The queue measures on Python 3.12 with the `dev` and `functional-verification`
+extras and no native extras. `--extra dev` matches it for everything outside
+the cocotb tests. A bare `uv run --python 3.12` would replace the checkout's
+`.venv`, so keep the environment outside the tree; `coverage.json` is
+gitignored.
+
+```bash
+# 1. The covered modules this PR adds or modifies.
+git fetch origin main
+git diff --name-only --diff-filter=AMR origin/main...HEAD -- src/klayout_tools \
+  | grep '\.py$' | grep -v '/_vendor/'
+
+# 2. Collect the tests that exercise them into a fresh report. By convention
+#    src/klayout_tools/foo.py is tested by tests/test_foo.py; add any other
+#    test file that imports it.
+export KLT_COV_ENV="$(mktemp -d "${TMPDIR:-/tmp}/klt-cov312.XXXXXX")/venv"
+UV_PROJECT_ENVIRONMENT="$KLT_COV_ENV" uv run --frozen --python 3.12 --extra dev \
+  pytest tests/test_foo.py --cov --cov-report=json:coverage.json
+
+# 3. The scoped check: one --module per changed path.
+python3 scripts/check_coverage_baseline.py coverage.json \
+  --module src/klayout_tools/foo.py
+```
+
+With many changed modules, feed step 1's list straight to the checker. The
+`-r` stops an empty list from silently running the full check instead, and
+`xargs` reports a failed module as its own exit status 123:
+
+```bash
+git diff --name-only --diff-filter=AMR origin/main...HEAD -- src/klayout_tools \
+  | grep '\.py$' | grep -v '/_vendor/' | sed 's/^/--module=/' \
+  | xargs -r python3 scripts/check_coverage_baseline.py coverage.json
+```
+
+### Reading the result
+
+A module that meets its floor is reported as such, with what was measured
+(`branch` follows `line` when the module has a branch floor). A module that
+does not is reported exactly as the queue reports it. Both captures below
+come from `tests/test_gen_spiral_inductor_mom.py` alone, the PR #10089 case:
+the first from both parameters of
+`test_describe_failure_preserves_existing_output`, the second from only its
+`ZeroDivisionError` one, which misses the `except GenError: raise` line.
+
+```console
+$ python3 scripts/check_coverage_baseline.py coverage.json \
+    --module src/klayout_tools/gen_spec.py
+OK: src/klayout_tools/gen_spec.py: line 100.0% (floor 100.0%)
+OK: scoped coverage at or above the floors in coverage-baseline.json (1 selected module(s)); the TOTAL is not checked by a scoped run.
+```
+
+```console
+$ python3 scripts/check_coverage_baseline.py coverage.json \
+    --module src/klayout_tools/gen_spec.py
+::error::1 coverage regression(s), 0 under-covered new module(s):
+1 coverage regression(s), 0 under-covered new module(s):
+  src/klayout_tools/gen_spec.py: line 95.2% < floor 100.0% (tolerance 1.0)
+
+The test subset did not exercise every line the merge queue's full run does. Widen it and re-run (docs/guides/test-coverage.md#pre-queue-scoped-check); never re-seed the baseline from a subset report.
+```
+
+To close a gap, add `--cov-report=term-missing` to step 2 to get the missing
+line numbers, then widen the test selection: the tests of the module's
+neighbours, the modules it imports, and anything that names the functions the
+PR touched.
+
+```bash
+grep -lE "\bfoo\b" tests/*.py   # every test file that names the module
+```
+
+Re-run steps 2 and 3 until each selected module passes. A line the PR added
+that no test reaches is a real gap: add the test, because the queue rejects
+the PR until one covers it.
+
+### What a pass does not establish
+
+- Only the selected modules, for the code and configuration measured. The
+  total is never checked: that stays with the queue's full run.
+- Only the tests that ran. Docker-, oracle- and native-gated tests skip on
+  hosts without those tools, which is why floors are a minimum across runs.
+  A module that depends on them can read below its floor locally and still
+  pass the queue; widen the selection first, and if the gap is only
+  skip-gated tests, record that in the PR instead.
+- Nothing about modules the PR changed but did not select: step 1's list is
+  the selection.
+
+Never re-seed `coverage-baseline.json` from a subset report: `--module`
+refuses `--update-baseline`, and floors come from completed full `main` runs.
+
+Record the result -- selected modules, test command, scoped outcome -- in the
+PR test plan or review evidence, or why it could not be run.

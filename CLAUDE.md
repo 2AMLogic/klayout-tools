@@ -35,6 +35,13 @@ Python API). Public repo, MIT, built in the open by 2AM Logic.
   [Resync on a shared worker](docs/loom-pin-drift.md#resync-on-a-shared-worker):
   on a shared worker a plain apply can install user-level Loom files unless it
   opts out.
+- **Check coverage floors before queueing.** PR CI collects no coverage, so a
+  floor breach otherwise surfaces only when the merge queue ejects the PR. For
+  a PR that adds or modifies `src/klayout_tools/*.py`, run the
+  [scoped floor check](docs/guides/test-coverage.md#pre-queue-scoped-check) on
+  the changed modules with only their test files, and record the selected
+  modules, the test command and the result in the PR test plan or review
+  evidence, or why it could not be run. Builders, Doctors and Judges alike.
 
 <!-- BEGIN REPO-SKILLS -->
 This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.29.29 installed —
