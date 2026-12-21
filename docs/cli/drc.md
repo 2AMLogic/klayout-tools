@@ -1155,7 +1155,17 @@ the recorded path is not a readable existing file (the bare-name fallback) —
 recorded, never a failure. Two builds of the same version print the same
 `-v`, so `provenance.klayout_version` cannot tell them apart and only this
 digest can; a wrapper script on `PATH` is hashed as the wrapper, not as the
-application it launches. A `--list-rule-categories` listing records
+application it launches. Every `--engine klayout` verdict report also
+records `provenance.klayout_binary_source` (issue #8133) — `flag`, `env` or
+`path`, naming which of those three inputs selected the binary that ran: the
+one thing `environment.klayout_binary` cannot show once the flag, the
+variable and `PATH` all name the same executable. It follows the input, not
+the file — with both overrides set it is `flag` although either would have
+run the same binary, an empty `$KLT_KLAYOUT_BINARY` falls through to `path`,
+and a failed version probe (`provenance.klayout_version: null`) leaves it
+unchanged. `--engine both` carries it at
+`reports.native.provenance.klayout_binary_source`; `--engine curated`
+reports omit it. A `--list-rule-categories` listing records
 `klayout_binary` only. `klt` does not fetch KLayout — supply any build you
 trust. In a pinned throwaway environment:
 
@@ -6360,8 +6370,10 @@ installs/PDK snapshots; so (issue #5660) are an `--engine klayout` report's
 before that change never carried — and likewise (issue #8141) its
 `environment.klayout_binary_sha256` and its `repeat` block: the digest for
 the same reason (a report committed before it never carried one), and
-`repeat` because a replay is a single run that never writes one. A build
-difference still surfaces through the diffed violations. Every other
+`repeat` because a replay is a single run that never writes one — and
+(issue #8133) its `provenance.klayout_binary_source`, because how the re-run
+*selected* the same executable (`flag`/`env`/`path`) is not evidence either.
+A build difference still surfaces through the diffed violations. Every other
 field (including `status`, `violation_count`, `violations`, and the hashes
 cheap mode also checks) is load-bearing. `provenance.klayout_version_mismatch` (issue #1490) is
 deliberately **not** excluded: unlike the raw version strings, whether the

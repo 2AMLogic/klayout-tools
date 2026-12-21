@@ -398,6 +398,20 @@ def test_rerun_resolves_pdk_from_explicit_flags(tmp_path, monkeypatch, capsys):
     assert result["fresh"]["provenance"]["pdk"]["name"] == "sky130A"
 
 
+def test_rerun_ignores_how_the_same_binary_was_selected(tmp_path, monkeypatch, capsys):
+    """Issue #8133: how the re-run *selected* the same executable is not
+    evidence -- a report lacking the field or naming another input matches."""
+    for edit in (
+        lambda r: r["provenance"].pop("klayout_binary_source"),
+        lambda r: r["provenance"].update(klayout_binary_source="flag"),
+    ):
+        report_path, _ = _committed_report(tmp_path, monkeypatch, capsys)
+        _rewrite(report_path, edit)
+        code, result = _rerun(report_path, capsys)
+        assert (code, result["drift"]) == (0, [])
+        assert result["fresh"]["provenance"]["klayout_binary_source"] == "path"
+
+
 def test_rerun_resolves_pdk_from_the_environment_via_the_recorded_name(
     tmp_path, monkeypatch, capsys
 ):
