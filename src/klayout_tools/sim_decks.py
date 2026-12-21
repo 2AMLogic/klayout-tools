@@ -843,11 +843,7 @@ def run_deck_unit(
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
     for anything the *engine* did -- only evidence, statuses, and
-    diagnostics. The one raise is before the engine exists: a unit
-    directory that cannot be created -- an unwritable ``outdir``, or the
-    unit's path taken by something that is not a directory -- is a
-    ``SimError`` naming it (issue #10266), the per-unit form of the
-    ``ensure_outdir`` refusal the caller already made for ``outdir`` itself.
+    diagnostics. Raises ``SimError`` if the unit directory cannot be created.
     """
     from .sim import _probe_engine_version
 
