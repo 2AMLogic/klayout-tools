@@ -27,11 +27,11 @@ Numerical choices that matter (the reason this is a module and not a recipe):
 * **No faked estimates.** Separable data, a single outcome, fewer than two
   stimulus levels, a non-increasing trend or non-convergence give ``None``
   estimates plus a ``status`` and ``reason``.
-* **Clopper-Pearson** intervals are implemented here rather than reusing
-  ``native/yield``'s: that crate exposes only whole-request JSON entry points
-  (``analyze_yield_json``) to Python, not the interval, and this verb must not
-  require the native extension. The two are cross-checked against the same
-  reference values in ``tests/test_probit.py``.
+* **The probit link is checked, not assumed.** ``goodness_of_fit`` carries
+  ``link_consistent``, and every corner also reports distribution-free
+  ``crossings``; both read the counts through exact Clopper-Pearson intervals
+  from :mod:`probit_empirical` (stdlib only, like the rest of this module; the
+  ``native/yield`` crate is not required).
 """
 
 from __future__ import annotations
@@ -43,6 +43,12 @@ from statistics import NormalDist
 from typing import Any
 
 from .probit_document import ThresholdError, grade_corners, load_document, record_number
+from .probit_empirical import (
+    Level,
+    clopper_pearson,
+    empirical_crossings,
+    resolvable_error_rate,
+)
 
 SCHEMA_VERSION = 1
 
@@ -133,94 +139,9 @@ def chi2_sf(x: float, dof: int) -> float:
     return _gammainc_upper(dof / 2.0, max(x, 0.0) / 2.0)
 
 
-def _betainc(a: float, b: float, x: float) -> float:
-    """Regularised incomplete beta ``I_x(a, b)`` (continued fraction)."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    ln_front = (
-        math.lgamma(a + b)
-        - math.lgamma(a)
-        - math.lgamma(b)
-        + a * math.log(x)
-        + b * math.log1p(-x)
-    )
-    if x < (a + 1.0) / (a + b + 2.0):
-        return math.exp(ln_front) * _betacf(a, b, x) / a
-    return 1.0 - math.exp(ln_front) * _betacf(b, a, 1.0 - x) / b
-
-
-def _betacf(a: float, b: float, x: float) -> float:
-    tiny = 1e-300
-    qab, qap, qam = a + b, a + 1.0, a - 1.0
-    c = 1.0
-    d = 1.0 - qab * x / qap
-    if abs(d) < tiny:
-        d = tiny
-    d = 1.0 / d
-    h = d
-    for m in range(1, 2000):
-        m2 = 2 * m
-        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
-        d = 1.0 + aa * d
-        d = tiny if abs(d) < tiny else d
-        c = 1.0 + aa / c
-        c = tiny if abs(c) < tiny else c
-        d = 1.0 / d
-        h *= d * c
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
-        d = 1.0 + aa * d
-        d = tiny if abs(d) < tiny else d
-        c = 1.0 + aa / c
-        c = tiny if abs(c) < tiny else c
-        d = 1.0 / d
-        delta = d * c
-        h *= delta
-        if abs(delta - 1.0) < 1e-16:
-            break
-    return h
-
-
-def _beta_ppf(p: float, a: float, b: float) -> float:
-    """Quantile of Beta(a, b) by bisection (monotone, robust in the tails)."""
-    lo, hi = 0.0, 1.0
-    for _ in range(200):
-        mid = 0.5 * (lo + hi)
-        if mid <= lo or mid >= hi:
-            break
-        if _betainc(a, b, mid) < p:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
-def clopper_pearson(k: int, n: int, confidence: float) -> tuple[float, float]:
-    """Exact two-sided Clopper-Pearson interval for ``k`` successes in ``n``."""
-    alpha = 1.0 - confidence
-    low = 0.0 if k == 0 else _beta_ppf(alpha / 2.0, k, n - k + 1)
-    high = 1.0 if k == n else _beta_ppf(1.0 - alpha / 2.0, k + 1, n - k)
-    return low, high
-
-
-def resolvable_error_rate(n: int, confidence: float) -> float:
-    """The error rate ``n`` samples can resolve at ``confidence``.
-
-    The Clopper-Pearson upper bound on a rate after observing **zero** errors
-    in ``n`` samples, ``1 - ((1 - confidence) / 2) ** (1 / n)`` (about ``3/n``
-    at 95%: the "rule of three"). A target error rate below this cannot be
-    confirmed by ``n`` samples; a stimulus quoted for it is an extrapolation.
-    """
-    return 1.0 - ((1.0 - confidence) / 2.0) ** (1.0 / n)
-
-
 # --------------------------------------------------------------------------- #
 # Probit fit
 # --------------------------------------------------------------------------- #
-
-#: One stimulus level: ``(stimulus, n, high_count)``.
-Level = tuple[float, int, int]
 
 
 def group_levels(points: list[tuple[float, bool]]) -> list[Level]:
@@ -545,11 +466,18 @@ def fit_probit(
     return result
 
 
-def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, Any]:
+def goodness_of_fit(
+    levels: list[Level], mu: float, sigma: float, confidence: float = DEFAULT_CONFIDENCE
+) -> dict[str, Any]:
     """Pearson chi-square and deviance of the fit against the grouped counts.
 
     ``dof = levels - 2``. ``reliable`` is ``False`` when any expected count
     (either outcome) is below 5, where the chi-square reference is poor.
+    ``link_consistent`` is the verdict on the link itself: ``p_value >= 1 -
+    confidence``, so the response is a normal CDF in the stimulus at that
+    confidence. It is decided whatever ``reliable`` says (a tiny ``p_value``
+    rejects the link even where the reference is approximate) and is ``None``
+    whenever ``p_value`` is.
     """
     pearson = deviance = 0.0
     reliable = True
@@ -571,6 +499,7 @@ def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, A
         "deviance": max(deviance, 0.0),
         "dof": dof,
         "p_value": None,
+        "link_consistent": None,
         "reliable": reliable and dof > 0,
         "reason": None,
     }
@@ -578,6 +507,7 @@ def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, A
         out["reason"] = "dof <= 0: need more than 2 stimulus levels to test the fit"
     else:
         out["p_value"] = chi2_sf(pearson, dof)
+        out["link_consistent"] = out["p_value"] >= 1.0 - confidence
         if not reliable:
             out["reason"] = (
                 "an expected count is below 5; the chi-square reference is approximate"
@@ -734,7 +664,7 @@ def fit_corner(
     fit = fit_probit(levels, confidence)
     gof = None
     if fit["status"] == STATUS_OK:
-        gof = goodness_of_fit(levels, fit["mu"], fit["sigma"])
+        gof = goodness_of_fit(levels, fit["mu"], fit["sigma"], confidence)
     entry: dict[str, Any] = {
         "name": name,
         "n_samples": len(points),
@@ -751,6 +681,7 @@ def fit_corner(
         ],
         "fit": fit,
         "goodness_of_fit": gof,
+        "crossings": empirical_crossings(levels, confidence),
         "target": None,
     }
     if target_error_rate is not None and points:
