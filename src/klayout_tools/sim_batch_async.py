@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,6 +62,7 @@ from .sim_batch_shards import (  # noqa: F401
     shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
+from .sim_batch_transport import run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
 
@@ -353,9 +355,10 @@ def _job_head(
         config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
     )
     try:
-        result = run(argv, 60.0)
-    except Exception as exc:  # timeout / spawn failure
-        raise BatchError(f"aws s3api head-object (job.json) failed: {exc}") from exc
+        result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = str(exc).replace(config.bucket, "<bucket>")
+        raise BatchError(f"aws s3api head-object (job.json) failed: {detail}") from exc
     if result.returncode == 0:
         try:
             head = json.loads(result.stdout or "")
@@ -366,7 +369,8 @@ def _job_head(
     if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
     raise BatchError(
-        f"aws s3api head-object (job.json) failed (exit {result.returncode}): {detail}"
+        f"aws s3api head-object (job.json) failed (exit {result.returncode}): "
+        f"{detail.replace(config.bucket, '<bucket>')}"
     )
 
 

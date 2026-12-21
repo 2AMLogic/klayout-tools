@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import os
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
-from typing import TYPE_CHECKING
+from time import sleep
+from typing import TYPE_CHECKING, Any
 
 from . import remote_transport
 from .sim_batch_contract import (
+    _BATCH_AWS_TIMEOUT_S,
     _BATCH_LAUNCH_TIMEOUT_S,
     BATCH_CONCURRENCY_CAP_CODE,
     BATCH_NO_CAPACITY_CODE,
+    BatchClientInterrupted,
     BatchError,
 )
 
@@ -25,6 +30,7 @@ if TYPE_CHECKING:
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
+BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
 _RETRYABLE_LAUNCH_CODES = frozenset(
     {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
 )
@@ -98,7 +104,7 @@ def subprocess_env(base: Mapping[str, str] | None = None) -> dict[str, str] | No
     return env
 
 
-_IMDS_NAME = r"(?:EC2 )?(?:instance[- ]metadata(?: service)?|IMDS(?:v2)?)"
+_IMDS_NAME = r"(?:EC2 ?)?(?:instance[- ]?metadata(?: service)?|IMDS(?:v2)?)"
 _IMDS_ENDPOINT = (
     r"""["']?https?://(?:169\.254\.169\.254|\[fd00:ec2::254\])(?::\d+)?(?=[/"'\s]|$)"""
 )
@@ -108,6 +114,11 @@ _IMDS_ENDPOINT = (
 _UPLOAD_PATHS = re.compile(
     r"^(?:.*?: )?upload failed: (?:.*/)?(?P<filename>[^/]+?) to s3://"
     r"(?:.+?/(?P=filename)|\S+)\s+",
+    re.IGNORECASE,
+)
+_DOWNLOAD_PATHS = re.compile(
+    r"^(?:.*?: )?download failed: s3://.+?/(?P<filename>[^/]+?) to "
+    r"(?:.*/)?(?P=filename)\s+",
     re.IGNORECASE,
 )
 _SERVICE_ERROR = re.compile(
@@ -160,13 +171,29 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "missing_process",
+        re.compile(
+            r"Error when retrieving credentials from custom-process:.*"
+            r"(?:\bcommand not found\b|:\s*not found\s*$|"
+            r"\[Errno 2\] No such file or directory\b)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "retrieval",
+        re.compile(
+            r"\bCredentialRetrievalError(?=:|$)"
+            r"|\bNo credentials found in credential_source\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "unresolvable",
         re.compile(
             r"\bUnable to locate credentials\b"
             r"|\bNoCredentialsError(?=:|$)"
             r"|\bPartialCredentialsError(?=:|$)"
             r"|\bPartial credentials found\b"
-            r"|\bCredentialRetrievalError(?=:|$)"
             r"|\bError when retrieving credentials from\b"
             r"|\b(?:failed|unable|could not) (?:to )?"
             r"(?:retrieve|resolve|load|fetch|obtain|locate) (?:aws )?credentials\b"
@@ -177,6 +204,11 @@ _CREDENTIAL_FAILURE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
+    "missing_process": (
+        "AWS could not run the configured credential process. Check the "
+        "credential_process command for the configured AWS profile"
+    ),
+    "retrieval": "AWS could not retrieve credentials. Check the configured source",
     "imds": (
         "EC2 instance metadata (IMDS) request failed or timed out. Check host "
         "IMDS availability and consider raising AWS_METADATA_SERVICE_TIMEOUT or "
@@ -204,7 +236,7 @@ _CREDENTIAL_FAILURE_DETAILS: dict[str, str] = {
 
 def _aws_diagnostics(stderr: str) -> Iterator[tuple[str, str | None]]:
     for line in stderr.splitlines():
-        detail = _UPLOAD_PATHS.sub("", line.strip())
+        detail = _DOWNLOAD_PATHS.sub("", _UPLOAD_PATHS.sub("", line.strip()))
         service_error = _SERVICE_ERROR.search(detail)
         # A credential provider can wrap a service error from its subprocess.
         # Inspect the outer diagnostic first, excluding the service's own prose.
@@ -216,25 +248,127 @@ def _aws_diagnostics(stderr: str) -> Iterator[tuple[str, str | None]]:
 
 
 def _classify_credential_reason(stderr: str) -> str | None:
+    reasons = set()
+    denied = False
     for detail, operation in _aws_diagnostics(stderr):
-        if detail.casefold() == "accessdenied" and (operation or "").casefold() in {
-            "assumerole",
-            "assumerolewithwebidentity",
-        }:
-            return "role"
+        operation = (operation or "").casefold()
+        if (
+            operation == "getrolecredentials"
+            and detail.casefold() == "unauthorizedexception"
+        ):
+            return "expired_or_invalid"
+        if detail.casefold() == "accessdenied":
+            if operation in {"assumerole", "assumerolewithwebidentity"}:
+                return "role"
+            denied = True
         for category, pattern in _CREDENTIAL_FAILURE_PATTERNS:
             if pattern.match(detail):
-                return category
-    return None
-
-
-def _format_credential_error(label: str, returncode: int, stderr: str) -> str:
-    category = _classify_credential_reason(stderr) or "unresolvable"
-    detail = _CREDENTIAL_FAILURE_DETAILS[category]
-    return (
-        f"AWS credential resolution failed during {label} (exit {returncode}): "
-        f"{detail}."
+                reasons.add(category)
+                break
+    # A provider can wrap a permanent service error in CredentialRetrievalError.
+    if denied and reasons:
+        return "unresolvable"
+    order = (
+        "profile",
+        "expired_or_invalid",
+        "missing_process",
+        "imds",
+        "retrieval",
+        "unresolvable",
     )
+    return next((reason for reason in order if reason in reasons), None)
+
+
+class BatchCredentialError(BatchError):
+    """The AWS CLI could not obtain or use credentials for this operation."""
+
+
+def _credential_error(
+    label: str, returncode: int, category: str
+) -> BatchCredentialError:
+    detail = _CREDENTIAL_FAILURE_DETAILS[category]
+    return BatchCredentialError(
+        f"AWS credential resolution failed during {label} "
+        f"(exit {returncode}): {detail}.",
+        code=BATCH_LAUNCH_CREDENTIALS_CODE,
+    )
+
+
+def run_aws(
+    runner: remote_transport.CommandRunner,
+    argv: list[str],
+    timeout_s: float,
+    label: str,
+    *,
+    before_retry: Callable[[], None] | None = None,
+    retry_delays: tuple[float, ...] = (1.0, 2.0),
+) -> subprocess.CompletedProcess[str]:
+    """Retry only credential retrieval on replayable AWS transfers and probes."""
+    delays = iter(retry_delays)
+    while True:
+        result = runner(argv, timeout_s)
+        if result.returncode == 0:
+            return result
+        category = _classify_credential_reason(result.stderr or "")
+        if category is None:
+            return result
+        delay = next(delays, None)
+        if delay is None or category not in {"imds", "retrieval"}:
+            raise _credential_error(label, result.returncode, category)
+        sleep(delay)
+        if before_retry is not None:
+            before_retry()
+
+
+def _read_status(
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+) -> dict[str, Any] | None:
+    """One ``aws s3 cp <prefix>/status.json -`` read.
+
+    Credential failures raise so a one-shot probe cannot infer absence.
+    During polling, a credential failure leaves the status unreadable for this tick."""
+    from .sim_batch import _aws_argv, job_uri
+
+    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
+    try:
+        result = run_aws(
+            run, argv, _BATCH_AWS_TIMEOUT_S, "aws s3 cp (status.json)", retry_delays=()
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        status = json.loads(result.stdout or "")
+    except (TypeError, ValueError):
+        return None
+    return status if isinstance(status, dict) else None
+
+
+@contextlib.contextmanager
+def collecting_outputs(
+    job_id: str, state: str | None, attach_target: str
+) -> Iterator[None]:
+    """Keep the remote completion and recovery command visible on download failure."""
+    try:
+        yield
+    except BatchError as exc:
+        if state != "done" or isinstance(exc, BatchClientInterrupted):
+            raise
+        code = exc.code
+        if code == BATCH_LAUNCH_CREDENTIALS_CODE:
+            code = BATCH_COLLECT_CREDENTIALS_CODE
+        target = shlex.quote(attach_target)
+        raise BatchError(
+            f"Batch job {job_id} is done. Download failed: {exc}",
+            code=code,
+            recovery_hint=(
+                "Collect its outputs with "
+                f"`klt sim <request> --backend batch --attach {target}`."
+            ),
+        ) from exc
 
 
 def _run_checked(
@@ -245,6 +379,8 @@ def _run_checked(
     *,
     classify: Callable[[str, int], str | None] | None = None,
     redact: str | None = None,
+    aws_transfer: bool = False,
+    before_retry: Callable[[], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run one transport command; any non-zero exit becomes a
     :class:`BatchError`. ``classify``, when given, maps the failed command's
@@ -252,10 +388,15 @@ def _run_checked(
     ``redact`` (the bucket name) is replaced by ``<bucket>`` in the error
     message -- after classification, so ``classify`` sees the raw stderr --
     because the message can reach committed reports (issue #3890).
+    A replayable AWS transfer opts into credential retries with ``aws_transfer``.
+    Uploads use ``before_retry`` to recheck admission after each backoff.
     Credential failures never copy raw stderr into the error message.
     """
     try:
-        result = runner(argv, timeout_s)
+        if aws_transfer:
+            result = run_aws(runner, argv, timeout_s, label, before_retry=before_retry)
+        else:
+            result = runner(argv, timeout_s)
     except subprocess.TimeoutExpired as exc:
         raise BatchError(f"{label} timed out after {timeout_s}s") from exc
     except OSError as exc:
@@ -264,9 +405,10 @@ def _run_checked(
         detail = (result.stderr or "").strip()
         code = classify(detail, result.returncode) if classify is not None else None
         if code == BATCH_LAUNCH_CREDENTIALS_CODE:
-            raise BatchError(
-                _format_credential_error(label, result.returncode, detail),
-                code=code,
+            raise _credential_error(
+                label,
+                result.returncode,
+                _classify_credential_reason(detail) or "unresolvable",
             )
         if redact:
             detail = detail.replace(redact, "<bucket>")
@@ -294,15 +436,6 @@ _CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
 #: shared-quota exhaustion, so it is classified with the Spot capacity refusal
 #: (issue #4103).
 _VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
-
-
-def _classify_upload_failure(stderr: str, returncode: int) -> str | None:
-    """Classify an S3 upload failure; returns :data:`BATCH_LAUNCH_CREDENTIALS_CODE`
-    for identifiable credential/IMDS errors, else ``None``."""
-    del returncode
-    if _classify_credential_reason(stderr) is not None:
-        return BATCH_LAUNCH_CREDENTIALS_CODE
-    return None
 
 
 def _classify_launch_failure(stderr: str, returncode: int) -> str | None:

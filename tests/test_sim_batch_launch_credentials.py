@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_resume
+from klayout_tools import sim, sim_batch_resume, sim_batch_transport
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _CAP_REFUSAL,
@@ -149,6 +149,7 @@ def _install_recording_subprocess(
     stub = _RecordingSubprocess(**kwargs)
     monkeypatch.setattr(subprocess, "run", stub)
     monkeypatch.setattr(sb.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sim_batch_transport, "sleep", lambda _s: None)
     return stub.recorded
 
 
@@ -324,7 +325,7 @@ def test_single_job_submit_and_launch_do_not_force_sharded_metadata_env(
     ],
 )
 def test_upload_and_launch_classify_credential_failures_without_leaking_secrets(
-    tmp_path, raw_stderr
+    tmp_path, monkeypatch, raw_stderr
 ):
     config = _config(tmp_path, capacity_wait_s=60.0)
     spec = sb._build_batch_job_spec(
@@ -334,17 +335,17 @@ def test_upload_and_launch_classify_credential_failures_without_leaking_secrets(
         timeout_s=30.0,
     )
 
-    upload_runner = _FakeRunner()
-    upload_runner.queue("/inputs", fake_completed(returncode=1, stderr=raw_stderr))
-    with pytest.raises(sb.BatchError) as upload_exc:
-        sb.submit_job(config, "klt-sim-cred-up", spec, runner=upload_runner)
-    assert upload_exc.value.code == "batch_launch_credentials"
-
-    jobspec_runner = _FakeRunner()
-    jobspec_runner.queue("/job.json", fake_completed(returncode=1, stderr=raw_stderr))
-    with pytest.raises(sb.BatchError) as jobspec_exc:
-        sb.submit_job(config, "klt-sim-cred-spec", spec, runner=jobspec_runner)
-    assert jobspec_exc.value.code == "batch_launch_credentials"
+    failures = []
+    for stage in ("inputs", "job.json"):
+        runner = _FakeRunner()
+        monkeypatch.setattr(sim_batch_transport, "sleep", runner.sleep)
+        if stage == "job.json":
+            runner.queue("/inputs", fake_completed())
+        runner.default = fake_completed(returncode=1, stderr=raw_stderr)
+        with pytest.raises(sb.BatchError) as exc:
+            sb.submit_job(config, "klt-sim-cred-up", spec, runner=runner)
+        assert exc.value.code == "batch_launch_credentials"
+        failures.append(exc.value)
 
     launch_runner = _FakeRunner()
     launch_runner.queue("--apply", fake_completed(returncode=255, stderr=raw_stderr))
@@ -353,7 +354,6 @@ def test_upload_and_launch_classify_credential_failures_without_leaking_secrets(
         sb.launch_job(
             config, "klt-sim-cred-launch", runner=launch_runner, sleep=sleeps.append
         )
-    assert launch_exc.value.code == "batch_launch_credentials"
     assert sleeps == [] and len(launch_runner.calls) == 1
 
     probe_runner = _FakeRunner()
@@ -364,10 +364,10 @@ def test_upload_and_launch_classify_credential_failures_without_leaking_secrets(
             "klt-sim-cred-probe",
             runner=probe_runner,
         )
-    assert probe_exc.value.code == "batch_launch_credentials"
 
-    for exc in (upload_exc.value, jobspec_exc.value, launch_exc.value, probe_exc.value):
-        msg = str(exc)
+    for failure in [*failures, launch_exc.value, probe_exc.value]:
+        assert failure.code == "batch_launch_credentials"
+        msg = str(failure)
         for forbidden in (
             _FAKE_ACCESS_KEY,
             _FAKE_SECRET,
@@ -425,9 +425,8 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
         lost_stderr="create-fleet refused every pool",
     )
 
-    req_path = _write_request(
-        tmp_path, _sharded_request(tmp_path, hosts=4, capacity_retries=0)
-    )
+    request = _sharded_request(tmp_path, hosts=4, capacity_retries=0)
+    req_path = _write_request(tmp_path, request)
     report = sim.run_sim(
         str(req_path), backend="batch", artifacts_dir=str(tmp_path / "out")
     )
@@ -437,7 +436,7 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
     by_temp = {c["temperature_c"]: c for c in report["corners"]}
 
     assert by_temp[27]["status"] == "pass" and by_temp[27]["diagnostics"] == []
-    for temp in (28, 29):
+    for shard_index, temp in enumerate((28, 29), start=1):
         corner = by_temp[temp]
         assert corner["status"] == "error"
         assert corner["engine_exit_code"] is None
@@ -446,6 +445,7 @@ def test_mixed_sharded_run_reports_credentials_healthy_and_lost_siblings(
         (diag,) = corner["diagnostics"]
         assert diag["severity"] == "error"
         assert diag["code"] == "batch_launch_credentials"
+        assert f"shard {shard_index}:" in diag["message"]
         for secret in (_FAKE_IMDS_TOKEN, _FAKE_SECRET, FAKE_BUCKET):
             assert secret not in diag["message"]
         assert "--resume" in diag["message"]
