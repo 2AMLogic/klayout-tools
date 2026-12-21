@@ -27,13 +27,6 @@ from klayout_tools.extract_progress import (
 )
 
 
-def _reconciles(timer: StageTimer) -> bool:
-    timing = timer.report()
-    return sum(timing["stages"].values()) + timing["unattributed_seconds"] == (
-        pytest.approx(timing["total_seconds"], abs=0.01)
-    )
-
-
 class _WaitableStream(io.StringIO):
     """A stderr stand-in a test can block on until some line satisfies a check."""
 
@@ -72,6 +65,21 @@ class _FullPipe(io.StringIO):
         self._release.set()
 
 
+class _FakeClock:
+    """A `time.monotonic` only the test moves, so stage durations are exact.
+
+    Install it before building the `StageTimer`, which reads the clock for
+    its start time. Only the heartbeat's `Event.wait` still uses real time,
+    and these tests keep the default interval, so no heartbeat fires.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        monkeypatch.setattr(
+            progress_module, "time", SimpleNamespace(monotonic=lambda: self.now)
+        )
+
+
 class _HeldHeartbeat:
     """A fake clock that holds the heartbeat thread mid-line.
 
@@ -106,39 +114,44 @@ class _HeldHeartbeat:
         self._release.set()
 
 
-def test_advance_opens_a_stage_the_next_advance_closes():
+def test_advance_opens_a_stage_the_next_advance_closes(monkeypatch):
+    clock = _FakeClock(monkeypatch)
     stream = io.StringIO()
     timer = StageTimer(progress=True, stream=stream)
     with active_timer(timer):
         with stage("outer"):
+            clock.now += 1
             advance("region_preparation")
-            time.sleep(0.02)
+            clock.now += 2
             advance("connectivity")
-            time.sleep(0.02)
+            clock.now += 3
     assert stream.getvalue().splitlines() == [
         "klt extract: outer started (0s total)",
-        "klt extract: region_preparation started (0s total)",
-        "klt extract: region_preparation finished in 0.0s (0s total)",
-        "klt extract: connectivity started (0s total)",
-        "klt extract: connectivity finished in 0.0s (0s total)",
-        "klt extract: outer finished in 0.0s (0s total)",
+        "klt extract: region_preparation started (1s total)",
+        "klt extract: region_preparation finished in 2.0s (3s total)",
+        "klt extract: connectivity started (3s total)",
+        "klt extract: connectivity finished in 3.0s (6s total)",
+        # The parent's wall time covers both advanced stages it closed.
+        "klt extract: outer finished in 6.0s (6s total)",
     ]
-    stages = timer.report()["stages"]
-    assert set(stages) == {"outer", "region_preparation", "connectivity"}
-    # Exclusive: the advanced stages' ~0.04 s is theirs, not the parent's.
-    assert stages["outer"] < 0.01
-    assert _reconciles(timer)
+    # Exclusive: the advanced stages' 5 s is theirs, not the parent's.
+    assert timer.report() == {
+        "stages": {"outer": 1.0, "region_preparation": 2.0, "connectivity": 3.0},
+        "total_seconds": 6.0,
+        "unattributed_seconds": 0.0,
+    }
 
 
-def test_with_stage_nested_inside_an_advanced_stage_leaves_it_current():
+def test_with_stage_nested_inside_an_advanced_stage_leaves_it_current(monkeypatch):
+    clock = _FakeClock(monkeypatch)
     stream = io.StringIO()
     timer = StageTimer(progress=True, stream=stream)
     with active_timer(timer):
         with stage("device_extraction"):
             advance("region_preparation")
             with stage("l2n_extract_netlist"):
-                time.sleep(0.03)
-            time.sleep(0.01)
+                clock.now += 3
+            clock.now += 1
     lines = stream.getvalue().splitlines()
     started = [
         line.removeprefix("klt extract: ").split(" started")[0]
@@ -156,11 +169,15 @@ def test_with_stage_nested_inside_an_advanced_stage_leaves_it_current():
         "region_preparation",
         "device_extraction",
     ]
-    stages = timer.report()["stages"]
-    assert stages["l2n_extract_netlist"] == pytest.approx(0.03, abs=0.02)
-    assert stages["region_preparation"] == pytest.approx(0.01, abs=0.01)
-    assert stages["device_extraction"] < 0.01
-    assert _reconciles(timer)
+    assert timer.report() == {
+        "stages": {
+            "l2n_extract_netlist": 3.0,
+            "region_preparation": 1.0,
+            "device_extraction": 0.0,
+        },
+        "total_seconds": 4.0,
+        "unattributed_seconds": 0.0,
+    }
 
 
 def test_advance_inside_same_named_context_preserves_enclosing_advanced_stage(
@@ -197,21 +214,22 @@ def test_advanced_stage_closes_cleanly_when_the_enclosing_stage_raises():
     assert set(timer.report()["stages"]) == {"device_extraction", "region_preparation"}
 
 
-def test_advance_at_the_top_level_is_closed_when_the_timer_closes():
+def test_advance_at_the_top_level_is_closed_when_the_timer_closes(monkeypatch):
+    clock = _FakeClock(monkeypatch)
     stream = io.StringIO()
     timer = StageTimer(progress=True, stream=stream)
     with active_timer(timer):
         advance("region_preparation")
-        time.sleep(0.02)
-    lines = stream.getvalue().splitlines()
-    assert [line.split(" (")[0] for line in lines] == [
-        "klt extract: region_preparation started",
-        "klt extract: region_preparation finished in 0.0s",
+        clock.now += 2
+    assert stream.getvalue().splitlines() == [
+        "klt extract: region_preparation started (0s total)",
+        "klt extract: region_preparation finished in 2.0s (2s total)",
     ]
-    assert timer.report()["stages"]["region_preparation"] == pytest.approx(
-        0.02, abs=0.01
-    )
-    assert _reconciles(timer)
+    assert timer.report() == {
+        "stages": {"region_preparation": 2.0},
+        "total_seconds": 2.0,
+        "unattributed_seconds": 0.0,
+    }
 
 
 def test_advance_and_stage_count_are_noops_without_an_active_timer():
