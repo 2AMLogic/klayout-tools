@@ -22,7 +22,7 @@ from helpers.drc_verdicts import assert_transcribed_rules_pass
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
 from klayout_tools.drc import run_drc
-from klayout_tools.gen import GENERATOR_SPECS
+from klayout_tools.gen import GENERATOR_SPECS, GenError
 from klayout_tools.gen_spiral_inductor import SHAPES
 from klayout_tools.gen_spiral_inductor_mom import (
     MIN_BAR_ASPECT_RATIO,
@@ -215,14 +215,25 @@ def test_collapsed_octagonal_miters_report_incompatible(
     _assert_agrees(report, _solve(tmp_path, gds, level, variant))
 
 
+@pytest.mark.parametrize(
+    ("exception_type", "expected_message"),
+    [
+        (GenError, "injected description failure"),
+        (
+            ZeroDivisionError,
+            "generator 'spiral_inductor': could not describe layout: "
+            "injected description failure",
+        ),
+    ],
+)
 def test_describe_failure_preserves_existing_output(
-    tmp_path, pdk_root, capsys, monkeypatch
+    tmp_path, pdk_root, capsys, monkeypatch, exception_type, expected_message
 ):
     _, gds = _gen(tmp_path, pdk_root)
     previous = Path(gds).read_bytes()
 
     def broken_describe(*args):
-        raise ZeroDivisionError("injected description failure")
+        raise exception_type("injected description failure")
 
     spec = GENERATOR_SPECS["spiral_inductor"]
     monkeypatch.setitem(
@@ -250,7 +261,7 @@ def test_describe_failure_preserves_existing_output(
     error = json.loads(captured.err)
     assert error["schema_version"] == 1
     assert error["error"]["command"] == "gen"
-    assert "injected description failure" in error["error"]["message"]
+    assert error["error"]["message"] == expected_message
     assert Path(gds).read_bytes() == previous
 
 
