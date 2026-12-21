@@ -11,6 +11,54 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-21
 
+- **PR #10129**: feat: forward pex measure-command stderr live and keep klt-measure-stderr.log
+- **PR #10131**: feat(scripts): bench the SRAM post_route_spef extraction live on Spot, before and after the windowed lookups
+- **PR #10089**: feat: add square and octagonal spiral_inductor generator
+- **PR #10128**: docs(sim): state that swept measurements are sampling-only
+- **PR #10127**: refactor(mom): share one conductor classifier between both meshers
+- **PR #10126**: docs(pex): define checkpoint reuse for measurement commands
+- **PR #10119**: fix: retry batch transfers after transient credential lookups
+- **PR #10121**: docs(erc): say tap_is_dedicated asserts one tap class per well
+- **PR #10116**: fix(drc): name a batch runner too old for the DRC checkpoint
+- **PR #10117**: fix: emit each distinct LEF abstract PIN/OBS statement once
+- **PR #10112**: test: cover both fleet allocation callback orders deterministically
+- **PR #10079**: feat(extract): report abstract-cell sub-stages and wiring counts
+- **PR #10110**: feat(signoff): render host-independent runset citations under --reproducible
+- **PR #10108**: fix: read the batch worker's store stamp from the resolved PDK tree
+- **PR #10085**: perf: answer recurring abstract pin probes from net polygons
+- **PR #10101**: fix: accept the _comment annotation in every request document
+- **PR #10086**: feat(extract): recognise the sg13g2 centre-tapped inductor3 winding
+- **PR #10080**: feat(lvs): run layout-form gate-level LVS on the batch backend
+- **PR #10109**: fix: keep divider feedback off clock trees, add post-CTS setup repair
+- **PR #10107**: docs(erc): warn a through-less diffusion tap can silence sibling ties
+- **PR #10104**: fix: measure sta multicycle path slacks after read_spef
+- **PR #10105**: feat: record klayout binary selection source in native drc provenance
+- **PR #10100**: test: gate the split-shard closure scan on the recorded launch
+- **PR #10088**: perf(extract): stop copying the extracted netlist
+- **PR #10099**: test: make the get_many ordering check deterministic
+- **Issue #10124** (closed): klt pex --measure-command: the command's stderr is discarded when it succeeds
+- **Issue #10068** (closed): klt gen: single-ended square and octagonal spiral_inductor PCell
+- **Issue #10125** (closed): klt sim: no way to bound a measurement's sensitivity over a swept-parameter rectangle (interval/Lipschitz enclosure); sampling only
+- **Issue #10118** (closed): Share the conductor classification adapter between the MoM meshers
+- **Issue #10123** (closed): klt pex --measure-command: an interrupted run re-measures every request; no resume
+- **Issue #10115** (closed): klt sim batch backend: a transient credential lookup failure loses the whole job instead of being retried
+- **Issue #10120** (closed): klt erc: a well tie whose region also carries another tap class passes against that class's net; nothing says the tap needs narrowing
+- **Issue #10113** (closed): lef-abstract: every PIN repeats its port rectangle and OBS repeats shape statements; obs_shape_count counts the duplicates
+- **Issue #10111** (closed): Stabilize branch coverage for late fleet allocation callbacks
+- **Issue #10075** (closed): extract/lvs: report abstract-cell extraction sub-stages and instance counts
+- **Issue #10106** (closed): klt signoff: reproducible record rendering depends on whether a pinned LVS runset is available on the grading host
+- **Issue #10102** (closed): klt sim --backend batch: worker reports no release stamp for a flat-layout PDK install although its store marker is readable (stamp fallback and install evidence disagree on the marker location)
+- **Issue #10077** (closed): extract: profile and reduce abstract-instance pin wiring cost for power-only cells
+- **Issue #10096** (closed): klt lvs refuses a _comment key in its request document while klt gen-compose accepts the same key
+- **Issue #10076** (closed): lvs: run layout-form gate-level LVS on batch with stream-bound signoff provenance
+- **Issue #10071** (closed): klt extract: SG13G2 inductor3 center-tap recognition and LVS
+- **Issue #10098** (closed): place-and-route: CTS on a generated clock buffers the divider's own feedback path, and no pass times or repairs the loop afterwards
+- **Issue #10103** (closed): klt erc: a through-less tie's overlap join can weld sibling ties' nets in the shared tie graph, silencing their erc.missing_tie with no disclosure
+- **Issue #10097** (closed): sta: multicycle_paths slack is measured before read_spef, so the entry's numbers describe the design without parasitics
+- **Issue #10094** (closed): test flake: test_closure_during_upload_accounts_for_every_published_job fails on Tests (Python 3.13)
+- **Issue #10084** (closed): extract: Netlist.dup() dominates abstract-cell extraction of a large flat block and grows faster than the design
+- **Issue #8133** (closed): drc: record how the standalone KLayout executable was selected
+- **Issue #10095** (closed): test flake: test_get_many_keeps_path_order_whatever_order_the_calls_complete fails on Tests (Python 3.13)
 - **PR #10093**: fix(ingest-canary): remove dropped canary block directories on sync
 - **PR #10087**: feat: curate IHP and asap7 stackups with layered substrate report
 - **PR #10092**: fix: digest every staged model file in the batch stamp comparison
