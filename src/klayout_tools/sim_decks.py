@@ -1392,10 +1392,9 @@ def _run_decks_remote(
         success_exit_codes=_REMOTE_DECK_SUCCESS_EXIT_CODES,
         artifacts_relative_dir=remote_transport.DEFAULT_ARTIFACTS_RELATIVE_DIR,
     )
-    # The worker writes every unit under its default artifacts directory
-    # (`.klt/sim` beside the pushed request), which
-    # `artifacts_relative_dir` above collects -- streams are the result, so
-    # there is no keep_artifacts switch on this path.
+    # The worker writes every unit under its default artifacts directory (`.klt/sim`
+    # beside the pushed request), which `artifacts_relative_dir` above collects --
+    # streams are the result, so there is no keep_artifacts switch on this path.
     ssh_timeout_s = remote_spec.get(
         "ssh_timeout_s",
         sum(unit["timeout_s"] for unit in units) + 120.0,
@@ -1755,6 +1754,7 @@ def _run_decks_offhost(
             outdir=outdir,
             artifacts_dir=artifacts_dir,
             report_out=report_out,
+            capacity_wait_flag=capacity_wait_flag,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split

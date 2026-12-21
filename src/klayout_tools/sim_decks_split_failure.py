@@ -5,8 +5,11 @@ from __future__ import annotations
 from threading import Lock
 from typing import Any
 
-from . import sim_decks
+from . import sim_batch, sim_decks
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
+
+#: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
+SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
 
 
 class RunnerVersionRefusal:
@@ -47,6 +50,40 @@ def failure_report(
         outdir=outdir,
         environment={"provider": "aws-batch-fleet", "error": message},
     )
+
+
+def unfinished_report(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    worker_request: dict[str, Any],
+    state: str,
+    status: dict[str, Any] | None,
+    *,
+    outdir: str,
+) -> dict[str, Any]:
+    """The report of a shard that ``--collect-partial`` found still
+    unfinished in remote state ``state``. Its decks carry
+    :data:`SHARD_UNFINISHED_CODE`, and ``environment.remote`` carries what
+    the one ``status.json`` read that found it observed -- state, instance
+    type, elapsed seconds (issue #10200) -- beside the runner identity of a
+    job collected without its artifacts, unknown. It names no
+    ``worker_environment``: nothing of the worker was collected, so the
+    merged report leaves the shard's worker observations ``None``.
+    ``status`` is ``None`` when that read failed."""
+    message = (
+        f"shard still unfinished (--collect-partial): remote job "
+        f"{job_id} is {state}; re-run --attach without --collect-partial "
+        "to wait for it"
+    )
+    report = failure_report(
+        worker_request, code=SHARD_UNFINISHED_CODE, message=message, outdir=outdir
+    )
+    report["environment"]["remote"].update(
+        **sim_batch.batch_environment(config, job_id, status or {}),
+        **sim_batch.read_runner_identity(None),
+        runner_model_inputs=None,
+    )
+    return report
 
 
 def held_back_report(

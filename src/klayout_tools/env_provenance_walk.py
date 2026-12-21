@@ -11,11 +11,17 @@ from typing import Any
 
 
 def _worker_environment_parent(parts: tuple[str | int, ...]) -> bool:
-    """Match a remote environment from sim or one of PEX's two simulation sides."""
+    """Match a remote environment from sim or one of PEX's two simulation sides.
+
+    A split deck-list run keeps each shard's own remote block under
+    ``environment.remote.shards[<i>].remote`` (issue #10200): the same
+    worker observation, one level further down."""
     if len(parts) >= 2 and parts[-2] == "fleet" and isinstance(parts[-1], int):
         parts = parts[:-2]
     match parts:
         case ("environment", "remote"):
+            return True
+        case ("environment", "remote", "shards", int(), "remote"):
             return True
         case (
             "testbenches",
