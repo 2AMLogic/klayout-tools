@@ -1,7 +1,8 @@
 """Issue #8464: ``constraints.setup_margin_ns`` / ``constraints.hold_margin_ns``
-reach OpenROAD's ``repair_timing`` (``place``) and ``repair_timing -hold``
-(``cts``), never the post-route corner sweep or the SPEF STA pass, and the
-additive ``timing_repair`` response block echoes what was applied."""
+reach OpenROAD's ``repair_timing`` (``place``) and the ``cts`` stage's two
+repairs -- ``repair_timing`` then ``repair_timing -hold`` (issue #10098) --
+never the post-route corner sweep or the SPEF STA pass, and the additive
+``timing_repair`` response block echoes what was applied."""
 
 from __future__ import annotations
 
@@ -203,7 +204,11 @@ def test_omitted_and_null_margins_emit_bare_repair_timing(tmp_path, monkeypatch)
     omitted = _run(tmp_path, monkeypatch, constraints=CLOCK)
     scripts = _scripts(tmp_path)
     assert _repair_timing_lines(scripts["pnr_gcd_place.tcl"]) == ["repair_timing"]
-    assert _repair_timing_lines(scripts["pnr_gcd_cts.tcl"]) == ["repair_timing -hold"]
+    # Issue #10098: the `cts` stage repairs setup after the tree, then hold.
+    assert _repair_timing_lines(scripts["pnr_gcd_cts.tcl"]) == [
+        "repair_timing",
+        "repair_timing -hold",
+    ]
     assert not any(
         "-setup_margin" in t or "-hold_margin" in t for t in scripts.values()
     )
@@ -281,7 +286,16 @@ def test_margins_reach_only_place_and_cts_repair_timing(
         "pnr_gcd_route_corners.tcl" in scripts and "pnr_gcd_route_spef.tcl" in scripts
     )
     assert _repair_timing_lines(scripts["pnr_gcd_place.tcl"]) == [place_line]
-    assert _repair_timing_lines(scripts["pnr_gcd_cts.tcl"]) == [cts_line]
+    # Issue #10098: post-CTS setup repair carries the place stage's own
+    # flags and precedes the hold repair; both follow the tree's parasitics.
+    assert _repair_timing_lines(scripts["pnr_gcd_cts.tcl"]) == [place_line, cts_line]
+    cts = scripts["pnr_gcd_cts.tcl"].splitlines()
+    tree = next(
+        i for i, line in enumerate(cts) if line.startswith("clock_tree_synthesis")
+    )
+    parasitics = cts.index("estimate_parasitics -placement", tree)
+    assert tree < parasitics < cts.index(place_line) < cts.index(cts_line)
+    assert cts.index(cts_line) < cts.index("detailed_placement")
     for name, text in scripts.items():
         if name not in ("pnr_gcd_place.tcl", "pnr_gcd_cts.tcl"):
             assert "repair_timing" not in text, name
@@ -455,6 +469,7 @@ def test_live_cts_run_accepts_repair_timing_margins(tmp_path, monkeypatch):
         "repair_timing -setup_margin 0.2 -hold_margin 0.05"
     ]
     assert _repair_timing_lines(scripts["pnr_top_cts.tcl"]) == [
-        "repair_timing -hold -setup_margin 0.2 -hold_margin 0.05"
+        "repair_timing -setup_margin 0.2 -hold_margin 0.05",
+        "repair_timing -hold -setup_margin 0.2 -hold_margin 0.05",
     ]
     assert all(entry["returncode"] == 0 for entry in report["engine_logs"])

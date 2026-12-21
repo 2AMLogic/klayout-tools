@@ -1038,6 +1038,7 @@
         "klayout_tools.def_backannotation_vias",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
+        "klayout_tools.place_and_route_feedback",
         "klayout_tools.place_and_route_merge_checks",
         "klayout_tools.place_and_route_merge_only",
         "klayout_tools.place_and_route_single_pin_nets",

@@ -36,6 +36,7 @@ from test_place_and_route import (
     _stub_run_extract_for_post_route_spef,
     _write_request,
 )
+from test_place_and_route_feedback import _pin_nets
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -351,6 +352,8 @@ NETLIST = """module divider(input clk, input klt_gen_clk_0, input [2:0] data,
 endmodule
 """
 LIVE_ROOT = {"port": "clk", "period_ns": 10, "clocked_registers": 2}
+#: The generated tree's leaf nets (issue #10098), the registers behind them.
+LEAVES = {"clknet_1_0__leaf_div_q", "clknet_1_1__leaf_div_q"}
 
 
 @pytest.mark.parametrize("grouped", [False, True])
@@ -458,9 +461,23 @@ def test_live_divider_domain_gets_a_clock_tree_and_timing(divider):
     assert report["timing_coverage"] == _coverage(0)
     stdout = _cts_stdout(divider, report)
     assert "user-specified clock roots: clk div_q" in stdout
-    assert 'Clock net "div_q" has' in stdout
+    assert 'Clock net "div_q" has 4 sinks' in stdout
     assert "clkbuf_0_div_q" in _cts_def(divider)
     assert not any(FLAG in warning for warning in report["warnings"])
+    # Issue #10098: the feedback inverter input stays on the divider's Q net
+    # before and after CTS; only the registers sit behind the tree.
+    placed = _pin_nets((divider / ".klt/place-and-route/divider.place.def").read_text())
+    treed = _pin_nets(_cts_def(divider))
+    assert placed["inv A"] == treed["inv A"] == treed["clkbuf_0_div_q A"] == "div_q"
+    assert {treed[f"sink_ff{i} CLK"] for i in range(4)} == LEAVES
+    (path,) = [s for s in report["stages"] if s["name"] == "cts"][0]["feedback_paths"]
+    assert (path["clock"], path["off_tree_pins"]) == ("klt_gen_clk_0", ["inv/A"])
+    assert (path["from_pin"], path["to_pin"]) == ("div_ff/Q", "div_ff/D")
+    assert min(v for k, v in path.items() if k.startswith("setup_slack")) > 0
+    assert (
+        any("own feedback path" in w for w in report["warnings"])
+        == path["cts_changed_slack"]
+    )
 
 
 def test_live_undeclared_divider_is_counted_and_warned(divider):
