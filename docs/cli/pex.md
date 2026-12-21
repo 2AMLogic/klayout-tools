@@ -2219,7 +2219,8 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
     `[<side>] <line>` while the command is still running, so a long run shows
     its progress. A line ends at `\n`, `\r\n` or a lone `\r` (so `\r`
     progress shows as it happens), and bytes that are not UTF-8 are shown as
-    U+FFFD. This copy is a courtesy rendering. If writing it fails (for
+    U+FFFD. Overlong lines are split into bounded, side-prefixed pieces as
+    they arrive. This copy is a courtesy rendering. If writing it fails (for
     example, whatever reads `klt pex`'s stderr has gone away), forwarding
     stops for the rest of that command, the log below is still written, and
     the exit code is unaffected: a successful run still exits `0`.

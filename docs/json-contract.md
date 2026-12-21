@@ -3698,7 +3698,8 @@ and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards each line to its stderr as
-`[<side>] <line>` while the command runs (and keeps the exact bytes as
+`[<side>] <line>` while the command runs (overlong lines are split into
+side-prefixed pieces, and klt keeps the exact bytes as
 `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log`), so **under `--format json`
 a failed measure run's stderr is the harness's forwarded lines followed by
 the error envelope**, and nearly every failing harness prints something

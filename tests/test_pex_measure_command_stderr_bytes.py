@@ -444,3 +444,43 @@ def test_record_falls_back_to_what_it_retained_once_the_log_fails(
 
     assert record.retained == b"cond line\nlast line\n"
     assert record.last_lines(10) == ["last line"]
+
+
+@pytest.mark.parametrize(
+    ("separator", "kept"),
+    [
+        (b"\n", 0),
+        (b"\r\n", 0),
+        (b"\r", 0),
+        (b"\x0b", 0),
+        (b"\xc2\x85", 0),
+        (b"\xe2\x80\xa8", 0),
+        (b"\r\n", 1),
+        (b"\xc2\x85", 1),
+        (b"\xe2\x80\xa8", 1),
+        (b"\xe2\x80\xa8", 2),
+    ],
+)
+@pytest.mark.parametrize("chunk_size", [1, 100])
+def test_record_fallback_keeps_a_complete_line_at_the_bound(
+    tmp_path, monkeypatch, separator, kept, chunk_size
+):
+    monkeypatch.setattr(pex_measure_stderr, "_write_log", lambda log, chunk: None)
+    suffix = b"".join(f"{i}\n".encode() for i in range(10))
+    retained = separator[len(separator) - kept :] + suffix
+    record = _record(tmp_path, monkeypatch, limit=len(retained))
+    payload = b"old" + separator + suffix
+    for start in range(0, len(payload), chunk_size):
+        record.write(payload[start : start + chunk_size])
+    record.close()
+
+    assert record.retained == retained
+    assert record.last_lines(10) == [str(i) for i in range(10)]
+
+
+def test_record_log_readback_discards_a_cut_utf8_line(tmp_path, monkeypatch):
+    record = _record(tmp_path, monkeypatch, limit=len(b"\x82\xac\nsecond\n"))
+    record.write("first €\nsecond\n".encode())
+    record.close()
+
+    assert record.last_lines(2) == ["first €", "second"]

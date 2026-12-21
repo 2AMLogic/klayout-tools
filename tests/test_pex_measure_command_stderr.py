@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
@@ -14,6 +15,7 @@ import time
 
 import pytest
 
+from klayout_tools import pex_measure_stderr
 from klayout_tools.cli import main
 from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_measure_command import STDERR_LOG_NAME, run_measure_command
@@ -403,12 +405,15 @@ sys.exit(code)
 """
 
 
-def _pex_under_harness(tmp_path, resistor_layout, name: str, lines: int) -> list[str]:
-    """Run a measurement that writes a fixed number of 1 KiB stderr lines."""
+def _pex_under_harness(
+    tmp_path, resistor_layout, name: str, lines: int, *, terminated: bool
+) -> list[str]:
+    """Run a measurement that writes a fixed number of 1 KiB stderr chunks."""
+    ending = b"\n" if terminated else b"x"
     script = tmp_path / f"{name}.py"
     script.write_text(
         "import json, sys\n"
-        "line = b'x' * 1023 + b'\\n'\n"
+        f"line = b'x' * 1023 + {ending!r}\n"
         f"for _ in range({lines}):\n"
         "    sys.stderr.buffer.write(line)\n" + _DOCUMENT + _PRINT
     )
@@ -438,10 +443,17 @@ def _peak_rss_bytes(argv: list[str]) -> int:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="resource.getrusage is POSIX")
-def test_chatty_command_does_not_grow_klt_memory(tmp_path, resistor_layout):
+@pytest.mark.parametrize(
+    "terminated", [True, False], ids=["short-lines", "unfinished-line"]
+)
+def test_chatty_command_does_not_grow_klt_memory(tmp_path, resistor_layout, terminated):
     """Compare peak RSS at two known volumes, independent of CI throughput."""
-    quiet = _pex_under_harness(tmp_path, resistor_layout, "quiet", lines=1)
-    chatty = _pex_under_harness(tmp_path, resistor_layout, "chatty", lines=64 * 1024)
+    quiet = _pex_under_harness(
+        tmp_path, resistor_layout, "quiet", lines=1, terminated=terminated
+    )
+    chatty = _pex_under_harness(
+        tmp_path, resistor_layout, "chatty", lines=64 * 1024, terminated=terminated
+    )
     quiet_rss = _peak_rss_bytes(quiet)
     chatty_rss = _peak_rss_bytes(chatty)
 
@@ -452,3 +464,35 @@ def test_chatty_command_does_not_grow_klt_memory(tmp_path, resistor_layout):
     )
     assert written == 64 * 1024 * 1024
     assert chatty_rss - quiet_rss < written / 2, (quiet_rss, chatty_rss, written)
+
+
+def test_forwarder_bounds_an_unfinished_line_without_losing_bytes(
+    tmp_path, monkeypatch
+):
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    forward = pex_measure_stderr.StderrForwarder("extracted")
+    limit = pex_measure_stderr.TAIL_BYTES
+    # Put the first byte of a UTF-8 character right at the forwarding bound.
+    long_line = b"x" * (limit - 1) + "€".encode() + b"y" * (9 * limit - 2)
+    payload = long_line + b"\r\nnext\n"
+
+    class Stream(io.BytesIO):
+        def read1(self, size):
+            # Assert before the line terminator has even been handed to tee.
+            if self.tell() == len(long_line):
+                assert sink.getvalue().startswith("[extracted] ")
+                assert len(forward._pending) <= limit
+            return super().read(size)
+
+    record = pex_measure_stderr.StderrRecord(str(tmp_path / STDERR_LOG_NAME))
+    pex_measure_stderr.tee_stderr(Stream(payload), forward, record)
+
+    lines = sink.getvalue().splitlines()
+    prefix = "[extracted] "
+    assert all(line.startswith(prefix) for line in lines)
+    assert len(lines) == 11
+    assert "".join(line[len(prefix) :] for line in lines[:-1]) == long_line.decode()
+    assert lines[-1] == prefix + "next"
+    assert (tmp_path / STDERR_LOG_NAME).read_bytes() == payload
+    assert len(record.retained) <= limit

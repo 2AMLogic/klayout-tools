@@ -158,7 +158,8 @@ def run_measure_command(
     """Run one netlist and return its normalized measurements and exit status.
 
     The command's stderr reaches this process's own stderr as it is written,
-    one ``[<side>] <line>`` per line, and is kept byte for byte as
+    with a ``[<side>]`` prefix on each line (or piece of an overlong line),
+    and is kept byte for byte as
     ``<artifacts_dir>/klt-measure-stderr.log``; of it only a tail is held in
     memory, and only a tail of that goes into an error message (issues #10124
     and #10150, see :mod:`.pex_measure_stderr`).
