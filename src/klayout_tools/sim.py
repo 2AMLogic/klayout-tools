@@ -2444,6 +2444,7 @@ def _prepare_sim_request(
             models, request_dir, corner_points, _resolve_lib_ref
         ),
         roots=sim_staging.host_resolved_roots(request),
+        host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
     # Issue #3919: `.subckt` override of the include closure. Applied on top of
@@ -4079,6 +4080,7 @@ def _maybe_gate_instances(
     explicit_points: bool,
     gate_context: tuple[Any, ...] = (),
     roots: tuple[str, ...] = (),
+    host_probe: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -4088,9 +4090,9 @@ def _maybe_gate_instances(
     :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported, before any corner is dispatched. The copy is the
-    netlist as ngspice reads it, flat includes spliced in (#10175), so an
-    off-host job stages the gate with it; ``roots``: executing-host dirs.
+    anything unsupported, before any corner is dispatched. The copy is what
+    ngspice reads, flat includes spliced in (#10175), and an off-host job
+    stages it. ``roots``: executing-host dirs. ``host_probe``: stays local.
     """
     import atexit
 
@@ -4102,17 +4104,17 @@ def _maybe_gate_instances(
             "request.monte_carlo.instances requires monte_carlo.vary "
             f"'mismatch' or 'both' (got {vary!r})"
         )
+    offhost = backend in OFFHOST_BACKENDS
     try:
         switch, instance_param = sim_mismatch_gate.resolve_gate(
-            pdk,
-            backend=backend,
-            offhost=backend in OFFHOST_BACKENDS,
-            explicit_points=explicit_points,
+            pdk, backend=backend, offhost=offhost, explicit_points=explicit_points
         )
         include, exclude = sim_mismatch_gate.validate_instances_spec(
             mc_spec["instances"]
         )
-        text, _files = sim_mismatch_closure.flatten(netlist_path, roots=roots)
+        text, _files = sim_mismatch_closure.flatten(
+            netlist_path, roots=roots, offhost=offhost and not host_probe
+        )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
         )

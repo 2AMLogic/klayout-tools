@@ -22,7 +22,10 @@
   continuation) and `source` in `.control`. `.lib <section>` definitions,
   `osdi`/`pre_osdi`/`load` and XSPICE `file=` parameters are left as written:
   they name no file, or ngspice resolves them in the working or deck
-  directory, which the splice does not change.
+  directory, which the splice does not change. A pinned path exists on the
+  submitting host only, so a `remote`/`batch` run ships a pinned
+  `.include`/`.inc` and refuses every other pin, by file and line, before any
+  upload.
   The report still cites the request's own files: `environment.netlist_sha256`
   and `netlist_closure` are unchanged in meaning on every backend, and
   `environment.monte_carlo.instance_mismatch` keeps its shape. ihp-sg13g2

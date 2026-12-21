@@ -706,7 +706,7 @@ def _build_remote_request(
 
     The host resolves the forwarded model library against its own PDK_ROOT;
     models.pdk_root must be accessible on the host (see docs/cli/sim.md).
-
+    Dropping options.max_workers lets the host size its pool to its CPUs.
     Explicit points replace the original expansion axes. They carry resolved
     seeds on a single job and restrict a fleet job to its assigned shard.
     Each regrade shard receives the corresponding part of the client's

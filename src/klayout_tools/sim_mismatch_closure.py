@@ -40,8 +40,14 @@ library file``) or a same-named file elsewhere. Each kept reference whose file
 exists beside the file that carries it is therefore pinned to that file's
 absolute path. ``klt sim`` runs ngspice in the corner directory, which holds
 only files klt generates, so the pin names the file ngspice would have found
-for that line before the splice. Which file-naming forms are pinned, and which
-are left as written, is enumerated at :func:`pin_file_references`.
+for that line before the splice (in an ungated run, a same-named file elsewhere
+in the lookup order can win: issue #10229). Which file-naming forms are pinned,
+and which are left as written, is enumerated at :func:`pin_file_references`.
+
+A pin is a path on this host. A ``remote``/``batch`` job gets the gated copy,
+and the stager ships only a pinned ``.include``/``.inc`` with nothing after its
+target, so :func:`flatten` refuses every other pin in a copy that is going to be
+uploaded.
 """
 
 from __future__ import annotations
@@ -73,26 +79,35 @@ _SOURCE_RE = re.compile(r"^(?P<lead>\s*source\s+)(?P<target>[^\s\"']+)\s*$", re.
 
 class _Budget:
     """The files and bytes flattened so far, against the stager's own caps:
-    what the gate reads is bounded by what an off-host job may ship."""
+    what the gate reads is bounded by what an off-host job may ship.
+    ``offhost``: the flattened text is going to be uploaded."""
 
     files = 0
     bytes = 0
 
+    def __init__(self, offhost: bool) -> None:
+        self.offhost = offhost
 
-def flatten(netlist_path: str, *, roots: Sequence[str] = ()) -> tuple[str, list[str]]:
+
+def flatten(
+    netlist_path: str, *, roots: Sequence[str] = (), offhost: bool = False
+) -> tuple[str, list[str]]:
     """``(text, files)``: ``netlist_path`` as the gate reads it, and the
     files that text came from -- the netlist first, then each spliced file
     in first-visit order.
 
     ``roots`` are the executing host's own directories
-    (:func:`klayout_tools.sim_staging.host_resolved_roots`). Raises
+    (:func:`klayout_tools.sim_staging.host_resolved_roots`). ``offhost``
+    says the text is going to be uploaded. Raises
     :class:`~klayout_tools.sim_mismatch_gate.GateError` for a closure past
-    the stager's file or byte cap: a gate that read part of a closure would
+    the stager's file or byte cap (a gate that read part of a closure would
     report rows for that part while the rest of the design stayed
-    randomised.
+    randomised), and, with ``offhost``, for a pinned reference the stager
+    cannot ship, naming its file and line.
     """
     files: list[str] = []
-    text = _flatten_file(netlist_path, tuple(roots), frozenset(), _Budget(), files)
+    budget = _Budget(offhost)
+    text = _flatten_file(netlist_path, tuple(roots), frozenset(), budget, files)
     return text, files
 
 
@@ -153,9 +168,11 @@ def _flatten_file(
         )
         if target is None or os.path.realpath(target) in active:
             end = _card_end(lines, index)
-            out.extend(
-                pin_file_references(lines[index:end], base, in_control=in_control)
-            )
+            card = lines[index:end]
+            pinned = pin_file_references(card, base, in_control=in_control)
+            if budget.offhost and pinned != card and not _stager_ships(pinned):
+                raise GateError(_unshippable(path, index + 1, card))
+            out.extend(pinned)
             index = end
             continue
         index += 1
@@ -164,6 +181,29 @@ def _flatten_file(
             _flatten_file(target, roots, active | {real}, budget, files).split("\n")
         )
     return "\n".join(out)
+
+
+def _stager_ships(card: Sequence[str]) -> bool:
+    """Whether the off-host stager uploads the target of this pinned card: an
+    ``.include``/``.inc`` with nothing after the target. It reads a trailing
+    ``$`` comment as part of an environment-variable target and passes the line
+    through. Its ``.lib`` handling ships no file, and it does not read
+    ``source`` at all."""
+    match = _NETLIST_INCLUDE_RE.match(card[0])
+    return match is not None and not match.group("tail").strip()
+
+
+def _unshippable(path: str, number: int, card: Sequence[str]) -> str:
+    written = " ".join(line.strip() for line in card)
+    return (
+        f"netlist '{path}' line {number}: `{written}` names a file on this host "
+        "that an off-host job would not receive -- monte_carlo.instances uploads "
+        "a gated copy of the netlist, which can only name that file by this "
+        "host's absolute path. `.include` the cards with nothing after the "
+        "target (klt splices or ships it), name a PDK library by its absolute "
+        "path under `$PDK_ROOT` on a one-line `.lib` with no comment, or run "
+        "with --backend local"
+    )
 
 
 def _card_end(lines: Sequence[str], index: int) -> int:
@@ -213,8 +253,9 @@ def pin_file_references(card: list[str], base: str, *, in_control: bool) -> list
     ``~`` or has no file beside the carrying file is left as written: the
     executing host resolves it, or the engine reports it as it would have
     without a gate. A target under ``models.pdk_root`` or this host's
-    ``$PDK_ROOT`` is absolute already, or, written relative, becomes an
-    absolute path the stager then classifies as host-resolved.
+    ``$PDK_ROOT`` is absolute already, or, written relative, is pinned like
+    any other (off-host, such a ``.lib`` or ``source`` is refused with the
+    rest: write the absolute path).
     """
     head = absolutize_relative_include(card[0], base)
     if in_control:

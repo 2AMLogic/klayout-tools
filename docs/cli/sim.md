@@ -12271,11 +12271,19 @@ and what the gated copy does with each (resolution measured on ngspice-46):
 A target that is absolute, names an environment variable or starts with `~`
 is left as written, as is one with no file beside its carrying file. A `.lib`
 or `source` path containing whitespace is left as written too: ngspice-46
-reads neither, quoted or not, gated or not. On `remote`/`batch`, the stager
-does not ship a netlist's relative `.lib` target with or without a gate, and it
-refuses an absolute `.lib` path outside `$PDK_ROOT`, so a pinned fragment
-`.lib` is a named refusal at submit there rather than a runtime `Could not find
-library file`. What stays a directive, and outside the selection:
+reads neither, quoted or not, gated or not.
+
+A pinned path exists on this host only. On `remote`/`batch`, the job ships a
+pinned `.include`/`.inc` that has nothing after its target, like any other
+include. Every other pin is refused with a `SimError` that names the file and
+line, before anything is uploaded (and under `--dry-run`): `.lib <file>
+<section>` in any form, `source`, and a kept include with a trailing comment.
+`.include` the cards instead, name a PDK library by its absolute path under
+`$PDK_ROOT` on a one-line `.lib` with no comment, or run locally. A single-unit
+run under a host-default `$KLT_SIM_BACKEND` stays on this host, so it is not
+refused (with `resume` it is).
+
+What stays a directive, and outside the selection:
 
 - an include inside a `.subckt` body or a `.control` block — no instance in
   it is top-level, so a fragment's own subcircuit internals are not gated;
