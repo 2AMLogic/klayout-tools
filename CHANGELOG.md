@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.10 (2026-12-21)
+
 - **Request documents accept the `_comment` annotation on every verb**
   (#10096): `klt lvs` refused a top-level `_comment` from 0.10.1 (#9675)
   through 0.10.9 while `klt gen-compose` accepted the same key. `klt lvs`,
