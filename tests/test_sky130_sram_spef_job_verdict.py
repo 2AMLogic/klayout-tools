@@ -179,30 +179,21 @@ def test_compare_legs_fails_the_check_that_broke(leg_name, breaks, check):
     assert comparison["passed"] is False
 
 
-def test_a_small_win_over_the_control_is_not_well_below():
-    after = _leg("after", parasitics_compute_s=840.0)
+@pytest.mark.parametrize(
+    ("after_s", "control_s", "passed"),
+    [
+        (600.0, 800.0, False),  # below half the baseline only
+        (900.0, 2000.0, False),  # below half the control only
+        (845.2, 1690.4, True),  # exactly half of both
+        (800.001, 1600.0, False),  # control ratio rounds down to 0.5
+        (845.201, 2000.0, False),  # baseline ratio rounds down to 0.5
+    ],
+)
+def test_after_must_be_at_most_half_of_both_timings(after_s, control_s, passed):
+    after = _leg("after", parasitics_compute_s=after_s)
+    control = _leg("control", parasitics_compute_s=control_s, resumed=_STAGES)
 
-    comparison = verdict.compare_legs(after, _pair()[1])
-
-    # Under half of the issue's baseline, but not under half of the same
-    # host's control: the same-host ratio decides against it.
-    assert comparison["after_over_baseline"] < 0.5
-    assert comparison["after_over_control"] == 0.525
-    assert comparison["passed"] is False
-
-
-def test_a_fast_host_cannot_hide_a_small_win():
-    """Half of the baseline is not enough on its own: a host where even the
-    control is quick still has to show the fix taking the stage down by half
-    against that control."""
-    after = _leg("after", parasitics_compute_s=600.0)
-    control = _leg("control", parasitics_compute_s=800.0, resumed=_STAGES)
-
-    comparison = verdict.compare_legs(after, control)
-
-    assert comparison["after_over_baseline"] < 0.5
-    assert comparison["after_over_control"] == 0.75
-    assert comparison["passed"] is False
+    assert verdict.compare_legs(after, control)["passed"] is passed
 
 
 def test_a_leg_without_a_control_is_no_comparison():
@@ -242,6 +233,24 @@ def test_the_job_passes_only_when_the_fixed_module_alone_differs():
 
         assert result["checks"]["only_the_fixed_module_differs"] is False
         assert result["exit_code"] == 1
+
+
+@pytest.mark.parametrize("leg", ["after", "control"])
+@pytest.mark.parametrize(
+    "duration",
+    [0, -5, float("inf"), float("-inf"), float("nan"), True, False, "300", 10**400],
+)
+def test_job_rejects_invalid_stage_duration(leg, duration):
+    record = _record(*_pair())
+    stages = record["legs"][leg]["extraction"]["timing"]["stages"]
+    stages["parasitics_compute"] = duration
+
+    result = verdict.job_verdict(record, failure=None)
+
+    assert result["checks"]["parasitics_compute_captured"] is False
+    assert result["parasitics_compute_s"][leg] is None
+    assert result["speedup"] is None
+    assert result["exit_code"] == 1
 
 
 def test_a_raised_step_fails_the_job():

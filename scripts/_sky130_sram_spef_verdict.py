@@ -12,6 +12,7 @@ failure here: the exit code must never say less than the record does.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from _sky130_sram_spef_checks import (
@@ -27,11 +28,12 @@ ALL_STAGES = ["floorplan", "place", "cts", "route"]
 
 
 def stage_seconds(leg: dict[str, Any], stage: str) -> float | None:
-    """Wall seconds a leg's captured ``run_extract`` spent in ``stage``, or
-    ``None`` when no timing was captured or the stage did not run."""
+    """Return finite, positive wall seconds for the stage, or ``None``."""
     timing = ((leg.get("extraction") or {}).get("timing")) or {}
     value = (timing.get("stages") or {}).get(stage)
-    return float(value) if isinstance(value, int | float) else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if 0 < value <= sys.float_info.max else None
 
 
 def _ratio(over: float | None, under: float | None) -> float | None:
@@ -68,14 +70,12 @@ def compare_legs(after: dict[str, Any], control: dict[str, Any]) -> dict[str, An
         "same_spef_body": _same_file(after, control, "spef_body"),
         "same_parasitics_report": _same_file(after, control, "parasitics"),
     }
-    ratio_to_control = _ratio(after_s, control_s)
-    ratio_to_baseline = _ratio(after_s, BASELINE_PARASITICS_COMPUTE_S)
     return {
         "parasitics_compute_s": {"after": after_s, "control": control_s},
         "baseline_parasitics_compute_s": BASELINE_PARASITICS_COMPUTE_S,
         "speedup": speedup(control_s, after_s),
-        "after_over_control": ratio_to_control,
-        "after_over_baseline": ratio_to_baseline,
+        "after_over_control": _ratio(after_s, control_s),
+        "after_over_baseline": _ratio(after_s, BASELINE_PARASITICS_COMPUTE_S),
         "stages": {
             name: ((leg.get("extraction") or {}).get("timing") or {}).get("stages")
             for name, leg in (("after", after), ("control", control))
@@ -92,10 +92,9 @@ def compare_legs(after: dict[str, Any], control: dict[str, Any]) -> dict[str, An
         "well_below": WELL_BELOW,
         "checks": checks,
         "passed": all(checks.values())
-        and ratio_to_control is not None
-        and ratio_to_baseline is not None
-        and ratio_to_control <= WELL_BELOW
-        and ratio_to_baseline <= WELL_BELOW,
+        and after_s is not None
+        and control_s is not None
+        and after_s <= WELL_BELOW * min(control_s, BASELINE_PARASITICS_COMPUTE_S),
     }
 
 

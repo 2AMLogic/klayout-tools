@@ -80,8 +80,9 @@ venv agrees with its wheel's `_build_info` on every field.
 - **The two installed packages differ in exactly one file.** The job hashed
   every file of `klayout_tools` in both venvs, less `_build_info.py` and the
   bytecode caches: `wheel_diff` is `["extract_fragment_resistance.py"]`.
-  That is what makes the control the counterfactual: the only difference
-  between the legs is the fix.
+  This check identifies the changed module. Applying the reverse patch
+  above to the submitted source gives the expected control module SHA-256
+  `c01b10e5514981c1c7a176f9b7afda3342127954ec81e662fa61174bbb05ad30`.
 - OpenROAD `26Q4-1310-g98c6045c72`, `/usr/local/bin/openroad`, the heavy
   image's pin (ORFS `7bf5a814e47c`). The issue's runs were `26Q3-1510-g6cb3f2b704`.
 - PDK `sky130A`, open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, from
@@ -168,9 +169,10 @@ Per-stage exclusive wall seconds of the pass's `run_extract` call, from the
   0.2101.
 - Against the issue's baseline of 1,690.4 s (a loaded shared host, its own
   netlist, the 12-07 code): the after leg is **0.2299 of it**.
-- The control's 1,849.9 s sits 9-10% above the issue's 1,675.8-1,690.4 s:
-  the Spot instance is a comparable host for this stage, and the comparison
-  above is not a fast-host artefact.
+- The Spot control took 9–10% longer than the issue's 1,675.8–1,690.4 s.
+  The regenerated design had 909 parasitic nets compared with the original
+  655. Host load and tool versions also differed, so these runs cannot
+  isolate the effect of the host.
 - Everything outside `parasitics_compute` is unchanged within noise: the
   whole-call speedup (3.75x) is the stage's, discounted by the roughly 150 s
   the rest of the call costs both legs.
@@ -233,7 +235,7 @@ without them.
 | `evidence/after/top_route.spef` | `a3ba8bbd3da5e0506175bdce9d939cda854cd337ed380154d51947fd0ca2b8d0` | 299,536 |
 | `evidence/control/top_route.spef` | `76c24e777f991401ab6284492d35149c7ef4fb54eb053048ff0e1045e573d287` | 299,536 |
 | `evidence/after/response.json` (the whole P&R report) | `229061b38a199616610b1a3909d0932f91273673ac26f18eb125d11db505f455` | 94,914 |
-| `evidence/control/stderr.log` (the pass's stage narration) | `a199217b116b5db2b7962b108e913008b85c1c9bc1551e910f9e3bd92391d30c` | 7,141 |
+| `evidence/control/stderr.log` (the pass's stage narration) | `a199217b116b5db2b7962b108e913008b85c1c9bc1551e910f9e3bd02391d30c` | 7,141 |
 
 Retrieve and re-hash them from a host the broker admits:
 

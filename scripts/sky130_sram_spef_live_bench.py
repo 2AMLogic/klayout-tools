@@ -257,6 +257,10 @@ def _leg(
     hashes of what it wrote. A leg that wrote no ``leg.json`` -- killed, or
     dead before its own handler -- is recorded from what the runner saw."""
     leg_dir = work / "legs" / name
+    flow_dir = work / "route" / "flow"
+    # The legs share the routed design. Each must write its own pass outputs.
+    for output in _PASS_OUTPUTS:
+        (flow_dir / output).unlink(missing_ok=True)
     result = run_cmd(
         [
             str(python),
@@ -280,9 +284,7 @@ def _leg(
     if leg.get("exit_code") == 0 and not result["timeout"]:
         outcome = "completed"
     log = leg_dir / "stderr.log"
-    files, summary = _leg_files(
-        work / "route" / "flow", leg_dir, name, stream=not resume
-    )
+    files, summary = _leg_files(flow_dir, leg_dir, name, stream=not resume)
     return {
         "outcome": outcome,
         "exit_code": leg.get("exit_code", result["exit_code"]),

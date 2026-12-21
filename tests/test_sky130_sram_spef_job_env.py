@@ -116,6 +116,30 @@ def test_a_kept_file_is_shipped_as_it_was_when_kept(tmp_path, monkeypatch):
     )
 
 
+def test_control_cannot_inherit_pass_outputs_from_after(tmp_path, monkeypatch):
+    flow = tmp_path / "route" / "flow"
+    flow.mkdir(parents=True)
+    for name in ("top.def", *driver._PASS_OUTPUTS):
+        (flow / name).write_text("after")
+    monkeypatch.setattr(
+        driver,
+        "run_cmd",
+        lambda *a, **kw: {"exit_code": 0, "timeout": False, "wall_s": 1},
+    )
+
+    control = driver._leg(
+        Path(sys.executable),
+        "control",
+        tmp_path / "request.json",
+        tmp_path,
+        resume=True,
+        timeout=5,
+    )
+
+    assert control["files"] == {"top.def": live.sha256_file(flow / "top.def")}
+    assert control["spef"] is None
+
+
 def test_nothing_is_kept_before_the_registry_starts(tmp_path, monkeypatch):
     monkeypatch.setattr(job, "SNAPSHOT_DIR", None)
     monkeypatch.setattr(job, "EVIDENCE", [])
