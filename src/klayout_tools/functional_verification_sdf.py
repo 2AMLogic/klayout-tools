@@ -21,9 +21,11 @@ destination ``INTERCONNECT`` normalization
 :func:`_collect_sdf_physical_only_instances`,
 :func:`_sdf_interconnect_is_physical_only_droppable`,
 :func:`_drop_sdf_zero_delay_physical_only_interconnects`), header-triple
-normalization (:func:`_normalize_sdf_header_triples`), and post-run diagnostics
-(:func:`_check_sdf_engine_capability`, :func:`_scan_sdf_diagnostics`). This
-mirrors the shape of the earlier ``lvs.py``/``lvs_mismatch.py`` (#1721),
+normalization (:func:`_normalize_sdf_header_triples`), and the post-run
+engine capability check (:func:`_check_sdf_engine_capability`); the post-run
+transcript scan, :func:`_scan_sdf_diagnostics`, is the leaf
+``functional_verification_sdf_diagnostics`` (issue #10067). This mirrors the
+shape of the earlier ``lvs.py``/``lvs_mismatch.py`` (#1721),
 ``extract.py``/``extract_parasitics.py`` (#1572), and
 ``extract.py``/``extract_spef.py`` (#1195/#1200) splits: a cohesive,
 low-coupling subsystem relocated out of a file that had grown past the
@@ -53,15 +55,10 @@ from .functional_verification_base import (
     DEFAULT_SDF_CORNER,
     DEFAULT_SDF_ENTRIES,
     SDF_ANNOTATE_MODULE,
-    SDF_BENIGN_DIAGNOSTIC_CLASSES,
     SDF_CORNERS,
-    SDF_DIAGNOSTIC_LINE_RE,
-    SDF_DIAGNOSTIC_MARKERS,
     SDF_ENGINES,
     SDF_ENTRIES_MODES,
     SDF_MIN_ICARUS_MAJOR,
-    SDF_OMITTED_ANNOTATION_MARKER,
-    SDF_SPLICED_LOG_HEADER_RE,
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
@@ -2303,104 +2300,3 @@ def _check_sdf_engine_capability(version: str | None) -> None:
         "interconnect'). A post-route SDF's net delays are INTERCONNECT "
         "entries, so they cannot be annotated on this build at all"
     )
-
-
-def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
-    """Every *actionable* SDF diagnostic Icarus emitted across ``log_paths``,
-    plus a per-class count of the *benign* diagnostics filtered out alongside
-    them.
-
-    Non-empty ``actionable`` means the annotation did not fully apply --
-    regardless of the run's own pass/fail verdict, which is exactly the trap:
-    `vvp` exits ``0`` in every SDF failure mode (spike §3.3).
-
-    The second element counts diagnostics that matched
-    :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` and were therefore excluded from
-    ``actionable``, under the class each maps to: a real ``write_sdf`` emits
-    ``TIMINGCHECK`` sections Icarus does not implement, and under ``-sdf-warn``
-    it prints ``COND not supported.`` for each ``iopath_cond_unsupported``
-    entry (issue #9917); rejecting the former would reject every real
-    post-route SDF. Counting them rather than silently discarding them (as
-    this function did before issue #1102) lets a caller tell a scan that
-    observed dropped TIMINGCHECKs from one that did not, though both report
-    ``annotated: true``; the counts establish no coverage themselves.
-
-    A marker-bearing line is classified at all only once it matches
-    :data:`SDF_DIAGNOSTIC_LINE_RE` -- the ``SDF WARNING:``/``SDF ERROR:``
-    ``<file>:<line>:`` shape Icarus gives every diagnostic it writes. One
-    that carries the marker but not the shape is a *corrupted* line, not a
-    diagnostic (issue #1136): Icarus's own C-level ``printf`` output and
-    cocotb's Python logging share one stdout fd, and under a non-tty capture
-    both are commonly fully- rather than line-buffered, so a flush from one
-    can land mid-line inside a not-yet-flushed line from the other. The
-    observed splice ate the tail of a benign ``TIMINGCHECK`` warning -- and
-    with it the very substring the benign exemption keys on -- turning a
-    fully-applied annotation into a reported failure.
-
-    Such a line is dropped from *both* buckets rather than counted in
-    either: nothing after the marker survived the splice, so it is no more
-    evidence of a real problem than of a benign one. That cannot mask a real
-    failure in practice, because Icarus emits one diagnostic **per failing
-    SDF entry** -- the failure modes this gate exists to catch arrive in the
-    dozens-to-hundreds (spike §3.3's 50-flop netlist annotated 0 flops and
-    logged 50 ``SDF ERROR`` lines), while a splice corrupts only the single
-    line an interleaved flush lands in, leaving every sibling intact and the
-    gate firing on those.
-
-    The same applies to a line that matches the shape but also contains an
-    embedded cocotb log-line header (:data:`SDF_SPLICED_LOG_HEADER_RE`,
-    issue #2996): the splice landed after the locator -- inside the message,
-    or inside the path with the spliced-in line's own locator -- so the
-    message is cut (``TIM`` rather than ``TIMINGCHECK``) and equally
-    untrustworthy. Its orphaned tail (``INGCHECK not supported.``) carries no
-    marker and is already ignored.
-
-    Every supplied transcript must be successfully read. Missing, unreadable,
-    or incompletely read logs raise ``FunctionalVerificationError``: this scan
-    gates affirmative annotation credit, so unavailable observation cannot be
-    treated as an observed clean result (issue #2130). An empty, successfully
-    read log contains no observed diagnostic; it is not proof of complete
-    annotation coverage.
-    """
-    actionable: list[str] = []
-    dropped: dict[str, int] = {}
-    for log_path in log_paths:
-        try:
-            with open(log_path, encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
-        except OSError as exc:
-            raise FunctionalVerificationError(
-                f"could not read required SDF annotation transcript '{log_path}': "
-                f"{exc} -- annotation diagnostics are unavailable; this run "
-                "cannot qualify as SDF-annotated evidence"
-            ) from exc
-        for line in lines:
-            stripped = line.strip()
-            if SDF_OMITTED_ANNOTATION_MARKER in stripped:
-                actionable.append(stripped)
-                continue
-            if not any(marker in stripped for marker in SDF_DIAGNOSTIC_MARKERS):
-                continue
-            if not SDF_DIAGNOSTIC_LINE_RE.match(stripped):
-                # Marker present, Icarus's own shape absent: a stdout splice,
-                # not a diagnostic (issue #1136). Untrustworthy in both
-                # directions, so it is counted in neither.
-                continue
-            if SDF_SPLICED_LOG_HEADER_RE.search(stripped):
-                # Well-formed head, but a cocotb log header is embedded in
-                # it: the same splice landing after the locator (issue
-                # #2996). Dropped from both buckets, as above.
-                continue
-            benign_class = next(
-                (
-                    klass
-                    for marker, klass in SDF_BENIGN_DIAGNOSTIC_CLASSES.items()
-                    if marker in stripped
-                ),
-                None,
-            )
-            if benign_class is not None:
-                dropped[benign_class] = dropped.get(benign_class, 0) + 1
-                continue
-            actionable.append(stripped)
-    return actionable, dropped
