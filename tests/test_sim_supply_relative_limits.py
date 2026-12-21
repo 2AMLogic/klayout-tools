@@ -146,16 +146,18 @@ def test_exclusive_limits_grade_and_cover_the_bound(
 
 
 @pytest.mark.parametrize(
-    "limits",
+    ("limits", "message"),
     [
-        {"max": 1, "exclusive_max": "true"},
-        {"exclusive_min": True},
-        {"exclusive_max": True, "max": None},
-        {"exclusive_min": True, "min": False},
+        ({"max": 1, "exclusive_max": "true"}, "exclusive_(max|min)"),
+        ({"exclusive_min": True}, "exclusive_(max|min)"),
+        ({"exclusive_max": True, "max": None}, "exclusive_(max|min)"),
+        # A boolean bound is refused as a bound (issue #10228), before the
+        # flag's own rule gets to ask for a finite one.
+        ({"exclusive_min": True, "min": False}, r"limits\.min must be a number"),
     ],
 )
-def test_invalid_exclusive_limit_refused_before_dispatch(tmp_path, limits):
-    with pytest.raises(sim.SimError, match="exclusive_(max|min)"):
+def test_invalid_exclusive_limit_refused_before_dispatch(tmp_path, limits, message):
+    with pytest.raises(sim.SimError, match=message):
         sim.run_sim(str(_request(tmp_path, limits)), backend="local", dry_run=True)
 
 

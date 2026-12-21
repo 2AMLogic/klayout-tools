@@ -4195,11 +4195,11 @@ def _validate_plausible_range(value: Any, field: str) -> dict[str, float]:
     reject the same malformed shapes with the same message style, mirroring
     :func:`_validate_k_sigma`'s shared-validator pattern for ``k_sigma``.
 
-    Unlike ``limits`` (which ``_evaluate_limits`` reads defensively via
-    ``.get`` and never rejects), a plausibility bound is validated eagerly
-    here: it exists specifically to *reclassify* an otherwise-graded value,
-    so a malformed declaration should fail the whole request up front
-    rather than silently never firing.
+    ``limits`` is only type-checked at request validation (issue #10228,
+    :func:`klayout_tools.sim_measurement_limits.validate`) and is otherwise
+    graded as declared. A plausibility bound is normalised eagerly here: it
+    exists to *reclassify* an otherwise-graded value, so a malformed one must
+    fail the whole request up front rather than silently never firing.
     """
     if not isinstance(value, dict):
         raise SimError(

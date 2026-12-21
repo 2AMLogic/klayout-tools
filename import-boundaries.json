@@ -1531,6 +1531,7 @@
         "klayout_tools.sim_mismatch_sg13g2",
         "klayout_tools.sim_measurement_grading",
         "klayout_tools.sim_measurement_kind",
+        "klayout_tools.sim_measurement_limits",
         "klayout_tools.sim_measurement_results",
         "klayout_tools.sim_measurement_template",
         "klayout_tools.sim_monte_carlo",
