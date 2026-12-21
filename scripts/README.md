@@ -44,6 +44,7 @@ scripts/
   ingest-canary.py               # ingest a public canary block repo (issue #62) into blocks/<slug>/output/layout.json
   _gallery_common.py             # render/label helpers shared by the two gallery content-pipeline scripts (#942)
   generate_deck_history.py       # regenerate src/klayout_tools/decks/_history.json for `klt deck resolve` (#623)
+  gf180mcu_native_rule_ids.py    # emit, or `--check`, the native gf180mcu DRC rule-id snapshot the deck's unmodeled-rule drift test reads (#10165)
   mom_nec_reference.py           # standalone NEC2++ reference solve for `klt mom` S-parameter cross-validation (#895)
   design_agent_benchmark.py      # design-agent benchmark harness: task set x PDK, S4->S6->S10 slice scored with pass@k (#1719)
   design_agent_benchmark_interactive.py  # multi-turn, tool-using agent provider for the benchmark harness (imported by the above, #1739)

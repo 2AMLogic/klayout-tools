@@ -144,6 +144,7 @@ from . import (
     sim_supply_waveform,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
     sim_twoport,
     sim_waveform_artifact,
     sim_waveform_opts,
@@ -1155,6 +1156,7 @@ def _resolve_analysis_and_measurements(
     sim_eye.validate_eye_context(measurements_spec, analysis)
     # Issue #4773: a step-resolution report is a transient-time quantity too.
     sim_step_resolution.validate_step_resolution_context(measurements_spec, analysis)
+    sim_transition.validate_context(measurements_spec, analysis)
     sim_settled.validate_settled_context(measurements_spec, analysis)
     # Issue #4121: a search entry needs the scalar single-analysis deck.
     sim_search.validate_search_context(measurements_spec, analysis)
@@ -1372,13 +1374,11 @@ def _required_save_vectors(
     """
     vectors = list(save_vectors)
     for spec in measurements_spec:
-        crossings = spec.get("crossings")
         texts = [spec.get("spice"), spec.get("expr")]
-        if isinstance(crossings, dict):
-            texts.append(crossings.get("signal"))
-        step_res = spec.get("step_resolution")
-        if isinstance(step_res, dict):
-            texts.append(step_res.get("signal"))
+        for form in ("crossings", "step_resolution", "transition"):
+            body = spec.get(form)
+            if isinstance(body, dict):
+                texts.append(body.get("signal"))
         texts.extend(sim_settled.signal_texts(spec))
         texts.extend(sim_form_signals.signal_texts(spec))
         for text in texts:
@@ -5432,6 +5432,9 @@ def _run_corner(
                 slope_bands=slope_bands,
                 eyes=eyes,
                 step_resolutions=step_resolutions,
+                transitions=sim_transition.extract_corner_transitions(
+                    measurements_spec, corner_dir
+                ),
                 settleds=settleds,
                 searches=searches,
                 tians=tians,
@@ -6438,38 +6441,23 @@ def _corner_deck_control_lines(
         lines.extend(sim_twoport.control_lines(analysis, corner_dir))
         lines.extend(["quit", ".endc"])
         return lines
-    crossings_lines = sim_crossings.control_lines(measurements_spec, corner_dir)
-    energy_lines = sim_energy.control_lines(measurements_spec, corner_dir)
-    stress_lines = sim_stress.control_lines(measurements_spec, corner_dir)
-    cycle_mean_lines = sim_cycle_mean.control_lines(measurements_spec, corner_dir)
-    transfer_lines = sim_transfer_meas.control_lines(measurements_spec, corner_dir)
-    snm_lines = sim_snm_meas.control_lines(measurements_spec, corner_dir)
-    sband_lines = sim_slope_band_meas.control_lines(measurements_spec, corner_dir)
-    eye_lines = sim_eye.control_lines(measurements_spec, corner_dir)
-    step_resolution_lines = sim_step_resolution.control_lines(
-        measurements_spec, corner_dir
-    )
-    settled_lines = sim_settled.control_lines(measurements_spec, corner_dir)
+    sidecar_lines = [
+        *sim_crossings.control_lines(measurements_spec, corner_dir),
+        *sim_energy.control_lines(measurements_spec, corner_dir),
+        *sim_stress.control_lines(measurements_spec, corner_dir),
+        *sim_cycle_mean.control_lines(measurements_spec, corner_dir),
+        *sim_transfer_meas.control_lines(measurements_spec, corner_dir),
+        *sim_snm_meas.control_lines(measurements_spec, corner_dir),
+        *sim_slope_band_meas.control_lines(measurements_spec, corner_dir),
+        *sim_eye.control_lines(measurements_spec, corner_dir),
+        *sim_step_resolution.control_lines(measurements_spec, corner_dir),
+        *sim_transition.control_lines(measurements_spec, corner_dir),
+        *sim_settled.control_lines(measurements_spec, corner_dir),
+        *sim_complex_vectors.control_lines(complex_vectors, corner_dir),
+        *sim_noise_mechanism.control_lines(measurements_spec, corner_dir),
+    ]
     search_lines = sim_search.control_lines(measurements_spec, prefix)
-    complex_vector_lines = sim_complex_vectors.control_lines(
-        complex_vectors, corner_dir
-    )
-    nz_lines = sim_noise_mechanism.control_lines(measurements_spec, corner_dir)
-    if (
-        raw_path is not None
-        or crossings_lines
-        or energy_lines
-        or stress_lines
-        or cycle_mean_lines
-        or transfer_lines
-        or snm_lines
-        or sband_lines
-        or eye_lines
-        or step_resolution_lines
-        or settled_lines
-        or complex_vector_lines
-        or nz_lines
-    ):
+    if raw_path is not None or sidecar_lines:
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
     if raw_path is not None:
@@ -6488,18 +6476,7 @@ def _corner_deck_control_lines(
     for spec in expr_specs:
         lines.extend(expr_control_lines(spec, spec.get("expr_prelude", ())))
     lines.extend(sim_op_check.control_lines(analysis))  # issue #5077
-    lines.extend(crossings_lines)
-    lines.extend(energy_lines)
-    lines.extend(stress_lines)
-    lines.extend(cycle_mean_lines)
-    lines.extend(transfer_lines)
-    lines.extend(snm_lines)
-    lines.extend(sband_lines)
-    lines.extend(eye_lines)
-    lines.extend(step_resolution_lines)
-    lines.extend(settled_lines)
-    lines.extend(complex_vector_lines)
-    lines.extend(nz_lines)
+    lines.extend(sidecar_lines)
     # Issue #4121: last, so no later line reads the main analysis' plot after
     # the search has moved ngspice's current plot.
     lines.extend(search_lines)

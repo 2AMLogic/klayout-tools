@@ -19,6 +19,7 @@ from . import (
     sim_step_resolution,
     sim_stress,
     sim_transfer_meas,
+    sim_transition,
 )
 from .sim_errors import SimError
 from .sim_validate import _expr_measurements
@@ -126,6 +127,11 @@ def refuse_control_block_measurements(
             "signal is dumped by ngspice `let`/`write` commands inside a "
             "`.control` block, and the Xyce deck has none; use engine "
             "'ngspice'",
+        ),
+        (
+            sim_transition.transition_measurements,
+            "measurements[].transition requires ngspice to write a transient signal "
+            "from its .control block and is unsupported for engine 'xyce'",
         ),
         (
             sim_step_resolution.step_resolution_measurements,
