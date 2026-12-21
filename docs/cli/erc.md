@@ -3063,13 +3063,17 @@ tie is *skipped* (`degenerate_tap_declaration`) and `erc_status` reads
 | (c) a cell's rail labelled `VSS` but drawn continuous with `VDD` | `violations` | `erc.supply_short` (`net`/`other_net` = the two names), when both are declared `kind: "supply"` |
 | (d) a well with no tap | `violations` | `erc.missing_tie`, "no 'nwell_tie' tap contact drawn" (a tap not reaching `VDD` reports "not connected to declared net") |
 
-Gate on `erc_status`, not the exit code: the CLI exits `3` on any of (b)–(d),
-and `4` on (a) only when no antenna level is graded — no `--pdk` table and no
-spec `antenna_limits` entry for any level (see "Exit codes"). Spec
-`antenna_limits` grade levels without `--pdk` ("Caller-supplied antenna
-limits" above), and a clean row with a graded level then exits `0`
-(`clean_partial` while any level stays ungraded, `clean` once all are); a
-limit the layout exceeds exits `3` even with no `erc_findings`.
+Use `erc_status` to gate rail continuity and well ties. Case (a) has no gate
+geometry and no connectivity findings. It reports `erc_status: "clean"`,
+but antenna coverage records `no_gates` and the CLI returns
+`status: "not_checked"` (exit `4`) even with a `li1` spec limit or
+`--pdk sky130`. Each of (b)–(d) has a connectivity finding and exits `3`.
+
+For example, consider a layout with one connected gate, no ERC findings,
+and several requested metal levels. If its spec supplies an `antenna_limits`
+entry for `met1` alone, a run without `--pdk` grades just that level. A
+passing `met1` ratio gives `clean_partial` (exit `0`). Exceeding its limit
+gives `violations` (exit `3`).
 
 **What this does not see** — do not read a clean row as proof of continuity:
 
@@ -3416,7 +3420,7 @@ issue #2179 each carries its own roll-up:
 
 | Field | Question it answers | Needs a PDK antenna table? |
 | ----- | ------------------- | -------------------------- |
-| `status` | Both signals together: did every *graded* antenna level pass **and** are there no `erc_findings`? | For grading: yes — or a spec `antenna_limits` entry in its place. It is `not_checked` only when no level could be graded and there are no `erc_findings` |
+| `status` | Did any antenna level violate its limit or any connectivity check report a finding? If neither did, how much antenna work was graded? | No. A spec `antenna_limits` entry can supply a level's limit. Zero graded levels and an empty `erc_findings` give `not_checked`. |
 | `erc_status` | The `erc_findings` rules alone: `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.supply_short`, `erc.expected_short_missing`, `erc.unlabelled_conductor`, `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.floating_gate`, `erc.missing_tie`, `erc.supply_domain` (issue #8931) | No |
 
 The distinction is not academic. `--pdk` resolves against a limit table
@@ -3424,22 +3428,17 @@ The distinction is not academic. `--pdk` resolves against a limit table
 antenna-ratio limits", "SG13G2 antenna-ratio limits" and "gf180mcu
 antenna-ratio limits" above); any other PDK
 name is an exit-1 error, so a design on another PDK is run
-with `--pdk` omitted. That alone does not make the verdict `not_checked`,
-however. A spec `antenna_limits` entry grades its level with or without
-`--pdk` ("Caller-supplied antenna limits" above): a run whose graded levels
-all pass is a real pass — `status: "clean"` when every requested level was
-graded, `"clean_partial"` when some stayed ungraded — and exits `0`. And any
-antenna violation or any `erc_findings` entry outranks coverage:
-`status: "violations"`, exit `3`, whether or not anything was graded. With
-neither — no level graded, no finding — every level comes back
-`verdict: "unchecked"`, the antenna scope's checked work is known-zero, and
-the [common rollup rule](../coverage-contract.md) correctly refuses to call
-that a pass: `status: "not_checked"`, exit `4` — **for every layout on that
-PDK that has no `erc_findings`, no matter what the design does**.
+with `--pdk` omitted. Its spec can still supply `antenna_limits` for
+individual layers (see "Caller-supplied antenna limits" above).
+Under the [common rollup rule](../coverage-contract.md), any antenna
+violation or `erc_findings` entry gives `status: "violations"` (exit `3`).
+If nothing was graded and there are no findings, the run reports
+`not_checked` (exit `4`). A finding-free run in which at least one level
+was graded and all graded levels passed exits `0` with `clean` for full
+antenna coverage or `clean_partial` if some requested work was skipped.
 
-That is the right answer for the antenna question. It says nothing about the
-connectivity rules, which are purely geometric/connectivity, need no `--pdk`
-whatsoever, and run to completion on any PDK. `erc_status` is their verdict:
+The connectivity rules run on any PDK using the layout and spec.
+`erc_status` gives their verdict:
 
 - **`erc_status: "clean"`** — every connectivity rule that ran passed
   (`erc_finding_count == 0`).
@@ -3564,13 +3563,12 @@ did not run:
   `null` accumulation can tell "this run declined to measure it" from a
   malformed report without inferring it from `coverage`.
 
-**`--findings-only` and `--pdk` are mutually exclusive.** Passing both is a
-contradiction — a limit table with nothing to grade — and is a clean exit-1
-error rather than a silently ungraded antenna half returned to a caller who
-asked for one. (If a wrapper always passes `--pdk`, drop it for the
-findings-only invocation; that invocation's antenna answer was `not_checked`
-either way — `--findings-only` skips the accumulation whatever limits the
-dropped `--pdk` or the spec's `antenna_limits` would have supplied.)
+**`--findings-only` and `--pdk` are mutually exclusive.** Passing both
+exits `1`. Wrappers should omit `--pdk` on findings-only runs.
+`--findings-only` skips antenna accumulation and grading even when the
+spec supplies `antenna_limits`. A connectivity finding still gives
+`violations` (exit `3`), and an empty `erc_findings` gives `not_checked`
+(exit `4`).
 
 The flag is **opt-in and inert by default**: an invocation that does not
 pass it produces exactly the report it always did, `findings_only: false`
@@ -4147,17 +4145,15 @@ success token, and `klt signoff` grades it accordingly (see
 Existing per-gate `pass_partial` (`gates[].antenna_verdict`, #1997) verdicts
 are retained unchanged; this paragraph is about the top-level `status` only.
 
-`erc_status` is derived the same way, from `erc_coverage` and
-`erc_finding_count` alone — an antenna violation is not a `failed` input to
-it (#2179). Because the two scopes are rolled up separately, a run on a PDK
-with no antenna-ratio table whose spec supplies no `antenna_limits` reports
-`status: "not_checked"` (nothing was graded, and nothing could be) alongside
-a real `erc_status: "clean"` / `"violations"`, instead of collapsing both
-answers into one unusable one — unless `erc_findings` is non-empty, when
-`status` is `"violations"` too. When the spec does supply `antenna_limits`,
-those levels are graded with or without `--pdk`, and `status` follows from
-coverage like any other run's: `clean` or `clean_partial` (exit 0) when every
-graded level passes, `violations` (exit 3) otherwise.
+`erc_status` uses the same rule with `erc_coverage` and `erc_finding_count`
+alone (#2179). For example, a floating gate puts `erc.floating_gate` in
+`erc_findings`, so both statuses are `violations` (exit `3`), even if every
+level graded against spec `antenna_limits` passed. An antenna violation
+alone can give `status: "violations"` alongside `erc_status: "clean"`.
+With no findings or violations, `status` is `not_checked` (exit `4`) if
+zero levels were graded. If at least one passed, that run exits `0` with
+`clean` or `clean_partial` according to antenna coverage, including when the
+spec supplied the limits without `--pdk`.
 
 Completed refusal/failure reports remain on stdout; actual invocation errors
 retain exit 1 and the stderr error envelope.
@@ -4288,11 +4284,11 @@ or unreadable spec, or a conflicting flag; `2` usage error.
 
 | Exit code | Meaning                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------ |
-| `0` | `status: "clean"` (at least one antenna level was graded — by a `--pdk` table or a spec `antenna_limits` entry — with no antenna or connectivity finding) or `status: "clean_partial"` (every graded level passed, but some requested antenna work was skipped — #2115). |
+| `0` | At least one antenna level was graded against a PDK or spec limit, all graded levels passed, and there are no `erc_findings`. Full antenna coverage gives `status: "clean"`. A run that skipped some requested antenna work gives `status: "clean_partial"` (#2115). |
 | `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `stackup`/`vias`/`nets`/`ties` declaration, an unrecognised `--pdk` name, `--findings-only` together with `--pdk`, an ambiguous top cell (pass `--top`), or no gate net (no gate-role geometry overlapping `active_layer`, after `--deck` carve-outs, or a wrong gate-poly layer number) **and** no `nets[]`/`ties[]` declared to check instead. A passive-only cell that does declare `nets[]`/`ties[]` is not an error (issue #2896). |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                                    |
 | `3` | Antenna or connectivity violations. |
-| `4` | `status: "not_checked"`: no antenna level was graded (no `--pdk` table and no spec `antenna_limits` entry) **and** there are no `erc_findings`. This includes a `--findings-only` run with no findings, which skips the accumulation by request; one that reports a finding exits `3`. |
+| `4` | `status: "not_checked"` means zero antenna levels were graded and there are no `erc_findings`. Examples include a layout with no applicable PDK or spec limits, a passive row with no gates, and a `--findings-only` run, each with no findings. |
 
 **Gate on `status`, not the exit code.** These codes are additive — a
 future release may add a new one above `4` — and the exit code is only a
@@ -4300,25 +4296,16 @@ shortcut derived from the payload's own `status` field, which is
 authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 "Exit codes" section.
 
-**The exit code answers the *antenna* question**, because `status` does. When
-no antenna level is graded and there are no `erc_findings`, it is `4` for
-every layout, however clean the design is. That is the case on a PDK with no
-antenna-ratio table (every PDK but sky130, ihp-sg13g2 and gf180mcu today) or
-in any run that omits `--pdk`, in either case with no spec `antenna_limits`
-entry for any level; a `--findings-only` run never grades a level, so with no
-finding it follows the same rule. Omitting `--pdk` by itself does not make it
-`4`: a spec `antenna_limits` entry grades its level without a `--pdk` table
-("Caller-supplied antenna limits" above), and a run whose graded levels all
-pass exits `0` (`clean`, or `clean_partial` while some level stays ungraded).
-Any finding takes precedence regardless: an antenna violation or any
-`erc_findings` entry gives `status: "violations"` and exit `3`, even where
-nothing was graded, as in a `--findings-only` run that reports a finding.
-Exit `4` is not a signal that the run failed or that nothing was checked:
-the connectivity rules ran, and their verdict is `erc_status` in
-the payload. A caller that wants only the structural/connectivity read gates
-on `erc_status` and ignores the exit code (see "Two verdicts" above); it
-must *not* special-case exit `4` as success, which would also swallow a
-genuine zero-coverage run.
+A spec can supply `antenna_limits` without `--pdk` (see "Caller-supplied
+antenna limits" above). Any antenna violation or connectivity finding
+takes precedence and gives exit `3`, including a connectivity finding
+under `--findings-only`. With no findings or violations, the run exits
+`4` if no level was graded or `0` if at least one level passed.
+
+For a connectivity-only check, gate on `erc_status` in the payload (see
+"Two verdicts" above). At exit `4`, this field still reports connectivity
+coverage and results. Treating exit `4` as success would also accept a run
+with zero connectivity coverage.
 
 ## Cross-checked against klayout's own built-in antenna engine
 
