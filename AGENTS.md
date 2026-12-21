@@ -6,3 +6,11 @@ Before running `.loom/scripts/resync-installed.sh` without `--dry-run`, read
 [Resync on a shared worker](docs/loom-pin-drift.md#resync-on-a-shared-worker):
 a plain apply can install user-level Loom files on a shared worker unless it
 opts out.
+
+Before queueing a PR that adds or modifies `src/klayout_tools/*.py`, run the
+[scoped coverage floor check](docs/guides/test-coverage.md#pre-queue-scoped-check)
+on the changed modules with only their test files, and record the selected
+modules, the test command and the result in the PR test plan or review
+evidence, or why it could not be run. PR CI collects no coverage, so a floor
+breach otherwise surfaces only when the merge queue ejects the PR. Builders,
+Doctors and Judges all apply this.
