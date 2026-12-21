@@ -1716,12 +1716,17 @@ real open_pdks install never pays for the extra probe.
   `line_count - 500` lines were dropped). The run's temporary work
   directory is scrubbed to `<klt-drc-klayout-workdir>` so otherwise
   identical runs store identical text. **It never changes the verdict**:
-  klt parses nothing out of the log, a zero-finding, zero-category run is
-  still `coverage_unknown` (exit 4), and `--expect-rule-categories 0`
+  a zero-finding, zero-category run is still `coverage_unknown` (exit 4),
+  and `--expect-rule-categories 0`
   stays rejected (a count of zero certifies nothing -- see the coverage
   contract). `--rerun` excludes the field from its diff, since a deck may
   legitimately echo timings or per-run paths; treat the log as evidence a
   human or downstream consumer cites, not a status upgrade.
+- **Effective gf180mcu settings.** The runset echoes its worker and thread
+  counts, run mode, MIM option, metal level and top metal at startup.
+  The native report records these in `provenance.deck.options_effective`,
+  even without `--keep-deck-artifacts`. Replay reads the globals passed to
+  the deck from `provenance.deck.options`.
 - **Opt-in rule-category assertion (issue #2697).** The conservative default
   above means a layout that is genuinely clean under its PDK's own deck can
   never earn `clean` on its own. A caller who knows how many unique rule

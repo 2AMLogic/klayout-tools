@@ -535,7 +535,19 @@
             "name": {"type": "string"},
             "content_hash": {"type": "string", "pattern": "^sha256:"},
             "released": {"type": "boolean"},
-            "options": {"type": "object", "additionalProperties": {"type": "string"}}
+            "options": {"type": "object", "additionalProperties": {"type": "string"}},
+            "options_effective": {
+              "type": "object",
+              "description": "Settings observed in the gf180mcu native runset's startup log. Each property is present only when observed.",
+              "properties": {
+                "workers": {"type": "integer"},
+                "threads": {"type": "integer"},
+                "run_mode": {"type": "string"},
+                "mim_option": {"type": "string"},
+                "metal_level": {"type": "string"},
+                "metal_top": {"type": "string"}
+              }
+            }
           },
           "additionalProperties": true
         },
