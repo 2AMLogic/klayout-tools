@@ -44,6 +44,8 @@ CASES = {
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),
     "_sta_timing_derate": ("validate_timing_derate", [{"timing_derate": False}]),
     "_sta_wire_load": None,
+    # A directory cannot be created beneath a device file.
+    "_sta_work_dir": ("resolve_work_dir", [".", "/dev/null/klt-sta"]),
     "post_route_sta_clock_propagation": None,
     "post_route_sta_completeness": None,
     "post_route_sta_electrical": None,
