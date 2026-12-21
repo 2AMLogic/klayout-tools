@@ -233,9 +233,11 @@ written to every block.
    `require_coverage_disclosure: true` and enumerates its gaps on item 3's
    evidence entry (`coverage_disclosed`) has the comparison graded — a
    declaration that is not set-equal to the reported coverage renders the
-   item `unmet` / `coverage_undisclosed`. The default remains
-   claimant-enforced; the tool-enforced form is something a project opts
-   into per manifest.
+   item `unmet` / `coverage_undisclosed`. `require_full_coverage_disclosure`
+   (#10182) widens that comparison to the deck's `unmodeled_rules` and
+   `approximated_rules` as well, which this item's text does not name. The
+   default remains claimant-enforced; the tool-enforced form is something a
+   project opts into per manifest.
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
