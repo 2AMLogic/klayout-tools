@@ -1360,8 +1360,15 @@ def run_lvs(
     reference_preparation = _prepare_reference_stage(reference_spec, request_dir, opts)
 
     layout_coverage: dict[str, Any] = {}
+    extractors: list[kdb.LayoutToNetlist] = []
     layout_stage = _resolve_layout_stage(
-        layout_spec, reference_spec, request_dir, opts, progress, layout_coverage
+        layout_spec,
+        reference_spec,
+        request_dir,
+        opts,
+        progress,
+        layout_coverage,
+        extractor_out=extractors,
     )
     (
         layout_netlist,
@@ -2338,6 +2345,7 @@ def _resolve_layout(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2475,12 +2483,8 @@ def _resolve_layout(
         progress_scope.enter_context(active_timer(StageTimer(progress=progress)))
         progress_scope.enter_context(stage("extract_layout"))
         try:
-            # Inline extraction mirrors `klt extract`; LVS uses `netlist`,
-            # `top_cell_name`, `_abstracted_cells` (#2853),
-            # `_net_label_positions` (supply fragmentation), and
-            # `_pin_renames` (`pin.declared_short`, #2854). `detect_dead_metal`
-            # is disabled (#8453) and `ignored_device_cells_out` (#9874)
-            # receives dropped-device counts per matched cell.
+            # Borrow the extracted netlist for the duration of the LVS comparison
+            # when the caller supplies its extractor lifetime.
             (
                 netlist,
                 top_cell_name,
@@ -2514,15 +2518,8 @@ def _resolve_layout(
                 # Issue #2854: validated above; `False` when the field was never
                 # given, unchanged from every request that predates it.
                 rename_declared_pins=pin_options.rename_declared_pins,
-                # Issue #559: defer the resistor `fixed_offset_ohm`
-                # correction when `combine_devices` will run -- applying it
-                # here, before the fold, would have KLayout's native series
-                # combine sum each drawn primitive's already-corrected R,
-                # over-counting the fixed offset once per primitive instead
-                # of once per logical device. `run_lvs` applies it itself,
-                # once, right after combining (see the `combine_devices`
-                # block below). Issue #9923: `apply_resistor_fixed_offset: false`
-                # leaves the head term out here, and nothing adds it back later.
+                # Apply the resistance offset once per logical device, after
+                # any series combine (#559). An explicit false disables it (#9923).
                 apply_resistor_fixed_offset=(
                     not combine_devices and apply_resistor_fixed_offset
                 ),
@@ -2560,6 +2557,7 @@ def _resolve_layout(
                 def_pins=def_pins,
                 detect_dead_metal=False,
                 net_locations=net_locations,
+                extractor_out=extractor_out,
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
             )
@@ -2635,7 +2633,7 @@ def _resolve_layout(
         # run_lvs validates layout.deck and its options after X-card recovery.
         custom_device_classes: dict[str, str] = {}
         resistor_classes: dict[str, str] = {}
-        inductor_classes: dict[str, str] = {}
+        inductor_classes = inductor_classes_for_deck(None)
         deck_name = layout_spec.get("deck")
         if deck_name:
             try:
@@ -2881,7 +2879,7 @@ def read_reference_netlist(
     # The subckt-call conversion above reports bad deck names.
     custom_device_classes: dict[str, str] = {}
     resistor_classes: dict[str, str] = {}
-    inductor_classes: dict[str, str] = {}
+    inductor_classes = inductor_classes_for_deck(None)
     if deck:
         try:
             reference_deck_for_recovery = get_extraction_deck(deck)
@@ -2997,7 +2995,9 @@ class _GateLevelPinOrders(NamedTuple):
     sources: list[dict[str, Any]]
 
 
-def _normalize_reference_libraries(value: Any) -> list[str]:
+def _requested_pin_order_libraries(
+    value: Any, explicit_files: Sequence[str]
+) -> list[str]:
     """``request.reference.library`` -> an ordered, de-duplicated list of
     library names (issue #2693).
 
@@ -3009,14 +3009,11 @@ def _normalize_reference_libraries(value: Any) -> list[str]:
     so such a design failed with "library cell '...' has no resolvable pin
     order" no matter which single library was chosen.
 
-    ``None``/absent yields ``[]``, which is legal only when
-    ``reference.pin_order_files`` supplies the pin orders instead (the caller
-    raises the "library is required" error). A wrong-shaped value is a clean
-    request error rather than a silent coercion, matching this module's other
-    request-side list-or-scalar options (``options.combine_devices``).
+    An empty library list is valid only when explicit files supply pin orders.
+    Both the local resolver and batch staging enforce this before execution.
     """
     if value is None:
-        return []
+        value = []
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):
@@ -3034,6 +3031,15 @@ def _normalize_reference_libraries(value: Any) -> list[str]:
             )
         if name.strip() not in libraries:
             libraries.append(name.strip())
+    if not libraries and not explicit_files:
+        raise LvsError(
+            "request.reference.library is required with form: "
+            '"gate-level-verilog" -- it names the standard-cell library '
+            "(and, for a macro-backed design, each macro library) whose own "
+            ".spice/.cdl subcircuit declarations resolve each instantiated "
+            "cell's pin order; name request.reference.pin_order_files "
+            "instead to point at those files directly"
+        )
     return libraries
 
 
@@ -3229,7 +3235,7 @@ def _resolve_gate_level_pin_orders(
     derive which of a cell's real PDK pins the conversion dropped.
 
     ``library`` is one library name or a list of them (see
-    :func:`_normalize_reference_libraries`); each is resolved against a PDK
+    :func:`_requested_pin_order_libraries`); each is resolved against a PDK
     resolved exactly like `klt extract --pdk`/`klt place-and-route` do
     (:func:`klayout_tools.pdk.find_pdk`, the same ``variant``/``root``
     resolution order documented in ``docs/cli/pdk.md``), then enumerated by
@@ -3249,17 +3255,8 @@ def _resolve_gate_level_pin_orders(
     ships no ``libs_ref`` asset at all, a named library ships no pin-order
     source, or two sources disagree about one cell's pin order.
     """
-    libraries = _normalize_reference_libraries(library)
     explicit_files = list(pin_order_files or ())
-    if not libraries and not explicit_files:
-        raise LvsError(
-            "request.reference.library is required with form: "
-            '"gate-level-verilog" -- it names the standard-cell library '
-            "(and, for a macro-backed design, each macro library) whose own "
-            ".spice/.cdl subcircuit declarations resolve each instantiated "
-            "cell's pin order; name request.reference.pin_order_files "
-            "instead to point at those files directly"
-        )
+    libraries = _requested_pin_order_libraries(library, explicit_files)
 
     pdk_info: dict[str, Any] | None = None
     plan: list[tuple[str | None, str]] = []

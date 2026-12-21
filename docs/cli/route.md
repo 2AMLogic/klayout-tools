@@ -17,7 +17,12 @@ klt route <request.json> [--format text|json]
 ```
 
 Like `klt gen-compose` and `klt lvs`, the input is a request document. Relative
-paths resolve against the request file's directory.
+paths resolve against the request file's directory. An unknown top-level
+field is an application error naming it and the known fields; the one
+exception is the annotation key `_comment` (issue #10096), which is accepted
+and ignored so a generated request can carry its own re-run instruction. Its
+value may be any JSON value and is never read, validated or echoed. Nothing
+else is exempt — `_typo` is an unknown field like any other.
 
 ## Request
 

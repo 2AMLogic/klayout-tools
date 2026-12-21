@@ -28,7 +28,11 @@ from .lef_abstract_no_layout import (
 )
 from .lef_abstract_pins import group_pins_by_name, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
-from .lef_abstract_write import _write_lef
+from .lef_abstract_write import (
+    _polygon_to_um_shape,
+    _write_lef,
+    dedupe_emission,
+)
 from .socket_check import (
     SocketCheckError,
     classify_pin_by_name,
@@ -161,6 +165,11 @@ def run_lef_abstract(
         (name, [_polygon_to_um_shape(poly, dbu_um) for poly in region.each_merged()])
         for name, region in sorted(obs_regions.items())
     ]
+    # Issue #10113: one statement per distinct shape per PORT and per OBS
+    # layer, so the report's counts are the counts of what is written.
+    pins_report, obs_report, duplicate_shapes_dropped = dedupe_emission(
+        pins_report, obs_report
+    )
 
     try:
         pin_groups = group_pins_by_name(pins_report)
@@ -236,6 +245,8 @@ def run_lef_abstract(
             for layer_name, shapes in obs_report
         ],
         "obs_shape_count": sum(len(shapes) for _layer_name, shapes in obs_report),
+        # Issue #10113 (additive): repeated PIN and OBS statements suppressed.
+        "duplicate_shapes_dropped": duplicate_shapes_dropped,
         # Issue #5677: per-routing-layer feedthrough figure computed from
         # the same final OBS regions written above -- additive, no bump.
         "routing_resource": routing_resource(
@@ -542,42 +553,6 @@ def _synthesized_pin_box(
         x_dbu + half_w_dbu,
         y_dbu + half_h_dbu,
     )
-
-
-# --------------------------------------------------------------------------- #
-# OBS
-# --------------------------------------------------------------------------- #
-
-
-def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
-    """Convert one merged (dbu-space) ``kdb.Polygon`` into a plain,
-    um-scaled shape dict -- ``rect`` for a simple axis-aligned box, else
-    ``polygon`` (using :meth:`kdb.Polygon.to_simple_polygon` to resolve any
-    hole left by a pin-port subtraction into a single, self-touching point
-    list -- an acceptable simplification for an *abstract* view, see this
-    module's docstring)."""
-    if polygon.is_box():
-        bbox = polygon.bbox()
-        return {
-            "kind": "rect",
-            "rect_um": [
-                round(bbox.left * dbu_um, 6),
-                round(bbox.bottom * dbu_um, 6),
-                round(bbox.right * dbu_um, 6),
-                round(bbox.top * dbu_um, 6),
-            ],
-        }
-    simple = polygon.to_simple_polygon()
-    return {
-        "kind": "polygon",
-        # `each_point()` -- *not* `each_point_hull()`, which exists only on
-        # the hole-bearing `kdb.Polygon`, never on the `kdb.SimplePolygon`
-        # `to_simple_polygon()` just returned (issue #1613).
-        "points_um": [
-            [round(pt.x * dbu_um, 6), round(pt.y * dbu_um, 6)]
-            for pt in simple.each_point()
-        ],
-    }
 
 
 # --------------------------------------------------------------------------- #

@@ -36,7 +36,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .lvs_base import (
@@ -52,6 +52,10 @@ from .lvs_power_pins import (
     SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK,
     _observed_substrate_pin_cells,
 )
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
+
 
 #: Position of ``device_instance_paths`` (issue #1666, the 14th return) in
 #: :func:`~klayout_tools.extract.extract_netlist_from_layout`'s result tuple.
@@ -331,6 +335,7 @@ def layout_substrate_bulk(
     layout_file = resolve_relative(layout_spec["file"], request_dir)
     deck_name = layout_spec["deck"]
     pin_options = parse_layout_pin_options(layout_spec, engine=opts.engine)
+    extractors: list[kdb.LayoutToNetlist] = []
     try:
         extraction = extract_netlist_from_layout(
             layout_file,
@@ -345,6 +350,7 @@ def layout_substrate_bulk(
             def_net_names=opts.def_net_names,
             def_pins=opts.def_pins,
             join_same_named_nets=opts.join_same_named_nets,
+            extractor_out=extractors,
             label_scope=pin_options.label_scope,
         )
         deck = get_extraction_deck(deck_name, opts.deck_options, opts.label_layers)

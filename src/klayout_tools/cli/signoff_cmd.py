@@ -141,7 +141,6 @@ from ..signoff import (
     check_tier_report,
     describe_grader,
 )
-from ..signoff_artifact import artifact_resolution
 from ..signoff_corner_box import print_corner_box
 from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
@@ -162,6 +161,7 @@ from .signoff_attest_cmd import maybe_run_attest, usage_error
 from .signoff_diff_cmd import run_diff_reports
 from .signoff_flags import (
     describe_grader_problem,
+    grading_scopes,
     mode_flag_problem,
     pre_dispatch_problem,
 )
@@ -223,7 +223,7 @@ def run(args: argparse.Namespace) -> int:
     if problem is not None:
         return emit_error("signoff", problem, args.format)
     repo_root = getattr(args, "repo_root", None)
-    with artifact_resolution(getattr(args, "artifact_manifest", None)):
+    with grading_scopes(args):
         if fleet_source:
             return _run_fleet_report(args, fleet_source, repo_root=repo_root)
         if manifest_source:

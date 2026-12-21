@@ -17,8 +17,12 @@ Producers:
   :func:`_response_warnings`;
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
 - what the declared clocks do not cover (:func:`clock_warnings`): an
-  unconstrained run's skipped passes (issue #5672) and the registers no
-  declared clock reaches (issue #10034, :func:`unclocked_registers_warning`).
+  unconstrained run's skipped passes (issue #5672), the registers no
+  declared clock reaches (issue #10034, :func:`unclocked_registers_warning`)
+  and what the ``cts`` stage's trees did to each generated clock's own
+  feedback path (issue #10098, :func:`feedback_path_warnings`) -- read off
+  the ``cts`` entry wherever the run ended, so a ``route``-target response
+  still carries it.
 - the KLayout layer-map caveat (issue #4481) is composed by
   :func:`klayout_tools.place_and_route_layer_map.layer_map_warnings`, not
   here;
@@ -76,17 +80,72 @@ def unclocked_registers_warning(stage: dict[str, Any]) -> list[str]:
     ]
 
 
+def _negative(slack: float | None) -> bool:
+    return slack is not None and slack < 0
+
+
+def _ns(slack: float | None) -> str:
+    return "unavailable" if slack is None else f"{slack:.4f}"
+
+
+def feedback_path_warnings(stage: dict[str, Any]) -> list[str]:
+    """Issue #10098: what the ``cts`` stage's clock trees did to each
+    generated clock's own feedback path, read off that stage entry's
+    ``feedback_paths`` rows.
+
+    One entry per path whose setup slack the tree measurably changed, or
+    that still has negative setup slack after the post-CTS repair -- the
+    loop the tree broke and nothing repaired. It names the generated clock,
+    the divider's pins, the three measured slacks and the loads kept off
+    the tree. A path the tree left alone closes clean and says nothing; a
+    measurement the engine did not report reads ``unavailable``."""
+    return [
+        _feedback_warning(stage, path)
+        for path in stage.get("feedback_paths") or []
+        if path["cts_changed_slack"] or _negative(path["setup_slack_after_repair_ns"])
+    ]
+
+
+def _feedback_warning(stage: dict[str, Any], path: dict[str, Any]) -> str:
+    before = path["setup_slack_before_cts_ns"]
+    after = path["setup_slack_after_cts_ns"]
+    residual = path["setup_slack_after_repair_ns"]
+    change = "" if before is None or after is None else f" ({after - before:+.4f} ns)"
+    pins = ", ".join(path["off_tree_pins"])
+    kept = (
+        f"{pins} stayed on the clock's root net, off the tree"
+        if pins
+        else "nothing was kept off the tree"
+    )
+    return (
+        f"generated clock {path['clock']}'s own feedback path "
+        f"{path['from_pin']} -> {path['to_pin']} at the '{stage['name']}' stage: "
+        f"setup slack {_ns(before)} ns before clock_tree_synthesis, "
+        f"{_ns(after)} ns after it{change}, {_ns(residual)} ns after "
+        f"post-CTS repair; {kept}"
+        + ("; the path is still violated" if _negative(residual) else "")
+        + "."
+    )
+
+
+def _feedback_stage(stages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The stage entry carrying ``feedback_paths``: the ``cts`` stage, which
+    is not the last one once the run went on to ``route``."""
+    return next((stage for stage in stages if "feedback_paths" in stage), {})
+
+
 def clock_warnings(
-    target_stage: str, clocks: ClockConstraints, stage: dict[str, Any]
+    target_stage: str, clocks: ClockConstraints, stages: list[dict[str, Any]]
 ) -> list[str]:
     """What the declared clocks do not cover: an unconstrained run's skipped
     passes (:func:`~klayout_tools.place_and_route_unconstrained.
-    unconstrained_warnings`) and, issue #10034, the registers no clock
-    reaches at the last completed ``stage``
-    (:func:`unclocked_registers_warning`)."""
+    unconstrained_warnings`), issue #10034's registers no clock reaches at
+    the last completed stage (:func:`unclocked_registers_warning`) and
+    issue #10098's feedback-path findings at the ``cts`` stage."""
     return [
         *unconstrained_warnings(target_stage, clocks.port, clocks.period_ns),
-        *unclocked_registers_warning(stage),
+        *unclocked_registers_warning(stages[-1]),
+        *feedback_path_warnings(_feedback_stage(stages)),
     ]
 
 

@@ -509,13 +509,14 @@
       "additionalProperties": true
     },
     "provenance": {
-      "description": "Shared reproducibility block. `klayout_version_mismatch` is emitted on verdict reports only. For `--engine klayout`, `klayout_version` is the standalone application that ran the deck and `klayout_module_version` (additive, issue #5660) is the pip wheel in klt's own env; for every other engine `klayout_version` is the wheel and `klayout_module_version` is absent.",
+      "description": "Shared reproducibility block. `klayout_version_mismatch` is emitted on verdict reports only. For `--engine klayout`, `klayout_version` is the standalone application that ran the deck, `klayout_module_version` (additive, issue #5660) is the pip wheel in klt's own env, and `klayout_binary_source` (additive, issue #8133) is the input that selected that application; for every other engine `klayout_version` is the wheel and both others are absent.",
       "type": "object",
       "required": ["klt_version", "klayout_version", "pdk", "deck", "input"],
       "properties": {
         "klt_version": {"type": ["string", "null"]},
         "klayout_version": {"type": ["string", "null"], "description": "The KLayout engine that produced this run: the standalone application's own `-v` version for `--engine klayout` (issue #5660), else `klayout.__version__` (the pip wheel, which is the engine for `--engine curated`/`klt lvs`). `null` when unresolvable (no wheel importable, or a soft-failed binary probe with no `--min-klayout-version` declared)."},
         "klayout_module_version": {"type": ["string", "null"], "description": "Additive (issue #5660), `--engine klayout` only: `klayout.__version__`, the pip wheel in klt's own environment -- recorded so the wheel's version is not lost, without presenting it as the engine that ran the deck."},
+        "klayout_binary_source": {"type": "string", "enum": ["flag", "env", "path"], "description": "Additive (issue #8133), `--engine klayout` verdict reports only: which input selected the standalone application that ran the deck, by the engine's flag -> environment -> PATH precedence -- `flag` (`--klayout-binary` / request `klayout_binary`), `env` (a nonempty `$KLT_KLAYOUT_BINARY`) or `path` (the `klayout` on `PATH`). It names the input that won, not the executable: written even when every input names one executable or `klayout_version` is `null`. Absent on `--engine curated` reports, on the `--list-rule-categories` listing, and on native reports committed before the field; `--check --rerun` excludes it from the comparison, so a replay that selects the same executable through another input still matches."},
         "pdk": {
           "type": ["object", "null"],
           "required": ["name", "source", "version"],

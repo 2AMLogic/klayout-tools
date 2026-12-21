@@ -2,16 +2,15 @@
 
 ``klt lvs`` reports a ``net.merged``/``net.split`` mismatch as structural net
 ids only. The shapes of every layout net are known to the
-``klayout.db.LayoutToNetlist`` object the inline extraction builds, but
-``extract.py`` releases that object as soon as
-:func:`~klayout_tools.extract._extract_netlist`` returns -- the netlist it
-hands back is a ``dup()`` detached from it, and the net-shape queries die
-with it. :class:`LayoutNetLocations` is the handle that keeps the object
-alive for a caller that will not know which nets to look up until *later*:
-``klt lvs`` learns that from the compare it runs afterwards.
+``klayout.db.LayoutToNetlist`` object the inline extraction builds, but a
+caller that takes only the netlist has no way back to that object once
+:func:`~klayout_tools.extract._extract_netlist` has returned.
+:class:`LayoutNetLocations` is the handle that holds the extractor and the
+deck it was built from for a caller that will not know which nets to look up
+until *later*: ``klt lvs`` learns that from the compare it runs afterwards.
 
-Read-back is by ``Net.cluster_id``, which ``dup()`` preserves -- the same
-identity ``nets[].label_positions_um`` already keys on (issue #1540).
+Read-back is by ``Net.cluster_id`` -- the same identity
+``nets[].label_positions_um`` already keys on (issue #1540).
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import _bbox_um_rounded
+from .extract_progress import stage
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -160,3 +160,19 @@ class LayoutNetLocations:
         except Exception:  # a location is a debugging aid; see ``locate``
             return None
         return None
+
+
+def extracted_netlist(
+    l2n: kdb.LayoutToNetlist, extractor_out: list[kdb.LayoutToNetlist] | None
+) -> kdb.Netlist:
+    """Return the native netlist when the caller retains its extractor.
+
+    KLayout holds the Python netlist wrapper until the extractor dies. Keeping
+    the extractor on that wrapper creates a cycle Python cannot collect.
+    Callers that need an independently owned netlist get a timed copy.
+    """
+    if extractor_out is None:
+        with stage("netlist_copy", note="no further output until it returns"):
+            return l2n.netlist().dup()
+    extractor_out.append(l2n)
+    return l2n.netlist()

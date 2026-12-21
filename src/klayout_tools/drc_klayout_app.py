@@ -1,4 +1,5 @@
-"""Standalone KLayout application resolution and version preflight for the
+"""Standalone KLayout application resolution, version preflight and
+binary-derived report provenance (``environment`` and ``provenance``) for the
 native-deck DRC engine (split out of :mod:`.drc_klayout_engine`, issue #4950,
 to keep that module under its file-size ceiling)."""
 
@@ -10,6 +11,7 @@ from typing import Any
 
 from . import _warn, build_identity
 from ._digest import sha256_file
+from ._provenance import build_provenance
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
 from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
 from .klayout_app import (
@@ -19,6 +21,7 @@ from .klayout_app import (
     KLAYOUT_VERSION_PROBE_TIMEOUT_S,
     REPORTED_VERSION_RE,
     klayout_app_version,
+    klayout_binary_source,
     klayout_probe_timeout_s,
     resolve_klayout_executable,
     soft_probe_timeout_s,
@@ -68,6 +71,39 @@ def _klayout_environment(exe: str, override: str | None) -> dict[str, str | None
     except OSError:
         digest = None
     return {"klayout_binary": recorded, "klayout_binary_sha256": digest}
+
+
+def _klayout_provenance(
+    *,
+    deck_file: str,
+    pdk: dict[str, Any] | None,
+    input_path: str,
+    deck_vars: dict[str, str] | None,
+    klayout_app_version: str | None,
+    klayout_binary: str | None,
+) -> dict[str, Any]:
+    """The ``provenance`` block of an ``--engine klayout`` verdict report: the
+    shared block with the binary-derived version pair (issue #5660 --
+    ``klayout_version`` is the application's own ``-v``, the wheel moves to
+    ``klayout_module_version``) plus ``klayout_binary_source`` (issue #8133):
+    the input that selected the executable, ``flag``/``env``/``path`` as
+    :func:`klayout_tools.klayout_app.klayout_binary_source` classifies it.
+    Written whatever the probe answered and whether or not an override was in
+    force -- ``environment`` says *which* binary ran, and this says *how* it
+    was chosen, which the resolved path cannot show once the inputs agree.
+    """
+    provenance = build_provenance(
+        deck_name=os.path.basename(deck_file),
+        deck_path=deck_file,
+        pdk=pdk,
+        input_path=input_path,
+        deck_options=deck_vars,
+        include_klayout_version_mismatch=True,
+        klayout_version_override=klayout_app_version,
+        klayout_version_override_active=True,
+    )
+    provenance["klayout_binary_source"] = klayout_binary_source(klayout_binary)
+    return provenance
 
 
 def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:

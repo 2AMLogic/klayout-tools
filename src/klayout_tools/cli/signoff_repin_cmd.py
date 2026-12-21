@@ -29,6 +29,7 @@ _REPIN_EXCLUSIVE_FLAGS = (
     ("--attest", "attest"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
+    ("--reproducible", "reproducible"),
     ("-o/--output", "output"),
     ("--require-grading-ruleset", "require_grading_ruleset"),
 )

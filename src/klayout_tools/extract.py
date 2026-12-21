@@ -134,7 +134,6 @@ exercised by ``tests/test_extract.py``.
 
 from __future__ import annotations
 
-import functools
 import os
 import shutil
 import tempfile
@@ -305,6 +304,7 @@ from .extract_mom_crosscheck import (
     _mom_ground_entry_for_crosscheck as _mom_ground_entry_for_crosscheck,
 )
 from .extract_mos_capacitor import _resolve_mos_capacitors
+from .extract_net_locations import extracted_netlist
 from .extract_net_renames import (
     LvsNetNames,
     apply_lvs_net_names,
@@ -369,8 +369,8 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
-from .extract_progress import StageTimer, active_timer, stage
 from .extract_progress import _staged as _staged
+from .extract_progress import _timed, advance, stage
 
 # The netlist-report-description subsystem lives in its own module (issue
 # #2070, the fourth split of this one after `extract_abstract.py`,
@@ -691,29 +691,6 @@ def _label_layers_from_report(
         ):
             overrides[role] = (value[0], value[1])
     return overrides or None
-
-
-def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """Wrap :func:`run_extract` with the issue #3181 stage timer.
-
-    Adds the additive ``timing`` object to the report and, when the caller
-    passes ``progress=True``, narrates stage starts/finishes and a heartbeat
-    to stderr (never stdout); ``progress="heartbeat"`` emits the heartbeat
-    alone. ``progress`` is consumed here, so the wrapped function's own
-    signature is unchanged.
-    """
-
-    @functools.wraps(func)
-    def wrapper(
-        *args: Any, progress: bool | str = False, **kwargs: Any
-    ) -> dict[str, Any]:
-        timer = StageTimer(progress=progress)
-        with active_timer(timer):
-            result = func(*args, **kwargs)
-        result["timing"] = timer.report()
-        return result
-
-    return wrapper
 
 
 @_timed
@@ -2264,6 +2241,7 @@ def run_extract(
     unsupported_devices: list[dict[str, Any]] = []
     probe_results: list[dict[str, Any]] = []
     dotted_renames: list[tuple[str, str, str]] = []
+    extractors: list[kdb.LayoutToNetlist] = []
 
     (
         netlist,
@@ -2327,6 +2305,7 @@ def run_extract(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames,
+        extractor_out=extractors,
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
@@ -3213,6 +3192,7 @@ def extract_netlist_from_layout(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3237,6 +3217,10 @@ def extract_netlist_from_layout(
     for the 17-tuple slots (including ``net_label_positions`` #1540,
     ``device_instance_paths`` #1666, ``def_pin_promotion`` #2473,
     ``substrate_spreading`` #2561, and ``pin_renames`` #2854).
+
+    Pass a list via ``extractor_out`` to borrow the native netlist. Keep the
+    list alive while using the netlist or its children. Omitting the list
+    returns an independently owned netlist.
 
     ``abstract_cell_patterns``/``abstract_cell_lef_paths`` (the
     ``--abstract-cells``/``--abstract-cell-lef`` flags, issue #620): when
@@ -3617,6 +3601,7 @@ def extract_netlist_from_layout(
         lvs_net_names=lvs_net_names,
         lvs_net_names_out=lvs_net_names_out,
         net_locations=net_locations,
+        extractor_out=extractor_out,
         ignore_devices_in_cells=ignore_devices_in_cells,
         ignored_device_cells_out=ignored_device_cells_out,
     )
@@ -5108,6 +5093,7 @@ def _extract_netlist(
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
+    extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5349,6 +5335,7 @@ def _extract_netlist(
     """
     import klayout.db as kdb
 
+    advance("region_preparation")
     active = _region(layout, top_cell, deck.active)
     poly = _region(layout, top_cell, deck.poly)
     nwell = _region(layout, top_cell, deck.nwell)
@@ -6681,6 +6668,7 @@ def _extract_netlist(
             "device's other terminal(s)"
         ) from exc
     netlist = l2n.netlist()
+    advance("netlist_postprocess")
 
     # Asymmetric-MOS orientation (issue #4570): KLayout's MOS4 extractor orders
     # S/D by geometry and ignores `tS`/`tD` (as the PDK's own `gf180mcu.lvs`
@@ -6768,13 +6756,11 @@ def _extract_netlist(
         )
     )
 
-    # `--abstract-cells` (issue #620): wire every abstracted instance in as a
-    # black-box `kdb.SubCircuit` while `l2n`/`netlist` are still the *live*
-    # objects `l2n.probe_net()` and `Circuit.create_subcircuit()` need, and
-    # *before* `make_top_level_pins()`/the purge passes below -- connecting a
-    # subcircuit pin to a net is what keeps an abstracted cell's own routing
-    # stub from being purged as floating. See `_wire_abstract_cells`'s
-    # docstring for the full contract.
+    # `--abstract-cells` (issue #620): wire instances as black-box
+    # `kdb.SubCircuit`s while `l2n` and `netlist` are live for `l2n.probe_net()`
+    # and `Circuit.create_subcircuit()`, before `make_top_level_pins()`/purge.
+    # Binding a subcircuit pin prevents its routing stub from being purged
+    # as floating. See the `_wire_abstract_cells` docstring.
     abstracted_cells: list[dict[str, Any]] = []
     open_abstract_nets: list[kdb.Net] = []
     if abstract_instances:
@@ -6787,23 +6773,26 @@ def _extract_netlist(
             (f"metal{index}", region) for index, region in enumerate(metals)
         ] + [("poly", poly), ("nwell", nwell), ("tap", tap)]
         probe_layers.extend(poly_probes)
-        abstracted_cells, abstract_cell_warnings, open_abstract_nets = (
-            _wire_abstract_cells(
-                layout,
-                deck,
-                l2n,
-                netlist,
-                top_circuit,
-                abstract_instances,
-                lef_macros or {},
-                probe_layers,
-                abstract_cell_local_candidates,
-                abstract_cell_global_net_ports,
-                abstract_cell_lef_layer_roles,
-                abstract_cell_file_labels,
-                def_net_name_probes,
+        with stage(
+            "abstract_cell_wiring", count=(0, len(abstract_instances), "instances")
+        ):
+            abstracted_cells, abstract_cell_warnings, open_abstract_nets = (
+                _wire_abstract_cells(
+                    layout,
+                    deck,
+                    l2n,
+                    netlist,
+                    top_circuit,
+                    abstract_instances,
+                    lef_macros or {},
+                    probe_layers,
+                    abstract_cell_local_candidates,
+                    abstract_cell_global_net_ports,
+                    abstract_cell_lef_layer_roles,
+                    abstract_cell_file_labels,
+                    def_net_name_probes,
+                )
             )
-        )
         warnings = warnings + abstract_cell_warnings
 
     # Flat extraction (`begin_shapes_rec`) means `make_top_level_pins()` would
@@ -7388,28 +7377,19 @@ def _extract_netlist(
     # API (only `layout`'s own static instance tree plus each device's own
     # `trans`), so it is computed straight from the same final top circuit,
     # read back exactly as `run_extract`'s own `_describe_devices` call will.
-    # `Device.id()` survives the `netlist.dup()` below unchanged (KLayout
-    # preserves per-device ids across a netlist duplication), so this
-    # mapping keys correctly against the devices `run_extract` later reads
-    # from the duplicated netlist.
+    # KLayout preserves device ids when a caller requests a detached copy.
     device_instance_paths = (
         _device_instance_paths(top_cell, final_circuit_for_labels)
         if final_circuit_for_labels is not None
         else {}
     )
 
-    # Issue #9502: hand `l2n` to the caller's handle before the release
-    # described below, so `klt lvs` can read net shapes back after its
-    # compare (see `LayoutNetLocations`).
+    # LVS reads shapes from this extractor after the compare (#9502).
     if net_locations is not None:
         net_locations.bind(l2n, deck)
 
-    # `l2n` (and the Region/Texts objects it owns) would otherwise be
-    # garbage-collected once this function returns, which invalidates the
-    # netlist it produced (KLayout raises on subsequent use) -- `dup()`
-    # detaches an independently-owned copy.
     return (
-        netlist.dup(),
+        extracted_netlist(l2n, extractor_out),
         warnings,
         parasitic_nets,
         black_box_regions,
@@ -7523,10 +7503,9 @@ def _device_instance_paths(
     the device-level analogue of what ``nets[].label_positions_um``/
     ``pin_index`` (issue #1540) already does for nets.
 
-    Keyed by ``device.id()`` rather than by device index/name so it survives
-    an intervening ``kdb.Netlist.dup()`` unchanged (verified: ``dup()``
-    preserves every device's ``id()``) -- the same "resolve by object id, not
-    by position or name" convention ``net_id``/``pin_index`` already follow.
+    Keyed by ``device.id()`` rather than by device index/name -- the same
+    "resolve by object id, not by position or name" convention
+    ``net_id``/``pin_index`` already follow.
     A device with an empty resolved path (see
     :func:`_instance_path_for_point`'s docstring) is simply absent from the
     returned mapping.

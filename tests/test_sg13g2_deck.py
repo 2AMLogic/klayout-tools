@@ -211,7 +211,7 @@ def test_sg13g2_extraction_deck_curated_device_families():
     }
     assert EXTRACTION_DECK.device_classes == (
         *("nfet", "pfet", "cap_cmim", "rfcmim", "cap_cmomi", "cap_cmomf"),
-        *("resistor", "dantenna", "dpantenna", "inductor"),
+        *("resistor", "dantenna", "dpantenna", "inductor", "inductor3"),
     )
 
 
