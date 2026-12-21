@@ -47,6 +47,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_observer, sim_batch_resume
+from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -304,6 +305,10 @@ def reuse_or_harvest(
     the history is ``None``. A batch run that is not resuming discards a
     stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
     the record alone."""
+    if resume and backend == "batch":
+        # A fully cached resume launches nothing, so nothing later would
+        # refuse a bad selection (issue #10198).
+        _resolve_capacity(harvest_kwargs["request"].get("batch") or {})
     if backend == "batch" and attach_job_id is None and not dry_run:
         previous = sim_batch_observer.capacity_retry_report()
         if previous is not None and checkpoint is not None:
