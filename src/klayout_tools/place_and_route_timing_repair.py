@@ -1,17 +1,18 @@
 """Timing-repair margins for ``klt place-and-route`` (issue #8464).
 
-``repair_timing`` runs only in the ``place`` stage (setup + hold) and the
-``cts`` stage (``-hold``), each right after ``estimate_parasitics
--placement``. That placement-stage estimate is more optimistic than the
-route-stage global-route estimate, and far more optimistic than the
-extracted SPEF ``klt sta`` times, so a route whose in-flow slack is positive
-at every corner can still fail signoff-style STA at a slow low-voltage
-corner. ``constraints.setup_margin_ns`` / ``constraints.hold_margin_ns``
-let a caller ask OpenROAD's own ``repair_timing -setup_margin`` /
-``-hold_margin`` to leave that much slack at the repair corner, without
-distorting ``clock_period_ns`` (which shifts every reported slack,
-``fmax_mhz``, ``corners[]`` and ``spef_sta``) or hand-calibrating
-``library.wire_rc`` per design.
+``repair_timing`` runs in the ``place`` stage (setup and hold) and again
+in the ``cts`` stage once the clock trees exist (issue #10098, followed
+there by ``repair_timing -hold``), each right after ``estimate_parasitics
+-placement``. That placement-stage estimate is more
+optimistic than the route-stage global-route estimate, and far more
+optimistic than the extracted SPEF ``klt sta`` times, so a route whose
+in-flow slack is positive at every corner can still fail signoff-style STA
+at a slow low-voltage corner. ``constraints.setup_margin_ns`` /
+``constraints.hold_margin_ns`` let a caller ask OpenROAD's own
+``repair_timing -setup_margin`` / ``-hold_margin`` to leave that much slack
+at the repair corner, without distorting ``clock_period_ns`` (which shifts
+every reported slack, ``fmax_mhz``, ``corners[]`` and ``spef_sta``) or
+hand-calibrating ``library.wire_rc`` per design.
 
 Validation, Tcl line formatting and the ``timing_repair`` response block
 live here, outside ``place_and_route.py``/``place_and_route_script.py``,
@@ -64,9 +65,9 @@ class TimingRepairMargins:
         return out
 
     def repair_timing_line(self, *prefix_flags: str) -> str:
-        """The ``repair_timing`` call: ``repair_timing`` (``place``) or
-        ``repair_timing -hold`` (``cts``), with the requested margins
-        appended."""
+        """The ``repair_timing`` call: ``repair_timing`` (``place``, and
+        ``cts`` once the trees exist) or ``repair_timing -hold`` (``cts``),
+        with the requested margins appended."""
         return (
             "repair_timing" + "".join(f" {flag}" for flag in prefix_flags) + self.flags
         )

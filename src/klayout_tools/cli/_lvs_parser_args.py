@@ -13,7 +13,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 
+from .. import lvs_batch
+from .._batch_tree import MAX_BATCH_TREE_BYTES
 from . import lvs_cmd
+from ._batch_parser_args import add_wait_for_capacity_arg
 from ._deck_hash_parser_args import add_expect_deck_hash_arg
 
 
@@ -233,5 +236,59 @@ def add_lvs_parser(
             "error (exit 1). Rejected with --check. Off by default"
         ),
     )
+    lvs_parser.add_argument(
+        "--backend",
+        choices=lvs_batch.SUPPORTED_BACKENDS,
+        default=None,
+        help=(
+            "where the compare runs: 'local' (this host) or 'batch' (the "
+            "batch runner, through the same S3 job contract as `klt extract "
+            "--backend batch`). Default: $KLT_LVS_BACKEND, else 'local'. "
+            "Carries the layout.file shape with a gate-level-verilog "
+            "reference on engine 'klayout'; a batch failure is an error (exit "
+            "1), never a fallback to a local run. Not with --check/--rerun. "
+            "See docs/cli/lvs.md's 'Batch backend'"
+        ),
+    )
+    lvs_parser.add_argument(
+        "--batch-timeout-s",
+        dest="batch_timeout_s",
+        type=float,
+        default=lvs_batch.DEFAULT_TIMEOUT_S,
+        help=(
+            "--backend batch only: wall-clock bound on the runner's `klt lvs` "
+            f"in seconds (default: {lvs_batch.DEFAULT_TIMEOUT_S:g}). The job's "
+            "timeout is this plus the batch overhead (120 s), and one whose "
+            "bound exceeds the fleet's whole-job ceiling is refused before "
+            "submission with batch_job_ceiling_exceeded. That ceiling is "
+            "3600 s by default (so at most 3480 s here) and follows the "
+            "fleet's configuration, so the effective limit may be higher"
+        ),
+    )
+    add_wait_for_capacity_arg(lvs_parser, "Request field: `batch.capacity_wait_s`.")
+    lvs_parser.add_argument(
+        "--batch-root",
+        dest="batch_root",
+        default=None,
+        help=(
+            "--backend batch only: the directory whose git-tracked files are "
+            "uploaded as the job's input tree (default: the layout's git "
+            "checkout). The layout and every input file must be tracked "
+            "under it; the uncompressed total is capped at "
+            f"{MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
+        ),
+    )
+    for flag, verb in (("--batch-include", "upload only"), ("--batch-exclude", "skip")):
+        lvs_parser.add_argument(
+            flag,
+            dest=flag[2:].replace("-", "_"),
+            action="append",
+            default=None,
+            metavar="GLOB",
+            help=(
+                f"--backend batch only, repeatable: {verb} the git-tracked "
+                "files under the batch root matching this root-relative glob"
+            ),
+        )
     add_format_arg(lvs_parser)
     lvs_cmd.configure(lvs_parser)  # -o/--output (issue #4984) + func=run

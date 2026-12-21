@@ -156,7 +156,19 @@ same entry keys through the shared validator. See
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
-(exit 1) from a build with this validation that predates the field.
+(exit 1) from a build with this validation that predates the field. One key
+is exempt from the shared unknown-field check -- at the top level of every
+request document `klt lvs`, `klt drc`, `klt extract`, `klt route` and
+`klt sta` take, and inside the `klt lvs` sections named above: the
+`_comment` annotation (issue #10096), the same inert key `klt synthesize`,
+`klt place-and-route` and `klt erc`/`power`/`mom` accept. Any JSON value
+goes; it is never read, validated or echoed. This is the one annotation
+key, not a prefix rule: `_typo` and `_other` are unknown fields like any
+other. Through 0.10.9 the four other verbs rejected it -- `klt drc`, `klt
+extract` and `klt route` since their own unknown-field checks landed
+(before 0.10.0), `klt lvs` since #9675 (0.10.1) -- while `klt sta` accepted
+it from #10036 on; it is accepted everywhere in the next release after
+`v0.10.9`.
 
 When a `klt sim` measurement declares a supply-relative `limits.min` or
 `limits.max`, its per-corner result gains `limits_resolved` containing
@@ -2846,7 +2858,7 @@ its handle in an ordinary checkout.
 | `extract` | `netlist_path` (the written SPICE netlist; bare `null` under `--no-netlist`, `{path: null, scope: "external"}` outside the checkout containing the input layout), `abstracted_cells[].lef_path` (bare `null` when no LEF supplied the cell's pins). Scoped where the report is emitted; `run_extract` itself returns the real paths | 6 | #9595 (the remaining extract output paths moved to the envelope after #9586; schema-5 evidence carries absolute strings) |
 | `extract` | `subcircuit.path` (the deck `--subcircuit` wrote; the `subcircuit` block is `null` without the flag, and the path is `{path: null, scope: "external"}` outside the checkout containing the input layout or in a git-ignored directory, #9460). Scoped where the report is emitted; `run_extract` itself returns the real path. Slicing is local-only (`--backend batch` refuses `subcircuit`, #9676): under batch the scoping is compatibility handling of an already-collected runner report that carries the block. Its sibling `subcircuit.sha256` is not a path and binds the report to the written bytes whatever the scope | 7 | #9639 (an output path #9595 did not cover, moved to the envelope after it; schema-6 evidence carries absolute strings) |
 | `extract` | `deck_file`, `provenance.runset.deck_file` (the input deck used by `klayout-runset`, relative to the layout checkout or `{path: null, scope: "external"}`) | 8 | #9677 |
-| `lvs` | `layout` (the hashed layout side, `schema_version` 2, #2659); `reference` (the resolved reference netlist, `schema_version` 3, #4984; the `klayout-runset` engine keeps both as plain strings) | 3 | #2659, #4984 |
+| `lvs` | `layout` (the hashed layout side, `schema_version` 2, #2659); `reference` (the resolved reference netlist, `schema_version` 3, #4984; the `klayout-runset` engine keeps both as plain strings). A `--backend batch` report (#10076) carries the same caller-checkout envelopes: the runner's git-less tree has none to anchor on, so both -- and `provenance.pin_order_sources[].path` / `reference_conversion.pin_order_files[]` -- are rebuilt on the caller from the staged files, and `provenance.input.content_hash` (role `layout`) is checked there against the uploaded bytes before the report is returned | 3 | #2659, #4984 |
 | `erc` | `file` (the hashed input layout; `spec` stays a plain string) | 2 | #2703 |
 | `lef-abstract` | `file` (the hashed input layout; `socket` and `output` stay plain strings; `{path: null, scope: "absent"}` under `--no-layout`, #5714) | 2 | #2703 |
 | `place-and-route` | `netlist` — the input netlist `provenance.input.content_hash` pins (additive, no bump) | 1 | #3751 |
@@ -3452,7 +3464,10 @@ own repository, as they do `file`. The report carries `portable_paths: true`.
 A `--backend batch` report is rewritten the same way, on the caller rather
 than the runner (issue #9007), so `environment.remote.batch_root` -- the
 caller's own host path -- becomes that envelope too; see
-[`cli/drc.md`](cli/drc.md) → "Batch backend".
+[`cli/drc.md`](cli/drc.md) → "Batch backend". `klt lvs --backend batch`
+(issue #10076) applies `portable_paths` on the caller the same way, after
+rebinding the collected report's `layout` / `reference` / pin-order paths to
+the caller's checkout; see [`cli/lvs.md`](cli/lvs.md#batch-backend).
 Default output is unchanged, so no field moves between the tables below and
 there is no `schema_version` bump; see [`cli/drc.md`](cli/drc.md) → "Pinning
 the KLayout application".
@@ -3751,6 +3766,8 @@ attest`'s stream checks.
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `negative_control_failed` | `--negative-control` (both engines): the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. Any other error of the fixture run keeps its own code and is prefixed `negative control '<path>': ` (issue #8218). See [docs/cli/drc.md](cli/drc.md) "Negative control". |
   | `drc` | `batch_job_failed`, `batch_job_timeout` | `--backend batch`: the job failed (the runner's own `timeout` killed `klt drc`, exit 124) or the fleet stopped it, so no report came back. Nothing ran locally. When at least one rule had completed, `error` also carries `partial_report` (the path of a `klt.drc.partial/1` artifact holding the completed rules' findings, the pending rule ids and a `--rules` continuation) and `partial_rules` (`completed`, `skipped`, `pending` counts and the `interrupted` rule id), or `partial_report_error` when it could not be written (issue #9786, additive; absent otherwise). See [docs/cli/drc.md](cli/drc.md#partial-results-after-a-timeout). |
+  | `lvs` | `batch_job_failed`, `batch_job_timeout` | `--backend batch` (issue #10076): the job failed -- the runner's own `timeout` killed `klt lvs` (exit 124), its `klt lvs` reported an error (carried in `error.message`), or the fleet stopped it -- so no report came back. Nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
+  | `lvs` | `batch_report_input_mismatch` | `--backend batch`: the collected report's input digests (`provenance.input.content_hash` and its role, `environment.layout_sha256`, `environment.reference_sha256`, and the `sha256` of each staged pin-order source) are not those of the bytes the job was given, so the report is not evidence about those inputs; `error.input_mismatches[]` names each. Exit `1`, never a verdict; nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |

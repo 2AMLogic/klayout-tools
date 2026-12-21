@@ -105,7 +105,7 @@ def test_resume_remeasures_base_version_unconstrained_records(tmp_path, monkeypa
         old.setattr(
             ClockConstraints,
             "stage_inventory",
-            lambda self, metrics: {"clock_roots": []},
+            lambda self, metrics, stdout="": {"clock_roots": []},
         )
         legacy = run_place_and_route(request_path)
     assert all("unclocked_registers" not in stage for stage in legacy["stages"])

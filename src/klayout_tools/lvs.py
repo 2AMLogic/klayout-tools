@@ -2633,7 +2633,7 @@ def _resolve_layout(
         # run_lvs validates layout.deck and its options after X-card recovery.
         custom_device_classes: dict[str, str] = {}
         resistor_classes: dict[str, str] = {}
-        inductor_classes: dict[str, str] = {}
+        inductor_classes = inductor_classes_for_deck(None)
         deck_name = layout_spec.get("deck")
         if deck_name:
             try:
@@ -2879,7 +2879,7 @@ def read_reference_netlist(
     # The subckt-call conversion above reports bad deck names.
     custom_device_classes: dict[str, str] = {}
     resistor_classes: dict[str, str] = {}
-    inductor_classes: dict[str, str] = {}
+    inductor_classes = inductor_classes_for_deck(None)
     if deck:
         try:
             reference_deck_for_recovery = get_extraction_deck(deck)
@@ -2995,7 +2995,9 @@ class _GateLevelPinOrders(NamedTuple):
     sources: list[dict[str, Any]]
 
 
-def _normalize_reference_libraries(value: Any) -> list[str]:
+def _requested_pin_order_libraries(
+    value: Any, explicit_files: Sequence[str]
+) -> list[str]:
     """``request.reference.library`` -> an ordered, de-duplicated list of
     library names (issue #2693).
 
@@ -3007,14 +3009,11 @@ def _normalize_reference_libraries(value: Any) -> list[str]:
     so such a design failed with "library cell '...' has no resolvable pin
     order" no matter which single library was chosen.
 
-    ``None``/absent yields ``[]``, which is legal only when
-    ``reference.pin_order_files`` supplies the pin orders instead (the caller
-    raises the "library is required" error). A wrong-shaped value is a clean
-    request error rather than a silent coercion, matching this module's other
-    request-side list-or-scalar options (``options.combine_devices``).
+    An empty library list is valid only when explicit files supply pin orders.
+    Both the local resolver and batch staging enforce this before execution.
     """
     if value is None:
-        return []
+        value = []
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):
@@ -3032,6 +3031,15 @@ def _normalize_reference_libraries(value: Any) -> list[str]:
             )
         if name.strip() not in libraries:
             libraries.append(name.strip())
+    if not libraries and not explicit_files:
+        raise LvsError(
+            "request.reference.library is required with form: "
+            '"gate-level-verilog" -- it names the standard-cell library '
+            "(and, for a macro-backed design, each macro library) whose own "
+            ".spice/.cdl subcircuit declarations resolve each instantiated "
+            "cell's pin order; name request.reference.pin_order_files "
+            "instead to point at those files directly"
+        )
     return libraries
 
 
@@ -3227,7 +3235,7 @@ def _resolve_gate_level_pin_orders(
     derive which of a cell's real PDK pins the conversion dropped.
 
     ``library`` is one library name or a list of them (see
-    :func:`_normalize_reference_libraries`); each is resolved against a PDK
+    :func:`_requested_pin_order_libraries`); each is resolved against a PDK
     resolved exactly like `klt extract --pdk`/`klt place-and-route` do
     (:func:`klayout_tools.pdk.find_pdk`, the same ``variant``/``root``
     resolution order documented in ``docs/cli/pdk.md``), then enumerated by
@@ -3247,17 +3255,8 @@ def _resolve_gate_level_pin_orders(
     ships no ``libs_ref`` asset at all, a named library ships no pin-order
     source, or two sources disagree about one cell's pin order.
     """
-    libraries = _normalize_reference_libraries(library)
     explicit_files = list(pin_order_files or ())
-    if not libraries and not explicit_files:
-        raise LvsError(
-            "request.reference.library is required with form: "
-            '"gate-level-verilog" -- it names the standard-cell library '
-            "(and, for a macro-backed design, each macro library) whose own "
-            ".spice/.cdl subcircuit declarations resolve each instantiated "
-            "cell's pin order; name request.reference.pin_order_files "
-            "instead to point at those files directly"
-        )
+    libraries = _requested_pin_order_libraries(library, explicit_files)
 
     pdk_info: dict[str, Any] | None = None
     plan: list[tuple[str | None, str]] = []

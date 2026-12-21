@@ -212,19 +212,27 @@ def test_winding_straddling_a_well_edge_takes_the_substrate_net(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "reason"),
     [
-        ({"device_text": "inductor3", "centre_tap": True}, "a different inductor"),
+        ({"device_text": "inductor4", "centre_tap": True}, "a different inductor"),
         ({"centre_tap": True}, "centre-tap"),
+        (
+            {"device_text": "inductor3", "centre_tap": True},
+            "its 'LA' pin is not on 126/0",
+        ),
     ],
-    ids=["centre-tapped-inductor3", "inductor2-text-with-LC-pin"],
+    ids=[
+        "unknown-inductor-family",
+        "inductor2-text-with-LC-pin",
+        "inductor3-ends-on-topmetal2",
+    ],
 )
-def test_other_inductor_families_are_not_a_two_terminal_device(
+def test_unclaimed_and_malformed_markers_are_not_a_two_terminal_device(
     tmp_path, kwargs, reason
 ):
     report = _extract(tmp_path, lambda top: _winding(top, **kwargs))
 
     assert report["device_counts"] == {}
-    # Diagnostic only: the winding stays plain wire, so the ports remain
-    # joined -- and that is now said, not silent.
+    # Diagnostic only -- one, from the rule whose family the label names --
+    # and the winding stays plain wire, so the ports remain joined.
     assert "a|b" in _merged(report)
     (warning,) = [w for w in report["warnings"] if "inductor label" in w]
     assert reason in warning
@@ -403,7 +411,7 @@ def test_reference_card_recovers_as_a_three_terminal_device_only_with_the_table(
     tmp_path,
 ):
     table = inductor_classes_for_deck(get_extraction_deck("sg13g2"))
-    assert table == {"INDUCTOR": "inductor"}
+    assert [entry.name for entry in table.values()] == ["inductor", "inductor3"]
 
     assert _read(tmp_path, "XL1 a b s inductor PARAMS:", inductor_classes=table) == [
         {"class": "inductor", "terminals": ["A", "B", "SUB"], "nets": ["A", "B", "S"]}

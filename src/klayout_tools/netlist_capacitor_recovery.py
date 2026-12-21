@@ -48,7 +48,7 @@ from .netlist_resistor_recovery import (
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-    from .decks import ExtractionDeck
+    from .decks import ExtractionDeck, InductorDevice
 
 #: KLayout's own reader assigns this name to the implicit top-level circuit
 #: when a SPICE file has device cards outside any ``.subckt`` block (verified
@@ -343,7 +343,7 @@ def _recover_x_card(
     model: str,
     nets: Sequence[kdb.Net],
     params: dict[str, Any],
-    lookups: tuple[Mapping[str, str], ...],
+    lookups: tuple[Mapping[str, Any], ...],
     registry: dict[str, kdb.DeviceClass],
 ) -> bool:
     """Offer one ``X`` card to the per-family recovery helpers -- MoM
@@ -368,7 +368,7 @@ def x_card_recovery_raises(
     *,
     custom_device_classes: Mapping[str, str] | None = None,
     resistor_classes: Mapping[str, str] | None = None,
-    inductor_classes: Mapping[str, str] | None = None,
+    inductor_classes: Mapping[str, InductorDevice] | None = None,
 ) -> bool:
     """Whether the delegate :func:`make_capacitor_class_recovery_reader`
     builds raises on this ``X`` card (issue #9923): a stated parameter reaches
@@ -402,7 +402,7 @@ def make_capacitor_class_recovery_reader(
     *,
     custom_device_classes: Mapping[str, str] | None = None,
     resistor_classes: Mapping[str, str] | None = None,
-    inductor_classes: Mapping[str, str] | None = None,
+    inductor_classes: Mapping[str, InductorDevice] | None = None,
     defined_subckt_names: Collection[str] | None = None,
 ) -> kdb.NetlistSpiceReader:
     """Build a ``kdb.NetlistSpiceReader`` whose delegate reattaches a
@@ -434,8 +434,10 @@ def make_capacitor_class_recovery_reader(
     ``inductor_classes`` (issue #6726, see
     :func:`~klayout_tools.netlist_inductor_recovery.inductor_classes_for_deck`)
     recognises an ``X`` card naming a deck spiral-inductor class as a real
-    3-terminal device (``A``/``B``/``SUB``); ``None``/``{}`` leaves it to the
-    default handling, unchanged.
+    device of that class -- ``A``/``B``/``SUB``, plus ``C`` (the centre tap)
+    for a centre-tapped class such as ``inductor3`` -- with as many nets as
+    the class has terminals; ``None``/``{}`` leaves it to the default
+    handling, unchanged.
 
     ``defined_subckt_names`` (issue #5665) is the set of (upper-cased)
     ``.subckt`` names the text itself defines -- a defined name is a real
@@ -446,7 +448,7 @@ def make_capacitor_class_recovery_reader(
 
     custom_lookup: dict[str, str] = dict(custom_device_classes or {})
     resistor_lookup: dict[str, str] = dict(resistor_classes or {})
-    inductor_lookup: dict[str, str] = dict(inductor_classes or {})
+    inductor_lookup: dict[str, InductorDevice] = dict(inductor_classes or {})
     defined_subckts = {name.upper() for name in defined_subckt_names or ()}
     # Per-family lookups in X-card dispatch order: `wants_subcircuit` claims
     # a card any of them names; `_recover_x_card` offers it to each in turn.
