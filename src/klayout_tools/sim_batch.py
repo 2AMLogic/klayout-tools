@@ -1602,6 +1602,28 @@ def batch_environment(
     }
 
 
+def _differing_staged_model_inputs(
+    clients: list[dict[str, Any]], sample: list[Any], *, require_all: bool
+) -> list[str]:
+    """Name mismatched files, including missing worker entries for legacy captures.
+
+    When the worker reports a closure digest, omissions from its bounded
+    sample are covered by the closure comparison instead.
+    """
+    worker_digests: dict[str, set[str | None]] = {}
+    for entry in sample:
+        if isinstance(entry, dict):
+            worker_digests.setdefault(entry.get("name"), set()).add(entry.get("sha256"))
+    return sorted(
+        {
+            entry["name"]
+            for entry in clients
+            if (require_all or entry["name"] in worker_digests)
+            and worker_digests.get(entry["name"]) != {entry["sha256"]}
+        }
+    )
+
+
 def _compare_staged_model_inputs(
     client_inputs: Any,
     worker_inputs: Any,
@@ -1662,17 +1684,8 @@ def _compare_staged_model_inputs(
             "status": "not_comparable",
             "reason": "worker_model_inputs_truncated",
         }
-    worker_digests: dict[str, set[str | None]] = {}
-    for entry in sample or []:
-        if isinstance(entry, dict):
-            worker_digests.setdefault(entry.get("name"), set()).add(entry.get("sha256"))
-    differing = sorted(
-        {
-            entry["name"]
-            for entry in clients
-            if (worker_closure is None or entry["name"] in worker_digests)
-            and worker_digests.get(entry["name"]) != {entry["sha256"]}
-        }
+    differing = _differing_staged_model_inputs(
+        clients, sample or [], require_all=worker_closure is None
     )
     if (
         not differing
