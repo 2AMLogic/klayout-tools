@@ -4984,7 +4984,9 @@ def test_capture_program_honors_requested_binary_override(tmp_path):
 def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
     tmp_path,
 ):
-    doc = _run_capture_program(tmp_path, ngspice_script=None)
+    doc = _run_capture_program(
+        tmp_path, ngspice_script=None, env={"HOME": str(tmp_path)}
+    )
     assert doc["simulator"]["selected_path"] is None
     assert doc["simulator"]["version_banner"] is None
     assert doc["pdk"]["stamp_sha256"] is None

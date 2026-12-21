@@ -18,8 +18,10 @@ The same marker says what placed the tree (issue #8007):
 :func:`store_layout_of` the layout the tree sits in, into ``klt pdk find``
 and ``provenance.pdk``. A batch worker cannot import this package, so
 :func:`worker_store_evidence_source` ships it the same reading as
-stdlib-only source; ``tests/test_sim_batch_store_evidence.py`` holds the two
-to one answer.
+stdlib-only source -- one nearest-marker selection for the install evidence
+and for the worker's own ``store-version-sha256`` stamp fallback alike
+(issue #10102); ``tests/test_sim_batch_store_evidence.py`` holds the two to
+one answer.
 """
 
 from __future__ import annotations
@@ -344,18 +346,27 @@ def client_pdk_stamp(variant: Any, root: Any = None) -> dict[str, Any] | None:
 #: text and cannot import this package. It names the capture program's own
 #: ``clip``/``STR`` and resolves ``@STORES@`` through
 #: :func:`worker_store_evidence_source`. Every reading rule here has a
-#: counterpart above; change them together.
+#: counterpart above; change them together. ``store_version`` (the worker's
+#: stamp fallback) and ``store_install`` share ``nearest_store_object``, the
+#: twin of :func:`_nearest_store_object`, so both read one marker (issue
+#: #10102).
 _WORKER_STORE_EVIDENCE_SOURCE = r"""
-def store_version(vdir):
-    try:
-        parent = os.path.dirname(os.path.realpath(vdir))
-        marker = os.path.join(parent, ".pdk-store.json")
-        if not os.path.isfile(marker):
+def nearest_store_object(vdir):
+    real = os.path.realpath(vdir)
+    markers = (os.path.join(vdir, ".pdk-store.json"),
+               os.path.join(os.path.dirname(real), ".pdk-store.json"))
+    for cand in dict.fromkeys(markers):
+        try:
+            os.lstat(cand)
+        except FileNotFoundError:
+            continue
+        except OSError:
             return None
-        d = json.loads(read(marker, 65536))
-    except (OSError, ValueError, RecursionError):
-        return None
-    v = d.get("version") if isinstance(d, dict) else None
+        return read_store_object(cand)
+    return None
+def store_version(vdir):
+    d = nearest_store_object(vdir)
+    v = d.get("version") if d is not None else None
     return v.strip() if isinstance(v, str) and v.strip() else None
 def read_store_object(path):
     if not os.path.isfile(path):
@@ -409,18 +420,7 @@ def evidence_tree(root, variant, pinned_root):
             return directory, vdir
     return None
 def store_install(vdir):
-    real, d = os.path.realpath(vdir), None
-    markers = (os.path.join(vdir, ".pdk-store.json"),
-               os.path.join(os.path.dirname(real), ".pdk-store.json"))
-    for cand in dict.fromkeys(markers):
-        try:
-            os.lstat(cand)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            break
-        d = read_store_object(cand)
-        break
+    d = nearest_store_object(vdir)
     if d is None:
         return None
     def text(field):

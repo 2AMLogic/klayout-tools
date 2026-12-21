@@ -218,30 +218,36 @@ def pdk():
          "stamp_sha256": None, "stamp_text": None, "models_staged": staged == "1",
          "install": None, "store_layout": None}
     tree = guard("pdk variant", lambda: evidence_tree(root, variant, pinned_root))
+    vdir = None
     if tree is not None:
         search_root, vdir = tree
         p["install"] = guard("pdk install", lambda: store_install(vdir))
         p["store_layout"] = guard("pdk store layout", lambda: store_layout(vdir, search_root))
-    if not (root and variant):
-        if staged != "1":
-            diag.append("pdk root or variant unknown on worker")
-        return p
-    # Preserve the root/<variant> stamp used for revision comparison (#6445).
-    stamp = os.path.join(root, variant, "SOURCES")
-    try:
-        text = read(stamp, 16384)
-    except OSError as exc:
-        diag.append("pdk stamp unreadable: " + clip(type(exc).__name__, 80))
-        sv = store_version(os.path.join(root, variant))
-        if sv:
-            p["stamp_scheme"] = "store-version-sha256"
-            p["stamp_sha256"] = hashlib.sha256(sv.encode("utf-8")).hexdigest()
-            p["stamp_text"] = clip("store:" + sv, 1000)
-        return p
-    norm = "\n".join(l.rstrip() for l in text.replace("\r\n", "\n").strip().split("\n"))
-    p["stamp_scheme"] = "sources-sha256"
-    p["stamp_sha256"] = hashlib.sha256(norm.encode("utf-8")).hexdigest()
-    p["stamp_text"] = clip(norm, 1000)
+    if root and variant:
+        # Preserve the root/<variant> stamp used for revision comparison (#6445).
+        try:
+            text = read(os.path.join(root, variant, "SOURCES"), 16384)
+        except OSError as exc:
+            diag.append("pdk stamp unreadable: " + clip(type(exc).__name__, 80))
+        else:
+            norm = "\n".join(l.rstrip() for l in text.replace("\r\n", "\n").strip().split("\n"))
+            p["stamp_scheme"] = "sources-sha256"
+            p["stamp_sha256"] = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+            p["stamp_text"] = clip(norm, 1000)
+            return p
+    elif staged != "1":
+        diag.append("pdk root or variant unknown on worker")
+    # Without SOURCES, read the marker where the install evidence does (#10102):
+    # the resolved variant tree, else the #5318 nested bundle link.
+    if vdir is None:
+        if not (root and variant):
+            return p
+        vdir = os.path.join(root, variant)
+    sv = guard("pdk store stamp", lambda: store_version(vdir))
+    if sv:
+        p["stamp_scheme"] = "store-version-sha256"
+        p["stamp_sha256"] = hashlib.sha256(sv.encode("utf-8")).hexdigest()
+        p["stamp_text"] = clip("store:" + sv, 1000)
     return p
 doc["pdk"] = guard("pdk", pdk, {"variant": clip(variant) or None})
 def cpu():

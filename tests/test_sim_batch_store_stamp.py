@@ -26,12 +26,16 @@ def _store_pdk_root(tmp_path, version):
 
 
 def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
+    """The #5318 shape: a nested bundle link with no discoverable variant tree
+    anywhere, so the stamp falls back to ``$PDK_ROOT/<variant>``'s real parent."""
     root = _store_pdk_root(tmp_path, "2026.08.03")
     request = {"models": {"pdk": "sky130A", "pdk_root": str(root)}}
     client = sb._client_pdk_stamp(request)
     assert client["stamp_scheme"] == "store-version-sha256"
     doc = _run_capture_program(
-        tmp_path, ngspice_script=None, env={"PDK_ROOT": str(root)}
+        tmp_path,
+        ngspice_script=None,
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
     )
     assert doc["pdk"]["stamp_scheme"] == "store-version-sha256"
     assert sb._compare_pdk_stamps(doc["pdk"], client) == {"status": "match"}
@@ -266,7 +270,7 @@ def test_pinned_root_layout_stamp_comparison(
         tmp_path,
         ngspice_script=None,
         args=("", "gf180mcuD", "0"),
-        env={"PDK_ROOT": str(root)},
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
     )
     worker = doc["pdk"]
 
