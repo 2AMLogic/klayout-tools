@@ -156,6 +156,34 @@ def test_repo_scoped_missing_path_is_diagnosed_at_the_report_repo_root(
     assert entry["resolved_against"] is None
 
 
+def test_repo_scoped_echo_outside_every_checkout_is_diagnosed(tmp_path):
+    """Issue #10218: with the report outside every checkout no root exists to
+    join a repo-scoped path to, so nothing was looked for. The line keeps its
+    comparison and says that, instead of a bare `actual: null`."""
+    expected = _recorded_hash(tmp_path)
+    report = _write(
+        tmp_path / "report.json",
+        _single_report({"path": "layout/top.gds", "scope": "repo"}, expected),
+    )
+    result = check_drc_report(report)
+    check = _input_check(result)
+    assert (check["actual"], check["match"], result["status"]) == (
+        None,
+        False,
+        "drifted",
+    )
+    entry = check["input_not_found"]
+    assert entry["path"] == "layout/top.gds"
+    assert entry["resolved"] == "layout/top.gds"
+    assert entry["resolved_against"] is None
+    assert entry["hint"] == (
+        'the recorded path is repo-scoped (scope: "repo") and resolves against '
+        "the checkout containing the report, but no git checkout contains the "
+        f"report's directory ({tmp_path}); run --check on a report kept inside "
+        "the checkout"
+    )
+
+
 def test_repo_scoped_existing_path_verifies_from_any_cwd(tmp_path, elsewhere):
     repo = _repo(tmp_path)
     (repo / "layout").mkdir()

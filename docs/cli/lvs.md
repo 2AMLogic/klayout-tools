@@ -8961,7 +8961,9 @@ path hint identifies where the verifier looked.
 
 - `path` — the echoed path verbatim, as the committed report recorded it.
 - `resolved` — the absolute path that was actually looked for (the echoed
-  path anchored to the current working directory).
+  path anchored to the current working directory). For a repo-scoped echo
+  whose report sits outside every checkout nothing was looked for (#10218),
+  and the recorded path itself is given.
 - `found_relative_to_report` — the absolute path the input *does* occupy
   relative to the committed report's own directory, when it is there;
   `null` otherwise (always `null` for an echoed absolute path, which has no
@@ -8970,10 +8972,15 @@ path hint identifies where the verifier looked.
   intact, `--check` was just invoked from somewhere else.
 - `resolved_against` — the directory a relative recorded path was anchored
   to (the current working directory); `null` for an absolute path, which
-  has no anchor.
-- `hint` — when the input exists alongside the report, names the report
-  directory and the override for the missing input. Otherwise the value is
-  `null`.
+  has no anchor, and for a repo-scoped echo no checkout placed.
+- `hint` — never `null` for a path recorded relative to something (#10218).
+  When the input exists alongside the report, names the report
+  directory and the override for the missing input; missing everywhere,
+  names the root it was resolved against -- the current working directory
+  for a plain path, or, for a repo-scoped echo whose report sits outside
+  every checkout, the advice to run `--check` on a report kept inside the
+  checkout. An absolute path not beside the report keeps `null`, as does a
+  `$PDK_ROOT/` token no root could place.
 - `resolved_repo_root` (issue #5845) — when `--check` resolves a repo-scoped
   input, this names the repo root it discovered from the committed report's
   directory. On a nested-repo report, use this field to check which tree

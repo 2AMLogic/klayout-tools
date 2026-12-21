@@ -1,0 +1,262 @@
+"""`klt erc --check` resolves its two echoed inputs against two different
+roots (issue #10218): the `spec` string against the cwd, the repo-scoped
+`file` against the checkout containing the report. A report fetched out of
+its checkout therefore reads `status: drifted` -- and before #10218 the
+`file` line said nothing about why, while the `spec` line's hint was `null`.
+
+Every case also asserts the comparison itself is untouched: `expected`,
+`actual`, `match`, the aggregate `status` and the exit code are what they
+were before the diagnostic existed. The five-key block's own pins live in
+`tests/test_report_verify_hints.py`, the shared helper's file.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import shutil
+from types import SimpleNamespace
+
+import pytest
+
+from klayout_tools._provenance import content_hash
+from klayout_tools.cli import main
+from klayout_tools.erc import check_erc_report
+
+_INPUT = "provenance.input.content_hash"
+_SPEC = "provenance.spec.content_hash"
+
+
+def _erc_report(directory, *, file_value, spec_value, input_hash, spec_hash):
+    doc = {
+        "file": file_value,
+        "spec": spec_value,
+        "provenance": {
+            "input": {"content_hash": input_hash},
+            "spec": {"content_hash": spec_hash},
+        },
+    }
+    path = directory / "erc-report.json"
+    path.write_text(json.dumps(doc))
+    return str(path)
+
+
+def _check(result, field):
+    return next(c for c in result["checks"] if c["field"] == field)
+
+
+@pytest.fixture
+def moved_erc_report(tmp_path):
+    """A checkout holding the layout, an ERC report committed beside its spec
+    (the spec echoed relative, so it resolves only from the report's own
+    directory), and an unchanged copy of that report outside every checkout
+    -- an evidence store or a review scratch directory. ``inside``/``outside``
+    are the two report paths; ``reports``/``elsewhere`` the two cwds."""
+    checkout = tmp_path / "checkout"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "basic.gds").write_bytes(b"gds-bytes")
+    reports = checkout / "reports"
+    reports.mkdir()
+    spec = reports / "basic.erc.json"
+    spec.write_text("{}")
+    inside = _erc_report(
+        reports,
+        file_value={"path": "basic.gds", "scope": "repo"},
+        spec_value="basic.erc.json",
+        input_hash=content_hash(str(checkout / "basic.gds")),
+        spec_hash=content_hash(str(spec)),
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    outside = str(scratch / "erc-report.json")
+    shutil.copy(inside, outside)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    return SimpleNamespace(
+        inside=inside,
+        outside=outside,
+        checkout=checkout,
+        scratch=scratch,
+        reports=reports,
+        elsewhere=elsewhere,
+    )
+
+
+def _unplaced_file_hint(report_dir):
+    return (
+        'the recorded path is repo-scoped (scope: "repo") and resolves against '
+        "the checkout containing the report, but no git checkout contains the "
+        f"report's directory ({report_dir}); run --check on a report kept "
+        "inside the checkout"
+    )
+
+
+@pytest.mark.parametrize(
+    ("report_at", "cwd_at", "file_line", "spec_line"),
+    [
+        pytest.param("inside", "reports", "match", "match", id="in/reports"),
+        pytest.param("inside", "elsewhere", "match", "beside", id="in/elsewhere"),
+        pytest.param("outside", "reports", "unplaced", "match", id="out/reports"),
+        pytest.param("outside", "elsewhere", "unplaced", "cwd", id="out/elsewhere"),
+    ],
+)
+def test_erc_check_moved_report_matrix_explains_every_null_actual(
+    moved_erc_report, monkeypatch, report_at, cwd_at, file_line, spec_line
+):
+    """The issue's four report/cwd combinations: a line that re-hashes to
+    ``null`` always says why; a line that resolves never does."""
+    cwd = getattr(moved_erc_report, cwd_at)
+    monkeypatch.chdir(cwd)
+
+    result = check_erc_report(getattr(moved_erc_report, report_at))
+
+    for field, kind in ((_INPUT, file_line), (_SPEC, spec_line)):
+        check = _check(result, field)
+        if kind == "match":
+            assert check["match"] is True
+            assert "input_not_found" not in check
+            continue
+        assert (check["actual"], check["match"]) == (None, False)
+        missing = check["input_not_found"]
+        assert missing["hint"] is not None
+        if kind == "beside":
+            assert missing["found_relative_to_report"] is not None
+        else:
+            assert missing["found_relative_to_report"] is None
+            assert missing["resolved_against"] == (
+                None if kind == "unplaced" else str(cwd)
+            )
+    assert result["status"] == (
+        "match" if (file_line, spec_line) == ("match", "match") else "drifted"
+    )
+
+
+def test_erc_check_repo_scoped_file_outside_every_checkout_pins_the_five_keys(
+    moved_erc_report, monkeypatch
+):
+    """The remaining gap of issue #10218: no checkout contains the report, so
+    ``resolve_committed_path`` found no root to join the ``file`` path to and
+    nothing was looked for. The line keeps its comparison and gains the block
+    from what the report recorded -- no cwd anchor, a hint naming the
+    directory no checkout contains -- with ``status`` and the exit code as
+    they were."""
+    monkeypatch.chdir(moved_erc_report.checkout)
+    expected = content_hash(str(moved_erc_report.checkout / "basic.gds"))
+
+    result = check_erc_report(moved_erc_report.outside)
+
+    assert result["status"] == "drifted"
+    check = _check(result, _INPUT)
+    assert (check["expected"], check["actual"], check["match"]) == (
+        expected,
+        None,
+        False,
+    )
+    assert check["input_not_found"] == {
+        "path": "basic.gds",
+        "resolved": "basic.gds",
+        "found_relative_to_report": None,
+        "resolved_against": None,
+        "hint": _unplaced_file_hint(moved_erc_report.scratch),
+    }
+
+
+def test_erc_check_cwd_anchored_spec_names_the_cwd_and_the_other_root(
+    moved_erc_report, monkeypatch
+):
+    """A relative ``spec`` missing at the cwd with no copy beside the report
+    never carries a ``null`` hint: it names the cwd the spec resolved against
+    and the checkout a repo-scoped ``file`` resolves against."""
+    monkeypatch.chdir(moved_erc_report.elsewhere)
+
+    result = check_erc_report(moved_erc_report.outside)
+
+    assert result["status"] == "drifted"
+    check = _check(result, _SPEC)
+    assert (check["actual"], check["match"]) == (None, False)
+    assert check["input_not_found"] == {
+        "path": "basic.erc.json",
+        "resolved": str(moved_erc_report.elsewhere / "basic.erc.json"),
+        "found_relative_to_report": None,
+        "resolved_against": str(moved_erc_report.elsewhere),
+        "hint": (
+            "a plain path resolves against the current working directory "
+            f"({moved_erc_report.elsewhere}), not the report's directory; a "
+            'repo-scoped echo ({path, scope: "repo"}) resolves against the '
+            f"checkout containing the report ({moved_erc_report.scratch})"
+        ),
+    }
+
+
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_erc_check_unplaced_file_keeps_exit_3_and_text_names_the_input(
+    moved_erc_report, monkeypatch, capsys, fmt
+):
+    """Only the additive key changes: the comparison, ``status: drifted`` and
+    exit ``3`` are what they were, and ``--format text`` says "input not
+    found" for the recorded path, then the hint."""
+    monkeypatch.chdir(moved_erc_report.checkout)
+
+    assert main(["erc", "--check", moved_erc_report.outside, "--format", fmt]) == 3
+    out = capsys.readouterr().out
+    if fmt == "json":
+        payload = json.loads(out)
+        payload = payload.get("data", payload)
+        assert payload["status"] == "drifted"
+        assert _check(payload, _INPUT)["input_not_found"]["path"] == "basic.gds"
+        return
+    assert "status: drifted" in out
+    assert "actual:   None (input not found: basic.gds)" in out
+    assert f"note:     {_unplaced_file_hint(moved_erc_report.scratch)}" in out
+
+
+def test_erc_check_unplaced_file_in_a_gzip_report(moved_erc_report):
+    """Compression is detected by content, so a ``.gz`` report is diagnosed
+    the same way."""
+    compressed = moved_erc_report.scratch / "erc-report.json.gz"
+    with open(moved_erc_report.outside, "rb") as src:
+        with gzip.open(compressed, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+    missing = _check(check_erc_report(str(compressed)), _INPUT)["input_not_found"]
+
+    assert missing["path"] == "basic.gds"
+    assert missing["hint"] == _unplaced_file_hint(moved_erc_report.scratch)
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        {"path": None, "scope": "external"},
+        {"path": None, "scope": "absent"},
+        {"scope": "repo"},
+        {"path": "", "scope": "repo"},
+    ],
+    ids=["external", "absent", "repo-no-path", "repo-empty-path"],
+)
+def test_erc_check_file_echo_naming_no_path_stays_undiagnosed(tmp_path, echo):
+    """Nothing was recorded, so there is nothing to locate: such a line, and
+    a missing ``spec`` echo, render exactly as before issue #10218."""
+    report = _erc_report(
+        tmp_path,
+        file_value=echo,
+        spec_value=None,
+        input_hash="sha256:recorded-input",
+        spec_hash=None,
+    )
+
+    result = check_erc_report(report)
+
+    assert result["status"] == "drifted"
+    assert _check(result, _INPUT) == {
+        "field": _INPUT,
+        "expected": "sha256:recorded-input",
+        "actual": None,
+        "match": False,
+    }
+    assert _check(result, _SPEC) == {
+        "field": _SPEC,
+        "expected": None,
+        "actual": None,
+        "match": False,
+    }

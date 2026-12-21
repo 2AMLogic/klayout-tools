@@ -453,3 +453,43 @@ def test_render_check_text_input_not_found_and_advisories(capsys):
     assert "actual:   None (input not found: /cwd/a.gds)" in out
     assert "exists relative to the report's own directory (/rep/a.gds)" in out
     assert "  [DRIFT] engine: 1 (report) vs 2 (current)" in out
+
+
+def test_render_check_text_input_not_found_hint_without_a_report_copy(capsys):
+    """Issue #10218: an entry with no report-relative copy to point at (a
+    repo-scoped echo outside every checkout, a plain path missing at its cwd
+    anchor) prints the entry's own ``hint`` as the note; without a ``hint``
+    the line set is exactly what it was."""
+
+    def render(entry):
+        capsys.readouterr()
+        render_check_text(
+            {
+                "report": "r.json",
+                "status": "drifted",
+                "checks": [
+                    {
+                        "field": "layout_sha",
+                        "match": False,
+                        "expected": "x",
+                        "actual": None,
+                        "input_not_found": entry,
+                    }
+                ],
+            }
+        )
+        return capsys.readouterr().out
+
+    out = render(
+        {
+            "resolved": "top.gds",
+            "found_relative_to_report": None,
+            "hint": "the recorded path is repo-scoped",
+        }
+    )
+    assert "actual:   None (input not found: top.gds)" in out
+    assert "note:     the recorded path is repo-scoped\n" in out
+
+    bare = render({"resolved": "/gone/a.gds", "found_relative_to_report": None})
+    assert "actual:   None (input not found: /gone/a.gds)" in bare
+    assert "note:" not in bare

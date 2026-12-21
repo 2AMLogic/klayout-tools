@@ -2745,15 +2745,15 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
     re-hashes its rule sources against ``provenance.deck.content_hash``. A
     missing recorded hash fails the check.
 
-    Relative echoed paths are re-hashed relative to the current working
-    directory -- the same convention ``klt lvs --check`` uses -- and an
-    echoed path that names no existing file carries the additive
-    ``input_not_found`` block ``klt drc``/``klt lvs`` attach (issue #6655):
-    the five keys ``path``/``resolved``/``found_relative_to_report``/
-    ``resolved_against``/``hint`` (``klt lvs`` adds a sixth,
-    ``resolved_repo_root``, which ERC does not emit), with the hint naming
-    only the report's directory, because ``--check`` is mutually exclusive
-    with the positional inputs and so offers no override flag to name.
+    The ``spec`` string is re-hashed relative to the current working
+    directory (the ``klt lvs --check`` convention); a repo-scoped ``file``
+    against the checkout containing the report (issue #10218). An echoed
+    path naming no existing file carries the additive ``input_not_found``
+    block ``klt drc``/``klt lvs`` attach (issue #6655): the five keys
+    ``path``/``resolved``/``found_relative_to_report``/``resolved_against``/
+    ``hint`` (``klt lvs`` adds ``resolved_repo_root``, which ERC omits). The
+    remedy names only the report's directory -- ``--check`` is mutually
+    exclusive with the positional inputs, so no override flag exists to name.
 
     The result additionally carries the informational ``advisories`` list
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects

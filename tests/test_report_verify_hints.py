@@ -176,18 +176,26 @@ def test_input_not_found_default_hint_pins_the_layout_wording(tmp_path):
     )
 
 
-def test_input_hash_check_null_hint_when_not_beside_the_report(tmp_path):
-    """The flag-less remedy still appears only when the input sits beside
-    the report: missing everywhere, or recorded absolute, the hint stays
-    ``null`` (issue #6840 edge cases; the absolute shape is #6223's)."""
+def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
+    tmp_path, monkeypatch
+):
+    """The flag-less remedy still appears only when the input sits beside the
+    report (issue #6840 edge cases) -- but since issue #10218 a relative echo
+    missing everywhere keeps a hint: the cwd it was resolved against. The
+    absolute shape (#6223's) has no anchor to explain and stays ``null``."""
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    report = str(tmp_path / "pair" / "report.json")
     absent = input_hash_check(
-        "provenance.runset.content_hash",
-        None,
-        "gone.lvs",
-        str(tmp_path / "report.json"),
-        override_hint=None,
+        "provenance.runset.content_hash", None, "gone.lvs", report, override_hint=None
     )
-    assert absent["input_not_found"]["hint"] is None
+    assert absent["input_not_found"]["hint"] == (
+        "a plain path resolves against the current working directory "
+        f"({cwd}), not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing '
+        f"the report ({tmp_path / 'pair'})"
+    )
     absolute = input_hash_check(
         "provenance.runset.content_hash",
         None,
@@ -196,6 +204,34 @@ def test_input_hash_check_null_hint_when_not_beside_the_report(tmp_path):
         override_hint=None,
     )
     assert absolute["input_not_found"]["hint"] is None
+
+
+def test_input_hash_check_unplaced_repo_scoped_echo_under_the_opt_in(tmp_path):
+    """The same echo through ``klt lvs --check``'s opt-in: no checkout placed
+    the path, so no repo root is named and the sixth key stays ``null``."""
+    report = str(tmp_path / "pair" / "report.json")
+
+    missing = input_hash_check(
+        "environment.layout_sha256",
+        "0" * 64,
+        _REPO_ECHO,
+        report,
+        include_repo_root=True,
+    )["input_not_found"]
+
+    assert missing == {
+        "path": "ref.spice",
+        "resolved": "ref.spice",
+        "found_relative_to_report": None,
+        "resolved_against": None,
+        "resolved_repo_root": None,
+        "hint": (
+            'the recorded path is repo-scoped (scope: "repo") and resolves '
+            "against the checkout containing the report, but no git checkout "
+            f"contains the report's directory ({tmp_path / 'pair'}); "
+            "run --check on a report kept inside the checkout"
+        ),
+    }
 
 
 # --- `klt erc --check` carries the shared `input_not_found` block (#6655) ---

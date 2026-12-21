@@ -22,6 +22,28 @@ from .pdk_root_token import is_pdk_root_token
 _YIELD_HASH_FIELD = "samples (sha256 of the named samples document)"
 _LVS_OVERRIDE_HINT = "--layout/an absolute path"
 
+#: Issue #10218: the ``hint`` for a ``scope: "repo"`` echo whose committed
+#: report sits outside every git checkout. No root exists to join the recorded
+#: relative path to, so nothing was looked for -- worth saying, because
+#: ``actual: null`` on its own reads as "the recorded hash moved".
+_UNPLACED_REPO_PATH_HINT = (
+    'the recorded path is repo-scoped (scope: "repo") and resolves against '
+    "the checkout containing the report, but no git checkout contains the "
+    "report's directory ({report_dir}); run --check on a report kept inside "
+    "the checkout"
+)
+
+#: Issue #10218: the ``hint`` for a plain path that misses at its cwd anchor
+#: and has no copy beside the report. No remedy applies there (the one built
+#: on ``override_hint`` needs that copy), but the anchor is what separates
+#: this from real drift.
+_CWD_ANCHORED_HINT = (
+    "a plain path resolves against the current working directory ({cwd}), "
+    "not the report's directory; a repo-scoped echo "
+    '({{path, scope: "repo"}}) resolves against the checkout containing '
+    "the report ({report_dir})"
+)
+
 
 def input_not_found_entry(
     path: str,
@@ -39,11 +61,14 @@ def input_not_found_entry(
     - ``path`` -- the path verbatim, as the report recorded it.
     - ``resolved`` -- the absolute path that was actually looked for (a
       ``$PDK_ROOT/`` token no root could place is echoed as recorded, issue
-      #8493).
+      #8493; so is the recorded relative path of a repo-scoped echo no
+      checkout placed, issue #10218 -- nothing was looked for).
     - ``found_relative_to_report`` -- where the input *does* live relative to
       the committed report's directory, or ``None``.
     - ``resolved_against`` -- the directory a relative ``path`` was anchored
-      to (the cwd); ``None`` for an absolute path, which has no anchor.
+      to (the cwd); ``None`` for an absolute path, which has no anchor, and
+      for a repo-scoped echo no checkout placed (its anchor, the report's
+      checkout, is missing).
     - ``resolved_repo_root`` -- emitted exactly when the caller opts in
       with ``include_repo_root``, whatever ``echoed`` is (an absent echo
       under an override still reports the key, as ``None``). The value is
@@ -51,9 +76,13 @@ def input_not_found_entry(
       anchored on; ``None`` for every other echo shape and whenever
       ``override`` supplied the reported ``path`` (issue #6461: anchored on
       the cwd, not a repo root).
-    - ``hint`` -- when the input sits next to the report, how to reach it;
-      ``None`` otherwise. ``override_hint=None`` (issue #6840) means no
-      override flag exists for this input, and the remedy names no flag.
+    - ``hint`` -- never ``None`` for a path recorded relative to something
+      (issue #10218). With the input beside the report, how to reach it;
+      with the input missing everywhere, which root it was resolved against.
+      ``None`` for an absolute path that is not beside the report, and for a
+      ``$PDK_ROOT/`` token no root could place (not a cwd-anchored path).
+      ``override_hint=None`` (issue #6840) means no override flag exists for
+      this input, and the remedy names no flag.
     """
     report_dir = os.path.dirname(os.path.abspath(report_path))
     remedy = (
@@ -61,16 +90,34 @@ def input_not_found_entry(
         if override_hint is not None
         else "run --check from the report's directory"
     )
-    hint = (
-        None
-        if found_relative_to_report is None
-        else f"{remedy}; request-file-relative paths resolve against {report_dir}"
+    # A repo-scoped echo anchors on its checkout, never the cwd, and its
+    # recorded relative path reaches here only when no checkout placed it (a
+    # placed one is joined onto an absolute root).
+    repo_scoped = (
+        not override and isinstance(echoed, Mapping) and echoed.get("scope") == "repo"
     )
+    unplaced = repo_scoped and not os.path.isabs(path)
+    token = is_pdk_root_token(path)
+    resolved_against = None if unplaced or os.path.isabs(path) else os.getcwd()
+    if unplaced:
+        resolved = path
+        hint = _UNPLACED_REPO_PATH_HINT.format(report_dir=report_dir)
+    else:
+        resolved = path if token else os.path.abspath(path)
+        if found_relative_to_report is not None:
+            hint = f"{remedy}; request-file-relative paths resolve against {report_dir}"
+        elif resolved_against is None or token:
+            # A `$PDK_ROOT/` token no root could place is not anchored on the cwd.
+            hint = None
+        else:
+            hint = _CWD_ANCHORED_HINT.format(
+                cwd=resolved_against, report_dir=report_dir
+            )
     entry = {
         "path": path,
-        "resolved": path if is_pdk_root_token(path) else os.path.abspath(path),
+        "resolved": resolved,
         "found_relative_to_report": found_relative_to_report,
-        "resolved_against": None if os.path.isabs(path) else os.getcwd(),
+        "resolved_against": resolved_against,
         "hint": hint,
     }
     if include_repo_root:
@@ -80,13 +127,21 @@ def input_not_found_entry(
         # supplied the reported `path` (anchored on the cwd), so the echo's
         # repo root must never name an anchor the path did not use.
         entry["resolved_repo_root"] = (
-            env_provenance.find_repo_root(report_dir)
-            if not override
-            and isinstance(echoed, Mapping)
-            and echoed.get("scope") == "repo"
-            else None
+            env_provenance.find_repo_root(report_dir) if repo_scoped else None
         )
     return entry
+
+
+def _unplaced_repo_path(echoed: Any) -> str | None:
+    """The path a ``scope: "repo"`` echo recorded, for a report that sits
+    outside every git checkout so that no root exists to join it to (issue
+    #10218). ``None`` for any other echo that resolved to no path --
+    ``external``/``absent``, or a repo scope with no path: nothing to locate."""
+    if isinstance(echoed, Mapping) and echoed.get("scope") == "repo":
+        recorded = echoed.get("path")
+        if isinstance(recorded, str) and recorded:
+            return recorded
+    return None
 
 
 def input_hash_check(
@@ -156,16 +211,28 @@ def input_hash_check(
     entry naming no path at all (``scope: "external"``/``"absent"``, or a
     report with no such field) resolves to ``None`` and renders exactly as
     an absent one always has.
+
+    The two shapes anchor differently, and a report that moved reads as
+    drift on whichever line its anchor stopped matching (issue #10218): a
+    bare string against the cwd, a ``scope: "repo"`` echo against the
+    checkout containing the *report*. With the report outside every
+    checkout, that echo resolves to ``None`` like an absent one -- but it
+    did record a path, so it is diagnosed from what it recorded (nothing was
+    looked for) rather than left as a bare ``actual: null``.
     """
     path = resolve_committed_path(echoed, report_path=report_path, override=override)
     check = hash_check(field, expected, hasher(path))
-    if path is None or os.path.isfile(path):
-        return check
     found_relative_to_report: str | None = None
-    if not os.path.isabs(path):
+    if path is not None and os.path.isfile(path):
+        return check
+    if path is None:
+        path = _unplaced_repo_path(echoed)
+    elif not os.path.isabs(path):
         candidate = os.path.join(os.path.dirname(os.path.abspath(report_path)), path)
         if os.path.isfile(candidate):
             found_relative_to_report = os.path.abspath(candidate)
+    if path is None:
+        return check
     check["input_not_found"] = input_not_found_entry(
         path,
         report_path,

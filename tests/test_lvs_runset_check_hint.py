@@ -77,9 +77,12 @@ def test_runset_deck_remedy_names_no_flag(tmp_path, monkeypatch, fake_klayout):
     )
 
 
-def test_runset_deck_absent_everywhere_keeps_null_hint(
+def test_runset_deck_absent_everywhere_names_the_cwd_anchor(
     tmp_path, monkeypatch, fake_klayout
 ):
+    """Issue #10218: with no copy beside the report there is still no remedy
+    to offer (#6840), but the hint no longer drops to ``null`` -- it names the
+    cwd the relative echo was resolved against."""
     report_path = _report_with_relative_deck_echo(tmp_path, monkeypatch, fake_klayout)
     os.rename(report_path.parent / "pdk.lvs", report_path.parent / "moved.lvs")
     monkeypatch.chdir(tmp_path)
@@ -88,4 +91,9 @@ def test_runset_deck_absent_everywhere_keeps_null_hint(
 
     runset = by_field["provenance.runset.content_hash"]["input_not_found"]
     assert runset["found_relative_to_report"] is None
-    assert runset["hint"] is None
+    assert runset["hint"] == (
+        "a plain path resolves against the current working directory "
+        f"({tmp_path}), not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing '
+        f"the report ({report_path.parent})"
+    )

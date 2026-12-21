@@ -3166,15 +3166,23 @@ All eight share one contract:
   echo that names no path (`scope: "external"`/`"absent"`, or no field) and
   on a path that resolves to an existing file. An explicit input override
   (`klt drc <file> --check`, `klt lvs --layout`/`--reference`) still wins and
-  is the path diagnosed when *it* is missing. `hint` is `null` unless the
-  input sits beside the report. When set, it always names the report's
-  directory to run `--check` from, and adds an "or pass …" clause only
-  where the verb has an override: `lvs`'s layout and reference and `drc`'s
-  input. `lvs`'s runset-deck line (`--deck-file` is refused with `--check`)
-  and both `erc --check` lines (`--check` is mutually exclusive with ERC's
-  positional inputs) have none, so their hints name only the report's
-  directory. `klt drc --check`'s other echoed-path line,
-  `provenance.waivers.content_hash`, and `klt erc --check`'s deck line carry
+  is the path diagnosed when *it* is missing. `hint` is never `null` for a
+  path recorded relative to something (#10218): with the input beside the
+  report it names the report's directory to run `--check` from, and adds an
+  "or pass …" clause only where the verb has an override: `lvs`'s layout
+  and reference and `drc`'s input. `lvs`'s runset-deck line (`--deck-file`
+  is refused with `--check`) and both `erc --check` lines (`--check` is
+  mutually exclusive with ERC's positional inputs) have none, so their hints
+  name only the report's directory. With the input missing everywhere the
+  hint names the root the path was resolved against -- the current working
+  directory for a plain path. A repo-scoped echo whose report sits outside
+  every checkout resolves to no path at all and is diagnosed from what it
+  recorded: `resolved` is the recorded path, `resolved_against` is `null`,
+  and the hint says to run `--check` on a report kept inside the checkout.
+  An absolute path that is not beside the report keeps `hint: null`, as does
+  a `$PDK_ROOT/` token no root could place. `klt drc --check`'s other
+  echoed-path line, `provenance.waivers.content_hash`, and `klt erc
+  --check`'s deck line carry
   no such block (they are not routed through the same resolution; the deck
   line resolves packaged decks by name, and DRC's deck line has its own
   `deck_not_found` block). Additive by the envelope
