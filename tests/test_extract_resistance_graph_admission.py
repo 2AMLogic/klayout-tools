@@ -155,15 +155,16 @@ def _has_star_leg(path, net):
 # -- klt pex on the parallel-finger fixtures --------------------------------
 
 
-@pytest.mark.parametrize("net", ["D", "S"])
-def test_owned_contacts_admit_an_over_cap_parallel_net(tmp_path, net):
+@pytest.mark.parametrize(("net", "cap"), [("D", 4), ("S", 4), ("G", 3)])
+def test_owned_ports_admit_an_over_cap_parallel_net(tmp_path, net, cap):
     """Raw ports over the cap, card terminals under it: the net builds and
     writes the resistors the same fixture writes with raw-port headroom,
     with the pin kept as its own terminal."""
-    reference, reference_path = _network_run(tmp_path, "reference", _parallel_fingers())
-    assert len(_net(reference, net)["terminals"]) > 4
+    layout = _parallel_fingers(split_gates=net == "G", gate_landing=True)
+    reference, reference_path = _network_run(tmp_path, "reference", layout)
+    assert len(_net(reference, net)["terminals"]) > cap
     grouped, grouped_path = _network_run(
-        tmp_path, "grouped", _parallel_fingers(), {"max_terminals": 4}
+        tmp_path, "grouped", layout, {"max_terminals": cap}
     )
     result = _net(grouped, net)
     assert result["network"] == _net(reference, net)["network"]
@@ -172,6 +173,11 @@ def test_owned_contacts_admit_an_over_cap_parallel_net(tmp_path, net):
     assert (
         result["terminals"]
         == {
+            "G": [
+                "device@0.8000,0.0000",
+                "pin:G@0.8000,1.5500",
+                "via@-0.4000,0.5000",
+            ],
             "D": [
                 "device@1.3500,0.2500",
                 "device@5.3500,0.2500",
@@ -187,9 +193,9 @@ def test_owned_contacts_admit_an_over_cap_parallel_net(tmp_path, net):
     )
     assert len(result["pair_resistance_ohm"]) == len(result["terminals"])
     assert result["diagnostics"] == []
-    assert _net_resistors(grouped_path, net) == pytest.approx(
-        _net_resistors(reference_path, net), rel=1e-6
-    )
+    resistors = _net_resistors(grouped_path, net)
+    assert len(resistors) == result["network"]["resistor_count"] > 0
+    assert resistors == pytest.approx(_net_resistors(reference_path, net), rel=1e-6)
     assert len([c for c in _cards(grouped_path) if c[0].startswith("M$")]) == 2
 
 
@@ -255,6 +261,21 @@ def test_grouped_graph_keeps_the_geometry_caps(tmp_path, cap):
     (diagnostic,) = drain["diagnostics"]
     assert diagnostic["code"] == "graph_too_large"
     assert "max_terminals" not in diagnostic["detail"]
+    assert drain["network"]["fallback_reason"] == "graph_too_large"
+
+
+def test_unverified_over_cap_count_is_unknown(tmp_path):
+    report, _ = _network_run(
+        tmp_path, "no_probe", _parallel_fingers(), {"max_terminals": 3, "max_cells": 1}
+    )
+    drain = _net(report, "D")
+    (diagnostic,) = drain["diagnostics"]
+    assert diagnostic["detail"] == {
+        "terminals": 6,
+        "max_terminals": 3,
+        "raw_terminals": 6,
+        "adjusted_terminals": None,
+    }
     assert drain["network"]["fallback_reason"] == "graph_too_large"
 
 
@@ -327,21 +348,22 @@ def test_isolated_device_face_keeps_null_pairs_and_the_legacy_star(tmp_path):
     )
 
 
-def test_a_card_on_separate_conductors_is_not_grouped(tmp_path):
+@pytest.mark.parametrize("cap", [1, 2])
+def test_a_card_on_separate_conductors_is_not_grouped(tmp_path, cap):
     """Both contacts share a card with the pin's contact but reach separate
     conductors: merging them would tie the islands, so the card keeps its
     contacts and the net its raw count."""
     report, path = _network_run(
-        tmp_path, "islands", _isolated_source_islands(), {"max_terminals": 2}
+        tmp_path, "islands", _isolated_source_islands(), {"max_terminals": cap}
     )
     source = _net(report, "S")
     assert source["diagnostics"] == [
         {
             "code": "graph_too_large",
-            "message": "3 terminals exceed the 2 cap",
+            "message": f"3 terminals exceed the {cap} cap",
             "detail": {
                 "terminals": 3,
-                "max_terminals": 2,
+                "max_terminals": cap,
                 "raw_terminals": 3,
                 "adjusted_terminals": 3,
             },
@@ -378,10 +400,7 @@ def test_group_owned_ports_counts_each_card_once():
         (7, 2, "device@0.2500,0.0500"),
     )
     assert grouping.ports[0].patches == (near.patches + far.patches)
-    assert grouping.cards == (
-        ("device@0.0500,0.0500", (near, far)),
-        ("device@0.2500,0.0500", (lone,)),
-    )
+    assert grouping.cards == (("device@0.0500,0.0500", (near, far)),)
     assert (grouping.raw_terminals, grouping.adjusted_terminals) == (5, 4)
 
 

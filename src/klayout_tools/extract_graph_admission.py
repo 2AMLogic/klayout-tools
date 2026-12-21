@@ -9,13 +9,12 @@ contacted parallel-finger net is refused before the card-terminal grouping
 that ``klt pex --resistance-network`` applies at emission (issue #9965) can
 reduce it.
 
-Over the cap, :func:`group_owned_ports` counts the contacts one extracted
-card terminal owns once and builds them as one port, the way a deck with
+Over the cap, :func:`group_owned_ports` builds the contacts and faces owned
+by one extracted card terminal as one port, the way a deck with
 diffusion contacts builds a device face: an equipotential reaching the
 conductor through several patches. Unowned landings and pins keep counting
-individually. The grouping is safe only when every contact has exactly one
-owner and each owner's contacts reach one conductor; otherwise every raw
-port is kept and the builder's cap applies to the raw count.
+individually. A contested port prevents grouping. A card whose ports
+reach separate conductors retains those individual ports.
 :func:`build_admitted_graph` runs the whole admission and names both counts
 on a terminal-cap refusal.
 """
@@ -45,8 +44,8 @@ class PortGrouping:
     """One net's ports with each card terminal's contacts counted once.
 
     ``owners`` is the card ownership of every owned port, or ``None`` when a
-    contact has several owners and nothing was grouped. ``cards`` maps each
-    merged port to the contacts it stands for."""
+    safe grouping cannot be verified. ``cards`` maps each merged port to
+    its original contacts and faces."""
 
     ports: tuple[PortInput, ...]
     owners: tuple[PortOwner, ...] | None
@@ -84,14 +83,13 @@ def _card_port(members: Sequence[PortInput]) -> PortInput:
             patch[1].right,
         ),
     )
-    return PortInput(f"device@{first.name.removeprefix('via@')}", tuple(patches))
+    return PortInput(first.name.replace("via@", "device@", 1), tuple(patches))
 
 
 def group_owned_ports(
     ports: Sequence[PortInput], owners: Sequence[PortOwner]
 ) -> PortGrouping:
-    """``ports`` with every contact that one card terminal alone owns merged
-    onto that terminal's port.
+    """Combine contacts and faces owned by the same card terminal.
 
     A port with several owners leaves every port ungrouped. A card whose
     port name an existing port (a device-body edge) already has keeps its
@@ -100,15 +98,15 @@ def group_owned_ports(
     if claimed is None:
         return PortGrouping(tuple(ports), None, len(ports), ())
     by_name = {port.name: port for port in ports}
-    contacts: dict[_Card, list[PortInput]] = {}
+    by_card: dict[_Card, list[PortInput]] = {}
     for name, card in sorted(claimed.items()):
         if name in by_name:
-            contacts.setdefault(card, []).append(by_name[name])
+            by_card.setdefault(card, []).append(by_name[name])
     merged: list[tuple[PortInput, tuple[PortInput, ...]]] = []
     card_owners: list[PortOwner] = []
-    for card, members in sorted(contacts.items()):
+    for card, members in sorted(by_card.items()):
         port = _card_port(members)
-        if port.name in by_name:
+        if port.name in by_name and claimed.get(port.name) != card:
             card_owners.extend((*card, member.name) for member in members)
             continue
         merged.append((port, tuple(members)))
@@ -126,7 +124,7 @@ def group_owned_ports(
         ),
         tuple(card_owners),
         len(ports),
-        tuple((port.name, members) for port, members in merged),
+        tuple((port.name, members) for port, members in merged if len(members) > 1),
     )
 
 
@@ -168,6 +166,12 @@ def split_card_ports(graph: ResistanceGraph, grouping: PortGrouping) -> PortGrou
         for name, node in node_of.items()
         if name in cards and len(reached[node]) > 1
     }
+    # A merged node with one unattached patch can otherwise hide an isolated port.
+    split.update(
+        d.detail["port"]
+        for d in graph.diagnostics
+        if d.code == "unattached_port" and d.detail.get("port") in cards
+    )
     if not split:
         return grouping
     owners: list[PortOwner] = []
@@ -216,7 +220,7 @@ def build_admitted_graph(
     caps: Mapping[str, int] | None,
 ) -> tuple[ResistanceGraph, PortGrouping | None]:
     """One net's graph, built from the ownership-grouped ports when the raw
-    port count is over the terminal cap and a card owns a contact.
+    port count is over the terminal cap and a card owns a contact or face.
 
     Returns the graph and the grouping it was built from, or ``None`` for
     the grouping when the raw ports were admitted unexamined."""
@@ -231,12 +235,24 @@ def build_admitted_graph(
     if not owners or len(ports) <= max_terminals:
         return build(ports), None
     grouping = group_owned_ports(ports, owners)
-    graph = build(grouping.ports)
-    if graph.status == "ok":
-        unsplit = split_card_ports(graph, grouping)
-        if unsplit is not grouping:
-            grouping = unsplit
-            graph = build(grouping.ports)
+    if grouping.cards and len(grouping.ports) > max_terminals:
+        # Only the proposed ties need named terminals for the connectivity
+        # check. Keep every other port as an internal node, with its patches
+        # intact. All four caps apply and this graph never reaches the solver.
+        tied = {name for name, _ in grouping.cards}
+        probe = build([replace(p, terminal=p.name in tied) for p in grouping.ports])
+        if probe.status == "ok":
+            grouping = split_card_ports(probe, grouping)
+        else:
+            grouping = PortGrouping(tuple(ports), None, len(ports), ())
+        graph = build(grouping.ports)
+    else:
+        graph = build(grouping.ports)
+        if graph.status == "ok":
+            verified = split_card_ports(graph, grouping)
+            if verified is not grouping:
+                grouping = verified
+                graph = build(grouping.ports)
     if graph.status != "ok":
         graph = replace(
             graph,

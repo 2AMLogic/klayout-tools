@@ -24,19 +24,28 @@ def _pair_ownership_mismatch(owners: Sequence[PortOwner]) -> bool:
     return len(claims) > len(claimed_terminals) or len(claims) > len(claimed_ports)
 
 
+def _grouped_terminal_mismatch(
+    terminals: Sequence[str], device_count: int, external_pins: int
+) -> bool:
+    """Grouping must preserve each external pin and both endpoints of a scalar."""
+    if external_pins != sum(name.startswith("pin:") for name in terminals):
+        return True
+    return len(terminals) == 2 and device_count + external_pins != 2
+
+
 def _with_selected_resistance(
-    report: dict[str, Any], *, pair_ownership_mismatch: bool = False
+    report: dict[str, Any], *, terminal_mismatch: bool = False
 ) -> dict[str, Any]:
     """Select a solved pair whose ownership permits two distinct endpoints (#2983)."""
     terminals = report["terminals"]
     pair = report["pair_resistance_ohm"]
     selected: float | None = None
-    if report["status"] != "ok":
+    if terminal_mismatch and report["status"] in ("ok", "skipped"):
+        reason = "terminal_mismatch"
+    elif report["status"] != "ok":
         reason = f"graph_status_{report['status']}"
     elif len(terminals) != 2:
         reason = "terminal_count_not_two"
-    elif pair_ownership_mismatch:
-        reason = "terminal_mismatch"
     else:
         selected = pair[0][1]
         reason = (

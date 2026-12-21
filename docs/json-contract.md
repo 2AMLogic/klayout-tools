@@ -620,7 +620,8 @@ Issue #5747 likewise adds `fallback_reason` (`string | null`) to each
 `null` when `resistance_source` is `graph`, otherwise the reason the legacy
 scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
 `resistance_source_reason`). `terminal_mismatch` covers a two-port scalar
-candidate whose ports have the same owner or conflicting ownership. The
+candidate whose ports have the same owner or conflicting ownership. It also
+covers a grouped graph that cannot represent an external pin. The
 field is opt-in and the `schema_version` stays the same.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
@@ -637,9 +638,9 @@ Issue #10135 likewise adds `diagnostics` to each
 consumer reads which cap a `graph_too_large` net hit and, for the terminal
 cap, how many ports the net has before and after card-terminal ownership
 grouping (`detail.raw_terminals`, `detail.adjusted_terminals` -- the latter
-`null` when conflicting card owners leave the count unknown; both keys appear
-on the `klt extract` diagnostic exactly when a one-sided contact on the net is
-owned by an extracted MOS card terminal). `fallback_reason` and `network`
+`null` when ownership or connectivity cannot be verified). Both counts appear
+on the terminal-cap diagnostic when an extracted card terminal claims at least
+one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
 
@@ -4252,7 +4253,7 @@ Each entry also carries `diagnostics` (issue #10135), the extract report's
 per-net `resistance_graph.diagnostics` verbatim with their structured
 `detail`: a `graph_too_large` net names there the cap it hit and, for the
 terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
-conflicting card owners leave the adjusted count unknown), and
+ownership or connectivity cannot be verified), and
 `terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or
