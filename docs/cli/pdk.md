@@ -1606,6 +1606,7 @@ directly, for every corner the resolved variant ships at once.
 ```
 $ klt pdk corners --pdk gf180mcuD
 pdk: gf180mcuD
+status: ok
 model_lib: /usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice
 
 corner    complete  families
@@ -1622,6 +1623,7 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
   "schema_version": 1,
   "pdk": "gf180mcuD",
   "root": "/usr/share/pdk",
+  "status": "ok",
   "resolved_via": "curated family-prefix grouping (mos/bjt/diode/resistor/mim_cap/mos_cap) + live scan of sm141064.ngspice",
   "model_lib": "/usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice",
   "corner_names": ["typical", "ff", "ss", "fs", "sf"],
@@ -1666,25 +1668,45 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`). |
 | `pdk` | string | Resolved variant name (same resolution as `find`/`cells`/`macros`). |
 | `root` | string | Absolute install root. |
-| `resolved_via` | string | How the corner/family grouping was obtained — see "Design choice" below. Always explains an empty `corners` list too (unsupported PDK family, no `ngspice` asset, or the expected model deck filename is missing). |
-| `model_lib` | string \| null | Absolute path to the golden model deck the corners were scanned from, or `null` when nothing resolved. |
+| `status` | `"ok"` \| `"unsupported"` \| `"no_model_deck"` | Which kind of answer this is — see "[`status`: telling the empty answers apart](#status-telling-the-empty-answers-apart)" below. Additive (issue #10180); the exit status is `0` for all three. |
+| `resolved_via` | string | How the corner/family grouping was obtained — see "Design choice" below. Always explains an empty `corners` list too, in prose (unsupported PDK family, no `ngspice` asset, or the expected model deck filename is missing); `status` is the machine-readable form. |
+| `model_lib` | string \| null | Absolute path to the golden model deck the corners were scanned from. `null` when nothing resolved, and for `ihp-sg13g2`, which keeps one deck per device family — each section entry names its own (`corners[].sections[].model_lib`). |
 | `corner_names` | array of string | The available top-level corner names, in the order they were scanned. |
 | `corners` | array | One entry per corner (see below). |
 | `corners[].corner` | string | The corner name. |
-| `corners[].sections` | array of `{family, section, skew}` | One entry per curated device family for this PDK — see "Which families are curated" below. Deliberately kept structurally consistent with `docs/design/pdk-device-corner-metadata-spike.md` section 2.2's proposed `{family, section}` shape; `skew` is an additive field. |
-| `corners[].sections[].family` | string | The curated device-family token (`mos`, `bjt`, `diode`, `resistor`, `mim_cap`, `mos_cap` for gf180mcu; `mos`, `resistor_cap` for sky130 — see below). |
-| `corners[].sections[].section` | string \| null | The section name this family actually resolves to for this corner, or `null` when the PDK ships no section for this family at this corner at all (unlisted). |
-| `corners[].sections[].skew` | `"typical"` \| `"skewed"` \| `"param"` \| null | `"skewed"` — the section differs from the family's typical section by which underlying model it includes. `"param"` — the section includes the *same* underlying model as typical, but overrides it with different `.param` values. `"typical"` — the section is the typical section itself, or (at a non-typical corner) resolves right back to an unchanged copy of it. `null` alongside `section: null`. |
+| `corners[].sections` | array of `{family, section, skew}` | One entry per curated device family for this PDK — see "Which families are curated" below. Deliberately kept structurally consistent with `docs/design/pdk-device-corner-metadata-spike.md` section 2.2's proposed `{family, section}` shape; `skew` is an additive field, and so is `model_lib` on `ihp-sg13g2`. |
+| `corners[].sections[].family` | string | The curated device-family token (`mos`, `bjt`, `diode`, `resistor`, `mim_cap`, `mos_cap` for gf180mcu; `mos`, `resistor_cap` for sky130; `mos_lv`, `mos_hv`, `resistor`, `mim_cap`, `bjt`, `diode` for sg13g2 — see below). |
+| `corners[].sections[].section` | string \| null | The section name this family actually resolves to for this corner, or `null` when the PDK ships no section for this family at this corner at all (unlisted) — on sg13g2, when the family's own deck does not declare this corner's name, so selecting it binds nothing for the family. |
+| `corners[].sections[].skew` | `"typical"` \| `"skewed"` \| `"param"` \| null | `"skewed"` — the section differs from the family's typical section by which underlying model it includes. `"param"` — the section includes the *same* underlying model as typical, but overrides it with different `.param` values. `"typical"` — the section is the typical section itself, or (at a non-typical corner) resolves right back to an unchanged copy of it. `null` alongside `section: null`; on sg13g2 also for a named section whose deck has no typical section to compare it with. |
+| `corners[].sections[].model_lib` | string \| null | **`ihp-sg13g2` only** (issue #10180). Absolute path to the installed corner deck this family's sections are read from — the file to name in `.lib '<model_lib>' <section>`. Present on every entry, including one with `section: null` (the deck to pick this family's section from); `null` when the install lacks that family's deck. Absent for gf180mcu and sky130, whose single deck is the top-level `model_lib`. |
 | `corners[].family_count` | integer | `len(sections)`. |
-| `corners[].complete` | boolean | **The acceptance-critical field.** `false` when, at a non-typical corner, one or more families are either unlisted (`section: null`) or present but never actually moved off typical (`skew: "typical"`) — both are the same silent-typical bug, one by omission and one by an unmoved section. `true` at the typical corner requires only that every family have a section (every family reporting `"typical"` there is correct, not a gap). |
+| `corners[].complete` | boolean | **The acceptance-critical field.** `false` when, at a non-typical corner, one or more families are either unlisted (`section: null`) or present but never actually moved off typical (`skew: "typical"`) — both are the same silent-typical bug, one by omission and one by an unmoved section. A section that could not be classified (`skew: null`) has not been shown to move, so it is `false` too. `true` at the typical corner requires only that every family have a section (every family reporting `"typical"` there is correct, not a gap). |
+
+### `status`: telling the empty answers apart
+
+An empty `corners` list exits `0` whatever the reason, so a caller that
+checks only the exit status cannot tell "this PDK declares no corners" from
+"this command cannot answer for this PDK" (issue #10180). `status` says
+which, and is present on every report:
+
+| `status` | Meaning | `corners` |
+| -------- | ------- | --------- |
+| `"ok"` | The PDK family has a supported grouping and its installed model deck was scanned. | What the deck declares. `[]` only when the deck declares no corner section at all — a real answer about the install. |
+| `"unsupported"` | The variant resolved, but its PDK family has no supported corner grouping (see "Which families are curated"). | Always `[]`, and **not** an answer about the PDK: read its model libraries directly. |
+| `"no_model_deck"` | The family is supported, but the install has no `ngspice` asset directory or none of the expected model decks, so there was nothing to scan. | Always `[]`; the install is incomplete for simulation. |
+
+`resolved_via` gives the same reason in prose (which family, which deck
+filename was expected, and where).
 
 ### Which families are curated
 
-`klt pdk corners` recognises two PDK families by variant-name prefix
-(`sky130A` → `sky130`, `gf180mcuC` → `gf180mcu`) and returns an **empty**
-`corners`/`corner_names` result (not an error — `resolved_via` explains why)
-for anything else, or for a recognised family whose variant ships no
-`ngspice` asset directory or no golden model deck at the expected filename:
+`klt pdk corners` recognises three PDK families by variant name
+(`sky130A` → `sky130`, `gf180mcuC` → `gf180mcu`, `ihp-sg13g2` → `sg13g2`)
+and returns an **empty** `corners`/`corner_names` result (not an error —
+`status` says which kind and `resolved_via` explains why) for anything else
+(`status: "unsupported"`), or for a recognised family whose variant ships no
+`ngspice` asset directory or no model deck at the expected filename
+(`status: "no_model_deck"`):
 
 - **gf180mcu** (`sm141064.ngspice`) — six families, matching
   `docs/design/pdk-device-corner-metadata-spike.md` section 2.1's
@@ -1704,6 +1726,72 @@ for anything else, or for a recognised family whose variant ships no
   cross-product (`sf_ll`, ...), mismatch (`*_mm`), and Monte-Carlo (`mc`)
   variants — a block using neither the `corners/` nor `r+c/` include
   convention (`mc`) reports both families as `section: null`.
+- **sg13g2** (`ihp-sg13g2`; `libs.tech/ngspice/models/corner*.lib`) — six
+  families, each with a corner deck of its own: `mos_lv` (`cornerMOSlv.lib`),
+  `mos_hv` (`cornerMOShv.lib`, which also carries the HV varicap),
+  `resistor` (`cornerRES.lib`), `mim_cap` (`cornerCAP.lib`), `bjt`
+  (`cornerHBT.lib`) and `diode` (`cornerDIO.lib`). See the next section for
+  how a corner reads when the decks are separate.
+
+### One corner deck per device family (`ihp-sg13g2`)
+
+sky130 and gf180mcu put every family's sections in one deck. IHP-Open-PDK's
+SG13G2 does not: a section name only means something together with the deck
+it is read from. Both MOS decks declare `mos_ss`; `cornerRES.lib` declares
+`res_bcs`/`res_wcs` and no `mos_*` section at all. So here a **corner is one
+section name**, and `corner_names` lists every distinct name the installed
+decks declare, in deck order — family-specific names such as `res_bcs`
+included. Each corner's `sections` list shows which families that name binds
+and which it leaves unselected:
+
+```json
+{
+  "corner": "mos_ss",
+  "sections": [
+    { "family": "mos_lv", "section": "mos_ss", "skew": "param",
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerMOSlv.lib" },
+    { "family": "mos_hv", "section": "mos_ss", "skew": "param",
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerMOShv.lib" },
+    { "family": "resistor", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerRES.lib" },
+    { "family": "mim_cap", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerCAP.lib" },
+    { "family": "bjt", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerHBT.lib" },
+    { "family": "diode", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerDIO.lib" }
+  ],
+  "family_count": 6,
+  "complete": false
+}
+```
+
+Reading it:
+
+- **Bound, moved off typical** — `mos_lv` and `mos_hv` (`skew: "param"`).
+  The two are selected separately, one `.lib '<model_lib>' mos_ss` each.
+- **Bound to the typical model** — `skew: "typical"`: what `mos_lv` and
+  `mos_hv` report at `mos_tt`, and what a non-typical name reports if its
+  section restates the typical one.
+- **No section selected** — `section: null`: `mos_ss` supplies no resistor,
+  capacitor, HBT or diode binding. `model_lib` still names the deck to pick
+  that family's section from (`res_typ`, `res_bcs`, `res_wcs`, ...).
+
+On IHP-Open-PDK v0.3.0 no section name is declared by all six decks, so every
+corner reports `complete: false`, the typical ones included: a full process
+corner is always composed from one section per deck, and `complete` says no
+single name does it for you. Which `res_*`/`cap_*`/`hbt_*` section belongs
+with `mos_ss` is a design decision the decks do not state, so `klt pdk
+corners` does not pair them.
+
+`<section>_mismatch` and `<section>_stat` are model variants of a corner
+(per-instance mismatch, global process statistics), not other corners. Each
+is compared with the same variant of the family's typical section —
+`mos_ss_mismatch` with `mos_tt_mismatch` — so `mos_tt_mismatch` reports
+`"typical"` rather than `"skewed"` for having swapped in the mismatch model.
+The typical section per family (`mos_tt`, `res_typ`, `cap_typ`, `hbt_typ`,
+`dio_tt`), the deck filenames and those two suffixes are the curated part,
+checked against v0.3.0; every other name is read from the install.
 
 ### Design choice: curated grouping + live scan (issue #538)
 
@@ -1713,7 +1801,8 @@ convention a shipped file does not state as data, and recommends owning that
 grouping in a curated, per-release table rather than guessing it from a
 naming pattern at call time. `klt pdk corners` follows that recommendation
 for the grouping — see `_GF180MCU_FAMILY_PREFIXES` /
-`_SKY130_INCLUDE_FAMILIES` in `src/klayout_tools/pdk.py` — but does not
+`_SKY130_INCLUDE_FAMILIES` in `src/klayout_tools/pdk.py` and `_FAMILY_DECKS`
+in `src/klayout_tools/pdk_corners_sg13g2.py` — but does not
 go as far as the spike's full "hand-curated, version-pinned table" for the
 *skew classification*: whether a given, curated-grouping-resolved section
 actually differs from its family's typical section is derived by comparing
@@ -2577,8 +2666,9 @@ behavior) for hard-macro IP libraries. `list_corners(variant=None,
 root=None)` also follows the same shape and raises `PdkNotFoundError` when no
 PDK install resolves at all — but an *unsupported* PDK family, or a
 recognised one missing its `ngspice` asset or golden model deck, returns an
-empty `corners`/`corner_names` result rather than raising (see "Which
-families are curated" above). `em_limits(variant=None, root=None)` also
+empty `corners`/`corner_names` result rather than raising, with `status`
+naming which (see "`status`: telling the empty answers apart" above).
+`em_limits(variant=None, root=None)` also
 follows the same shape and raises `PdkNotFoundError` when no PDK install
 resolves at all — a variant shipping no `libs_ref` asset, or one whose
 libraries ship no `techlef/` directory at all, returns an empty
@@ -2643,7 +2733,7 @@ at `resolve_pdk_dbu`.
 
 | Exit code | Meaning |
 | --------- | ------- |
-| `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0`; `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
+| `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0` (its `status` field says which); `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
 | `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above) — **or** `asap7-models` could not publish a root whose every model matches its pin (a model could not be fetched, or the fetched bytes are not the pinned model; see "`klt pdk asap7-models`" above). Actionable error on stderr; stdout empty. |
 | `2` | Usage error (bad `--format`, `klt pdk` with no subcommand, or `asap7-models --from` with a URL base that is not `https://`, `http://` or `file://`) — from argparse, or the same code for the `--from` check. |
 | `3` | `cells --supply <volts>` ran fine, but no library is compatible with the stated supply (see "Compatibility verdict" above). |
