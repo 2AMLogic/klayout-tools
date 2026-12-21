@@ -401,11 +401,16 @@ def drc_rerun_result(
     (a provenance scalar the fresh side does not carry) -- auditable, and
     neither ``status`` nor the exit code reflects it. Between two post-#5660
     reports (or two curated ones) the flag is compared as before."""
+    effective_options = ("provenance", "deck", "options_effective")
+    # Reports predating the option echo have no observations to compare.
     return rerun_result_for(
         "drc",
         report_path,
         committed=committed,
         fresh=fresh,
+        extra_exclude=(effective_options,)
+        if get_path(committed, effective_options) is None
+        else (),
         fresh_view_exclude=(
             _MISMATCH_PATH if _mismatch_redefined(committed, fresh) else ()
         ),

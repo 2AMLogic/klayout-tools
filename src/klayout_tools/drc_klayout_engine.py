@@ -35,6 +35,7 @@ from ._layout import load_layout, select_top_cells
 from .coverage import coverage_rollup, rollup_status
 from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files as _deck_script_files
+from .drc_gf180_options import gf180_effective_options
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES as _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
 )
@@ -386,6 +387,8 @@ def run_drc_klayout_engine(
                 klayout_binary=klayout_binary,
             )
             _with_deck_tree(provenance, deck_file, native_deck)
+            if effective := gf180_effective_options(deck_file, completed.stdout):
+                provenance["deck"]["options_effective"] = effective
             _warn_binary_mismatch(provenance)
             fields["provenance"] = provenance
 
