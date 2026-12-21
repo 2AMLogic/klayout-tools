@@ -251,13 +251,15 @@ def test_grouped_net_with_ambiguous_pin_keeps_star(tmp_path):
 
 
 def test_grouped_graph_cap_and_scalar_override_coverage(tmp_path):
+    # Four card, pin and landing terminals keep D over a cap of three; the
+    # three-terminal S groups under it (#10135).
     report, _ = _run_pex_trunk(
         tmp_path,
         "override",
         _parallel_fingers(),
         resistance_graph=True,
         resistance_network=True,
-        resistance_graph_caps={"max_terminals": 5},
+        resistance_graph_caps={"max_terminals": 3},
         mom_rlc_net="G",
         mom_rlc_resistance_ohm=250.0,
     )

@@ -383,6 +383,7 @@
         "klayout_tools.extract_finfet",
         "klayout_tools.extract_flavour",
         "klayout_tools.extract_fragment_resistance",
+        "klayout_tools.extract_graph_admission",
         "klayout_tools.extract_graph_mos",
         "klayout_tools.extract_graph_ports",
         "klayout_tools.extract_mom_crosscheck",

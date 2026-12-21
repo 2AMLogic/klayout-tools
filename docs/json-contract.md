@@ -630,6 +630,18 @@ omitted), and absent otherwise -- so an existing graph-enabled envelope is
 unchanged. `klt extract` adds no field for the caps: its per-net
 `graph_too_large` diagnostic names the cap that was exceeded and the value
 applied. No `schema_version` bump.
+Issue #10135 likewise adds `diagnostics` to each
+`extraction.resistance_graph.nets[]` entry of `klt pex --resistance-graph`:
+`klt extract`'s per-net `resistance_graph.diagnostics` verbatim
+(`[{code, message, detail}]`, `[]` for a graph that produced none), so a
+consumer reads which cap a `graph_too_large` net hit and, for the terminal
+cap, how many ports the net has before and after card-terminal ownership
+grouping (`detail.raw_terminals`, `detail.adjusted_terminals` -- the latter
+`null` when conflicting card owners leave the count unknown; both keys appear
+on the `klt extract` diagnostic exactly when a one-sided contact on the net is
+owned by an extracted MOS card terminal). `fallback_reason` and `network`
+keep their fields and meaning. Present only with the graph flag; no
+`schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -4236,6 +4248,12 @@ copied verbatim from `klt extract`'s per-net `resistance_graph`.
 calculation stopped. A skipped net with one terminal retains that name.
 An unsupported solve can retain both terminal names, while a graph that
 failed before terminal discovery has an empty list.
+Each entry also carries `diagnostics` (issue #10135), the extract report's
+per-net `resistance_graph.diagnostics` verbatim with their structured
+`detail`: a `graph_too_large` net names there the cap it hit and, for the
+terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when
+conflicting card owners leave the adjusted count unknown), and
+`terminals_disconnected` surfaces the same way.
 `pair_resistance_ohm` is the symmetric effective-resistance matrix. A
 solved matrix uses `null` for a disconnected pair. A `skipped` or
 `unsupported` net has an empty matrix (`[]`). This closes an honesty gap in the
