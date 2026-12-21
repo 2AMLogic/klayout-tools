@@ -28,9 +28,11 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install as _make_install
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from helpers.subprocess_fakes import _stub_subprocess_run
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
-from klayout_tools import sim, sim_mc_frozen_stat, sim_mismatch_declarations
+from klayout_tools import pdk, sim, sim_mc_frozen_stat, sim_mismatch_declarations
 from klayout_tools.sim_model_paths import resolve_lib_ref
 from test_sim import _write_request
 
@@ -332,6 +334,93 @@ def test_a_well_formed_dry_run_still_has_no_diagnostics(tmp_path, monkeypatch):
     report = sim.run_sim(_mc_request(tmp_path, stat=WELL_FORMED_STAT), dry_run=True)
 
     assert "diagnostics" not in report
+
+
+# --------------------------------------------------------------------------- #
+# PDK discovery does not grow with monte_carlo.n (issue #10187)
+# --------------------------------------------------------------------------- #
+
+
+def _sampled_points(samples, sections):
+    """``samples`` Monte Carlo points per process bundle drawing ``sections``."""
+    bundle = {"name": "mos", "sections": sections}
+    (point,) = sim.expand_corners({"process": [bundle]}, [])
+    return sim._expand_monte_carlo(
+        [point], {"n": samples, "seed": 1, "vary": "mismatch"}
+    )[0]
+
+
+@pytest.mark.parametrize("samples", [1, 4, 40])
+def test_library_sections_resolves_each_distinct_ref_once(samples):
+    points = _sampled_points(
+        samples,
+        [
+            {"lib": "corner.lib", "section": "typ_stat"},
+            {"lib": "corner.lib", "section": "typ"},
+            {"lib": "other.lib", "section": "fast_typ_stat"},
+        ],
+    )
+    resolved: list[str] = []
+
+    pairs = sim_mismatch_declarations.library_sections(
+        points, "corner.lib", lambda ref: resolved.append(ref) or ref
+    )
+
+    assert pairs == [
+        ("corner.lib", "typ_stat"),
+        ("corner.lib", "typ"),
+        ("other.lib", "fast_typ_stat"),
+    ]
+    assert resolved == ["corner.lib", "other.lib"]
+
+
+@_STUBBED
+@pytest.mark.usefixtures("pdk_isolation")
+def test_pdk_discovery_stays_constant_as_the_sample_count_grows(tmp_path, monkeypatch):
+    """Resolving the PDK for one request costs the same at 1 sample as at 40:
+    the library walk resolves each declared ref once, and the resolver's PDK
+    branch re-runs discovery on every call. The dry run still plans one unit
+    per sample and carries the same warning."""
+    variant_dir = _make_install(tmp_path / "install", "sg13g2")
+    models_dir = variant_dir / "libs.tech" / "ngspice"
+    (models_dir / "stat.lib").write_text(STAT_LIB)
+    (models_dir / "model.lib").write_text(MODEL_LIB)
+    (models_dir / "corner.lib").write_text(CORNER_LIB)
+    (tmp_path / "body.spice").write_text(BODY)
+    calls: list[tuple] = []
+    original = pdk.find_pdk
+
+    def counting(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pdk, "find_pdk", counting)
+
+    def dry_run(samples):
+        calls.clear()
+        spec = {
+            "netlist": "body.spice",
+            "models": {
+                "pdk": "sg13g2",
+                "pdk_root": str(tmp_path / "install"),
+                "lib": "libs.tech/ngspice/corner.lib",
+            },
+            "corners": {"process": ["typ_stat"]},
+            "monte_carlo": {"n": samples, "seed": 1, "vary": "mismatch"},
+            "analysis": {"kind": "tran", "args": "1n 1u"},
+            "measurements": [
+                {"name": "vpm", "spice": ".meas tran vpm FIND v(m) AT=1u"}
+            ],
+        }
+        report = sim.run_sim(str(_write_request(tmp_path, spec)), dry_run=True)
+
+        assert report["unit_count"] == samples
+        assert [d["code"] for d in report["diagnostics"]] == [CODE]
+        return len(calls)
+
+    counts = {samples: dry_run(samples) for samples in (1, 4, 40)}
+
+    assert len(set(counts.values())) == 1, counts
 
 
 # --------------------------------------------------------------------------- #
