@@ -177,7 +177,7 @@ from .sim_batch_transport import (
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
     _classify_launch_failure,
-    _classify_upload_failure,
+    _read_status,
     _run_checked,
     _verify_launch_limit,
 )
@@ -1196,7 +1196,8 @@ def submit_job(
                 _aws_argv(config, *copy, "--only-show-errors"),
                 _BATCH_INPUTS_TIMEOUT_S,
                 f"aws s3 cp ({len(spec.inputs)} input(s))",
-                classify=_classify_upload_failure,
+                aws_transfer=True,
+                before_retry=sim_batch_observer.admit_dispatch,
                 redact=config.bucket,
             )
         job_json_path = os.path.join(staging, "job.json")
@@ -1211,7 +1212,8 @@ def submit_job(
                 _aws_argv(config, *spec_copy, "--only-show-errors"),
                 _BATCH_AWS_TIMEOUT_S,
                 "aws s3 cp (job.json)",
-                classify=_classify_upload_failure,
+                aws_transfer=True,
+                before_retry=sim_batch_observer.admit_dispatch,
                 redact=config.bucket,
             )
 
@@ -1293,29 +1295,6 @@ def launch_job(
             tally.slept(monotonic() - before)
 
 
-def _read_status(
-    config: BatchConfig,
-    job_id: str,
-    run: remote_transport.CommandRunner,
-) -> dict[str, Any] | None:
-    """One ``aws s3 cp <prefix>/status.json -`` read.
-
-    An absent or unreadable status means keep polling. Only a separate
-    confirmed pending read can authorize a batch-set withdrawal."""
-    argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
-    try:
-        result = run(argv, _BATCH_AWS_TIMEOUT_S)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if result.returncode != 0:
-        return None
-    try:
-        status = json.loads(result.stdout or "")
-    except (TypeError, ValueError):
-        return None
-    return status if isinstance(status, dict) else None
-
-
 def _remote_state_note(config: BatchConfig, job_id: str) -> str:
     """Issue #4721: a one-shot ``status.json`` read appended to a lost
     shard's reason, so the caller can tell whether the remote job reached a
@@ -1375,6 +1354,7 @@ def _submitted_job_config(
             _aws_argv(config, "s3", "cp", uri, "-"),
             _BATCH_AWS_TIMEOUT_S,
             "aws s3 cp (submitted job.json)",
+            aws_transfer=True,
             redact=config.bucket,
         )
         spec = json.loads(result.stdout)
@@ -1383,7 +1363,10 @@ def _submitted_job_config(
         limit = _resolve_max_launch_attempts(spec)
     except (BatchError, ValueError, SimError) as exc:
         # This job still exists. A contract read error must not invite a paid resubmit.
-        raise SimError(f"cannot read launch limit from job {job_id!r}: {exc}") from exc
+        raise SimError(
+            f"cannot read launch limit from job {job_id!r}: {exc}",
+            code=getattr(exc, "code", None),
+        ) from exc
     return replace(config, max_launch_attempts=limit)
 
 
@@ -1540,6 +1523,7 @@ def collect_outputs(
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
+        aws_transfer=True,
         redact=config.bucket,
     )
     return local_dir
@@ -2586,6 +2570,7 @@ def _run_batch_job(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )
     sim_batch_receipt.bind_allocation_record(config, job_id, receipt_path, shard_record)
+    attach_target = shard_record[0].path if shard_record is not None else job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         if not job_exists(config, job_id, runner=runner):
@@ -2629,6 +2614,7 @@ def _run_batch_job(
 
         return _poll_and_collect(
             config=submitted,
+            attach_target=attach_target,
             job_id=job_id,
             corner_points=corner_points,
             keep_artifacts=keep_artifacts,
@@ -2698,6 +2684,7 @@ def _run_batch_job(
     _write_batch_receipt(receipt_path, receipt)
     return _poll_and_collect(
         config=config,
+        attach_target=attach_target,
         job_id=job_id,
         corner_points=corner_points,
         keep_artifacts=keep_artifacts,
@@ -2722,6 +2709,7 @@ def _poll_and_collect(
     *,
     config: BatchConfig,
     job_id: str,
+    attach_target: str,
     corner_points: list[CornerPoint],
     keep_artifacts: bool,
     artifacts_dir: str,
@@ -2811,7 +2799,10 @@ def _poll_and_collect(
         return failed_corners, None, {**environment, **identity}
 
     with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-        collect_outputs(config, job_id, collected, runner=runner)
+        with sim_batch_transport.collecting_outputs(
+            job_id, status.get("state"), attach_target
+        ):
+            collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
         check_runner_option_echoes(request, report)

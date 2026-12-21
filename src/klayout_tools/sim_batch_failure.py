@@ -19,6 +19,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_observer import current_job_observer
+from .sim_batch_transport import TransientCredentialError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -134,7 +135,11 @@ def _poll_status_reader(
     from .sim_batch import _read_status
 
     def read_status() -> dict[str, Any] | None:
-        return _read_status(config, job_id, run)
+        try:
+            return _read_status(config, job_id, run)
+        except TransientCredentialError:
+            # The existing polling clock owns the wait and interruption budget.
+            return None
 
     if failed_receipt_path is None:
         return read_status

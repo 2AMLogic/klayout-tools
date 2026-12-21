@@ -278,6 +278,7 @@ def run_split(
                 prelaunch=config.feature_diagnostic,
                 policy=request,
                 capacity_wait=observed,
+                shard_map=manifest.path,
             )
             refusal.observe(index, report)
             manifest.mark(index, "collected")
@@ -444,7 +445,12 @@ def _attach_shard(
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
         report = sim_decks_collect.collect(
-            submitted, job_id, worker, outdir=outdir, policy=policy
+            submitted,
+            job_id,
+            worker,
+            outdir=outdir,
+            policy=policy,
+            shard_map=manifest.path,
         )
     except sim_batch.BatchError as exc:
         if exc.code != BATCH_JOB_CANCELLED_CODE:

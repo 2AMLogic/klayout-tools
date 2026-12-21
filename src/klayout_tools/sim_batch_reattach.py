@@ -17,7 +17,10 @@ from .sim_batch_contract import (
     BatchJobInterrupted,
 )
 from .sim_batch_runner_version import newly_launched_version_refusal
-from .sim_batch_transport import BATCH_LAUNCH_CREDENTIALS_CODE
+from .sim_batch_transport import (
+    BATCH_COLLECT_CREDENTIALS_CODE,
+    BATCH_LAUNCH_CREDENTIALS_CODE,
+)
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -223,7 +226,7 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
+        if exc.code in {BATCH_LAUNCH_CREDENTIALS_CODE, BATCH_COLLECT_CREDENTIALS_CODE}:
             raise
         print(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc}); "
