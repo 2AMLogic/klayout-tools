@@ -97,8 +97,8 @@ def test_absolute_include_is_rewritten_to_a_job_relative_name(tmp_path):
 
 def test_include_closure_recurses(tmp_path):
     """The issue's wording is "recursively" -- an included file's own
-    includes must be staged too, resolved relative to *that* file's
-    directory (ngspice's own rule), not the top netlist's."""
+    includes must be staged too, by ngspice's search order (the only
+    candidate here sits beside *that* file), not the top netlist's."""
     _write(tmp_path / "sub", "leaf.spice", ".subckt leaf a b\n.ends\n")
     _write(
         tmp_path / "sub",

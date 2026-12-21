@@ -1596,12 +1596,31 @@ What differs from `remote` is *who acquires the machine*:
 relative `.include`/`.inc` target in the netlist body (e.g. a testbench's
 `.include "dut.spice"`) resolves against the **netlist's own directory**, not
 the invoking cwd and not the per-corner artifact directory ngspice runs in
-(ngspice resolves a relative include against the including file's directory;
+(for the body's own directive, ngspice resolves a relative include against
+the including file's directory -- a nested one searches further, see below;
 verified on ngspice 42 and 46, also with a relative `-o`). Off-host backends
 stage and rewrite the same closure, so one committed testbench behaves the
 same on `local` and `batch`. An include that cannot be found yields a
 `missing_include` diagnostic naming the file, not only per-measurement
 "no value" errors.
+
+**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
+A relative `.include`/`.inc` inside an *included* file is resolved the way
+ngspice 46 and 47 load it: the engine keeps the directory of every file it
+has read so far -- the top-level deck's first, then each included file's as
+its directive is met, in the deck's textual order -- and tries the working
+directory, then those directories in that order, loading the first file that
+exists. The carrying file's own directory is one of them, not a priority: a
+copy beside the netlist, or in a directory an earlier sibling include
+brought, beats the copy beside the carrying file, and a name that exists
+only there is found. `klt sim` runs the engine with its working directory and
+its top-level deck (the generated corner deck) in a per-corner artifact
+directory that holds no netlist file, so for a request netlist the search
+starts at the netlist's own directory. The off-host stager, the
+`monte_carlo.instances` gated copy and the report's
+`environment.netlist_closure` walk the closure in the same read order and
+resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
+request load the same files.
 
 **PDK-root includes resolve on the runner.** A `.include` in the
 netlist body that resolves under the forwarded `models.pdk_root` is **not**
@@ -12134,7 +12153,12 @@ hand-written netlist wrapper:
 (subcircuit) instance names** of the request netlist. An instance is
 randomised when it matches `include` (or `include` is empty) and does not match
 `exclude`. At least one list must be non-empty. The netlist you wrote is not
-modified; a gated copy runs.
+modified; a gated copy runs. The copy is written to a scratch directory, so
+every relative `.include` of its closure is re-pointed at the file ngspice
+loads for it, by the search order under "A nested relative include follows
+ngspice's search order" ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)):
+the gated run reads the same files as an ungated one. A relative target in
+the closure that resolves nowhere is refused before any corner runs.
 
 How every other `X` instance has its mismatch switched off depends on the PDK,
 because the PDKs differ structurally:

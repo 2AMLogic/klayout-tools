@@ -348,6 +348,8 @@ from .sim_monte_carlo_rollup import (
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
+from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
+from .sim_netlist_includes import absolutize_closure as _absolutize_closure
 from .sim_netlist_includes import (
     absolutize_relative_include as _absolutize_relative_include,
 )
@@ -4104,9 +4106,9 @@ def _maybe_gate_instances(
     :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported, before any corner is dispatched."""
-    import atexit
-
+    anything unsupported, before any corner is dispatched. The copy's
+    ``.include`` closure is re-pointed the way ngspice loads it, so the
+    gated run reads the files the ungated run does (#10229)."""
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
     if backend in OFFHOST_BACKENDS or explicit_points:
@@ -4144,15 +4146,13 @@ def _maybe_gate_instances(
         )
     except (sim_mismatch_gate.GateError, OSError) as exc:
         raise SimError(str(exc)) from exc
-    base = os.path.dirname(os.path.abspath(netlist_path))
-    gated = "\n".join(
-        _absolutize_relative_include(line, base) for line in gated.split("\n")
-    )
-    work_dir = _tmp_work_dir()
-    atexit.register(_cleanup_dir, work_dir)
-    gated_path = os.path.join(work_dir, "netlist.mismatch-gated.cir")
-    with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write(gated)
+    work_dir = sim_subckt_override.scratch_dir()
+    try:
+        gated_path = _absolutize_closure(
+            netlist_path, gated, work_dir, top_name="netlist.mismatch-gated.cir"
+        )
+    except (_IncludeRelocationError, OSError) as exc:
+        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
     report = {
         # Whichever gate this run used: the `.param`, or the instance parameter.
         "switch": switch or instance_param,

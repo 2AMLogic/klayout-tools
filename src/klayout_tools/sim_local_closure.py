@@ -35,6 +35,7 @@ class _LocalIdentityStager(_ss._Stager):
         mode: str = _ss._MODE_NETLIST,
         field: str = "netlist",
         where: str,
+        depth: int = 0,
     ) -> str:
         key = (os.path.realpath(local_path), mode)
         existing = self.name_by_key.get(key)
@@ -42,7 +43,7 @@ class _LocalIdentityStager(_ss._Stager):
             return existing
         name = self._allocate_name(local_path)
         self.name_by_key[key] = name
-        self.pending.append(_ss._Pending(local_path, name, mode, field))
+        self.pending.append(_ss._Pending(local_path, name, mode, field, depth))
         return name
 
     def _rewrite_netlist_lib(self, *args: Any, **kwargs: Any) -> str | None:
