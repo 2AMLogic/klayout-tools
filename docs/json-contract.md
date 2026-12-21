@@ -3429,11 +3429,12 @@ values carry the field. `--engine both` retains it in
 They provide evidence only and do not affect the coverage verdict,
 `coverage_unknown`, or `--expect-rule-categories`.
 
-With `--engine klayout --keep-deck-artifacts DIR`, the DRC report adds
+With `--keep-deck-artifacts DIR`, the native DRC report adds
 `deck_artifacts.dir` and `deck_artifacts.files`. The latter maps
 `report.lyrdb`, `deck-stdout.log` and `deck-stderr.log` to objects with a
 `sha256` string (prefixed with `sha256:`) and an integer `bytes` count.
-The paths and digests describe the raw files from that execution. The CLI
+With `--engine both`, the manifest is `reports.native.deck_artifacts`.
+When `--repeat N` is also given, the files are from native run 1. The CLI
 keeps the directory locked through the verdict write. A completed run that
 fails `--expect-deck-hash` leaves the previous verdict and raw files intact.
 `--check --rerun` excludes this optional field from its diff.
@@ -3447,8 +3448,18 @@ Like `coverage_assertion` it is additive and optional from a consumer's
 perspective, but unlike it the field is always present on a klayout-engine
 report that produced a verdict. It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
-(exit 4), `--expect-rule-categories 0` remains rejected, and klt parses
-nothing from the log. `--rerun` excludes it from the drift diff.
+(exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
+excludes `deck_output` from the drift diff.
+
+For the native gf180mcu runset, `provenance.deck.options_effective` records
+settings echoed at startup, even when that part of the log is outside the
+stored tail. For example, a gf180mcuD run can report
+`{"workers":1,"threads":32,"run_mode":"deep","mim_option":"B","metal_level":"5LM","metal_top":"11K"}`.
+The two counts are integers. Each setting requires an observed value, and
+the whole object is absent when none were observed. Under `--engine both`,
+`identity.native_deck` and `reports.native.provenance.deck` carry the same
+settings. Replay uses the globals in `provenance.deck.options`. A rerun
+compares effective settings when the committed report recorded them.
 
 **The klayout binary's build identity** (issue #8141): every `klt drc --engine
 klayout` report's `environment` block carries `klayout_binary_sha256` beside
@@ -3498,6 +3509,12 @@ and an unstable set also emits one `klt: warning:` stderr line (deferred
 under `--format json`, like every warning). Absent without the flag; additive,
 no `schema_version` bump. `--rerun` excludes it (a replay is a single run)
 and the digest (a report committed before it never carried one).
+
+With `--engine both --repeat N`, the same block is nested at
+`reports.native.repeat`. The curated deck runs once. Native run 1 supplies the
+findings compared against it and the native contribution to the status and
+exit code. If any native run fails, `reports.native` is `null` and
+`comparison` records the failure.
 
 `nothing_checked` and `nothing_checked_reasons` remain available. In a v1
 coverage block, zero means **known** zero actual checked work. It is not a
