@@ -25,6 +25,7 @@ from test_post_route_sta import (
     _make_pdk_install,
     _stub_openroad_multi_corner,
     _stub_openroad_success,
+    _verilog_base_request,
     _wrap_openroad_with_sdf_writer,
     _write,
     _write_request,
@@ -196,7 +197,7 @@ def test_sdf_is_written_to_the_work_dir(tmp_path, monkeypatch, capsys):
     evidence, request = _evidence(tmp_path, monkeypatch, spef="top.spef", sdf=True)
     _write(evidence / "top.spef", "*D_NET clk 0.01\n*END\n")
     _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
-    _wrap_openroad_with_sdf_writer(monkeypatch)
+    scripts = _wrap_openroad_with_sdf_writer(monkeypatch)
     work = evidence.parent / "build" / "sta"
 
     code, report = _run(capsys, request, "--work-dir", str(work))
@@ -206,6 +207,26 @@ def test_sdf_is_written_to_the_work_dir(tmp_path, monkeypatch, capsys):
     assert (work / "top.tt_025C_1v80.sdf").is_file()
     assert report["sdf"]["path"] == "build/sta/top.tt_025C_1v80.sdf"
     assert report["sdf"]["scope"] == "repo"
+    # The relative `spef` is the request directory's, not the caller's.
+    assert report["spef_path"] == {"path": "evidence/top.spef", "scope": "repo"}
+    assert f"read_spef {evidence / 'top.spef'}" in scripts[0].splitlines()
+
+
+def test_verilog_input_still_resolves_from_the_request_dir(
+    tmp_path, monkeypatch, capsys
+):
+    evidence, request = _evidence(tmp_path, monkeypatch)
+    _write(evidence / "top.v", "module top(input clk); endmodule\n")
+    _write_request(Path(request), _verilog_base_request())
+
+    code, report = _run(capsys, request, "--work-dir", "scratch")
+
+    assert code == 0
+    assert _listing(evidence) == _REQUEST_DIR | {"top.v"}
+    assert report["verilog_path"] == {"path": "evidence/top.v", "scope": "repo"}
+    script = tmp_path / "caller" / "scratch" / "sta_top.tcl"
+    lines = script.read_text(encoding="utf-8").splitlines()
+    assert f"read_verilog {evidence / 'top.v'}" in lines
 
 
 def test_empty_work_dir_is_a_usage_error(tmp_path, monkeypatch, capsys):
