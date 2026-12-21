@@ -64,8 +64,8 @@
 
 use super::solid::{contact, groups, union, Contact, Solid, CONTACT_TOL_UM};
 use super::{
-    classify_bar, face_segment_count, subdivide_1d, to_xyz_on_axis, Filament, AXIS_NAMES,
-    MAX_FILAMENTS,
+    classify_bar, classify_bars, face_segment_count, subdivide_1d, to_xyz_on_axis, Bar, Filament,
+    AXIS_NAMES, MAX_FILAMENTS,
 };
 use crate::contract::ConductorRequest;
 
@@ -241,14 +241,14 @@ impl OrientedPath {
 }
 
 /// How one conductor's boxes are interpreted.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConductorTopology {
+#[derive(Debug)]
+pub enum ConductorTopology<'a> {
     /// The pre-existing geometry class: every box a bar along one shared axis
     /// and axial span, physically separate boxes allowed (e.g. a coax
     /// shield's north/south walls). Classified first, so nothing that the
     /// parallel-bundle model accepts today is reinterpreted as a path (or
     /// rejected as a "disconnected" one).
-    ParallelBundle,
+    ParallelBundle(Vec<(usize, &'a str, Bar)>),
     /// A series winding (see [`classify_oriented_path`]).
     OrientedPath(OrientedPath),
 }
@@ -268,7 +268,7 @@ pub enum ConductorTopology {
 pub fn classify_conductor_topology(
     conductor_index: usize,
     conductor: &ConductorRequest,
-) -> Result<ConductorTopology, String> {
+) -> Result<ConductorTopology<'_>, String> {
     if !conductor.polygons.is_empty() {
         return super::polygon_path::classify_polygon_conductor(conductor_index, conductor);
     }
@@ -282,32 +282,11 @@ pub fn classify_conductor_topology(
 pub(super) fn classify_box_conductor(
     conductor_index: usize,
     conductor: &ConductorRequest,
-) -> Result<ConductorTopology, String> {
-    if is_parallel_bundle(conductor) {
-        return Ok(ConductorTopology::ParallelBundle);
+) -> Result<ConductorTopology<'_>, String> {
+    if let Ok(bars) = classify_bars(conductor_index, conductor) {
+        return Ok(ConductorTopology::ParallelBundle(bars));
     }
     classify_oriented_path(conductor_index, conductor).map(ConductorTopology::OrientedPath)
-}
-
-fn is_parallel_bundle(conductor: &ConductorRequest) -> bool {
-    let mut span: Option<(usize, f64, f64)> = None;
-    for b in &conductor.boxes {
-        let Ok(bar) = classify_bar(&conductor.name, b) else {
-            return false;
-        };
-        match span {
-            None => span = Some((bar.axis, bar.axis_lo_um, bar.axis_hi_um)),
-            Some((axis, lo, hi)) => {
-                if bar.axis != axis
-                    || (bar.axis_lo_um - lo).abs() > super::EPS_UM
-                    || (bar.axis_hi_um - hi).abs() > super::EPS_UM
-                {
-                    return false;
-                }
-            }
-        }
-    }
-    span.is_some()
 }
 
 /// A maximal group of collinear pieces whose union is one rectangular bar.
@@ -798,7 +777,7 @@ fn push_filament_grid(
 
 #[cfg(test)]
 pub(in crate::geometry) mod tests {
-    use super::super::{classify_bars, classify_full_wave_bars, discretize_bars};
+    use super::super::{classify_full_wave_bars, discretize_bars};
     use super::*;
     use crate::contract::BoxRequest;
 
@@ -1319,7 +1298,13 @@ pub(in crate::geometry) mod tests {
 
     #[test]
     fn empty_conductor_is_rejected() {
-        assert!(err(vec![]).contains("at least one box"));
+        let path_err = err(vec![]);
+        assert!(path_err.contains("at least one box"));
+        let err = super::super::plan_conductor(3, &conductor(vec![])).unwrap_err();
+        assert!(err.contains("at least one box (got 0)"));
+        assert!(err.ends_with(&format!(
+            "(it is not a supported series winding either: {path_err})"
+        )));
     }
 
     // --- backward compatibility and consumers ------------------------------
@@ -1329,16 +1314,15 @@ pub(in crate::geometry) mod tests {
         // Physically separate, co-axis, co-spanning walls (a coax shield's
         // north/south pair): a parallel bundle, not a "disconnected" path.
         let walls = conductor(vec![bx(0.0, 8.0, 100.0, 9.0), bx(0.0, -9.0, 100.0, -8.0)]);
-        assert_eq!(
+        assert!(matches!(
             classify_conductor_topology(0, &walls).unwrap(),
-            ConductorTopology::ParallelBundle
-        );
-        assert!(classify_bars(std::slice::from_ref(&walls)).is_ok());
+            ConductorTopology::ParallelBundle(bars) if bars.len() == 2
+        ));
         let single = conductor(vec![bx(0.0, 0.0, 100.0, 2.0)]);
-        assert_eq!(
+        assert!(matches!(
             classify_conductor_topology(0, &single).unwrap(),
-            ConductorTopology::ParallelBundle
-        );
+            ConductorTopology::ParallelBundle(bars) if bars.len() == 1
+        ));
         // Separate parallel boxes that are *not* co-spanning were never a
         // bundle and are not a path either: still rejected.
         let offset = conductor(vec![bx(0.0, 8.0, 100.0, 9.0), bx(30.0, -9.0, 130.0, -8.0)]);
