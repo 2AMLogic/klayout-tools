@@ -6753,6 +6753,9 @@ deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]
 deck_paths.each { |p| load p }
 ```
 
+`File.dirname(__FILE__)` is accepted as the anchor, and so are `Dir.glob(...)`,
+a `do ... end` block and `require` in place of `load`.
+
 Other glob spellings are still not followed, and for them `file_count` is a
 lower bound that `provenance.deck.tree` does not flag: a bare literal pattern
 (`Dir['rule_decks/*.rb']`, which Ruby resolves against the host's working
