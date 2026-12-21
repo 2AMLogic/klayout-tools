@@ -64,6 +64,18 @@ _BODY_IDENTITY_PROBE_ROLES = frozenset({"nwell", "tap"})
 LEF_NWELL_BODY_ROLE = "nwell_body"
 
 
+#: Probe role of a ``--abstract-cell-lef`` ``PORT`` box on a substrate layer
+#: (issue #10174): a standard cell's p-well body pin (sky130 ``VNB``). No probe
+#: layer carries the name, so the box takes the cross-layer metal fallback to
+#: bind its pin but never lands: the conductor under it is another pin's.
+LEF_SUBSTRATE_BODY_ROLE = "substrate_body"
+
+
+def lef_layer_is_substrate(layer: str) -> bool:
+    """``True`` for a LEF ``LAYER`` naming a substrate body (#3749, #10174)."""
+    return any(tag in layer.lower() for tag in ("pwell", "psub", "subs"))
+
+
 #: Point roles that probe the ``nwell`` conductor only (LEF n-well box, or
 #: text on the deck's ``well_label`` layer).
 _NWELL_BODY_POINT_ROLES = frozenset({LEF_NWELL_BODY_ROLE, "nwell"})
@@ -283,8 +295,9 @@ def _probe_single_abstract_pin_point(
     :meth:`AbstractPinJoins.record` (#7561). A LEF point has no translated
     GDS layer without a PDK layer map; ``role`` is then ``None`` and the first
     conductor the bottom-up scan finds lands only where ``own`` reports the
-    instance's own conductor on that layer (:class:`OwnConductors`, #9968).
-    Otherwise a cross-layer hit returns ``(net, False)``.
+    instance's own conductor (:class:`OwnConductors`, #9968). A substrate box
+    (:data:`LEF_SUBSTRATE_BODY_ROLE`) takes that fallback too but never lands
+    (#10174); any other cross-layer hit returns ``(net, False)``.
 
     ``probe`` is the :data:`PinProbe` every layer is asked through --
     :class:`NetPolygons` under :func:`_wire_abstract_cells` (#10077), which
