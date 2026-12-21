@@ -204,6 +204,96 @@ class Staged(NamedTuple):
     includes: dict[str, tuple[str, ...]]
 
 
+class _Inputs:
+    """Request input paths resolved against one batch root: each must be a
+    git-tracked file under the root that the include / exclude globs keep."""
+
+    def __init__(
+        self, base_dir: str, root: str, tracked: set[str], chosen: set[str]
+    ) -> None:
+        self.base_dir, self.root = base_dir, root
+        self.tracked, self.chosen = tracked, chosen
+
+    def path(self, path: str, what: str) -> str:
+        """``path`` as a root-relative POSIX path."""
+        if not isinstance(path, str) or not path:
+            raise LvsBatchError(f"{what} must be a non-empty path string")
+        rel = _batch_tree.relative_tracked(
+            _abs(path, self.base_dir),
+            self.root,
+            self.tracked,
+            what=what,
+            flag="",
+            err_cls=LvsBatchError,
+        )
+        _batch_tree.require_selected(rel, self.chosen, what=what, err_cls=LvsBatchError)
+        return rel
+
+    def closure(self, rel: str) -> tuple[str, ...]:
+        """The files the pin-order library ``rel`` pulls in through its
+        ``.include`` directives, resolved as a local run resolves them: each
+        must be tracked under the root and selected, or the runner would read
+        a different closure."""
+        path = os.path.join(self.root, rel)
+        try:
+            with open(path, "rb") as handle:
+                text = handle.read()
+        except OSError as exc:
+            raise LvsBatchError(
+                f"could not read pin-order library {path}: {exc}"
+            ) from exc
+        found: list[str] = []
+        for record in library_includes(path, text):
+            if record.get("sha256") is None:
+                continue  # `$VAR`, not found, unreadable: no file to upload
+            member = self.path(record["path"], f"pin-order include of {rel}")
+            if member not in found:
+                found.append(member)
+        return tuple(found)
+
+
+def _list_value(section: str, key: str, given: Any) -> list[Any] | None:
+    """The list a list-shaped request field names (a bare string is one
+    entry, except where :data:`LIST_ONLY_FIELDS` says the local parser refuses
+    it), or ``None`` for a field that is omitted."""
+    only = LIST_ONLY_FIELDS.get((section, key))
+    if given is None or (not given and only is None):
+        return None
+    if only is not None and (not isinstance(given, list) or not given):
+        raise LvsBatchError(only)
+    value = [given] if isinstance(given, str) else given
+    if not isinstance(value, list):
+        raise LvsBatchError(
+            f"request.{section}.{key} must be a path string or a list of path strings"
+        )
+    return value
+
+
+def _stage_inputs(
+    request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+    """Make every input path field of ``runner_request`` root-relative.
+    Returns the caller's spelling of each path and each library's includes."""
+    spellings: dict[str, str] = {}
+    includes: dict[str, tuple[str, ...]] = {}
+    for section, key in INPUT_FILE_FIELDS:
+        value = (request.get(section) or {}).get(key)
+        if value is not None:
+            rel = inputs.path(value, f"request.{section}.{key}")
+            runner_request[section][key] = rel
+            spellings[rel] = value
+    for section, key in INPUT_FILE_LIST_FIELDS:
+        value = _list_value(section, key, (request.get(section) or {}).get(key))
+        if value is None:
+            continue
+        rels = [inputs.path(item, f"request.{section}.{key}") for item in value]
+        runner_request[section][key] = rels
+        spellings.update(zip(rels, value, strict=True))
+        if (section, key) in LIBRARY_FIELDS:
+            includes.update({rel: inputs.closure(rel) for rel in rels})
+    return spellings, includes
+
+
 def stage(
     request: dict[str, Any],
     base_dir: str,
@@ -230,76 +320,13 @@ def stage(
     )
     files = _batch_tree.tracked_files(root, err_cls=LvsBatchError)
     selected = _batch_tree.select_files(files, include, exclude)
-    tracked, chosen = set(files), set(selected)
-
     runner_request = {
         key: (dict(value) if isinstance(value, dict) else value)
         for key, value in request.items()
         if key not in CALLER_SIDE_FIELDS
     }
-    spellings: dict[str, str] = {}
-    includes: dict[str, tuple[str, ...]] = {}
-
-    def _input(path: str, what: str) -> str:
-        if not isinstance(path, str) or not path:
-            raise LvsBatchError(f"{what} must be a non-empty path string")
-        rel = _batch_tree.relative_tracked(
-            _abs(path, base_dir),
-            root,
-            tracked,
-            what=what,
-            flag="",
-            err_cls=LvsBatchError,
-        )
-        _batch_tree.require_selected(rel, chosen, what=what, err_cls=LvsBatchError)
-        return rel
-
-    def _library_includes(rel: str) -> tuple[str, ...]:
-        """The files ``rel``'s ``.include`` directives pull in, resolved as a
-        local run resolves them: each must be tracked under the root and
-        selected, or the runner would read a different closure."""
-        path = os.path.join(root, rel)
-        try:
-            with open(path, "rb") as handle:
-                text = handle.read()
-        except OSError as exc:
-            raise LvsBatchError(
-                f"could not read pin-order library {path}: {exc}"
-            ) from exc
-        found: list[str] = []
-        for record in library_includes(path, text):
-            if record.get("sha256") is None:
-                continue  # `$VAR`, not found, unreadable: no file to upload
-            member = _input(record["path"], f"pin-order include of {rel}")
-            if member not in found:
-                found.append(member)
-        return tuple(found)
-
-    for section, key in INPUT_FILE_FIELDS:
-        value = (request.get(section) or {}).get(key)
-        if value is not None:
-            rel = _input(value, f"request.{section}.{key}")
-            runner_request[section][key] = rel
-            spellings[rel] = value
-    for section, key in INPUT_FILE_LIST_FIELDS:
-        given = (request.get(section) or {}).get(key)
-        only = LIST_ONLY_FIELDS.get((section, key))
-        if given is None or (not given and only is None):
-            continue
-        if only is not None and (not isinstance(given, list) or not given):
-            raise LvsBatchError(only)
-        value = [given] if isinstance(given, str) else given
-        if not isinstance(value, list):
-            raise LvsBatchError(
-                f"request.{section}.{key} must be a path string or a list of "
-                "path strings"
-            )
-        rels = [_input(item, f"request.{section}.{key}") for item in value]
-        runner_request[section][key] = rels
-        spellings.update(zip(rels, value, strict=True))
-        if (section, key) in LIBRARY_FIELDS:
-            includes.update({rel: _library_includes(rel) for rel in rels})
-
+    inputs = _Inputs(base_dir, root, set(files), set(selected))
+    spellings, includes = _stage_inputs(request, runner_request, inputs)
     tree = _batch_tree.measure_tree_within_cap(
         root,
         selected,

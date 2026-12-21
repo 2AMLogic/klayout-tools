@@ -128,29 +128,11 @@ def _include_problems(
     return problems
 
 
-def verify_staged_inputs(
-    report: dict[str, Any],
-    pinned: dict[str, Any],
-    staged: dict[str, str],
-    root: str,
-    *,
-    job_id: str,
-) -> None:
-    """Refuse a collected report that does not describe the staged inputs.
-
-    Checked, against the bytes uploaded: ``provenance.input`` (role
-    ``layout`` and ``content_hash``), ``environment.layout_sha256`` and
-    ``environment.reference_sha256`` (so ``klt lvs --check`` re-hashes the
-    very bytes the runner compared), every ``provenance.pin_order_sources
-    []`` entry naming a staged pin-order file together with the includes
-    that library pulls in (``pinned["pin_order_includes"]``), and
-    ``provenance.deck``, which must name the requested deck
-    (``pinned["deck"]``) and carry its ``content_hash``: ``klt lvs --check``
-    re-hashes the deck only from that block, so a report without it would be
-    graded with the deck unverified. The report's paths are read
-    after :func:`klayout_tools._batch_common.rewrite_runner_paths`, so a
-    staged file appears under ``root``. Runner-side PDK libraries are not
-    staged and are left to ``--check``."""
+def _input_problems(
+    report: dict[str, Any], pinned: dict[str, Any], staged: dict[str, str]
+) -> list[str]:
+    """The layout and reference digests the report records, against the staged
+    bytes: ``provenance.input`` and ``environment.*_sha256``."""
     problems: list[str] = []
     layout, reference = staged[pinned["layout"]], staged[pinned["reference"]]
     block = get_path(report, ("provenance", "input"))
@@ -174,6 +156,12 @@ def verify_staged_inputs(
             problems.append(
                 f"environment.{field} is not the digest of the staged {what}"
             )
+    return problems
+
+
+def _deck_problems(report: dict[str, Any], pinned: dict[str, Any]) -> list[str]:
+    """``provenance.deck`` must name the requested deck and carry a hash."""
+    problems: list[str] = []
     deck = get_path(report, ("provenance", "deck"))
     deck = deck if isinstance(deck, dict) else {}
     if deck.get("name") != pinned["deck"]:
@@ -183,6 +171,38 @@ def verify_staged_inputs(
         )
     if not (isinstance(deck.get("content_hash"), str) and deck["content_hash"]):
         problems.append("provenance.deck.content_hash is absent")
+    return problems
+
+
+def _source_problems(
+    source: dict[str, Any],
+    index: int,
+    rel: str,
+    pinned: dict[str, Any],
+    staged: dict[str, str],
+    root: str,
+) -> list[str]:
+    """One ``provenance.pin_order_sources[index]`` entry naming the staged
+    library ``rel``: its digest and its include records."""
+    problems: list[str] = []
+    if source.get("sha256") != staged[rel]:
+        problems.append(
+            f"provenance.pin_order_sources[{index}].sha256 is not the "
+            f"digest of the staged {rel}"
+        )
+    expected = pinned["pin_order_includes"].get(rel, ())
+    problems.extend(_include_problems(source, index, expected, staged, root))
+    return problems
+
+
+def _pin_order_problems(
+    report: dict[str, Any],
+    pinned: dict[str, Any],
+    staged: dict[str, str],
+    root: str,
+) -> list[str]:
+    """Every staged pin-order library must have a record in the report."""
+    problems: list[str] = []
     sources = get_path(report, ("provenance", "pin_order_sources"))
     sources = sources if isinstance(sources, list) else []
     for rel in pinned["pin_order_files"]:
@@ -196,20 +216,38 @@ def verify_staged_inputs(
         if not records:
             problems.append(f"no provenance.pin_order_sources entry names {rel}")
         for index, source in records:
-            if source.get("sha256") != staged[rel]:
-                problems.append(
-                    f"provenance.pin_order_sources[{index}].sha256 is not the "
-                    f"digest of the staged {rel}"
-                )
-            problems.extend(
-                _include_problems(
-                    source,
-                    index,
-                    pinned["pin_order_includes"].get(rel, ()),
-                    staged,
-                    root,
-                )
-            )
+            problems.extend(_source_problems(source, index, rel, pinned, staged, root))
+    return problems
+
+
+def verify_staged_inputs(
+    report: dict[str, Any],
+    pinned: dict[str, Any],
+    staged: dict[str, str],
+    root: str,
+    *,
+    job_id: str,
+) -> None:
+    """Refuse a collected report that does not describe the staged inputs.
+
+    Checked, against the bytes uploaded: ``provenance.input`` (role
+    ``layout`` and ``content_hash``), ``environment.layout_sha256`` and
+    ``environment.reference_sha256`` (so ``klt lvs --check`` re-hashes the
+    very bytes the runner compared), every ``provenance.pin_order_sources
+    []`` entry naming a staged pin-order file together with the includes
+    that library pulls in (``pinned["pin_order_includes"]``), and
+    ``provenance.deck``, which must name the requested deck
+    (``pinned["deck"]``) and carry its ``content_hash``: ``klt lvs --check``
+    re-hashes the deck only from that block, so a report without it would be
+    graded with the deck unverified. The report's paths are read
+    after :func:`klayout_tools._batch_common.rewrite_runner_paths`, so a
+    staged file appears under ``root``. Runner-side PDK libraries are not
+    staged and are left to ``--check``."""
+    problems = [
+        *_input_problems(report, pinned, staged),
+        *_deck_problems(report, pinned),
+        *_pin_order_problems(report, pinned, staged, root),
+    ]
     if problems:
         raise LvsBatchError(
             f"batch job {job_id}: the collected report does not describe the "
