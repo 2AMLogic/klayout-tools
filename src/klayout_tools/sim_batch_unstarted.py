@@ -11,9 +11,15 @@ import sys
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BatchPollTimeout
+from .sim_batch_contract import (
+    BATCH_WAITING_STATES,
+    DEFAULT_POLL_INTERVAL_S,
+    BatchPollTimeout,
+)
+from .sim_batch_observer import current_job_observer
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
 
@@ -74,6 +80,47 @@ def _report_if_unstarted(
     if due:
         print(_format_never_started(job_id, elapsed), file=sys.stderr)
     return reported or due
+
+
+def _poll_waiting_states() -> tuple[str, ...]:
+    """A batch-set member may observe an explicitly queued job."""
+    if current_job_observer() is not None:
+        return (*BATCH_WAITING_STATES, "pending")
+    return BATCH_WAITING_STATES
+
+
+def _pending_poll_interval(
+    config: BatchConfig, job_id: str, last_state: str | None, run: CommandRunner
+) -> float:
+    """While a set retry is possible, let a confirmed stall end the poll.
+
+    The poll has just read status, so a job observed running or terminal
+    takes precedence. Keep checking unstarted jobs even when the configured
+    interval is longer than the time the scheduler holds a stalled member.
+    """
+    interval_s = config.poll_interval_s
+    observer = current_job_observer()
+    if (
+        last_state not in (None, "pending")
+        or observer is None
+        or observer.stall_retry_requested is None
+    ):
+        return interval_s
+    # A sibling may already have seen this job, even before its attachment.
+    if observer.on_inventory is not None:
+        observer.on_inventory(config, set())
+    if observer.stall_retry_requested(job_id):
+        from .sim_batch_cancel import withdrawal_state
+
+        state = withdrawal_state(config, job_id, run, observer.on_inventory)
+        if state is not None and state != "pending" and observer.on_state is not None:
+            observer.on_state(job_id, state)
+        if state == "pending":
+            raise BatchPollTimeout(
+                f"job {job_id} stayed pending past the batch-set launch budget",
+                last_state=last_state,
+            )
+    return min(interval_s, DEFAULT_POLL_INTERVAL_S)
 
 
 def unstarted_seconds(

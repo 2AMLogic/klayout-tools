@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import sim_analysis_overrides as _sao
-from . import sim_mismatch_scale
+from . import sim_batch_observer, sim_mismatch_scale
 from ._provenance import sha256_file, sha256_file_required
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
@@ -320,6 +320,16 @@ def resume_fingerprint(
         closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
+    if snapshot is not None:
+        # A batch member may need this identity even on its first, non-resume run.
+        # The fingerprint leaves out request fields the worker still reads
+        # (``options.ngspice_init``), so the request document is identity too,
+        # as for a deck list. Checked here, before anything is written or sent.
+        from . import sim_batch_shards
+
+        sim_batch_observer.check_capacity_retry_inputs(
+            lambda: (fingerprint(), sim_batch_shards.request_sha256(request))
+        )
     return fingerprint
 
 

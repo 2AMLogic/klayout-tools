@@ -28,12 +28,31 @@ from . import (
     sim_batch,
     sim_batch_async,
     sim_batch_plan,
+    sim_batch_verified_input,
     sim_decks,
+    sim_decks_resume,
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+
+
+def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
+    """A staged file as a job input. Its staged copy is verified when a capacity
+    retry recorded a digest for the source in ``expected``
+    (:func:`sim_decks_resume.tracked_source_digests`)."""
+    digest = expected.get(item.local_path) if item.local_path is not None else None
+    if digest is None:
+        return sim_batch.BatchJobInput(
+            name=item.staged_name, label=item.label, local_path=item.local_path
+        )
+    return sim_batch_verified_input.VerifiedBatchInput(
+        name=item.staged_name,
+        label=item.label,
+        local_path=item.local_path,
+        sha256=digest,
+    )
 
 
 def _prepare_decks_batch(
@@ -61,6 +80,7 @@ def _prepare_decks_batch(
     )
     sim_batch._assess_deck_support(request, config)
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
+    expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(
         cmd=sim_decks._deck_batch_command(
             config.runner_version_check,
@@ -74,14 +94,7 @@ def _prepare_decks_batch(
         timeout_seconds=sim_batch_plan.deck_job_timeout_s(config, serial_worst_s),
         max_launch_attempts=config.max_launch_attempts,
         inputs=(
-            *(
-                sim_batch.BatchJobInput(
-                    name=item.staged_name,
-                    label=item.label,
-                    local_path=item.local_path,
-                )
-                for item in files
-            ),
+            *(_job_input(item, expected) for item in files),
             sim_batch.BatchJobInput(
                 name=remote_transport.REMOTE_REQUEST_FILENAME,
                 label="request",

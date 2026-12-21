@@ -725,9 +725,7 @@ def _install_units(
 def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
-    """Submit the unit list as one batch job and collect it. Config and
-    packaging problems raise before any upload; once submitting, every
-    failure becomes failed units -- never a local run."""
+    """Submit one batch job. After packaging, failures become failed units."""
     os.makedirs(outdir, exist_ok=True)
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
