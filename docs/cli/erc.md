@@ -3106,7 +3106,9 @@ level's own role `name`:
   `--findings-only` run (issue #2219) is `"unchecked"` everywhere
   whatever limits exist, and there `antenna_ratio` is `null` as well —
   the accumulation it would be derived from was never performed. See
-  "Findings-only runs" below.
+  "Findings-only runs" below. An exempt declared-supply gate (issue
+  #9453) has that same shape at every level — see "Declared-supply gate
+  nets are exempt" below.
 
 **The gate role itself (`stackup[0]`) is always `"unchecked"`.** Without
 `active_layer`, its `antenna_ratio` is trivially `1.0`
