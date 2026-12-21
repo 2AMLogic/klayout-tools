@@ -66,12 +66,12 @@ def _vpi_intermodpath_record(lines: list[str], head: int) -> str:
 
     The detail lines carry no marker, so the scan skips them on their own
     once it has looked ahead here: they are part of this one diagnostic, not
-    independent lines. Only the run of detail-shaped lines starting at
-    ``head + 1`` is read, so a flush splice that cuts the first one (issues
-    #1136, #2996) drops the pin names but never the rejection itself.
+    independent lines. Look ahead at most two lines and stop at the first
+    line that does not match the endpoint format. A flush splice that cuts
+    the first detail line (issues #1136, #2996) leaves the rejection intact.
     """
     details: list[str] = []
-    for line in lines[head + 1 :]:
+    for line in lines[head + 1 : head + 3]:
         stripped = line.strip()
         if SDF_VPI_INTERMODPATH_PORT_DETAIL_RE.match(stripped) is None:
             break

@@ -93,6 +93,12 @@ def test_scan_reports_the_rejection_with_both_ports(tmp_path):
     assert fv._scan_sdf_diagnostics(log) == ([_record(_PORT1, _PORT2)], {})
 
 
+def test_scan_limits_the_rejection_to_two_port_lines(tmp_path):
+    log = _write(tmp_path / "test_icarus.log", _VPI_RECORD + f"\t{_BIT_PORT1}\n")
+
+    assert fv._scan_sdf_diagnostics(log) == ([_record(_PORT1, _PORT2)], {})
+
+
 @pytest.mark.parametrize(
     "transcript, expected",
     [

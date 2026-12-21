@@ -1633,15 +1633,12 @@ five zero-delay ones is refused, including one added later.
 
 ### Runtime of a large annotated run, and splitting it per test
 
-The request is accepted at any size and `klt` emits no sizing warning, so
-this is the guidance available for telling *slow* from *hung*. It rests on
-one reporter's measurements (issue #10067, December 2026): observations from
-one 32-vCPU worker, one process per run, klayout-tools 0.9.2 on Icarus 13.0,
-`options.sdf` with `entries: "interconnect"` and `corner: "typ"`. Read them
-as one design's order of magnitude, not as a curve. The design was a flat
-post-route netlist of ~123k cells (~21k flops, ~15k of them clock inverters)
-whose `write_sdf` output carries ~303k `IOPATH` and ~310k `INTERCONNECT`
-entries:
+These measurements (issue #10067, December 2026) come from one 32-vCPU
+worker running klayout-tools 0.9.2 with Icarus 13.0, one process per run.
+The runs used `options.sdf` with `entries: "interconnect"` and
+`corner: "typ"`. The flat post-route netlist had ~123k cells (~21k flops and ~15k
+clock inverters), and its `write_sdf` output contained ~303k `IOPATH` and
+~310k `INTERCONNECT` entries.
 
 | Stage | Wall-clock observed |
 |---|---|
@@ -1651,31 +1648,18 @@ entries:
 | `$sdf_annotate` plus the simulation | a 200-clock cocotb test that applies no stimulus had **not returned after 20 min**; a 5,000-clock test of the same bench **not after 45 min** |
 | The same netlist, cell models and bench without `options.sdf` | the 5,000-clock test in ~70 s |
 
-The 20- and 45-minute figures are **lower bounds on runs that did not
-finish**, not durations: neither run produced a verdict. A test that applies
-no stimulus already ran past 20 minutes, so on this design the cost does not
-scale with the clocks a test runs, and every separate process pays it again:
-each simulator process — one per invocation, one per
-`options.initial_state.seeds` entry when that option is used — loads the SDF
-and runs `$sdf_annotate` from scratch before its first test starts.
+The 20- and 45-minute figures are **lower bounds** on the combined
+annotation and simulation time for the two unfinished runs. Icarus emits
+no progress during annotation, so the transcript can go quiet after
+elaboration. Estimating runtime by `INTERCONNECT` count or setting a
+runtime warning threshold would require additional measurements.
 
-Selecting tests does not avoid that, but it bounds what follows it. One
-`@cocotb.test()` per invocation with `testbench.testcase` runs that test
-alone after the one annotation, and on the pinned cocotb line (2.1) the
-tests left out are **deselected, not skipped** — absent from the report,
-with no `skipped` entries — so a per-test split of a slow design does not
-read as a skipping run in every report. Its price is N annotations for N
-tests, which is worth paying only when a single test's simulation time, not
-the annotation, dominates.
-
-To judge a run in progress, time the same bench without `options.sdf` first
-(about 70 s for 5,000 clocks in the report) and expect an annotated run to
-pay the annotation on top of that, once per process. Icarus prints no
-progress during the annotation, so a transcript that has gone quiet after
-elaboration is not by itself evidence of a hang; beyond the stage times
-above, the report's own runs were still unfinished at 20 and 45 minutes. A
-scaling curve over `INTERCONNECT` counts, or a runtime warning threshold in
-the verb, would need measurements on more designs than this one.
+Use `testbench.testcase` to select one `@cocotb.test()` per invocation. On
+the pinned cocotb line (2.1), deselected tests are absent from the report.
+Each simulator process loads the SDF and runs `$sdf_annotate` before its
+first test. A per-test split therefore adds one annotation per additional
+process. An invocation using `options.initial_state.seeds` starts one
+process per seed.
 
 ### Limitation: `value_change` triggers on combinational outputs
 
