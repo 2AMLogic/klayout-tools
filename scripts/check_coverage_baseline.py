@@ -98,6 +98,17 @@ def total_pcts(report: dict) -> Pcts:
             _pct(t.get("covered_branches", 0), t.get("num_branches", 0)))  # fmt: skip
 
 
+def _branch_measured_modules(report: dict) -> set[str]:
+    """Distinguish missing branch measurements from measured zero branches."""
+    if report.get("meta", {}).get("branch_coverage") is False:
+        return set()
+    return {
+        Path(name).as_posix()
+        for name, entry in report.get("files", {}).items()
+        if {"num_branches", "covered_branches"} <= entry["summary"].keys()
+    }
+
+
 def _min_opt(a: float | None, b: float | None) -> float | None:
     if a is None or b is None:
         return a if b is None else b
@@ -203,31 +214,42 @@ def compare(report: dict, baseline: dict) -> tuple[list[str], list[str]]:
 def compare_scoped(
     report: dict, baseline: dict, modules: list[str]
 ) -> tuple[list[str], list[str], list[str], list[str]]:
-    """`compare` restricted to `modules`: `(regressions, new_failures, ok, missing)`.
+    """`compare` restricted to `modules`: `(regressions, new_failures, ok, unusable)`.
 
     Same per-module floors, tolerance and new-module policy; the total is not
-    checked, because a subset run cannot establish it. A selected module the
-    report does not measure comes back in `missing` instead of passing, and
+    checked, because a subset run cannot establish it. `unusable` carries
+    diagnostics for absent modules and unmeasured required branch metrics;
     `ok` carries one line per selected module at or above its floor(s).
     """
     tol = baseline.get("tolerance_pct", DEFAULT_TOLERANCE_PCT)
     new_floor = baseline.get("new_module_floor_pct", DEFAULT_NEW_MODULE_FLOOR_PCT)
     base_modules = baseline.get("modules", {})
     measured = module_pcts(report)
+    branch_measured = _branch_measured_modules(report)
     regressions: list[str] = []
     new_failures: list[str] = []
     ok: list[str] = []
-    missing: list[str] = []
+    unusable: list[str] = []
     for name in sorted(set(modules)):
         pcts = measured.get(name)
         if pcts is None:
-            missing.append(name)
+            unusable.append(f"selected module not in the report: {name}")
+            continue
+        floors = base_modules.get(name)
+        if (
+            floors is not None
+            and floors.get("branch") is not None
+            and name not in branch_measured
+        ):
+            unusable.append(
+                f"{name}: branch coverage was not measured "
+                f"(floor {floors['branch']:.1f}%)"
+            )
             continue
         found, new = _check_module(name, pcts, base_modules, tol, new_floor)
         regressions += found
         new_failures += new
         if not found and not new:
-            floors = base_modules.get(name)
             if floors is None:
                 ok.append(
                     f"{name}: new module, line {pcts[0]:.1f}% "
@@ -243,7 +265,7 @@ def compare_scoped(
                 if (part := _met(kind, cur, floor)) is not None
             ]
             ok.append(f"{name}: {', '.join(met)}")
-    return regressions, new_failures, ok, missing
+    return regressions, new_failures, ok, unusable
 
 
 def _selectable_module(raw: str) -> str | None:
@@ -328,24 +350,21 @@ def _print_failures(
 def _run_scoped(
     report: dict, baseline: dict, selected: list[str], baseline_path: Path
 ) -> int:
-    regressions, new_failures, ok, missing = compare_scoped(report, baseline, selected)
+    regressions, new_failures, ok, unusable = compare_scoped(report, baseline, selected)
     for line in ok:
         print(f"OK: {line}")
-    for name in missing:
+    for problem in unusable:
+        print(f"check_coverage_baseline: {problem}", file=sys.stderr)
+    if unusable:
         print(
-            f"check_coverage_baseline: selected module not in the report: {name}",
-            file=sys.stderr,
-        )
-    if missing:
-        print(
-            "Collect the report with --cov over tests that import the module; "
-            "a module the subset never measured cannot be checked.",
+            "Collect the report with --cov --cov-branch over tests that import "
+            "the module; unmeasured modules or metrics cannot be checked.",
             file=sys.stderr,
         )
     if regressions or new_failures:
         _print_failures(regressions, new_failures, scoped=True)
-        return 1
-    if missing:
+        return 2 if unusable else 1
+    if unusable:
         return 2
     print(
         f"OK: scoped coverage at or above the floors in {baseline_path.name} "

@@ -88,11 +88,12 @@ means:
 
 - **0** -- every selected module is at or above its floor, so it will be in
   the queue's full run too (within the limits below).
-- **1** -- a selected module is below its floor: the test selection missed a
-  line the full suite exercises, or the change added one no test reaches. A
-  prompt to check, not proof of a breach.
+- **1** -- the report is usable and a selected module is below its floor:
+  the test selection missed a line the full suite exercises, or the change
+  added one no test reaches. A prompt to check, not proof of a breach.
 - **2** -- the result is not usable: a `--module` is not a measured, existing
   `src/klayout_tools/*.py` path; a selected module is absent from the report;
+  a selected module has a branch floor but branch coverage was not measured;
   or `--module` was combined with `--update-baseline`.
 
 ### Recipe (Python 3.12, no native extras)
@@ -100,8 +101,8 @@ means:
 The queue measures on Python 3.12 with the `dev` and `functional-verification`
 extras and no native extras. `--extra dev` matches it for everything outside
 the cocotb tests. A bare `uv run --python 3.12` would replace the checkout's
-`.venv`, so keep the environment outside the tree; `coverage.json` is
-gitignored.
+`.venv`, so keep the environment outside the tree. Create a fresh temporary
+directory for each collection and run the checker only if pytest succeeds.
 
 ```bash
 # 1. The covered modules this PR adds or modifies.
@@ -112,44 +113,48 @@ git diff --name-only --diff-filter=AMR origin/main...HEAD -- src/klayout_tools \
 # 2. Collect the tests that exercise them into a fresh report. By convention
 #    src/klayout_tools/foo.py is tested by tests/test_foo.py; add any other
 #    test file that imports it.
-export KLT_COV_ENV="$(mktemp -d "${TMPDIR:-/tmp}/klt-cov312.XXXXXX")/venv"
-UV_PROJECT_ENVIRONMENT="$KLT_COV_ENV" uv run --frozen --python 3.12 --extra dev \
-  pytest tests/test_foo.py --cov --cov-report=json:coverage.json
+KLT_COV_RUN="$(mktemp -d "${TMPDIR:-/tmp}/klt-cov312.XXXXXX")" &&
+UV_PROJECT_ENVIRONMENT="$KLT_COV_RUN/venv" uv run --frozen --python 3.12 --extra dev \
+  pytest tests/test_foo.py --cov --cov-branch --cov-report="json:$KLT_COV_RUN/coverage.json" &&
 
 # 3. The scoped check: one --module per changed path.
-python3 scripts/check_coverage_baseline.py coverage.json \
+python3 scripts/check_coverage_baseline.py "$KLT_COV_RUN/coverage.json" \
   --module src/klayout_tools/foo.py
 ```
 
-With many changed modules, feed step 1's list straight to the checker. The
+With many changed modules, replace steps 2 and 3 with the following and feed
+step 1's list straight to the checker after a successful collection. The
 `-r` stops an empty list from silently running the full check instead, and
 `xargs` reports a failed module as its own exit status 123:
 
 ```bash
+KLT_COV_RUN="$(mktemp -d "${TMPDIR:-/tmp}/klt-cov312.XXXXXX")" &&
+UV_PROJECT_ENVIRONMENT="$KLT_COV_RUN/venv" uv run --frozen --python 3.12 --extra dev \
+  pytest tests/test_foo.py tests/test_bar.py --cov --cov-branch --cov-report="json:$KLT_COV_RUN/coverage.json" &&
 git diff --name-only --diff-filter=AMR origin/main...HEAD -- src/klayout_tools \
   | grep '\.py$' | grep -v '/_vendor/' | sed 's/^/--module=/' \
-  | xargs -r python3 scripts/check_coverage_baseline.py coverage.json
+  | xargs -r python3 scripts/check_coverage_baseline.py "$KLT_COV_RUN/coverage.json"
 ```
 
 ### Reading the result
 
 A module that meets its floor is reported as such, with what was measured
-(`branch` follows `line` when the module has a branch floor). A module that
-does not is reported exactly as the queue reports it. Both captures below
+(`branch` follows `line` when the module contains measured branches). A module
+that does not is reported exactly as the queue reports it. Both captures below
 come from `tests/test_gen_spiral_inductor_mom.py` alone, the PR #10089 case:
 the first from both parameters of
 `test_describe_failure_preserves_existing_output`, the second from only its
 `ZeroDivisionError` one, which misses the `except GenError: raise` line.
 
 ```console
-$ python3 scripts/check_coverage_baseline.py coverage.json \
+$ python3 scripts/check_coverage_baseline.py "$KLT_COV_RUN/coverage.json" \
     --module src/klayout_tools/gen_spec.py
 OK: src/klayout_tools/gen_spec.py: line 100.0% (floor 100.0%)
 OK: scoped coverage at or above the floors in coverage-baseline.json (1 selected module(s)); the TOTAL is not checked by a scoped run.
 ```
 
 ```console
-$ python3 scripts/check_coverage_baseline.py coverage.json \
+$ python3 scripts/check_coverage_baseline.py "$KLT_COV_RUN/coverage.json" \
     --module src/klayout_tools/gen_spec.py
 ::error::1 coverage regression(s), 0 under-covered new module(s):
 1 coverage regression(s), 0 under-covered new module(s):

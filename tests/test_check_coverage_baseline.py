@@ -186,6 +186,70 @@ def test_scoped_selected_branch_regression_fails():
     assert ok == [f"{GEN_SPEC}: line 100.0% (floor 100.0%)"]
 
 
+@pytest.mark.parametrize("branch_enabled", [False, None])
+def test_scoped_main_rejects_unmeasured_branch_floor(tmp_path, capsys, branch_enabled):
+    base = ccb.build_baseline([_report({GEN: (50, 48, 30, 28)})])
+    report = _report({GEN: (50, 48, 0, 0)})
+    if branch_enabled is not None:
+        report["meta"] = {"branch_coverage": branch_enabled}
+    for summary in (report["files"][GEN]["summary"], report["totals"]):
+        del summary["num_branches"], summary["covered_branches"]
+    bl = _write_json(tmp_path / "bl.json", base)
+    rep = _write_json(tmp_path / "coverage.json", report)
+
+    assert ccb.main(["--baseline", str(bl), "--module", GEN, str(rep)]) == 2
+    captured = capsys.readouterr()
+    assert GEN in captured.err and "branch coverage was not measured" in captured.err
+    assert "--cov-branch" in captured.err
+    assert "OK" not in captured.out
+
+    # The unscoped check retains its existing handling of absent branch data.
+    assert ccb.main(["--baseline", str(bl), str(rep)]) == 0
+
+
+def test_scoped_main_accepts_measured_zero_branches(tmp_path, capsys):
+    base = ccb.build_baseline([_report({GEN: (50, 48, 30, 28)})])
+    report = _report({GEN: (50, 48, 0, 0)})
+    report["meta"] = {"branch_coverage": True}
+    bl = _write_json(tmp_path / "bl.json", base)
+    rep = _write_json(tmp_path / "coverage.json", report)
+
+    assert ccb.main(["--baseline", str(bl), "--module", GEN, str(rep)]) == 0
+    assert f"OK: {GEN}: line 96.0%" in capsys.readouterr().out
+
+
+def test_scoped_main_reports_a_gap_alongside_an_unmeasured_branch_floor(
+    tmp_path, capsys
+):
+    base = ccb.build_baseline(
+        [_report({GEN: (50, 48, 30, 28), GEN_SPEC: (21, 21, 0, 0)})]
+    )
+    report = _report({GEN: (50, 48, 0, 0), GEN_SPEC: (21, 20, 0, 0)})
+    report["meta"] = {"branch_coverage": False}
+    bl = _write_json(tmp_path / "bl.json", base)
+    rep = _write_json(tmp_path / "coverage.json", report)
+
+    argv = ["--baseline", str(bl), "--module", GEN, "--module", GEN_SPEC, str(rep)]
+    assert ccb.main(argv) == 2
+    captured = capsys.readouterr()
+    assert f"{GEN}: branch coverage was not measured" in captured.err
+    assert f"{GEN_SPEC}: line 95.2% < floor 100.0%" in captured.out
+    assert "OK" not in captured.out
+
+
+def test_scoped_main_accepts_line_only_report_without_branch_floor(tmp_path, capsys):
+    base = ccb.build_baseline([_report({GEN_SPEC: (21, 21, 0, 0)})])
+    report = _report({GEN_SPEC: (21, 21, 0, 0)})
+    report["meta"] = {"branch_coverage": False}
+    for summary in (report["files"][GEN_SPEC]["summary"], report["totals"]):
+        del summary["num_branches"], summary["covered_branches"]
+    bl = _write_json(tmp_path / "bl.json", base)
+    rep = _write_json(tmp_path / "coverage.json", report)
+
+    assert ccb.main(["--baseline", str(bl), "--module", GEN_SPEC, str(rep)]) == 0
+    assert f"OK: {GEN_SPEC}: line 100.0%" in capsys.readouterr().out
+
+
 def test_scoped_selected_new_module_needs_the_new_module_floor():
     base = ccb.build_baseline([_report({GEN_SPEC: (21, 21, 0, 0)})])
     at_floor = ccb.compare_scoped(_report({GEN: (10, 8, 0, 0)}), base, [GEN_SPEC, GEN])
@@ -202,10 +266,10 @@ def test_scoped_module_absent_from_the_report_is_missing_not_passed():
         [],
         [],
         [],
-        [GEN_SPEC],
+        [f"selected module not in the report: {GEN_SPEC}"],
     )
     assert ccb.compare_scoped({"files": {}, "totals": {}}, base, [GEN_SPEC])[3] == [
-        GEN_SPEC
+        f"selected module not in the report: {GEN_SPEC}"
     ]
 
 
