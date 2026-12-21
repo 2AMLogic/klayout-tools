@@ -26,8 +26,8 @@ This is the enclosing-top route, and it adds no extraction engine:
   extracted leg alone. The report says which legs the stimulus applied to.
 - **Disclosure.** :func:`report_block` writes the additive ``digital_in_place``
   block: the cell and its instance count, the source cards verbatim, and a
-  modelled / not-modelled entry for each boundary path, quoted from the
-  parasitic model's own scope statement (``PARASITIC_MODEL_SCOPE``) rather than
+  modelled / not-modelled entry for each boundary path, with the parasitic
+  model's own scope statement (``PARASITIC_MODEL_SCOPE``) quoted rather than
   restated.
 
 **What the check proves.** A time-varying source on a digital input is a
@@ -55,6 +55,7 @@ __all__ = [
     "STIMULUS_VERIFICATION",
     "TIME_VARYING_SOURCE_FUNCTIONS",
     "boundary_paths",
+    "extraction_top",
     "placement_count",
     "report_block",
     "switching_sources",
@@ -78,14 +79,25 @@ _FUNCTION_RE = re.compile(
 
 _INLINE_COMMENT_RE = re.compile(r"\s[;$]|\s//")
 
-_NOT_A_GRID_SOLVE = (
-    " -- a per-net first-order R on a supply or ground net both blocks "
-    "share, not a power-grid solve"
+#: Why the shared supply/ground entry is ``modelled: false`` although every
+#: net carries a series R: the R is per tap, and the star's centre is the pin
+#: an ideal source drives, so nothing one block draws moves the other's taps.
+_NO_SHARED_IMPEDANCE = (
+    " -- so no shared supply or ground path is claimed: in the star model "
+    "each tap's R ends at the net's own hub, which for a supply or ground pin "
+    "is held by the testbench's ideal source, and the two blocks' taps share "
+    "no impedance; a --distributed-rc ladder orders taps by a device-placement "
+    "proxy, and this run does not establish that it shares a segment between "
+    "the blocks; not a power-grid solve"
 )
 
 _SUBSTRATE_SCOPE = (
     "one synthesized substrate net with a DC tie per extraction; no substrate "
-    "network between the blocks' taps"
+    "network between the blocks' taps. Every net's ground capacitance returns "
+    "to that one node, so in transient it couples nets across the block "
+    "boundary unless the tie holds it (at the default shunt it is capacitively "
+    "floating; see --substrate-tie-ohms) -- a common-node artifact of the "
+    "model, not a substrate prediction"
 )
 
 
@@ -283,7 +295,7 @@ def boundary_paths(
     """A modelled / not-modelled entry for each path that crosses the block
     boundary, as the current parasitic model has it.
 
-    Reported, never re-derived: the two modelled paths quote
+    Reported, never re-derived: the coupling and supply entries quote
     :data:`~klayout_tools.extract_base.PARASITIC_MODEL_SCOPE`, the one
     statement of the model's limits that ``extraction.model`` and the written
     netlist's header already carry, so this block cannot describe a different
@@ -294,12 +306,16 @@ def boundary_paths(
       computed unconditionally, and ``lateral`` says whether the lateral pass
       was in scope at all (``true`` only when a ``--critical-net`` selector
       resolved to a net).
-    - ``shared_supply_ground`` -- modelled as every net's own first-order
-      series R, ``distributed_rc`` saying whether a ``--distributed-rc``
-      ladder was in scope; not a power-grid solve.
+    - ``shared_supply_ground`` -- **not modelled**: every net has its own
+      first-order series R, but the two blocks' taps on a supply pin share no
+      impedance, so supply noise does not cross between them.
+      ``distributed_rc`` says whether a ``--distributed-rc`` ladder was in
+      scope.
     - ``substrate`` -- **not modelled**: one synthesized net with a DC tie,
       whose ``substrate_dc_tie`` is quoted so a reader sees the tie the
-      blocks do share. A substrate network is its own capability.
+      blocks do share. That common node does couple the blocks in transient
+      when it floats, which the scope says. A substrate network is its own
+      capability.
     """
     return {
         "inter_block_coupling": {
@@ -308,9 +324,9 @@ def boundary_paths(
             "scope": PARASITIC_MODEL_SCOPE["coupling"],
         },
         "shared_supply_ground": {
-            "modelled": True,
+            "modelled": False,
             "distributed_rc": distributed_rc,
-            "scope": PARASITIC_MODEL_SCOPE["resistance"] + _NOT_A_GRID_SOLVE,
+            "scope": PARASITIC_MODEL_SCOPE["resistance"] + _NO_SHARED_IMPEDANCE,
         },
         "substrate": {
             "modelled": False,
@@ -318,6 +334,16 @@ def boundary_paths(
             "dc_tie": dict(substrate_dc_tie) if substrate_dc_tie else None,
         },
     }
+
+
+def extraction_top(declaration: DigitalInPlace | None, top: str) -> dict[str, str]:
+    """``{"top": <extracted top>}`` for the report's ``extraction`` block when
+    a declaration was made, else ``{}`` (that block then byte-identical).
+
+    ``klt signoff`` holds ``digital_in_place.top`` to it, so a statement about
+    one top cannot ride on an envelope that does not say it extracted that one.
+    """
+    return {} if declaration is None else {"top": top}
 
 
 def report_block(

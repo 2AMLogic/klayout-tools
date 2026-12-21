@@ -23,7 +23,7 @@ makes `klt signoff` refuse an analog-only report.
 
 `pex.json` and `extracted.spice` are **outputs** and are deliberately not
 committed — nothing simulated here can drift from what `klt` emits.
-`tests/test_pex_digital_in_place.py` regenerates them into a temporary
+`tests/test_pex_digital_in_place_example.py` regenerates them into a temporary
 directory and grades the manifest from there.
 
 ## Running it
@@ -67,7 +67,7 @@ The envelope's `digital_in_place` block, beside the usual `delta[]`:
   },
   "boundary_paths": {
     "inter_block_coupling": {"modelled": true, "lateral": false, "scope": "..."},
-    "shared_supply_ground": {"modelled": true, "distributed_rc": false, "scope": "..."},
+    "shared_supply_ground": {"modelled": false, "distributed_rc": false, "scope": "..."},
     "substrate": {"modelled": false, "scope": "...", "dc_tie": {...}}
   }
 }
@@ -85,12 +85,17 @@ Read it as three separate statements:
   bound on the claim: `klt pex` checked that the source cards are
   time-varying; it did **not** observe the logic toggling.
 - **Which boundary paths the model covered.** One extraction holds both
-  blocks' nets, so coupling between them and the first-order resistance of
-  the `VPWR`/`VGND` nets they share are in the extracted netlist, as the
-  parasitic model has them (`scope` quotes that model's own statement). The
-  **substrate path is not modelled** — one synthesized net with a DC tie, no
-  network between the blocks' taps — and the report says so rather than
-  letting a `met` read as the full claim.
+  blocks' nets, so vertical-overlap coupling between them would be in the
+  extracted netlist. This layout has no such crossover (and lateral coupling
+  needs `--critical-net`), so its netlist carries **no net-to-net
+  capacitor**: the blocks interact through the `li1` wire that drives the
+  resistor. A **shared supply or ground path is not modelled** — `ANALOG_R`
+  has no `VPWR`/`VGND` terminal, and the model gives taps on a supply pin no
+  shared impedance anyway. The **substrate path is not modelled** either —
+  one synthesized net with a DC tie, no network between the blocks' taps,
+  though that node floats at the default tie and so couples every net's
+  ground capacitance. The report says so rather than letting a `met` read as
+  the full claim.
 
 ## What it grades to
 
@@ -98,7 +103,7 @@ Read it as three separate statements:
 [MET  ] T1 #7 [analog] Post-layout verification
         cite: examples/signoff/digital-in-place/pex.json (kind=pex, status=pass, ...)
         ...
-        digital in place: cell=INV x1  switched_by=Vsw  legs=schematic, extracted  (source_cards_only)  boundary_paths: inter_block_coupling=modelled  shared_supply_ground=modelled  substrate=not_modelled
+        digital in place: cell=INV x1  switched_by=Vsw  legs=schematic, extracted  (source_cards_only)  boundary_paths: inter_block_coupling=modelled(lateral=off)  shared_supply_ground=not_modelled(distributed_rc=off)  substrate=not_modelled
 ```
 
 Item 7 analog is `met` because the cited report passes **and** carries the

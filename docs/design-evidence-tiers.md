@@ -552,8 +552,9 @@ written to every block.
       one enclosing top holding both blocks, a testbench that switches the
       digital inputs, and a report whose `digital_in_place` block states the
       placement, the stimulus and which boundary paths the model covered
-      (the substrate path is not modelled) — a declaration with a static
-      check on the source cards, not a measurement that the logic toggled.
+      (neither a shared supply or ground path between the blocks nor the
+      substrate is modelled) — a declaration with a static check on the
+      source cards, not a measurement that the logic toggled.
       `klt signoff` quotes that block on an analog item-7 citation and,
       under the entry's `require_digital_in_place`, grades the coupled
       report `met` and an analog-only one `unmet` /

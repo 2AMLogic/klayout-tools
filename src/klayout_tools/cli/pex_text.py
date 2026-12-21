@@ -125,9 +125,10 @@ def _print_digital_in_place(block: dict | None) -> None:
     """The ``digital_in_place:`` lines (issue #10244), or nothing when the
     run declared no placed digital block.
 
-    The second line names each boundary path as modelled or not, so the
-    courtesy output cannot be read as the coupled claim while the substrate
-    path -- never modelled by this extraction -- stays out of sight."""
+    The second line names each boundary path as modelled or not, with how far
+    the lateral and distributed-RC passes reached, so the courtesy output
+    cannot be read as the coupled claim while the shared-supply and substrate
+    paths -- never modelled by this extraction -- stay out of sight."""
     if block is None:
         return
     stimulus = block["stimulus"]
@@ -141,6 +142,11 @@ def _print_digital_in_place(block: dict | None) -> None:
         "  boundary_paths: "
         + "  ".join(
             f"{name}={'modelled' if entry['modelled'] else 'not_modelled'}"
+            + "".join(
+                f"({key}={'critical_nets_only' if entry[key] else 'off'})"
+                for key in ("lateral", "distributed_rc")
+                if key in entry
+            )
             for name, entry in block["boundary_paths"].items()
         )
     )

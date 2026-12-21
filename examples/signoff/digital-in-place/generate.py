@@ -7,7 +7,7 @@ partition's spec suite re-run on parasitics extracted with the routed
 digital partition placed, while the digital logic switches. Before #10244 no
 `klt` verb produced that evidence, so a manifest could only declare the
 shortfall as a gap (#9559). This directory is the copy-paste starting point
-for the coupled run, and `tests/test_pex_digital_in_place.py` runs it.
+for the coupled run, and `tests/test_pex_digital_in_place_example.py` runs it.
 
 What gets written -- every file is an *input*; nothing simulated is
 committed, so nothing here can drift from what `klt` emits:
@@ -16,9 +16,10 @@ committed, so nothing here can drift from what `klt` emits:
   `INV`, a sky130 inverter (one NMOS, one PMOS, both bodies tied to their
   rail in metal), and `ANALOG_R`, a poly resistor. A top-level `li1` wire
   drives the resistor from the inverter's output, so the digital cell's
-  switching reaches the analog cell through real interconnect -- the
-  inter-block coupling and the shared `VPWR`/`VGND` paths the report's
-  `digital_in_place.boundary_paths` entries describe. Enough geometry for a
+  switching reaches the analog cell through real interconnect. The layout
+  draws no crossover, and the resistor has no `VPWR`/`VGND` terminal, so the
+  extracted netlist has no inter-block coupling capacitor and no shared
+  supply path (`digital_in_place.boundary_paths`). Enough geometry for a
   real `--parasitics` extraction against the built-in `sky130` deck; **not**
   a manufacturable block, and not a substitute for one.
 - `schematic.spice` -- the schematic DUT every testbench `.include`s: the

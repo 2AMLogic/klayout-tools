@@ -224,29 +224,48 @@ def _format_body_bias(body_bias: dict) -> str:
     )
 
 
+def _format_boundary_path(name: str, entry: object) -> str:
+    """``name=modelled|not_modelled`` plus the lateral / distributed-RC reach
+    for one `boundary_paths` entry. Only a literal ``True`` reads as modelled."""
+    entry = entry if isinstance(entry, dict) else {}
+    text = f"{name}={'modelled' if entry.get('modelled') is True else 'not_modelled'}"
+    for key in ("lateral", "distributed_rc"):
+        if key in entry:
+            reach = {True: "critical_nets_only", False: "off"}
+            value = entry[key]
+            text += f"({key}={reach[value] if type(value) is bool else 'unknown'})"
+    return text
+
+
+def _format_names(value: object) -> str:
+    """A list of names joined for a text line, or ``unknown``."""
+    if not isinstance(value, list) or not value:
+        return "unknown"
+    return ", ".join(str(item) for item in value)
+
+
 def _format_digital_in_place(block: dict) -> str:
     """One line quoting a `pex` citation's `digital_in_place` statement
     (issue #10244): the placed digital cell, what switched it, the legs the
     stimulus ran on, and each boundary path as modelled or not.
 
-    The substrate path is always named, modelled or not -- it is the one
-    path this extraction never covers, and a `met` item 7 that left it out
-    would read as the full coupled claim. The closing parenthetical is the
-    block's own ``stimulus.verification``: the source cards were checked,
-    the logic was not observed to toggle.
+    The citation quotes the block whether or not the entry opted into grading
+    it, so every inner shape is checked here: a malformed block renders as
+    ``unknown`` / ``not_modelled``, never a traceback. The closing
+    parenthetical is the block's own ``stimulus.verification``: the source
+    cards were checked, the logic was not observed to toggle.
     """
-    stimulus = block.get("stimulus") or {}
-    sources = ", ".join(str(name) for name in stimulus.get("sources") or [])
-    legs = ", ".join(str(leg) for leg in stimulus.get("legs") or [])
-    paths = "  ".join(
-        f"{name}={'modelled' if (entry or {}).get('modelled') else 'not_modelled'}"
-        for name, entry in (block.get("boundary_paths") or {}).items()
-    )
+    stimulus = block.get("stimulus")
+    stimulus = stimulus if isinstance(stimulus, dict) else {}
+    paths = block.get("boundary_paths")
+    paths = paths if isinstance(paths, dict) else {}
+    shown = "  ".join(_format_boundary_path(n, e) for n, e in paths.items())
     return (
         f"cell={block.get('cell')} x{block.get('instance_count')}  "
-        f"switched_by={sources or 'unknown'}  legs={legs or 'unknown'}  "
+        f"switched_by={_format_names(stimulus.get('sources'))}  "
+        f"legs={_format_names(stimulus.get('legs'))}  "
         f"({stimulus.get('verification') or 'unverified'})  "
-        f"boundary_paths: {paths or 'unknown'}"
+        f"boundary_paths: {shown or 'unknown'}"
     )
 
 

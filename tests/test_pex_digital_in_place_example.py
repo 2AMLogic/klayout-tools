@@ -171,9 +171,10 @@ def test_example_runs_both_blocks_through_one_request(example, capsys, monkeypat
     paths = block["boundary_paths"]
     assert paths["inter_block_coupling"]["modelled"] is True
     assert paths["inter_block_coupling"]["lateral"] is False
-    assert paths["shared_supply_ground"]["modelled"] is True
+    assert paths["shared_supply_ground"]["modelled"] is False
     assert paths["substrate"]["modelled"] is False
     assert paths["substrate"]["dc_tie"]["nets"][0]["net"] == "vsubs"
+    assert report["extraction"]["top"] == "MIXED_TOP"
 
     assert (
         main(
@@ -201,6 +202,9 @@ def test_without_the_declaration_the_report_is_unchanged(example, capsys, monkey
     )
 
     assert "digital_in_place" in plain and plain["digital_in_place"] is None
+    # The declared run's one other addition: the top the statement is held to.
+    assert "top" not in plain["extraction"]
+    assert declared["extraction"].pop("top") == "MIXED_TOP"
     assert {k: v for k, v in declared.items() if k != "digital_in_place"} == {
         k: v for k, v in plain.items() if k != "digital_in_place"
     }
@@ -265,6 +269,7 @@ def test_text_output_names_the_cell_the_stimulus_and_each_boundary_path(
         "legs=schematic,extracted  (source_cards_only)"
     ) in out
     assert (
-        "boundary_paths: inter_block_coupling=modelled  "
-        "shared_supply_ground=modelled  substrate=not_modelled"
+        "boundary_paths: inter_block_coupling=modelled(lateral=off)  "
+        "shared_supply_ground=not_modelled(distributed_rc=off)  "
+        "substrate=not_modelled"
     ) in out

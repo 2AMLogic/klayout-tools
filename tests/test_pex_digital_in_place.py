@@ -19,6 +19,7 @@ from klayout_tools.pex_digital_in_place import (
     STIMULUS_VERIFICATION,
     DigitalInPlace,
     boundary_paths,
+    extraction_top,
     placement_count,
     report_block,
     switching_sources,
@@ -279,7 +280,7 @@ def test_report_block_states_placement_stimulus_and_boundary_paths():
     paths = block["boundary_paths"]
     assert {name: entry["modelled"] for name, entry in paths.items()} == {
         "inter_block_coupling": True,
-        "shared_supply_ground": True,
+        "shared_supply_ground": False,
         "substrate": False,
     }
     assert paths["inter_block_coupling"]["lateral"] is True
@@ -297,5 +298,13 @@ def test_boundary_paths_quote_the_models_own_scope_statement():
         PARASITIC_MODEL_SCOPE["resistance"]
     )
     assert paths["shared_supply_ground"]["scope"].endswith("not a power-grid solve")
+    assert "share no impedance" in paths["shared_supply_ground"]["scope"]
     assert paths["substrate"]["dc_tie"] is None
     assert "no substrate network" in paths["substrate"]["scope"]
+    # The floating common node is a real cross-block path in transient.
+    assert "couples nets across the block boundary" in paths["substrate"]["scope"]
+
+
+def test_extraction_top_is_echoed_only_for_a_declared_run():
+    assert extraction_top(_DECL, "MIXED_TOP") == {"top": "MIXED_TOP"}
+    assert extraction_top(None, "MIXED_TOP") == {}

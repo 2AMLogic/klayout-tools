@@ -198,6 +198,61 @@ HINT_DIGITAL_IN_PLACE = (
 )
 
 
+#: What `klt pex` writes as ``modelled`` for each boundary path. A block
+#: saying anything else claims coverage its extraction cannot produce, or
+#: omits coverage it always has.
+_EXPECTED_MODELLED = {
+    "inter_block_coupling": True,
+    "shared_supply_ground": False,
+    "substrate": False,
+}
+
+#: The only ``stimulus.verification`` `klt pex` writes (its
+#: ``STIMULUS_VERIFICATION``): the cards were checked, nothing was observed.
+_STIMULUS_VERIFICATION = "source_cards_only"
+
+
+def _placement_ok(block: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool:
+    """A named cell, placed at least once under the top this run extracted."""
+    cell, count, top = (block.get(k) for k in ("cell", "instance_count", "top"))
+    extraction = envelope.get("extraction")
+    return (
+        isinstance(cell, str)
+        and bool(cell)
+        and type(count) is int
+        and count >= 1
+        and isinstance(top, str)
+        and bool(top)
+        and isinstance(extraction, dict)
+        and top == extraction.get("top")
+    )
+
+
+def _stimulus_ok(stimulus: object) -> bool:
+    """Named sources, checked on their cards, run on the extracted leg."""
+    if not isinstance(stimulus, dict):
+        return False
+    sources, legs = stimulus.get("sources"), stimulus.get("legs")
+    return (
+        isinstance(sources, list)
+        and bool(sources)
+        and all(isinstance(name, str) and name for name in sources)
+        and isinstance(legs, list)
+        and "extracted" in legs
+        and stimulus.get("verification") == _STIMULUS_VERIFICATION
+    )
+
+
+def _boundary_paths_ok(paths: object) -> bool:
+    """Every boundary path stated, as the parasitic model has it."""
+    if not isinstance(paths, dict) or set(paths) != set(_EXPECTED_MODELLED):
+        return False
+    return all(
+        isinstance(paths[name], dict) and paths[name].get("modelled") is modelled
+        for name, modelled in _EXPECTED_MODELLED.items()
+    )
+
+
 def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
     """The cited ``klt pex`` envelope's ``digital_in_place`` block when it
     can stand as a digital-in-place claim (issue #10244), else ``None``.
@@ -206,23 +261,20 @@ def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None
     placement it verified and the source cards it checked. ``None`` for an
     envelope without the key (every run that declared nothing, and every
     record committed before the option existed), for a non-object value,
-    and for an object missing what the claim rests on -- a named ``cell``,
-    a ``stimulus`` naming at least one source, and ``legs`` that include
-    the extracted leg, since the claim is about the post-layout run.
+    and for any object that run could not have written: a ``cell`` placed an
+    integer number of times (at least once) under a ``top`` equal to
+    ``extraction.top``; a ``stimulus`` naming its sources, with ``legs`` that
+    include the extracted leg and ``verification`` of
+    ``source_cards_only``; and all three ``boundary_paths`` with the boolean
+    ``modelled`` the parasitic model supports.
     """
     block = envelope.get("digital_in_place")
-    if not isinstance(block, dict):
-        return None
-    stimulus = block.get("stimulus")
-    if not isinstance(stimulus, dict):
-        return None
-    sources = stimulus.get("sources")
-    legs = stimulus.get("legs")
-    if not isinstance(block.get("cell"), str) or not block["cell"]:
-        return None
-    if not isinstance(sources, list) or not sources:
-        return None
-    if not isinstance(legs, list) or "extracted" not in legs:
+    if not (
+        isinstance(block, dict)
+        and _placement_ok(block, envelope)
+        and _stimulus_ok(block.get("stimulus"))
+        and _boundary_paths_ok(block.get("boundary_paths"))
+    ):
         return None
     return block
 

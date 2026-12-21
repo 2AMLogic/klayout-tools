@@ -59,6 +59,7 @@ from .pex_delta_rows import (
     _unextracted_delta_rows,
 )
 from .pex_device_delta import _device_delta, require_device_equivalence
+from .pex_digital_in_place import extraction_top as _digital_in_place_top
 from .pex_digital_in_place import (
     placement_count as _digital_in_place_placement,
 )
@@ -2480,7 +2481,8 @@ def run_pex(
             resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
             resistance_graph_caps=resistance_graph_caps,
             pin_controls=pex_runset.pin_control_fields(options),
-        ),
+        )
+        | _digital_in_place_top(digital_in_place, extract_report["top"]),
         # Additive field (issue #5494): `None` on a zero/one-`--top` run;
         # otherwise one block per `--top`, where per-top attribution lives.
         # See `pex_multi_top._tops_block`; its per-top `netlist` is an output.

@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.cli.pex_text import _print_digital_in_place
+from klayout_tools.pex_digital_in_place import DigitalInPlace, report_block
 from klayout_tools.signoff import build_signoff, build_tier_report
 from klayout_tools.signoff_details import _format_digital_in_place, _pex_citation_lines
 from klayout_tools.signoff_pex_disclosure import (
@@ -59,7 +61,7 @@ _BLOCK = {
     "boundary_paths": {
         "inter_block_coupling": {"modelled": True, "lateral": False, "scope": "c"},
         "shared_supply_ground": {
-            "modelled": True,
+            "modelled": False,
             "distributed_rc": False,
             "scope": "r",
         },
@@ -67,7 +69,11 @@ _BLOCK = {
     },
 }
 
-_COUPLED = {**PEX_PASS_ENVELOPE, "digital_in_place": _BLOCK}
+_COUPLED = {
+    **PEX_PASS_ENVELOPE,
+    "extraction": {"top": "MIXED_TOP"},
+    "digital_in_place": _BLOCK,
+}
 
 _GAP7 = {
     "id": "digital_neighbour_switching",
@@ -124,6 +130,89 @@ def test_opt_in_fails_closed_on_a_malformed_block(tmp_path, block):
     assert digital_in_place_block({"digital_in_place": block}) is None
     envelope = {**PEX_PASS_ENVELOPE, "digital_in_place": block}
     assert _item7(tmp_path, envelope, _OPTION)["reason"] == REASON_DIGITAL_NOT_IN_PLACE
+
+
+def _edited(**changes):
+    return {**_BLOCK, **changes}
+
+
+def _stimulus(**changes):
+    return {**_BLOCK["stimulus"], **changes}
+
+
+def _paths(name, **changes):
+    paths = _BLOCK["boundary_paths"]
+    return {**paths, name: {**paths[name], **changes}}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _edited(instance_count=0),
+        _edited(instance_count="many"),
+        _edited(instance_count=True),
+        _edited(top="SOME_OTHER_TOP"),
+        _edited(top=None),
+        {k: v for k, v in _BLOCK.items() if k != "boundary_paths"},
+        _edited(boundary_paths="all"),
+        _edited(boundary_paths={}),
+        _edited(boundary_paths=_paths("substrate", modelled=True)),
+        _edited(boundary_paths=_paths("substrate", modelled="no")),
+        _edited(boundary_paths=_paths("shared_supply_ground", modelled=True)),
+        _edited(boundary_paths=_paths("inter_block_coupling", modelled=1)),
+        _edited(stimulus=_stimulus(verification="observed_toggling")),
+        _edited(stimulus=_stimulus(verification=None)),
+        _edited(stimulus=_stimulus(sources=[5])),
+    ],
+)
+def test_opt_in_refuses_a_block_klt_pex_could_not_have_written(tmp_path, block):
+    """One field wrong in an otherwise well-formed block is enough."""
+    envelope = {**_COUPLED, "digital_in_place": block}
+    assert digital_in_place_block(envelope) is None
+    assert _item7(tmp_path, envelope, _OPTION)["reason"] == REASON_DIGITAL_NOT_IN_PLACE
+
+
+def test_opt_in_refuses_an_envelope_that_names_no_extracted_top(tmp_path):
+    envelope = {**PEX_PASS_ENVELOPE, "digital_in_place": _BLOCK}
+
+    assert _item7(tmp_path, envelope, _OPTION)["reason"] == REASON_DIGITAL_NOT_IN_PLACE
+
+
+def test_the_producers_own_block_stands_as_the_claim():
+    """The grader restates what `klt pex` writes; hold the two together."""
+    block = report_block(
+        DigitalInPlace(cell="INV", sources=("Vsw",)),
+        top="MIXED_TOP",
+        instance_count=1,
+        cards=_BLOCK["stimulus"]["cards"],
+        device_only_leg=False,
+        lateral_coupling=False,
+        distributed_rc=False,
+    )
+    envelope = {**_COUPLED, "digital_in_place": block}
+
+    assert digital_in_place_block(envelope) == block
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _edited(boundary_paths="all"),
+        _edited(boundary_paths={**_BLOCK["boundary_paths"], "substrate": "no"}),
+        _edited(stimulus=["Vsw"]),
+        _edited(stimulus=_stimulus(sources=5, legs=7, verification=["x"])),
+    ],
+)
+@pytest.mark.parametrize("entry", [{}, _OPTION])
+def test_text_output_survives_a_malformed_block(tmp_path, capsys, entry, block):
+    """The citation quotes the block with or without the opt-in."""
+    pex = _write(tmp_path, "pex.json", {**_COUPLED, "digital_in_place": block})
+    manifest = _write(
+        tmp_path, "m.json", _manifest(evidence={"7": {"file": pex, **entry}})
+    )
+
+    assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
+    assert "#7" in capsys.readouterr().out
 
 
 def test_an_absent_key_is_no_statement_either(tmp_path):
@@ -298,9 +387,30 @@ def test_digital_in_place_line_names_cell_sources_legs_and_each_path():
 
     assert line == (
         "cell=INV x1  switched_by=Vsw  legs=schematic, extracted  "
-        "(source_cards_only)  boundary_paths: inter_block_coupling=modelled  "
-        "shared_supply_ground=modelled  substrate=not_modelled"
+        "(source_cards_only)  boundary_paths: "
+        "inter_block_coupling=modelled(lateral=off)  "
+        "shared_supply_ground=not_modelled(distributed_rc=off)  "
+        "substrate=not_modelled"
     )
+
+
+@pytest.mark.parametrize("reach", [False, True])
+def test_pex_and_signoff_text_render_the_boundary_paths_alike(capsys, reach):
+    block = report_block(
+        DigitalInPlace(cell="INV", sources=("Vsw",)),
+        top="MIXED_TOP",
+        instance_count=1,
+        cards=[],
+        device_only_leg=False,
+        lateral_coupling=reach,
+        distributed_rc=reach,
+    )
+
+    _print_digital_in_place(block)
+
+    printed = capsys.readouterr().out.splitlines()[1].strip()
+    assert _format_digital_in_place(block).endswith(printed)
+    assert ("lateral=critical_nets_only" in printed) is reach
 
 
 def test_a_malformed_line_never_claims_a_path_was_modelled():
