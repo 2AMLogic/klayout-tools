@@ -104,11 +104,11 @@ def test_generic_cell_draws_the_pres_geometry(tmp_path, gf180mcu_root, extra):
     # PRES.5 / PP.9: Pplus runs 0.3um past the poly on every side, heads included.
     assert (poly.sized(nm(0.3)) - pplus).is_empty()
     assert (contact - pplus).is_empty()
-    # PRES.6: across the width the SAB runs 0.28um past the poly it covers.
-    for sab_shape in sab.each():
-        box = sab_shape.bbox()
-        body = poly & kdb.Region(kdb.Box(box.left, -(10**9), box.right, 10**9))
-        assert (body.sized(0, nm(0.28)) - sab).is_empty()
+    # PRES.6: the SAB encloses the Pplus-covered poly by 0.28um, measured as
+    # pres.rb does (`poly2 & pplus` interacting with SAB and RES_MK).
+    pres_poly = (poly & pplus).interacting(sab).interacting(marker)
+    assert pres_poly.count() == poly.count()
+    assert pres_poly.enclosed_check(sab, nm(0.28)).is_empty()
     # ... and along the current flow it ends where the marked body does, so the
     # contacted heads stay outside it (PRES.6 is a width-direction overlap).
     spans = {(p.bbox().left, p.bbox().right) for p in sab.each()}
@@ -117,6 +117,27 @@ def test_generic_cell_draws_the_pres_geometry(tmp_path, gf180mcu_root, extra):
     assert (sab & contact).is_empty()
     assert sab.separation_check(contact, nm(0.22)).is_empty()
     assert report["warnings"] == []
+
+
+def test_the_pres_measurement_flags_the_prefold_unit():
+    """Negative control for the measurement above, on the rectangles the issue
+    measured on the pre-fix folded unit: body-only Pplus flush with the poly,
+    a 0.22um SAB side extension and a contact 0.15um from the SAB."""
+    um = 1000
+    rect = lambda x0, y0, x1, y1: kdb.Region(  # noqa: E731
+        kdb.Box(round(x0 * um), round(y0 * um), round(x1 * um), round(y1 * um))
+    )
+    poly = rect(0.0, 0.0, 11.04, 0.8)
+    pplus = marker = rect(0.52, 0.0, 10.52, 0.8)
+    sab = rect(0.52, -0.22, 10.52, 1.02)
+    contact = rect(0.15, 0.29, 0.37, 0.51)
+
+    pres_poly = (poly & pplus).interacting(sab).interacting(marker)
+    assert pres_poly.count() == 1
+    assert not (poly.sized(300) - pplus).is_empty()
+    assert not (contact - pplus).is_empty()
+    assert pres_poly.enclosed_check(sab, 280).count() > 0
+    assert sab.separation_check(contact, 220).count() > 0
 
 
 def test_generic_default_width_is_the_pres1_minimum(tmp_path, gf180mcu_root):
