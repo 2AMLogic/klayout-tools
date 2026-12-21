@@ -15,6 +15,12 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **Request documents accept the `_comment` annotation on every verb**
+  (#10096): `klt lvs` refused a top-level `_comment` from 0.10.1 (#9675)
+  through 0.10.9 while `klt gen-compose` accepted the same key. `klt lvs`,
+  `klt drc`, `klt extract` and `klt route` now accept and ignore it, as
+  `klt synthesize`, `klt place-and-route` and `klt sta` already did; every
+  other unknown key is still rejected with the same error.
 - **Fixed** (#10090, additive — `klt sim` `schema_version` unchanged): under
   `options.stage_model_inputs`, `pdk_stamp_comparison`
   (`basis: "staged_model_inputs"`) now covers a model closure as large as the

@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._provenance import INPUT_ROLE_LAYOUT
-from ._report_verify import get_path, resolve_committed_path
+from ._report_verify import get_path, resolve_committed_path, strip_path_patterns
 from .lvs_base import LvsError
 from .lvs_portable import explicit_pdk_root, portable_lvs_replay
 from .pdk import PdkNotFoundError, find_pdk
@@ -372,6 +372,9 @@ _ANONYMOUS_HANDLE_CATEGORIES = (
 #: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
 #: through ``spice_safe_net_name`` (the spelling LVS reports carry).
 _ANONYMOUS_HANDLE = re.compile(r"\\?\$[1-9][0-9]*")
+#: ``--backend batch``'s transport record (issue #10076): where the compare
+#: ran, never what it compared, and a local replay cannot produce it.
+_TRANSPORT_PATHS = frozenset({("environment", "remote")})
 
 
 def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
@@ -384,8 +387,11 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
 
     Within each affected category, order disclosures by reference device
     and remaining content. The raw report keeps the writer's handle-based order
-    and its diagnostic names. Reapplying the view gives the same result.
+    and its diagnostic names. ``environment.remote`` (issue #10076, ``--backend
+    batch``) is dropped: where the compare ran is not what it compared, and a
+    local replay never produces it. Reapplying the view gives the same result.
     """
+    report = strip_path_patterns(report, _TRANSPORT_PATHS)
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
     if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
         return report

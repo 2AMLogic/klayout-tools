@@ -1,13 +1,18 @@
-"""Spiral-inductor recognition and extraction for ``klt extract`` (issue #6726).
+"""Spiral-inductor recognition and extraction for ``klt extract`` (issues
+#6726, #10071).
 
-IHP's ``inductor2`` PyCell is plain top metal under an ``IND`` marker, so a
-generic extraction shorts its two terminals through the winding. This module
-adds what the metal stack cannot: it recognises the winding
-(:func:`cut_inductor_windings`), removes it from the conductor layers so the
-terminals stay separate nets, and extracts it as a three-terminal device
-(:func:`connect_inductors`) between the two port nets and the substrate or
-well beneath it. See :class:`~klayout_tools.decks.InductorDevice` for the
-recognition rule and what is not transcribed from the PDK.
+IHP's ``inductor2`` and ``inductor3`` PyCells are plain top metal under an
+``IND`` marker, so a generic extraction shorts each winding's terminals
+through the spiral. This module adds what the metal stack cannot: it
+recognises the windings (:func:`cut_inductor_windings`), removes them from
+the conductor layers so the terminals stay separate nets, and extracts them
+as devices (:func:`connect_inductors`) between their port nets and the
+substrate or well beneath them -- three-terminal ``A``/``B``/``SUB`` for a
+two-terminal winding, four-terminal ``A``/``B``/``C``/``SUB`` for a
+centre-tapped one -- the device class and its extractor live in
+:mod:`klayout_tools.extract_inductor_device`. See
+:class:`~klayout_tools.decks.InductorDevice` for the recognition rules and
+what is not transcribed from the PDK.
 
 The two entry points bracket the metal registration in ``extract.py``'s
 ``_extract_netlist`` -- the cut must precede it (the cut metal is what gets
@@ -25,6 +30,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from ._layout import region as _region
 from ._layout import texts as _texts
 from .erc_islands import partition_region_by_islands
+from .extract_inductor_device import build_inductor_extractor, port_layers
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:
@@ -33,44 +39,19 @@ if TYPE_CHECKING:
     from .decks import ExtractionDeck, InductorDevice
 
 
-def inductor_device_class(name: str) -> kdb.DeviceClass:
-    """The ``kdb.DeviceClass`` one :class:`~klayout_tools.decks.InductorDevice`
-    named ``name`` registers: terminals ``A``/``B`` (the winding's two ports,
-    declared equivalent -- an inductor is symmetric) and ``SUB`` (the
-    substrate or well beneath it), and no parameters.
-
-    Shared by the extractor's ``setup()`` and by the reference-netlist reader
-    (:mod:`klayout_tools.netlist_inductor_recovery`), so both sides of a
-    compare register a structurally identical class for the same name.
-    """
-    import klayout.db as kdb
-
-    device_class = kdb.DeviceClass()
-    device_class.name = name
-    terminal_a = kdb.DeviceTerminalDefinition("A", "Terminal A")
-    device_class.add_terminal(terminal_a)
-    terminal_b = kdb.DeviceTerminalDefinition("B", "Terminal B")
-    device_class.add_terminal(terminal_b)
-    device_class.add_terminal(
-        kdb.DeviceTerminalDefinition("SUB", "Substrate or well beneath the winding")
-    )
-    device_class.equivalent_terminal_id(terminal_a.id(), terminal_b.id())
-    return device_class
-
-
 @dataclass(frozen=True)
 class InductorRecognition:
     """What one :class:`~klayout_tools.decks.InductorDevice` entry recognised
     on one layout: the marker polygons that became devices, their winding
-    metal and the two labelled port regions (all empty when nothing was
-    recognised), plus the diagnostics for inductor-labelled markers that were
-    not."""
+    metal, whole conductive ports and marker-local terminal shapes, both in
+    :attr:`InductorDevice.terminals` order, plus diagnostics for the markers
+    this entry was the right one to explain (see :func:`cut_inductor_windings`)."""
 
     entry: InductorDevice
     markers: kdb.Region
     core: kdb.Region
-    port_a: kdb.Region
-    port_b: kdb.Region
+    ports: tuple[kdb.Region, ...]
+    terminals: tuple[kdb.Region, ...]
     shrink_dbu: int
     warnings: tuple[str, ...] = ()
 
@@ -88,8 +69,13 @@ def _labelled(texts: kdb.Texts, glob: str) -> kdb.Texts:
 
 def _check_entry(deck: ExtractionDeck, entry: InductorDevice) -> None:
     """Deck-authoring validation, run unconditionally like the MoM-capacitor
-    loop's: ``windings`` and ``port_metal`` must be ``deck.metals`` levels."""
-    for layer in (*entry.windings, entry.port_metal):
+    loop's: ``windings``, ``port_metal`` and every port's required layer
+    must be ``deck.metals`` levels."""
+    for layer in (
+        *entry.windings,
+        entry.port_metal,
+        *(m for m in entry.port_metals if m),
+    ):
         if layer not in deck.metals:
             raise ExtractError(
                 f"inductor '{entry.name}': layer {layer[0]}/{layer[1]} is not "
@@ -98,107 +84,202 @@ def _check_entry(deck: ExtractionDeck, entry: InductorDevice) -> None:
 
 
 class _Found(NamedTuple):
-    """What the label and pin tests found on the whole layout: ``text`` the
-    device-text labels matching the entry's glob, ``centre`` the centre-tap
-    pins, ``port_a``/``port_b`` the labelled port pins and ``core`` the
-    winding components touching both."""
+    """What the label and pin tests found on the whole layout for one entry:
+    ``labelled`` the marker polygons over winding metal carrying any family's
+    inductor label, ``text`` the device-text labels matching the entry's own
+    glob, ``ports`` each signal label's pin polygons on their required metal,
+    ``drawn`` the same before that restriction,
+    ``pin_shapes`` the physical pin polygons before clipping to the winding,
+    ``tap`` the centre-tap pins and ``core`` the winding components touching
+    every port."""
 
+    labelled: kdb.Region
     text: kdb.Texts
-    centre: kdb.Region
-    port_a: kdb.Region
-    port_b: kdb.Region
+    ports: tuple[kdb.Region, ...]
+    drawn: tuple[kdb.Region, ...]
+    pin_shapes: kdb.Region
+    tap: kdb.Region
     core: kdb.Region
 
-
-def _reject_reason(
-    entry: InductorDevice, polygon: kdb.Region, found: _Found
-) -> str | None:
-    """Why the ``polygon`` marker (a single-polygon ``Region``) is not an
-    ``entry.name``, or ``None`` when it is."""
-    if polygon.interacting(found.text).is_empty():
-        return (
-            f"its device text does not match '{entry.device_text_glob}' "
-            "(a different inductor family)"
-        )
-    if not found.centre.interacting(polygon).is_empty():
-        return (
-            f"it has a '{entry.centre_tap_label}' (centre-tap) pin, and only "
-            "the two-terminal winding is modelled"
-        )
-    count_a = found.port_a.interacting(polygon).count()
-    count_b = found.port_b.interacting(polygon).count()
-    if (count_a, count_b) != (1, 1):
-        return (
-            f"it needs exactly one '{entry.port_a_label}' and one "
-            f"'{entry.port_b_label}' pin on its winding at the marker edge "
-            f"(found {count_a} and {count_b})"
-        )
-    if found.core.interacting(polygon).is_empty():
-        return "no winding metal touches both pins"
-    return None
+    def physical_pins(self, drawn: kdb.Region, markers: kdb.Region) -> kdb.Region:
+        """Select whole conductive pins by their labelled parts on these windings."""
+        return self.pin_shapes.overlapping(drawn.interacting(markers))
 
 
-def _recognise(
+def _find(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     deck: ExtractionDeck,
     entry: InductorDevice,
     metals: Sequence[kdb.Region],
-) -> InductorRecognition:
+) -> _Found | None:
+    """The label and pin tests' material for ``entry`` over the whole layout,
+    or ``None`` when no winding metal lies under its marker layer. The pins
+    are the ``pin`` shapes on the winding that touch the marker's edge (the
+    PDK's ``ind_ports_``); a port's required layer keeps only the pins
+    overlapping it (``ind_la_tm1`` and siblings)."""
     import klayout.db as kdb
 
-    _check_entry(deck, entry)
-    shrink = max(1, round(0.001 / layout.dbu))
-    empty = kdb.Region()
     marker = _region(layout, top_cell, entry.marker).merged()
     winding = kdb.Region()
     for layer in entry.windings:
         winding += metals[deck.metals.index(layer)]
     core_all = (winding & marker).merged()
     if core_all.is_empty():
-        return InductorRecognition(entry, empty, empty, empty, empty, shrink)
-
-    ports = (_region(layout, top_cell, entry.pin) & core_all).merged()
-    ports = ports.interacting(marker.edges())
-    pin_labels = _texts(layout, top_cell, entry.pin_label)
-    port_a = ports.interacting(_labelled(pin_labels, entry.port_a_label))
-    port_b = ports.interacting(_labelled(pin_labels, entry.port_b_label))
+        return None
+    pin_shapes = _region(layout, top_cell, entry.pin).merged()
+    pins = (pin_shapes & core_all).merged()
+    pins = pins.interacting(marker.edges())
+    labels = _texts(layout, top_cell, entry.pin_label)
+    drawn = tuple(
+        pins.interacting(_labelled(labels, label)) for label in entry.port_labels
+    )
+    ports = tuple(
+        pin if metal is None else pin & metals[deck.metals.index(metal)]
+        for pin, metal in zip(drawn, entry.port_metals, strict=True)
+    )
+    core = core_all
+    for port in ports:
+        core = core.interacting(port)
     device_texts = _texts(layout, top_cell, entry.device_text)
-    found = _Found(
+    return _Found(
+        labelled=marker.interacting(
+            _labelled(device_texts, entry.any_family_text_glob)
+        ).overlapping(core_all),
         text=_labelled(device_texts, entry.device_text_glob),
-        centre=ports.interacting(_labelled(pin_labels, entry.centre_tap_label)),
-        port_a=port_a,
-        port_b=port_b,
-        core=core_all.interacting(port_a).interacting(port_b),
+        ports=ports,
+        drawn=drawn,
+        pin_shapes=pin_shapes,
+        tap=pins.interacting(_labelled(labels, entry.centre_tap_label)),
+        core=core,
     )
-    labelled_any = _labelled(device_texts, entry.any_family_text_glob)
-    valid = kdb.Region()
-    warnings: list[str] = []
-    for polygon in marker.interacting(labelled_any).each():
-        single = kdb.Region(polygon)
-        if (single & core_all).is_empty():
-            continue  # no winding metal under the label: nothing is shorted
-        reason = _reject_reason(entry, single, found)
-        if reason is None:
-            valid += single
-            continue
-        centre = polygon.bbox().center()
-        warnings.append(
-            f"{entry.marker[0]}/{entry.marker[1]} marker near "
-            f"({centre.x * layout.dbu:.3f}, {centre.y * layout.dbu:.3f}) um "
-            f"carries an inductor label but is not extracted as an "
-            f"'{entry.name}': {reason}. Its winding metal extracts as plain "
-            "wire, which joins the winding's terminals into one net."
+
+
+def _listed(items: Sequence[str]) -> str:
+    """``items`` as a prose list: ``x``, ``x and y``, ``x, y and z``."""
+    if len(items) < 3:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _reject_reason(
+    entry: InductorDevice,
+    polygon: kdb.Region,
+    found: _Found,
+    family_globs: Sequence[str],
+) -> str | None:
+    """Why the ``polygon`` marker (a single-polygon ``Region``) is not an
+    ``entry.name``, or ``None`` when it is."""
+    if polygon.interacting(found.text).is_empty():
+        return (
+            "its device text matches none of the recognised inductor families ("
+            + _listed([f"'{glob}'" for glob in family_globs])
+            + "): a different inductor family"
         )
-    return InductorRecognition(
-        entry,
-        valid,
-        found.core.interacting(valid),
-        port_a.interacting(valid),
-        port_b.interacting(valid),
-        shrink,
-        tuple(warnings),
+    if not entry.centre_tap and not found.tap.interacting(polygon).is_empty():
+        return (
+            f"it has a '{entry.centre_tap_label}' (centre-tap) pin, which the "
+            f"two-terminal '{entry.device_text_glob}' family does not take"
+        )
+    problems = []
+    physical_pins: set[kdb.Polygon] = set()
+    ports = zip(
+        entry.port_labels, found.ports, found.drawn, entry.port_metals, strict=True
     )
+    for label, port, drawn, metal in ports:
+        pins = found.physical_pins(drawn, polygon)
+        physical_pins.update(pins.each())
+        drawn_count = pins.count()
+        if drawn_count != 1:
+            problems.append(
+                f"no '{label}' pin"
+                if drawn_count == 0
+                else f"{drawn_count} '{label}' pins"
+            )
+        elif metal is not None and port.interacting(polygon).is_empty():
+            problems.append(f"its '{label}' pin is not on {metal[0]}/{metal[1]}")
+    if problems:
+        wanted = [f"one '{label}'" for label in entry.port_labels]
+        return (
+            f"it needs exactly {_listed(wanted)} pin on its winding at the "
+            f"marker edge ({'; '.join(problems)})"
+        )
+    if len(physical_pins) != len(entry.port_labels):
+        return "each signal terminal needs a distinct pin polygon"
+    if found.core.interacting(polygon).is_empty():
+        ends = "both pins" if len(entry.port_labels) == 2 else "all three pins"
+        return f"no winding metal touches {ends}"
+    return None
+
+
+def _judge(
+    deck: ExtractionDeck,
+    candidates: Sequence[tuple[int, _Found]],
+    marker: kdb.Region,
+) -> int | tuple[int, str]:
+    """The index of the entry that recognises the ``marker`` polygon (a
+    single-polygon ``Region``), else ``(index, reason)`` of the entry that
+    explains why none does: the family whose text the label claims, or the
+    first entry that saw the marker when no family's text does."""
+    globs = tuple(deck.inductors[index].device_text_glob for index, _ in candidates)
+    reasons: list[tuple[int, str]] = []
+    claimed: list[tuple[int, str]] = []
+    for index, item in candidates:
+        reason = _reject_reason(deck.inductors[index], marker, item, globs)
+        if reason is None:
+            return index
+        reasons.append((index, reason))
+        if not marker.interacting(item.text).is_empty():
+            claimed.append((index, reason))
+    return (claimed or reasons)[0]
+
+
+def _warning(layout: kdb.Layout, entry: InductorDevice, polygon, reason: str) -> str:
+    centre = polygon.bbox().center()
+    return (
+        f"{entry.marker[0]}/{entry.marker[1]} marker near "
+        f"({centre.x * layout.dbu:.3f}, {centre.y * layout.dbu:.3f}) um "
+        f"carries an inductor label but is not extracted as an "
+        f"'{entry.name}': {reason}. Its winding metal extracts as plain "
+        "wire, which joins the winding's terminals into one net."
+    )
+
+
+def _recognitions(
+    deck: ExtractionDeck,
+    found: Sequence[_Found | None],
+    valid: Sequence[kdb.Region],
+    warnings: Sequence[Sequence[str]],
+    shrink: int,
+) -> tuple[InductorRecognition, ...]:
+    """One :class:`InductorRecognition` per entry: its recognised markers with
+    their winding and ports, and the diagnostics attributed to it."""
+    import klayout.db as kdb
+
+    empty = kdb.Region()
+    recognitions = []
+    for entry, item, good, messages in zip(
+        deck.inductors, found, valid, warnings, strict=True
+    ):
+        if item is None or good.is_empty():
+            recognitions.append(
+                InductorRecognition(
+                    entry, empty, empty, (), (), shrink, tuple(messages)
+                )
+            )
+            continue
+        recognitions.append(
+            InductorRecognition(
+                entry,
+                good,
+                item.core.interacting(good),
+                tuple(item.physical_pins(drawn, good) for drawn in item.drawn),
+                tuple(drawn & good for drawn in item.drawn),
+                shrink,
+                tuple(messages),
+            )
+        )
+    return tuple(recognitions)
 
 
 def cut_inductor_windings(
@@ -210,18 +291,48 @@ def cut_inductor_windings(
     """Recognise every ``deck.inductors`` entry's windings and remove each
     recognised winding's metal from its ``windings`` layers (the same
     cut-then-extract order ``_resolve_resistors`` uses for a resistor body),
-    so the two port nets are no longer joined through the spiral. Returns the
+    so the port nets are no longer joined through the spiral. Returns the
     cut ``metals`` (the same list when nothing is recognised) and one
     :class:`InductorRecognition` per entry, for :func:`connect_inductors`.
 
-    Only *recognised* windings are cut: metal under an inductor label that
-    fails recognition stays as drawn (and is reported), so a bad marker can
-    never open a net.
+    Every inductor-labelled marker over winding metal is offered to the
+    entries that found it until one recognises it, so only a family's own rule
+    explains a marker its label claims: a recognised ``inductor3`` earns no
+    "different family" diagnostic from the ``inductor2`` entry, and a
+    malformed marker is reported once, by :func:`_judge`. Only *recognised*
+    windings are cut: metal under a marker that fails recognition stays as
+    drawn (and is reported), so a bad marker can never open a net.
     """
+    import klayout.db as kdb
+
     if not deck.inductors:
         return metals, ()
-    recognitions = tuple(
-        _recognise(layout, top_cell, deck, entry, metals) for entry in deck.inductors
+    for entry in deck.inductors:
+        _check_entry(deck, entry)
+    found = [_find(layout, top_cell, deck, entry, metals) for entry in deck.inductors]
+    valid = [kdb.Region() for _ in deck.inductors]
+    warnings: list[list[str]] = [[] for _ in deck.inductors]
+    candidates: dict[
+        tuple[tuple[int, int], kdb.PolygonWithProperties], list[tuple[int, _Found]]
+    ] = {}
+    for index, item in enumerate(found):
+        if item is None:
+            continue
+        for polygon in item.labelled.each():
+            key = (deck.inductors[index].marker, polygon)
+            candidates.setdefault(key, []).append((index, item))
+    for (_, polygon), entries in candidates.items():
+        marker = kdb.Region(polygon)
+        verdict = _judge(deck, entries, marker)
+        if isinstance(verdict, int):
+            valid[verdict] += marker
+        else:
+            index, reason = verdict
+            warnings[index].append(
+                _warning(layout, deck.inductors[index], polygon, reason)
+            )
+    recognitions = _recognitions(
+        deck, found, valid, warnings, max(1, round(0.001 / layout.dbu))
     )
     cut = list(metals)
     for recognition in recognitions:
@@ -231,84 +342,27 @@ def cut_inductor_windings(
     return cut, recognitions
 
 
-def _build_inductor_extractor(
-    name: str, sub_layer_count: int
-) -> kdb.GenericDeviceExtractor:
-    """A fresh ``kdb.GenericDeviceExtractor`` that turns each recognised
-    marker (with its two labelled port polygons and the substrate/well
-    placeholder under it) into one three-terminal device named ``name``.
-
-    Layers, in definition order: ``marker``, ``port_a``, ``port_b``, then
-    ``sub_layer_count`` substrate/well layers in priority order -- the
-    ``SUB`` terminal lands on the first one the marker has shape on, so an
-    inductor straddling substrate and well resolves to the substrate
-    deterministically. The caller has already validated the marker (exactly
-    one pin per port), so the guards here only protect against a layer
-    geometry this module did not hand over.
-    """
-    import klayout.db as kdb
-
-    class _InductorExtractor(kdb.GenericDeviceExtractor):
-        def setup(self) -> None:
-            self.name = name
-            self.define_layer("marker", f"{name} recognition marker")
-            self.define_layer("port_a", f"{name} terminal A pin")
-            self.define_layer("port_b", f"{name} terminal B pin")
-            for index in range(sub_layer_count):
-                self.define_layer(f"sub{index}", f"{name} substrate/well {index}")
-            device_class = inductor_device_class(name)
-            definitions = device_class.terminal_definitions()
-            ids = [definition.id() for definition in definitions]
-            self._terminal_a, self._terminal_b, self._terminal_sub = ids
-            self.register_device_class(device_class)
-
-        def get_connectivity(
-            self, layout: kdb.Layout, layers: list[int]
-        ) -> kdb.Connectivity:
-            conn = kdb.Connectivity()
-            marker = layers[0]
-            conn.connect(marker, marker)
-            for layer in layers[1:]:
-                conn.connect(layer, marker)
-            return conn
-
-        def extract_devices(self, layer_geometry: list[kdb.Region]) -> None:
-            marker, port_a, port_b, *subs = layer_geometry
-            component = marker.merged()
-            if port_a.count() != 1 or port_b.count() != 1:
-                self.error(
-                    f"{name}: expected exactly one pin per port under its "
-                    f"marker, found {port_a.count()} and {port_b.count()}. "
-                    "The device is not extracted.",
-                    kdb.Polygon(component.bbox()),
-                )
-                return
-            sub = next(
-                ((3 + i, r) for i, r in enumerate(subs) if not r.is_empty()), None
-            )
-            if sub is None:
-                self.error(
-                    f"{name}: no substrate or well region under its marker. "
-                    "The device is not extracted.",
-                    kdb.Polygon(component.bbox()),
-                )
-                return
-            device = self.create_device()
-            self.define_terminal(device, self._terminal_a, 1, next(port_a.each()))
-            self.define_terminal(device, self._terminal_b, 2, next(port_b.each()))
-            polygons = sorted(
-                sub[1].each(),
-                key=lambda p: (p.bbox().left, p.bbox().bottom, p.bbox().right),
-            )
-            self.define_terminal(device, self._terminal_sub, sub[0], polygons[0])
-
-    return _InductorExtractor()
-
-
 def _log_warning(l2n: kdb.LayoutToNetlist, message: str) -> None:
     import klayout.db as kdb
 
     l2n.add_log_entry(kdb.LogEntryData(kdb.Severity.Warning, message))
+
+
+def _wire_port(
+    l2n: kdb.LayoutToNetlist,
+    port: kdb.Region,
+    levels: Sequence[int],
+    metals: Sequence[kdb.Region],
+    metal_labels: Sequence[Any],
+) -> None:
+    """Make a port pin conductor: it joins the routing of every ``levels``
+    metal and any net label drawn on that metal's label layer."""
+    l2n.connect(port)
+    for level in levels:
+        l2n.connect(port, metals[level])
+        label = metal_labels[level] if level < len(metal_labels) else None
+        if label is not None:
+            l2n.connect(port, label)
 
 
 def _substrate_layers(
@@ -350,9 +404,14 @@ def connect_inductors(
 
     Each port pin is conductor: it joins the external routing on the entry's
     ``port_metal`` and any net label drawn on that metal's label layer, so a
-    terminal is named and routed like any other net. The winding itself is
-    deliberately never connected. Also logs the diagnostics of every
-    inductor-labelled marker that was not recognised.
+    terminal is named and routed like any other net -- and, for a port the
+    rule ties to one ``windings`` layer, on that layer too (the PCell
+    declares ``inductor3``'s tap pin on TopMetal2, the PDK's LVS deck connects
+    its pins on TopMetal1: a lead on either reaches the terminal). The winding
+    itself is deliberately never connected. Every region handed to the
+    extractor is registered first: ``extract_devices`` accepts a flat region
+    only through the alias its registration creates. Also logs the
+    diagnostics of every inductor-labelled marker that was not recognised.
     """
     for recognition in recognitions:
         for message in recognition.warnings:
@@ -360,20 +419,27 @@ def connect_inductors(
         if recognition.markers.is_empty():
             continue
         entry = recognition.entry
-        level = deck.metals.index(entry.port_metal)
-        label = metal_labels[level] if level < len(metal_labels) else None
-        regions = {
-            "marker": recognition.markers,
-            "port_a": recognition.port_a,
-            "port_b": recognition.port_b,
-        }
-        for key, region in regions.items():
-            l2n.register(region, f"{entry.name}_{key}")
-        for port in (recognition.port_a, recognition.port_b):
-            l2n.connect(port)
-            l2n.connect(port, metals[level])
-            if label is not None:
-                l2n.connect(port, label)
+        port_metal = deck.metals.index(entry.port_metal)
+        regions: dict[str, kdb.ShapeCollection] = {"marker": recognition.markers}
+        l2n.register(recognition.markers, f"{entry.name}_marker")
+        ports = zip(
+            port_layers(entry),
+            recognition.ports,
+            recognition.terminals,
+            entry.port_metals,
+            strict=True,
+        )
+        for layer, port, terminal, metal in ports:
+            l2n.register(port, f"{entry.name}_{layer}_pin")
+            l2n.register(terminal, f"{entry.name}_{layer}")
+            # The extractor groups devices using the local terminal shape.
+            # The whole pin can carry a net beyond the marker boundary.
+            regions[layer] = terminal
+            l2n.connect(terminal, port)
+            levels = [port_metal]
+            if metal is not None and metal != entry.port_metal:
+                levels.append(deck.metals.index(metal))
+            _wire_port(l2n, port, levels, metals, metal_labels)
         substrates = _substrate_layers(recognition, deck, nwell, isolation_islands)
         for index, (region, net) in enumerate(substrates):
             l2n.register(region, f"{entry.name}_sub{index}")
@@ -382,7 +448,4 @@ def connect_inductors(
                 l2n.connect(region, nwell)
             else:
                 l2n.connect_global(region, net)
-        geometry: dict[str, kdb.ShapeCollection] = dict(regions)
-        l2n.extract_devices(
-            _build_inductor_extractor(entry.name, len(substrates)), geometry
-        )
+        l2n.extract_devices(build_inductor_extractor(entry, len(substrates)), regions)

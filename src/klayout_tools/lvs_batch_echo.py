@@ -1,0 +1,201 @@
+"""Which request a collected ``klt lvs --backend batch`` report answers
+(issue #10076).
+
+The staged digests (:mod:`klayout_tools.lvs_batch_report`) bind the bytes a
+report was computed over. They cannot tell two requests over the *same* bytes
+apart: one stream, reference and deck compare ``match`` plain and
+``mismatch`` under ``options.flatten_layout``, and a gate-level power finding
+becomes ``unchecked`` under ``options.power_connectivity: false``. So a
+collected report must also echo the request that was staged.
+
+:func:`expected_echo` builds that echo from the staged runner request with
+the local option resolver (:func:`klayout_tools.lvs_run_options.
+_parse_lvs_run_options`) and the same echo builders the report writer uses
+(:func:`klayout_tools.lvs_options_echo.options_echo` for the whole ``options``
+block, and the ``layout`` / ``reference`` echo helpers), so the expected
+values are the ones a genuine runner report carries. Nothing is compared by
+hand. :func:`echo_problems` names every difference.
+
+A request field whose effect a report does not echo *as requested* cannot be
+bound this way, so the route refuses it before submission
+(:data:`UNBOUND_FIELDS`): the ``hints`` (the report records what the compare
+applied, as resolved net names, not what was declared) and the
+``klayout-runset`` deck fields. ``layout.top`` and ``reference.top`` are
+required: a report records the resolved top, not whether it was named, so
+without them a report of a request naming another top could not be told
+apart.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from typing import Any
+
+from ._provenance import explicit_deck_options
+from ._report_verify import get_path
+from .lvs import _label_layers_echo
+from .lvs_abstract_cells import _layout_abstraction_echo
+from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_options_echo import options_echo
+from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
+from .lvs_replay import _reference_conversion_echo, _validate_omit_mismatches
+from .lvs_run_options import _parse_lvs_run_options
+
+#: ``(section, key)`` request fields a collected report cannot be bound to,
+#: with why; :func:`unbound_fields` names any the request gives.
+UNBOUND_FIELDS = {
+    ("hints", "constant_nets"): "the report echoes only the bindings applied",
+    ("hints", "equivalent_pins"): "the report echoes only the groups applied",
+    ("hints", "same_nets"): "the report echoes the pairs as resolved net names",
+    ("hints", "short_nets"): "no report field echoes it",
+    ("hints", "layout_short_nets"): "no report field echoes it",
+    (None, "deck_file"): "a klayout-runset field; no report field echoes it",
+    (None, "deck_vars"): "a klayout-runset field; no report field echoes it",
+}
+#: The request ``top`` of each side, which the report echoes as resolved.
+REQUIRED_TOPS = (("layout", "top"), ("reference", "top"))
+
+#: Top-level report fields that echo the ``layout`` request.
+_ABSTRACTION_KEYS = ("abstract_cells", "abstract_cell_lef", "abstract_cell_pins")
+
+
+def unbound_fields(request: Mapping[str, Any]) -> list[str]:
+    """``"<field> (<why>)"`` for every :data:`UNBOUND_FIELDS` entry the
+    request sets, and for each missing :data:`REQUIRED_TOPS` entry."""
+    found = []
+    for (section, key), why in UNBOUND_FIELDS.items():
+        holder = request if section is None else request.get(section)
+        if isinstance(holder, Mapping) and holder.get(key) not in (None, [], {}):
+            found.append(f"{key if section is None else f'{section}.{key}'} ({why})")
+    for section, key in REQUIRED_TOPS:
+        spec = request.get(section)
+        value = spec.get(key) if isinstance(spec, Mapping) else None
+        if not (isinstance(value, str) and value):
+            found.append(
+                f"a missing {section}.{key} (the report records the resolved "
+                "top, not whether it was named)"
+            )
+    return found
+
+
+def _staged_file(path: Any, root: str) -> Any:
+    """A recorded pin-order file path as the real path it names under
+    ``root``; anything else (a ``$PDK_ROOT/`` token) unchanged."""
+    if isinstance(path, str) and os.path.isabs(path):
+        return os.path.realpath(path)
+    if isinstance(path, dict) and path.get("scope") == "repo":
+        if isinstance(path.get("path"), str):
+            return os.path.realpath(os.path.join(root, path["path"]))
+    return path
+
+
+def _conversion(echoed: Any, root: str) -> dict[str, Any]:
+    """``reference_conversion`` with its pin-order files as real paths."""
+    if not isinstance(echoed, dict):
+        return {}
+    files = echoed.get("pin_order_files")
+    if not isinstance(files, list):
+        return dict(echoed)
+    return {**echoed, "pin_order_files": [_staged_file(f, root) for f in files]}
+
+
+def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
+    """The request-side echo a genuine report of ``runner_request`` carries,
+    as the runner -- reading ``request.json`` at the tree ``root`` -- writes
+    it, before any path is restored to the caller's spelling."""
+    layout, reference = runner_request["layout"], runner_request["reference"]
+    engine = runner_request.get("engine", "klayout")
+    opts = _parse_lvs_run_options(runner_request, root, engine, layout, reference)
+    abstraction = _layout_abstraction_echo(opts.layout_abstraction, [])
+    pins = parse_layout_pin_options(layout, engine=engine).echo
+    fields: dict[str, Any] = {
+        "engine": engine,
+        **{key: abstraction.get(key) for key in _ABSTRACTION_KEYS},
+        "def_pins": opts.def_pins_echo,
+        "label_layers": _label_layers_echo(opts.label_layers).get("label_layers"),
+        "join_same_named_nets": True if opts.join_same_named_nets else None,
+        "def_net_names": True if opts.def_net_names else None,
+        "ignore_devices_in_cells": ignore_devices_echo(
+            opts.ignore_devices_in_cells, []
+        ).get("ignore_devices_in_cells"),
+        **{key: pins.get(key) for key in PIN_OPTION_KEYS},
+        "layout_conversion": opts.layout_conversion_echo.get("layout_conversion"),
+        "top": layout["top"],
+        "parameter_tolerance": opts.parameter_tolerance,
+        "mismatches_omitted": _validate_omit_mismatches(
+            runner_request.get("omit_mismatches")
+        ),
+    }
+    files = [
+        os.path.realpath(os.path.join(root, rel))
+        for rel in reference.get("pin_order_files") or ()
+    ]
+    conversion = _reference_conversion_echo(
+        reference.get("form", "plain-element"),
+        reference,
+        files,
+        source_cards=opts.source_cards,
+    ).get("reference_conversion")
+    return {
+        "fields": fields,
+        "reference_top": reference["top"],
+        "reference_conversion": _conversion(conversion, root),
+        "options": options_echo(opts),
+        "deck_options": opts.deck_options or None,
+    }
+
+
+def _differences(where: str, recorded: Any, expected: Mapping[str, Any]) -> list[str]:
+    """One problem per key of ``expected`` or ``recorded`` that differs."""
+    recorded = recorded if isinstance(recorded, dict) else {}
+    return [
+        f"{where}.{key} is {recorded.get(key)!r}, not the staged request's "
+        f"{expected.get(key)!r}"
+        for key in [*expected, *(k for k in recorded if k not in expected)]
+        if recorded.get(key) != expected.get(key)
+    ]
+
+
+def echo_problems(
+    report: dict[str, Any], expected: Mapping[str, Any], root: str
+) -> list[str]:
+    """Every request-side echo of ``report`` that is not ``expected``
+    (:func:`expected_echo`). A field the report omits reads as ``None``,
+    which is how a genuine report records an option that was not given."""
+    problems = [
+        f"{key} is {report.get(key)!r}, not the staged request's {value!r}"
+        for key, value in expected["fields"].items()
+        if report.get(key) != value
+    ]
+    # A reference reader may fold the case of names (`TOP` for `top`); the
+    # comparer looks circuits up case-insensitively, so case is no difference.
+    top = report.get("reference_top")
+    wanted = expected["reference_top"].casefold()
+    if not (isinstance(top, str) and top.casefold() == wanted):
+        problems.append(
+            f"reference_top is {top!r}, not the staged request's "
+            f"{expected['reference_top']!r}"
+        )
+    problems += _differences(
+        "reference_conversion",
+        _conversion(report.get("reference_conversion"), root),
+        expected["reference_conversion"],
+    )
+    problems += _differences("options", report.get("options"), expected["options"])
+    passed = explicit_deck_options(get_path(report, ("provenance", "deck")))
+    if passed != expected["deck_options"]:
+        problems.append(
+            f"provenance.deck.options (as passed) is {passed!r}, not the staged "
+            f"request's {expected['deck_options']!r}"
+        )
+    return problems
+
+
+__all__ = [
+    "REQUIRED_TOPS",
+    "UNBOUND_FIELDS",
+    "echo_problems",
+    "expected_echo",
+    "unbound_fields",
+]
