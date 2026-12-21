@@ -841,7 +841,44 @@ draws that the spec never declared" below.
     overlapping both the tap and Metal1. Metal1 may cross the diffusion
     elsewhere without joining it. With no such cut the tap is electrically
     untied. Omitting `through` connects this tie to overlapping `connect_to`
-    geometry directly.
+    geometry directly — the right form when the role genuinely touches the
+    tap layer itself, as for a tap already narrowed to its contact.
+  - **A diffusion tap that reaches `connect_to` through a cut must declare
+    `through`** (issue #10103). Every `ties[]` entry is graded on one shared
+    tie extraction ("Well/tap connectivity" below), so an omitted `through`
+    can silence *other* entries, not only mis-grade this one. With no
+    `through`, the overlap join welds a `connect_to` conductor that crosses
+    the tap's diffusion — with no contact — into this entry's declared-net
+    cluster. Another entry is then satisfied through that weld: when it
+    declares a net the weld has joined (typically this entry's own `net`)
+    and one of its wells has tap sites only as contacts on the crossing
+    conductor, that well passes `erc.missing_tie` although no cut joins its
+    tap to the declared net — **even when that entry declares `through`**,
+    because its contact-qualified join is read off the same welded graph. A
+    deleted tap contact is therefore not reported, and nothing says so: the
+    entry is listed in `erc_coverage.checked`, `skipped` and `inapplicable`
+    stay empty, and `erc_status` reads `clean`. The report does not
+    currently disclose this condition. Declare `through` on **every** such
+    entry — the weld comes from the one that omits it, and a sibling's own
+    `through` does not protect it — each naming a declared `vias[]` entry
+    whose `between` includes that entry's `connect_to`. For a `poly`/`met1`
+    stackup (`5/0` gate, `8/0` metal) where `1/0` is diffusion, `14/0` the
+    implant marking a substrate tap, `6/0` the contact and `31/0` the well:
+
+    ```json
+    "vias": [{"name": "cont", "layer": "6/0", "between": ["poly", "met1"]}],
+    "ties": [
+      {"name": "psub_vss", "well_layer": null, "well_complement_of": ["31/0"],
+       "tap_layer": "1/0", "tap_requires": ["14/0"], "connect_to": "met1",
+       "through": "cont", "net": "VSS"},
+      {"name": "nwell_vdd", "well_layer": "31/0", "tap_layer": "1/0",
+       "tap_requires": ["6/0"], "connect_to": "met1",
+       "through": "cont", "net": "VDD"}
+    ]
+    ```
+
+    Both entries reach `met1` only through a drawn `cont` cut, so a metal
+    strip crossing either tap's diffusion welds nothing.
   - `net` (string, required) — the net name (matched the same way as
     `nets[].name` above) the tap must ultimately reach. **One net per
     entry**: anything but a string — the natural spelling of "any of these
@@ -1254,11 +1291,17 @@ That matching is against the layout's **net labels**. A well class biased
 at a net no text in the stream names cannot be declared this way at all —
 it needs an `anchor` (issue #9067); see "A bias net no label names" below.
 
-A `ties[]` entry is evaluated in its own second extraction: the same
+The `ties[]` entries are evaluated together in **one** additional
+extraction, isolated from the primary stackup extraction: the same
 `stackup`/`vias` graph, plus one extra conductor per tie — that tie's
 **tap sites**, i.e. `tap_layer` intersected with every `tap_requires`
 layer and then clipped to the well itself (a tap is by definition inside
-the well it taps), wired up to the tie's `connect_to` role.
+the well it taps), wired up to the tie's `connect_to` role. The entries
+share that one graph rather than each getting an extraction of its own, so
+one entry's tap join is visible to every other entry: see `through` under
+"Spec file" for how a through-less entry's overlap join can satisfy a
+sibling's `erc.missing_tie`, and the caveat under "One well layer, two
+bias classes" below.
 
 Two properties follow, both deliberate:
 
@@ -1917,7 +1960,19 @@ over every well) is as degenerate as naming the well layer itself.
 
 **Two ties may share one `well_layer`.** Coverage, degeneracy, and findings
 are all keyed on the tie `name`, so the entries above are graded
-independently: one can be `checked` while the other is skipped.
+independently: one can be `checked` while the other is skipped. That
+independence is bookkeeping, not connectivity — every `ties[]` entry is
+extracted on the **one** shared tie graph ("Well/tap connectivity" above),
+so one entry's tap join can put a net within reach of another entry's
+wells. The two entries above join a dedicated tap layer to `li1` by direct
+overlap, the form for a role that genuinely touches the tap layer. Where a
+tap is instead a diffusion region that reaches its role through a cut,
+declare `through` on **every** such entry: one through-less entry's overlap
+join welds a conductor that crosses its diffusion with no contact onto its
+declared net, and a sibling that declares that same net, with a well whose
+tap sites are contacts only on that conductor, then passes
+`erc.missing_tie` — even with `through` of its own — while the report stays
+`clean` and lists it as `checked`. See `through` under "Spec file" above.
 
 `klt signoff`'s T1 item 11 needs no change for this: it already refuses to
 read anything in `erc_coverage.skipped` as a clean missing-tie verdict, and
