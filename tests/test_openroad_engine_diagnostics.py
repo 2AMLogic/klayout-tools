@@ -14,7 +14,12 @@ import pytest
 from klayout_tools import _openroad_engine as engine
 from klayout_tools import _openroad_io, place_and_route_sta, post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint, run_openroad
-from klayout_tools._openroad_io import format_engine_error, read_metrics, write_script
+from klayout_tools._openroad_io import (
+    format_engine_error,
+    openroad_banner_version,
+    read_metrics,
+    write_script,
+)
 from klayout_tools.place_and_route import PlaceAndRouteError, _engine_error_message
 from klayout_tools.post_route_sta import PostRouteStaError
 
@@ -230,6 +235,50 @@ def test_rejected_invocation_omits_an_unresolvable_version_and_a_redundant_head(
     assert format_engine_error(
         _completed(1, stderr="a\nb\nc\n"), context="sta run"
     ) == ("openroad sta run exited with code 1: a b c")
+
+
+# --------------------------------------------------------------------------- #
+# The engine's own banner (issue #10155)
+# --------------------------------------------------------------------------- #
+
+#: How a real retained ``openroad-logs/<id>/stdout.log`` opens (OpenROAD
+#: 26Q4-1310-g98c6045c72, captured 2026-12-21) -- the splash line's trailing
+#: space included.
+_BANNER_HEAD = (
+    "OpenROAD 26Q4-1310-g98c6045c72 \n"
+    "Features included (+) or not (-): -GPU +GUI -Python\n"
+    "This program is licensed under the BSD-3 license.\n"
+    "[INFO ORD-0030] Using 16 thread(s).\n"
+)
+
+
+def test_banner_version_reads_the_engines_opening_line():
+    assert openroad_banner_version(_BANNER_HEAD) == "26Q4-1310-g98c6045c72"
+    # A blank lead-in and CRLF line endings do not hide it.
+    assert (
+        openroad_banner_version("\n\r\nOpenROAD 26Q3-1510-g6cb3f2b704\r\n[INFO]\n")
+        == "26Q3-1510-g6cb3f2b704"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("[INFO ORD-0030] Using 16 thread(s).\n", id="no-banner"),
+        pytest.param("26Q4-1310-g98c6045c72 \n", id="bare-token-is-the-probes-form"),
+        pytest.param(
+            "[INFO] wrapper: starting container\n" + _BANNER_HEAD, id="not-first"
+        ),
+        pytest.param("KLT_MARKER OpenROAD 1.2.3\n", id="mid-line-mention"),
+        pytest.param("OpenROAD\n", id="no-version-token"),
+    ],
+)
+def test_banner_version_refuses_anything_but_the_opening_splash(text):
+    """Only the engine's own opening line names its build: an
+    ``OpenROAD <token>`` that sits behind a wrapper's preamble or inside
+    another line is an echoed mention, and resolves nothing."""
+    assert openroad_banner_version(text) is None
 
 
 def test_rejected_invocation_clauses_are_scoped_to_nonzero_undiagnosed_exits(

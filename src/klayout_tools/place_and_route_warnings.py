@@ -36,6 +36,12 @@ Producers:
   deck, so identical lines are deduplicated across stages; a ``--resume``d
   stage never runs in-process, so its lines are recovered from the retained
   ``openroad-logs``.
+- the unresolved engine version (issue #10155,
+  :func:`engine_version_warning`): ``engine_version`` is read off the
+  ``OpenROAD <version>`` banner of the run's own retained stage logs
+  (:func:`resolve_engine_version`) before the one-shot ``openroad -version``
+  probe is paid, and a report left with ``null`` says so here instead of
+  staying silently unnamed.
 """
 
 from __future__ import annotations
@@ -44,6 +50,8 @@ import os
 from typing import Any
 
 from . import _liberty_warnings
+from ._openroad_engine import openroad_version
+from ._openroad_io import openroad_banner_version
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_power_audit import (
     power_delivery_warnings as power_delivery_warnings,
@@ -261,3 +269,101 @@ def liberty_model_response_warnings(lines: list[str]) -> list[str]:
         _liberty_warnings.liberty_model_warning_block(lines)
     )
     return [message] if message is not None else []
+
+
+# --------------------------------------------------------------------------- #
+# Engine version (issue #10155)
+# --------------------------------------------------------------------------- #
+
+#: Characters read from the head of a retained transcript when looking for the
+#: engine's banner. The splash is the first line, and a large design's
+#: route-stage log runs to tens of MB, so a log is never read whole here.
+_BANNER_HEAD_CHARS = 4096
+
+
+def engine_banner_version(records: list[dict[str, Any]], output_dir: str) -> str | None:
+    """Issue #10155: the build string from the first retained OpenROAD
+    transcript under ``output_dir`` that opens with the engine's banner.
+
+    Reads the same ``openroad-logs/<invocation_id>/{stdout,stderr}.log``
+    files :func:`engine_log_texts` does, but only each file's head, and
+    stops at the first banner. Live and ``--resume``d stages alike are
+    covered, because every invocation retains its transcript; a missing or
+    unreadable log contributes nothing, so a retention failure falls back
+    to the probe (:func:`resolve_engine_version`) rather than failing the
+    run or inventing a version.
+    """
+    for record in records:
+        invocation_id = record.get("invocation_id")
+        if not invocation_id:
+            continue
+        for stream in ("stdout", "stderr"):
+            path = os.path.join(
+                output_dir, "openroad-logs", invocation_id, f"{stream}.log"
+            )
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    head = handle.read(_BANNER_HEAD_CHARS)
+            except OSError:
+                continue
+            version = openroad_banner_version(head)
+            if version is not None:
+                return version
+    return None
+
+
+def resolve_engine_version(
+    records: list[dict[str, Any]], output_dir: str
+) -> str | None:
+    """Issue #10155: one run's ``engine_version`` -- the banner of its own
+    stage logs first, the ``openroad -version`` probe only when no log
+    carries one, ``None`` when neither resolves.
+
+    The banner is the engine's own claim about the build that ran the
+    script, so nothing is lost by skipping the probe once it is found --
+    and much is saved: behind a container wrapper every invocation pays
+    ``docker run`` startup, so on a loaded host the probe can exceed its
+    budget while every stage, with its own larger one, completes.
+    """
+    banner = engine_banner_version(records, output_dir)
+    return banner if banner is not None else openroad_version()
+
+
+def engine_version_warning(engine_version: str | None) -> list[str]:
+    """Issue #10155: the zero-or-one-element ``warnings`` slice for the
+    engine build string -- ``[]`` for a resolved version; one entry,
+    saying the report does not name its engine, for ``None``, which
+    :func:`resolve_engine_version` reaches only after the run's own stage
+    logs carried no banner and the ``openroad -version`` probe failed,
+    timed out or printed no version."""
+    if engine_version is not None:
+        return []
+    return [
+        "engine version unresolved: engine_version is null because no "
+        "retained stage log opens with the OpenROAD banner and the "
+        "openroad -version probe failed, timed out or printed no version; "
+        "this report does not name the engine build that produced it"
+    ]
+
+
+def aggregate_engine_version(corner_runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Issue #10155: the local ``pdk.rebuild_corners`` aggregate's version
+    fields -- ``engine_version``, plus ``warnings`` only when it is
+    ``null``.
+
+    The first unit's own resolved build string wins (each unit resolved
+    its own through :func:`resolve_engine_version`), the rule the
+    ``--backend batch`` aggregate applies, so the slow probe is not paid
+    again on top of the units' runs. The probe stays the fallback of an
+    aggregate whose units resolved nothing (every unit failed before any
+    stage ran), and an aggregate left unresolved then carries the caveat
+    in its own ``warnings``; a resolved aggregate's keys are unchanged.
+    """
+    resolved = [
+        run["engine_version"] for run in corner_runs if run.get("engine_version")
+    ]
+    version = resolved[0] if resolved else openroad_version()
+    fields: dict[str, Any] = {"engine_version": version}
+    if version is None:
+        fields["warnings"] = engine_version_warning(version)
+    return fields

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -27,6 +28,11 @@ from ._openroad_engine import OpenRoadResult, openroad_version
 #: without a diagnostic (issue #9763).
 _STDERR_HEAD_LINES = 5
 _STDERR_TAIL_LINES = 3
+
+#: The engine's splash line, ``OpenROAD <version>``, as every script
+#: invocation opens its stdout with (issue #10155). ``<version>`` is the
+#: build string ``openroad -version`` reports.
+_OPENROAD_BANNER_RE = re.compile(r"OpenROAD\s+(\S+)")
 
 
 def write_script(
@@ -105,6 +111,29 @@ def _rejected_invocation_clauses(completed: OpenRoadResult) -> str:
     if version is not None:
         clauses += f" -- openroad -version: {version}"
     return clauses
+
+
+def openroad_banner_version(text: str) -> str | None:
+    """The build string named by the ``OpenROAD <version>`` banner a script
+    invocation opens its output with (issue #10155), or ``None``.
+
+    OpenROAD prints its splash before the first script command runs, so
+    the first line of every retained ``openroad-logs/<id>/stdout.log``
+    reads e.g. ``OpenROAD 26Q4-1310-g98c6045c72`` (verified live against
+    a real run's retained log, 2026-12-21). That line names the build that
+    actually ran the script -- evidence a one-shot ``openroad -version``
+    probe cannot improve on, and the recovery when the probe is too slow
+    to answer (a container wrapper pays ``docker run`` startup on every
+    invocation, so on a loaded host the probe can exceed its 5 s budget
+    while every stage, with its own larger budget, completes).
+
+    Only the first non-blank line counts: an ``OpenROAD <token>``-shaped
+    line further down a transcript is an echoed message, not the engine's
+    own claim about its build, and must never pass for one.
+    """
+    head = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    match = _OPENROAD_BANNER_RE.match(head)
+    return match.group(1) if match else None
 
 
 def read_metrics(
