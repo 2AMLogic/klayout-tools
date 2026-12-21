@@ -1091,6 +1091,7 @@
         "klayout_tools.place_and_route_power_pins",
         "klayout_tools.place_and_route_power_request",
         "klayout_tools.place_and_route_reports",
+        "klayout_tools.place_and_route_completeness",
         "klayout_tools._dont_use",
         "klayout_tools.place_and_route_request",
         "klayout_tools.place_and_route_request_checks",
