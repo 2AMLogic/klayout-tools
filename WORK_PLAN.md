@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-20T14:30:31Z (snapshot; compare against live labels)_
+_Generated: 2026-12-20T23:44:59Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -21,6 +21,7 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#3962**: Split cli/parser.py: move per-verb parser registration into verb modules (190 commits / 20 conflict merges in 5 weeks)
+- **#5005**: Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main *(held)*
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(held)*
 
@@ -28,7 +29,8 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#10008**: place-and-route: no global-route layer adjustment or clock range; signal range above the pin layer fails DRT-0218
+- **#10058**: klt mom: layered-media Green's function and stackup permittivity/conductivity (#10057 phase 1)
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -43,25 +45,19 @@ Issues currently being built (`loom:building`).
 
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs
-- **#10032**: Sky130 curated DRC can report clean with applicable thick-oxide or MiM checks unmodeled
-- **#10034**: place-and-route: no way to declare a generated clock, so a divider-derived clock domain gets no CTS and no timing repair
-- **#10035**: sta: a generated clock on a divider register's output has no source latency (STA-1062) and the request cannot supply one
-- **#10036**: sta: no edge-specific multicycle or false path, and exception selectors cannot name top-level ports, so a clock-as-data sampler cannot be constrained
+- **#10062**: klt pdk stackup: curate IHP sg13g2, sg13cmos5l, and asap7 BEOL and multi-layer substrate stackups
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
-- **#9994**: fix: re-submit stalled batch-set members under --capacity-retries
-- **#10043**: feat: qualify sta timing exceptions by port and edge
-- **#10045**: feat: set sta generated-clock source latency and surface STA-1062
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#10040**: fix(drc): report sky130 thick-oxide and MiM runs as clean_partial — closes #10032
+_None._
 
 ## Proposed
 
@@ -91,18 +87,19 @@ Issues carrying `loom:curated`.
 - **#9946**: klt place-and-route: no request field lets the PDN reach the die boundary, so a block that must abut copies of itself is left as supply islands *(curated)* *(held)*
 - **#9993**: klt sim --batch-set: a member whose launch waits out --wait-for-capacity ends not_launched, is not re-submitted by --capacity-retries, and its message points at --attach for a job that never runs *(curated)*
 - **#10002**: place-and-route: global router routes nets through zero-capacity macro interiors instead of around them *(curated)* *(held)*
-- **#10032**: Sky130 curated DRC can report clean with applicable thick-oxide or MiM checks unmodeled *(curated)*
-- **#10035**: sta: a generated clock on a divider register's output has no source latency (STA-1062) and the request cannot supply one *(curated)*
-- **#10036**: sta: no edge-specific multicycle or false path, and exception selectors cannot name top-level ports, so a clock-as-data sampler cannot be constrained *(curated)*
+- **#10008**: place-and-route: no global-route layer adjustment or clock range; signal range above the pin layer fails DRT-0218 *(curated)*
+- **#10058**: klt mom: layered-media Green's function and stackup permittivity/conductivity (#10057 phase 1) *(curated)*
+- **#10062**: klt pdk stackup: curate IHP sg13g2, sg13cmos5l, and asap7 BEOL and multi-layer substrate stackups *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
+- **#10055**: Share scalar I/O-delay Tcl emission between STA and place-and-route *(hermit)*
 
 ## Epics
 
 - **#2570**: Friction: no ihp-sg13g2 remote-sim AMI, so klt sim's batch backend cannot run a PDK klt fully supports locally
-- **#8890**: Hierarchical analog floorplanning with shape alternatives and route-aware refinement
+- **#10057**: klt mom: model the layered lossy substrate so on-chip spiral inductors get a Q peak and self-resonance
 
 ## Backlog Balance
 
@@ -110,13 +107,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 6 |
-| Held, no other bucket | 25 |
-| PRs awaiting review | 4 |
-| Approved PRs awaiting merge | 1 |
+| Important | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 28 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 0 |
 | Curated | 27 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
