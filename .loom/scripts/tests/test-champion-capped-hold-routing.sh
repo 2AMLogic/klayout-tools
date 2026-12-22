@@ -14,11 +14,10 @@
 # Usage:
 #   ./.loom/scripts/tests/test-champion-capped-hold-routing.sh
 
-# SC2034: PR_NUMBER / GH_READ are read by the eval'd shipped block.
 # SC2016: backticks in the asserted literals are Markdown, not expansions.
-# shellcheck disable=SC2034,SC2016
+# shellcheck disable=SC2016
 
-set -uo pipefail
+set -eEuo pipefail
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "$TEST_DIR/.." && pwd)"
@@ -53,48 +52,57 @@ assert_contains "$BLOCK" '<!-- champion:capped-hold-recommendation -->' "guarded
 assert_contains "$BLOCK" '--add-label "loom:operator"' "adds loom:operator"
 assert_lacks "$BLOCK" '--remove-label' "never removes a label"
 
+trap 'echo "fixture setup failed at line $LINENO ($BASH_COMMAND)" >&2' ERR
 WORK=$(mktemp -d)
+[[ -n "$WORK" && -d "$WORK" ]]
+WORK=$(cd -- "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/bin" "$WORK/.loom/scripts"
-cat >"$WORK/bin/gh" <<'EOF'
-#!/usr/bin/env bash
+mkdir -p "$WORK/bin" "$WORK/.loom/scripts" "$WORK/home" "$WORK/gh-config"
+
+# chmod alone can succeed on a noexec mount. Launch each mock by its exact path.
+write_mock() {
+    local path=$1
+    {
+        printf '%s\n' '#!/bin/sh' '[ "$1" != --probe ] || exit 0'
+        cat
+    } >"$path"
+    chmod +x "$path"
+    "$path" --probe
+}
+write_mock "$WORK/bin/gh" <<'EOF'
 echo "gh $*" >>"$CALLS"
 EOF
-cat >"$WORK/.loom/scripts/post-comment.sh" <<'EOF'
-#!/usr/bin/env bash
+write_mock "$WORK/.loom/scripts/post-comment.sh" <<'EOF'
 echo "post-comment $1 $2" >>"$CALLS"
 printf '%s\n' "$4" >"$BODY_FILE"
 EOF
-cat >"$WORK/bin/gh-read" <<'EOF'
-#!/usr/bin/env bash
+write_mock "$WORK/bin/gh-read" <<'EOF'
 echo "$MARKER_STANDS"
 EOF
-cat >"$WORK/bin/loom-daemon" <<'EOF'
-#!/usr/bin/env bash
-[[ "$*" == "champion-hold capped-recovery --pr 42" && "$TEST_RECOVERY" != unreadable ]] || exit 3
+write_mock "$WORK/bin/loom-daemon" <<'EOF'
+[ "$*" = "champion-hold capped-recovery --pr 42" ] && [ "$TEST_RECOVERY" != unreadable ] || exit 3
 echo "$TEST_RECOVERY"
 EOF
-chmod +x "$WORK/bin/gh" "$WORK/bin/gh-read" "$WORK/bin/loom-daemon" "$WORK/.loom/scripts/post-comment.sh"
-FIXTURE_PATH="$WORK/bin:$PATH"
+trap - ERR
 
-run_block() {
-    export CALLS="$WORK/calls.log" BODY_FILE="$WORK/body.txt" MARKER_STANDS="$1"
-    rm -f "$CALLS" "$BODY_FILE"
-    (
-        cd "$WORK" || exit 1
-        PATH="$FIXTURE_PATH"
-        PR_NUMBER=42
-        GH_READ="$WORK/bin/gh-read"
-        eval "$BLOCK"
-    )
-    cat "$CALLS" 2>/dev/null || true
-}
+# The shipped blocks use only shell builtins and these four mocks. Give them
+# a fresh shell with no host credentials, exported functions, or fallback PATH.
+CALLS="$WORK/calls.log"
+run_block() (
+    cd "$WORK"
+    : >"$CALLS"
+    : >"$WORK/body.txt"
+    env -i HOME="$WORK/home" GH_CONFIG_DIR="$WORK/gh-config" PATH="$WORK/bin" \
+        CALLS="$CALLS" BODY_FILE="$WORK/body.txt" GH_READ="$WORK/bin/gh-read" \
+        PR_NUMBER=42 PRIOR_GRANTS=0 "${@:2}" "$BASH" -uo pipefail -c "$1"
+)
 
 echo "Test 2: first pass posts the recommendation, then routes to the inbox"
-OUT=$(run_block false)
+run_block "$BLOCK" MARKER_STANDS=false
+OUT=$(cat "$CALLS")
 assert_contains "$OUT" "post-comment 42 --pr" "posts one comment"
 assert_contains "$OUT" 'gh pr edit 42 --add-label loom:operator' "adds loom:operator"
-BODY=$(cat "$WORK/body.txt" 2>/dev/null || true)
+BODY=$(cat "$WORK/body.txt")
 if [[ "$BODY" == "<!-- champion:capped-hold-recommendation -->"* ]]; then
     pass "the comment opens with the marker"
 else
@@ -111,7 +119,8 @@ fi
 assert_lacks "$OUT" "loom:blocked" "never edits loom:blocked"
 
 echo "Test 3: the marker stands -> no comment, no label (idempotent)"
-OUT=$(run_block true)
+run_block "$BLOCK" MARKER_STANDS=true
+OUT=$(cat "$CALLS")
 if [[ -z "$OUT" ]]; then pass "no forge writes"; else fail "expected no writes, got: $OUT"; fi
 
 echo "Test 4: the forward-progress exception respects the operator cycle"
@@ -122,16 +131,7 @@ RECOVERY_BLOCK=$(awk '
     inside && !/^PR_NUMBER=<number>/ { print }
 ' "$CHAMPION_MD")
 for result in parked unreadable eligible; do
-    export CALLS="$WORK/calls.log" BODY_FILE="$WORK/body.txt"
-    : >"$CALLS"
-    (
-        cd "$WORK" || exit 1
-        PATH="$FIXTURE_PATH"
-        PR_NUMBER=42
-        PRIOR_GRANTS=0
-        export TEST_RECOVERY="$result"
-        eval "$RECOVERY_BLOCK"
-    )
+    run_block "$RECOVERY_BLOCK" TEST_RECOVERY="$result"
     if [[ "$result" == eligible ]]; then
         assert_contains "$(cat "$CALLS")" 'gh pr edit 42 --remove-label loom:blocked' "ordinary capped recovery can proceed"
     elif [[ -s "$CALLS" ]]; then

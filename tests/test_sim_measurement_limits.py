@@ -1,12 +1,16 @@
-"""``measurements[].limits`` is type-checked before any corner runs (issue #10228).
+"""``measurements[].limits`` is validated before any corner runs (issues
+#10228 and #10355).
 
 A string bound used to reach ``_evaluate_limits`` unvalidated and crash the
 sweep with a ``TypeError`` traceback *after* the grid had been simulated; a
 boolean bound was compared as ``0``/``1`` and graded. ``--dry-run`` reported
 both as ``status: "valid"``. ``sim_measurement_limits.validate``, which the
 measurement-form validator calls first, now refuses them at request
-validation. Lives in its own file because ``tests/test_sim.py`` sits at its
-file-size-ratchet ceiling and cannot grow.
+validation. A ``NaN``/``Infinity`` bound passed that same type check, and
+``NaN`` graded every value ``pass``; the validator now requires a finite
+number, as does ``sim._validate_plausible_range`` for the plausibility
+bounds. Lives in its own file because the file-size ratchet caps
+``tests/test_sim.py`` at its current size, so it cannot grow.
 """
 
 from __future__ import annotations
@@ -39,6 +43,16 @@ _GOOD_BOUNDS = [2, 2.5, -1, 0, 1e-9, {"frac_of": "vdd", "fraction": 0.5}]
 #: ``limits`` values that are not an object at all.
 _NON_OBJECT_LIMITS = ["max 2", 2, 0.5, True, [1, 2], None]
 
+#: The ``json`` loader accepts ``NaN``/``Infinity``/``-Infinity`` bare and
+#: they pass ``is_number``, but every comparison against ``nan`` is false, so
+#: a ``nan`` bound graded every value ``pass`` (issue #10355). The last is an
+#: integer too large for a ``float``, which the finite guard refuses too.
+_NON_FINITE_BOUNDS = [float("nan"), float("inf"), float("-inf"), 10**400]
+_NON_FINITE_IDS = ["nan", "inf", "-inf", "huge-int"]
+
+#: The three places a measurement is declared, and the name its error carries.
+_DECLARATIONS = [("scalar", "vout"), ("step-local", "vout"), ("top-level", "twice")]
+
 #: A minimal body per form. The limits check runs before any form-body
 #: validator, so these only have to be non-``None``.
 _BODY = {form: {"placeholder": 1} for form in sim_forms.FORMS}
@@ -59,9 +73,11 @@ def _spec(limits, **fields):
     return spec
 
 
-def _request(tmp_path, measurements, *, stepped=False):
+def _request(tmp_path, measurements, *, stepped=False, top_level=(), **extra):
     """A request whose measurements are ``measurements``, on the scalar
-    (``analysis``) or the ``analysis_steps[]`` path."""
+    (``analysis``) or the ``analysis_steps[]`` path, plus a stepped request's
+    top-level ``measurements`` and any ``extra`` fields (``options``,
+    ``corners``)."""
     _write_body(tmp_path)
     scope = {"measurements": measurements}
     if stepped:
@@ -81,7 +97,20 @@ def _request(tmp_path, measurements, *, stepped=False):
             "analysis": {"kind": "tran", "args": "1n 1u"},
             **scope,
         }
-    return _write_request(tmp_path, request)
+    if top_level:
+        request["measurements"] = list(top_level)
+    return _write_request(tmp_path, {**request, **extra})
+
+
+def _declared_request(tmp_path, spec, where):
+    """A request declaring ``spec`` ``where``: a scalar request's
+    ``measurements[]``, a step's own ``analysis_steps[].measurements[]``, or a
+    steps request's top-level ``measurements[]`` (a derived expression)."""
+    if where == "top-level":
+        derived = {"name": "twice", "expr": "tran1.vout * 2", "limits": spec["limits"]}
+        step = [{"name": "vout", "expr": "v(out)"}]
+        return _request(tmp_path, step, stepped=True, top_level=[derived])
+    return _request(tmp_path, [spec], stepped=where == "step-local")
 
 
 def _refuse_dispatch(monkeypatch):
@@ -93,6 +122,23 @@ def _refuse_dispatch(monkeypatch):
 
     monkeypatch.setattr(sim, "_run_corner", unexpected)
     _stub_subprocess_run(monkeypatch)
+
+
+def _refuse_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON literal {token}")
+
+
+def _dry_run_envelope(capsys, path: str) -> str:
+    """The error ``message`` of an in-process ``klt sim --dry-run`` that
+    exited 1 with an envelope a strict RFC 8259 parser accepts."""
+    assert main(["sim", path, "--dry-run", "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    envelope = json.loads(captured.err, parse_constant=_refuse_constant)
+    assert envelope["schema_version"] == 1
+    assert envelope["error"]["command"] == "sim"
+    return envelope["error"]["message"]
 
 
 # --------------------------------------------------------------------------- #
@@ -284,8 +330,139 @@ def test_cli_dry_run_exits_1_with_the_error_envelope(
 
 
 # --------------------------------------------------------------------------- #
+# Non-finite bounds (issue #10355)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_non_finite_bound_is_refused_naming_field_and_value(key, bound):
+    with pytest.raises(sim.SimError) as excinfo:
+        sim._validate_measurement_forms([_spec({key: bound})])
+    message = str(excinfo.value)
+    assert f"measurement 'vout': limits.{key} must be a finite number" in message
+    assert repr(bound) in message
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+@pytest.mark.parametrize(("where", "name"), _DECLARATIONS)
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_non_finite_bound_is_refused_before_any_corner_runs(
+    tmp_path, monkeypatch, where, name, key, bound, dry_run
+):
+    """Every declaration site reaches ``sim_measurement_limits.validate``
+    first, so the refusal precedes dispatch on a normal run and a dry-run."""
+    _refuse_dispatch(monkeypatch)
+    path = _declared_request(tmp_path, _spec({key: bound}), where)
+    with pytest.raises(
+        sim.SimError,
+        match=rf"measurement '{name}': limits\.{key} must be a finite number",
+    ):
+        sim.run_sim(str(path), backend="local", dry_run=dry_run)
+
+
+@pytest.mark.parametrize(("where", "name"), _DECLARATIONS)
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_cli_dry_run_non_finite_bound_exits_1_with_a_strict_json_envelope(
+    tmp_path, capsys, where, name, key, bound
+):
+    """The report used to echo the bare ``NaN``/``Infinity`` tokens, which a
+    strict parser rejects; the refusal itself must be strictly parseable."""
+    path = _declared_request(tmp_path, _spec({key: bound}), where)
+    message = _dry_run_envelope(capsys, str(path))
+    assert f"measurement '{name}': limits.{key} must be a finite number" in message
+    assert repr(bound) in message
+
+
+# --------------------------------------------------------------------------- #
+# Plausibility bounds (issue #10355): `measurements[].plausible_range` and
+# `options.node_voltage_bounds` share `sim._validate_plausible_range`, which
+# needs the same finite rule -- a `nan` bound never fires. Here, not in
+# `tests/test_sim.py`, for the same ratchet reason as the limits cases.
+# --------------------------------------------------------------------------- #
+
+_PLAUSIBILITY_FIELDS = [
+    "request.measurements['vout'].plausible_range",
+    "request.options.node_voltage_bounds",
+]
+
+
+def _plausibility_request(tmp_path, field, bounds):
+    """A scalar request declaring ``bounds`` as ``field``."""
+    measurement = {**_MEASUREMENT, "unit": "V"}
+    if field == _PLAUSIBILITY_FIELDS[0]:
+        measurement["plausible_range"] = bounds
+        return _request(tmp_path, [measurement])
+    return _request(tmp_path, [measurement], options={"node_voltage_bounds": bounds})
+
+
+@pytest.mark.parametrize("field", _PLAUSIBILITY_FIELDS)
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_non_finite_plausibility_bound_is_refused_naming_field_and_value(
+    field, key, bound
+):
+    with pytest.raises(sim.SimError) as excinfo:
+        sim._validate_plausible_range({key: bound}, field)
+    assert f"{field}.{key} must be finite (got {bound!r})" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+@pytest.mark.parametrize("field", _PLAUSIBILITY_FIELDS)
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_non_finite_plausibility_bound_is_refused_before_any_corner_runs(
+    tmp_path, monkeypatch, field, key, bound, dry_run
+):
+    _refuse_dispatch(monkeypatch)
+    path = _plausibility_request(tmp_path, field, {key: bound})
+    with pytest.raises(
+        sim.SimError, match=rf"{re.escape(field)}\.{key} must be finite"
+    ):
+        sim.run_sim(str(path), backend="local", dry_run=dry_run)
+
+
+@pytest.mark.parametrize("field", _PLAUSIBILITY_FIELDS)
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("bound", _NON_FINITE_BOUNDS, ids=_NON_FINITE_IDS)
+def test_cli_dry_run_non_finite_plausibility_bound_exits_1_with_a_strict_json_envelope(
+    tmp_path, capsys, field, key, bound
+):
+    path = _plausibility_request(tmp_path, field, {key: bound})
+    message = _dry_run_envelope(capsys, str(path))
+    assert f"{field}.{key} must be finite (got {bound!r})" in message
+
+
+# --------------------------------------------------------------------------- #
 # Valid bounds are unchanged
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"min": 0, "max": 1.05},
+        {"min": 0.45, "max": 2.5},
+        {"min": {"frac_of": "vdd", "fraction": 0.5}, "max": 1.05},
+    ],
+)
+def test_valid_bound_leaves_dry_run_output_byte_identical(tmp_path, capsys, limits):
+    """Finite int/float and supply-relative bounds: the ``--dry-run`` output
+    is byte-identical to that of the same request without ``limits``, it
+    exits 0 and a strict parser accepts it."""
+
+    def dry_run(path) -> str:
+        assert main(["sim", str(path), "--dry-run", "--format", "json"]) == 0
+        out = capsys.readouterr().out
+        assert json.loads(out, parse_constant=_refuse_constant)["status"] == "valid"
+        return out
+
+    corners = {"supply_v": {"vdd": [1.8]}}
+    plain = _request(tmp_path, [_spec(_ABSENT)], corners=corners)
+    bounded = _request(tmp_path, [{**_spec(limits), "unit": "V"}], corners=corners)
+    assert dry_run(plain) == dry_run(bounded)
 
 
 @pytest.mark.parametrize(

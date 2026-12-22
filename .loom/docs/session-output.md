@@ -50,9 +50,23 @@ relaxes any of them.
    constructor that accepts free text, and it always runs
    [`redact::scrub`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/telemetry/kinds/session_output/redact.rs)
    first. The applied policy name travels on the record as
-   `loom.session.output.redaction` (currently `producer/v1`).
+   `loom.session.output.redaction` (currently `producer/v3`).
    Scrub-then-clip, never clip-then-scrub: clipping first can cut a secret in
-   half and export the surviving prefix verbatim.
+   half and export the surviving prefix verbatim. Since #17521 the classes
+   include the password of `scheme://user:password@host` on any host shape
+   (`[REDACTED:url-userinfo]`; the scheme, user, host, port and path stay
+   readable) — a single-label host such as `localhost` gives the email class
+   no dot to require, so the password used to survive verbatim. Since #17544
+   the password runs to the **last** `@` of the authority, as a URL parser
+   reads it: one holding a literal `@` (`u:FA@KE@localhost`) is replaced in
+   full and the host after it stays readable. "Last" is bounded by the URL:
+   one opened by `'` or a backtick is read up to the next quote character,
+   and elsewhere an `@` directly after `,`, `'` or a backtick starts the
+   next value, so a neighbouring value's `@` is not taken for the end of the
+   userinfo. A password holding one of those characters is still replaced in
+   full, unless it also holds an `@` and ends in one of them.
+   If the URL itself is a credential field's value, as in
+   `password=<URL>`, the scrubber masks the whole field.
 3. **OTLP only.** The kind is declared an OTLP log (`otlp: Logs`) in the registry
    ([`telemetry/kinds.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/telemetry/kinds.rs)), so the
    native HTTPS `/ingest` backend — the managed-cloud sink, removed in #12813 —
@@ -71,6 +85,11 @@ Tests pinning each property: `the_kind_is_otlp_only_so_the_managed_https_sink_ca
 `enabling_live_output_does_not_add_or_change_an_exporter`,
 `only_assistant_text_and_tool_metadata_ever_become_records`,
 `a_secret_straddling_the_bound_is_scrubbed_before_it_is_clipped`,
+`a_url_password_is_redacted_whatever_the_host_shape`,
+`a_url_password_holding_an_at_sign_is_redacted_in_full`,
+`the_last_at_sign_is_searched_for_inside_a_quoted_url_only`,
+`an_at_sign_in_the_next_value_does_not_end_the_userinfo`,
+`a_delimiter_in_the_password_never_leaves_part_of_it_behind`,
 `the_gateway_re_scrubs_session_output_bodies_before_transform_privacy`.
 
 ## Schema
@@ -494,7 +513,7 @@ repository's config → SigNoz):
 | File | Covers |
 |---|---|
 | [`telemetry/kinds/session_output.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/telemetry/kinds/session_output.rs) | The record, the closed vocabularies, `LagStats`, stable `event_id` |
-| [`telemetry/kinds/session_output/redact.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/telemetry/kinds/session_output/redact.rs) | Producer-edge redaction (`producer/v1`), scrub-then-clip |
+| [`telemetry/kinds/session_output/redact.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/telemetry/kinds/session_output/redact.rs) | Producer-edge redaction (`producer/v3`), scrub-then-clip |
 | [`observability/session_output.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/observability/session_output.rs) | Config/gate, sink over existing OTLP queues, run tracking, the tick loop |
 | [`observability/session_output/claude.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/observability/session_output/claude.rs) | The Claude adapter: incremental tail, content boundary, gap detection |
 | [`observability/session_output/latency.rs`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/observability/session_output/latency.rs) | Producer-lag window, percentiles, historical-sample exclusion |
