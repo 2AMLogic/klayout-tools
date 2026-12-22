@@ -13,5 +13,9 @@
   line; the `error`, `diagnosis` and `note` lines of `klt sim --check`
   likewise, as do the note, failed-check, skipped-check and pin-remedy lines
   of `klt signoff --attest --check` (a failed command's output tail keeps one
-  `|` row per line). Text for a value without a control character, printable non-ASCII
-  included, is unchanged, and so are `--format json` and the exit codes.
+  `|` row per line, broken at `\n` alone, so a recorded vertical tab or NEL
+  shows as an escape). A pin-remedy path holding a control character is shown,
+  in the commands and the owner-edit lines, as a `$'...'` word (bash, zsh, ksh)
+  that the shell reads back as the recorded path. Text for a value without a
+  control character, printable non-ASCII included, is unchanged, and so are
+  `--format json` and the exit codes.

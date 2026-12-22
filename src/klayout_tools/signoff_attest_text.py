@@ -3,7 +3,7 @@ module for the file-size ratchet; issue #4848)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .signoff_attest_command import failed_output_tail
@@ -183,19 +183,32 @@ def _marker(check: Mapping[str, Any]) -> str:
     return "NOTE" if check.get("ignored") else "PASS"
 
 
-def attestation_check_line(check: dict) -> str:
+def attestation_check_line(
+    check: dict, show: Callable[[str], str] | None = None
+) -> str:
+    """The text line(s) for one check, one row per line.
+
+    ``show`` (``--check`` passes ``escaped``, issue #10263) fits each row of a
+    report-derived check. Only ``\\n`` then breaks the output tail: any other
+    break character a carried tail holds is a value to show, not a row."""
     marker = _marker(check)
     renderer = _WHAT_RENDERERS.get(check["check"])
     if renderer is None:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")
-    line = f"[{marker}] {renderer(check)}"
+    rows = [f"[{marker}] {renderer(check)}"]
     if check["check"] == "command" and not check["passed"]:
         tail = check.get("output_tail") or failed_output_tail(check)
         if tail:
-            line += "\n" + "\n".join(f"    | {row}" for row in tail.splitlines())
+            split = tail.splitlines() if show is None else _newline_rows(tail)
+            rows += [f"    | {row}" for row in split]
         # Live-only, and only ever present on a generate-mode result: see
         # `signoff_attest_live.attach_record_check_hints` (issue #5538).
         hint = check.get("hint")
         if hint:
-            line += f"\n    hint: {hint}"
-    return line
+            rows.append(f"    hint: {hint}")
+    return "\n".join(rows if show is None else map(show, rows))
+
+
+def _newline_rows(text: str) -> list[str]:
+    """``text`` split at ``\\n`` alone; a final ``\\n`` ends the last row."""
+    return text.removesuffix("\n").split("\n")

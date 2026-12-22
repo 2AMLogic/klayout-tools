@@ -15,7 +15,8 @@ the module boundary; later changes are dated by their issue numbers.
 from __future__ import annotations
 
 import argparse
-from typing import Any
+import shlex
+from collections.abc import Callable
 
 from ..signoff import SignoffError
 from ..signoff_attest import STREAM_ATTESTABLE_ITEM, write_attestation
@@ -30,7 +31,7 @@ from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
-from ._stdout_encoding import encodable_on_stdout, escaped
+from ._stdout_encoding import encodable_on_stdout, escaped, shell_word
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
 from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
@@ -249,44 +250,32 @@ def _print_attestation_text(result: dict) -> None:
     _print_pin_remedy(result)
 
 
-def _print_pin_remedy(result: dict) -> None:
+def _print_pin_remedy(
+    result: dict,
+    show: Callable[[str], str] = str,
+    quote: Callable[[str], str] = shlex.quote,
+) -> None:
     """The pin-bump re-mint path for a klt pin that cannot be installed
     (issue #9158), set off from the check lines; nothing without one."""
-    lines = pin_remedy_lines(result.get("pin_remedy"))
+    lines = pin_remedy_lines(result.get("pin_remedy"), quote)
     if lines:
         print()
-        _say("\n".join(lines))
-
-
-def _shown(value: Any) -> Any:
-    """A copy of ``value`` with every string in it fitted by :func:`escaped`,
-    for the lines ``--check`` composes itself (issue #10263): a carried
-    ``local_only`` check brings the committed envelope's own strings. An
-    ``output_tail`` is multi-line by design, so each of its rows is fitted."""
-    if isinstance(value, str):
-        return escaped(value)
-    if isinstance(value, list):
-        return [_shown(item) for item in value]
-    if isinstance(value, dict):
-        return {
-            _shown(key): "\n".join(map(escaped, item.splitlines()))
-            if key == "output_tail" and isinstance(item, str)
-            else _shown(item)
-            for key, item in value.items()
-        }
-    return value
+        _say("\n".join(map(show, lines)))
 
 
 def _print_attestation_check_text(result: dict) -> None:
+    """The drift render, then the lines ``--check`` composes itself. A carried
+    ``local_only`` check brings the committed envelope's own strings, so each
+    composed row is fitted by :func:`escaped` (issue #10263); ``result`` keeps
+    the recorded values, which the pin remedy's commands are built from."""
     render_rerun_drift(result)  # Fits its own values.
-    shown = _shown(result)
-    _say(f"fresh_status: {shown['fresh_status']}")
-    _say(build_drift_line(shown))
-    for line in note_lines(shown):
-        _say(line)
-    failed = [c for c in shown["fresh"]["attestation"]["checks"] if not c["passed"]]
-    for check in failed:
-        _say(_attestation_check_line(check))
-    for line in skip_lines(shown, check_label):
-        _say(line)
-    _print_pin_remedy(shown)
+    _say(f"fresh_status: {result['fresh_status']}")
+    _say(build_drift_line(result))
+    for line in note_lines(result):
+        _say(escaped(line))
+    for check in result["fresh"]["attestation"]["checks"]:
+        if not check["passed"]:
+            _say(_attestation_check_line(check, escaped))
+    for line in skip_lines(result, check_label):
+        _say(escaped(line))
+    _print_pin_remedy(result, escaped, shell_word)

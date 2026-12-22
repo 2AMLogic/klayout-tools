@@ -19,9 +19,11 @@ import pytest
 from helpers.sim_report_check import _edit_report, _write
 from helpers.sim_report_check import tree as tree
 from klayout_tools.cli import main, sim_check_cmd
+from klayout_tools.cli._stdout_encoding import shell_word
 from klayout_tools.cli.output import emit_success, render_check_text, render_rerun_drift
 from klayout_tools.cli.signoff_attest_cmd import _print_attestation_check_text
 from klayout_tools.signoff_attest import build_attestation, render_envelope
+from klayout_tools.signoff_attest_pin_remedy import remedy_command
 
 #: What a hostile report records: an ANSI colour sequence, ESC ``[`` ``31`` ``m``.
 _ESCAPE = "\x1b[31m"
@@ -402,7 +404,8 @@ def test_attest_check_cli_keeps_carried_values_off_the_terminal(tmp_path, capsys
     checks = envelope["attestation"]["checks"]
     [command] = [check for check in checks if check["check"] == "command"]
     command["error"] = "gone " + _ESCAPE + "\n[PASS] forged"
-    command["output_tail"] = "row " + _ESCAPE + "\nrow two"
+    # VT and NEL are values to show, not row breaks; the last row is empty.
+    command["output_tail"] = "row " + _ESCAPE + "\nrow\x0btwo\x85three\n\n"
     committed = tmp_path / "attest" / "env.json"
     committed.write_text(render_envelope(envelope))
 
@@ -414,8 +417,9 @@ def test_attest_check_cli_keeps_carried_values_off_the_terminal(tmp_path, capsys
     lines = out.splitlines()
     ran = f"cold_start tb/a.spice: {argv[0]} {_SHOWN}arg\\n"
     assert f"[FAIL] {ran} (gone {_SHOWN}\\n[PASS] forged)" in lines
-    assert f"    | row {_SHOWN}" in lines
-    assert "    | row two" in lines
+    start = lines.index(f"    | row {_SHOWN}")
+    assert lines[start + 1 : start + 3] == ["    | row\\x0btwo\\x85three", "    | "]
+    assert not lines[start + 3].startswith("    |")
     skipped = ran.replace("tb/a.spice", "cold_start")  # No testbench is kept.
     assert f"[SKIP] {skipped} (local_only, not run; committed outcome: fail)" in lines
 
@@ -438,7 +442,7 @@ def test_attest_check_text_escapes_notes_and_pin_remedy(capsys):
             "installable": None,
             "checked": False,
             "inventories": ["i\n.json"],
-            "commands": ["klt" + _ESCAPE],
+            "commands": [remedy_command("i\n.json", update_pin=True)],
         },
     }
     before = json.dumps(result)
@@ -450,8 +454,9 @@ def test_attest_check_text_escapes_notes_and_pin_remedy(capsys):
     lines = out.splitlines()
     assert f"[NOTE] n{_SHOWN}.yml: raw bytes differ" in lines
     assert f"pin klt 1.0{_SHOWN}: installability was not checked (--offline)" in lines
-    assert "  i\\n.json" in lines
-    assert f"  klt{_SHOWN}" in lines
+    assert "  $'i\\n.json'" in lines
+    command = remedy_command("i\n.json", update_pin=True, quote=shell_word)
+    assert f"  {command}" in lines
     assert json.dumps(result) == before
 
 
