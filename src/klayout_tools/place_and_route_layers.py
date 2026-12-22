@@ -308,30 +308,17 @@ class RouteLayerSettings:
     ) -> None:
         if not (self.clock or self.adjustments):
             return
-        reference = _ROUTING_LAYER_STACK.get(cell_library)
-        if reference is not None and not cell_library.startswith("gf180mcu_"):
-            self._check_stack(reference)
-            return
-
         field = "route_clock_layers" if self.clock else "route_layer_adjustments"
-        try:
-            stack = _installed_routing_stack(
-                cell_library, interconnect_corner, variant, root
-            )
-        except (OSError, PdkNotFoundError) as exc:
-            if not defer_missing_tech:
-                raise PlaceAndRouteError(
-                    f"request.{field}: cannot read tech LEF for '{cell_library}': {exc}"
-                ) from exc
-            depth = _GF180_METAL_COUNT.get(variant or "")
-            if reference is None or depth is None:
-                return
-            stack = reference[:depth]
-        if not stack:
-            raise PlaceAndRouteError(
-                f"request.{field}: no routing layers in tech LEF for '{cell_library}'"
-            )
-        self._check_stack(stack)
+        stack = _routing_stack_for_check(
+            cell_library,
+            interconnect_corner,
+            field=field,
+            variant=variant,
+            root=root,
+            defer_missing_tech=defer_missing_tech,
+        )
+        if stack is not None:
+            self._check_stack(stack)
 
     def script_lines(self, signal_range: str) -> list[str]:
         line = f"set_routing_layers -signal {signal_range}"
@@ -350,3 +337,46 @@ class RouteLayerSettings:
         if self.adjustments:
             fields["route_layer_adjustments"] = dict(self.adjustments)
         return fields
+
+
+def _routing_stack_for_check(
+    cell_library: str,
+    interconnect_corner: str,
+    *,
+    field: str,
+    variant: str | None,
+    root: str | None,
+    defer_missing_tech: bool,
+) -> tuple[str, ...] | None:
+    """The routing-layer stack a request's layer names are checked against,
+    or ``None`` when no check can be made.
+
+    :data:`_ROUTING_LAYER_STACK` settles a library it knows, except gf180mcu:
+    that platform's metal count follows the installed variant, so its tech LEF
+    is read like any other library's. When the tech LEF cannot be read and
+    ``defer_missing_tech`` is set (a batch submitter without the PDK), only
+    gf180mcu's variant-selected prefix stands in; otherwise no check is made
+    and the worker that has the PDK makes it. ``request.{field}`` names the
+    request in every error.
+    """
+    reference = _ROUTING_LAYER_STACK.get(cell_library)
+    if reference is not None and not cell_library.startswith("gf180mcu_"):
+        return reference
+    try:
+        stack = _installed_routing_stack(
+            cell_library, interconnect_corner, variant, root
+        )
+    except (OSError, PdkNotFoundError) as exc:
+        if not defer_missing_tech:
+            raise PlaceAndRouteError(
+                f"request.{field}: cannot read tech LEF for '{cell_library}': {exc}"
+            ) from exc
+        depth = _GF180_METAL_COUNT.get(variant or "")
+        if reference is None or depth is None:
+            return None
+        stack = reference[:depth]
+    if not stack:
+        raise PlaceAndRouteError(
+            f"request.{field}: no routing layers in tech LEF for '{cell_library}'"
+        )
+    return stack

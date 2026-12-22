@@ -59,6 +59,10 @@ DEFECTS = {
     ),
     "output_dbu_um": ({"output_dbu_um": 0}, "request.output_dbu_um"),
     "post_route_sdf": ({"post_route_sdf": True}, "post_route_sdf requires"),
+    "route_pin_access": (
+        {"route_pin_access": {"via_access_layer": "met9"}},
+        "request.route_pin_access.via_access_layer: unknown routing layer",
+    ),
 }
 
 
@@ -164,6 +168,16 @@ def test_route_layer_settings_survive_each_batch_upload(fake):
     for job_id in fake.launched:
         unit = json.loads(fake.upload(job_id, "request.json").read_text())
         assert {key: unit[key] for key in fields} == fields
+
+
+def test_pin_access_settings_survive_each_batch_upload(fake):
+    block = {"via_access_layer": "met1", "no_pin_access": True}
+    path = _rewrite(fake, route_pin_access=block)
+    run_place_and_route(path, backend="batch")
+
+    for job_id in fake.launched:
+        unit = json.loads(fake.upload(job_id, "request.json").read_text())
+        assert unit["route_pin_access"] == block
 
 
 GF180_STACK_DEPTHS = {"gf180mcuA": 3, "gf180mcuB": 4, "gf180mcuC": 5, "gf180mcuD": 5}

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from functools import partial
 from typing import Any
 
 from ._dont_use import effective_patterns
@@ -52,6 +53,7 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
 from .place_and_route_macro_halo import merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
+from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_pins import applied_power_pins
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
@@ -787,6 +789,7 @@ def _stage_script_lines(
     route_congestion_iterations: int | None = None,
     route_allow_congestion: bool = False,
     route_layers: RouteLayerSettings | None = None,
+    route_pin_access: PinAccessSettings | None = None,
     library: dict[str, Any] | None = None,
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
@@ -939,9 +942,12 @@ def _stage_script_lines(
             route_congestion_iterations,
             route_allow_congestion,
         )
-        lines += detailed_route_lines(
-            output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
+        route_pass = partial(  # every pass: initial route and each reroute
+            detailed_route_lines,
+            final_pass=max_antenna_repair_iterations,
+            pin_access=route_pin_access,
         )
+        lines += route_pass(output_dir, hdl_toplevel, seed, 0)
         # Post-route antenna repair (survey section 2.7/3.3): inserting a
         # diode instance on a violating net changes that net's routing,
         # so -- mirroring ORFS's own `flow/scripts/detail_route.tcl`,
@@ -962,13 +968,7 @@ def _stage_script_lines(
         # Recheck detour guides before reporting final antenna violations (#10002).
         for pass_index in range(1, max_antenna_repair_iterations + 1):
             lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
-            lines += detailed_route_lines(
-                output_dir,
-                hdl_toplevel,
-                seed,
-                pass_index,
-                max_antenna_repair_iterations,
-            )
+            lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         lines += finish_detour_lines(max_antenna_repair_iterations)
         lines += _antenna_check_lines()
         # Issue #2994: unrouted-net count, over the routing the antenna

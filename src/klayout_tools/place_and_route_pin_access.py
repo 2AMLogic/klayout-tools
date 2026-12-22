@@ -43,6 +43,14 @@ slice, announced to stderr by :func:`announce_pin_access` before the first
 stage runs so the diagnosis is visible even when ``detailed_route`` aborts
 and no response is assembled.
 
+The same domain's request-level controls live here too (issue #10349).
+:class:`PinAccessSettings` is the opt-in ``request.route_pin_access`` block
+passing OpenROAD's own ``detailed_route`` pin-access arguments through to
+every detailed-route pass. They steer the engine's pin access only: a
+candidate landing is validated against the tech LEF alone, so packaged-deck
+clearance still depends on the exported geometry. Automatic deck-aware
+access-point selection and targeted rerouting are future work.
+
 The module lives outside ``place_and_route.py``/``place_and_route_request.
 py`` to keep those files under their size ceilings (the
 ``place_and_route_deck_warnings.py`` precedent).
@@ -50,14 +58,18 @@ py`` to keep those files under their size ceilings (the
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from . import _warn
+from ._jsonnum import is_int
 from .lef_header import parse_lef_header, parse_lef_macro_pin_ports
-from .place_and_route_base import STAGE_ORDER, format_warning_line
+from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError, format_warning_line
 from .place_and_route_layers import (
+    _LAYER,
     _ROUTING_LAYER_STACK,
+    _routing_stack_for_check,
     _signal_routing_layers,
 )
 
@@ -222,3 +234,157 @@ def announce_pin_access(warnings: list[str], corner: str | None = None) -> None:
     """
     for warning in warnings:
         _warn.warn(format_warning_line(warning, corner))
+
+
+#: ``request.route_pin_access`` keys naming one routing layer of the stack.
+_PIN_ACCESS_LAYER_KEYS = (
+    "via_access_layer",
+    "via_in_pin_bottom_layer",
+    "via_in_pin_top_layer",
+)
+_PIN_ACCESS_KEYS = (*_PIN_ACCESS_LAYER_KEYS, "min_access_points", "no_pin_access")
+_PIN_ACCESS_WHERE = "request.route_pin_access"
+_PIN_ACCESS_LAYER = re.compile(_LAYER)
+
+
+def _pin_access_layer(raw: dict[str, Any], key: str) -> str | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _PIN_ACCESS_LAYER.fullmatch(value):
+        raise PlaceAndRouteError(f"{_PIN_ACCESS_WHERE}.{key} must be a layer name")
+    return value
+
+
+def _pin_access_count(raw: dict[str, Any]) -> int | None:
+    value = raw.get("min_access_points")
+    if value is None:
+        return None
+    if not is_int(value) or value < 0:
+        raise PlaceAndRouteError(
+            f"{_PIN_ACCESS_WHERE}.min_access_points must be a non-negative integer"
+        )
+    return value
+
+
+def _pin_access_switch(raw: dict[str, Any]) -> bool:
+    value = raw.get("no_pin_access")
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise PlaceAndRouteError(f"{_PIN_ACCESS_WHERE}.no_pin_access must be a boolean")
+    return value
+
+
+@dataclass(frozen=True)
+class PinAccessSettings:
+    """Opt-in ``request.route_pin_access`` (issue #10349): OpenROAD's own
+    ``detailed_route`` pin-access arguments, passed to every detailed-route
+    pass of the ``"route"`` stage.
+
+    Each option is one ``detailed_route`` argument of the same name
+    (``src/drt/src/TritonRoute.tcl``, OpenROAD ``26Q3-1510-g6cb3f2b704``).
+    Omitted or ``null`` is "not set", so an omitted block leaves the Tcl
+    unchanged; ``no_pin_access`` is the engine's bare switch, so ``true``
+    adds ``-no_pin_access`` and ``false`` adds nothing.
+    """
+
+    via_access_layer: str | None = None
+    via_in_pin_bottom_layer: str | None = None
+    via_in_pin_top_layer: str | None = None
+    min_access_points: int | None = None
+    no_pin_access: bool = False
+
+    @classmethod
+    def from_request(cls, request: dict[str, Any]) -> PinAccessSettings:
+        """The validated *shape* of the block; which layers exist is
+        :meth:`validate_layers`' question, answered once the library is
+        known."""
+        raw = request.get("route_pin_access")
+        if raw is None:
+            return cls()
+        if not isinstance(raw, dict):
+            raise PlaceAndRouteError(f"{_PIN_ACCESS_WHERE} must be a JSON object")
+        unknown = sorted(set(raw) - set(_PIN_ACCESS_KEYS))
+        if unknown:
+            raise PlaceAndRouteError(
+                f"{_PIN_ACCESS_WHERE} has unknown key(s): {', '.join(unknown)}"
+            )
+        return cls(
+            via_access_layer=_pin_access_layer(raw, "via_access_layer"),
+            via_in_pin_bottom_layer=_pin_access_layer(raw, "via_in_pin_bottom_layer"),
+            via_in_pin_top_layer=_pin_access_layer(raw, "via_in_pin_top_layer"),
+            min_access_points=_pin_access_count(raw),
+            no_pin_access=_pin_access_switch(raw),
+        )
+
+    def layers(self) -> tuple[tuple[str, str], ...]:
+        """The set layer options as ``(request key, layer)`` pairs."""
+        return tuple(
+            (key, layer)
+            for key, layer in (
+                ("via_access_layer", self.via_access_layer),
+                ("via_in_pin_bottom_layer", self.via_in_pin_bottom_layer),
+                ("via_in_pin_top_layer", self.via_in_pin_top_layer),
+            )
+            if layer is not None
+        )
+
+    def validate_layers(
+        self,
+        cell_library: str,
+        interconnect_corner: str,
+        *,
+        variant: str | None,
+        root: str | None,
+        defer_missing_tech: bool,
+    ) -> None:
+        """Reject the layer values OpenROAD would not act on as asked.
+
+        A layer outside the library's routing stack is an error naming the
+        stack: the engine only warns (``DRT-0606``, ``DRT-0607``, ``DRT-0609``)
+        and routes as if the option were omitted. The two via-in-pin bounds
+        form one inclusive range, so they are given together and not
+        reversed: the engine leaves an ungiven bound at its own default, which
+        turns a lone bottom layer into an unbounded range and a lone top layer
+        into none.
+        """
+        layers = self.layers()
+        if not layers:
+            return
+        bottom, top = self.via_in_pin_bottom_layer, self.via_in_pin_top_layer
+        if (bottom is None) != (top is None):
+            raise PlaceAndRouteError(
+                f"{_PIN_ACCESS_WHERE}: via_in_pin_bottom_layer and "
+                "via_in_pin_top_layer must be given together"
+            )
+        stack = _routing_stack_for_check(
+            cell_library,
+            interconnect_corner,
+            field="route_pin_access",
+            variant=variant,
+            root=root,
+            defer_missing_tech=defer_missing_tech,
+        )
+        if stack is None:
+            return
+        for key, layer in layers:
+            if layer not in stack:
+                raise PlaceAndRouteError(
+                    f"{_PIN_ACCESS_WHERE}.{key}: unknown routing layer '{layer}' "
+                    f"(bottom to top: {', '.join(stack)})"
+                )
+        if bottom is not None and stack.index(bottom) > stack.index(top):
+            raise PlaceAndRouteError(
+                f"{_PIN_ACCESS_WHERE}: reversed via-in-pin layer range '{bottom}-{top}'"
+            )
+
+    def tcl_flags(self) -> str:
+        """The ``detailed_route`` arguments these settings add, each preceded
+        by a space -- ``""`` when nothing is set."""
+        words = [f"-{key} {layer}" for key, layer in self.layers()]
+        if self.min_access_points is not None:
+            words.append(f"-min_access_points {self.min_access_points}")
+        if self.no_pin_access:
+            words.append("-no_pin_access")
+        return "".join(f" {word}" for word in words)
