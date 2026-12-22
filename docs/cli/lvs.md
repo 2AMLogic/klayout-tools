@@ -4895,6 +4895,82 @@ klt lvs request.json \
 - Rejected with `--check`, which re-verifies the committed report's own
   recorded deck hash instead.
 
+## A verdict that flipped after a toolchain bump (issue #10304)
+
+A layout that compared `match` under one `klt` build can report `mismatch`
+under a later one with no design edit: a deck revision, a change in the
+extraction code, or both re-score the same bytes. The `mismatch` report says
+none of that. It lists the devices and nets that failed to pair exactly as
+it would for a real layout error, and it carries no memory of the earlier
+`match`. Three readings separate the cases, and all three start from the
+**earlier report** — keep it (`--format json`, committed beside the design).
+When a report cannot locate its own inputs, pass them with `--layout` and
+`--reference` ("Explicit inputs" under "`--check` / `--rerun`" below).
+
+1. **Did an input change?** `klt lvs --check <earlier report>` (cheap mode)
+   re-hashes the layout, the reference and the deck. Every `checks[]` entry
+   `[OK]` means the bytes are the ones that matched, so the layout is not
+   what moved. `[DRIFTED] environment.layout_sha256` is a layout change;
+   `[DRIFTED] provenance.deck.content_hash` is a deck revision.
+2. **Did the build change?** Read the `[DRIFT]` line printed after the
+   `checks[]` list — the `advisories` entry for `provenance.klt_version`.
+   It is the one signal that never changes `status` or the exit code: with
+   every hash `[OK]` the command still prints `status: match` and exits `0`,
+   and that line is all that shows a different build produced the report.
+3. **Does this build compare those bytes differently?** `klt lvs --check
+   <earlier report> --rerun` (full mode) re-runs the compare under the
+   current build from the report's own inputs. A `drift[]` row of
+   `{"field": "status", "committed": "match", "fresh": "mismatch"}` is the
+   flip, reproduced with nothing of the design changed. Read that row and
+   the embedded `fresh` report rather than the length of `drift[]`: across
+   builds it also carries every field the newer report recomputes or gained
+   meanwhile (`counts.*`, `device_classes`, `body_verification.*`,
+   `net_correspondence`), and `provenance.klt_version` is deliberately not
+   among them — a newer build by itself is never rendered as drift.
+
+```text
+status: drifted
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+  [DRIFTED] provenance.deck.content_hash
+      expected: sha256:c3f2cce4…
+      actual:   sha256:51626a28…
+  [DRIFT] provenance.klt_version: 0.9.2 (report) vs 0.10.11.dev90+g20da29826b34 (current)
+```
+
+The layout and the reference are the bytes that matched; the deck moved, and
+so did the build. To re-create the earlier verdict from the report alone,
+resolve the old deck hash to its release and run that release in a
+throwaway environment on the same inputs
+([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)).
+
+**An unchanged deck hash does not rule out an extraction change.**
+`provenance.deck.content_hash` is the identity of the deck module and its
+rule sources; the recognition and binding code that reads them is not part
+of it. #8337 moved the body of a 5 V/6 V NMOS inside a `DNWELL` island onto
+the island's net — a `match` → `mismatch` flip for a reference written
+against the earlier binding (see
+[`extract.md`](extract.md#the-8337-binding-can-turn-a-matching-design-into-a-mismatch-issue-10304))
+— while the `gf180mcu` hash stayed `6cb7af10…` on both sides of the commit.
+`--expect-deck-hash` passes through such a change, and cheap mode answers
+`match` with only the `[DRIFT]` line to show for it. So whenever a verdict
+moves, compare `provenance.klt_version` between the two reports as well.
+
+**Going forward.** Pass `--expect-deck-hash` with the
+`provenance.deck.content_hash` of a reviewed report on every fresh run, so a
+deck bump fails loudly (exit `1`) naming the deck and both hashes, and
+identify the revision with `klt deck resolve --content-hash <hash>`
+(`klt deck hash --deck <name>` reads the hash a build will use before any
+run). No flag pins `klt_version`: a toolchain bump is a reviewed event by
+diffing that field against the last accepted report and reading the `[DRIFT]`
+line, never by trusting a new verdict because the deck hash held.
+
+Once the toolchain is shown to be the cause, the fix is on the reference
+side; for the #8337 case it is the bulk of each isolated 5 V/6 V NMOS. If
+the corrected reference still reports `mismatch` under the new build, that
+is a regression: file it with the reduced layout, both reports and the
+`--check --rerun` output.
+
 ## Batch backend
 
 `--backend batch` runs one `layout.file` compare on the batch runner (issue
@@ -8989,7 +9065,10 @@ predating these fields, or an unresolvable current version — is treated as
 "unknown", not "drift", and is silently omitted rather than reported. Text
 output (`--format text`, the default) renders each entry as `[DRIFT]
 provenance.klt_version: 0.3.0+g634e074ff484 (report) vs 0.3.1+gabc1234
-(current)`, printed after the `checks[]` lines.
+(current)`, printed after the `checks[]` lines. When a verdict moved after a
+toolchain bump, read this line first: when the deck hash did not move, it is
+the only `--check` output that shows the build did — see "A verdict that
+flipped after a toolchain bump" above.
 
 **`layout` resolves from any checkout (issue #2659).** Since
 `schema_version` 2 it is the `{path, scope}` envelope built from the

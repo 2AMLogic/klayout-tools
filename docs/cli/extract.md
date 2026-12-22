@@ -1124,6 +1124,38 @@ inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
 follow-up.
 
+#### The #8337 binding can turn a matching design into a `mismatch` (issue #10304)
+
+The #8337 half of the sentence above changes what a `klt lvs` reference has
+to say, not only what extraction reports. Before `744c6095d` a flavoured
+NMOS inside `DNWELL` reported the deck-wide `substrate_net` (`vsubs`) as its
+body while its own P+ tie resolved to the island net, so a reference with
+those bulks on `vsubs` compared `match`. Under the binding above the same
+layout extracts the island's net instead, and the same reference reports
+`mismatch` with no layout change. On a reduced case (three 6 V NMOS, two in
+`DNWELL` islands with labelled ties and one outside; same GDS bytes, same
+reference) `0.9.2`, the last release before #8337, reports `match` and a
+current build reports `mismatch`, listing **every** nfet as
+`device.unmatched` — the one outside every island included, so the mismatch
+list does not point at the two devices whose bulk moved.
+
+**Reference-netlist change.** For each 5 V/6 V (`Dualgate`) NMOS inside a
+`DNWELL` island, put the body terminal on the net the island's P+ tie is
+actually connected to: the tie's label (`TIE0`/`TIE1` in the fixture), or
+`vsubs_iso<n>` when the tie is unlabelled — not `vsubs`, and not the main
+ground unless the tie is really on it. That is a reference change, not a
+layout change: with only those two bulks moved, the reduced case compares
+`match` again under the current build. If the tie's net is not the ground
+the device was meant to sit on, that is a layout finding: the reference is
+the side that was right.
+
+The deck's `content_hash` did not move across `744c6095d` — it covers the
+deck module and its rule sources, and the binding lives in the extraction
+code — so `klt lvs --expect-deck-hash` does not announce this change.
+[`lvs.md`](lvs.md#a-verdict-that-flipped-after-a-toolchain-bump-issue-10304)
+gives the procedure that separates a toolchain-caused flip from a layout
+change.
+
 ### Anonymous net numbering (`$N`) is NOT a stable cross-platform contract (issue #1063)
 
 > **Evidence pins:** `netlist_sha256` hashes the written `.spice` bytes and so
