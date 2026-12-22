@@ -18,10 +18,14 @@ refusal.
 
 from __future__ import annotations
 
+import errno
+from unittest.mock import patch
+
 import pytest
 
 from klayout_tools import sim_batch
 from klayout_tools.sim import SimError, run_sim
+from klayout_tools.sim_errors import ensure_outdir
 from test_sim_commands import _approvals, _request, _unit_outputs
 from test_sim_commands import fake as fake
 from test_sim_commands import no_local_run as no_local_run
@@ -39,6 +43,16 @@ from test_sim_commands_outdir import readonly_outdir as readonly_outdir
 class TestBatchOutdirPreflight:
     """Every destination the job's results are installed into is checked
     before the job is submitted."""
+
+    def test_probe_removal_error_preserves_cause_and_names_probe(self, tmp_path):
+        error = OSError(errno.EBUSY, "Device or resource busy")
+        with patch("os.rmdir", side_effect=error), pytest.raises(SimError) as caught:
+            ensure_outdir(str(tmp_path), for_units=["u1"])
+
+        (probe,) = tmp_path.glob(".klt-probe-*")
+        assert caught.value.__cause__ is error
+        assert "could not remove" in str(caught.value)
+        assert str(probe) in str(caught.value)
 
     def test_unwritable_outdir_is_refused_before_submission(
         self, tmp_path, fake, no_local_run, readonly_outdir
@@ -179,6 +193,21 @@ class TestBatchOutdirPreflight:
 class TestCliBatchOutdirPreflight:
     """The exit-``1`` envelope of a refusal made before the job is
     submitted: the path is named, and nothing was."""
+
+    def test_probe_removal_denied_before_upload(self, tmp_path, capsys, fake):
+        outdir = tmp_path / "out"
+        request, approvals, sentinel = probe_request(tmp_path)
+        with patch(
+            "os.rmdir", side_effect=PermissionError(errno.EACCES, "Permission denied")
+        ):
+            assert (
+                run_cli(request, approvals, str(outdir), "json", backend="batch") == 1
+            )
+
+        (probe,) = outdir.glob(".klt-probe-*")
+        assert_cli_refused(capsys.readouterr(), probe, "json")
+        assert fake.calls == []
+        assert not sentinel.exists()
 
     @pytest.mark.parametrize("fmt", ["json", "text"])
     def test_unwritable_outdir_is_refused_with_no_submission(

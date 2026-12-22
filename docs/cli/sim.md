@@ -5562,9 +5562,11 @@ On `batch`, the whole request is checked before anything is uploaded
 ([#10311](https://github.com/2AMLogic/klayout-tools/issues/10311)): an
 existing `--outdir` the user cannot write into, or a unit path taken by a
 file or symbolic link, submits nothing, so no fleet run is paid for whose
-results could not be installed. That check leaves what it finds alone,
-including a unit directory an earlier run left, which the install then
-replaces. A block that appears only after the check, while the job runs, is
+results could not be installed. The check creates and removes a temporary
+directory under `--outdir`. If removal fails, the error names the probe
+directory left behind and the job is never submitted. The check preserves
+existing entries, including unit directories from earlier runs. Installation
+replaces those unit directories. A block that appears while the job runs is
 still refused at the install, and collected outputs that could not be
 installed are discarded when the temporary collection directory is removed.
 A local run or collected unit install requires a fresh unit directory: one

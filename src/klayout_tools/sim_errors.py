@@ -75,8 +75,7 @@ def _ensure_replaceable(path: str) -> None:
 
 
 def _ensure_writable(path: str) -> None:
-    """Raise :class:`SimError` naming ``path`` when a directory cannot be
-    created inside it.
+    """Raise :class:`SimError` if a probe cannot be created and removed in ``path``.
 
     The creation in :func:`ensure_outdir` accepts an existing directory this
     identity cannot write into; the refusal would otherwise surface only
@@ -91,7 +90,13 @@ def _ensure_writable(path: str) -> None:
             f"cannot create output directory {path!r}: the directory exists "
             f"but is not writable ({exc.strerror or exc})"
         ) from exc
-    os.rmdir(probe)
+    try:
+        os.rmdir(probe)
+    except OSError as exc:
+        raise SimError(
+            f"cannot create output directory {path!r}: could not remove "
+            f"probe directory {probe!r} ({exc.strerror or exc})"
+        ) from exc
 
 
 def ensure_outdir(outdir: str, *, for_units: Sequence[str] = ()) -> None:
