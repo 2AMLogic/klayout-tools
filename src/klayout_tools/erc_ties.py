@@ -77,10 +77,10 @@ REASON_DEGENERATE_WELL_SELECTION = "degenerate_well_selection"
 #: examined and found clean -- the absence-of-evidence pass every other
 #: member of this family exists to reject.
 #:
-#: Drawn-layer only: a caller-asserted region (``well_layer: null`` +
-#: ``well_boxes``) cannot be empty after spec parsing (boxes are validated
-#: non-degenerate before this module ever sees them), so this reason never
-#: applies to an asserted tie -- see :func:`_tie_well_region`. Kept distinct
+#: Drawn-layer only: this reason never applies to a ``well_layer: null``
+#: tie. One whose boxes ``well_complement_of`` consumes (issue #10379) is
+#: empty but takes :data:`REASON_DEGENERATE_WELL_ASSERTION` instead -- see
+#: :func:`_tie_well_region`. Kept distinct
 #: from :data:`REASON_DEGENERATE_WELL_SELECTION` because the two say
 #: different things to go fix -- that one says "the marker layer you named
 #: does not partition this well layer"; this one says "the well layer itself
@@ -427,7 +427,7 @@ def _degenerate_tie_reasons(tie_layers: list[dict[str, Any]]) -> dict[str, str]:
 
     A tie's well region is **empty** (:data:`REASON_EMPTY_WELL_REGION`,
     issue #2377) when it names a *drawn* ``well_layer`` (never ``well_boxes``
-    -- an asserted region cannot be empty, see :func:`_tie_well_region`) and
+    -- an emptied asserted region is well-degenerate, :func:`_tie_well_region`) and
     that layer draws **no geometry at all** in the stream: a typo'd
     layer/datatype, a PDK whose tub layer number changed, or a GDS written
     without the tub layer. Measured before :func:`_select_well_class` even

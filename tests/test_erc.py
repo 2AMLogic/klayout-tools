@@ -9167,7 +9167,7 @@ def test_a_well_covering_the_whole_die_leaves_no_substrate_to_grade(tmp_path):
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"well_boxes": [[0.0, 0.0, 4.0, 4.0]]}, "well_boxes and well_complement_of"),
+        ({"well_layer": "10/0", "well_boxes": [[0, 0, 4, 4]]}, "must be null"),
         ({"well_layer": "10/0"}, r"well_layer must be null"),
         ({"well_complement_of": []}, "non-empty array"),
         ({"well_complement_of": 5}, "non-empty array"),

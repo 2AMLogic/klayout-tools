@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
@@ -202,13 +200,9 @@ def test_cli_job_status_without_request_keeps_the_flag_conflicts(
 
 def test_request_is_still_required_without_job_status(capsys):
     """A bare ``klt sim`` (and ``--op-lint``, which needs the request
-    document) keep the argparse-style usage failure."""
-    with pytest.raises(SystemExit) as exc:
-        main(["sim"])
-    assert exc.value.code == 2
+    document) is still a usage error naming the missing request."""
+    assert main(["sim"]) == 2
     assert "arguments are required: request" in capsys.readouterr().err
 
-    with pytest.raises(SystemExit) as exc:
-        main(["sim", "--op-lint"])
-    assert exc.value.code == 2
+    assert main(["sim", "--op-lint"]) == 2
     assert "arguments are required: request" in capsys.readouterr().err

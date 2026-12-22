@@ -233,11 +233,11 @@ from .evidence_canonicalize import rerun_result_for
 #: (``checked_by_well_assertion``, empty unless used). Additive in exactly
 #: the sense every entry above is: a spec that declares no ``well_boxes``
 #: produces byte-identical output except for that new empty list. No bump.
-#: Issue #3750 adds one more optional spec key (``ties[].well_complement_of``,
-#: valid only with ``well_layer: null``): a pure widening that reuses the
-#: ``well_boxes`` grading (``REASON_DEGENERATE_WELL_ASSERTION``,
-#: ``checked_by_well_assertion``) and emits no staleness entry, since it is
-#: derived from the stream. A spec without it is byte-identical. No bump.
+#: Issue #3750 adds the optional spec key ``ties[].well_complement_of`` (with
+#: ``well_layer: null``; since #10379 also beside ``well_boxes``, meaning boxes
+#: minus layers): pure widenings reusing the ``well_boxes`` grading
+#: (``REASON_DEGENERATE_WELL_ASSERTION``, ``checked_by_well_assertion``).
+#: Alone it emits no staleness entry. A spec without it is unchanged. No bump.
 #: Issue #2339 adds two more optional spec keys (``ties[].well_requires``
 #: and ``ties[].well_excludes`` -- the well-side class selectors, see
 #: :func:`_select_well_class`) and one new ``erc_coverage.skipped[].reason`` token they
@@ -1715,8 +1715,8 @@ def _extract_connectivity(
             if tie["well_boxes"]
             else None
         )
-        # Issue #2377: a *drawn* `well_layer` (never `well_boxes` -- an
-        # asserted region cannot be empty, see `_tie_well_region`) that
+        # Issue #2377: a *drawn* `well_layer` (an emptied asserted region is
+        # `well_degenerate` instead, see `_tie_well_region`) that
         # draws no geometry at all in this stream. Measured here, before
         # `_select_well_class` narrows the region further, so it is
         # distinct from `well_selection_degenerate` below -- see
@@ -1800,8 +1800,8 @@ def _extract_connectivity(
                 "well_assertion_entry": well_assertion_entry,
                 # Issue #2377: whether this tie names a *drawn* `well_layer`
                 # that draws no geometry at all in this stream -- always
-                # `False` for an asserted (`well_boxes`) tie, since an
-                # asserted region cannot be empty. Read by
+                # `False` for a `well_layer: null` tie, whose emptied region
+                # is `well_degenerate` instead. Read by
                 # `_degenerate_tie_reasons`, before `well_selection_degenerate`
                 # below is even considered.
                 "well_region_empty": well_region_empty,
@@ -2208,9 +2208,9 @@ def run_erc(
       :func:`_degenerate_tie_reasons`). ``well_layer: null`` +
       ``well_boxes`` is the native-substrate form (issue #2255): a block
       that draws no well/tub layer asserts the substrate region instead of
-      naming one, graded under ``erc_coverage.checked_by_well_assertion``
-      and skipped as degenerate when the asserted region is
-      indistinguishable from the whole top-cell extent.
+      naming one; ``well_complement_of`` derives it from drawn layers, or cuts
+      them from the boxes (#3750, #10379). Graded under
+      ``erc_coverage.checked_by_well_assertion``, else skipped as degenerate.
       ``well_requires``/``well_excludes`` (issue #2339) are the well-side
       class selectors for a *drawn* well layer that carries two
       differently-biased classes: each merged well shape is kept only when
