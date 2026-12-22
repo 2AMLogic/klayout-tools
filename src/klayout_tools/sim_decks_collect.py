@@ -315,9 +315,8 @@ def collect(
     key, as it does for a corner job. The worker's launch configuration
     (issue #9908) reaches ``environment.remote.worker_environment`` from the
     collected report. A job selected for on-demand capacity that its status
-    observed on Spot is reported once collected (issue #10282); a slice of a
-    split run, given ``shard_map``, keeps its entry for the merge to
-    consolidate."""
+    observed on Spot is reported once collected (issue #10282). For a split
+    run, the merge compares the capacity of each slice."""
     units = worker_request[sim_decks.DECKS_FIELD]
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
@@ -384,5 +383,6 @@ def collect(
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
-    _annotate_capacity(report, shard=shard_map is not None)
+    if shard_map is None:
+        _annotate_capacity(report)
     return report

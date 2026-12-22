@@ -127,9 +127,8 @@ def merge_reports(
     """Merge units in request order and recount them. Each shard retains its
     worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
     (#9908), thread pin and generated init. Keep the first slice's pool
-    diagnostic and the first reported set of top-level diagnostics, with the
-    slices' capacity warnings (#10282) consolidated into one entry naming
-    every shard that ran on Spot."""
+    diagnostic and the first reported set of top-level diagnostics. Append
+    one capacity warning (#10282) naming every on-demand shard that ran on Spot."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")

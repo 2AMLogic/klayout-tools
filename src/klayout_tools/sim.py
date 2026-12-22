@@ -101,6 +101,7 @@ from . import (
     sim_ac_waveform,
     sim_batch_complete,
     sim_batch_history,
+    sim_batch_launch_fields,
     sim_batch_pdk,
     sim_batch_resume,
     sim_commands,
@@ -231,7 +232,6 @@ from .sim_batch_features import (
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_knobs import dry_run_batch_fields
-from .sim_batch_launch_fields import remote_diagnostics as _remote_diagnostics
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
@@ -652,9 +652,8 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Emitted codes outside options.fail_on_diagnostic (issue #8552) include grading
-#: markers and post-grading information about recovery, retries and artifacts.
-#: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
+#: Grading markers and other emitted codes outside options.fail_on_diagnostic
+#: (issue #8552). See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
@@ -666,6 +665,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
     }
 )
 
@@ -3524,7 +3524,7 @@ def _run_sim_corners(
     _attach_timeout_budget_hint(environment, corners, timeout_s)
 
     remote = environment.get("remote")
-    remote_diagnostics = _remote_diagnostics(remote)
+    remote_diagnostics = sim_batch_launch_fields.remote_diagnostics(remote)
 
     report = {
         "schema_version": SCHEMA_VERSION,

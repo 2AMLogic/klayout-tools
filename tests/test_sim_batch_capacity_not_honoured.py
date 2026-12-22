@@ -16,7 +16,7 @@ from dataclasses import replace
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks_pool
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_launch_fields import (
@@ -442,25 +442,33 @@ def test_deck_shards_warn_once_naming_the_shard_that_ran_on_spot(
     assert shards[2]["job_id"] not in diagnostic["message"]
 
 
-def test_blocking_deck_run_warns_for_a_shard_that_ran_on_spot(
+def test_blocking_deck_run_keeps_later_diagnostic_beside_capacity_warning(
     tmp_path, monkeypatch, capsys
 ):
-    """A fresh submit, not an attach: the slice holding ``d1`` lands on Spot."""
     fleet = _install_and_fleet(monkeypatch)
     submit = sb.submit_job
+    hoist = sim_decks_pool.hoist_batch_diagnostics
+    predated = {"code": "batch_runner_request_feature_predated", "severity": "warning"}
 
     def submit_observed(config, job_id, spec, **kwargs):
         submit(config, job_id, spec, **kwargs)
         observed = SPOTTED if _staged_ids(spec) == ["d1"] else ON_DEMAND_RUN
         fleet.statuses[job_id] = {"state": "done", "exit_code": "0", **observed}
 
+    def hoist_with_predated(report, prelaunch):
+        hoist(report, prelaunch)
+        if report["units"][0]["id"] == "d2":
+            report.setdefault("diagnostics", []).append(predated)
+
     monkeypatch.setattr(sb, "submit_job", submit_observed)
+    monkeypatch.setattr(sim_decks_pool, "hoist_batch_diagnostics", hoist_with_predated)
     request = _request(tmp_path, count=3, max_units_per_job=1, capacity=ON_DEMAND)
 
     report = _run(tmp_path, request)
 
     shards = report["environment"]["remote"]["shards"]
     diagnostic = _assert_one_warning(report, capsys.readouterr().err)
+    assert report["diagnostics"] == [predated, diagnostic]
     assert diagnostic["jobs"] == [
         {"job_id": shards[1]["job_id"], "index": 1, "capacity": ON_DEMAND, **SPOTTED}
     ]

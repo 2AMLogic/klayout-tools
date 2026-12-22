@@ -114,11 +114,9 @@ def _ran_on_spot(remote: Any) -> bool:
     return remote.get("spot") is True or remote.get("lifecycle") == _SPOT
 
 
-#: Why a selection goes unhonoured, and what it cost; ``{}`` is the subject.
-_WHY = (
-    "the fleet launcher did not honour the selection -- it could not read "
-    "`capacity` from job.json, or the fleet predates the key, and fell back to "
-    "Spot -- so {} exposed to Spot reclamation"
+_POSSIBLE_CAUSES = (
+    "The launcher may have fallen back to Spot after a failed read of "
+    "`capacity` from job.json, or the fleet may predate the key."
 )
 
 
@@ -155,16 +153,16 @@ def _not_honoured(members: Sequence[Any], array: str | None) -> dict[str, Any] |
     if len(jobs) == 1:
         message = (
             f"{named(jobs[0])} selected on-demand capacity (batch.capacity) but "
-            f"status.json observed it on Spot ({observed}): "
-            + _WHY.format("the job ran")
+            f"status.json observed it on Spot ({observed}). "
+            f"The job was exposed to Spot reclamation. {_POSSIBLE_CAUSES}"
         )
     else:
-        why = _WHY.format("they ran")
         message = (
             f"{len(jobs)} of {len(members)} batch jobs selected on-demand capacity "
-            f"(batch.capacity) but status.json observed them on Spot ({observed}): "
+            "(batch.capacity) but ran on Spot. Affected jobs are "
             + ", ".join(named(job) for job in jobs)
-            + f". {why[0].upper()}{why[1:]}"
+            + f". Their status.json records show {observed} across the group. "
+            f"These jobs were exposed to Spot reclamation. {_POSSIBLE_CAUSES}"
         )
     return {
         "code": BATCH_CAPACITY_NOT_HONOURED_CODE,
@@ -221,34 +219,22 @@ def announce(diagnostic: dict[str, Any] | None) -> None:
         _warn.warn(f"klt sim: warning: {diagnostic['message']}")
 
 
-def annotate(report: dict[str, Any], *, shard: bool = False) -> dict[str, Any] | None:
+def annotate(report: dict[str, Any]) -> None:
     """Attach :func:`capacity_diagnostic` of ``report``'s own
-    ``environment.remote`` to its top-level ``diagnostics[]`` and print the
-    stderr line; ``None``, the report untouched, when the job ran as selected.
-    A collected slice of a split deck list passes ``shard=True``: its line
-    waits for :func:`merged_diagnostics`, which names every affected shard of
-    the run once."""
-    diagnostic = capacity_diagnostic(_remote_of(report))
-    if diagnostic is not None:
-        report.setdefault("diagnostics", []).append(diagnostic)
-        if not shard:
-            announce(diagnostic)
-    return diagnostic
+    ``environment.remote`` to a single deck job's ``diagnostics[]`` and print
+    the stderr line when that job ran on Spot against its selection."""
+    if diagnostic := capacity_diagnostic(_remote_of(report)):
+        report["diagnostics"] = (report.get("diagnostics") or []) + [diagnostic]
+        announce(diagnostic)
 
 
 def merged_diagnostics(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The top-level ``diagnostics[]`` of a merged split deck report: the
-    first slice's non-empty set, with the slices' own capacity entries -- one
-    per affected shard, from :func:`annotate` -- replaced by
-    :func:`shard_capacity_diagnostic`'s single entry for the whole run, whose
-    stderr line is printed here."""
-    diagnostics = [
-        entry
-        for entry in next(
-            (r["diagnostics"] for r in reports if r.get("diagnostics")), []
-        )
-        if entry.get("code") != BATCH_CAPACITY_NOT_HONOURED_CODE
-    ]
+    first non-empty set from the collected slices followed by the consolidated
+    capacity warning, when present. Print its stderr line once here."""
+    diagnostics: list[dict[str, Any]] = list(
+        next((r["diagnostics"] for r in reports if r.get("diagnostics")), [])
+    )
     if diagnostic := shard_capacity_diagnostic(reports):
         announce(diagnostic)
         diagnostics.append(diagnostic)

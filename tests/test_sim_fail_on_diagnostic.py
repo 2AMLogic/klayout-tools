@@ -13,10 +13,11 @@ import pytest
 from klayout_tools import sim, sim_fail_on_diagnostic
 
 
-@pytest.mark.parametrize("code", ["waveform_too_large", "convergence_retry"])
+@pytest.mark.parametrize(
+    "code", ["waveform_too_large", "convergence_retry", "batch_capacity_not_honoured"]
+)
 def test_validate_fail_on_diagnostic_names_post_grading_records(code):
-    """Both codes used to sit in the selectable vocabulary (issue #8552); they are
-    named as emitted-never-selectable rather than passed off as typos."""
+    """Post-grading records get an explicit error when selected (issue #8552)."""
     with pytest.raises(sim.SimError, match="emitted, never selectable"):
         sim._validate_fail_on_diagnostic([code])
 
