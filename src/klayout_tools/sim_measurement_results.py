@@ -35,11 +35,13 @@ from . import (
     sim_stress,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
 )
 from .sim_expr_log import discard_stale_expr_prints
 from .sim_measurement_grading import (
     _INCONCLUSIVE_STATUS,
     _grade_measurement_value,
+    _transition_measurement_result,
     _vector_measurement_result,
 )
 from .sim_measurement_template import expand_request as expand_request
@@ -82,6 +84,7 @@ def _corner_measurement_results(
     step_resolutions: (
         dict[int, sim_step_resolution.StepResolutionOutcome] | None
     ) = None,
+    transitions: dict[int, sim_transition.TransitionOutcome] | None = None,
     settleds: dict[int, sim_settled.SettledOutcome] | None = None,
     searches: dict[int, sim_search.SearchOutcome] | None = None,
     tians: dict[int, sim_tian.TianOutcome] | None = None,
@@ -169,6 +172,7 @@ def _corner_measurement_results(
             _sim._step_resolution_measurement_result,
             step_resolutions,
         ),
+        (sim_transition.is_transition, _transition_measurement_result, transitions),
         (sim_settled.is_settled, _sim._settled_measurement_result, settleds),
         (sim_search.is_search, _search_measurement_result, searches),
         (

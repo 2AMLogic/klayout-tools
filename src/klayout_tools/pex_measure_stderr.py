@@ -17,12 +17,9 @@ Two copies of the command's stderr leave the reader thread:
   ``--format json`` error envelope that follows them stays the one trailing
   JSON object that starts at column 0.
 
-Forwarding is best effort: once a write to stderr fails, forwarding stops for
-the rest of the command and the log carries on. A reader that went away
-(``BrokenPipeError``) also gets stderr's descriptor pointed at the null
-device, so data still buffered in :data:`sys.stderr` cannot fail the
-interpreter's flush at exit and turn a successful run's exit ``0`` into
-``120``.
+Forwarding is best effort. A full progress queue drops lines while the log
+carries on. After a broken pipe, stderr's descriptor points at the null
+device so the interpreter can flush any buffered data and exit cleanly.
 """
 
 from __future__ import annotations
@@ -31,10 +28,13 @@ import codecs
 import io
 import os
 import re
+import stat
 import sys
 import threading
 from collections import deque
 from typing import BinaryIO, TextIO
+
+from .pex_progress_pipe import ProgressPipe
 
 #: The file a measure command's stderr is kept in, inside its
 #: ``$KLT_PEX_ARTIFACTS_DIR``. klt reserves this name there and rewrites it on
@@ -206,22 +206,42 @@ class StderrForwarder:
 
     def __init__(self, side: str) -> None:
         self._prefix = f"[{side}] "
-        self._sink: TextIO | None = sys.stderr
+        sink = sys.stderr
+        self._sink: TextIO | None = sink
         self._stopped = threading.Event()
         self._write_lock = threading.Lock()
         self._pending = bytearray()
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._after_cr = False
+        self._pipe: ProgressPipe | None = None
+        self._use_relay = False
+        try:
+            if isinstance(sink, io.StringIO) or isinstance(
+                getattr(sink, "buffer", None), io.BytesIO
+            ):
+                return
+            if stat.S_ISREG(os.fstat(sink.fileno()).st_mode):
+                # A file has no downstream reader to wait for. Write through
+                # the text sink itself, including compression or other wrappers.
+                return
+            if _plain_text_stream(sink):
+                self._use_relay = True
+            else:
+                # A custom sink might transform writes or block indefinitely.
+                # Its descriptor alone does not give us a cancellable write.
+                self._sink = None
+        except Exception:
+            # Inspecting a caller-supplied stream can itself fail.
+            self._sink = None
 
     def stop(self) -> None:
-        """Disable forwarding and wait for any in-flight stderr write to finish.
-
-        A reader can outlive the command when a descendant holds the pipe
-        open. Setting the event first prevents it from starting another write
-        while we wait for the current one, including its flush, to finish.
-        """
+        """Close progress input and reap the relay before emitting diagnostics."""
         self._stopped.set()
         with self._write_lock:
+            if self._pipe is not None:
+                if self._pipe.close() and self._sink is not None:
+                    _silence(self._sink)
+                self._pipe = None
             self._sink = None
 
     def feed(self, chunk: bytes) -> None:
@@ -233,46 +253,73 @@ class StderrForwarder:
         if self._after_cr and chunk[:1] == b"\n":
             chunk = chunk[1:]
         self._after_cr = chunk.endswith(b"\r")
+        lines: list[str] = []
         start = 0
         for match in _LINE_END.finditer(chunk):
-            self._append(chunk[start : match.start()])
-            self._emit()
+            self._append(chunk[start : match.start()], lines)
+            lines.append(self._render_line())
             start = match.end()
         if start < len(chunk):
-            self._append(chunk[start:])
+            self._append(chunk[start:], lines)
+        if lines:
+            self._write("".join(lines))
 
     def finish(self) -> None:
         """Forward a final line the command left unterminated."""
         if self._pending:
-            self._emit()
+            self._write(self._render_line())
 
-    def _append(self, part: bytes) -> None:
+    def _append(self, part: bytes, lines: list[str]) -> None:
         self._pending.extend(part)
-        # Forward long, unfinished lines before they can fill memory. Keep an
-        # exactly full buffer until the next byte, so a terminator at the bound
-        # does not cause an extra empty line. The incremental decoder carries
-        # any incomplete UTF-8 sequence across these artificial line breaks.
+        # Move long, unfinished lines into the batch before they can fill
+        # memory. Keep an exactly full buffer until the next byte, so a
+        # terminator at the bound does not cause an extra empty line. The
+        # incremental decoder carries any incomplete UTF-8 sequence across
+        # these artificial line breaks.
         while len(self._pending) > TAIL_BYTES:
-            self.say(self._decoder.decode(self._pending[:TAIL_BYTES]))
+            piece = self._decoder.decode(self._pending[:TAIL_BYTES])
+            lines.append(f"{self._prefix}{piece}\n")
             del self._pending[:TAIL_BYTES]
 
-    def _emit(self) -> None:
-        self.say(self._decoder.decode(self._pending, final=True))
+    def _render_line(self) -> str:
+        line = self._decoder.decode(self._pending, final=True)
         self._pending.clear()
         self._decoder.reset()
+        return f"{self._prefix}{line}\n"
 
     def say(self, line: str) -> None:
+        self._write(f"{self._prefix}{line}\n")
+
+    def _write(self, rendered: str) -> None:
         with self._write_lock:
             if self._stopped.is_set() or self._sink is None:
                 return
             try:
-                self._sink.write(f"{self._prefix}{line}\n")
-                self._sink.flush()
+                if self._use_relay:
+                    if self._pipe is None:
+                        self._pipe = ProgressPipe(self._sink)
+                    self._pipe.offer(rendered)
+                else:
+                    self._sink.write(rendered)
+                    self._sink.flush()
             except BrokenPipeError:
-                _silence(self._sink)
+                if self._use_relay:
+                    _silence(self._sink)
                 self._sink = None
-            except (OSError, ValueError):
+            except Exception:
+                # Progress is optional, and a custom sink can raise its own
+                # exceptions. Keep draining and writing the verbatim log.
                 self._sink = None
+
+
+def _plain_text_stream(stream: TextIO) -> bool:
+    """Only standard text-over-file streams can be written through their fd."""
+    if type(stream) is not io.TextIOWrapper:
+        return False
+    buffer = stream.buffer
+    if type(buffer) in (io.BufferedWriter, io.BufferedRandom):
+        buffer = buffer.raw
+    return type(buffer) is io.FileIO
 
 
 def _silence(stream: TextIO) -> None:

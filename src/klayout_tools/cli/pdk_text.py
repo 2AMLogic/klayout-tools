@@ -394,11 +394,17 @@ def _print_corners_text(report: dict) -> None:
     corners = report["corners"]
 
     print(f"pdk: {report['pdk']}")
+    print(f"status: {report['status']}")
     model_lib = report["model_lib"]
     print(f"model_lib: {model_lib if model_lib is not None else '-'}")
     if not corners:
         print(f"no corners resolved ({report['resolved_via']})")
         return
+    # A PDK with one corner deck per device family (sg13g2) names each deck
+    # on its section entries instead of in the single `model_lib` above.
+    for section in corners[0]["sections"]:
+        if "model_lib" in section:
+            print(f"model_lib[{section['family']}]: {section['model_lib'] or '-'}")
 
     headers = ("corner", "complete", "families")
     rows = []

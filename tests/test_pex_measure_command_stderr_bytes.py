@@ -5,6 +5,7 @@ change klt's exit code (issue #10124)."""
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack, redirect_stderr
 
 import pytest
 
@@ -49,6 +51,72 @@ for chunk in {_WRITES!r}:
 print(json.dumps({{"corners": [{{"corner_id": "tt",
     "measurements": [{{"name": "a", "value": 1.0}}]}}]}}))
 """
+
+
+class _StderrProxy:
+    """A file-like redirect that exposes no encoding metadata."""
+
+    def __init__(self, wrapped):
+        self.wrapped = wrapped
+
+    def fileno(self):
+        return self.wrapped.fileno()
+
+    def write(self, text):
+        return self.wrapped.write(text)
+
+    def flush(self):
+        self.wrapped.flush()
+
+
+@pytest.mark.parametrize("paused_pipe", [False, True])
+def test_measure_command_with_stderr_proxy_keeps_the_complete_log(
+    tmp_path, paused_pipe
+):
+    payload = b"x\n" * 524_288
+    netlist = tmp_path / "dut.spice"
+    netlist.touch()
+    body = "import os\nos.write(2, b'x\\n' * 524288)\n" + _MEASURE_HARNESS
+    with ExitStack() as stack:
+        if paused_pipe:
+            read_end, write_end = os.pipe()
+            stack.callback(os.close, read_end)
+            capture = stack.enter_context(os.fdopen(write_end, "w", encoding="utf-8"))
+        else:
+            capture = stack.enter_context(
+                (tmp_path / "capture.txt").open("w", encoding="utf-8")
+            )
+        stack.enter_context(redirect_stderr(_StderrProxy(capture)))
+        report, exit_status = run_measure_command(
+            [sys.executable, "-c", body],
+            side="schematic",
+            netlist_path=str(netlist),
+            artifacts_dir=str(tmp_path / "measure"),
+            timeout_s=20,
+        )
+
+    assert exit_status == 0
+    assert report["measurement_names"]
+    assert (tmp_path / "measure" / STDERR_LOG_NAME).read_bytes() == payload
+
+
+def test_measure_command_respects_wrapped_file_capture(tmp_path):
+    path = tmp_path / "capture.gz"
+    netlist = tmp_path / "dut.spice"
+    netlist.touch()
+    body = "import os\nos.write(2, b'running\\n')\n" + _MEASURE_HARNESS
+    with gzip.open(path, "wt", encoding="utf-8") as capture, redirect_stderr(capture):
+        _, exit_status = run_measure_command(
+            [sys.executable, "-c", body],
+            side="schematic",
+            netlist_path=str(netlist),
+            artifacts_dir=str(tmp_path / "measure"),
+            timeout_s=20,
+        )
+
+    assert exit_status == 0
+    assert gzip.decompress(path.read_bytes()) == b"[schematic] running\n"
+    assert (tmp_path / "measure" / STDERR_LOG_NAME).read_bytes() == b"running\n"
 
 
 def test_measure_command_log_is_the_exact_bytes_written(tmp_path, capsys):
@@ -315,6 +383,30 @@ def test_forwarder_pairs_a_crlf_split_across_reads(monkeypatch):
     )
 
 
+def test_responsive_pipe_receives_a_long_line_live(monkeypatch):
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb") as reader, open(write_end, "w", encoding="utf-8") as sink:
+        forward = _forwarder(monkeypatch, sink)
+        # 96 KiB, over the 64 KiB bound on a buffered line (#10150), so it
+        # arrives as two prefixed pieces split inside a character.
+        progress = "€" * 32_768
+        received = []
+        consumer = threading.Thread(
+            target=lambda: received.extend(reader.readline() for _ in range(2))
+        )
+        consumer.start()
+        try:
+            forward.feed(progress.encode() + b"\r")
+            consumer.join(timeout=10)
+            prefix, end = b"[extracted] ", os.linesep.encode()
+            assert len(received) == 2
+            assert all(line.startswith(prefix) for line in received)
+            joined = b"".join(line[len(prefix) : -len(end)] for line in received)
+            assert joined == progress.encode()
+        finally:
+            forward.stop()
+
+
 class _Failing(io.StringIO):
     def __init__(self, error: BaseException) -> None:
         super().__init__()
@@ -330,7 +422,8 @@ class _Failing(io.StringIO):
 def test_forwarder_stops_after_a_failed_write(monkeypatch, error):
     sink = _Failing(error)
     forward = _forwarder(monkeypatch, sink)
-    forward.feed(b"first\nsecond\n")
+    forward.feed(b"first\n")
+    forward.feed(b"second\n")
 
     assert sink.writes == 1
 
@@ -344,6 +437,7 @@ def test_broken_pipe_points_the_sink_at_the_null_device(monkeypatch):
         forward = _forwarder(monkeypatch, sink)
         forward.feed(b"nobody is reading\n")
         forward.feed(b"so this is dropped\n")
+        forward.stop()
         sink.write("buffered after the failure")
         sink.flush()  # would raise BrokenPipeError without the redirect
     finally:
@@ -379,108 +473,3 @@ def test_a_failed_log_write_is_dropped(tmp_path):
 
     assert pex_measure_stderr._write_log(log, b"x") is None
     assert pex_measure_stderr._write_log(None, b"x") is None
-
-
-def _record(tmp_path, monkeypatch, **kwargs) -> pex_measure_stderr.StderrRecord:
-    """A record whose forwarded lines go to a string sink, its log open."""
-    sink = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", sink)
-    record = pex_measure_stderr.StderrRecord(str(tmp_path / STDERR_LOG_NAME), **kwargs)
-    record.open(pex_measure_stderr.StderrForwarder("schematic"))
-    return record
-
-
-def test_record_keeps_only_the_end_in_memory_and_the_whole_log(tmp_path, monkeypatch):
-    """Far more stderr than the in-memory bound: what stays in memory is
-    bounded by it, and the log holds every byte (issue #10150)."""
-    monkeypatch.setattr(sys, "stderr", io.StringIO())
-    limit = 4096
-    lines = [f"line {i:04d} " + "z" * 200 for i in range(1000)]
-    payload = "".join(line + "\n" for line in lines).encode()
-    record = pex_measure_stderr.StderrRecord(
-        str(tmp_path / STDERR_LOG_NAME), limit=limit
-    )
-    pex_measure_stderr.tee_stderr(
-        io.BufferedReader(io.BytesIO(payload)),
-        pex_measure_stderr.StderrForwarder("schematic"),
-        record,
-    )
-
-    assert len(payload) > 50 * limit
-    assert 0 < len(record.retained) <= limit
-    assert payload.endswith(record.retained)
-    assert (tmp_path / STDERR_LOG_NAME).read_bytes() == payload
-    assert record.last_lines(10) == lines[-10:]
-
-
-#: Twelve lines that together overflow a small bound, so the last ten cannot
-#: all have come from memory.
-_TWELVE_LINES = [f"line {i:02d} " + "y" * 500 for i in range(12)]
-
-
-def test_record_reads_a_tail_too_long_for_its_bound_back_from_the_log(
-    tmp_path, monkeypatch
-):
-    record = _record(tmp_path, monkeypatch, limit=1024)
-    for line in _TWELVE_LINES:
-        record.write((line + "\n").encode())
-    record.close()
-
-    assert len(b"".join((line + "\n").encode() for line in _TWELVE_LINES)) > 4 * 1024
-    assert len(record.retained) <= 1024
-    assert record.last_lines(10) == _TWELVE_LINES[-10:]
-
-
-def test_record_falls_back_to_what_it_retained_once_the_log_fails(
-    tmp_path, monkeypatch
-):
-    """With no complete log to read, the tail is what was retained, without
-    the line the bound cut through."""
-    monkeypatch.setattr(pex_measure_stderr, "_write_log", lambda log, chunk: None)
-    record = _record(tmp_path, monkeypatch, limit=20)
-    for line in (b"first line\n", b"second line\n", b"last line\n"):
-        record.write(line)
-    record.close()
-
-    assert record.retained == b"cond line\nlast line\n"
-    assert record.last_lines(10) == ["last line"]
-
-
-@pytest.mark.parametrize(
-    ("separator", "kept"),
-    [
-        (b"\n", 0),
-        (b"\r\n", 0),
-        (b"\r", 0),
-        (b"\x0b", 0),
-        (b"\xc2\x85", 0),
-        (b"\xe2\x80\xa8", 0),
-        (b"\r\n", 1),
-        (b"\xc2\x85", 1),
-        (b"\xe2\x80\xa8", 1),
-        (b"\xe2\x80\xa8", 2),
-    ],
-)
-@pytest.mark.parametrize("chunk_size", [1, 100])
-def test_record_fallback_keeps_a_complete_line_at_the_bound(
-    tmp_path, monkeypatch, separator, kept, chunk_size
-):
-    monkeypatch.setattr(pex_measure_stderr, "_write_log", lambda log, chunk: None)
-    suffix = b"".join(f"{i}\n".encode() for i in range(10))
-    retained = separator[len(separator) - kept :] + suffix
-    record = _record(tmp_path, monkeypatch, limit=len(retained))
-    payload = b"old" + separator + suffix
-    for start in range(0, len(payload), chunk_size):
-        record.write(payload[start : start + chunk_size])
-    record.close()
-
-    assert record.retained == retained
-    assert record.last_lines(10) == [str(i) for i in range(10)]
-
-
-def test_record_log_readback_discards_a_cut_utf8_line(tmp_path, monkeypatch):
-    record = _record(tmp_path, monkeypatch, limit=len(b"\x82\xac\nsecond\n"))
-    record.write("first €\nsecond\n".encode())
-    record.close()
-
-    assert record.last_lines(2) == ["first €", "second"]

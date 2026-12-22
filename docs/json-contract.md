@@ -3448,8 +3448,18 @@ Like `coverage_assertion` it is additive and optional from a consumer's
 perspective, but unlike it the field is always present on a klayout-engine
 report that produced a verdict. It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
-(exit 4), `--expect-rule-categories 0` remains rejected, and klt parses
-nothing from the log. `--rerun` excludes it from the drift diff.
+(exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
+excludes `deck_output` from the drift diff.
+
+For the native gf180mcu runset, `provenance.deck.options_effective` records
+settings echoed at startup, even when that part of the log is outside the
+stored tail. For example, a gf180mcuD run can report
+`{"workers":1,"threads":32,"run_mode":"deep","mim_option":"B","metal_level":"5LM","metal_top":"11K"}`.
+The two counts are integers. Each setting requires an observed value, and
+the whole object is absent when none were observed. Under `--engine both`,
+`identity.native_deck` and `reports.native.provenance.deck` carry the same
+settings. Replay uses the globals in `provenance.deck.options`. A rerun
+compares effective settings when the committed report recorded them.
 
 **The klayout binary's build identity** (issue #8141): every `klt drc --engine
 klayout` report's `environment` block carries `klayout_binary_sha256` beside
@@ -3704,13 +3714,15 @@ narration print as they happen (they are progress, not one-shot warnings),
 and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
-and this one is not rare: `klt pex` forwards each line to its stderr as
+and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
 side-prefixed pieces, and klt keeps the exact bytes as
 `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log`), so **under `--format json`
 a failed measure run's stderr is the harness's forwarded lines followed by
 the error envelope**, and nearly every failing harness prints something
-first. This is a deliberate contract change: before #10124 that stderr was
+first. Live progress is best effort when the stderr reader falls behind
+(#10134). The per-side log still records the full byte stream.
+This is a deliberate contract change: before #10124 that stderr was
 the envelope alone. Stdout is untouched and no report field changes. To find
 the envelope in any of these cases, take the trailing JSON object that starts
 at column 0: the envelope is printed last, as an indented object whose first

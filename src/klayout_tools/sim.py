@@ -120,6 +120,7 @@ from . import (
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
+    sim_mismatch_sensitivity,
     sim_model_bins,
     sim_noise,
     sim_noise_mechanism,
@@ -143,6 +144,7 @@ from . import (
     sim_supply_waveform,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
     sim_twoport,
     sim_waveform_artifact,
     sim_waveform_opts,
@@ -1154,6 +1156,7 @@ def _resolve_analysis_and_measurements(
     sim_eye.validate_eye_context(measurements_spec, analysis)
     # Issue #4773: a step-resolution report is a transient-time quantity too.
     sim_step_resolution.validate_step_resolution_context(measurements_spec, analysis)
+    sim_transition.validate_context(measurements_spec, analysis)
     sim_settled.validate_settled_context(measurements_spec, analysis)
     # Issue #4121: a search entry needs the scalar single-analysis deck.
     sim_search.validate_search_context(measurements_spec, analysis)
@@ -1371,13 +1374,11 @@ def _required_save_vectors(
     """
     vectors = list(save_vectors)
     for spec in measurements_spec:
-        crossings = spec.get("crossings")
         texts = [spec.get("spice"), spec.get("expr")]
-        if isinstance(crossings, dict):
-            texts.append(crossings.get("signal"))
-        step_res = spec.get("step_resolution")
-        if isinstance(step_res, dict):
-            texts.append(step_res.get("signal"))
+        for form in ("crossings", "step_resolution", "transition"):
+            body = spec.get(form)
+            if isinstance(body, dict):
+                texts.append(body.get("signal"))
         texts.extend(sim_settled.signal_texts(spec))
         texts.extend(sim_form_signals.signal_texts(spec))
         for text in texts:
@@ -1904,6 +1905,7 @@ class _ResolvedSimRequest:
     netlist_identity_error: Any
     adapt_environment: Any
     netlist_overrides_report: Any
+    mismatch_sensitivity: Any
     netlist_path: Any
     netlist_source: Any
     ngspice_binary: Any
@@ -2446,7 +2448,7 @@ def _prepare_sim_request(
 
     # Issue #3919: `.subckt` override of the include closure. Applied on top of
     # the (possibly gated) netlist; refused up front on an off-host backend.
-    dispatch_netlist_path, netlist_overrides_report = _maybe_override_subckts(
+    dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
         request_dir=request_dir,
@@ -2470,6 +2472,25 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
+    # Issue #10179: per-instance mismatch slopes. After the caller's own names
+    # are checked, each point fans out into its nominal unit plus a +/- pair
+    # per probe -- ordinary `params` points against a rewritten closure copy.
+    dispatch_netlist_path, corner_points, sensitivity_plan = (
+        sim_mismatch_sensitivity.prepare(
+            request,
+            dispatch_netlist_path,
+            corner_points,
+            analysis=analysis,
+            engine=engine,
+            backend=backend,
+            explicit_points=explicit_points_wire is not None,
+            measurements_spec=measurements_spec,
+            library_context=sim_mismatch_declarations.gate_context(
+                models, request_dir, corner_points, _resolve_lib_ref
+            ),
+            repo_root=repo_root,
+        )
+    )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
     sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]
@@ -2608,6 +2629,7 @@ def _prepare_sim_request(
         netlist_identity_error=netlist_identity_error,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
+        mismatch_sensitivity=sensitivity_plan,
         netlist_path=netlist_path,
         netlist_source=netlist_source,
         ngspice_binary=ngspice_binary,
@@ -3556,6 +3578,8 @@ def _run_sim_corners(
         report, monte_carlo_info, dispatch_points
     )
     sim_mismatch_scale.attach_no_spread(report, monte_carlo_info, request.get("models"))
+    # Additive/optional (issue #10179): only for a `mismatch_sensitivity` request.
+    sim_mismatch_sensitivity.attach(report, resolved.mismatch_sensitivity, corners)
     _attach_not_reached_count(report, per_corner_specs, corners)
     if plot_dir is not None:
         # Additive/optional: only present when `--plot`/`plot_dir` was
@@ -3699,6 +3723,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY]
 )
 
 
@@ -4144,46 +4169,6 @@ def _maybe_gate_instances(
 
 def _netlist_overrides_environment(report: Any) -> dict[str, Any]:
     return {} if report is None else {"netlist_overrides": report}
-
-
-def _maybe_override_subckts(
-    request: dict[str, Any],
-    netlist_path: str,
-    *,
-    request_dir: str,
-    backend: str,
-    explicit_points: bool,
-    repo_root: str | None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Apply ``request.netlist_overrides`` (issue #3919): returns
-    ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
-    absent. Raises :class:`SimError` before any corner is dispatched."""
-    import atexit
-
-    if "netlist_overrides" not in request:
-        return netlist_path, None
-    if backend in OFFHOST_BACKENDS or explicit_points:
-        raise SimError(
-            "request.netlist_overrides is only supported on local backends "
-            f"(got backend {backend!r}); the rewritten include closure is not "
-            "forwarded to remote/batch workers"
-        )
-    try:
-        overrides = sim_subckt_override.parse_spec(
-            request["netlist_overrides"], request_dir
-        )
-        work_dir = _tmp_work_dir()
-        atexit.register(_cleanup_dir, work_dir)
-        new_path, entries = sim_subckt_override.apply_overrides(
-            netlist_path,
-            overrides,
-            work_dir=work_dir,
-            roots=sim_staging.host_resolved_roots(request),
-            repo_root=repo_root,
-        )
-    except sim_subckt_override.OverrideError as exc:
-        raise SimError(str(exc)) from exc
-    return new_path, {"subckt": entries}
 
 
 def _validate_spec_row(value: Any, field: str) -> str | None:
@@ -5447,6 +5432,9 @@ def _run_corner(
                 slope_bands=slope_bands,
                 eyes=eyes,
                 step_resolutions=step_resolutions,
+                transitions=sim_transition.extract_corner_transitions(
+                    measurements_spec, corner_dir
+                ),
                 settleds=settleds,
                 searches=searches,
                 tians=tians,
@@ -6453,38 +6441,23 @@ def _corner_deck_control_lines(
         lines.extend(sim_twoport.control_lines(analysis, corner_dir))
         lines.extend(["quit", ".endc"])
         return lines
-    crossings_lines = sim_crossings.control_lines(measurements_spec, corner_dir)
-    energy_lines = sim_energy.control_lines(measurements_spec, corner_dir)
-    stress_lines = sim_stress.control_lines(measurements_spec, corner_dir)
-    cycle_mean_lines = sim_cycle_mean.control_lines(measurements_spec, corner_dir)
-    transfer_lines = sim_transfer_meas.control_lines(measurements_spec, corner_dir)
-    snm_lines = sim_snm_meas.control_lines(measurements_spec, corner_dir)
-    sband_lines = sim_slope_band_meas.control_lines(measurements_spec, corner_dir)
-    eye_lines = sim_eye.control_lines(measurements_spec, corner_dir)
-    step_resolution_lines = sim_step_resolution.control_lines(
-        measurements_spec, corner_dir
-    )
-    settled_lines = sim_settled.control_lines(measurements_spec, corner_dir)
+    sidecar_lines = [
+        *sim_crossings.control_lines(measurements_spec, corner_dir),
+        *sim_energy.control_lines(measurements_spec, corner_dir),
+        *sim_stress.control_lines(measurements_spec, corner_dir),
+        *sim_cycle_mean.control_lines(measurements_spec, corner_dir),
+        *sim_transfer_meas.control_lines(measurements_spec, corner_dir),
+        *sim_snm_meas.control_lines(measurements_spec, corner_dir),
+        *sim_slope_band_meas.control_lines(measurements_spec, corner_dir),
+        *sim_eye.control_lines(measurements_spec, corner_dir),
+        *sim_step_resolution.control_lines(measurements_spec, corner_dir),
+        *sim_transition.control_lines(measurements_spec, corner_dir),
+        *sim_settled.control_lines(measurements_spec, corner_dir),
+        *sim_complex_vectors.control_lines(complex_vectors, corner_dir),
+        *sim_noise_mechanism.control_lines(measurements_spec, corner_dir),
+    ]
     search_lines = sim_search.control_lines(measurements_spec, prefix)
-    complex_vector_lines = sim_complex_vectors.control_lines(
-        complex_vectors, corner_dir
-    )
-    nz_lines = sim_noise_mechanism.control_lines(measurements_spec, corner_dir)
-    if (
-        raw_path is not None
-        or crossings_lines
-        or energy_lines
-        or stress_lines
-        or cycle_mean_lines
-        or transfer_lines
-        or snm_lines
-        or sband_lines
-        or eye_lines
-        or step_resolution_lines
-        or settled_lines
-        or complex_vector_lines
-        or nz_lines
-    ):
+    if raw_path is not None or sidecar_lines:
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
     if raw_path is not None:
@@ -6503,18 +6476,7 @@ def _corner_deck_control_lines(
     for spec in expr_specs:
         lines.extend(expr_control_lines(spec, spec.get("expr_prelude", ())))
     lines.extend(sim_op_check.control_lines(analysis))  # issue #5077
-    lines.extend(crossings_lines)
-    lines.extend(energy_lines)
-    lines.extend(stress_lines)
-    lines.extend(cycle_mean_lines)
-    lines.extend(transfer_lines)
-    lines.extend(snm_lines)
-    lines.extend(sband_lines)
-    lines.extend(eye_lines)
-    lines.extend(step_resolution_lines)
-    lines.extend(settled_lines)
-    lines.extend(complex_vector_lines)
-    lines.extend(nz_lines)
+    lines.extend(sidecar_lines)
     # Issue #4121: last, so no later line reads the main analysis' plot after
     # the search has moved ngspice's current plot.
     lines.extend(search_lines)
