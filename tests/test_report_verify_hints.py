@@ -17,9 +17,7 @@ from klayout_tools.erc import check_erc_report
 from klayout_tools.signoff_artifact import evidence_file_of
 
 
-def test_input_not_found_relative_path_names_anchor_and_working_dir(
-    tmp_path, monkeypatch
-):
+def test_input_not_found_relative_path_names_anchor(tmp_path, monkeypatch):
     pair = tmp_path / "pair"
     pair.mkdir()
     report = pair / "report.json"
@@ -148,9 +146,18 @@ def test_input_hash_check_repo_root_key_presence_follows_the_opt_in(
     assert "resolved_repo_root" not in block(False)
 
 
+def _outside_checkout_hint(cwd, report_dir):
+    return (
+        "a plain path resolves against the current working directory "
+        f"({cwd}), not the report's directory; a repo-scoped echo "
+        '({path, scope: "repo"}) resolves against the checkout containing '
+        "the report, but no git checkout contains the report's directory "
+        f"({report_dir})"
+    )
+
+
 def test_input_not_found_without_override_hint_names_no_flag(tmp_path):
-    """Issue #6840: ``override_hint=None`` means no flag can fix this input
-    (the runset deck on ``klt lvs --check``), so the remedy names no flag."""
+    """A runset remedy names no flag with ``override_hint=None`` (#6840)."""
     entry = input_not_found_entry(
         "pdk.lvs",
         str(tmp_path / "report.json"),
@@ -159,35 +166,37 @@ def test_input_not_found_without_override_hint_names_no_flag(tmp_path):
     )
     assert entry["hint"] == (
         "run --check from the report's directory; "
-        f"request-file-relative paths resolve against {tmp_path}"
+        f"request-file-relative paths resolve against {tmp_path}; "
+        + _outside_checkout_hint(os.getcwd(), tmp_path)
     )
 
 
 def test_input_not_found_default_hint_pins_the_layout_wording(tmp_path):
-    """Issue #6840's second observation: since #6802/#6830 retargeted
-    ``tests/test_lvs.py``'s assertion, nothing pins the default remedy --
-    the one ``klt lvs --check``'s layout entry emits. Pin it byte-for-byte."""
+    """Pin the default remedy emitted by ``klt lvs --check`` (#6840)."""
     entry = input_not_found_entry(
         "l.gds", str(tmp_path / "report.json"), str(tmp_path / "l.gds")
     )
     assert entry["hint"] == (
         "run --check from the report's directory, or pass --layout/an absolute path; "
-        f"request-file-relative paths resolve against {tmp_path}"
+        f"request-file-relative paths resolve against {tmp_path}; "
+        + _outside_checkout_hint(os.getcwd(), tmp_path)
     )
 
 
-def test_input_hash_check_null_hint_when_not_beside_the_report(tmp_path):
-    """The flag-less remedy still appears only when the input sits beside
-    the report: missing everywhere, or recorded absolute, the hint stays
-    ``null`` (issue #6840 edge cases; the absolute shape is #6223's)."""
+def test_input_hash_check_relative_path_missing_everywhere_names_the_cwd(
+    tmp_path, monkeypatch
+):
+    """A missing relative echo names the cwd (#10218); an absolute one stays null."""
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    report = str(tmp_path / "pair" / "report.json")
     absent = input_hash_check(
-        "provenance.runset.content_hash",
-        None,
-        "gone.lvs",
-        str(tmp_path / "report.json"),
-        override_hint=None,
+        "provenance.runset.content_hash", None, "gone.lvs", report, override_hint=None
     )
-    assert absent["input_not_found"]["hint"] is None
+    assert absent["input_not_found"]["hint"] == _outside_checkout_hint(
+        cwd, tmp_path / "pair"
+    )
     absolute = input_hash_check(
         "provenance.runset.content_hash",
         None,
@@ -196,6 +205,33 @@ def test_input_hash_check_null_hint_when_not_beside_the_report(tmp_path):
         override_hint=None,
     )
     assert absolute["input_not_found"]["hint"] is None
+
+
+def test_input_hash_check_unplaced_repo_scoped_echo_under_the_opt_in(tmp_path):
+    """``klt lvs``'s opt-in: no checkout placed it, so the sixth key is null."""
+    report = str(tmp_path / "pair" / "report.json")
+
+    missing = input_hash_check(
+        "environment.layout_sha256",
+        "0" * 64,
+        _REPO_ECHO,
+        report,
+        include_repo_root=True,
+    )["input_not_found"]
+
+    assert missing == {
+        "path": "ref.spice",
+        "resolved": "ref.spice",
+        "found_relative_to_report": None,
+        "resolved_against": None,
+        "resolved_repo_root": None,
+        "hint": (
+            'the recorded path is repo-scoped (scope: "repo") and resolves '
+            "against the checkout containing the report, but no git checkout "
+            f"contains the report's directory ({tmp_path / 'pair'}); "
+            "run --check on a report kept inside the checkout"
+        ),
+    }
 
 
 # --- `klt erc --check` carries the shared `input_not_found` block (#6655) ---
@@ -256,7 +292,8 @@ def test_erc_check_input_not_found_pins_the_five_key_shape(tmp_path, monkeypatch
         "resolved_against": str(elsewhere),
         "hint": (
             "run --check from the report's directory; "
-            f"request-file-relative paths resolve against {pair}"
+            f"request-file-relative paths resolve against {pair}; "
+            + _outside_checkout_hint(elsewhere, pair)
         ),
     }
     assert "input_not_found" not in _check(result, "provenance.spec.content_hash")
