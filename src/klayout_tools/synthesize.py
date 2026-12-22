@@ -2993,7 +2993,7 @@ def _read_stats(
         raise SynthesizeError(
             f"could not read stats output '{stats_path}': {exc}"
         ) from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SynthesizeError(
             f"stats output '{stats_path}' is not valid JSON: {exc}"
         ) from exc
@@ -3711,7 +3711,7 @@ def _baseline_metrics_from_response_file(path: str) -> dict[str, Any]:
         raise SynthesizeError(
             f"could not read request.baseline.response_path '{path}': {exc}"
         ) from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SynthesizeError(
             f"request.baseline.response_path '{path}' is not valid JSON: {exc}"
         ) from exc

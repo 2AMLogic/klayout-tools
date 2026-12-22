@@ -121,7 +121,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from ._paths import load_request_json
+from ._paths import inline_excerpt, load_request_json
 from .drc import DrcError, run_drc
 from .eval_status import EvalError as EvalError
 from .eval_status import (
@@ -169,11 +169,16 @@ def _load_json_arg(value: str, label: str) -> tuple[Any, str]:
     from stdin, or an inline JSON value string. The file branch calls
     `_paths.load_request_json`, so an unreadable or non-UTF-8 file raises
     `EvalError` -- reaching the CLI's error envelope -- instead of escaping as
-    a traceback; that loader owns its own file-read wording (issue #5485)."""
+    a traceback; that loader owns its own file-read wording (issue #5485).
+
+    The stdin and inline branches decode here, and catch what `json` raises
+    beyond `JSONDecodeError`: a plain `ValueError` for an over-long integer
+    literal and `RecursionError` for a too-deep document. The inline message
+    quotes a bounded prefix of the value, not all of it (issue #10463)."""
     if value == "-":
         try:
             data = json.load(sys.stdin)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise EvalError(f"stdin {label} is not valid JSON: {exc}") from exc
         return data, os.getcwd()
 
@@ -186,10 +191,10 @@ def _load_json_arg(value: str, label: str) -> tuple[Any, str]:
 
     try:
         data = json.loads(value)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise EvalError(
-            f"{label} '{value}' is neither an existing file (file not found) "
-            f"nor valid inline JSON: {exc}"
+            f"{label} '{inline_excerpt(value)}' is neither an existing file "
+            f"(file not found) nor valid inline JSON: {exc}"
         ) from exc
     return data, os.getcwd()
 

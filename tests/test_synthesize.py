@@ -4437,6 +4437,31 @@ def test_run_synthesize_baseline_response_path_malformed_json(tmp_path, monkeypa
         run_synthesize(request_path_2)
 
 
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param('{"x": ' + "[" * 1_000_000 + "]" * 1_000_000 + "}", id="too_deep"),
+        pytest.param('{"x": ' + "9" * 5001 + "}", id="long_int"),
+    ],
+)
+def test_run_synthesize_baseline_response_path_undecodable_json(
+    document, tmp_path, monkeypatch
+):
+    """Issue #10463: neither failure is a ``json.JSONDecodeError`` -- a
+    too-deep document raises ``RecursionError`` and an over-long integer
+    literal a plain ``ValueError`` -- so both escaped as a traceback."""
+    _setup_success_env(tmp_path, monkeypatch)
+    _stub_yosys_success(monkeypatch)
+    (tmp_path / "bad.json").write_text(document, encoding="utf-8")
+    request_path_2 = _write_request(
+        tmp_path / "request2.json",
+        _base_request(baseline={"response_path": "bad.json"}),
+    )
+
+    with pytest.raises(SynthesizeError, match="is not valid JSON"):
+        run_synthesize(request_path_2)
+
+
 def test_run_synthesize_baseline_requires_one_of_response_path_netlist_path(
     tmp_path, monkeypatch
 ):
