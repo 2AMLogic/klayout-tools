@@ -90,9 +90,10 @@ def _deck_tap_roles(tie: dict[str, Any], deck: Any) -> dict[str, Any] | None:
     inside its ``nwell`` ties that well, and p+ outside every such well ties
     the substrate. So on the deck's own well layer ``tap_nplus`` is the
     intended class and ``tap_pplus`` is foreign, and on a substrate tie
-    declared as the complement of that well layer the two swap. Any other
-    well -- another drawn layer, an asserted ``well_boxes`` region -- is not
-    something the deck describes, and nothing is inferred for it.
+    declared as the complement of that well layer (with or without
+    ``well_boxes`` bounding it) the two swap. Any other well -- another drawn
+    layer, a ``well_boxes``-only region -- is not something the deck
+    describes, and nothing is inferred for it.
     """
     if deck is None:
         return None
