@@ -259,6 +259,7 @@ from .gen_pcells import (
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
+from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -1557,11 +1558,9 @@ def _res_unit_layout(
     body segment. With both ``0.0`` every existing caller is unchanged.
 
     ``marker_contact_space_um`` (issue #3000, ``0.0`` by default) is the
-    minimum space from the body-segment marker -- and so from the salicide
-    block drawn over it -- to the end contact's edge: the head is lengthened
-    until ``contact_region_um`` leaves that much poly between the contact and
-    the marker. gf180mcu's ``SB.4`` needs 0.15um where the generic enclosure
-    margin leaves 0.10um.
+    minimum space from the body-segment marker -- and its salicide block -- to
+    the end contact's edge; the head lengthens to leave that much poly between
+    them (gf180mcu: 0.15um, ``SB.4``; 0.22um for ``generic``, ``PRES.7``).
 
     ``head_len_um`` (issue #5704, ``0.0`` by default) is a PDK-resolved
     minimum end-head length along the current-flow axis -- sky130's
@@ -3255,6 +3254,7 @@ def _resolve_params(
         _esd_device_resolve_total_width(raw_params, resolved)
     if spec.name == "res_array":
         _res_runs_defaults(raw_params, resolved)  # issue #8605
+        _res_width_default(raw_params, resolved, pdk_info)  # issue #10168
     if spec.name == "cap_array":
         cap_sites_default_num(raw_params, resolved)  # issue #8882
     if spec.name in ("guard_ring", "well_island"):
