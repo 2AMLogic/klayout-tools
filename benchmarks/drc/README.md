@@ -56,15 +56,18 @@ benchmarks/drc/generate_gf180_dense_routed.py generate \
 `--source` replaces the drawn tile with the cell tree of an existing layout:
 the tree is copied once into the stream and arrayed `--array-rows` x
 `--array-cols` times under the same top cell, `--copy-gap` dbu apart (default
-50,000), so no copy touches or overlaps another. `--source-top` names the cell
-when the layout has more than one top cell. The other tile parameters are
+50,000), so no copy touches or overlaps another. The array dimensions and gap
+must each be at least 1. The source's DBU is preserved. `--source-top` names
+the cell when the layout has more than one top cell, and its tree must not
+contain a cell named `dense_routed_top`. The other tile parameters are
 ignored. Nothing new is committed: the source is the routed block #9797
 measured, whose cluster shape the drawn tile cannot reproduce (below), and the
 output is 108 bytes larger than it. The record names the source by sha256 and
-git blob, and gives `copy_shapes` (one copy, recursive) and
-`recursive_shapes` (the whole array) on every layer that carries shapes.
+git blob, records the generator's OS, architecture and KLayout version, and
+gives `copy_shapes` (one copy, recursive) and `recursive_shapes` (the whole
+array) on every layer that carries shapes.
 
-Reference fixture (the command above):
+Reference fixture (the command above, Linux x86_64, KLayout 0.30.14):
 
 | | |
 |---|---|
@@ -76,9 +79,19 @@ Reference fixture (the command above):
 | Shapes, array | Contact 5,044,248; Metal1 552,792; Via1 2,147,608; Metal2 188,132 |
 
 Reading the written stream back gives the same array counts, and a second
-`generate` gives the same bytes. The Contact and Via1 counts of one copy are
-the reference input's (issue #9783); its Metal1 count there, 246,008, is not
-the raw recursive count, which is 276,396.
+`generate` on the same platform gives the same bytes. The GDS byte hash is
+platform-dependent because KLayout can serialize the copied cell tree in
+a different order. On macOS arm64 with KLayout 0.30.14, review reproduced
+the same size, placements and recursive shape counts with a stable hash
+beginning `534146bf`. For cross-platform verification, use the source hash,
+top cell, DBU, placement and per-layer recursive counts as references. The
+copied geometry also compares equal to the source on Linux x86_64. To repeat
+that check, read both layouts with `klayout.db` and compare their `die_top`
+cells with `LayoutDiff().compare(source.cell("die_top"), fixture.cell("die_top"))`.
+
+The Contact and Via1 counts of one copy are the reference input's (issue
+#9783); its Metal1 count there, 246,008, differs from the raw recursive count
+of 276,396.
 
 ## Profiling the fixture
 
@@ -148,7 +161,8 @@ One shard per copy count, so the contact rule's plain facing-edge check is
 timed alone on each operand size. Group `rs-20261222T021604Z-6ff70ee3`, tree
 `6ff70ee3c27c8bb43057905b8d9df1e2c17169b0`, tarball sha256
 `feb32fb9fc787926a3da303477d4f14722d1d0b29e89c454f0ea732d99eee047`, heavy
-image `ami-0acb2e711dd62cf72`, KLayout 0.30.14, cap 1500 s, deck content
+image `ami-0acb2e711dd62cf72` (Linux x86_64), KLayout 0.30.14, image package
+`klt` `0.10.10.dev1+gf837457e21ca`, cap 1500 s, deck content
 hash
 `sha256:51626a28a93bbd1af90cb9d1192bbff85cb3d090e713038301eed79ed408b334`:
 
@@ -165,14 +179,16 @@ hash
 Twice the shapes cost 1.81x the time, so both copies are evaluated and the
 scaling is a little below linear. The one-copy stream is the `die_top` tree
 under `dense_routed_top` with a single instance; the two-copy stream is the
-reference fixture above, byte-identical to a local `generate`. #9797
+reference fixture above, byte-identical to a local Linux x86_64 `generate`
+with KLayout 0.30.14. The one-copy hash is platform-dependent as well (macOS
+arm64 review: `0f76320e...`). #9797
 measured the same primitive at 349.8 s for one copy on 2026-12-10 (KLayout
 0.30.13); today's one-copy run is 22 % slower, so the acceptance pair below
 was sized from today's numbers: the other rules of the optimized deck took
 1,491 s for one copy in #9797 (1,511 s less the two Metal1 rules), so with a
 scaling factor `s` the two-copy baseline projects to `1,491 s x s + 768 s +
 728 s` and the optimized deck to `1,491 s x s + 36 s`; `s` between 1.8 and
-2.0 gives 4,190 to 4,480 s against 2,730 to 3,020 s.
+2.0 gives 4,180 to 4,480 s against 2,720 to 3,020 s.
 
 ## Paired run on the batch runner
 
@@ -195,7 +211,12 @@ Both variants of a pair are shards of one `repo-script` group, so they share
 the tarball, image and cap. The submit below is the acceptance run's: the two
 legs on the full deck without `--rules`, and a third shard that times the via
 rule's plain primitive alone for attribution (the contact rule's is in the
-scaling run above):
+scaling run above).
+
+The submit script is part of external batch-runner infrastructure. Running
+the pair incurs about two Spot `m7i.4xlarge` instance-hours of paid compute,
+plus the attribution shard. The local `generate` and `run` commands can be
+used from this repository alone.
 
 ```
 infra/aws/repo-script-submit.py --source-dir <checkout> --commit 6ff70ee3c \
@@ -215,7 +236,8 @@ Two copies of `die_top` (the reference fixture above), cap 3600 s, full
 curated deck, no `--rules`. Group `rs-20261222T023242Z-6ff70ee3`, tree
 `6ff70ee3c27c8bb43057905b8d9df1e2c17169b0` (the scaling run's), tarball
 sha256 `feb32fb9fc787926a3da303477d4f14722d1d0b29e89c454f0ea732d99eee047`,
-heavy image `ami-0acb2e711dd62cf72`, KLayout 0.30.14, deck content hash
+heavy image `ami-0acb2e711dd62cf72` (Linux x86_64), KLayout 0.30.14, image
+package `klt` `0.10.10.dev1+gf837457e21ca`, deck content hash
 `sha256:51626a28a93bbd1af90cb9d1192bbff85cb3d090e713038301eed79ed408b334`.
 All three shards generated the same stream (sha256 `7e544eb0...`, 18,466,702
 bytes; 5,044,248 Contact, 552,792 Metal1, 2,147,608 Via1 shapes), and each

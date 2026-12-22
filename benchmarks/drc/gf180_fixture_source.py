@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import platform
 from pathlib import Path
 from typing import Any
 
@@ -60,7 +61,7 @@ def source_options(target: argparse.ArgumentParser) -> None:
         help="cell to array (default: the source's only top cell)",
     )
     target.add_argument(
-        "--copy-gap", type=int, default=50000, help="gap between copies, DBU"
+        "--copy-gap", type=int, default=50000, help="positive gap between copies, DBU"
     )
 
 
@@ -93,6 +94,10 @@ def generate_from_source(args: argparse.Namespace, top_cell: str) -> dict[str, A
     ``args.copy_gap`` apart, so no copy touches or overlaps another."""
     import klayout.db as kdb
 
+    for option in ("array_rows", "array_cols", "copy_gap"):
+        if getattr(args, option) < 1:
+            raise SystemExit(f"--{option.replace('_', '-')} must be at least 1")
+
     path = source_path(args.source)
     data = path.read_bytes()
     source = kdb.Layout()
@@ -108,11 +113,13 @@ def generate_from_source(args: argparse.Namespace, top_cell: str) -> dict[str, A
         raise SystemExit(
             f"{args.source} has {len(tops)} top cells; name one with --source-top"
         )
-    copy_shapes = recursive_shapes(source, cell)
     layout = kdb.Layout()
     layout.dbu = source.dbu
     imported = layout.create_cell(cell.name)
     imported.copy_tree(cell)
+    if layout.cell(top_cell) is not None:
+        raise SystemExit(f"source cell tree contains reserved fixture top '{top_cell}'")
+    copy_shapes = recursive_shapes(source, cell)
     extent = imported.bbox()
     copies = args.array_rows * args.array_cols
     layout.create_cell(top_cell).insert(
@@ -131,6 +138,11 @@ def generate_from_source(args: argparse.Namespace, top_cell: str) -> dict[str, A
         shown = str(path)
     return {
         "schema": "gf180-dense-routed-fixture/1",
+        "generator": {
+            "os": platform.system(),
+            "architecture": platform.machine(),
+            "klayout": kdb.__version__,
+        },
         "source": {
             "path": shown,
             "sha256": hashlib.sha256(data).hexdigest(),

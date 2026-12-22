@@ -24,7 +24,8 @@ Three verbs share this file:
 
     With ``--source`` the unit of the array is not the drawn tile but the cell
     tree of a committed layout, arrayed the same way
-    (``gf180_fixture_source.py`` beside this file).
+    (``gf180_fixture_source.py`` beside this file). Its GDS byte ordering can
+    vary by KLayout platform even when the geometry is identical.
 ``profile``
     Loads a written fixture the way ``klt drc`` does and times the stages of
     the two rules separately: the merges, the plain facing-edge check, the
