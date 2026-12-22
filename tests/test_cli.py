@@ -103,6 +103,7 @@ def test_cli_kb_validate_reports_broken_jsonschema_as_structured_error():
     [
         (["pex", "missing.gds", "--deck", "sky130", "-o", "x.spice"], 1),
         (["pex"], 2),
+        (["layers"], 2),  # argparse rejects the missing layout before dispatch.
     ],
 )
 def test_cli_failing_command_keeps_its_exit_code_without_a_stderr_reader(
@@ -114,13 +115,13 @@ def test_cli_failing_command_keeps_its_exit_code_without_a_stderr_reader(
     # contract makes authoritative -- must be the one a connected reader gets.
     # Before the fix the write raised BrokenPipeError and the interpreter's
     # shutdown flush failed in turn, which CPython reports as exit 120.
-    argv = [sys.executable, "-m", "klayout_tools.cli", *argv, "--format", "json"]
-    connected = subprocess.run(argv, capture_output=True, cwd=tmp_path, timeout=120)
+    cmd = [sys.executable, "-m", "klayout_tools.cli", *argv, "--format", "json"]
+    connected = subprocess.run(cmd, capture_output=True, cwd=tmp_path, timeout=120)
     read_end, write_end = os.pipe()
     os.close(read_end)  # whoever read klt's stderr has gone away
     try:
         deserted = subprocess.run(
-            argv,
+            cmd,
             stdout=subprocess.PIPE,
             stderr=write_end,
             cwd=tmp_path,
@@ -131,8 +132,11 @@ def test_cli_failing_command_keeps_its_exit_code_without_a_stderr_reader(
 
     assert deserted.returncode == connected.returncode == exit_code
     assert deserted.stdout == connected.stdout == b""
-    # With a reader, the envelope arrives -- never a traceback in its place.
-    assert json.loads(connected.stderr)["error"]["command"] == "pex"
+    if argv[0] == "layers":
+        assert connected.stderr.startswith(b"usage: klt layers")
+        assert b"klt layers: error:" in connected.stderr
+    else:
+        assert json.loads(connected.stderr)["error"]["command"] == "pex"
 
 
 def test_gen_help_does_not_claim_stale_pdk_family_restriction():

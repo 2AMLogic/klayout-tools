@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from klayout_tools import pex_progress_pipe
+from klayout_tools import _warn, pex_progress_pipe
 from klayout_tools.cli import main, pex_cmd
 from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_measure_command import STDERR_LOG_NAME
@@ -176,6 +176,35 @@ def test_closed_stderr_reader_keeps_the_error_exit_code(tmp_path, resistor_layou
     assert exit_code == 1
     assert stdout_path.read_bytes() == b""
     assert "exited 4" in json.loads(envelope.read_bytes())["error"]["message"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize("warn", [False, True])
+def test_pex_errored_row_keeps_its_report_and_exit_code_without_stderr(
+    monkeypatch, capsys, warn
+):
+    error = {"side": "extracted", "stage": "execute", "message": "out of interval"}
+    report = {"status": "error", "delta": [{"error": error}]}
+
+    def errored_row(*args, **kwargs):
+        if warn:
+            _warn.warn("klt: warning: test diagnostic")
+        return report
+
+    monkeypatch.setattr(pex_cmd, "run_pex", errored_row)
+    argv = ["pex", "x.gds", "--deck", "sky130", "--format", "json"]
+    assert main(argv) == 4
+    connected = capsys.readouterr()
+    assert "1 of 1 delta rows errored" in connected.err
+    assert ("klt: warning: test diagnostic" in connected.err) == warn
+    assert json.loads(connected.out) == report
+
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "w", buffering=1) as sink, monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", sink)
+        assert main(argv) == 4
+    assert capsys.readouterr().out == connected.out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")

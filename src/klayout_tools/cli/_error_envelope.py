@@ -13,13 +13,12 @@ documented one (issue #10317).
 
 from __future__ import annotations
 
-import errno
 import json
 import sys
 from typing import Any
 
 from .. import _warn
-from .._broken_pipe import silence
+from .._broken_pipe import ignore_closed_stderr
 
 
 def write_error(
@@ -33,7 +32,7 @@ def write_error(
     under ``json``, the plain line under ``text`` (the shape is
     :func:`~klayout_tools.cli.output.emit_error`'s). A stderr whose reader
     has gone (:data:`errno.EPIPE`) is silenced rather than raised from."""
-    try:
+    with ignore_closed_stderr():
         if format == "json":
             # Issue #6935: stderr belongs to this one document -- warnings
             # deferred for the invocation are dropped, never prefixed to it.
@@ -54,7 +53,3 @@ def write_error(
         # The line-buffered stderr of a CLI run has written every newline
         # already; a block-buffered stream leaves its reader's absence to here.
         sys.stderr.flush()
-    except OSError as exc:
-        if exc.errno != errno.EPIPE:
-            raise
-        silence(sys.stderr)

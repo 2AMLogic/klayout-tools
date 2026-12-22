@@ -8,14 +8,16 @@ flush fails too, including the interpreter's own at shutdown, which CPython
 reports as exit ``120``. As the Python docs advise for ``SIGPIPE``, pointing
 the descriptor at the null device lets that remainder flush harmlessly.
 
-Two writers apply the remedy: the CLI's error envelope
-(:mod:`klayout_tools.cli._error_envelope`, issue #10317) and the PEX measure
-forwarder's progress (:mod:`klayout_tools.pex_measure_stderr`, issue #10124).
+The CLI's stderr diagnostics and the PEX measure forwarder share this remedy.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TextIO
 
 
@@ -37,3 +39,19 @@ def silence(stream: TextIO) -> None:
         pass
     finally:
         os.close(devnull)
+
+
+@contextmanager
+def ignore_closed_stderr() -> Iterator[None]:
+    """Guard a stderr write or flush at the point where it can safely be dropped."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno != errno.EPIPE or sys.stderr is None:
+            raise
+        silence(sys.stderr)
+
+
+def print_diagnostic(message: str) -> None:
+    with ignore_closed_stderr():
+        print(message, file=sys.stderr, flush=True)
