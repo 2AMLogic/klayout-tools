@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from ._digest import content_hash_required
+from ._sta_artifact_inputs import StoredInputs, names_stored_object
 from .post_route_sta_errors import PostRouteStaError
 
 _INTERCONNECT_CORNERS = ("min", "nom", "max")
@@ -15,7 +16,9 @@ _INTERCONNECT_CORNERS = ("min", "nom", "max")
 
 def resolve_spef_map(spef_field: dict[str, Any], request_dir: str) -> dict[str, str]:
     """Issue #3228: validate map-form ``request.spef`` and return the engine
-    paths keyed by interconnect corner in canonical min/nom/max order."""
+    paths keyed by interconnect corner in canonical min/nom/max order. An
+    ``artifact:`` URI (issue #10185) is returned as it is, for
+    :meth:`StoredInputs.fetch_map` to exchange for its fetched copy."""
     if not spef_field:
         raise PostRouteStaError(
             "request.spef must be a non-empty object when given as a map"
@@ -35,6 +38,9 @@ def resolve_spef_map(spef_field: dict[str, Any], request_dir: str) -> dict[str, 
             raise PostRouteStaError(
                 f"request.spef.{key} must be a non-empty string when given"
             )
+        if names_stored_object(f"spef.{key}", value):
+            resolved[key] = value
+            continue
         path = value if os.path.isabs(value) else os.path.join(request_dir, value)
         if not os.path.isfile(path):
             raise PostRouteStaError(f"spef not found for request.spef.{key}: {value}")
@@ -43,10 +49,14 @@ def resolve_spef_map(spef_field: dict[str, Any], request_dir: str) -> dict[str, 
 
 
 def resolve_spef(spef_field: Any, request_dir: str) -> str | None:
+    """The engine path of a scalar ``request.spef`` -- or, for an ``artifact:``
+    URI (issue #10185), the URI itself, for :meth:`StoredInputs.fetch`."""
     if spef_field is None:
         return None
     if not isinstance(spef_field, str) or not spef_field:
         raise PostRouteStaError("request.spef must be a non-empty string when given")
+    if names_stored_object("spef", spef_field):
+        return spef_field
     path = (
         spef_field
         if os.path.isabs(spef_field)
@@ -99,11 +109,14 @@ def stable_input_hashes(
             raise PostRouteStaError(f"SPEF input '{path}' changed during STA")
 
 
-def request_hashes(spef_field: Any, request_dir: str) -> dict[str | None, str]:
+def request_hashes(
+    spef_field: Any, request_dir: str, stored: StoredInputs
+) -> dict[str | None, str]:
     """Digest each SPEF a request's ``spef`` field names, without running STA.
 
     Resolves exactly as :func:`post_route_sta.run_sta` does (same validation,
-    same ``realpath``) and returns the shape :func:`stable_input_hashes` yields
+    same ``realpath``, an ``artifact:`` URI fetched and verified through
+    ``stored``) and returns the shape :func:`stable_input_hashes` yields
     and :func:`attach_hashes` records: ``{None: digest}`` for a scalar,
     ``{interconnect_corner: digest}`` for the map form, ``{}`` when the request
     has no ``spef``. This is the one-shot re-hash ``klt sta --check`` compares
@@ -113,9 +126,10 @@ def request_hashes(spef_field: Any, request_dir: str) -> dict[str | None, str]:
     """
     paths: dict[str | None, str]
     if isinstance(spef_field, dict):
-        paths = dict(resolve_spef_map(spef_field, request_dir).items())
+        mapped = stored.fetch_map("spef", resolve_spef_map(spef_field, request_dir))
+        paths = dict((mapped or {}).items())
     else:
-        scalar = resolve_spef(spef_field, request_dir)
+        scalar = stored.fetch("spef", resolve_spef(spef_field, request_dir))
         paths = {} if scalar is None else {None: scalar}
     try:
         by_path = {path: content_hash_required(path) for path in set(paths.values())}

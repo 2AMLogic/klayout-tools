@@ -233,9 +233,11 @@ written to every block.
    `require_coverage_disclosure: true` and enumerates its gaps on item 3's
    evidence entry (`coverage_disclosed`) has the comparison graded — a
    declaration that is not set-equal to the reported coverage renders the
-   item `unmet` / `coverage_undisclosed`. The default remains
-   claimant-enforced; the tool-enforced form is something a project opts
-   into per manifest.
+   item `unmet` / `coverage_undisclosed`. `require_full_coverage_disclosure`
+   (#10182) widens that comparison to the deck's `unmodeled_rules` and
+   `approximated_rules` as well, which this item's text does not name. The
+   default remains claimant-enforced; the tool-enforced form is something a
+   project opts into per manifest.
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -1196,11 +1198,17 @@ than the disclosure. The rule binds the writer, from now on.
   `provenance.input.content_hash` (a mismatch renders the item `unmet`),
   and that self-report is then checked against the **artifact itself** by
   re-hashing the input the envelope names — reported per citation as
-  `input_verified: true | false | null` (issue #2196), never graded on. A
-  `null` there means the freshness claim was only ever compared to another
-  claim: two statements about a revision, neither of which is the revision.
-  Committing evidence beside the artifact it names (so the path resolves
-  from the repo) is what turns that `null` into a real check.
+  `input_verified: true | false | null` (issue #2196). For a report that
+  re-hashes the layout it ran on — item 2's `klt extract`, item 3's `klt
+  drc`, item 4's `klt lvs` and item 11's `klt erc` — that answer is graded
+  (issues #9705, #10181): a layout that no longer matches (`false`) renders
+  the item `unmet` with `stale_evidence`, the stale-evidence case this rule
+  names, while `true` and `null` keep the grade. For every other kind it is
+  disclosure only. A `null` there means the freshness claim was only ever
+  compared to another claim: two statements about a revision, neither of
+  which is the revision. Committing evidence beside the artifact it names
+  (so the path resolves from the repo) is what turns that `null` into a real
+  check.
 - **Coverage honesty.** A verdict's blind spots (deck holes, warning-level
   mismatches, uncombined evidence legs) are part of the claim and travel
   with it.

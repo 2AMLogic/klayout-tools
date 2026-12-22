@@ -66,7 +66,8 @@ def test_citation_input_verified_true_for_absolute_path_basename_beside_evidence
 
 def test_citation_input_verified_false_for_absolute_path_basename_mismatch(tmp_path):
     """A same-named file beside the evidence with different bytes is read and
-    disagrees: `False`, never `True` on its name alone."""
+    disagrees: `False`, never `True` on its name alone -- and that `False`
+    refuses item 3 (#10181)."""
     layout_path = tmp_path / "block.gds"
     layout_path.write_bytes(b"GDS-B -- not what the report hashed")
     drc_path = _drc_evidence_with_absolute_file(
@@ -78,8 +79,8 @@ def test_citation_input_verified_false_for_absolute_path_basename_mismatch(tmp_p
     result = build_tier_report(_manifest(evidence={"3": drc_path}))
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
-    assert item_3["status"] == "met"
-    assert item_3["citation"]["input_verified"] is False
+    assert (item_3["status"], item_3["reason"]) == ("unmet", "stale_evidence")
+    assert item_3["citation"] is None
 
 
 def test_citation_input_verified_original_absolute_path_match_wins(tmp_path):

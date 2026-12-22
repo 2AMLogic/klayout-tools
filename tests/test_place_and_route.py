@@ -77,7 +77,7 @@ from helpers.place_and_route_merge import (
     _skipped_via_pad_trim,
 )
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
-from klayout_tools import _paths, place_and_route
+from klayout_tools import _paths, place_and_route, place_and_route_warnings
 from klayout_tools import extract as extract_module
 from klayout_tools import pdk as pdk_module
 from klayout_tools import place_and_route_power_audit as power_audit
@@ -6686,9 +6686,7 @@ def test_stubbed_engine_version_unresolvable(tmp_path, monkeypatch):
     def fake_run(cmd, **kwargs):
         if cmd[:2] == ["openroad", "-version"]:
             raise FileNotFoundError("openroad vanished")
-        script_path = cmd[-1]
-        checkpoint_out = _script_write_db_path(script_path)
-        Path(checkpoint_out).write_text("fake odb\n")
+        Path(_script_write_db_path(cmd[-1])).write_text("fake odb\n")
         with open(cmd[-2], "w", encoding="utf-8") as handle:
             json.dump({**_CLOCK_METRICS, **_STAGE_METRICS["floorplan"]}, handle)
         return fake_completed(returncode=0)
@@ -6696,7 +6694,8 @@ def test_stubbed_engine_version_unresolvable(tmp_path, monkeypatch):
     patch_openroad_run(monkeypatch, fake_run)
 
     report = run_place_and_route(request_path)
-    assert report["engine_version"] is None
+    expected = place_and_route_warnings.engine_version_warning(None)
+    assert (report["engine_version"], report["warnings"][-1:]) == (None, expected)
 
 
 # --------------------------------------------------------------------------- #
