@@ -5062,7 +5062,13 @@ cannot be combined with `--resume`.
   before any billable launch. `$VAR`-bearing and PDK-rooted targets stay
   the executing host's to resolve, exactly as in the corner path (and are
   listed in the unit's `host_resolved`; the executing host expands `$VAR`/`~`
-  in them before running the engine). Staged files are followed
+  in them before running the engine). An unquoted `.include`/`.inc` target
+  is the first token after the keyword, as in the corner path
+  ([#10343](https://github.com/2AMLogic/klayout-tools/issues/10343)):
+  `.include dut.spice 1k` stages `dut.spice`, `.include sub dir/dut.spice`
+  is refused naming `sub`, and `.include $PDK_ROOT/dut.spice extra` lists
+  `$PDK_ROOT/dut.spice` in `host_resolved` and keeps ` extra` after the
+  path the runner expands. Staged files are followed
   recursively, bounded by the same 64-file / 32 MiB caps as corner
   staging.
 
