@@ -3908,16 +3908,25 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   directory or a descendant is covered by the parent's ownership. Ancestors,
   siblings and unrelated roots are refused as usual; `error.code` values and
   `schema_version` are unchanged.
+
+  Existing components use their on-disk spelling when the parent can be
+  listed. On volumes macOS reports as case-insensitive, an additional lock
+  uses Unicode normalization and case folding, so aliases such as `Work`
+  and `work` contend even before creation. Each component follows its
+  parent's lookup rules, including across mount points. When case sensitivity
+  cannot be detected, use the same spelling for any components that are
+  missing or whose parent cannot be listed. The ordinary lock keys remain
+  compatible with older runs using the same canonical spelling.
 - **Scope and limits.** Cooperating `klt` writers on one host that resolve
   the same lock registry (`$KLT_LOCK_DIR`, default `/tmp/klt-locks-<uid>`)
   on a filesystem where `flock` works. Other tools, writers that do not use
   `klt`, and distributed remote writers are not covered; there is no
   cross-host lock service. Lock files live in the registry, never in the
   artifact root, and are never deleted (so all processes lock the same
-  inode). If `fcntl.flock` is unavailable (Windows) or the registry is
-  unusable, the run fails with `outdir_lock_unavailable` rather than running
-  unprotected. A `fork()` without `exec` shares the lock descriptor; such
-  workers outliving a killed owner keep the lock until they exit.
+  inode). The run fails with `outdir_lock_unavailable` if it cannot identify
+  the directory, use the registry, or obtain `fcntl.flock` (Windows).
+  A `fork()` without `exec` shares the lock descriptor, so workers that
+  outlive a killed owner keep the lock until they exit.
 
 ### Aggregate (set) envelopes: `klt sim --batch-set` (issue #2869)
 
