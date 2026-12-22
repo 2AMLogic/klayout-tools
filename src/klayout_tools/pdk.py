@@ -101,6 +101,7 @@ from ._text import read_text as _read_text
 #: `klt gen`, `pdk_output_dbu`, `pdk_pcell` and `gen_ring_layout` use.
 from .pdk_ambiguity import AMBIGUITY_REMEDY as AMBIGUITY_REMEDY
 from .pdk_ambiguity import ambiguity_warning as ambiguity_warning
+from .pdk_ambiguity import install_identity as _install_identity
 from .pdk_compat import (
     check_compatibility,
     check_expected_version,
@@ -252,12 +253,12 @@ def find_pdk(
     ``open_pdks`` commit that the tool never actually read, and the only trace is a
     ``resolved_via`` nobody had reason to suspect. Each entry is ``{"root": <abs path>,
     "resolved_via": <search-order label>}``, in search order, one per distinct install,
-    identified by its variant directory's realpath rather than its root's spelling: a
-    root reaching the winner's own tree under another name (a ``$PDK_ROOT`` naming the
-    symlink-resolved revision dir of a store install, issue #10153) is that install
-    found twice, not a second one, and each competitor is reported once, under the
-    first root to reach it. ``[]`` -- the common, single-install case -- so a caller
-    can gate on ``bool(report["ambiguous_roots"])`` or :func:`ambiguity_warning`
+    identified by its variant directory itself, not a path string: a root reaching the
+    winner's tree under another name or spelling -- symlinked (issue #10153), or one
+    differing only in case on a case-insensitive filesystem (issue #10161) -- is that
+    install found twice, not a second one, and each competitor is reported once, under
+    the first root to reach it. ``[]`` -- the common, single-install case -- so a
+    caller can gate on ``bool(report["ambiguous_roots"])`` or :func:`ambiguity_warning`
     without special-casing the empty result, and always ``[]`` under an explicit
     ``root=``, which disables the search. Additive field; see ``docs/json-contract.md``.
 
@@ -344,25 +345,24 @@ def find_pdk(
 def _ambiguous_roots(
     remaining: list[tuple[str, str]], chosen: dict[str, Any]
 ) -> list[dict[str, str]]:
-    """Return the ``remaining`` search candidates that *also* hold the variant
-    ``chosen`` names -- the installs :func:`find_pdk`'s first-match-wins loop
-    skipped (issue #2564).
+    """Return the ``remaining`` candidates that *also* hold the variant ``chosen``
+    names: the installs :func:`find_pdk`'s first-match-wins loop skipped (issue #2564).
 
-    An install is its variant directory's ``realpath``, seeded with the winner's
-    own (``chosen["_dir"]``): a later root reaching an already-seen install under
-    another spelling -- a ``$PDK_ROOT`` naming the symlink target of a store
-    install (issue #10153) -- is that install found again, not a second one. Each
-    distinct install is reported once, under the first root to reach it.
-    """
-    installs = {os.path.realpath(chosen["_dir"])}
+    An install is its variant directory itself (:func:`_install_identity`), never a path
+    string, seeded with the winner's own (``chosen["_dir"]``): a later root reaching an
+    already-seen install under another spelling -- symlinked (issue #10153), or one
+    differing only in case on a case-insensitive filesystem (issue #10161) -- is that
+    install found again, not a second one, and each distinct install is reported once,
+    under the first root to reach it."""
+    installs = {_install_identity(chosen["_dir"])}
     matches: list[dict[str, str]] = []
     for root_path, resolved_via in remaining:
         for entry in _probe_root(root_path):
             if entry["name"] != chosen["name"]:
                 continue
-            real = os.path.realpath(entry["_dir"])
-            if real not in installs:
-                installs.add(real)
+            identity = _install_identity(entry["_dir"])
+            if identity not in installs:
+                installs.add(identity)
                 matches.append({"root": root_path, "resolved_via": resolved_via})
     return matches
 

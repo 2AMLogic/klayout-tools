@@ -7,6 +7,7 @@ from klayout_tools.signoff import build_tier_report
 from test_signoff import (
     DRC_VIOLATIONS_ENVELOPE,
     _drc_evidence_beside_its_layout,
+    _hash_of,
     _item_11,
     _manifest,
     _power_delivery_evidence,
@@ -77,6 +78,9 @@ def test_group_grade_uses_the_part_named_first_in_the_manifest(tmp_path):
     lvs_report = json.loads(Path(lvs).read_text())
     layout = tmp_path / lvs_report["layout"]
     layout.write_bytes(b"LVS layout")
+    # Item 11's ``lvs`` part refuses a drifted layout too (#10212), so the
+    # part records the digest of the file beside it: current, and its own.
+    lvs_report["provenance"]["input"]["content_hash"] = _hash_of(layout)
     composite = _write(
         tmp_path,
         "both.json",

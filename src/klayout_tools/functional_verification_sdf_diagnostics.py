@@ -157,6 +157,14 @@ def _scan_sdf_diagnostics(*log_paths: str) -> tuple[list[str], dict[str, int]]:
     line an interleaved flush lands in, leaving every sibling intact and the
     gate firing on those.
 
+    Dropping the line from ``dropped`` too did cost the reported
+    ``timingcheck`` count one per splice, so a run could report 299 of 300
+    sections depending on the length of its directory (issue #10257). That
+    count is now read from the SDF text the simulator was given
+    (``functional_verification_sdf_timingcheck._reconcile_sdf_dropped``) and
+    this scan's is only a floor on it; the classification here is unchanged,
+    and a spliced line still counts in neither bucket.
+
     The same applies to a line that matches the shape but also contains an
     embedded cocotb log-line header (:data:`SDF_SPLICED_LOG_HEADER_RE`,
     issue #2996): the splice landed after the locator -- inside the message,

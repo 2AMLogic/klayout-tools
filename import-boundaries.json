@@ -296,6 +296,7 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_opaque",
+        "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_report",
@@ -505,6 +506,7 @@
         "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
+        "klayout_tools.functional_verification_sdf_timingcheck",
         "klayout_tools.functional_verification_sdf_unit_syntax",
         "klayout_tools.functional_verification_sdf_units",
         "klayout_tools.functional_verification_search_path",
@@ -1095,6 +1097,7 @@
         "klayout_tools.place_and_route_verilog",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
+        "klayout_tools.place_and_route_power_echo",
         "klayout_tools.place_and_route_power_pins",
         "klayout_tools.place_and_route_power_request",
         "klayout_tools.place_and_route_reports",
@@ -1105,6 +1108,7 @@
         "klayout_tools.place_and_route_threads",
         "klayout_tools.place_and_route_resume",
         "klayout_tools.place_and_route_route_overflow",
+        "klayout_tools.place_and_route_row_cut_halo",
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_spef_macros",
         "klayout_tools.place_and_route_split_cuts",
@@ -1113,6 +1117,7 @@
         "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
+        "klayout_tools.place_and_route_well_overlap",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
         "klayout_tools.place_and_route_via_pad",
@@ -1356,6 +1361,7 @@
         "klayout_tools.signoff_input_set",
         "klayout_tools.signoff_joint_rows",
         "klayout_tools.signoff_justified_gap",
+        "klayout_tools.signoff_kind_gate",
         "klayout_tools.signoff_layout_stream",
         "klayout_tools.signoff_malformed_coverage",
         "klayout_tools.signoff_member_requires",
@@ -1461,6 +1467,7 @@
         "klayout_tools.sim_batch_image",
         "klayout_tools.sim_batch_job_timeout",
         "klayout_tools.sim_batch_knobs",
+        "klayout_tools.sim_batch_launch_fields",
         "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
@@ -1527,6 +1534,7 @@
         "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
+        "klayout_tools.sim_mismatch_closure",
         "klayout_tools.sim_mismatch_declarations",
         "klayout_tools.sim_mismatch_gate",
         "klayout_tools.sim_mismatch_scale",
@@ -1821,7 +1829,8 @@
       "modules": [
         "klayout_tools.cli.yield_threshold_cmd",
         "klayout_tools.probit",
-        "klayout_tools.probit_document"
+        "klayout_tools.probit_document",
+        "klayout_tools.probit_empirical"
       ]
     }
   },

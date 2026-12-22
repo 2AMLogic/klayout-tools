@@ -402,6 +402,9 @@ def test_only_an_lvs_citation_carries_it():
 def test_only_a_stale_entry_refuses():
     def resolution(state):
         return {
+            # Item 11's ``lvs`` part gets the layout check too (#10212), so
+            # the stand-in names the kind that check reads.
+            "kind": "lvs",
             "envelope": {},
             "reference_drift": {
                 "state": state,

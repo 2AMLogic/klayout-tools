@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
 from .equiv_stage import (
     STAGE1_ALL_PROVEN,
@@ -147,6 +148,11 @@ class _SequentialReportContext:
     the same present-only-when-requested convention ``klt sim``'s
     ``environment.resume`` block uses).
 
+    ``pdk_liberty`` (issue #10194) is the top-level ``pdk`` selector that
+    supplied a side's liberty, recorded as the run's deck by every report
+    this context builds -- a resumed one included, so it matches the
+    uninterrupted envelope.
+
     :meth:`build`'s ``transition`` (issue #8185) is the register-transition
     stage's outcome; it supplies the additive ``transition_check`` block
     (``None`` when the stage did not run) and the three
@@ -166,6 +172,7 @@ class _SequentialReportContext:
     stage1_log_path: str
     netlist_path: str
     resume: dict[str, Any] | None
+    pdk_liberty: _PdkLiberty | None
 
     def build(
         self,
@@ -181,6 +188,7 @@ class _SequentialReportContext:
     ) -> dict[str, Any]:
         report = _build_report(
             resume=self.resume,
+            pdk_liberty=self.pdk_liberty,
             engine=self.engine,
             engine_version=self.engine_version,
             yosys_binary=self.yosys_binary,
