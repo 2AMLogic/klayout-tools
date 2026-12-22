@@ -5472,6 +5472,15 @@ job) marks every unit `error` with a diagnostic and **never** falls back to a
 local run. `--dry-run`, `--submit-only`, `--attach`, `--resume`,
 `--wait-for-capacity` and `--hosts` do not apply and are refused by name.
 
+An `--outdir` that cannot hold these unit directories -- it exists but is
+not a directory, the user cannot write into it, or a unit's path is taken by
+something that is not a directory -- is refused the way a deck list's is
+([#9320](https://github.com/2AMLogic/klayout-tools/issues/9320),
+[#10280](https://github.com/2AMLogic/klayout-tools/issues/10280)): exit `1`,
+empty stdout, the error envelope naming the path, and no step run. A unit
+directory is never reused: one that an earlier run left behind and could not
+have removed is refused by name.
+
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`
 (`pass`/`error`/`timeout`), `exit_code`, `timed_out`, `duration_s` (local
@@ -14742,10 +14751,10 @@ or crashed run releases ownership automatically; a leftover owner record
 never blocks the next run. `outdir_lock_unavailable` (same exit/streams)
 means locking itself is not possible here. An `--outdir` that exists but is
 not a directory -- a regular file, or a symlink whose target is missing --
-is refused for a deck-list request the same way (exit `1`, empty stdout, the
-error envelope naming the path, the path left untouched); a fresh path, or a
-symlink to an existing directory, is accepted (issue #9320). Full policy,
-library exceptions and platform scope:
+is refused for a deck-list or command-list request the same way (exit `1`,
+empty stdout, the error envelope naming the path, the path left untouched); a
+fresh path, or a symlink to an existing directory, is accepted (issue #9320).
+Full policy, library exceptions and platform scope:
 [json-contract.md](../json-contract.md) "Output-directory ownership".
 
 ## Exit codes
