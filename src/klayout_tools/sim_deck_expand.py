@@ -50,12 +50,9 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     Both directives are read without a trailing ``;``/``$`` comment
     (#10305), by the same quote-aware rule the stager gives a netlist
     (#10268), so ``.include x.inc $ c`` names ``x.inc`` and a quoted
-    filename keeps its own ``;``/``$``. ngspice skips the comment on such
-    a reference line too, so the deck still ships verbatim. A section
-    *definition* is the exception: ngspice does not find a section whose
-    ``.lib`` line carries a comment, so that shape stays refused, by
-    name. ``pre_osdi`` is a control-block command, not a netlist
-    directive, and is read as written."""
+    filename keeps its own ``;``/``$``. The deck still ships verbatim.
+    Deck-list requests reject a trailing comment on a ``.lib <section>``
+    definition. The ``pre_osdi`` control command is read as written."""
     directive = _directive_text(line)
     match = sim_staging._INCLUDE_RE.match(directive)
     if match is not None:
@@ -76,9 +73,9 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     if len(tokens) == 1:
         if directive != line:
             raise SimError(
-                f"{where}: `.lib {tokens[0]}` is a section definition with a "
-                "trailing comment, which ngspice does not read -- put the "
-                "comment on a `*` line of its own"
+                f"{where}: deck-list requests reject a trailing comment on the "
+                f"`.lib {tokens[0]}` section definition. Put the comment on a "
+                "`*` line of its own"
             )
         return None
     if len(tokens) == 2:

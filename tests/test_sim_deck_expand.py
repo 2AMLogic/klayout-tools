@@ -103,7 +103,9 @@ class TestCommentedDirectives:
     @pytest.mark.parametrize("comment", [" $ c", " ; c"])
     @pytest.mark.parametrize("line", [".lib tt@c%", ".lib 'tt'@c%", ".LIB tt@c%"])
     def test_scan_still_refuses_a_commented_lib_section_definition(self, line, comment):
-        with pytest.raises(sim.SimError, match="is a section definition"):
+        with pytest.raises(
+            sim.SimError, match="deck-list requests reject a trailing comment"
+        ):
             sde.closure_directive_target(line.replace("@c%", comment), where="w")
 
     @pytest.mark.parametrize("line", [".lib tt ; c", ".lib x.inc tt ; c"])
