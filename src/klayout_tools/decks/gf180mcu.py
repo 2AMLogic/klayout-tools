@@ -540,6 +540,7 @@ from . import (
 from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_diodes import DIODES_03V3
+from .gf180mcu_inductor import INDUCTOR, INDUCTOR3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
     _gf180mcu_lvs_provenance,
@@ -552,10 +553,10 @@ from .gf180mcu_unsalicided_resistors import UNSALICIDED_RESISTORS
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 from .gf180mcu_via_side_overlap import via_side_overlap_rules
 
-# Sibling modules whose bytes join this deck's `provenance.deck.content_hash`
-# (`_deck_hash.py`); a module that contributes `DECK` rules must be listed.
+# Siblings included in `provenance.deck.content_hash` by `_deck_hash.py`.
 DRC_RULE_SOURCES = (
     "gf180mcu_diodes",
+    "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_sab",
     "gf180mcu_unsalicided_resistors",
@@ -3513,22 +3514,17 @@ EXTRACTION_DECK = ExtractionDeck(
             description="gf180mcu 5V/6V thick-oxide domain (Dualgate 55/0)",
         ),
     ),
-    # Issue #2919: MOS capacitors (`cap_nmos_*`/`cap_pmos_*`) are marked by
-    # `MOS_CAP_MK` (166/5); see `_MOS_CAPACITORS` above. Marker components the
-    # recogniser could not classify (no gate, mixed implant, an excluded
-    # marker) stay reported here, so they cannot vanish from the netlist with
-    # a clean `extracted` status.
+    # Report unclassified `MOS_CAP_MK` shapes (missing gate, mixed implant or
+    # an excluded marker) so they cannot silently disappear from LVS (#2919).
     mos_capacitors=_MOS_CAPACITORS,
+    inductors=(INDUCTOR, INDUCTOR3),  # klt convention (#10072): gf180mcu_inductor.py
     unsupported_device_markers=(
         UnsupportedDeviceMarker(
             marker=(166, 5),  # MOS_CAP_MK
             kind="mos_capacitor",
             description="MOS capacitor (MOS_CAP_MK 166/5)",
         ),
-        # Issue #4568: the 10 V module's drain-extended devices
-        # (`nfet_10v0_asym`/`pfet_10v0_asym`) carry `LDMOS_XTOR` (226/0). The
-        # curated deck has no LDMOS extraction class, so without this entry
-        # they vanish from the netlist with a clean `extracted` status.
+        # Report the unmodelled 10 V `nfet_10v0_asym`/`pfet_10v0_asym` (#4568).
         UnsupportedDeviceMarker(
             marker=(226, 0),  # LDMOS_XTOR
             kind="ldmos",
