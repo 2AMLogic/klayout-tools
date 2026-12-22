@@ -3028,8 +3028,9 @@ class belongs to `reference.deck` is refused with an error (exit 1) naming
 reported as a spurious `mismatch`. Add `layout.deck` to read it as a resistor
 device.
 
-**Inductor `X` cards (issues #6726, #10071).** `sg13g2`'s spiral inductors
-extract as devices with no SPICE element letter and write `X` cards:
+**Inductor `X` cards (issues #6726, #10071, #10072).** The spiral inductors of
+every curated deck that declares them (`sg13g2`, `sg13cmos5l`, `sky130`,
+`gf180mcu`) extract as devices with no SPICE element letter and write `X` cards:
 `XD_$1 a b vsubs inductor PARAMS:` for a two-terminal `inductor2` winding,
 `XD_$1 a b tap vsubs inductor3 PARAMS:` for a centre-tapped `inductor3`. With
 `layout.deck`/`reference.deck` set, such a card in a pre-extracted

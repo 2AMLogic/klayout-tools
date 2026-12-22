@@ -78,8 +78,13 @@ def plan_slices(
     list already fits."""
     if previous_shards := sim_decks_resume.retry_shards():
         return sim_decks_resume.retry_slices(previous_shards, units)
-    config = _plan_config(request, units)
-    cap = config.max_units_per_job
+    return slices_for_cap(units, _plan_config(request, units).max_units_per_job)
+
+
+def slices_for_cap(
+    units: list[dict[str, Any]], cap: int | None
+) -> list[list[dict[str, Any]]]:
+    """Partition a fresh deck list under its resolved per-job unit cap."""
     if cap is None or len(units) <= cap:
         return [units]
     # The slicer is generic over list items; deck units are dicts, not CornerPoints.

@@ -4601,6 +4601,30 @@ JSON changes — and follows the rules above:
 
 See [`cli/cut.md`](cli/cut.md).
 
+### `klt rescale` (issue #10340)
+
+`klt rescale` is a new stream-writing verb: it copies a GDSII/OASIS layout
+with its database unit rewritten to a coarser whole multiple of the
+stream's own, exactly, and reports the two units and the factor, in the
+shared envelope at `schema_version: 1`. Its contract is additive-only — no
+existing command's JSON changes — and follows the rules above:
+
+- `source_dbu_um` is the input stream's database unit in micrometres as
+  KLayout read it (same semantics as `klt cells`' `dbu_um`), `target_dbu_um`
+  the `--dbu` value as given, and `factor` the whole number
+  `target_dbu_um / source_dbu_um` every stored value was divided by — `1`
+  when the target equals the source unit. `cell_count` counts every cell of
+  the output stream, which the copy preserves.
+- An off-grid cell-local outline vertex or stored value (including path
+  parameters, text anchors and sizes, and instance and array vectors)
+  causes exit `1`. A target that is outside the supported whole multiples
+  of the source unit also causes exit `1`. On error stdout is empty, any
+  existing output file is preserved, and the envelope has no `error.code`.
+- As with every verb, KLayout's reader warnings for the stream go to stderr
+  (issue #9530), so stdout is one JSON document whatever the stream.
+
+See [`cli/rescale.md`](cli/rescale.md).
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,
