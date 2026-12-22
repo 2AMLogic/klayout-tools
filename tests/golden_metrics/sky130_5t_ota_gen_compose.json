@@ -32,7 +32,7 @@
     "extract.dead_metal_summary.by_layer_count": 1,
     "extract.dead_metal_summary.clusters": 4,
     "extract.dead_metal_summary.shapes": 4,
-    "extract.device_classes_count": 14,
+    "extract.device_classes_count": 16,
     "extract.device_count": 9,
     "extract.device_counts.nfet": 9,
     "extract.device_recognition_only_layers_count": 1,

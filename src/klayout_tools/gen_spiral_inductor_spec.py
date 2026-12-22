@@ -12,11 +12,11 @@ so what ``ports``/``inductor`` describe is exactly what is drawn.
 #10068) or the symmetric centre-tapped ``symmetric_ct`` -- ``differential`` is
 accepted for it -- with ``PLUS``/``MINUS``/``CT`` ports.
 
-Device recognition is a per-family, per-topology table (:data:`_RECOGNITION`)
-so a further PDK's convention is one more entry; today only sg13g2 is
-curated, ``inductor2`` for the single-ended winding and ``inductor3`` for the
-symmetric one. Every layer and label comes from the deck's own
-:class:`~klayout_tools.decks.InductorDevice` entry, never restated here.
+Device recognition is per family (:data:`_RECOGNITION`, issue #10072): the
+deck's own :class:`~klayout_tools.decks.InductorDevice` entry for the
+topology, whether it transcribes the PDK's LVS rule (sg13g2, sg13cmos5l) or
+is klt's convention on the PDK's inductor layers (sky130, gf180mcu). Every
+layer and label comes from that entry, never restated here.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from .gen_spiral_inductor import (
 )
 from .gen_spiral_inductor_model import inductor_report, lef_metal_names
 from .gen_spiral_inductor_mom import film_thickness_um, mom_report, mom_warnings
-from .gen_spiral_inductor_rules import check_request
+from .gen_spiral_inductor_rules import check_request, metal_ladder
 from .gen_spiral_inductor_symmetric import (
     TOPOLOGIES,
     TOPOLOGY_ALIASES,
@@ -45,73 +45,85 @@ def is_symmetric(params: dict[str, Any]) -> bool:
     return params["topology"] == "symmetric_ct"
 
 
-def _ihp_layers(entry: Any) -> dict[str, Any]:
-    """The recognition layers both IHP families share, from the deck."""
+#: The PDK families whose spiral-inductor recognition this generator can
+#: draw, and the rule that recognises what it draws: the PDK's own LVS rule,
+#: or klt's convention on the PDK's inductor layers where the PDK has none.
+_RECOGNITION = {
+    "sg13g2": "sg13g2's ind_derivations.lvs rule",
+    "sg13cmos5l": "sg13cmos5l's ind_derivations.lvs rule",
+    "sky130": (
+        "klt's sky130 convention on the PDK's inductor.* layers (not a "
+        "native sky130 device rule)"
+    ),
+    "gf180mcu": (
+        "klt's gf180mcu convention on the PDK's IND_MK layer (not a native "
+        "gf180mcu device rule)"
+    ),
+}
+
+
+def _pair(layer: tuple[int, int]) -> str:
+    """``layer`` as the ``<layer>/<datatype>`` the docs and reports name it by."""
+    return f"{layer[0]}/{layer[1]}"
+
+
+def _recognition_params(family: str, topology: str) -> dict[str, Any]:
+    """What ``family``'s deck recognises for ``topology``: the layers, labels
+    and terminal metals of its :class:`~klayout_tools.decks.InductorDevice`
+    entry, the metal pair the generator must draw, and the prose the error
+    and the report carry. Every layer and label is the entry's own, never
+    restated here."""
+    from .decks import get_extraction_deck, get_layer_names
+
+    rule = _RECOGNITION.get(family)
+    if rule is None:
+        raise GenError(
+            "generator 'spiral_inductor': params.recognition_marker is only "
+            "drawn for PDK families with a curated spiral-inductor recognition "
+            f"rule -- {sorted(_RECOGNITION)}, not {family}"
+        )
+    centre_tap = topology == "symmetric_ct"
+    entry = next(
+        inductor
+        for inductor in get_extraction_deck(family).inductors
+        if inductor.centre_tap == centre_tap
+    )
+    # The metal each terminal's lead must leave on, in port order: a port the
+    # rule ties to one winding layer, or the winding itself for a port the
+    # rule leaves unrestricted.
+    terminal_layers = (
+        tuple(
+            (metal,) if metal is not None else entry.windings
+            for metal in entry.port_metals
+        )
+        if centre_tap
+        else ((entry.port_metal,), entry.windings)
+    )
+    metals, _ = metal_ladder(family)
+    names = get_layer_names(family)
+    winding, underpass = (
+        names.get(layer, _pair(layer)).split(".")[0] for layer in metals[::-1][:2]
+    )
+    terminals = "A = PLUS, B = MINUS" + (", C = CT" if centre_tap else "")
     return {
         "marker": entry.marker,
         "pin": entry.pin,
         "pin_label": entry.pin_label,
         "device_text_layer": entry.device_text,
         "device_text": entry.device_text_glob.rstrip("*"),
-    }
-
-
-def _ihp_inductor2() -> dict[str, Any]:
-    """sg13g2's ``inductor2`` recognition: the deck's layers, the ``LA``/``LB``
-    labels and the metal each terminal must leave on -- ``ind_connections.lvs``
-    connects a pin on TopMetal2, and ``MINUS`` reaches it through its
-    TopMetal2 pad, so its lead may be on either winding layer."""
-    from .decks import get_extraction_deck
-
-    entry = get_extraction_deck("sg13g2").inductors[0]
-    return {
-        **_ihp_layers(entry),
         "port_a_label": entry.port_a_label,
         "port_b_label": entry.port_b_label,
-        "port_ct_label": "",
-        "terminal_layers": ((entry.port_metal,), entry.windings),
-        "requirement": "the TopMetal2 winding and TopMetal1 underpass",
+        "port_ct_label": entry.centre_tap_label if centre_tap else "",
+        "terminal_layers": terminal_layers,
+        "requirement": f"the {winding} winding and {underpass} underpass",
         "note": (
-            "IND marker, LA/LB pins on IND.pin and the 'inductor2' device "
-            "text are drawn to sg13g2's ind_derivations.lvs rule; klt extract "
-            "then cuts the winding out of the metal stack and extracts it as "
-            "a two-terminal `inductor` between the labelled terminal nets"
+            f"{_pair(entry.marker)} marker, {'/'.join(entry.port_labels)} pins on "
+            f"{_pair(entry.pin)} and the '{entry.device_text_glob.rstrip('*')}' device "
+            f"text are drawn to {rule}; klt extract then cuts the winding out of "
+            f"the metal stack and extracts it as one `{entry.name}` device "
+            f"({terminals}, plus `SUB`) between the labelled terminal nets"
         ),
     }
-
-
-def _ihp_inductor3() -> dict[str, Any]:
-    """sg13g2's ``inductor3`` recognition for the symmetric winding: the deck's
-    layers, the ``LA``/``LB``/``LC`` labels and the metal each terminal must
-    leave on (``ind_la_tm1``, ``ind_lb_tm1`` and ``ind_lc_tm2``)."""
-    from .decks import get_extraction_deck
-
-    entry = get_extraction_deck("sg13g2").inductors[1]
-    return {
-        **_ihp_layers(entry),
-        "port_a_label": entry.port_a_label,
-        "port_b_label": entry.port_b_label,
-        "port_ct_label": entry.centre_tap_label,
-        # Each terminal's lead must be on its own restricted layer; a deck
-        # entry that leaves one unrestricted accepts any winding layer.
-        "terminal_layers": tuple(
-            (metal,) if metal is not None else entry.windings
-            for metal in entry.port_metals
-        ),
-        "requirement": "the TopMetal2 winding and TopMetal1 underpass",
-        "note": (
-            "IND marker, LA/LB/LC pins on IND.pin and the 'inductor3' device "
-            "text are drawn to sg13g2's ind_derivations.lvs rule; klt extract "
-            "then cuts the winding out of the metal stack and extracts it as a "
-            "three-terminal `inductor3` (A = PLUS, B = MINUS, C = CT) between "
-            "the labelled terminal nets"
-        ),
-    }
-
-
-#: PDK families whose spiral-inductor recognition this generator can draw,
-#: per topology.
-_RECOGNITION = {"sg13g2": {"single": _ihp_inductor2, "symmetric_ct": _ihp_inductor3}}
 
 
 def _turns_is_quarter(value: float) -> bool:
@@ -148,17 +160,6 @@ def spiral_inductor_validate(params: dict[str, Any]) -> None:
             raise GenError(f"generator 'spiral_inductor': params.{name} must be > 0")
     if params["spacing_um"] < 0:
         raise GenError("generator 'spiral_inductor': params.spacing_um must be >= 0")
-
-
-def _recognition_params(family: str, topology: str) -> dict[str, Any]:
-    resolve = _RECOGNITION.get(family)
-    if resolve is None:
-        raise GenError(
-            "generator 'spiral_inductor': params.recognition_marker is only "
-            "drawn for PDK families with a curated spiral-inductor recognition "
-            f"rule -- {sorted(_RECOGNITION)}, not {family}"
-        )
-    return resolve[topology]()
 
 
 def spiral_inductor_layer_params(
@@ -316,8 +317,8 @@ SPIRAL_INDUCTOR_SPEC = _GeneratorSpec(
         "on the PDK's top metal, single-ended (PLUS to a MINUS underpass one "
         "metal below, issue #10068) or symmetric centre-tapped (PLUS, MINUS "
         "and CT, issue #10069). Reports the modified-Wheeler inductance and a "
-        "sheet-resistance estimate, and optionally draws sg13g2's inductor2 or "
-        "inductor3 recognition shapes."
+        "sheet-resistance estimate, and optionally draws the deck's inductor2 "
+        "or inductor3 recognition shapes."
     ),
     dbu=0.001,
     validate=spiral_inductor_validate,

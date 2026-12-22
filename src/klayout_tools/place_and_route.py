@@ -242,6 +242,9 @@ from .place_and_route_request import (
     validate_tech_lef_track_offsets as validate_tech_lef_track_offsets,
 )
 from .place_and_route_request_checks import (
+    _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
+)
+from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
 
@@ -446,42 +449,6 @@ _TOP_LEVEL_METRIC_KEYS = (
     # own unconstrained-design sentinel (`1e+39`) restated. See
     # `_extract_stage_metrics` and `timing_status`.
     "timing_status",
-)
-
-
-# All top-level keys accepted by the local and batch paths (#4230).
-_ALLOWED_REQUEST_KEYS = (
-    "schema",
-    "engine",
-    "netlist",
-    "hdl_toplevel",
-    "pdk",
-    "floorplan",
-    "io",
-    "macros",
-    "power",
-    "constraints",
-    "seed",
-    "threads",
-    "stage_timeout_s",
-    "target_stage",
-    "route_critical_nets_percentage",
-    "placement_density",
-    "route_congestion_iterations",
-    "route_allow_congestion",
-    "route_clock_layers",
-    "route_layer_adjustments",
-    "max_antenna_repair_iterations",
-    "library",
-    "post_route_spef",
-    "post_route_sdf",
-    "post_route_sdf_time_unit",
-    "portable_paths",
-    "output_dbu_um",
-    "backend",
-    "batch",
-    "outputs",
-    "instance_groups",
 )
 
 
@@ -984,6 +951,7 @@ def _run_single_corner(
         multicycle,
         post_route_sdf_time_unit,
         timing_margins,
+        route_pin_access,
     ) = _validate_request_level(
         request,
         request_dir,
@@ -1098,6 +1066,7 @@ def _run_single_corner(
             route_allow_congestion=route_allow_congestion,
             route_layers=route_layers,
             max_antenna_repair_iterations=max_antenna_repair_iterations,
+            route_pin_access=route_pin_access,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
