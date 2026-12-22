@@ -55,7 +55,8 @@ Output payload (`schema_version` 1):
           "head_branch": "gh-readonly-queue/main/pr-1234-abc123",
           "roles": ["baseline"],
           "jobs": {"Tests (Python 3.10)": 422, ...},
-          "partial_jobs": []
+          "partial_jobs": [],
+          "failed_jobs": []
         }
       ]
     }
@@ -76,6 +77,13 @@ Output payload (`schema_version` 1):
 * `same-tree` -- another run of *this* commit (a re-run, or a push and a PR
   run of the same SHA); lets the check mark a breach UNCONFIRMED when the same
   job was fast on identical code.
+
+`failed_jobs` names the jobs in `jobs` that failed (#10454). Their seconds are
+time-to-failure, so the check reads them, like `partial_jobs`, as a lower bound
+and never as a duration sample; `ci_wall_clock_samples` states the rule. A
+failed *run* is still a baseline for every job that passed in it, and
+`min_samples` places in the window are kept for the newest successful runs, so
+a streak of failed runs cannot leave the jobs that failed in them unsampled.
 
 Recency (the pool the history was measured on). A run's timings describe the
 runner pool it ran on, so a baseline drawn from a *retired* pool compares
@@ -114,18 +122,13 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_wall_clock_gh import FetchError, GhClient, get_many
-from ci_wall_clock_steps import (
-    measure_cache_miss,
-    measure_checkout,
-    measure_terminal_gap,
-)
+from ci_wall_clock_samples import job_durations
 
 HISTORY_SCHEMA_VERSION = 1
 DEFAULT_BUDGET_FILE = (
     Path(__file__).resolve().parent.parent / ".github" / "ci-wall-clock-budget.json"
 )
 DEFAULT_WORKFLOW = "ci.yml"
-_UNMEASURABLE_CONCLUSIONS = frozenset({"skipped", "cancelled", "neutral"})
 # Conclusions whose timings still describe the pool honestly. `cancelled` is
 # excluded: a cancelled run's jobs were cut short, so they read as fast.
 _USABLE_RUN_CONCLUSIONS = frozenset({"success", "failure"})
@@ -142,6 +145,9 @@ DEFAULTS = {
     # ISO-8601 instant of the last runner-pool change; runs created before it
     # ran on a different pool and are never used. Empty = no pool bound.
     "history_not_before": "",
+    # Baseline places kept for the newest *successful* runs (#10454). It is
+    # the check's own sample minimum, read from the same `rolling_window` key.
+    "min_samples": 5,
 }
 
 BASELINE_EVENT = "merge_group"  # listed by event, not branch (#8483)
@@ -149,47 +155,6 @@ BASELINE_EVENT = "merge_group"  # listed by event, not branch (#8483)
 
 def _parse_iso(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
-def job_durations(
-    payload: object, *, now: datetime
-) -> tuple[dict[str, int], list[str]]:
-    """Job name -> seconds, plus the names whose seconds are a lower bound."""
-    jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
-    durations: dict[str, int] = {}
-    partial: list[str] = []
-    for job in jobs if isinstance(jobs, list) else []:
-        if not isinstance(job, dict):
-            continue
-        name, started = job.get("name"), job.get("started_at")
-        if not isinstance(name, str) or not isinstance(started, str) or not started:
-            continue
-        if job.get("conclusion") in _UNMEASURABLE_CONCLUSIONS:
-            continue
-        completed = job.get("completed_at")
-        try:
-            start = _parse_iso(started)
-            end = (
-                _parse_iso(completed)
-                if isinstance(completed, str) and completed
-                else None
-            )
-            seconds = int(((end or now) - start).total_seconds())
-        except (ValueError, TypeError):
-            continue
-        if seconds < 0:
-            continue
-        excluded = measure_cache_miss(job)[0] + measure_checkout(job)[0]
-        if end is not None:
-            excluded += measure_terminal_gap(job, start, end)
-        seconds -= min(excluded, seconds)
-        # A matrix leg can appear twice across re-run attempts; keep the last.
-        durations[name] = seconds
-        if end is None:
-            partial.append(name)
-        elif name in partial:
-            partial.remove(name)
-    return durations, partial
 
 
 def _overlap_seconds(
@@ -240,18 +205,37 @@ class _Selection:
 
 
 def _add_baselines(
-    selection: _Selection, runs: list, current_sha: object, limit: int
+    selection: _Selection, runs: list, current_sha: object, limit: int, reserve: int
 ) -> None:
+    """Mark the newest `limit` usable runs as baselines, `reserve` of them green.
+
+    A job that failed in a run is not a duration sample (#10454), so a window
+    of failed runs alone leaves every job that failed in them with no baseline.
+    The newest `reserve` successful runs are therefore always in the window,
+    however far behind a streak of failures they sit; the remaining places go
+    to the newest runs of either conclusion. A window that already holds
+    `reserve` successful runs is the newest `limit` runs, as it always was.
+    """
+    usable = [
+        run
+        for run in runs
+        if isinstance(run, dict)
+        and run.get("head_sha") != current_sha
+        and run.get("event") == BASELINE_EVENT
+        and run.get("conclusion") in _USABLE_RUN_CONCLUSIONS
+        and isinstance(run.get("id"), int)
+    ]
+    green = [run["id"] for run in usable if run["conclusion"] == "success"]
+    window = set(green[: min(reserve, limit)])
+    for run in usable:  # newest first
+        if len(window) < limit:
+            window.add(run["id"])
     for run in runs:
         if not isinstance(run, dict):
             continue
         if run.get("head_sha") == current_sha:
             selection.mark(run, "same-tree")
-        elif (
-            run.get("event") == BASELINE_EVENT
-            and run.get("conclusion") in _USABLE_RUN_CONCLUSIONS
-            and selection.count("baseline") < limit
-        ):
+        elif isinstance(run.get("id"), int) and run["id"] in window:
             selection.mark(run, "baseline")
 
 
@@ -325,7 +309,13 @@ def select_runs(
     The lists are expected to be recency-filtered already (`drop_stale`)."""
     selection = _Selection(current.get("id"))
     current_sha = current.get("head_sha")
-    _add_baselines(selection, baseline_list, current_sha, opts["baseline_runs"])
+    _add_baselines(
+        selection,
+        baseline_list,
+        current_sha,
+        opts["baseline_runs"],
+        opts["min_samples"],
+    )
     _add_peers(
         selection,
         peer_list,
@@ -427,7 +417,7 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
             # One unreadable run is not a reason to abandon the whole window;
             # the model is robust to a smaller sample.
             continue
-        durations, partial = job_durations(payload, now=now)
+        durations, partial, failed = job_durations(payload, now=now)
         if not durations:
             continue
         entries.append(
@@ -438,6 +428,7 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
                 "roles": sorted(roles),
                 "jobs": durations,
                 "partial_jobs": sorted(partial),
+                "failed_jobs": failed,
             }
         )
 
