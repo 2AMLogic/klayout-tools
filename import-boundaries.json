@@ -1016,8 +1016,10 @@
         "klayout_tools.pex",
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
+        "klayout_tools.pex_boundary_paths",
         "klayout_tools.pex_errors",
         "klayout_tools.pex_device_delta",
+        "klayout_tools.pex_digital_in_place",
         "klayout_tools.pex_delta_rows",
         "klayout_tools.pex_measure_command",
         "klayout_tools.pex_measure_stderr",
@@ -1034,9 +1036,11 @@
         "klayout_tools.pex_body_bias",
         "klayout_tools.pex_runset",
         "klayout_tools.pex_sim_evidence",
+        "klayout_tools.pex_tie_nets",
         "klayout_tools.spice_flatten",
         "klayout_tools.cli.parsers.pex",
         "klayout_tools.cli.parsers.pex_extract",
+        "klayout_tools.cli.parsers.pex_digital_in_place",
         "klayout_tools.cli.pex_text",
         "klayout_tools.pex_dry_run",
         "klayout_tools.pex_multi_top",
@@ -1255,6 +1259,7 @@
         "klayout_tools._spice_number",
         "klayout_tools._spice_text",
         "klayout_tools._spice_tokens",
+        "klayout_tools._spice_voltage_source",
         "klayout_tools._tcl",
         "klayout_tools._text",
         "klayout_tools._unionfind",
@@ -2325,6 +2330,11 @@
     },
     {
       "consumer": "pex",
+      "exporter": "netlist",
+      "reason": "Issue #10244: PEX uses DeckScope to distinguish top-level stimulus cards from subcircuit, control and library bodies."
+    },
+    {
+      "consumer": "pex",
       "exporter": "sim",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
@@ -2422,6 +2432,11 @@
       "consumer": "shared-core",
       "exporter": "sim",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "pex",
+      "reason": "Item 7 checks the cited digital-in-place boundary paths using the producer's report-only scope and critical-net reach helpers (#10244)."
     },
     {
       "consumer": "signoff",

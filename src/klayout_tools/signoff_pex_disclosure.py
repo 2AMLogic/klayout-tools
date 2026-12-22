@@ -5,13 +5,21 @@ functions over an envelope dict, importing nothing from the module they were
 split out of, re-imported there by name so ``signoff.<name>`` keeps resolving.
 
 Item 7 checks whether a passing runset leg carried parasitics. Its body-bias
-and substrate-return disclosures travel with the citation.
+and substrate-return disclosures travel with the citation, and -- since
+issue #10244 -- so does the run's own ``digital_in_place`` statement, which
+the entry-level ``require_digital_in_place`` opt-in can make load-bearing.
+``_pex_schematic_inputs`` is the one reader of a ``pex`` envelope's
+schematic-side content identities, moved here verbatim from ``signoff.py``
+for its file-size ratchet in the same change and re-imported there by name.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+
+from ._spice_voltage_source import is_switching_source_card, voltage_source_name
+from .pex_boundary_paths import boundary_paths, critical_net_reach
 
 
 def _pex_body_bias_disclosure(
@@ -140,3 +148,247 @@ def parasitic_free_refusal(envelope: Mapping[str, Any]) -> str | None:
     if extraction.get("parasitics_carried") is False:
         return "no_parasitics"
     return None
+
+
+def _pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, Any]]:
+    """``(role, path_value, recorded_digest)`` for every schematic-side
+    content identity a ``klt pex`` envelope records (issue #2875): per
+    testbench the request JSON, its simulation body and the schematic DUT,
+    plus the run's ``reference_netlist``. A digest the envelope does not
+    carry (every pre-#2875 envelope) yields no entry -- legacy envelopes keep
+    their layout-only verification, visibly lacking this one."""
+    found: list[tuple[str, Any, Any]] = []
+    testbenches = envelope.get("testbenches")
+    if isinstance(testbenches, list):
+        for index, entry in enumerate(testbenches):
+            if not isinstance(entry, Mapping):
+                continue
+            for role, path_key in (
+                ("request", "request"),
+                ("netlist", "netlist"),
+                ("schematic_netlist", "schematic_netlist"),
+            ):
+                digest = entry.get(f"{path_key}_sha256")
+                if isinstance(digest, str) and digest:
+                    found.append(
+                        (f"testbenches[{index}].{role}", entry.get(path_key), digest)
+                    )
+    digest = envelope.get("reference_netlist_sha256")
+    if isinstance(digest, str) and digest:
+        found.append(("reference_netlist", envelope.get("reference_netlist"), digest))
+    return found
+
+
+#: The evidence-entry key of the ``require_digital_in_place`` opt-in (issue
+#: #10244): a real ``bool`` when present. A non-boolean value makes the entry
+#: malformed (``invalid_evidence``) rather than silently reading as off --
+#: an opt-in requirement must never fail open.
+DIGITAL_IN_PLACE_OPTION = "require_digital_in_place"
+
+#: The item-7 refusal of that opt-in: a cited ``klt pex`` report that makes
+#: no digital-in-place statement, or one too malformed to stand as the
+#: claim. Distinct from ``no_parasitics`` and ``not_post_layout`` per issue
+#: #826's rule that the report name exactly what is missing: the remedy is
+#: "re-run ``klt pex --digital-in-place`` on the enclosing top".
+REASON_DIGITAL_NOT_IN_PLACE = "digital_not_in_place"
+
+#: ``detail.hint`` beside that refusal -- the remedy is a flag combination
+#: a reader cannot be expected to guess from the reason alone.
+HINT_DIGITAL_IN_PLACE = (
+    "cite a `klt pex` run that declared --digital-in-place CELL "
+    "--digital-switch-source NAME on the enclosing --top, or drop "
+    "require_digital_in_place from this entry"
+)
+
+
+#: The only ``stimulus.verification`` `klt pex` writes (its
+#: ``STIMULUS_VERIFICATION``): the cards were checked, nothing was observed.
+_STIMULUS_VERIFICATION = "source_cards_only"
+
+
+def _placement_ok(block: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool:
+    """A named cell, placed at least once under the top this run extracted."""
+    cell, count, top = (block.get(k) for k in ("cell", "instance_count", "top"))
+    extraction = envelope.get("extraction")
+    return (
+        isinstance(cell, str)
+        and bool(cell.strip())
+        and cell != top
+        and type(count) is int
+        and count >= 1
+        and isinstance(top, str)
+        and bool(top)
+        and isinstance(extraction, dict)
+        and top == extraction.get("top")
+    )
+
+
+def _cards_ok(cards: object, names: set[str], benches: list) -> bool:
+    """Exactly one matching V card per (zero-based testbench index, declared name)."""
+    if not isinstance(cards, list) or len(cards) != len(names) * len(benches):
+        return False
+    seen: set[tuple[int, str]] = set()
+    for entry in cards:
+        if not isinstance(entry, dict):
+            return False
+        index, name, card = (entry.get(key) for key in ("testbench", "source", "card"))
+        if type(index) is not int or not 0 <= index < len(benches):
+            return False
+        if not isinstance(name, str) or name not in names:
+            return False
+        if not isinstance(card, str) or not is_switching_source_card(card, name):
+            return False
+        seen.add((index, name))
+    return len(seen) == len(cards)
+
+
+def _stimulus_ok(stimulus: object, envelope: Mapping[str, Any]) -> bool:
+    """The checked switching cards cover the run's testbenches and extracted leg."""
+    benches = envelope.get("testbenches")
+    if not isinstance(stimulus, dict) or not isinstance(benches, list) or not benches:
+        return False
+    sources = stimulus.get("sources")
+    if not isinstance(sources, list) or not all(
+        isinstance(name, str) and name.strip() for name in sources
+    ):
+        return False
+    legs = stimulus.get("legs")
+    if legs == ["schematic", "extracted", "device-only"]:
+        if not isinstance(envelope.get("device_only_netlist"), dict):
+            return False
+    elif legs != ["schematic", "extracted"]:
+        return False
+    names = {voltage_source_name(name) for name in sources}
+    return (
+        bool(names)
+        and len(names) == len(sources)
+        and all(_both_sides_reported(bench) for bench in benches)
+        and "planned_legs" not in stimulus
+        and stimulus.get("verification") == _STIMULUS_VERIFICATION
+        and _cards_ok(stimulus.get("cards"), set(sources), benches)
+    )
+
+
+def _both_sides_reported(bench: object) -> bool:
+    sides = bench.get("sides") if isinstance(bench, dict) else None
+    return isinstance(sides, dict) and all(
+        isinstance(sides.get(leg), dict) for leg in ("schematic", "extracted")
+    )
+
+
+def _reported_reach(extraction: Mapping[str, Any]) -> tuple[bool, bool] | None:
+    """Use the per-net RC models of the emitted networks, including star fallbacks."""
+    names = extraction.get("critical_nets")
+    integrity = extraction.get("parasitic_integrity")
+    nets = integrity.get("nets") if isinstance(integrity, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    if not isinstance(nets, list) or not all(
+        isinstance(n, dict) and isinstance(n.get("net"), str) for n in nets
+    ):
+        return None
+    return critical_net_reach(names, nets)
+
+
+def _boundary_paths_ok(paths: object, extraction: Mapping[str, Any]) -> bool:
+    """Check the quoted scope, tie and reach against the extraction in this report."""
+    if not isinstance(paths, dict):
+        return False
+    coupling = paths.get("inter_block_coupling")
+    lateral = coupling.get("lateral") if isinstance(coupling, dict) else None
+    reach = _reported_reach(extraction)
+    if reach is None or type(lateral) is not bool:
+        return False
+    matched, ladder = reach
+    if (lateral and not matched) or (
+        ladder and extraction.get("distributed_rc") is not True
+    ):
+        return False
+    tie = extraction.get("substrate_dc_tie")
+    if tie is not None and not isinstance(tie, dict):
+        return False
+    # PEX adds reference_node to the extraction summary only.
+    expected = boundary_paths(
+        lateral_coupling=lateral,
+        distributed_rc=ladder,
+        substrate_dc_tie={k: v for k, v in tie.items() if k != "reference_node"}
+        if tie
+        else None,
+    )
+    return paths.keys() == expected.keys() and all(
+        _path_matches(paths[name], fields) for name, fields in expected.items()
+    )
+
+
+def _path_matches(path: object, fields: Mapping[str, Any]) -> bool:
+    if not isinstance(path, dict):
+        return False
+    # Python equates False with 0; the evidence fields have JSON types.
+    return all(
+        key in path and type(path[key]) is type(value) and path[key] == value
+        for key, value in fields.items()
+    )
+
+
+def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The cited ``klt pex`` envelope's ``digital_in_place`` block when it
+    can stand as a digital-in-place claim (issue #10244), else ``None``.
+
+    This checks the reported fields and agreement with the enclosing extraction
+    and testbench summaries. Placement counts and source cards come from the
+    cited report. Signoff does not repeat the extraction or simulation.
+    """
+    block = envelope.get("digital_in_place")
+    if not (
+        isinstance(block, dict)
+        and _placement_ok(block, envelope)
+        and _stimulus_ok(block.get("stimulus"), envelope)
+        and _boundary_paths_ok(block.get("boundary_paths"), envelope["extraction"])
+    ):
+        return None
+    return block
+
+
+def _pex_digital_in_place_disclosure(
+    kind: str, envelope: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``{"digital_in_place": {...}}`` -- the cited ``klt pex`` envelope's
+    own statement that its extraction had the digital block placed and
+    switching (issue #10244) -- or ``{}`` when it makes none.
+
+    Already keyed, so a call site merges it with ``update(...)`` and adds no
+    branch to its (complexity-ratcheted) builder. Quoted verbatim off the
+    envelope, as ``body_bias`` and ``pex_extraction`` are: the cell, its
+    instance count, the switching cards, the legs they ran on, and the
+    modelled / not-modelled entry per boundary path, so a reader of an
+    item-7 citation sees that the substrate path is **not** modelled beside
+    the verdict. ``{}`` for any other kind, and for a ``pex`` envelope
+    committed before ``klt pex`` could declare it -- an absent key means
+    "this artifact makes no digital-in-place statement", never "the digital
+    block was in place"."""
+    if kind != "pex":
+        return {}
+    block = envelope.get("digital_in_place")
+    return {"digital_in_place": block} if isinstance(block, dict) else {}
+
+
+def digital_in_place_refusal(
+    spec: Mapping[str, Any], envelope: Mapping[str, Any]
+) -> str | None:
+    """The item-7 refusal reason when the entry opted into
+    ``require_digital_in_place`` and the cited ``klt pex`` envelope cannot
+    stand as a digital-in-place claim (issue #10244) -- else ``None``.
+
+    ``None`` when the entry did not opt in (every manifest that predates the
+    option, which therefore grades exactly as before) and when the envelope
+    carries a well-formed ``digital_in_place`` block
+    (:func:`digital_in_place_block`). Otherwise
+    :data:`REASON_DIGITAL_NOT_IN_PLACE`: a ``klt pex`` of the analog cell
+    alone is a complete, honest result for the block *without its
+    neighbour*, and the opt-in is how a manifest says that is not the claim
+    it is making. The caller orders it after the parasitics gate, so a leg
+    with no parasitics keeps ``no_parasitics``.
+    """
+    if spec.get(DIGITAL_IN_PLACE_OPTION) is not True:
+        return None
+    return None if digital_in_place_block(envelope) else REASON_DIGITAL_NOT_IN_PLACE
