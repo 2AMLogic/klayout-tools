@@ -161,6 +161,9 @@ def test_check_without_a_root_names_the_token_not_found(
     assert runset["actual"] is None
     assert runset["input_not_found"]["path"] == TOKEN
     assert runset["input_not_found"]["resolved"] == TOKEN
+    # A token no root could place is not a path anchored on the cwd, so the
+    # anchor explanation issue #10218 added for plain paths stays away (#8493).
+    assert runset["input_not_found"]["hint"] is None
     with pytest.raises(LvsError, match="deck_file not found"):
         rerun_lvs_report(str(path))
 

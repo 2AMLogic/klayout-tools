@@ -15640,9 +15640,9 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     assert os.path.realpath(missing["found_relative_to_report"]) == os.path.realpath(
         pair / "ref.spice"
     )
-    assert missing["hint"] == (
+    assert missing["hint"].startswith(
         "run --check from the report's directory, or pass --reference/an absolute path;"
-        f" request-file-relative paths resolve against {pair.resolve()}"
+        f" request-file-relative paths resolve against {pair.resolve()}; a plain path"
     )
     assert by_field["environment.layout_sha256"]["match"] is True
     assert "input_not_found" not in by_field["environment.layout_sha256"]
