@@ -43,6 +43,7 @@ from .signoff_coverage_ratchet import (
     FULL_COVERAGE_FIELDS,
     CoverageRatchet,
     entry_key,
+    malformed_coverage_fields,
 )
 
 #: How many entries of each list the text rendering names before
@@ -107,7 +108,10 @@ def declared_problem(
 
 
 def coverage_refusal(
-    spec: dict[str, Any], citation: dict[str, Any], ratchet: CoverageRatchet
+    spec: dict[str, Any],
+    citation: dict[str, Any],
+    ratchet: CoverageRatchet,
+    envelope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The ``detail.coverage_undisclosed`` for a would-be-``met`` item 3
     citation under the ratchet, or ``None`` when the declaration is
@@ -127,6 +131,9 @@ def coverage_refusal(
     two approximation classes is one entry to declare, and one to name as
     ``missing``. A malformed declaration is :data:`None` here --
     ``declared_problem`` reports it as ``invalid_evidence`` instead.
+
+    A compared field that is not a list in ``envelope``, the cited report, is
+    refused whatever the declaration says (issue #10243).
     """
     declared, malformed = normalize_declared(
         spec.get("coverage_disclosed"), ratchet.fields
@@ -136,6 +143,10 @@ def coverage_refusal(
     reported = citation.get("coverage")
     if not isinstance(reported, dict):
         return {"coverage_undisclosed": {"reason": "no_coverage_block"}}
+    unreadable = malformed_coverage_fields(envelope, ratchet.fields)
+    if unreadable:
+        detail = {"reason": "malformed_coverage_field", "fields": unreadable}
+        return {"coverage_undisclosed": detail}
     fields: dict[str, Any] = {}
     for field in ratchet.fields:
         actual = {entry_key(field, entry) for entry in reported.get(field) or []}
@@ -200,7 +211,7 @@ def item3_coverage_verdict(
 
     ``envelope`` is the one this citation was just graded off (the member
     ``grade_spec`` collected in its ``envelope_sink``), or ``None`` when none
-    was; only the full ratchet reads it, to quote its two extra fields.
+    was; it is read for a non-list field, and to quote the full ratchet's two.
 
     For any item other than :data:`COVERAGE_DISCLOSURE_ITEM_ID`, and with the
     ratchet off, ``graded`` is returned untouched (default grading is
@@ -211,8 +222,8 @@ def item3_coverage_verdict(
       whatever the envelope said -- an opt-in requirement must never fail
       open, so the check runs before the ``met`` gate, not only on a
       would-be pass;
-    - a ``met`` ``drc`` citation whose declaration disagrees with the
-      coverage it reports is ``unmet`` / :data:`COVERAGE_UNDISCLOSED` with
+    - a ``met`` ``drc`` citation that :func:`coverage_refusal` refuses is
+      ``unmet`` / :data:`COVERAGE_UNDISCLOSED` with
       ``detail.coverage_undisclosed`` from :func:`coverage_refusal`, plus
       ``detail.cited_evidence`` -- the citation itself, verbatim, in the
       same shape a ``met`` item's would have carried (the
@@ -234,7 +245,7 @@ def item3_coverage_verdict(
     if status != "met" or citation is None or citation.get("kind") != "drc":
         return graded
     citation = _widened_citation(citation, envelope, ratchet)
-    refusal = coverage_refusal(spec, citation, ratchet)
+    refusal = coverage_refusal(spec, citation, ratchet, envelope)
     if refusal is None:
         return status, reason, citation, detail
     return "unmet", COVERAGE_UNDISCLOSED, None, {**refusal, "cited_evidence": citation}
@@ -249,6 +260,9 @@ def format_undisclosed(refusal: Mapping[str, Any]) -> str:
     refusal says that instead -- there are no entries to name."""
     if refusal.get("reason") == "no_coverage_block":
         return "cited evidence reports no coverage block"
+    if refusal.get("reason") == "malformed_coverage_field":
+        fields = ", ".join(refusal["fields"])
+        return "cited evidence reports coverage fields that are not lists: " + fields
 
     def shown(entries: list[Any]) -> str:
         names = [str(entry) for entry in entries[:COVERAGE_PREVIEW]]

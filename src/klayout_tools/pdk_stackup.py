@@ -283,6 +283,22 @@ def substrate(variant: str) -> dict[str, Any]:
     return {"family": table["family"], **table["substrate"]}
 
 
+def conductor_layers(variant: str) -> tuple[str, ...]:
+    """The LEF layer names of ``variant``'s ``conductor`` entries, bottom to
+    top, read from its curated table alone -- no PDK install needed (issue
+    #10297): the metals the variant's stack actually has. The GF180 family
+    deck describes C/D, but ``gf180mcuA``'s stack stops at ``Metal3`` and
+    ``gf180mcuB``'s at ``Metal4``.
+
+    Raises :class:`PdkStackupError` for a variant with no curated table.
+    """
+    return tuple(
+        lef_layer
+        for _, kind, lef_layer, *_ in _resolve_table(variant)["conductors"]
+        if kind == "conductor"
+    )
+
+
 def stackup(
     variant: str | None = None,
     root: str | None = None,

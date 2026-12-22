@@ -625,12 +625,6 @@
       "code": "assignment",
       "message": "Incompatible types in assignment (expression has type \"_ModelRoot | None\", variable has type \"_ModelRoot\")",
       "count": 1
-    },
-    {
-      "file": "src/klayout_tools/sim_staging.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"str | None\", variable has type \"str\")",
-      "count": 1
     }
   ]
 }

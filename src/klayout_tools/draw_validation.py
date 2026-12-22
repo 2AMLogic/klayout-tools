@@ -54,6 +54,37 @@ def _reject_unknown_keys(
     )
 
 
+def _gds2_real_encodable(value: float) -> bool:
+    """Match KLayout's GDS2Writer::write_double for a positive UNITS real."""
+    if value < 1e-77 or not math.isfinite(value):
+        return False
+
+    # The writer takes ceil(log16) and adds one if log16 is integral.
+    # Use the same log quotient: rounding near powers of 16 affects the bytes.
+    exponent = math.floor(math.log(value) / math.log(16.0)) + 1
+    # At 16**exponent the scaled mantissa reaches 2**56 and loses its
+    # high bit on write. The preceding float still fits after rounding.
+    return exponent < 64 and value < 16.0**exponent
+
+
+def _require_gds2_encodable_dbu(
+    params: dict[str, Any], dbu_um: float, output_path: str, kdb: Any
+) -> None:
+    """Validate an explicit database unit when the writer selects GDS2.
+
+    The UNITS record stores the unit in both micrometres and metres.
+    """
+    if params.get("dbu_um") is None:
+        return
+    options = kdb.SaveLayoutOptions()
+    if stream_format(output_path, options) != "GDS2":
+        return
+    if not (_gds2_real_encodable(dbu_um) and _gds2_real_encodable(dbu_um * 1e-6)):
+        raise DrawError(
+            f"params.dbu_um ({dbu_um!r}) cannot be encoded in the GDS2 UNITS record"
+        )
+
+
 #: The smallest resolution KLayout's OASIS reader accepts, in database units
 #: per micron. The writer stores ``1 / dbu`` as the START record's real -- as
 #: an integer when it is whole, otherwise as an IEEE double, bit for bit --

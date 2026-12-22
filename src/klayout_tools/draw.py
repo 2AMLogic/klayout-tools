@@ -21,7 +21,7 @@ import json
 import os
 from typing import Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int, is_number, require_finite_number
 from ._layout import write_layout
 from .draw_base import (
     _base_report_fields,
@@ -33,6 +33,7 @@ from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
 from .draw_validation import (
     DrawError,
     _reject_unknown_keys,
+    _require_gds2_encodable_dbu,
     _require_oasis_readable_dbu,
 )
 
@@ -207,6 +208,7 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     # import cost -- same posture as the read-side verbs (see _layout.py).
     import klayout.db as kdb
 
+    _require_gds2_encodable_dbu(params, dbu_um, output_path, kdb)
     _require_oasis_readable_dbu(params, dbu_um, output_path, kdb)
 
     layout = kdb.Layout()
@@ -328,9 +330,7 @@ def _resolve_shapes(params: dict[str, Any], base_gds: Any, erase_windows: list) 
 def _resolve_dbu(value: Any) -> float:
     if value is None:
         return DEFAULT_DBU_UM
-    if not is_number(value):
-        raise DrawError("params.dbu_um must be a positive number")
-    if value <= 0:
+    if not is_finite_number(value) or value <= 0:
         raise DrawError("params.dbu_um must be a positive number")
     return float(value)
 
@@ -387,6 +387,8 @@ def _build_shape_geometry(shape: dict[str, Any], index: int, to_dbu, kdb) -> Any
             raise DrawError(
                 f"shape[{index}].rect_um must be [x0, y0, x1, y1] of numbers"
             )
+        for k, v in enumerate(rect):
+            require_finite_number(v, DrawError, f"shape[{index}].rect_um[{k}]")
         # Normalise so a caller-supplied x1<x0 / y1<y0 still produces a valid
         # box (documented in docs/cli/draw.md) rather than an empty one.
         x0, y0, x1, y1 = (to_dbu(v) for v in rect)
@@ -407,6 +409,8 @@ def _build_shape_geometry(shape: dict[str, Any], index: int, to_dbu, kdb) -> Any
             or any(not is_number(v) for v in point)
         ):
             raise DrawError(f"shape[{index}].polygon_um[{j}] must be an [x, y] pair")
+        for k, v in enumerate(point):
+            require_finite_number(v, DrawError, f"shape[{index}].polygon_um[{j}][{k}]")
         kdb_points.append(kdb.Point(to_dbu(point[0]), to_dbu(point[1])))
     return kdb.Polygon(kdb_points)
 
@@ -439,6 +443,8 @@ def _parse_array(
         or any(not is_number(v) for v in pitch)
     ):
         raise DrawError(f"shape[{index}].array.pitch_um must be [dx, dy] of numbers")
+    for k, v in enumerate(pitch):
+        require_finite_number(v, DrawError, f"shape[{index}].array.pitch_um[{k}]")
 
     count = array.get("count")
     if (
@@ -463,5 +469,7 @@ def _build_label(label: dict[str, Any], index: int, to_dbu, kdb) -> Any:
     at = label.get("at_um")
     if not isinstance(at, list) or len(at) != 2 or any(not is_number(v) for v in at):
         raise DrawError(f"label[{index}].at_um must be an [x, y] pair of numbers")
+    for k, v in enumerate(at):
+        require_finite_number(v, DrawError, f"label[{index}].at_um[{k}]")
 
     return kdb.Text(text, kdb.Trans(kdb.Vector(to_dbu(at[0]), to_dbu(at[1]))))

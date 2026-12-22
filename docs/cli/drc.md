@@ -6353,7 +6353,11 @@ check stays failed (`match: false`, `actual: null`, `status: "drifted"`, exit
 `resolved_against`, `hint`); `--format text` prints `input not found:
 <resolved>`. A relative bare-string `file` still anchors to the current working
 directory, so a file found only beside the report is reported through
-`found_relative_to_report` and never silently used. The key is absent when the
+`found_relative_to_report` and never silently used. A `scope: "repo"` `file`
+whose report sits outside every checkout names a path no checkout could join
+it to (issue #10218): nothing was looked for, so `resolved` is the recorded
+path, `resolved_against` is `null`, and the `hint` says to run `--check` on a
+report kept inside the checkout. The key is absent when the
 file exists (including when its bytes moved), and when the echoed `file` names
 no path at all (`scope: "external"`/`"absent"`, or no field). It applies to
 each `reports.curated.`/`reports.native.` side of an `--engine both` report.

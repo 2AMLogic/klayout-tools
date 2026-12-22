@@ -1,25 +1,23 @@
 """Request validation for ``klt place-and-route``: the pure validators and
-resolvers that take a request dict (or one of its sections) and return
-validated values or raise :class:`PlaceAndRouteError`.
+resolvers that take a request dict (or one of its sections) and return validated
+values or raise :class:`PlaceAndRouteError`.
 
 The main :mod:`klayout_tools.place_and_route` module re-exports selected validators,
 including ``_validate_floorplan`` and ``_validate_io``. Stage rendering lives in
 :mod:`klayout_tools.place_and_route_script`.
 
-:class:`PlaceAndRouteError` and the validation-only tables
-(``_MACRO_ORIENTATIONS``, ``_FLOORPLAN_METHOD_FIELDS``,
-``_ROUTING_LAYER_STACK``) live here, so this module has no
-module-scope dependency on ``place_and_route.py``. The few tables the Tcl
-emitter shares (``STAGE_ORDER``, ``_ROUTING_LAYER_RANGE``,
-``_NO_TAPCELL_LIBRARIES``) stay in ``place_and_route.py`` and are imported
-inside the validators that read them.
+:class:`PlaceAndRouteError` and the validation-only tables (``_MACRO_ORIENTATIONS``,
+``_FLOORPLAN_METHOD_FIELDS``, ``_ROUTING_LAYER_STACK``) live here, so this module has
+no module-scope dependency on ``place_and_route.py``. The few tables the Tcl emitter
+shares (``STAGE_ORDER``, ``_ROUTING_LAYER_RANGE``, ``_NO_TAPCELL_LIBRARIES``) stay in
+``place_and_route.py`` and are imported inside the validators that read them.
 
 The power-delivery subsystem is split out the same way: the preset table
-(``_PDN_PRESETS``) lives in :mod:`klayout_tools.place_and_route_pdn_presets`
-and its validators (``_validate_power``, ``_validate_tapcell``,
-``_effective_tapcell_distance``) in
-:mod:`klayout_tools.place_and_route_power_request`; all four are
-re-exported here so existing imports resolve unchanged.
+(``_PDN_PRESETS``) lives in :mod:`klayout_tools.place_and_route_pdn_presets` and its
+validators (``_validate_power``, ``_validate_tapcell``, ``_effective_tapcell_distance``)
+in :mod:`klayout_tools.place_and_route_power_request`; all four are re-exported here
+so existing imports resolve unchanged. ``library.tapcell.row_cut_halo`` (issue #10203)
+is validated by :mod:`klayout_tools.place_and_route_row_cut_halo`.
 """
 
 from __future__ import annotations
@@ -75,6 +73,7 @@ from .place_and_route_power_request import (
 from .place_and_route_power_request import (
     _validate_tapcell as _validate_tapcell,
 )
+from .place_and_route_row_cut_halo import validate_row_cut_halo
 
 #: Valid ``request.macros[].orientation`` values -- OpenROAD's own
 #: orientation vocabulary (the same set ``place_macro``/``place_cell``
@@ -956,13 +955,14 @@ def _validate_library_antenna_diode(raw: Any) -> tuple[str, str] | None:
 
 def _validate_library_tapcell(
     raw: Any,
-) -> tuple[str | None, str | None, int | float | None]:
-    """``None`` (JSON ``null``) states the library has no tap/endcap cells;
-    an object names the masters and pitch."""
+) -> tuple[str | None, str | None, int | float | None, dict[str, Any] | None]:
+    """``(master, endcap, distance_um, row_cut_halo)`` (issue #10203 adds the
+    last): ``None`` (JSON ``null``) means no tap/endcap cells, else masters + pitch."""
     where = "request.library.tapcell"
     if raw is None:
-        return None, None, None
-    obj = _library_object(raw, where, ("master", "endcap", "distance_um"))
+        return None, None, None, None
+    keys = ("master", "endcap", "distance_um", "row_cut_halo")
+    obj = _library_object(raw, where, keys)
     for key in ("master", "distance_um"):
         if key not in obj:
             raise PlaceAndRouteError(f"{where}.{key} is required")
@@ -970,10 +970,12 @@ def _validate_library_tapcell(
     if endcap is not None:
         endcap = _library_name(endcap, f"{where}.endcap")
     distance = _positive_number(obj["distance_um"], f"{where}.distance_um")
+    halo = obj.get("row_cut_halo")
     return (
         _library_name(obj["master"], f"{where}.master"),
         endcap,
         int(distance) if distance.is_integer() else distance,
+        None if halo is None else validate_row_cut_halo(halo, PlaceAndRouteError),
     )
 
 
@@ -1202,23 +1204,21 @@ def _validate_output_dbu_um(value: Any) -> float | None:
 def _validate_post_route_spef(value: Any) -> bool:
     """Optional ``request.post_route_spef`` (issue #948, Epic #700 Phase 3,
     ``docs/design/post-route-sta-survey.md`` §4.1) -- opts in to a real
-    post-route parasitic-extraction A/B pass on the ``"route"`` stage:
-    ``klt extract --parasitics`` runs against the merged routed GDS, its
-    output is written as SPEF, and a fresh OpenSTA session seeded from the
-    ``"route"`` stage's own checkpoint re-reports slack/violation counts via
-    ``read_spef`` alongside the top-level fields from
-    ``estimate_parasitics -global_routing``. See "Post-route SPEF STA"
-    in ``docs/cli/place-and-route.md`` and :func:`_post_route_spef_metrics`.
+    post-route parasitic-extraction A/B pass on the ``"route"`` stage: ``klt
+    extract --parasitics`` runs against the merged routed GDS, its output is
+    written as SPEF, and a fresh OpenSTA session seeded from the ``"route"``
+    stage's own checkpoint re-reports slack/violation counts via ``read_spef``
+    alongside the top-level fields from ``estimate_parasitics -global_routing``.
+    See "Post-route SPEF STA" in ``docs/cli/place-and-route.md`` and
+    :func:`_post_route_spef_metrics`.
 
-    Omitted/``None`` defaults to ``False`` -- this feature adds real
-    wall-clock cost on top of every existing ``"route"``-stage caller (a
-    `klt extract --parasitics` pass over the merged GDS, plus a second
-    `openroad` subprocess invocation), so it is opt-in, matching this
-    module's own convention for every other flag whose added cost a survey
-    flagged rather than assumed free (`route_critical_nets_percentage`,
-    `max_antenna_repair_iterations`) -- the explicit A/B disable path this
-    module's other flags already established.
-    """
+    Omitted/``None`` defaults to ``False`` -- this feature adds real wall-clock cost
+    on top of every existing ``"route"``-stage caller (a `klt extract --parasitics`
+    pass over the merged GDS, plus a second `openroad` subprocess invocation), so it
+    is opt-in, matching this module's own convention for every other flag whose
+    added cost a survey flagged rather than assumed free
+    (`route_critical_nets_percentage`, `max_antenna_repair_iterations`) -- the
+    explicit A/B disable path this module's other flags already established."""
     if value is None:
         return False
     if not isinstance(value, bool):
