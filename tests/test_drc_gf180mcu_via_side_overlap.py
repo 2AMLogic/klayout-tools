@@ -60,6 +60,12 @@ _ROWS = [
         {"below": 2},
         "triggering corner with a short adjacent side: the cut and the strip",
     ),
+    (
+        (0.0, 0.04, 0.04, 0.039),
+        (0.061, 0.061, 0.045, 0.039),
+        {"below": 1, "above": 1},
+        "triggering corner with both adjacent sides short: the OR joins all three",
+    ),
 ]
 _CUT_BBOX = {"left": 0, "bottom": 0, "right": 260, "top": 260}
 _LEVELS = pytest.mark.parametrize("level", sorted(_STACK))
@@ -181,6 +187,30 @@ def test_a_triggering_corner_and_a_short_adjacent_side_are_two_markers(tmp_path)
             {"left": 0, "bottom": 260, "right": 260, "top": 315},
         ),
     ]
+
+
+def test_a_triggering_corner_and_two_short_adjacent_sides_are_one_marker(tmp_path):
+    # Left (0.015) and top (0.015) trigger and meet, so `l2` is the whole
+    # cut; the bottom and right sides are each adjacent to one of them and
+    # 0.05 um falls short of 0.06, so `l1` is the strip below the cut and the
+    # strip right of it. The two strips' bounding box overlaps the cut's, so
+    # the runset's `l1.or(l2)` is a boolean OR that joins all three into one
+    # L-shaped polygon: one marker. Appending the two terms instead (`+`)
+    # reports three, the over-count this case is here to catch.
+    path = _gds(1, (0.015, 0.05, 0.05, 0.015), _WIDE, tmp_path / "via.gds")
+    (violation,) = run_drc(path, "gf180mcu", rules=["*.via_side_overlap.*"])[
+        "violations"
+    ]
+    assert violation["rule"] == "metal1.via_side_overlap.via1.1"
+    assert violation["bbox"] == {"left": 0, "bottom": -50, "right": 310, "top": 260}
+    assert {tuple(point) for point in violation["polygon"]} == {
+        (0, -50),
+        (260, -50),
+        (260, 0),
+        (310, 0),
+        (310, 260),
+        (0, 260),
+    }
 
 
 @_LEVELS
