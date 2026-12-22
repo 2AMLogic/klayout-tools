@@ -5712,20 +5712,28 @@ local run. `--dry-run`, `--submit-only`, `--attach`, `--resume`,
 
 An `--outdir` that cannot hold these unit directories -- it exists but is
 not a directory, the user cannot write into it, or a unit's path is taken by
-something that is not a directory -- is refused the way a deck list's is
+something that is not a directory (a file, or a symbolic link) -- is refused
+the way a deck list's is
 ([#9320](https://github.com/2AMLogic/klayout-tools/issues/9320),
 [#10280](https://github.com/2AMLogic/klayout-tools/issues/10280)): exit `1`,
 empty stdout and the error envelope naming the path. On every backend, an
 `--outdir` that exists as a non-directory is refused before any step runs or
 batch job is submitted. On `local` and `local-parallel`, a unit whose directory
 cannot be created runs no steps, although other units may already have run.
-On `batch`,
-an unwritable existing `--outdir` or a blocked unit path can be reported when
-building the failed-unit report or installing collected results, after the
-job has run. Collected outputs that could not be installed are discarded
-when the temporary collection directory is removed. A local run or collected
-unit install requires a fresh unit directory: one that an earlier run left
-behind and could not have removed is refused by name.
+On `batch`, the whole request is checked before anything is uploaded
+([#10311](https://github.com/2AMLogic/klayout-tools/issues/10311)): an
+existing `--outdir` the user cannot write into, or a unit path taken by a
+file or symbolic link, submits nothing, so no fleet run is paid for whose
+results could not be installed. The check creates and removes a temporary
+directory under `--outdir`. If removal fails, the error names the probe
+directory left behind and the job is never submitted. The check preserves
+existing entries, including unit directories from earlier runs. Installation
+replaces those unit directories. A block that appears while the job runs is
+still refused at the install, and collected outputs that could not be
+installed are discarded when the temporary collection directory is removed.
+A local run or collected unit install requires a fresh unit directory: one
+that an earlier run left behind and could not have removed is refused by
+name.
 
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`
