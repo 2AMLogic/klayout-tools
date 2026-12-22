@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shlex
@@ -14,6 +15,7 @@ import time
 
 import pytest
 
+from klayout_tools import pex_measure_stderr
 from klayout_tools.cli import main
 from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_measure_command import STDERR_LOG_NAME, run_measure_command
@@ -183,6 +185,39 @@ def test_measure_command_invalid_stdout_still_reports_the_stderr_tail(tmp_path, 
     assert "stderr tail:\nhalfway through the grid" in str(caught.value)
     assert _log(tmp_path) == "halfway through the grid\n"
     assert "[extracted] halfway through the grid" in capsys.readouterr().err
+
+
+#: Twelve 8 KB lines: the last ten together overflow what klt keeps of a
+#: command's stderr in memory, so only the log has them whole (issue #10150).
+_TWELVE_LONG_LINES = [f"line-{i:02d} " + "y" * 8000 for i in range(12)]
+
+_LONG_LINES = (
+    "import os, sys\n"
+    f"for line in {_TWELVE_LONG_LINES!r}:\n"
+    "    os.write(2, (line + chr(10)).encode())\n"
+    "%s\n"
+)
+
+
+@pytest.mark.parametrize(
+    "ending, match",
+    [
+        ("sys.exit(3)", "exited 3"),
+        ("print('not a measurement document')", "stdout is not valid JSON"),
+    ],
+    ids=["nonzero-exit", "invalid-json"],
+)
+def test_measure_command_error_tail_is_whole_however_long_the_lines(
+    tmp_path, ending, match
+):
+    with pytest.raises(PexError, match=match) as caught:
+        _measure(tmp_path, _LONG_LINES % ending)
+
+    message = str(caught.value)
+    _, marker, tail = message.partition(" -- stderr tail:\n")
+    assert marker, message[:200]
+    assert tail == "\n".join(_TWELVE_LONG_LINES[2:])
+    assert _log(tmp_path) == "".join(line + "\n" for line in _TWELVE_LONG_LINES)
 
 
 #: Records its pid, says something, then never returns.
@@ -355,3 +390,109 @@ def test_cli_pex_measure_command_passes_stderr_through_and_saves_it_per_side(
     for side in ("schematic", "extracted"):
         log = tmp_path / "art" / "measure" / side / STDERR_LOG_NAME
         assert log.read_text(encoding="utf-8") == "edit: C1 dropped\n"
+
+
+#: Runs the argv it is given, then prints the peak resident set size, in bytes,
+#: of the children it waited for: klt, and through klt the harness.
+_RSS_OF_CHILDREN = """\
+import resource, subprocess, sys
+code = subprocess.run(
+    sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+).returncode
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(peak if sys.platform == "darwin" else peak * 1024)
+sys.exit(code)
+"""
+
+
+def _pex_under_harness(
+    tmp_path, resistor_layout, name: str, lines: int, *, terminated: bool
+) -> list[str]:
+    """Run a measurement that writes a fixed number of 1 KiB stderr chunks."""
+    ending = b"\n" if terminated else b"x"
+    script = tmp_path / f"{name}.py"
+    script.write_text(
+        "import json, sys\n"
+        f"line = b'x' * 1023 + {ending!r}\n"
+        f"for _ in range({lines}):\n"
+        "    sys.stderr.buffer.write(line)\n" + _DOCUMENT + _PRINT
+    )
+    return [
+        *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+        *("--deck", "sky130", "-o", str(tmp_path / f"{name}.spice")),
+        *(
+            "--outdir",
+            str(tmp_path / name),
+            "--measure-command",
+            shlex.join([sys.executable, str(script)]),
+        ),
+        *("--reference-netlist", str(_write_schematic_dut(tmp_path / "d.spice"))),
+        *("--measure-timeout-s", "120", "--format", "json"),
+    ]
+
+
+def _peak_rss_bytes(argv: list[str]) -> int:
+    proc = subprocess.run(
+        [sys.executable, "-c", _RSS_OF_CHILDREN, *argv],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    return int(proc.stdout)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="resource.getrusage is POSIX")
+@pytest.mark.parametrize(
+    "terminated", [True, False], ids=["short-lines", "unfinished-line"]
+)
+def test_chatty_command_does_not_grow_klt_memory(tmp_path, resistor_layout, terminated):
+    """Compare peak RSS at two known volumes, independent of CI throughput."""
+    quiet = _pex_under_harness(
+        tmp_path, resistor_layout, "quiet", lines=1, terminated=terminated
+    )
+    chatty = _pex_under_harness(
+        tmp_path, resistor_layout, "chatty", lines=64 * 1024, terminated=terminated
+    )
+    quiet_rss = _peak_rss_bytes(quiet)
+    chatty_rss = _peak_rss_bytes(chatty)
+
+    quiet_log = tmp_path / "quiet" / "measure" / "schematic" / STDERR_LOG_NAME
+    assert quiet_log.stat().st_size == 1024
+    written = (
+        (tmp_path / "chatty" / "measure" / "schematic" / STDERR_LOG_NAME).stat().st_size
+    )
+    assert written == 64 * 1024 * 1024
+    assert chatty_rss - quiet_rss < written / 2, (quiet_rss, chatty_rss, written)
+
+
+def test_forwarder_bounds_an_unfinished_line_without_losing_bytes(
+    tmp_path, monkeypatch
+):
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", sink)
+    forward = pex_measure_stderr.StderrForwarder("extracted")
+    limit = pex_measure_stderr.TAIL_BYTES
+    # Put the first byte of a UTF-8 character right at the forwarding bound.
+    long_line = b"x" * (limit - 1) + "€".encode() + b"y" * (9 * limit - 2)
+    payload = long_line + b"\r\nnext\n"
+
+    class Stream(io.BytesIO):
+        def read1(self, size):
+            # Assert before the line terminator has even been handed to tee.
+            if self.tell() == len(long_line):
+                assert sink.getvalue().startswith("[extracted] ")
+                assert len(forward._pending) <= limit
+            return super().read(size)
+
+    record = pex_measure_stderr.StderrRecord(str(tmp_path / STDERR_LOG_NAME))
+    pex_measure_stderr.tee_stderr(Stream(payload), forward, record)
+
+    lines = sink.getvalue().splitlines()
+    prefix = "[extracted] "
+    assert all(line.startswith(prefix) for line in lines)
+    assert len(lines) == 11
+    assert "".join(line[len(prefix) :] for line in lines[:-1]) == long_line.decode()
+    assert lines[-1] == prefix + "next"
+    assert (tmp_path / STDERR_LOG_NAME).read_bytes() == payload
+    assert len(record.retained) <= limit

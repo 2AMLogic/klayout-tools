@@ -4373,19 +4373,35 @@ or one that is not valid JSON is a clean exit-1 error, never a traceback.
 compares them with `provenance.input.content_hash` and
 `provenance.spec.content_hash` (plus `provenance.deck.content_hash` when the
 run used `--deck`), with no ERC engine run. A report that recorded no hash is
-`drifted`, never a false pass. Relative echoed paths resolve against the
-current working directory; an echoed path that names no file carries an
-`input_not_found` block on its `checks[]` entry, the shared diagnostic `klt
-drc --check` and `klt lvs --check` attach: five keys (`path`, `resolved`,
-`found_relative_to_report`, `resolved_against`, `hint`), exactly `klt drc
---check`'s set. (`klt lvs --check`'s three entries add a sixth,
-`resolved_repo_root`, which ERC does not emit.) Because `--check` is
-mutually exclusive with the positional inputs, `klt erc` offers no
-input-override flag, so the `hint` names only the report's directory to run
-`--check` from -- no "or pass …" clause, as for `klt lvs --check`'s runset
-deck and unlike its layout and reference or `klt drc --check`'s input. The
-deck line (`provenance.deck.content_hash`, `--deck` runs) carries no such
-block; it resolves packaged decks by name.
+`drifted`, never a false pass. The two echoes resolve against different
+roots (issue #10218): the `spec` path as given on the command line, a
+relative one against the current working directory; the `file` envelope
+against the checkout containing the *report* -- a `scope: "repo"` path is
+joined to the git root found from the report's own directory. A report that
+printed `status: "match"` where it was produced therefore reads `drifted`
+once it is fetched into a scratch directory or checked from another cwd.
+An echoed path that names no file carries an `input_not_found` block on its
+`checks[]` entry, the shared diagnostic `klt drc --check` and `klt lvs
+--check` attach: five keys (`path`, `resolved`, `found_relative_to_report`,
+`resolved_against`, `hint`), exactly `klt drc --check`'s set. (`klt lvs
+--check`'s three entries add a sixth, `resolved_repo_root`, which ERC does
+not emit.) Because `--check` is mutually exclusive with the positional
+inputs, `klt erc` offers no input-override flag, so the `hint`'s remedy names
+only the report's directory to run `--check` from -- no "or pass …" clause,
+as for `klt lvs --check`'s runset deck and unlike its layout and reference
+or `klt drc --check`'s input. With the input beside the report the remedy is
+followed by both roots. The `hint` is `null` for an absolute path that is
+not beside the report, and for a repo-scoped `file` whose checkout exists
+but does not hold the recorded file (`path` and `resolved` are then the
+absolute path looked for under it). A repo-scoped `file` whose report sits
+outside every checkout resolves to no path at all; that line is diagnosed
+too (`resolved` is the recorded path, `resolved_against` is `null`) with a
+hint to run `--check` on a report kept inside the checkout, rather than
+left as a bare `actual: null` that reads as drift. The deck line
+(`provenance.deck.content_hash`, `--deck` runs) carries no such block; it
+resolves packaged decks by name. `--format text` prints each as `actual:
+None (input not found: <path>)`, followed by a `note:` line saying where the
+file is when it sits beside the report and otherwise giving the hint, if any.
 
 ```json
 {

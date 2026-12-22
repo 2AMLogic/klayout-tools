@@ -2357,7 +2357,8 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
     `[<side>] <line>` while the command is still running, so a long run shows
     its progress. A line ends at `\n`, `\r\n` or a lone `\r` (so `\r`
     progress shows as it happens), and bytes that are not UTF-8 are shown as
-    U+FFFD. If the reader slows down or pauses, klt may drop progress to
+    U+FFFD. Overlong lines are split into bounded, side-prefixed pieces as
+    they arrive. If the reader slows down or pauses, klt may drop progress to
     keep draining the command's stderr and writing the full per-side log.
     A closed reader also leaves the measurement result and log intact.
     On timeout, forwarding stops before klt reports the error, even if a
