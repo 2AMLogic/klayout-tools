@@ -18,6 +18,7 @@ them. Live Yosys tests also verify literal file selection through relative links
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -25,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
@@ -101,11 +103,12 @@ def test_resolve_side_keeps_the_link_paths(tmp_path):
     ]
 
 
-def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path):
+@pytest.mark.parametrize("target_dir", ["real", "PDK-µm"])
+def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path, target_dir):
     """Every ``read_liberty`` line names ``os.path.realpath`` of the resolved
     path: a file link with an absolute target (row 1) and a file reached
     through a directory link with an absolute target (row 6)."""
-    request_dir, real_pdk = _stage_linked_request(tmp_path)
+    request_dir, real_pdk = _stage_linked_request(tmp_path, target_dir)
     side = _resolve_side(_SPEC, str(request_dir), "gate")
 
     lines = _side_prep_lines("gate", side, {})
@@ -178,6 +181,27 @@ def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
     assert str(request_dir.parent / "real" / "pdk" / "gate.v") not in "\n".join(lines)
 
 
+def _write_liberty_request(request_dir, field, gold_expr) -> Path:
+    (request_dir / "gate.v").write_text(_GATE_RTL, encoding="utf-8")
+    (request_dir / "gold.v").write_text(
+        f"module top(input a, b, output y); assign y = {gold_expr}; endmodule\n",
+        encoding="utf-8",
+    )
+    value = ["cells.lib"] if field == "blackbox_liberty" else "cells.lib"
+    request = request_dir / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "gold": {"top": "top", "sources": ["gold.v"]},
+                "gate": {"top": "top", "sources": ["gate.v"], field: value},
+                "timeout_s": 10,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return request
+
+
 @pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
 @pytest.mark.parametrize("field", ["liberty", "liberty_fallback", "blackbox_liberty"])
 @pytest.mark.parametrize("target_dir", ["PDK[1]", "PDK?", "PDK*", "PDK\\1"])
@@ -195,23 +219,7 @@ def test_linked_liberty_reads_literal_file_with_matching_sibling(
     request_dir.mkdir()
     link = request_dir / "cells.lib"
     link.symlink_to(Path("..") / target_dir / "cells.lib")
-    (request_dir / "gate.v").write_text(_GATE_RTL, encoding="utf-8")
-    (request_dir / "gold.v").write_text(
-        "module top(input a, b, output y); assign y = a | b; endmodule\n",
-        encoding="utf-8",
-    )
-    value = ["cells.lib"] if field == "blackbox_liberty" else "cells.lib"
-    request = request_dir / "request.json"
-    request.write_text(
-        json.dumps(
-            {
-                "gold": {"top": "top", "sources": ["gold.v"]},
-                "gate": {"top": "top", "sources": ["gate.v"], field: value},
-                "timeout_s": 10,
-            }
-        ),
-        encoding="utf-8",
-    )
+    request = _write_liberty_request(request_dir, field, "a | b")
 
     report = run_equiv(str(request))
 
@@ -224,6 +232,43 @@ def test_linked_liberty_reads_literal_file_with_matching_sibling(
     else:
         assert report["status"] == "counterexample"
         assert report["counterexample"]["diverging_outputs"] == ["y"]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.fsdecode(b"\xb5") != "\udcb5",
+    reason="requires a POSIX filesystem with an undecodable filename byte",
+)
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
+@pytest.mark.parametrize(
+    ("field", "status", "exit_code"),
+    [
+        ("liberty", "equivalent", 0),
+        ("liberty_fallback", "equivalent", 0),
+        ("blackbox_liberty", "inconclusive", 4),
+    ],
+)
+def test_cli_linked_liberty_with_non_utf8_target(
+    tmp_path, capsys, field, status, exit_code
+):
+    target_dir = os.fsdecode(b"PDK-\xb5m")
+    library = tmp_path / target_dir / "cells.lib"
+    try:
+        library.parent.mkdir()
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.EILSEQ):
+            pytest.skip("filesystem requires UTF-8 filenames")
+        raise
+    library.write_text(_MINI_LIBERTY, encoding="utf-8")
+    request_dir = tmp_path / "request"
+    request_dir.mkdir()
+    (request_dir / "cells.lib").symlink_to(Path("..") / target_dir / "cells.lib")
+    request = _write_liberty_request(request_dir, field, "a & b")
+
+    assert main(["equiv", str(request), "--format", "json"]) == exit_code
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == status
+    if field == "blackbox_liberty":
+        assert report["diagnostics"][0]["code"] == "opaque_cell_unprovable"
 
 
 @pytest.mark.parametrize("liberty_dir_name", ["pdk", 'pdk"v1'])

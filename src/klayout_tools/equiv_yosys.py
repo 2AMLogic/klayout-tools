@@ -176,6 +176,13 @@ def _engine_liberty_path(path: str) -> str:
     if resolved == path:
         return path
 
+    # POSIX can return undecodable filename bytes as surrogate characters.
+    # Keep the link name when the UTF-8 script cannot represent its target.
+    try:
+        resolved.encode("utf-8")
+    except UnicodeEncodeError:
+        return path
+
     # Preserve the supplied link if its target cannot be quoted safely.
     # Yosys expands filename patterns and backslash escapes even in quotes,
     # so resolving such a target could select a different library.

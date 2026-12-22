@@ -141,8 +141,9 @@ Resolved paths containing spaces are quoted for Yosys. If a link's resolved
 path contains a double quote, a line break, wildcard characters (`*`, `?`,
 `[`, `]`) or a backslash, `klt equiv` keeps the supplied link path. Yosys
 expands filename patterns and escapes even within quotes, which could select
-a different library. Native Yosys can still follow the link. A sandboxed
-build may fail to read that link and will append the same hint described below.
+a different library. The script also uses the supplied link path when the
+resolved name cannot be encoded as UTF-8. Native Yosys can still follow the
+link. If a sandboxed build cannot read it, `klt equiv` appends the hint below.
 Yosys ignores liberty `include_file(...)`, so the link and its resolved path
 read the same file. The report's `gold` / `gate` path
 fields are unchanged and still echo the path as given. **Verilog** inputs

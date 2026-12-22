@@ -8,7 +8,8 @@
   `os.path.realpath` of each liberty input when it can be represented safely
   in the script. A link whose target contains a double quote, line break,
   wildcard character or backslash keeps its supplied path to preserve
-  literal file selection. The report's
+  literal file selection. A target name that cannot be encoded as UTF-8
+  also uses the supplied link path. The report's
   `gold` / `gate` path fields still echo the path as given. Verilog inputs
   (`sources`, `blackbox_verilog`) are deliberately left as given, because
   an `` `include `` lookup follows the file as named; when one of them
