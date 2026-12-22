@@ -1698,6 +1698,7 @@
         "klayout_tools._sta_work_dir",
         "klayout_tools.post_route_sta",
         "klayout_tools.post_route_sta_clock_propagation",
+    "klayout_tools.post_route_sta_completeness",
         "klayout_tools.post_route_sta_electrical",
         "klayout_tools.post_route_sta_errors",
         "klayout_tools.post_route_sta_instance_paths",
