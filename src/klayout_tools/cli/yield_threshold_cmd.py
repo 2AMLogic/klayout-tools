@@ -4,9 +4,10 @@ decision circuits (issue #2976).
 Reads a records document of per-sample ``(stimulus, outcome)`` pairs (per
 corner) and reports the threshold mean/sigma with profile-likelihood
 confidence intervals, per-stimulus-level proportions with Clopper-Pearson
-intervals, a goodness-of-fit check and, optionally, the stimulus at a target
-error rate. Pure Python; needs no native extension. Output goes through the
-shared envelope helpers in :mod:`.output` -- see ``docs/json-contract.md``.
+intervals, distribution-free crossings, a goodness-of-fit check and,
+optionally, the stimulus at a target error rate. Pure Python; needs no native
+extension. Output goes through the shared envelope helpers in
+:mod:`.output` -- see ``docs/json-contract.md``.
 
 Exit codes:
     0 - the records were read and every corner reported (a corner whose data
@@ -51,6 +52,13 @@ def _interval(ci: dict) -> str:
     return f"[{_fmt(ci['lower'])}, {_fmt(ci['upper'])}]"
 
 
+def _crossing(entry: dict | None) -> str:
+    if entry is None:
+        return "n/a [n/a, n/a]"
+    lo, hi = entry["ci"]
+    return f"{_fmt(entry['stimulus'])} [{_fmt(lo)}, {_fmt(hi)}]"
+
+
 def _print_text(payload: dict) -> None:
     pct = payload["confidence"] * 100
     for corner in payload["corners"]:
@@ -85,7 +93,13 @@ def _print_text(payload: dict) -> None:
                 f"    gof: chi2={_fmt(gof['pearson_chi2'])} dof={gof['dof']} "
                 f"p={_fmt(gof['p_value'])}"
                 + ("" if gof["reliable"] else f" ({gof['reason']})")
+                + ("" if gof["link_consistent"] is not False else " link rejected")
             )
+        crossings = corner["crossings"]
+        print(
+            "  crossings: "
+            + "  ".join(f"{key} {_crossing(entry)}" for key, entry in crossings.items())
+        )
         target = corner["target"]
         if target is not None:
             flag = (

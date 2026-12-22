@@ -12253,10 +12253,12 @@ hand-written netlist wrapper:
 ```
 
 `include` and `exclude` are case-insensitive globs over **top-level `X`
-(subcircuit) instance names** of the request netlist. An instance is
-randomised when it matches `include` (or `include` is empty) and does not match
-`exclude`. At least one list must be non-empty. The netlist you wrote is not
-modified; a gated copy runs.
+(subcircuit) instance names** of the circuit the request netlist defines: the
+body's own instances and those of every flat, design-owned file it `.include`s
+at top level (see "The gate reads the body and its flat includes" below). An
+instance is randomised when it matches `include` (or `include` is empty) and
+does not match `exclude`. At least one list must be non-empty. The netlist you
+wrote is not modified; a gated copy runs.
 
 How every other `X` instance has its mismatch switched off depends on the PDK,
 because the PDKs differ structurally:
@@ -12360,13 +12362,110 @@ same as a mismatch-off run), so the PDK model cards do resolve the local
 `vdiff` stddev was 10.7 mV, and `m` is carried inside the wrapper verbatim.
 ngspice 42 has not been compared (unverified).
 
-Refused up front with a `SimError`: a glob that matches no `X` instance (or
-only non-subcircuit elements), a hierarchical glob (`.`/`/`), `vary:
-"process"`, a `models.pdk` whose family has neither a known mismatch switch nor
-a known instance parameter (supported today: `gf180mcu`, `sg13g2`, `sky130`),
-an unselected sg13g2 instance whose subcircuit does not declare `mm_ok` (above),
-and the `remote`/`batch` backends. Instances inside user `.subckt` bodies and
-in `.include`d files are not gated individually.
+**The gate reads the body and its flat includes
+([#10175](https://github.com/2AMLogic/klayout-tools/issues/10175)).** Under
+the "circuit body" convention above the DUT lives in its own file, and the
+body `.include`s it:
+
+```spice
+* body.spice -- the request's netlist
+.param vdd=1.8
+Vdd vdd 0 DC {vdd}
+.include "dut.spice"
+
+* dut.spice -- a flat fragment: top-level cards, no .subckt of its own
+XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1
+XM2 d2 g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1
+```
+
+ngspice reads that include as plain textual inclusion, so `XM1` and `XM2`
+are top-level instances of the circuit. klt reads it the same way before
+gating: every `.include`/`.inc` outside `.subckt` and `.control` blocks that
+names a file this host can read is spliced into the text the gate scans,
+recursively, and the same `include`/`exclude` lists apply across the body and
+its fragments. With `"instances": {"include": ["xm1"]}` on the deck above,
+`XM1` keeps ordinary mismatch and `XM2` runs inside one mismatch-off wrapper.
+Splicing is only how the gate reads: the gated copy is one file, written to a
+temporary directory, so every relative file reference the body and its
+fragments carry is pinned to the file it named beside the file that carried
+it. Left relative, a fragment's reference would name nothing in the copy's
+directory (ngspice looks a relative reference up in the working directory,
+the deck's directory and the including files' directories before the
+carrying file's own, measured on ngspice 46 and 47). The file-naming forms,
+and what the gated copy does with each (resolution measured on ngspice-46):
+
+| Form | In the gated copy |
+| --- | --- |
+| `.include`/`.inc <file>` | spliced (top level) or pinned |
+| `.lib <file> <section>`, quoted or bare, any case, with the file or section on a `+` continuation, with a trailing `;`/`$` comment | pinned |
+| `.lib <section>` … `.endl` (a section definition) | left as written: it names no file |
+| `source <file>` in `.control` | pinned (ngspice resolves it like an include); only a single bare argument |
+| `osdi`/`pre_osdi <file>`, `load <rawfile>` in `.control`; XSPICE `file=`/`input_file=` (`filesource`, `d_source`, `table2D`/`table3D`) | left as written: ngspice looks these up in the working directory (all but `load` also in the deck's directory), never beside the carrying file, so the splice does not change what they name |
+
+A target that is absolute, names an environment variable or starts with `~`
+is left as written, as is one with no file beside its carrying file. A `.lib`
+or `source` path containing whitespace is left as written too: ngspice-46
+reads neither, quoted or not, gated or not.
+
+A pinned path exists on this host only. On `remote`/`batch`, the job ships a
+pinned `.include`/`.inc` that has nothing after its target, like any other
+include. Every other pin is refused with a `SimError` that names the file and
+line, before anything is uploaded (and under `--dry-run`): `.lib <file>
+<section>` in any form, `source`, and a kept include with a trailing comment.
+`.include` the cards instead, name a PDK library by its absolute path under
+`$PDK_ROOT` on a one-line `.lib` with no comment, or run locally. A single-unit
+run under a host-default `$KLT_SIM_BACKEND` stays on this host, so it is not
+refused (with `resume` it is).
+
+What stays a directive, and outside the selection:
+
+- an include inside a `.subckt` body or a `.control` block — no instance in
+  it is top-level, so a fragment's own subcircuit internals are not gated;
+- an include the executing host resolves for itself — `$PDK_ROOT/...`, another
+  environment variable, a path under `models.pdk_root` or under this host's
+  `$PDK_ROOT` — the same classification the off-host backends stage with, so a
+  PDK model library is never spliced into the design's netlist;
+- a target that resolves to no readable file; the engine reports it, as it
+  would have without a gate.
+
+The same caps as the stager bound the read: a closure past 64 files or 32 MiB
+is refused with a `SimError` rather than gated in part.
+
+**Backends and PDK families.** The gate runs once, on the orchestrating host.
+
+| PDK family | Mechanism | `local`, `local-parallel` | `remote`, `batch` |
+| --- | --- | --- | --- |
+| sky130, gf180mcu | wrapper mode | gated | gated: the job ships the gated copy |
+| ihp-sg13g2 | instance-parameter mode | gated | refused |
+
+In wrapper mode the gated copy is an ordinary netlist, so a `remote`/`batch`
+job stages it with its include closure like any other netlist, and the
+worker-bound request carries the Monte Carlo block without `instances` — no
+worker gates a second time. This holds for one job and for a fleet: a shard
+still receives its own explicit sample points, with the sample IDs and seeds
+the client derived. `$KLT_SIM_BACKEND=batch` keeps such a run on `batch`
+(the existing single-unit rule still applies: one unit under a host default
+runs locally). The report keeps citing the request's own files on every
+backend: `environment.netlist_sha256` and `netlist_closure` are the digests of
+the body and fragment as written, never of the gated copy.
+
+**Verified on ngspice-47 with sky130A (2026-12-21, #10175).** The two-device
+deck above as a gated copy (the fragment spliced in, `XM2` wrapped once,
+`mc_mm_switch=0` in the wrapper) under `tt_mm`, two diode-connected devices at
+10 µA, `Vg = 0.9 V`, one operating point per seed. With `.options seed=1` and
+`seed=2`, `v(d)` of the randomised `XM1` read `5.342659e-02` and
+`4.692438e-02` V while `v(d2)` of the gated `XM2` read `4.954606e-02` V both
+times: the wrapper gates mismatch in the flattened copy exactly as it does in
+a body-level instance.
+
+Refused up front with a `SimError`: a glob that matches no `X` instance of the
+body or its flat includes (or only non-subcircuit elements), a hierarchical
+glob (`.`/`/`), `vary: "process"`, a `models.pdk` whose family has neither a
+known mismatch switch nor a known instance parameter (supported today:
+`gf180mcu`, `sg13g2`, `sky130`), an unselected sg13g2 instance whose
+subcircuit does not declare `mm_ok` (above), and the `remote`/`batch`
+backends in instance-parameter mode (ihp-sg13g2). Instances inside user
+`.subckt` bodies are not gated individually.
 
 The response adds `environment.monte_carlo.instance_mismatch`:
 
