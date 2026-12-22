@@ -1367,6 +1367,7 @@
         "klayout_tools.signoff_derived_bounds",
         "klayout_tools.signoff_derived_rows",
         "klayout_tools.signoff_details",
+        "klayout_tools.signoff_digital_inputs",
         "klayout_tools.signoff_disclosed_evidence",
         "klayout_tools.signoff_drc_crosscheck",
         "klayout_tools.signoff_envelopes",

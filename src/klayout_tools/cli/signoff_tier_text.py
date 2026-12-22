@@ -266,6 +266,13 @@ def _print_structural_rows(item: dict) -> None:
         )
 
 
+#: How a ``detail.fv_inputs[]`` entry that did not verify reads, by status.
+_FV_INPUT_STATEMENTS = {
+    "stale": ("CHANGED", "recorded hash no longer matches"),
+    "unverifiable": ("NOT COMPARED", "no readable, tracked file or no recorded hash"),
+}
+
+
 def print_unverified_graded_citations(item: dict) -> None:
     """One line per list member whose input no longer verifies (issue #8341).
 
@@ -276,6 +283,10 @@ def print_unverified_graded_citations(item: dict) -> None:
     the count does not depend on manifest order. ``True`` and ``None``
     members print nothing, and an item without the list prints nothing.
     Disclosure only: no grade reads this.
+
+    A refused ``functional-verification`` citation (issue #10460) also names
+    each input that did not verify, from ``detail.fv_inputs``: the changed
+    source or request, and any that could not be compared.
     """
     graded = item.get("citations_graded") or []
     for position, entry in enumerate(graded, start=1):
@@ -283,6 +294,13 @@ def print_unverified_graded_citations(item: dict) -> None:
             print(
                 f"        input CHANGED (member {position} of {len(graded)}): "
                 f"{entry.get('citation')} -- recorded hash no longer matches"
+            )
+    for entry in (item.get("detail") or {}).get("fv_inputs") or []:
+        said = _FV_INPUT_STATEMENTS.get(entry.get("status"))
+        if said is not None:
+            print(
+                f"        input {said[0]} ({entry.get('role')}): "
+                f"{entry.get('path')} -- {said[1]}"
             )
 
 
