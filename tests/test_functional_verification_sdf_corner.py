@@ -16,13 +16,22 @@ from klayout_tools import functional_verification_hdl_units as hdl_units
 from test_functional_verification_sdf_units import _DispatchSpy
 from test_functional_verification_verilog_top import _edit, _stage
 
-# Joined, split and clustered; then the corner the request itself names.
-_CORNER_ARGS = [["-Tmax"], ["-T", "max"], ["-vTmax"], ["-Ttyp"], ["-T", "typ"]]
+_CORNER_CASES = [
+    (["-Tmax"], "-Tmax"),
+    (["-T", "max"], "-T"),
+    (["-vTmax"], "-vTmax"),
+    (["-Ttyp"], "-Ttyp"),
+    (["-T", "typ"], "-T"),
+    (["-W", "all", "-Tmin"], "-Tmin"),
+]
+_CORNER_ARGS = [args for args, _ in _CORNER_CASES]
 
 
 @pytest.mark.parametrize("testbench", ["verilog_top", "module"])
-@pytest.mark.parametrize("build_args", _CORNER_ARGS)
-def test_sdf_refuses_a_delay_corner_in_build_args(tmp_path, build_args, testbench):
+@pytest.mark.parametrize("build_args,offending_entry", _CORNER_CASES)
+def test_sdf_refuses_a_delay_corner_in_build_args(
+    tmp_path, build_args, offending_entry, testbench
+):
     request = _stage(tmp_path, "request-sdf.json")  # options.sdf.corner: "typ"
     updates = {"options.build_args": build_args}
     if testbench == "module":
@@ -31,7 +40,7 @@ def test_sdf_refuses_a_delay_corner_in_build_args(tmp_path, build_args, testbenc
     with pytest.raises(fv.FunctionalVerificationError) as excinfo:
         fv.run_functional_verification(_edit(request, **updates))
     message = str(excinfo.value)
-    assert f"options.build_args entry {build_args[0]!r}" in message
+    assert f"options.build_args entry {offending_entry!r}" in message
     assert "set options.sdf.corner" in message
     assert not (tmp_path / ".klt").exists()  # refused before anything is written
 
@@ -65,7 +74,7 @@ def test_delay_corner_in_build_args_reaches_the_build_without_sdf(
         (["-s", "-T", "max"], None),  # the operand of -s, then a source file
         (["--", "-Tmax"], None),  # a source file after the option terminator
         (["-"], None),
-        (["tb.v", "-Tmax"], "-Tmax"),  # getopt permutes past a source file
+        (["tb.v", "-Tmax"], "-Tmax"),  # GNU getopt permutes past a source file
         (["-s", "and2", "-EiRSuvVTmin"], "-EiRSuvVTmin"),
         (["-ZTmax"], "-ZTmax"),  # an unknown letter cannot hide a corner
     ],
