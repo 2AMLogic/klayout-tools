@@ -274,6 +274,11 @@ def _print_text(report: dict) -> None:
     # Additive (issue #10244): only printed when --digital-in-place was given.
     _print_digital_in_place(report.get("digital_in_place"))
     print(f"status: {report['status']}")
+    # Issue #9443: run-level `warnings[]` qualify the status line, so they
+    # print directly under it -- a `not_checked` over passing rows is
+    # otherwise unexplained in the courtesy output.
+    for warning in report.get("warnings") or ():
+        print(f"warning: {warning}")
     print(
         f"corners: {report['corner_count']}  "
         f"rows: {len(report['delta'])}  "

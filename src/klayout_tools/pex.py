@@ -70,7 +70,7 @@ from .pex_digital_in_place import (
 from .pex_digital_in_place import validate_declaration as _digital_in_place_decl
 from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
-from .pex_model_mismatch import _model_mismatch
+from .pex_model_mismatch import _model_mismatch, _qualify_model_comparability
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -1818,9 +1818,10 @@ def run_pex(
     reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch``
     and ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
     measurement-command and extraction-only mode (neither reuses the testbench
-    ``X...`` line); ``model_mismatch``, ``instance_params_not_carried`` and
-    ``device_delta`` never change ``status``; ``backend_failure`` and
-    ``unfinished`` record an extracted leg that failed or lost shards.
+    ``X...`` line); ``instance_params_not_carried`` and ``device_delta`` never
+    change ``status``, and a ``model_set`` ``model_mismatch`` turns a passing
+    one into ``"not_checked"``; ``backend_failure`` and ``unfinished`` record
+    an extracted leg that failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
     whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
@@ -2461,7 +2462,11 @@ def run_pex(
     # Issue #2109: use the shared coverage decision table so a partial
     # comparison can never be reported as an unconditional pass, while real
     # failures and errors retain precedence over coverage qualification.
-    status = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
+    graded = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
+    # Issue #9443: two legs on different model sets cannot report a pass.
+    status, model_warnings = _qualify_model_comparability(
+        graded, model_mismatch, schematic_netlist_path, delta_rows=len(delta)
+    )
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -2516,7 +2521,7 @@ def run_pex(
             top=extract_report["top"],
             instance_count=digital_in_place_count,
             cards=digital_in_place_cards,
-            status=status,
+            status=graded,
             device_only_leg=device_only_leg,
             device_only_complete=device_only_benches == len(testbench_paths),
             parasitics=extract_report.get("parasitics") or {},
@@ -2582,16 +2587,11 @@ def run_pex(
         # `_pin_order_mismatch`); when it fires the extracted leg is skipped
         # exactly as for the two diagnostics above.
         "pin_order_mismatch": pin_order_mismatch,
-        # Additive field (issue #2402): `None` on every run whose reference
-        # (schematic) and extracted netlists instantiate the same device
-        # models/`.subckt`s the same number of times -- byte-identical to
-        # before this feature existed. Non-`None` names the divergence (e.g.
-        # a MOS voltage-flavour substitution the layout's lack of
-        # voltage-domain marker geometry silently produced) that makes this
-        # run's `delta[]` a comparison between two electrically unrelated
-        # netlists rather than a parasitic effect; unlike `pin_count_
-        # mismatch`/`flat_dut_mismatch`, it never skips the extracted-side
-        # simulation and never changes `status` -- see `_model_mismatch`.
+        # Additive field (issue #2402): `None` when the reference (schematic)
+        # and extracted netlists instantiate the same device models/`.subckt`s
+        # the same number of times. Non-`None` names the divergence (e.g. a
+        # MOS flavour substituted for want of voltage-domain markers); it
+        # never skips a leg, and `kind: "model_set"` qualifies `status` above.
         "model_mismatch": model_mismatch,
         # Additive field (issue #8196): per shared leaf model, the call-site
         # parameter names the reference sets and the extracted cards do not
@@ -2614,4 +2614,4 @@ def run_pex(
     result |= _device_only_result_fields(
         device_only_netlist_path, device_only_parity, repo_root=outputs_root
     )
-    return with_fidelity_warnings(result, deck_name)
+    return with_fidelity_warnings(result, deck_name, model_warnings)

@@ -1,4 +1,6 @@
-"""``klt pex``'s ``model_mismatch`` diagnostic (issue #2402).
+"""``klt pex``'s ``model_mismatch`` diagnostic (issue #2402) and the
+model-comparability qualification a ``model_set`` finding puts on a
+completed comparison (issue #9443).
 
 Moved verbatim out of ``pex.py`` when that module reached its file-size
 ratchet cap (issue #9409), the same no-behaviour-change factoring
@@ -55,13 +57,14 @@ def _model_mismatch(
     ``detail`` names this explicitly instead of asserting the two sides are
     electrically unrelated, since that claim is not reliable in this shape.
 
-    **Reported, not enforced.** Never changes `status`/grade -- the same
-    "surface it structurally and let the caller decide" precedent
-    :func:`_body_bias_report` established (issue #1983). A caller
-    deliberately comparing a schematic against a different flavour (e.g.
-    stress-testing at a different voltage domain) is a legitimate use that
-    should not be blocked; the point is only that the divergence must be
-    *visible* rather than silently folded into an ordinary, gradeable delta.
+    **Computed here, graded by** :func:`_qualify_model_comparability`. This
+    function only names the divergence and never skips a simulation leg. A
+    ``model_set`` finding then keeps a completed comparison from reporting a
+    passing aggregate (issue #9443, which reversed the "reported, not
+    enforced" rule this diagnostic shipped with); a ``count_only`` finding
+    stays a disclosure. A caller deliberately comparing a schematic against
+    a different flavour (e.g. stress-testing at a different voltage domain)
+    still gets every measurement row and ``delta[]``, under ``not_checked``.
 
     **A hierarchical extraction is expanded, not scanned** (issue #6559): the
     runset engine writes every circuit it produced, so the extracted side is
@@ -185,3 +188,83 @@ def _model_mismatch(
             )
         ),
     }
+
+
+def _qualify_model_comparability(
+    status: str,
+    model_mismatch: dict[str, Any] | None,
+    reference_netlist: str,
+    *,
+    delta_rows: int,
+) -> tuple[str, list[str]]:
+    """The ``status`` a completed comparison reports, and the run-level
+    ``warnings[]`` entries it adds, once model comparability is taken into
+    account (issue #9443).
+
+    ``status`` is the aggregate the measurements alone earned. It comes back
+    unchanged, with no warning, unless ``model_mismatch`` is a ``model_set``
+    finding (:func:`_model_mismatch`) on a report that carries ``delta[]``
+    rows: two legs that instantiate different device models are not
+    established as the same circuit, so their ``delta[]`` is not established
+    as a parasitic comparison either, and a reader has to be told that
+    without opening the diagnostic block.
+
+    In that case one warning is returned, and a ``status`` that no
+    measurement failure or error produced becomes ``"not_checked"`` (CLI
+    exit 4): ``"pass"``, and ``"pass_partial"`` beside a skipped testbench.
+    ``"fail"`` and ``"error"`` are real measurement outcomes and keep
+    precedence. Nothing else is touched: the rows, ``delta[]``, ``coverage``
+    and the row counts still describe what was measured.
+
+    A ``count_only`` finding (the same models, a different instance count)
+    does not qualify the run. Neither does a report with no ``delta[]``
+    rows, which is already ``"not_checked"``: ``--extract-only`` with a
+    reference keeps reporting the diagnostic alone.
+
+    A hierarchical reference (:func:`_reference_is_hierarchical`) can produce
+    a ``model_set`` finding from representation alone. That is inconclusive
+    rather than a proven difference, so it is qualified the same way and the
+    warning names ``--flatten-schematic``: ``reference_netlist`` is the
+    schematic netlist the comparison used, already flattened when that flag
+    was given, so a matching flattened rerun has no finding to qualify.
+    """
+    if not delta_rows or model_mismatch is None:
+        return status, []
+    if model_mismatch["kind"] != "model_set":
+        return status, []
+    if status in ("fail", "error"):
+        qualified = status
+        grade = f"`status` keeps its measurement grade (`{status}`). "
+    else:
+        qualified = "not_checked"
+        grade = (
+            "`status` is `not_checked` (exit 4)"
+            + ("" if status == qualified else f" rather than `{status}`")
+            + "; the measurement rows, `delta[]` and `coverage` are unchanged. "
+        )
+    only = "; ".join(
+        f"only in the {side} netlist: {', '.join(model_mismatch[key])}"
+        for side, key in (
+            ("reference", "reference_only"),
+            ("extracted", "extracted_only"),
+        )
+        if model_mismatch[key]
+    )
+    hierarchical = _reference_is_hierarchical(_read_text(reference_netlist) or "")
+    warning = (
+        "model comparability is not established: `model_mismatch` "
+        '(`kind: "model_set"`) names device models/`.subckt`s only one side '
+        f"instantiates ({only}), so `delta[]` is not established as a "
+        "parasitic comparison -- a row may compare two different devices. "
+        + grade
+        + (
+            "The reference netlist is hierarchical, so this can be a "
+            "hierarchy-representation artifact rather than a different device: "
+            "re-run with `--flatten-schematic`, and a run whose flattened model "
+            "sets match is graded on its measurements. "
+            if hierarchical
+            else ""
+        )
+        + "See `model_mismatch.detail`."
+    )
+    return qualified, [warning]
