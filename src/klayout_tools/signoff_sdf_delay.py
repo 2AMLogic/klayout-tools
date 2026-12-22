@@ -92,6 +92,27 @@ def _is_sdf_annotated(envelope: dict[str, Any]) -> bool:
     return _sdf_metadata(envelope).get("annotated") is True
 
 
+def _is_post_layout_evidence(kind: str, envelope: dict[str, Any]) -> bool:
+    """Whether a passing, accepted-kind citation actually proves a
+    **post-layout** run, for the items that require one
+    (``signoff._ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE``, issue #1959).
+
+    - ``"functional-verification"``: only when the regression ran with
+      back-annotated SDF timing (:func:`_is_sdf_annotated`) -- an
+      unannotated run is the pre-layout zero-delay simulation item 7
+      excludes. Whether the annotation *dropped* SDF delay is graded only by
+      the entry-level ``require_sdf_delay_complete`` opt-in (issue #9512).
+    - Every other kind: ``True``. ``"pex"`` re-simulates an extracted
+      netlist by construction, so a passing `klt pex` report is post-layout
+      evidence definitionally; kinds an item does not accept at all never
+      reach this check (see :func:`_grade_evidence`), so they are not this
+      function's problem to reject.
+    """
+    if kind == "functional-verification":
+        return _is_sdf_annotated(envelope)
+    return True
+
+
 def _dropped(envelope: Mapping[str, Any]) -> Any:
     """``environment.sdf.dropped``, or :data:`_MISSING` when no such member
     exists on the ``environment`` -> ``sdf`` object chain."""
