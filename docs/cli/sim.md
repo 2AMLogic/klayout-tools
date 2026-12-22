@@ -54,13 +54,15 @@ this document (and the code) win.
   from `fleet[]`; only the `job_ids` and `runner_compatibility` roll-ups sit at
   the top level (see "Fleet sharding" below). An explicit cap
   is honored even when a shard's serial upper bound exceeds the ceiling (a
-  stderr warning says so). A `decks` request splits the same way (issue #5378):
+  stderr warning says so). For a `decks` request the cap produces
   `ceil(len(decks)/N)` balanced contiguous slices, one batch job each, merged
   into one report in request order, with a shard map (`batch-shards.json`,
   plus `deck_slices[]`) written to the artifacts dir and
   `environment.remote.{split,shard_count,shard_map,shards[]}` in the report
   (`shard_map` repo-relative when the map lies inside a git repo, absolute
-  otherwise, like every `shard_map` emission).
+  otherwise, like every `shard_map` emission). Every deck slice must fit the
+  ceiling. Without an explicit cap, `batch.job_ceiling_check: "split"` sizes
+  the slices from their deck timeouts.
   A list that already fits submits one job and writes no shard map.
   `--submit-only` on a split deck list takes the
   [sharded form](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351)
@@ -5312,7 +5314,7 @@ worker/fleet-spec change outside this repository.
 
 ### Deck-list jobs and the fleet's whole-job ceiling (issue #8243)
 
-A deck list on `batch` is **one job**, and before any S3 write it gets the same
+A deck list on `batch` defaults to **one job**, and before any S3 write it gets the same
 whole-job-ceiling assessment a corner request does (see "Three budgets, and the
 fleet's whole-job ceiling") — the one `--batch-set` already ran for a deck-list
 member: `unit_count: 1`, bound = `sum(decks[].timeout_s)` + 120 s (a fully
@@ -5325,10 +5327,24 @@ report as `environment.remote.job_ceiling` — the synthesized
 `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout` reports
 included, where the caller most needs to see the bound — and the
 `--submit-only` payload as `job_ceiling`. `--attach` only collects, so it
-assesses nothing, exactly as on the corner path. `--dry-run` refuses what the
-submit refuses (its report carries no `job_ceiling`). A list split by
-`batch.max_units_per_job` assesses every slice the same way before the first
-upload, so one over-ceiling slice refuses the whole split.
+assesses nothing, exactly as on the corner path.
+
+Both splitting modes keep the decks in request order.
+
+- `batch.max_units_per_job` or `--max-units-per-job N` sets a count cap.
+  The client divides the list into `ceil(len(decks) / N)` balanced jobs.
+- With `batch.job_ceiling_check: "split"` and no cap, the client uses the
+  fewest balanced contiguous slices whose bounds all fit. A list that fits
+  stays one job. For example, decks with timeouts of 400, 800, 1500, 1500,
+  1500 and 1500 seconds split at a 7200-second ceiling into two jobs of
+  three decks, with bounds of 2820 and 4620 seconds.
+
+`--dry-run`, the `--batch-set` preflight, blocking submission and
+`--submit-only` check each planned slice before the first upload.
+An over-ceiling slice refuses the split, including a single deck whose
+timeout plus startup overhead exceeds the ceiling. A stated
+`batch.job_timeout_s` applies to every slice. The dry-run report keeps its
+usual `status: "valid"` on success and omits `job_ceiling`.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and
