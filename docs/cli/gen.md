@@ -1008,18 +1008,17 @@ it is of the ring, and still reports `comp.tap_distance.*`. With
 the other families draw no pads and are byte-for-byte unchanged.
 
 **Migration: `TAP_PAD<k>` and custom routing clients (issue #10315).**
-`TAP_PAD<k>` is a *reporting* addition (klt `v0.8.0`, issue #4143): the
-generator drew these pads before (issue #3648) without reporting them, and
-the pad geometry did not change when the ports appeared. Each entry is a
-body-tap **obstacle**, never a signal pin and never a place a route may
-pass through: `x_um`/`y_um` is the pad centre and `width_um` its side on
-the local-metal layer -- exactly the pad's own Metal1 (`34/0`) connected
-component. A client that found the taps by inference instead ("every Metal1
-connected component of the cell that contains no reported port is a tap
-pad", e.g. `klt components` minus the `ports[]` points) silently loses its
-obstacle set once the ports are reported: each pad's component now contains
-a port, so it is treated as claimed and dropped. The failure is a short,
-not an open -- a route that crosses a tap pad lands on the cell's own
+klt `v0.8.0` was the first release to draw these body-tap pads and report
+them as `TAP_PAD<k>` ports. Only pre-release `main` builds between #3648
+(which added the pads) and #4143 (which reported them) drew pads without
+port entries. The reporting change itself left the geometry unchanged.
+
+Each entry marks a body-tap **obstacle**. On Metal1 (`34/0`), the pad is a
+square centred at `x_um`/`y_um` with side `width_um`. On output from those
+intermediate builds, clients could recover the pads by treating every
+Metal1 component containing no reported port as an obstacle. With the
+`TAP_PAD<k>` entries present, that rule drops every pad from the obstacle
+set. A route crossing a pad shorts its signal to the cell's own
 substrate/well tie, so `klt extract` joins that signal net onto the supply
 rail's net (`merged_net_labels[]` names the group, e.g.
 `GND_DRV|x2_n4|x3_lockout`, `pin_count` drops below the label count, and
@@ -1050,9 +1049,10 @@ def tap_pad_boxes(report):
 
 *Keeping the inference: classify signal ports separately.* Exclude the
 `TAP_PAD` prefix from the port points that claim a component, so an explicit
-tap-pad entry no longer removes its own pad from the obstacle set. This form
-also reads a report from before `v0.8.0` (no `TAP_PAD<k>` entries) exactly
-as the old code did:
+tap-pad entry no longer removes its own pad from the obstacle set. The
+same filter works with the intermediate builds' reports, which lack tap-pad
+entries. If the cell has dummies and `dummy_ports` is false, this rule
+also keeps their unported source/drain metal as obstacles.
 
 ```python
 signal_ports = [
@@ -1062,10 +1062,12 @@ signal_ports = [
 ]
 ```
 
-Either way, check the migrated client with `klt extract` on its output:
-`pin_count` equals the number of labelled nets, `merged_net_labels` is
-`[]`, and no `* pin` line carries a `|`. `diff_pair` reports the same
-ports on `gf180mcu`, so the same two forms apply to it. (`klt
+Run `klt extract` on the migrated client's output. Check that `pin_count`
+equals the expected number of distinct labelled nets and `merged_net_labels`
+is `[]`. In the extracted SPICE, each `* pin` comment should name a single
+label with no comma. A short between `SIG` and `VSS` appears as
+`* pin SIG,VSS` in the comments and as a `SIG|VSS` pin on the `.SUBCKT` line.
+`diff_pair` reports the same ports on `gf180mcu`, so both forms apply to it. (`klt
 layout-plan execute` needs none of this: it binds a group's bulk net to its
 own first `TAP_PAD<k>` pad itself -- see
 [`layout-plan-execute.md`](layout-plan-execute.md).)
