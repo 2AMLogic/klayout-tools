@@ -122,13 +122,14 @@ def test_res_head_len_resolved_from_pdk_table():
     assert _res_head_len_um("sky130", "high", metal_level=1) == 0.0
 
 
-def test_res_head_len_leaves_generic_and_gf180mcu_geometry_unchanged(
-    tmp_path, both_pdk_root
-):
+def test_res_head_len_uses_generic_and_gf180mcu_clearances(tmp_path, both_pdk_root):
     """Issue #5704 control: families/flavours outside the head-length table
-    draw exactly the pre-#5704 geometry -- a generic sky130 head stays
-    0.42um (0.22 + 2 x 0.1) and a gf180mcu ``1k`` head stays 0.52um (0.22 +
-    2 x 0.15 SAB clearance), ports at the same head centres as before."""
+    use their own clearances -- a generic sky130 head stays
+    0.42um (0.22 + 2 x 0.1) and a gf180mcu ``generic`` head is 0.66um
+    (0.22 + 2 x 0.22 PRES.7 SAB clearance, issue #10168), with ports at
+    the head centres. The gf180mcu high-sheet ``1k`` head is 0.86um since
+    #10214, by its own HRES.8 clearance (see
+    ``tests/test_gen_res_array_gf180mcu_hres.py``)."""
     output = tmp_path / "generic.gds"
     report = generate(
         {
@@ -161,7 +162,7 @@ def test_res_head_len_leaves_generic_and_gf180mcu_geometry_unchanged(
                 "width_um": 1.0,
                 "num": 1,
                 "dummy": 0,
-                "flavor": "1k",
+                "flavor": "generic",
             },
             "options": {"output": str(gf_output)},
         }
@@ -169,5 +170,5 @@ def test_res_head_len_leaves_generic_and_gf180mcu_geometry_unchanged(
     contacts, _ = _drawn_boxes_dbu(gf_output, _GF180_CONTACT_LAYER)
     assert {(c.width(), c.height()) for c in contacts} == {(220, 220)}
     assert sorted(p["x_um"] for p in gf_report["ports"]) == pytest.approx(
-        [0.52 / 2, 2.0 + 2 * 0.52 - 0.52 / 2]
+        [0.66 / 2, 2.0 + 2 * 0.66 - 0.66 / 2]
     )
