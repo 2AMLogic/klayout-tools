@@ -88,7 +88,6 @@ from . import (
     ngspice_build,
     remote_transport,
     sim_batch,
-    sim_batch_plan,
     sim_deck_expand,
     sim_decks_launch,
     sim_decks_staging,
@@ -843,12 +842,12 @@ def run_deck_unit(
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
     for anything the *engine* did -- only evidence, statuses, and
-    diagnostics.
+    diagnostics. Raises ``SimError`` if the unit directory cannot be created.
     """
     from .sim import _probe_engine_version
 
     shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir, exist_ok=True)
+    ensure_outdir(unit_dir)
     for relative in unit.get("outputs", ()):
         parent = os.path.dirname(os.path.join(unit_dir, relative))
         if parent:
@@ -1630,16 +1629,15 @@ def _deck_dry_run_report(
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
-    spec = None
     prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, spec, _ = sim_decks_batch._prepare_decks_batch(
+                config, *_rest = sim_decks_batch._prepare_decks_batch(
                     request, staged, worker_request, dry_run=True
                 )
-                prelaunch_fields = sim_batch_plan.prelaunch_diagnostics_field(config)
+                prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     report: dict[str, Any] = {
@@ -1663,8 +1661,6 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
-    if spec is not None and spec.max_launch_attempts is not None:
-        report["batch"] = {"max_launch_attempts": spec.max_launch_attempts}
     return report | prelaunch_fields
 
 

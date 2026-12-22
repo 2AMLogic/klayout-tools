@@ -1,11 +1,15 @@
-"""An ``lvs`` citation of T1 item 4 is refused when its layout drifted (#9705).
+"""An ``lvs`` citation is refused when its layout drifted (#9705, #10212).
 
 ``klt lvs`` records the layout netlist it compared (``layout.path`` plus the
 ``provenance.input.content_hash`` / ``environment.layout_sha256`` digests), and
 ``klt signoff`` re-hashes that file into ``citation.input_verified``. Before
-this change a layout that no longer matched (``input_verified: false``) was
+#9705 a layout that no longer matched (``input_verified: false``) was
 published inside the very citation the grader approved: item 4 stayed ``met``
-for a compare of a *different* layout against the reference.
+for a compare of a *different* layout against the reference. Before #10212
+that refusal was matched to the ``(lvs, item 4)`` pair alone, so the same
+report cited for item 2 -- which accepts any passing native envelope -- stayed
+``met`` the same way. The refusal now follows the report kind on every item
+that accepts it, and an item that rejects the kind keeps ``wrong_kind``.
 
 The cases use the checked-in ``examples/signoff`` report, copied into a real
 git checkout and graded from a different working directory -- the harness the
@@ -50,8 +54,9 @@ def _checkout(tmp_path: Path) -> Path:
     return repo
 
 
-def _grade(repo: Path, evidence, monkeypatch, tmp_path: Path) -> dict:
-    """Item 4 as graded from outside the checkout (absolute citation paths)."""
+def _grade(repo: Path, evidence, monkeypatch, tmp_path: Path, item_id: int = 4) -> dict:
+    """The item as graded from outside the checkout (absolute citation
+    paths); item 4, or another item an ``lvs`` report is cited for."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(exist_ok=True)
     monkeypatch.chdir(elsewhere)
@@ -60,9 +65,9 @@ def _grade(repo: Path, evidence, monkeypatch, tmp_path: Path) -> dict:
     else:
         cited = str(repo / evidence)
     report = build_tier_report(
-        {"block": "demo", "kind": "analog", "evidence": {"4": cited}}
+        {"block": "demo", "kind": "analog", "evidence": {str(item_id): cited}}
     )
-    return next(item for item in report["items"] if item["id"] == 4)
+    return next(item for item in report["items"] if item["id"] == item_id)
 
 
 def _edit(repo: Path, path: str) -> None:
@@ -83,6 +88,52 @@ def test_layout_edited_after_the_compare_is_stale_evidence(tmp_path, monkeypatch
     _edit(repo, LAYOUT)
     item = _grade(repo, REPORT, monkeypatch, tmp_path)
     assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
+    assert item["citation"] is None
+
+
+def test_item_2_lvs_citation_on_its_current_layout_is_met_and_verified(
+    tmp_path, monkeypatch
+):
+    """Item 2 names no evidence of its own, so it accepts the same passing
+    ``lvs`` report item 4 cites (#10212)."""
+    repo = _checkout(tmp_path)
+    item = _grade(repo, REPORT, monkeypatch, tmp_path, item_id=2)
+    assert (item["status"], item["reason"]) == ("met", None)
+    assert item["citation"]["input_verified"] is True
+
+
+def test_item_2_lvs_citation_on_a_drifted_layout_is_stale_evidence(
+    tmp_path, monkeypatch
+):
+    """The refusal follows the report kind, not the ``(kind, item)`` pair
+    (#10212): the grader's own re-hash says the compare ran on a netlist
+    that is no longer in the tree, on item 2 as on item 4."""
+    repo = _checkout(tmp_path)
+    _edit(repo, LAYOUT)
+    item = _grade(repo, REPORT, monkeypatch, tmp_path, item_id=2)
+    assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
+    assert item["citation"] is None
+    assert "detail" not in item
+
+
+def test_item_2_missing_lvs_layout_keeps_its_grade(tmp_path, monkeypatch):
+    repo = _checkout(tmp_path)
+    (repo / LAYOUT).unlink()
+    item = _grade(repo, REPORT, monkeypatch, tmp_path, item_id=2)
+    assert (item["status"], item["reason"]) == ("met", None)
+    assert item["citation"]["input_verified"] is None
+
+
+def test_a_wrong_kind_lvs_citation_keeps_wrong_kind_when_its_layout_drifts(
+    tmp_path, monkeypatch
+):
+    """Item 3 requires a ``drc`` report. The kind gate outranks the layout
+    refusal (#10212): the citation says "cite a different artifact", never a
+    defect in the artifact that was cited."""
+    repo = _checkout(tmp_path)
+    _edit(repo, LAYOUT)
+    item = _grade(repo, REPORT, monkeypatch, tmp_path, item_id=3)
+    assert (item["status"], item["reason"]) == ("unmet", "wrong_kind")
     assert item["citation"] is None
 
 

@@ -2023,8 +2023,9 @@ The first box is the substrate below the row's well, across the parent's
 width; the other two reach from it around the right end of the row's well
 and back over the top, so the strip joins the body that holds the tap. Boxes
 union, as `tap_boxes` does, so the three are one asserted polygon. The row
-run reports `erc_status: "clean"` (exit `4` without `--pdk`; the runs above
-exit `3`) with:
+run reports `erc_status: "clean"` (exit `4`: `ROW` draws no gate, so antenna
+coverage records `no_gates` and nothing is graded, with or without `--pdk` or
+spec `antenna_limits`; the runs above exit `3`) with:
 
 - no `erc_findings`, and `matched_islands: 1` for both `VDD` and `VSS` —
   the per-cell supply-island check is intact;
@@ -3068,9 +3069,17 @@ tie is *skipped* (`degenerate_tap_declaration`) and `erc_status` reads
 | (c) a cell's rail labelled `VSS` but drawn continuous with `VDD` | `violations` | `erc.supply_short` (`net`/`other_net` = the two names), when both are declared `kind: "supply"` |
 | (d) a well with no tap | `violations` | `erc.missing_tie`, "no 'nwell_tie' tap contact drawn" (a tap not reaching `VDD` reports "not connected to declared net") |
 
-Gate on `erc_status`, not the exit code: the CLI exits `3` on any of (b)–(d)
-but `4` on a clean run without `--pdk` (the antenna half is `not_checked`; see
-"Exit codes").
+Use `erc_status` to gate rail continuity and well ties. Case (a) has no gate
+geometry and no connectivity findings. It reports `erc_status: "clean"`,
+but antenna coverage records `no_gates` and the CLI returns
+`status: "not_checked"` (exit `4`) even with a `li1` spec limit or
+`--pdk sky130`. Each of (b)–(d) has a connectivity finding and exits `3`.
+
+For example, consider a layout with one connected gate, no ERC findings,
+and several requested metal levels. If its spec supplies an `antenna_limits`
+entry for `met1` alone, a run without `--pdk` grades just that level. A
+passing `met1` ratio gives `clean_partial` (exit `0`). Exceeding its limit
+gives `violations` (exit `3`).
 
 **What this does not see** — do not read a clean row as proof of continuity:
 
@@ -3098,15 +3107,23 @@ level's own role `name`:
 
 - **`verdict: "pass"`** — `antenna_ratio <= antenna_ratio_max`.
 - **`verdict: "violate"`** — `antenna_ratio > antenna_ratio_max`.
-- **`verdict: "unchecked"`** — no PDK limit was available for this level,
-  either because `--pdk` was omitted (every level comes back `"unchecked"`
-  in that case — `antenna_ratio` is still reported, just with nothing to
-  compare it against) or because this role's `name` does not match any
-  role the selected PDK's table defines (see "Sky130 antenna-ratio
-  limits" below for the exact names it recognises). A `--findings-only`
-  run (issue #2219) is likewise `"unchecked"` everywhere, and there
-  `antenna_ratio` is `null` as well — the accumulation it would be derived
-  from was never performed. See "Findings-only runs" below.
+- **`verdict: "unchecked"`** — no limit was available for this level, so
+  `antenna_ratio` is still reported, just with nothing to compare it
+  against. The limit comes from the spec's `antenna_limits` entry for
+  this level's layer (issue #4090, see "Caller-supplied antenna limits"
+  below), else from the `--pdk` table, so the level is `"unchecked"` when
+  neither supplies one: `--pdk` omitted leaves every level `"unchecked"`
+  only when the spec carries no `antenna_limits` entry (a spec entry
+  grades its layer with no `--pdk` at all), and a role whose `name`
+  matches nothing the selected PDK's table defines (see "Sky130
+  antenna-ratio limits" below for the exact names it recognises) stays
+  `"unchecked"` unless a spec entry supplies its limit. A
+  `--findings-only` run (issue #2219) is `"unchecked"` everywhere
+  whatever limits exist, and there `antenna_ratio` is `null` as well —
+  the accumulation it would be derived from was never performed. See
+  "Findings-only runs" below. An exempt declared-supply gate (issue
+  #9453) has that same shape at every level — see "Declared-supply gate
+  nets are exempt" below.
 
 **The gate role itself (`stackup[0]`) is always `"unchecked"`.** Without
 `active_layer`, its `antenna_ratio` is trivially `1.0`
@@ -3143,11 +3160,14 @@ here):
   against a limit, and none violated. Reserved for a spec whose `stackup`
   declares only roles the selected PDK's table covers (or when every
   declared role's antenna ratio is otherwise fully graded).
-- **`antenna_verdict: "unchecked"`** — no graded level was ever compared
-  against a limit at all (e.g. `--pdk` was omitted, so every level
-  including the graded ones comes back `"unchecked"`, or `--findings-only`
-  skipped the accumulation outright). Also the verdict of an exempt
-  declared-supply gate — see below.
+- **`antenna_verdict: "unchecked"`** — no non-gate level of this gate was
+  ever compared against a limit at all: neither a `--pdk` table nor a
+  spec `antenna_limits` entry (issue #4090) gives any of its roles a
+  limit — e.g. `--pdk` omitted *and* no applicable spec entry, when
+  every level comes back `"unchecked"` (a spec entry alone is enough to
+  grade its level and move the verdict to `pass`, `pass_partial` or
+  `violate`) — or `--findings-only` skipped the accumulation outright.
+  Also the verdict of an exempt declared-supply gate — see below.
 
 ### Declared-supply gate nets are exempt (issue #9453)
 
@@ -3182,7 +3202,9 @@ For an exempt gate, `gates[]` keeps the entry — it is still a gate, and
   `supply_net`, `count` = the gate's `levels[]` length. **Inapplicable, not
   skipped**: no requested antenna work failed to run, so an exemption never
   turns `clean` into `clean_partial`; a run in which *every* gate is exempt
-  reports `not_checked` (exit 4) with `nothing_checked_reasons: ["supply_net"]`.
+  grades no antenna level, so it reports `not_checked` (exit 4) with
+  `nothing_checked_reasons: ["supply_net"]` only when `erc_findings` is empty
+  — any finding gives `violations` (exit 3) instead.
 
 The exemption needs no `--pdk` — it is a property of the net, not of the
 limit table — and `--findings-only` reports are unchanged, since nothing is
@@ -3546,7 +3568,7 @@ issue #2179 each carries its own roll-up:
 
 | Field | Question it answers | Needs a PDK antenna table? |
 | ----- | ------------------- | -------------------------- |
-| `status` | Both signals together: did every *graded* antenna level pass **and** are there no `erc_findings`? | Yes — it is `not_checked` when no level could be graded |
+| `status` | Did any antenna level violate its limit or any connectivity check report a finding? If neither did, how much antenna work was graded? | No. A spec `antenna_limits` entry can supply a level's limit. Zero graded levels and an empty `erc_findings` give `not_checked`. |
 | `erc_status` | The `erc_findings` rules alone: `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.supply_short`, `erc.expected_short_missing`, `erc.unlabelled_conductor`, `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.floating_gate`, `erc.missing_tie`, `erc.supply_domain` (issue #8931) | No |
 
 The distinction is not academic. `--pdk` resolves against a limit table
@@ -3554,15 +3576,17 @@ The distinction is not academic. `--pdk` resolves against a limit table
 antenna-ratio limits", "SG13G2 antenna-ratio limits" and "gf180mcu
 antenna-ratio limits" above); any other PDK
 name is an exit-1 error, so a design on another PDK is run
-with `--pdk` omitted. Every level then comes back `verdict: "unchecked"`,
-the antenna scope's checked work is known-zero, and the
-[common rollup rule](../coverage-contract.md) correctly refuses to call that
-a pass: `status: "not_checked"`, exit `4` — **for every layout on that PDK,
-no matter what the design does**.
+with `--pdk` omitted. Its spec can still supply `antenna_limits` for
+individual layers (see "Caller-supplied antenna limits" above).
+Under the [common rollup rule](../coverage-contract.md), any antenna
+violation or `erc_findings` entry gives `status: "violations"` (exit `3`).
+If nothing was graded and there are no findings, the run reports
+`not_checked` (exit `4`). A finding-free run in which at least one level
+was graded and all graded levels passed exits `0` with `clean` for full
+antenna coverage or `clean_partial` if some requested work was skipped.
 
-That is the right answer for the antenna question. It says nothing about the
-connectivity rules, which are purely geometric/connectivity, need no `--pdk`
-whatsoever, and run to completion on any PDK. `erc_status` is their verdict:
+The connectivity rules run on any PDK using the layout and spec.
+`erc_status` gives their verdict:
 
 - **`erc_status: "clean"`** — every connectivity rule that ran passed
   (`erc_finding_count == 0`).
@@ -3607,7 +3631,8 @@ whatsoever, and run to completion on any PDK. `erc_status` is their verdict:
 **Which one to gate on.** Gate a connectivity/structural-supply CI check on
 `erc_status`; gate an antenna check on `status`. Do not derive either from
 the exit code on a PDK without a limit table — the exit code follows
-`status`, so it is permanently `4` there. And do not re-derive the
+`status`, so without spec `antenna_limits` it is `4` there for every layout
+that has no findings, and `3` once there is one. And do not re-derive the
 connectivity verdict from `erc_finding_count` by hand: `erc_status` is that
 roll-up, computed once, so every caller reads the same rule.
 
@@ -3640,9 +3665,10 @@ A caller who only wants the `erc_findings` half pays all of it for nothing.
 The structural supply read that
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11
 grades — `nets[]` island/short checks plus `ties[]` — never reads an
-accumulated area, and without a `--pdk` limit table the accumulation grades
-nothing either: every level comes back `"unchecked"` and `status` is
-`not_checked` regardless. `--findings-only` skips the walk:
+accumulated area, and without a `--pdk` limit table or a spec
+`antenna_limits` entry the accumulation grades nothing either: every level
+comes back `"unchecked"` and `status` is `not_checked` unless an
+`erc_findings` entry makes it `violations`. `--findings-only` skips the walk:
 
 ```bash
 klt erc routed.gds supply.erc.json --findings-only --format json
@@ -3674,20 +3700,23 @@ did not run:
 - Every non-gate level lands in `coverage.skipped` with reason
   `findings_only`, so the envelope names which antenna work was declined
   and why.
-- `status` is `"not_checked"` and the exit code `4` — exactly the antenna
-  answer a `--pdk`-less run already gives, not a new token. Gate on
-  `erc_status`, as any `--pdk`-less run already must (see "Two verdicts"
+- `status` is `"not_checked"` and the exit code `4` when there are no
+  `erc_findings` — exactly the antenna answer a run with neither `--pdk` nor
+  a spec `antenna_limits` entry already gives, not a new token. Any finding
+  outranks it: `status` is then `"violations"` and the exit code `3`, exactly
+  as in a full run. A connectivity-only caller still gates on `erc_status`,
+  as on any run whose antenna levels went ungraded (see "Two verdicts"
   above).
 - The top-level `findings_only` field is `true`, so a reader that finds a
   `null` accumulation can tell "this run declined to measure it" from a
   malformed report without inferring it from `coverage`.
 
-**`--findings-only` and `--pdk` are mutually exclusive.** Passing both is a
-contradiction — a limit table with nothing to grade — and is a clean exit-1
-error rather than a silently ungraded antenna half returned to a caller who
-asked for one. (If a wrapper always passes `--pdk`, drop it for the
-findings-only invocation; that invocation's antenna answer was `not_checked`
-either way.)
+**`--findings-only` and `--pdk` are mutually exclusive.** Passing both
+exits `1`. Wrappers should omit `--pdk` on findings-only runs.
+`--findings-only` skips antenna accumulation and grading even when the
+spec supplies `antenna_limits`. A connectivity finding still gives
+`violations` (exit `3`), and an empty `erc_findings` gives `not_checked`
+(exit `4`).
 
 The flag is **opt-in and inert by default**: an invocation that does not
 pass it produces exactly the report it always did, `findings_only: false`
@@ -4312,12 +4341,15 @@ success token, and `klt signoff` grades it accordingly (see
 Existing per-gate `pass_partial` (`gates[].antenna_verdict`, #1997) verdicts
 are retained unchanged; this paragraph is about the top-level `status` only.
 
-`erc_status` is derived the same way, from `erc_coverage` and
-`erc_finding_count` alone — an antenna violation is not a `failed` input to
-it (#2179). Because the two scopes are rolled up separately, a run on a PDK
-with no antenna-ratio table reports `status: "not_checked"` (nothing was
-graded, and nothing could be) alongside a real `erc_status: "clean"` /
-`"violations"`, instead of collapsing both answers into one unusable one.
+`erc_status` uses the same rule with `erc_coverage` and `erc_finding_count`
+alone (#2179). For example, a floating gate puts `erc.floating_gate` in
+`erc_findings`, so both statuses are `violations` (exit `3`), even if every
+level graded against spec `antenna_limits` passed. An antenna violation
+alone can give `status: "violations"` alongside `erc_status: "clean"`.
+With no findings or violations, `status` is `not_checked` (exit `4`) if
+zero levels were graded. If at least one passed, that run exits `0` with
+`clean` or `clean_partial` according to antenna coverage, including when the
+spec supplied the limits without `--pdk`.
 
 Completed refusal/failure reports remain on stdout; actual invocation errors
 retain exit 1 and the stderr error envelope.
@@ -4343,19 +4375,35 @@ or one that is not valid JSON is a clean exit-1 error, never a traceback.
 compares them with `provenance.input.content_hash` and
 `provenance.spec.content_hash` (plus `provenance.deck.content_hash` when the
 run used `--deck`), with no ERC engine run. A report that recorded no hash is
-`drifted`, never a false pass. Relative echoed paths resolve against the
-current working directory; an echoed path that names no file carries an
-`input_not_found` block on its `checks[]` entry, the shared diagnostic `klt
-drc --check` and `klt lvs --check` attach: five keys (`path`, `resolved`,
-`found_relative_to_report`, `resolved_against`, `hint`), exactly `klt drc
---check`'s set. (`klt lvs --check`'s three entries add a sixth,
-`resolved_repo_root`, which ERC does not emit.) Because `--check` is
-mutually exclusive with the positional inputs, `klt erc` offers no
-input-override flag, so the `hint` names only the report's directory to run
-`--check` from -- no "or pass …" clause, as for `klt lvs --check`'s runset
-deck and unlike its layout and reference or `klt drc --check`'s input. The
-deck line (`provenance.deck.content_hash`, `--deck` runs) carries no such
-block; it resolves packaged decks by name.
+`drifted`, never a false pass. The two echoes resolve against different
+roots (issue #10218): the `spec` path as given on the command line, a
+relative one against the current working directory; the `file` envelope
+against the checkout containing the *report* -- a `scope: "repo"` path is
+joined to the git root found from the report's own directory. A report that
+printed `status: "match"` where it was produced therefore reads `drifted`
+once it is fetched into a scratch directory or checked from another cwd.
+An echoed path that names no file carries an `input_not_found` block on its
+`checks[]` entry, the shared diagnostic `klt drc --check` and `klt lvs
+--check` attach: five keys (`path`, `resolved`, `found_relative_to_report`,
+`resolved_against`, `hint`), exactly `klt drc --check`'s set. (`klt lvs
+--check`'s three entries add a sixth, `resolved_repo_root`, which ERC does
+not emit.) Because `--check` is mutually exclusive with the positional
+inputs, `klt erc` offers no input-override flag, so the `hint`'s remedy names
+only the report's directory to run `--check` from -- no "or pass …" clause,
+as for `klt lvs --check`'s runset deck and unlike its layout and reference
+or `klt drc --check`'s input. With the input beside the report the remedy is
+followed by both roots. The `hint` is `null` for an absolute path that is
+not beside the report, and for a repo-scoped `file` whose checkout exists
+but does not hold the recorded file (`path` and `resolved` are then the
+absolute path looked for under it). A repo-scoped `file` whose report sits
+outside every checkout resolves to no path at all; that line is diagnosed
+too (`resolved` is the recorded path, `resolved_against` is `null`) with a
+hint to run `--check` on a report kept inside the checkout, rather than
+left as a bare `actual: null` that reads as drift. The deck line
+(`provenance.deck.content_hash`, `--deck` runs) carries no such block; it
+resolves packaged decks by name. `--format text` prints each as `actual:
+None (input not found: <path>)`, followed by a `note:` line saying where the
+file is when it sits beside the report and otherwise giving the hint, if any.
 
 ```json
 {
@@ -4448,11 +4496,11 @@ or unreadable spec, or a conflicting flag; `2` usage error.
 
 | Exit code | Meaning                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------ |
-| `0` | `status: "clean"` (at least one antenna level was graded, with no antenna or connectivity finding) or `status: "clean_partial"` (every graded level passed, but some requested antenna work was skipped — #2115). |
+| `0` | At least one antenna level was graded against a PDK or spec limit, all graded levels passed, and there are no `erc_findings`. Full antenna coverage gives `status: "clean"`. A run that skipped some requested antenna work gives `status: "clean_partial"` (#2115). |
 | `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `stackup`/`vias`/`nets`/`ties` declaration, an unrecognised `--pdk` name, `--findings-only` together with `--pdk`, an ambiguous top cell (pass `--top`), or no gate net (no gate-role geometry overlapping `active_layer`, after `--deck` carve-outs, or a wrong gate-poly layer number) **and** no `nets[]`/`ties[]` declared to check instead. A passive-only cell that does declare `nets[]`/`ties[]` is not an error (issue #2896). |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                                    |
 | `3` | Antenna or connectivity violations. |
-| `4` | No actual antenna checks; `status: "not_checked"` — including every `--findings-only` run, which skips them by request. |
+| `4` | `status: "not_checked"` means zero antenna levels were graded and there are no `erc_findings`. Examples include a layout with no applicable PDK or spec limits, a passive row with no gates, and a `--findings-only` run, each with no findings. |
 
 **Gate on `status`, not the exit code.** These codes are additive — a
 future release may add a new one above `4` — and the exit code is only a
@@ -4460,15 +4508,16 @@ shortcut derived from the payload's own `status` field, which is
 authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 "Exit codes" section.
 
-**The exit code answers the *antenna* question**, because `status` does. On
-a PDK with no antenna-ratio table — every PDK but sky130, ihp-sg13g2 and gf180mcu today, any run
-that omits `--pdk`, and every `--findings-only` run — it is therefore `4`
-for every layout, however clean the design is. That is not a signal that the run failed or that nothing was
-checked: the connectivity rules ran, and their verdict is `erc_status` in
-the payload. A caller that wants only the structural/connectivity read gates
-on `erc_status` and ignores the exit code (see "Two verdicts" above); it
-must *not* special-case exit `4` as success, which would also swallow a
-genuine zero-coverage run.
+A spec can supply `antenna_limits` without `--pdk` (see "Caller-supplied
+antenna limits" above). Any antenna violation or connectivity finding
+takes precedence and gives exit `3`, including a connectivity finding
+under `--findings-only`. With no findings or violations, the run exits
+`4` if no level was graded or `0` if at least one level passed.
+
+For a connectivity-only check, gate on `erc_status` in the payload (see
+"Two verdicts" above). At exit `4`, this field still reports connectivity
+coverage and results. Treating exit `4` as success would also accept a run
+with zero connectivity coverage.
 
 ## Cross-checked against klayout's own built-in antenna engine
 

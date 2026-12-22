@@ -377,6 +377,7 @@ def attach_split(
             manifest.mark(index, "collected")
         if "max_launch_attempts" in remote:
             summary["max_launch_attempts"] = remote["max_launch_attempts"]
+        summary["capacity"] = remote.get("capacity")
         shards.append(summary)
     extra = config.launch_environment(shards=shards)
     if unfinished:
