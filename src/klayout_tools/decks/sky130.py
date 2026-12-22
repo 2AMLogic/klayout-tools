@@ -1032,7 +1032,7 @@ DECK: list[DrcRule] = [
         # *adjacent* edges both enclosed by less than 0.085 um ->
         # "via.5a : min. m1 enclosure of 0.15um via of 2 adjacent edges : 0.085um"
         # (a corner of short edges; two opposite short edges are legal --
-        # see `drc_via_side_overlap._run_enclosing_adjacent_check`, #3316).
+        # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "via.5a"),
     ),
@@ -1065,7 +1065,7 @@ DECK: list[DrcRule] = [
         # *adjacent* edges both enclosed by less than 0.085 um ->
         # "m2.5 : min. m2 enclosure of via of 2 adjacent edges : 0.085um"
         # (a corner of short edges; two opposite short edges are legal --
-        # see `drc_via_side_overlap._run_enclosing_adjacent_check`, #3316).
+        # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "m2.5"),
     ),
@@ -1210,7 +1210,7 @@ DECK: list[DrcRule] = [
         # (the message says "m3" but the code reads `m2.enclosing(via2, ...)`,
         # like via2.4 -- this follows the code. A corner of short edges is
         # the violation; two opposite short edges are legal -- see drc.py
-        # `drc_via_side_overlap._run_enclosing_adjacent_check`, #3316).
+        # `_run_enclosing_adjacent_check`, #3316).
         scope="via2",  # sky130A_mr.drc "via2.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "via2.5"),
     ),
@@ -1333,7 +1333,7 @@ DECK: list[DrcRule] = [
         # *adjacent* edges both enclosed by less than 0.090 um ->
         # "via3.5 : min. m3 enclosure of via3 of 2 adjacent edges : 0.09um"
         # (a corner of short edges; two opposite short edges are legal --
-        # see `drc_via_side_overlap._run_enclosing_adjacent_check`, #3316).
+        # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="via3",  # sky130A_mr.drc "via3.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "via3.5"),
     ),

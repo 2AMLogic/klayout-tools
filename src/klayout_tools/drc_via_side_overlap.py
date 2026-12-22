@@ -31,10 +31,16 @@ whose triggering corner marks the whole cut and whose adjacent side falls
 short of the minimum is two markers, the cut and the strip -- so
 ``drc._check_rule_on_cell`` records this rule's term without the strict
 merge every other polygon term gets.
-``"enclosing_adjacent"`` (sky130's ``via.5a`` family) is the special case
-with both thresholds equal and whole-cut markers; it cannot hold two
-thresholds, and reusing it with either value misses the mixed-margin cases
-or over-reports them.
+
+sky130's ``"enclosing_adjacent"`` (the ``via.5a`` family,
+:func:`_run_enclosing_adjacent_check`, #3316) is the special case with both
+thresholds equal and whole-cut markers; it cannot hold two thresholds, and
+reusing it with either value misses the mixed-margin cases or over-reports
+them. It is evaluated here too, beside the rule it is the special case of,
+and ``drc._run_check`` still dispatches it under the same name through
+``drc``'s import -- which is what the ``decks/sky130.py`` comments still
+point at: that module's bytes are the sky130 deck identity
+(``decks.deck_content_hash``), so they are not edited for a pointer.
 
 The first operation is a facing-edge check, the primitive issue #9785 found
 expensive on dense routing, so it runs on
@@ -42,10 +48,6 @@ expensive on dense routing, so it runs on
 :func:`~klayout_tools.drc_enclosing_reduction.reduction_pays` says that is
 the faster route. The reduction drops whole polygons that cannot take part
 in a pair, so the triggering edges are the same on either route.
-
-sky130's ``"enclosing_adjacent"`` (:func:`_run_enclosing_adjacent_check`,
-issue #3316) is evaluated here too, as the adjacent-cut-side rule with one
-threshold; ``drc._run_check`` still dispatches it.
 """
 
 from __future__ import annotations
