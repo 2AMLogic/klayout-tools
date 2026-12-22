@@ -56,7 +56,12 @@ from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
-from .sim_measurement_text import print_measurement_head, print_monte_carlo
+from .sim_measurement_text import (
+    print_corner,
+    print_engine,
+    print_measurement_head,
+    print_monte_carlo,
+)
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
@@ -391,7 +396,7 @@ def _print_deck_text(report: dict, *, outdir: str) -> None:
         f"timed_out: {report['timed_out']}"
     )
     env = report["environment"]
-    print(f"engine: {env['engine']} {env['engine_version'] or '-'}")
+    print_engine(env)
     print(f"outdir: {outdir}")
     if env.get("resume"):
         print(f"resume: skipped {env['resume']['resumed_units']} complete unit(s)")
@@ -437,7 +442,7 @@ def _print_text(report: dict) -> None:
     )
 
     env = report["environment"]
-    print(f"engine: {env['engine']} {env['engine_version'] or '-'}")
+    print_engine(env)
     # Issue #1274: `models_lib` is the same `{path, scope}` shape as
     # `netlist` above -- rendered through the shared helper so a PDK outside
     # the repo prints `<outside repo>`, never an absolute home path.
@@ -488,13 +493,7 @@ def _print_text(report: dict) -> None:
                 print(f"    plot: {plot}")
             print_monte_carlo(m.get("monte_carlo"))
 
-    corners = report["corners"]
-    if not corners:
-        return
-
-    print()
-    for corner in corners:
-        runtime = corner["runtime_s"]
-        print(f"{corner['corner_id']}  [{corner['status']}]  runtime={runtime}s")
-        for diag in corner["diagnostics"]:
-            print(f"    diagnostic: {diag['code']} - {diag['message']}")
+    if report["corners"]:
+        print()
+        for corner in report["corners"]:
+            print_corner(corner)
