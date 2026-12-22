@@ -17,10 +17,11 @@ workflow, never the network or an install.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import yaml
+
+from helpers.ci_run_scripts import pytest_node_ids
 
 CI_WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yml"
 CROSS_CHECK_JOB = "native-extraction-cross-check"
@@ -43,8 +44,9 @@ def _pytest_run() -> str:
 def test_cross_check_job_selects_the_installed_runset_snapshot_node() -> None:
     """Compared as a whole node id: listing the module alone would not show
     the node is the one selected, and a later removal from the step must fail
-    here rather than as a silently stale snapshot."""
-    listed = set(re.findall(r"\btests/\S+", _pytest_run()))
+    here rather than as a silently stale snapshot. Read outside shell
+    comments, so a node id left only in a ``#`` line does not count."""
+    listed = pytest_node_ids(_pytest_run())
     assert SNAPSHOT_NODE in listed, (
         f"Add to the {CROSS_CHECK_JOB} job's `{PYTEST_STEP}` step: {SNAPSHOT_NODE}"
     )

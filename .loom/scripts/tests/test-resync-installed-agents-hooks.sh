@@ -220,6 +220,22 @@ if [[ $RC -eq 2 && "$OUT" == *"would create .agents/hooks.json"* && ! -e "$REPO/
     pass "--dry-run previews .agents/hooks.json even when guard-agy-bridge.sh is not yet installed"
 else fail "rc=$RC out=$OUT"; fi
 
+# (#17592) The same tree with the source bridge UNTRACKED: the hooks walk
+# never installs it, so the preview must not promise a registration that
+# apply cannot make.
+git -C "$REPO" rm -q --cached -- defaults/hooks/guard-agy-bridge.sh
+git -C "$REPO" commit -qm "chore: stop tracking the bridge source" >/dev/null 2>&1
+OUT="$(cd "$REPO" && LOOM_DAEMON_BIN="$FAKE" bash "$RESYNC" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 0 && "$OUT" != *".agents/hooks.json"* && "$OUT" != *"guard-agy-bridge.sh"* ]]; then
+    pass "--dry-run with an untracked bridge source previews no .agents/hooks.json (exit 0)"
+else fail "untracked bridge previewed: rc=$RC out=$OUT"; fi
+run
+if [[ ! -e "$REPO/.agents/hooks.json" && ! -e "$REPO/.loom/hooks/guard-agy-bridge.sh" ]]; then
+    pass "apply agrees with the dry run: an untracked bridge installs neither file"
+else fail "apply installed an untracked bridge: out=$OUT"; fi
+git -C "$REPO" add -- defaults/hooks/guard-agy-bridge.sh
+git -C "$REPO" commit -qm "chore: track the bridge source again" >/dev/null 2>&1
+
 # No installed .loom/hooks/: the hooks walk installs nothing, so the preview
 # must not claim drift that no apply can clear.
 mv "$REPO/.loom/hooks" "$WORKDIR/hooks-stash"

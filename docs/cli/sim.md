@@ -6217,6 +6217,24 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   runs on the provisioned box(es), outside this process, so there is no
   local checkpoint to write against.
 
+  A local `ngspice` checkpoint also records the executable that produced
+  its corners (#10329): the resolved `ngspice` path (`options.ngspice_binary`,
+  `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
+  The fingerprint covers the request, not the engine, so an upgraded,
+  rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
+  recorded corner only when all three are available and match. If a field
+  differs or is unavailable on either run, it reruns every corner. The report
+  shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
+  corner(s) ...`, naming the recorded executable and the resolved one.
+  A different spelling of the resolved path (such as a symlink) triggers
+  a full rerun even when both paths name the same file. If the executable
+  is an unchanged wrapper, switching the engine behind it goes undetected
+  when both engines return the same version banner.
+  A local checkpoint written before #10329 records none of the three, so it
+  is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
+  corner sweeps only: `xyce`, deck lists and off-host resumes are judged by
+  the fingerprint as before.
+
   ```json
   {
     "environment": {
@@ -8537,7 +8555,11 @@ must be an object. Its `min` and `max` fields are each optional and take
 either a number or a supply-relative object such as
 `{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
 `limits`, `min`, or `max`. String and boolean bounds are also invalid
-(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+(use `3e-6` for `"3u"`). A numeric bound must also be finite: the `NaN`,
+`Infinity` and `-Infinity` literals are not standard JSON but the request
+loader accepts them, and a `NaN` bound would grade every value `pass`. They
+are refused like a string bound, as is an integer too large to convert to a
+float. Validation runs before any corner starts, including
 under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
 the measurement, the field and the value.
 
@@ -13708,7 +13730,9 @@ see [`eval.md`](eval.md)'s `gates[].exit_code` row.
 
 Both declarations are **validated up front**, before the first corner is
 dispatched: each must be an object declaring at least one of `min`/`max`,
-each bound must be a number (a JSON boolean is rejected), and `min <= max`.
+each bound must be a finite number (a JSON boolean and the `NaN`, `Infinity`
+and `-Infinity` literals are rejected, as is an integer too large to convert
+to a float), and `min <= max`.
 Unlike `limits` — which is read defensively and silently scores a typo'd key
 as no bound at all (see "`coverage`" below) — a malformed plausibility bound
 fails the whole request with exit `1`. A bound exists specifically to
@@ -15132,7 +15156,7 @@ Full policy, library exceptions and platform scope:
 | ---- | ---------------------------------------------------------------------------- |
 | `0`  | Checked at least one measurement/bound and no corner or rollup failed. Aggregate `status` is `"pass"` (nothing requested was skipped) or `"pass_partial"` (issue #2109 — every executed check passed, but `coverage.skipped` is nonempty). For a **deck-list request** ("Pre-composed decks" above): every unit ran to completion with engine exit 0.                                                         |
 | `1`  | Failed to run at all — bad/malformed request, unresolvable netlist or model library, unsupported engine, unknown backend. |
-| `2`  | Usage error (missing argument, bad `--format` value) — from argparse.        |
+| `2`  | Usage error (missing argument, bad `--format` value) — from argparse. A missing request is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3`  | Ran successfully; at least one measurement failed a limit (aggregate `status: "fail"`), every corner produced a usable result. Includes a declared Monte Carlo `mean ± k*sigma` window falling outside the limits, even when every individual sample passed. Cannot arise for a deck-list request (no graded measurements). |
 | `4`  | No actual measurement/bound was checked (`status: "not_checked"`), at least one corner errored (aggregate `status: "error"`), or at least one corner was graded `"inconclusive"` (aggregate `status: "inconclusive"` — `options.fail_on_diagnostic` named a code the solve emitted, issue #2492, or a measured value fell outside a declared `options.node_voltage_bounds`/`measurements[].plausible_range`, issue #2493; see "Grading a recovered diagnostic as inconclusive" and "Plausibility bounds" above) — the sweep is incomplete or untrustworthy. Also covers a corner that never ran because `options.wall_clock_budget_s` was exceeded, the launching process exited, or `options.fail_fast_probe` aborted the grid (`budget_exceeded`/`orphaned`/`timeout_budget_unreachable` diagnostics) — those corners are `"error"` too, not silently omitted; see "Wall-clock budget, orphan safety, and resume" and "Timeout-budget preflight" above. For a **deck-list request**: at least one unit errored or timed out — per-unit exit codes, streams, and missing-output lists say which and why. |
 

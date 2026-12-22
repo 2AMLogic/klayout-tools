@@ -1065,7 +1065,36 @@ when the target PID matches (`NA` on daemons predating `--enable-stats` or
 non-daemon PIDs), and exits `4` if the PID changes mid-window. Compare
 `allocated_bytes` (live Rust heap) against `resident_bytes` and `anon_kb`;
 `retained_bytes` is decommitted virtual address space (`MADV_DONTNEED`), not
-resident RAM. The measurements and remaining live verification are in
+resident RAM.
+
+**The rest is glibc's arenas, and they are pinned at startup.** `#[global_allocator]`
+only moves Rust allocations to jemalloc; the C libraries the binary bundles
+(`libsqlite3-sys`, `zstd-sys`, `aws-lc-sys`, `ring`) still allocate through glibc
+malloc, which opens a 64 MiB arena per concurrently allocating thread and never
+shrinks one once its dynamic thresholds have ratcheted up. The `allocator:` line
+counts them as `heap_regions` / `heap_rss_kb` (resident bytes inside 64 MiB-aligned
+anonymous reservations) beside the `glibc_arena_max` / `glibc_trim_threshold_bytes`
+/ `glibc_mmap_threshold_bytes` policy the daemon applied before starting its
+runtime (`NA` on a daemon that predates the pin). So a daemon whose
+`allocated_bytes` is flat while `anon_kb` climbs is growing in the C libraries'
+arenas; check `heap_rss_kb` against that gap first.
+
+**Turn a capture into the issue's verdict.** `loom-daemon allocator-report` reads a
+probe TSV back, drops the daemon's first hour (`--warmup-secs`) from every median,
+and reports per-bucket medians and peaks of RSS, PSS and anonymous memory beside
+the paired jemalloc counters, the last-minus-first post-warm-up RSS median against
+a tolerance, and the RSS slope:
+
+```bash
+loom-daemon allocator-report /tmp/alloc-probe.tsv   # six hours, hourly buckets, 300 MiB
+```
+
+It exits `0` within tolerance and `6` over it. The samples in the first through
+last counting buckets must cover `--min-duration-secs`, with at least 50% coverage
+in each intervening bucket. A short or interrupted window, a PID change, or
+insufficient bucket coverage gives exit `3`. For a short paired capture
+of a young daemon, say `--warmup-secs 0 --bucket-secs 300 --min-duration-secs 1800`.
+The measurements and remaining live verification are in
 [`docs/notes/linux-daemon-memory-attribution-16591.md`](https://github.com/2AMLogic/loom/blob/main/docs/notes/linux-daemon-memory-attribution-16591.md).
 
 ### A worktree vanished mid-session — who removed it? (#5950)
@@ -3188,10 +3217,11 @@ This is a **detect → fix** pair:
   no longer conflict on `git merge`/`git pull`; the file is fully re-derived by the
   next resync regardless of which side "wins" (#4528). One guard exception
   (#4041): the vendored generic guard `hooks/guard-destructive-generic.sh` is
-  **not** resynced (and any stale copy is removed) in a repo where the canonical
-  Repo Skills guard (`.claude/skills/repo/hooks/guard-destructive.sh`, carrying the
-  rjwalters/repo#29 fix) is installed — the `guard-destructive.sh` dispatcher
-  defers to the canonical guard there.
+  kept through an upgrade whenever the installed and incoming dispatchers
+  differ (#17473). Once they match and the canonical Repo Skills guard
+  (`.claude/skills/repo/hooks/guard-destructive.sh`) passes the running
+  release’s compatibility probes, resync can remove an untracked vendored
+  copy. Git-tracked copies remain in place.
 
 **Out of scope** (resync never touches these — they update by other mechanisms):
 `.loom/config.json` (operator-owned; needs merge-semantics design), `CLAUDE.md`

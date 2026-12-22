@@ -103,6 +103,10 @@
 #       pipeline -- message on stderr names the existing PR.
 #   7 - Refused: `buildGate` is enabled and HEAD has no passing
 #       `loom-daemon preflight` receipt (#10476). Run it, fix, re-run.
+#  75 - Deferred (#17578): the fleet captain's content-creation budget said
+#       to wait, so the agent `gh` front sent nothing -- no PR was created.
+#       Not a failure: re-run this script later (it adopts a PR if one
+#       appeared meanwhile). Only in fleet mode; otherwise never returned.
 #
 # NOTE: GitHub-specific, like create-issue.sh. On a Gitea forge it exits 2 --
 # Gitea has no GitHub App installation tokens, so it has no equivalent
@@ -115,7 +119,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCRIPT_DIR/lib/forge-helpers.sh"
 
 usage() {
-  sed -n '2,109p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'
+  sed -n '2,113p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'
 }
 
 TITLE=""
@@ -540,6 +544,14 @@ if [[ $_cpr_rc -ne 0 ]] && is_rate_limit_error "$(cat "$_cpr_ef")"; then
   else echo "create-pr.sh: the REST fallback also failed: $(cat "$_cpr_ef")" >&2; fi
 fi
 rm -f "$_cpr_ef"
+if [[ $_cpr_rc -eq 75 ]]; then
+  # #17578: the `gh` front held the create for the captain's write budget.
+  # Nothing was sent; keep the front's "retry later" code rather than
+  # collapsing it into a failure.
+  echo "create-pr.sh: not opening a PR for $HEAD_BRANCH yet: the fleet write budget said to \
+wait and nothing was sent (#17578). Re-run this script later; do NOT rebuild." >&2
+  exit 75
+fi
 if [[ $_cpr_rc -ne 0 ]]; then
   echo "create-pr.sh: could not open a PR for $HEAD_BRANCH. If the commits are \
 pushed, do NOT rebuild — re-run this script (it adopts an existing PR) or open \

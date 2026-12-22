@@ -183,7 +183,7 @@ from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
 from . import sim_transient_noise as sim_tn
 from . import sim_transient_startup as sim_transient_startup
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int, is_number, require_finite_number
 from ._paths import (
     load_request_json,
     resolve_relative,
@@ -374,6 +374,8 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
+from .sim_resume_engine import local_engine_identity as local_engine_identity
+from .sim_resume_engine import open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -2671,13 +2673,12 @@ def _prepare_sim_request(
 def _open_resume_checkpoint(
     checkpoint_path: str,
     *,
-    resume: bool,
+    resume: bool | None,
     fingerprint: Callable[[], str],
+    run: _ResolvedSimRequest,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming."""
-    if not resume:
-        return {}, None, None
-    return restore_checkpoint(checkpoint_path, fingerprint())
+    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run)
 
 
 def _run_sim_corners(
@@ -2792,12 +2793,11 @@ def _run_sim_corners(
     waveform_vectors = resolved.waveform_vectors
 
     # `pre_completed` holds corner reports already recorded by a prior,
-    # interrupted run of this *same* request (fingerprint-matched); those
-    # units are never re-dispatched. `checkpoint` (when not None) is handed
-    # to the backend so it can persist each newly-completed corner
-    # incrementally -- if this run is itself interrupted, only the corners
-    # actually completed here are lost from the next resume, not the whole
-    # sweep.
+    # interrupted run of this *same* request (fingerprint-matched, and for a
+    # local ngspice sweep under the same executable, #10329); those units are
+    # never re-dispatched. `checkpoint` (when not None) is handed to the
+    # backend to persist each newly-completed corner, so an interrupted run
+    # loses only the corners completed here, not the whole sweep.
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
@@ -2842,7 +2842,7 @@ def _run_sim_corners(
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
-        checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
+        checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
@@ -4195,11 +4195,14 @@ def _validate_plausible_range(value: Any, field: str) -> dict[str, float]:
     reject the same malformed shapes with the same message style, mirroring
     :func:`_validate_k_sigma`'s shared-validator pattern for ``k_sigma``.
 
-    ``limits`` is only type-checked at request validation (issue #10228,
+    ``limits`` is only checked at request validation (its type and finiteness:
+    issues #10228 and #10355,
     :func:`klayout_tools.sim_measurement_limits.validate`) and is otherwise
-    graded as declared. A plausibility bound is normalised eagerly here: it
-    exists to *reclassify* an otherwise-graded value, so a malformed one must
-    fail the whole request up front rather than silently never firing.
+    graded as declared. A plausibility bound is normalised eagerly here and
+    must be finite (issue #10355): the ``json`` loader accepts ``NaN`` and
+    ``Infinity`` bare, and a ``nan`` bound never fires. It exists to
+    *reclassify* an otherwise-graded value, so a malformed one must fail the
+    whole request up front rather than silently never firing.
     """
     if not isinstance(value, dict):
         raise SimError(
@@ -4209,10 +4212,7 @@ def _validate_plausible_range(value: Any, field: str) -> dict[str, float]:
     for key in ("min", "max"):
         if key not in value:
             continue
-        entry = value[key]
-        if not is_number(entry):
-            raise SimError(f"{field}.{key} must be a number (got {entry!r})")
-        result[key] = float(entry)
+        result[key] = require_finite_number(value[key], SimError, f"{field}.{key}")
     if not result:
         raise SimError(f"{field} must declare at least one of 'min'/'max'")
     if "min" in result and "max" in result and result["min"] > result["max"]:
@@ -4244,11 +4244,11 @@ def _resolve_plausible_ranges(
       though it can still opt in explicitly. A measurement's own
       ``plausible_range`` always wins over the inherited default.
 
-    Both are normalised in place (bools rejected, bounds coerced to float,
-    ``min <= max`` enforced) so :func:`_run_corner`'s plausibility pre-check
-    never has to re-validate -- the same "validate once during request
-    parsing" discipline ``k_sigma`` follows. A malformed declaration raises
-    :class:`SimError` here, before the first corner runs, rather than
+    Both are normalised in place (bools and non-finite bounds rejected, coerced
+    to float, ``min <= max`` enforced) so :func:`_run_corner`'s plausibility
+    pre-check never has to re-validate -- the same "validate once during
+    request parsing" discipline ``k_sigma`` follows. A malformed declaration
+    raises :class:`SimError` here, before the first corner runs, rather than
     silently never firing.
 
     Resolving the default into each spec *here* rather than at each

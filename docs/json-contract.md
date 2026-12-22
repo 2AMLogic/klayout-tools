@@ -153,6 +153,16 @@ corner-invariant echo appears only when the field was given, and a
 same entry keys through the shared validator. See
 [`docs/cli/sta.md`](cli/sta.md)'s "Multicycle paths" and "Timing exceptions".
 
+`klt sta`'s virtual clocks are a third case (issue #10192): the additive
+request key `constraints.virtual_clocks` (`[{name, period_ns}]`, port-less
+clocks that `input_delays[].clock`, `output_delays[].clock` and
+`clock_groups` may name), again with no `schema_version` bump. Every request
+without the key generates byte-identical Tcl and an unchanged response; on
+the response side `clock_targets` gains `virtual_clocks` only when the key
+was given. An older `klt` silently ignores the key the same way, since
+`constraints` has no unknown-key check, so that echo is how a caller confirms
+the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
@@ -3698,6 +3708,9 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+The same holds for a diagnostic line that follows a report: `klt version
+--require` still emits its report and exits `3` for a missing command, and
+`klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 

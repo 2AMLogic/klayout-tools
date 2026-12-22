@@ -24,11 +24,11 @@ This file contains PR auto-merge instructions for the Champion role. **Read this
 - [Held-PR Health Pass (#6720)](champion-pr-merge-part7.md#held-pr-health-pass-6720)
 - [Held-PR Census (report every pass, #6720)](champion-pr-merge-part8.md#held-pr-census-report-every-pass-6720)
 - [Auto-Merge Workflow](champion-pr-merge-part8.md#auto-merge-workflow)
-- [PR Rejection Workflow](champion-pr-merge-part11.md#pr-rejection-workflow)
-- [Capped-PR Recovery Pass (`loom:blocked` + `loom:changes-requested`)](champion-pr-merge-part11.md#capped-pr-recovery-pass-loomblocked--loomchanges-requested)
-- [PR Auto-Merge Batch Processing](champion-pr-merge-part11.md#pr-auto-merge-batch-processing)
-- [Error Handling](champion-pr-merge-part12.md#error-handling)
-- [Return to Main Champion File](champion-pr-merge-part12.md#return-to-main-champion-file)
+- [PR Rejection Workflow](champion-pr-merge-part12.md#pr-rejection-workflow)
+- [Capped-PR Recovery Pass (`loom:blocked` + `loom:changes-requested`)](champion-pr-merge-part12.md#capped-pr-recovery-pass-loomblocked--loomchanges-requested)
+- [PR Auto-Merge Batch Processing](champion-pr-merge-part12.md#pr-auto-merge-batch-processing)
+- [Error Handling](champion-pr-merge-part13.md#error-handling)
+- [Return to Main Champion File](champion-pr-merge-part13.md#return-to-main-champion-file)
 <!-- toc:end -->
 
 
@@ -36,18 +36,19 @@ This file contains PR auto-merge instructions for the Champion role. **Read this
 
 | Part | File | Sections |
 |---|---|---|
-| 1 of 12 | [`champion-pr-merge.md`](./champion-pr-merge.md) | Overview; ⚠️ `--body @path` Does NOT Expand — It Posts the Literal String; Cached forge reads (`gh-cached`, #4667) |
-| 2 of 12 | [`champion-pr-merge-part2.md`](./champion-pr-merge-part2.md) | (continuation) |
-| 3 of 12 | [`champion-pr-merge-part3.md`](./champion-pr-merge-part3.md) | Resync waiver for the kept-set hold (#13096) |
-| 4 of 12 | [`champion-pr-merge-part4.md`](./champion-pr-merge-part4.md) | (continuation) |
-| 5 of 12 | [`champion-pr-merge-part5.md`](./champion-pr-merge-part5.md) | (continuation) |
-| 6 of 12 | [`champion-pr-merge-part6.md`](./champion-pr-merge-part6.md) | `critical-files`: Critical File Exclusion Check; `ratification`: Ratification Hold (#12992); `mergeable`: Merge Conflict Check |
-| 7 of 12 | [`champion-pr-merge-part7.md`](./champion-pr-merge-part7.md) | Held-PR Health Pass (#6720); When this pass runs; What runs, and what does not |
-| 8 of 12 | [`champion-pr-merge-part8.md`](./champion-pr-merge-part8.md) | Held-PR Census (report every pass, #6720); Per-PR Digest (durable across passes, #6851); Auto-Merge Workflow |
-| 9 of 12 | [`champion-pr-merge-part9.md`](./champion-pr-merge-part9.md) | Step 2: Add Pre-Merge Comment; Step 3: Merge the PR; Step 3.5: Rebase conflicting Dependabot siblings (#12948) |
-| 10 of 12 | [`champion-pr-merge-part10.md`](./champion-pr-merge-part10.md) | Step 5: Unblock Dependent Issues; Step 5.5: Create Follow-on Issues |
-| 11 of 12 | [`champion-pr-merge-part11.md`](./champion-pr-merge-part11.md) | PR Rejection Workflow; Transient failures — keep `loom:pr`, retry next tick; Stale PR (recency check failed), hold-plus-feedback or unheld — comment once, route to Doctor |
-| 12 of 12 | [`champion-pr-merge-part12.md`](./champion-pr-merge-part12.md) | Error Handling; Exception: exit codes 3-7 — not merged, re-queue, not a failure (#5579, #8896, #10256); Return to Main Champion File |
+| 1 of 13 | [`champion-pr-merge.md`](./champion-pr-merge.md) | Overview; ⚠️ `--body @path` Does NOT Expand — It Posts the Literal String; Cached forge reads (`gh-cached`, #4667) |
+| 2 of 13 | [`champion-pr-merge-part2.md`](./champion-pr-merge-part2.md) | (continuation) |
+| 3 of 13 | [`champion-pr-merge-part3.md`](./champion-pr-merge-part3.md) | Resync waiver for the kept-set hold (#13096) |
+| 4 of 13 | [`champion-pr-merge-part4.md`](./champion-pr-merge-part4.md) | (continuation) |
+| 5 of 13 | [`champion-pr-merge-part5.md`](./champion-pr-merge-part5.md) | (continuation) |
+| 6 of 13 | [`champion-pr-merge-part6.md`](./champion-pr-merge-part6.md) | `critical-files`: Critical File Exclusion Check; `ratification`: Ratification Hold (#12992); `mergeable`: Merge Conflict Check |
+| 7 of 13 | [`champion-pr-merge-part7.md`](./champion-pr-merge-part7.md) | Held-PR Health Pass (#6720); When this pass runs; What runs, and what does not |
+| 8 of 13 | [`champion-pr-merge-part8.md`](./champion-pr-merge-part8.md) | Held-PR Census (report every pass, #6720); Per-PR Digest (durable across passes, #6851); Auto-Merge Workflow |
+| 9 of 13 | [`champion-pr-merge-part9.md`](./champion-pr-merge-part9.md) | Step 2: Add Pre-Merge Comment; Step 3: Merge the PR; Step 3.5: Rebase conflicting Dependabot siblings (#12948) |
+| 10 of 13 | [`champion-pr-merge-part10.md`](./champion-pr-merge-part10.md) | Step 4: Issue closure is the daemon's; Champion only reads (#14905) |
+| 11 of 13 | [`champion-pr-merge-part11.md`](./champion-pr-merge-part11.md) | Step 5: Unblock Dependent Issues; Step 5.5: Create Follow-on Issues |
+| 12 of 13 | [`champion-pr-merge-part12.md`](./champion-pr-merge-part12.md) | PR Rejection Workflow; Transient failures — keep `loom:pr`, retry next tick; Stale PR (recency check failed), hold-plus-feedback or unheld — comment once, route to Doctor |
+| 13 of 13 | [`champion-pr-merge-part13.md`](./champion-pr-merge-part13.md) | Error Handling; Exception: exit codes 3-7 — not merged, re-queue, not a failure (#5579, #8896, #10256); Return to Main Champion File |
 
 ## Overview
 
