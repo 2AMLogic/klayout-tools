@@ -117,6 +117,7 @@ from . import (
     sim_injected,
     sim_list_report,
     sim_mc_frozen_stat,
+    sim_mismatch_closure,
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
@@ -144,6 +145,7 @@ from . import (
     sim_supply_waveform,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
     sim_twoport,
     sim_waveform_artifact,
     sim_waveform_opts,
@@ -196,7 +198,6 @@ from .ngspice_build import (
     probe_engine_build as _probe_engine_build,
 )
 from .pdk import PdkNotFoundError, find_pdk
-from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_scan import (
@@ -230,8 +231,9 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
-from .sim_batch_knobs import _resolve_max_launch_attempts
+from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
+from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
 from .sim_cause import _NGSPICE_FATAL_CODES
@@ -1155,6 +1157,7 @@ def _resolve_analysis_and_measurements(
     sim_eye.validate_eye_context(measurements_spec, analysis)
     # Issue #4773: a step-resolution report is a transient-time quantity too.
     sim_step_resolution.validate_step_resolution_context(measurements_spec, analysis)
+    sim_transition.validate_context(measurements_spec, analysis)
     sim_settled.validate_settled_context(measurements_spec, analysis)
     # Issue #4121: a search entry needs the scalar single-analysis deck.
     sim_search.validate_search_context(measurements_spec, analysis)
@@ -1372,13 +1375,11 @@ def _required_save_vectors(
     """
     vectors = list(save_vectors)
     for spec in measurements_spec:
-        crossings = spec.get("crossings")
         texts = [spec.get("spice"), spec.get("expr")]
-        if isinstance(crossings, dict):
-            texts.append(crossings.get("signal"))
-        step_res = spec.get("step_resolution")
-        if isinstance(step_res, dict):
-            texts.append(step_res.get("signal"))
+        for form in ("crossings", "step_resolution", "transition"):
+            body = spec.get(form)
+            if isinstance(body, dict):
+                texts.append(body.get("signal"))
         texts.extend(sim_settled.signal_texts(spec))
         texts.extend(sim_form_signals.signal_texts(spec))
         for text in texts:
@@ -2433,7 +2434,7 @@ def _prepare_sim_request(
     )
 
     # Issue #2995: per-instance mismatch gating. Validated before any probe or
-    # backend dispatch; the gated netlist copy is what local backends run.
+    # backend dispatch; the gated netlist copy is what every backend runs (#10175).
     dispatch_netlist_path, monte_carlo_info = _maybe_gate_instances(
         netlist_path,
         monte_carlo_spec,
@@ -2444,6 +2445,8 @@ def _prepare_sim_request(
         gate_context=sim_mismatch_declarations.gate_context(
             models, request_dir, corner_points, _resolve_lib_ref
         ),
+        roots=sim_staging.host_resolved_roots(request),
+        host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
     # Issue #3919: `.subckt` override of the include closure. Applied on top of
@@ -2824,8 +2827,14 @@ def _run_sim_corners(
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
-    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
-    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
+    # A batch job ships the gated closure; the report cites the request (#10175).
+    netlist_digests, report_netlist_digests = _capture_netlist_digests(
+        request,
+        netlist_path,
+        dispatch_netlist_path,
+        backend=backend,
+        repo_root=repo_root,
+    )
     shard_fingerprint = resume_fingerprint(
         request,
         fingerprint_inputs,
@@ -2837,7 +2846,7 @@ def _run_sim_corners(
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
-        netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
+        netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3101,7 +3110,7 @@ def _run_sim_corners(
             hosts=hosts,
             request=request,
             corner_points=dispatch_points,
-            netlist_path=netlist_path,
+            netlist_path=dispatch_netlist_path,
             batch_netlist=netlist_digests,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -3178,7 +3187,7 @@ def _run_sim_corners(
             }
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,
-            netlist_path=netlist_path,
+            netlist_path=dispatch_netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
@@ -3297,7 +3306,7 @@ def _run_sim_corners(
         corner_points,
         corners,
         engine_version,
-        sim_batch_complete.netlist_identity(netlist_digests),
+        sim_batch_complete.netlist_identity(report_netlist_digests),
         backend=backend,
         attach_job_id=attach_job_id,
         outstanding=corners_skipped + corners_lost,
@@ -3408,7 +3417,7 @@ def _run_sim_corners(
         "models_lib_sha256_scope": (
             "client" if remote_environment is not None else "local"
         ),
-        **netlist_digests.environment(attach_job_id, resume, remote_environment),
+        **report_netlist_digests.environment(attach_job_id, resume, remote_environment),
     }
     environment.update(
         param_file_environment(
@@ -3557,7 +3566,7 @@ def _run_sim_corners(
         "measurements": measurements_rollup,
         "corners": corners,
     }
-    netlist_digests.pin_provenance_input(report["provenance"])
+    report_netlist_digests.pin_provenance_input(report["provenance"])
     # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
     # #8340 gate-level caveat, #9463 supply_v near-miss).
     diag_candidates = (
@@ -3756,13 +3765,13 @@ def _build_dry_run_report(
     report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
     here exactly as the real run emits them.
     """
-    max_launch_attempts = None
+    batch_fields: dict[str, Any] = {}
     if backend == "batch":
-        # Validate the model paths (#3917, #5449) and resolve the per-job limit
+        # Validate the model paths (#3917, #5449) and resolve the per-job knobs
         # even on hosts where the provision script or bucket is unavailable.
         _validate_batch_models_lib(request)
         _validate_batch_pdk_root(request)
-        max_launch_attempts = _resolve_max_launch_attempts(request.get("batch") or {})
+        batch_fields = dry_run_batch_fields(request.get("batch") or {})
     units: list[dict[str, Any]] = []
     for point in corner_points:
         unit: dict[str, Any] = {"corner_id": point.corner_id}
@@ -3790,8 +3799,8 @@ def _build_dry_run_report(
         "staged_files": staged_model_environment.get("staged_model_inputs", []),
         "warnings": warnings,
     }
-    if max_launch_attempts is not None:
-        report["batch"] = {"max_launch_attempts": max_launch_attempts}
+    if batch_fields:
+        report["batch"] = batch_fields
     if job_ceiling is not None:
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
@@ -4095,6 +4104,8 @@ def _maybe_gate_instances(
     backend: str,
     explicit_points: bool,
     gate_context: tuple[Any, ...] = (),
+    roots: tuple[str, ...] = (),
+    host_probe: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -4104,38 +4115,31 @@ def _maybe_gate_instances(
     :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported, before any corner is dispatched."""
+    anything unsupported, before any corner is dispatched. The copy is what
+    ngspice reads, flat includes spliced in (#10175), and an off-host job
+    stages it. ``roots``: executing-host dirs. ``host_probe``: stays local.
+    """
     import atexit
 
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
-    if backend in OFFHOST_BACKENDS or explicit_points:
-        raise SimError(
-            "request.monte_carlo.instances is only supported on local "
-            f"backends (got backend {backend!r}); the per-instance netlist "
-            "rewrite is not forwarded to remote/batch workers"
-        )
     vary = (monte_carlo_info or {}).get("vary")
     if vary not in ("mismatch", "both"):
         raise SimError(
             "request.monte_carlo.instances requires monte_carlo.vary "
             f"'mismatch' or 'both' (got {vary!r})"
         )
-    family = pdk_variant_family(pdk) if pdk else None
-    switch = sim_mismatch_gate.MISMATCH_SWITCH.get(family or "")
-    instance_param = sim_mismatch_gate.MISMATCH_INSTANCE_PARAM.get(family or "")
-    if switch is None and instance_param is None:
-        known_pdks = sim_mismatch_gate.MISMATCH_GATED_FAMILIES
-        raise SimError(
-            "request.monte_carlo.instances needs models.pdk naming a PDK with "
-            f"a known mismatch switch ({', '.join(known_pdks)}); got {pdk!r}"
-        )
+    offhost = backend in OFFHOST_BACKENDS
     try:
+        switch, instance_param = sim_mismatch_gate.resolve_gate(
+            pdk, backend=backend, offhost=offhost, explicit_points=explicit_points
+        )
         include, exclude = sim_mismatch_gate.validate_instances_spec(
             mc_spec["instances"]
         )
-        with open(netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
-            text = fh.read()
+        text, _files = sim_mismatch_closure.flatten(
+            netlist_path, roots=roots, offhost=offhost and not host_probe
+        )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
         )
@@ -4144,10 +4148,6 @@ def _maybe_gate_instances(
         )
     except (sim_mismatch_gate.GateError, OSError) as exc:
         raise SimError(str(exc)) from exc
-    base = os.path.dirname(os.path.abspath(netlist_path))
-    gated = "\n".join(
-        _absolutize_relative_include(line, base) for line in gated.split("\n")
-    )
     work_dir = _tmp_work_dir()
     atexit.register(_cleanup_dir, work_dir)
     gated_path = os.path.join(work_dir, "netlist.mismatch-gated.cir")
@@ -5432,6 +5432,9 @@ def _run_corner(
                 slope_bands=slope_bands,
                 eyes=eyes,
                 step_resolutions=step_resolutions,
+                transitions=sim_transition.extract_corner_transitions(
+                    measurements_spec, corner_dir
+                ),
                 settleds=settleds,
                 searches=searches,
                 tians=tians,
@@ -6438,38 +6441,23 @@ def _corner_deck_control_lines(
         lines.extend(sim_twoport.control_lines(analysis, corner_dir))
         lines.extend(["quit", ".endc"])
         return lines
-    crossings_lines = sim_crossings.control_lines(measurements_spec, corner_dir)
-    energy_lines = sim_energy.control_lines(measurements_spec, corner_dir)
-    stress_lines = sim_stress.control_lines(measurements_spec, corner_dir)
-    cycle_mean_lines = sim_cycle_mean.control_lines(measurements_spec, corner_dir)
-    transfer_lines = sim_transfer_meas.control_lines(measurements_spec, corner_dir)
-    snm_lines = sim_snm_meas.control_lines(measurements_spec, corner_dir)
-    sband_lines = sim_slope_band_meas.control_lines(measurements_spec, corner_dir)
-    eye_lines = sim_eye.control_lines(measurements_spec, corner_dir)
-    step_resolution_lines = sim_step_resolution.control_lines(
-        measurements_spec, corner_dir
-    )
-    settled_lines = sim_settled.control_lines(measurements_spec, corner_dir)
+    sidecar_lines = [
+        *sim_crossings.control_lines(measurements_spec, corner_dir),
+        *sim_energy.control_lines(measurements_spec, corner_dir),
+        *sim_stress.control_lines(measurements_spec, corner_dir),
+        *sim_cycle_mean.control_lines(measurements_spec, corner_dir),
+        *sim_transfer_meas.control_lines(measurements_spec, corner_dir),
+        *sim_snm_meas.control_lines(measurements_spec, corner_dir),
+        *sim_slope_band_meas.control_lines(measurements_spec, corner_dir),
+        *sim_eye.control_lines(measurements_spec, corner_dir),
+        *sim_step_resolution.control_lines(measurements_spec, corner_dir),
+        *sim_transition.control_lines(measurements_spec, corner_dir),
+        *sim_settled.control_lines(measurements_spec, corner_dir),
+        *sim_complex_vectors.control_lines(complex_vectors, corner_dir),
+        *sim_noise_mechanism.control_lines(measurements_spec, corner_dir),
+    ]
     search_lines = sim_search.control_lines(measurements_spec, prefix)
-    complex_vector_lines = sim_complex_vectors.control_lines(
-        complex_vectors, corner_dir
-    )
-    nz_lines = sim_noise_mechanism.control_lines(measurements_spec, corner_dir)
-    if (
-        raw_path is not None
-        or crossings_lines
-        or energy_lines
-        or stress_lines
-        or cycle_mean_lines
-        or transfer_lines
-        or snm_lines
-        or sband_lines
-        or eye_lines
-        or step_resolution_lines
-        or settled_lines
-        or complex_vector_lines
-        or nz_lines
-    ):
+    if raw_path is not None or sidecar_lines:
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
     if raw_path is not None:
@@ -6488,18 +6476,7 @@ def _corner_deck_control_lines(
     for spec in expr_specs:
         lines.extend(expr_control_lines(spec, spec.get("expr_prelude", ())))
     lines.extend(sim_op_check.control_lines(analysis))  # issue #5077
-    lines.extend(crossings_lines)
-    lines.extend(energy_lines)
-    lines.extend(stress_lines)
-    lines.extend(cycle_mean_lines)
-    lines.extend(transfer_lines)
-    lines.extend(snm_lines)
-    lines.extend(sband_lines)
-    lines.extend(eye_lines)
-    lines.extend(step_resolution_lines)
-    lines.extend(settled_lines)
-    lines.extend(complex_vector_lines)
-    lines.extend(nz_lines)
+    lines.extend(sidecar_lines)
     # Issue #4121: last, so no later line reads the main analysis' plot after
     # the search has moved ngspice's current plot.
     lines.extend(search_lines)

@@ -7,8 +7,7 @@ corner -- a line-regulation or load-regulation figure, a sensitivity
 ``d(out)/d(in)`` between two source values, a ratio of two DC solves -- had no
 request shape at all. Callers hand-rolled their own ``.control`` loops, which
 also locked those grids out of every ``klt sim`` backend (``remote``/``batch``
-included), because a deck that is not expressible as a request cannot be
-shipped as one.
+included): a deck not expressible as a request cannot be shipped as one.
 
 ``analysis_steps[]`` is the additive, ngspice-only answer. The scalar
 ``analysis`` form is untouched; the two are mutually exclusive. Each step is
@@ -49,17 +48,18 @@ to hand-rolled decks -- a plausible but mis-paired number):
 3. The step's plot name is captured into ``klt_plot_<index>``; a
    step-qualified reference ``lo.vout`` is rewritten to
    ``{$klt_plot_<index>}.vout`` -- ngspice's own plot-qualified vector syntax
-   -- so it always addresses that step's solve, at full double precision
-   (never a printed, rounded copy). After ``noise`` that plot holds only the
-   integrated totals; the step's spectra plot is captured when needed into
-   ``klt_plot_<index>_spectrum`` (``inoise_spectrum``, ``onoise_spectrum``,
-   ``frequency``).
+   -- so it always addresses that step's own solve, never a printed copy of
+   an ``expr`` result. A ``.meas`` card is the exception (#10191): ngspice's
+   ``meas`` command stores its result at seven significant digits (C ``%e``),
+   whatever ``measureprec`` says (docs/cli/sim.md, "Measurement output
+   precision"). After ``noise`` that plot holds only the integrated totals;
+   the spectra plot is captured when needed into ``klt_plot_<index>_spectrum``
+   (``inoise_spectrum``, ``onoise_spectrum``, ``frequency``).
 4. Each step-scoped value is copied to a unique, stable log key
    ``<step>__<measurement>`` and ``print``ed, so two steps both measuring
    ``vout`` are harvested separately.
 5. Derived measurements run last, in another fresh empty plot, so a bare
-   node reference cannot silently resolve against whichever step happened
-   to run last.
+   node reference cannot silently resolve against whichever step ran last.
 
 Two additions (issue #3055), both resolved in this module so they stay
 backend-agnostic:
@@ -173,8 +173,7 @@ _ARG_REF_RE = re.compile(r"\$\{([^{}]*)\}")
 #: ``optional`` flag); otherwise any non-``None`` value is refused. Order is the
 #: order refusals are checked in, so it is part of the error contract.
 #: - crossings (#2868), energy (#3033), stress (#4592), cycle_mean (#2947),
-#:   step_resolution (#4773), settled (#4780): each reads one
-#:   transient plot's rawfile; no per-step equivalent.
+#:   step_resolution, settled, transition: each reads one transient plot's rawfile.
 #: - search (#4121): bisection loop is scalar-deck only.
 #: - optional (#2925): scalar analysis only; a step's no-value paths also carry
 #:   ``step_failed`` / ``derived_input_unavailable`` causes that must stay errors.
@@ -188,6 +187,7 @@ _UNSUPPORTED_IN_STEPS: tuple[tuple[str, str, bool], ...] = (
     ("cycle_mean", '(kind "tran") for a cycle-aligned mean', False),
     ("step_resolution", '(kind "tran") for a step-resolution report', False),
     ("settled", '(kind "tran") for a settled-window verdict', False),
+    ("transition", '(kind "tran") for a measured-level transition time', False),
     ("slope_band", '(kind "dc") for a local-slope-band run', False),
 )
 
