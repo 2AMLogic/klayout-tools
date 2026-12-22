@@ -1243,16 +1243,17 @@ klt pex mixed.gds bench.json --deck sky130 --top MIXED_TOP \
 ```
 
 - `--digital-in-place CELL` names the routed digital cell placed under
-  `--top`.
+  `--top`. Supply this option once. A repeated declaration is a usage error.
 - `--digital-switch-source NAME` (repeatable, once per source) names the
   testbench `V`-source cards that switch it. Names are case-insensitive and
-  the leading `V` may be omitted (`Vclk` or `clk`). Each bench must define
+  the leading `V` may be omitted (`Vclk` or `clk`). Repeated names identify
+  one source, reported with its first spelling. Each bench must define
   the source once at unconditional top level. Subcircuits (including ngspice
   `.macro` definitions), library sections and control blocks have their own scope. A conditional definition
   of the named source is refused. Inline comments end at each physical line
   before `+` continuations are joined.
 
-Refused with exit `1` **before anything simulates**:
+Refused with exit `1` **before extraction**:
 
 - one flag without the other, or a blank cell or source name;
 - two or more `--top` values; `--measure-command` (no testbench carries the
@@ -1312,8 +1313,8 @@ this option existed:
 | `stimulus.planned_legs` | array\<string\> | On a failed or incomplete run, replaces `legs` and lists the requested legs. A preflight failure can skip the extracted simulation. |
 | `stimulus.verification` | string | Always `"source_cards_only"`: the cards were checked, the logic was not observed to toggle. |
 | `boundary_paths` | object | One entry per path that crosses the block boundary, **as the current parasitic model has it** — `modelled` says whether the extracted netlist carries that path, and `scope` says how far. The coupling and supply scopes quote `PARASITIC_MODEL_SCOPE` (`extraction.model`) rather than restating it, so this block cannot describe a different model than the extraction it rode in on. |
-| `boundary_paths.inter_block_coupling` | object | `modelled: true`: one extraction holds both blocks' nets, so vertical-overlap coupling between any two of them is computed unconditionally. `lateral` is `true` only when a `--critical-net` selector resolved to a net (the lateral pass runs for those pairs alone), so with `lateral: false` two blocks placed side by side have no coupling capacitor between them. |
-| `boundary_paths.shared_supply_ground` | object | `modelled: false`: every net carries its own first-order series R, but each tap's R ends at the net's hub, which for a supply or ground pin is held by the testbench's ideal source. The two blocks' taps share no impedance, so supply noise the digital block makes does not reach the analog block. `distributed_rc` is `true` only under `--distributed-rc`; that ladder orders taps by a device-placement proxy, and the run does not establish that it shares a segment between the blocks. |
+| `boundary_paths.inter_block_coupling` | object | `modelled: true`: one extraction holds both blocks' nets, so vertical-overlap coupling between any two of them is computed unconditionally. `lateral` is `true` when a critical-net selector matches a net in the emitted parasitic network and the deck provides lateral coupling coefficients. It describes the scope of the lateral pass. The geometry determines whether any pair contributes a capacitor. |
+| `boundary_paths.shared_supply_ground` | object | `modelled: false`: every net carries its own first-order series R, but each tap's R ends at the net's hub, which for a supply or ground pin is held by the testbench's ideal source. The two blocks' taps share no impedance, so supply noise the digital block makes does not reach the analog block. `distributed_rc` is `true` when extraction emitted a distributed ladder for a selected net. An unmatched name or a selection with only lumped models gives `false`. The ladder orders taps by a device-placement proxy, and the run does not establish that it shares a segment between the blocks. |
 | `boundary_paths.substrate` | object | `modelled: false`: one synthesized substrate net with a DC tie per extraction — no substrate network between the blocks' taps. Every net's ground capacitance returns to that one node, so at the default shunt, where it floats in transient, it **does** couple the blocks: a common-node artifact of the model, not a substrate prediction (see `--substrate-tie-ohms`). `dc_tie` is `klt extract`'s own `parasitics.substrate_dc_tie` block (`{resistance_ohm, mode, nets[], node_scope}`), or `null` when the engine supplied none. A substrate network is a separate capability. |
 
 A declared run also adds `extraction.top`, the cell the run extracted, which

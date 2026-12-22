@@ -7089,23 +7089,29 @@ Semantics:
   distributed-RC passes, so a `met` never reads as the full coupled claim
   without saying what the coupling did not cover.
 - **On, and the report makes no such statement** — no block (the analog cell
-  extracted alone, or evidence committed before #10244), or one `klt pex`
-  could not have written → `unmet` with reason
+  extracted alone, or evidence committed before #10244), or a block that
+  fails the checks below → `unmet` with reason
   `digital_not_in_place`, no citation, and `detail.hint` naming the remedy:
   cite a `klt pex` run that declared `--digital-in-place`, or drop the
-  option from this entry. The opt-in fails closed; anything but a
-  well-formed block reads as no statement. Well-formed means all of: a
-  non-empty `cell`; an integer `instance_count` of at least 1; `top` equal to
-  the report's `extraction.top`; `stimulus.sources` a non-empty list of
-  distinct names; one `stimulus.cards` entry for every declared source and
-  zero-based index in the non-empty `testbenches` list. Each entry must
-  quote a switching V-source card matching its declared name. Missing,
-  duplicate and out-of-range entries all give `digital_not_in_place`.
-  The passing block must also carry `stimulus.legs` with `schematic` and
-  `extracted` (optionally also `device-only`) and `stimulus.verification`
-  `"source_cards_only"`; and exactly the three `boundary_paths`, with
-  `modelled` `true` for `inter_block_coupling` and `false` for
-  `shared_supply_ground` and `substrate`.
+  option from this entry. Signoff checks the following fields in the cited report.
+
+  - `cell` names a cell distinct from the non-empty `top`, which must equal
+    `extraction.top`. The integer `instance_count` must be at least 1.
+  - `stimulus.sources` lists at least one V-source. Each name is distinct. Each source has one
+    matching switching card in `stimulus.cards` for every zero-based testbench
+    index. Every testbench reports both schematic and extracted sides.
+    `legs` lists those two legs, optionally followed by `device-only` when
+    a device-only netlist is reported. `verification` is `"source_cards_only"`.
+  - All three boundary paths must carry their prescribed scope and modelled
+    flag. Only inter-block coupling is modelled. A true `lateral` flag requires
+    a selected net in `extraction.parasitic_integrity.nets`. The distributed-RC
+    flag must agree with the selected nets' RC models, and a ladder requires
+    `extraction.distributed_rc`. The substrate tie must match the extraction's
+    tie, which also records its reference node.
+
+  Signoff takes the placement count, switching cards and simulated legs from
+  the cited report. Reproducing those observations requires the PEX inputs
+  and a separate run.
 - A report that is failing, `wrong_kind`, `nothing_checked` or
   `no_parasitics` keeps that reason: those are graded first.
 - A non-boolean value makes the entry malformed (`invalid_evidence`).
@@ -8421,7 +8427,7 @@ actually ran and failed):
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
 | `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
 | `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
-| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block is one `klt pex` could not have written (the well-formedness conditions are listed in the section named below). An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason. Without the opt-in the same report grades `met` exactly as before. See "Item 7: a coupled run grades the digital-in-place claim" above. |
+| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above. An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason. Without the opt-in the same report grades `met` exactly as before. See "Item 7: a coupled run grades the digital-in-place claim" above. |
 | `"nothing_checked"`       | yes | The evidence resolved to a recognised envelope of a kind this item accepts, whose own `coverage` block states that the run checked **nothing** (`coverage.nothing_checked: true`, issue #1996) — a DRC deck gated behind an unset `--deck-var`, a `klt sim` corner matrix that expanded to zero corners, a `klt pex` run with no `delta[]` row (including a `klt pex --extract-only` report, issue #3739). Rendered whether the envelope's own `status` is the kind's success token or the common rollup's zero-coverage token `"not_checked"` (issue #5479) — the two differ only in what the producer called the run, and a run that measured nothing is not a run that failed. The cited check did not fail on its own terms; it measured nothing, so its `status` says nothing about the design. The item carries `detail.nothing_checked_reasons` (the envelope's own reason codes) and `detail.cited_evidence` (which artifact was read, in the same shape a `met` `citation` has); `citation` itself stays `null`, as on every unmet item. See "A check that checked nothing is refused, not reported" above. |
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
 | `"negative_control_not_detected"` | yes | **(issue #2467)** **Item 6 only** today. The cited `klt yield` campaign *did* declare a `negative_control` — a seeded, known-bad variant's own samples — and that self-check **failed**: `negative_control.verdict` is `"not_detected"`, i.e. the deliberate defect did not show up as a statistically distinguishable degradation ([`yield.md`](yield.md)'s "Negative control"). The campaign has demonstrated that its statistics cannot detect a degraded design, which is the opposite of what item 6's "deterministic negative control" requirement asks the citation to establish. Deliberately **not** rendered for a campaign that declared no control at all — that state is *disclosed* on the `"met"` citation instead (`citation.yield_campaign.negative_control: "not_declared"`), never refused. See "Campaign discipline on item 6" below. |

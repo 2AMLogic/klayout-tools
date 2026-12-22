@@ -53,8 +53,7 @@ def test_no_declaration_is_none_and_the_report_block_is_null():
             instance_count=0,
             cards=None,
             device_only_leg=False,
-            lateral_coupling=False,
-            distributed_rc=False,
+            parasitics={},
         )
         is None
     )
@@ -89,9 +88,9 @@ def test_modes_that_cannot_carry_the_run_are_refused(overrides, message):
 
 
 def test_declaration_is_normalised_and_deduplicated_in_declaration_order():
-    assert _declaration(sources=[" Vclk ", "vdata", "Vclk"]) == DigitalInPlace(
-        cell="DIGI", sources=("Vclk", "vdata")
-    )
+    assert _declaration(
+        sources=[" Vclk ", "vdata", "clk", "vCLK", "Vdata"]
+    ) == DigitalInPlace(cell="DIGI", sources=("Vclk", "vdata"))
 
 
 def test_runset_engine_refuses_the_declaration_by_name():
@@ -307,9 +306,12 @@ def test_report_block_states_placement_stimulus_and_boundary_paths():
         instance_count=2,
         cards=[{"testbench": 0, "source": "Vclk", "card": _PULSE.strip()}],
         device_only_leg=True,
-        lateral_coupling=True,
-        distributed_rc=True,
-        substrate_dc_tie={"resistance_ohm": 1e12, "mode": "shunt"},
+        parasitics={
+            "critical_nets": ["A"],
+            "nets": [{"net": "A", "rc_model": "distributed"}],
+            "lateral_coupling": "computed",
+            "substrate_dc_tie": {"resistance_ohm": 1e12, "mode": "shunt"},
+        },
     )
 
     assert (block["top"], block["cell"], block["instance_count"]) == (
@@ -354,3 +356,26 @@ def test_boundary_paths_quote_the_models_own_scope_statement():
 def test_extraction_top_is_echoed_only_for_a_declared_run():
     assert extraction_top(_DECL, "MIXED_TOP") == {"top": "MIXED_TOP"}
     assert extraction_top(None, "MIXED_TOP") == {}
+
+
+@pytest.mark.parametrize(
+    ("capability", "lateral"),
+    [("computed", True), ("unmodelled", False)],
+)
+def test_a_selected_lumped_net_never_claims_a_ladder(capability, lateral):
+    block = report_block(
+        _DECL,
+        top="MIXED_TOP",
+        instance_count=1,
+        cards=[],
+        device_only_leg=False,
+        parasitics={
+            "critical_nets": ["A"],
+            "nets": [{"net": "A", "rc_model": "lumped"}],
+            "distributed_rc": True,
+            "lateral_coupling": capability,
+        },
+    )
+    paths = block["boundary_paths"]
+    assert paths["inter_block_coupling"]["lateral"] is lateral
+    assert paths["shared_supply_ground"]["distributed_rc"] is False

@@ -7,6 +7,13 @@ from __future__ import annotations
 import argparse
 
 
+class _SingleCell(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "specify exactly one digital cell")
+        setattr(namespace, self.dest, values)
+
+
 def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
     """Register the coupled-run declaration: the placed digital cell and the
     testbench sources that switch it. See ``docs/cli/pex.md``'s "A switching
@@ -14,6 +21,7 @@ def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
     pex_parser.add_argument(
         "--digital-in-place",
         dest="digital_in_place_cell",
+        action=_SingleCell,
         default=None,
         metavar="CELL",
         help=(

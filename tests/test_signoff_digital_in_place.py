@@ -16,7 +16,11 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.cli.pex_text import _print_digital_in_place
-from klayout_tools.pex_digital_in_place import DigitalInPlace, report_block
+from klayout_tools.pex_digital_in_place import (
+    DigitalInPlace,
+    boundary_paths,
+    report_block,
+)
 from klayout_tools.signoff import build_signoff, build_tier_report
 from klayout_tools.signoff_details import _format_digital_in_place, _pex_citation_lines
 from klayout_tools.signoff_pex_disclosure import (
@@ -58,21 +62,22 @@ _BLOCK = {
         "legs": ["schematic", "extracted"],
         "verification": "source_cards_only",
     },
-    "boundary_paths": {
-        "inter_block_coupling": {"modelled": True, "lateral": False, "scope": "c"},
-        "shared_supply_ground": {
-            "modelled": False,
-            "distributed_rc": False,
-            "scope": "r",
-        },
-        "substrate": {"modelled": False, "scope": "s", "dc_tie": None},
-    },
+    "boundary_paths": boundary_paths(
+        lateral_coupling=False, distributed_rc=False, substrate_dc_tie=None
+    ),
 }
 
 _COUPLED = {
     **PEX_PASS_ENVELOPE,
-    "testbenches": [{"request": "bench.json"}],
-    "extraction": {"top": "MIXED_TOP"},
+    "testbenches": [
+        {"request": "bench.json", "sides": {"schematic": {}, "extracted": {}}}
+    ],
+    "extraction": {
+        "top": "MIXED_TOP",
+        "critical_nets": [],
+        "distributed_rc": False,
+        "parasitic_integrity": {"nets": []},
+    },
     "digital_in_place": _BLOCK,
 }
 
@@ -189,8 +194,7 @@ def test_the_producers_own_block_stands_as_the_claim():
         instance_count=1,
         cards=_BLOCK["stimulus"]["cards"],
         device_only_leg=False,
-        lateral_coupling=False,
-        distributed_rc=False,
+        parasitics={},
     )
     envelope = {**_COUPLED, "digital_in_place": block}
 
@@ -242,11 +246,10 @@ def test_without_the_opt_in_a_coupled_report_still_discloses_the_block(tmp_path)
     item = _item7(tmp_path, _COUPLED)
 
     assert (item["status"], item["reason"]) == ("met", None)
-    assert item["citation"]["digital_in_place"]["boundary_paths"]["substrate"] == {
-        "modelled": False,
-        "scope": "s",
-        "dc_tie": None,
-    }
+    assert (
+        item["citation"]["digital_in_place"]["boundary_paths"]
+        == _BLOCK["boundary_paths"]
+    )
 
 
 # --- Ordering against the other item-7 refusals ---------------------------- #
@@ -399,16 +402,11 @@ def test_digital_in_place_line_names_cell_sources_legs_and_each_path():
 
 @pytest.mark.parametrize("reach", [False, True])
 def test_pex_and_signoff_text_render_the_boundary_paths_alike(capsys, reach):
-    block = report_block(
-        DigitalInPlace(cell="INV", sources=("Vsw",)),
-        top="MIXED_TOP",
-        instance_count=1,
-        cards=[],
-        device_only_leg=False,
-        lateral_coupling=reach,
-        distributed_rc=reach,
+    block = _edited(
+        boundary_paths=boundary_paths(
+            lateral_coupling=reach, distributed_rc=reach, substrate_dc_tie=None
+        )
     )
-
     _print_digital_in_place(block)
 
     printed = capsys.readouterr().out.splitlines()[1].strip()

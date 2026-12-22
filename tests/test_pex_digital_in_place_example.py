@@ -67,10 +67,8 @@ def test_run_pex_refuses_a_declaration_before_extraction(
         run_pex(layout, [request], "sky130", digital_in_place_cell="INV")
 
 
-def test_run_pex_refuses_a_bad_source_before_any_leg_runs(
-    tmp_path, example, monkeypatch
-):
-    _unreachable(monkeypatch, "run_sim")
+def test_run_pex_refuses_a_bad_source_before_extraction(tmp_path, example, monkeypatch):
+    _unreachable(monkeypatch, "run_extract")
     bench = example / "testbench.spice"
     bench.write_text(bench.read_text().replace(_PULSE_CARD, "Vsw A 0 DC 1.8"))
     args = (
@@ -361,3 +359,64 @@ def test_text_output_names_the_cell_the_stimulus_and_each_boundary_path(
         "shared_supply_ground=not_modelled(distributed_rc=off)  "
         "substrate=not_modelled"
     ) in out
+
+
+@pytest.mark.parametrize(
+    ("selectors", "lateral", "ladder"),
+    [
+        (["--critical-net", "NOPE"], False, False),
+        (["--critical-net", "NOPE", "--distributed-rc"], False, False),
+        (["--critical-net-pattern", "A", "--critical-net", "NOPE"], True, False),
+        (["--critical-net", "A", "--distributed-rc", "--device-only-leg"], True, True),
+    ],
+)
+@_SKIP_NO_NGSPICE
+def test_boundary_paths_follow_the_emitted_networks(
+    example, capsys, monkeypatch, selectors, lateral, ladder
+):
+    monkeypatch.chdir(example.parents[2])
+    code, report = _pex(
+        example,
+        capsys,
+        "--digital-in-place",
+        "INV",
+        "--digital-switch-source",
+        "Vsw",
+        "--digital-switch-source",
+        "sw",
+        *selectors,
+    )
+    assert code == 0
+    block = report["digital_in_place"]
+    assert block["stimulus"]["sources"] == ["Vsw"]
+    assert block["boundary_paths"]["inter_block_coupling"]["lateral"] is lateral
+    assert block["boundary_paths"]["shared_supply_ground"]["distributed_rc"] is ladder
+    assert (
+        main(
+            [
+                "signoff",
+                "--manifest",
+                str(example / "manifest.json"),
+                "--format",
+                "json",
+            ]
+        )
+        == 3
+    )
+    assert _item7_analog(json.loads(capsys.readouterr().out))["status"] == "met"
+
+
+def test_only_one_placed_cell_can_be_declared(example, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "pex",
+                str(example / "mixed-signal.gds"),
+                "--digital-in-place",
+                "INV",
+                "--digital-in-place",
+                "ANALOG_R",
+            ]
+        )
+    assert exc.value.code == 2
+    assert "specify exactly one digital cell" in capsys.readouterr().err

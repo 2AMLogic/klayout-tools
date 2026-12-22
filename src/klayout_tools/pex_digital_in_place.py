@@ -53,9 +53,9 @@ from ._spice_voltage_source import (
     source_line,
     voltage_source_name,
 )
-from .extract_base import PARASITIC_MODEL_SCOPE
 from .extract_subcircuit import cell_placement_count
 from .netlist_block_wrapper import DeckScope
+from .pex_boundary_paths import boundary_paths, critical_net_reach
 from .pex_errors import PexError
 
 __all__ = [
@@ -78,27 +78,6 @@ STIMULUS_VERIFICATION = "source_cards_only"
 
 _SUBCKT_ALIASES = {".macro": ".subckt", ".eom": ".ends"}
 _CONDITIONAL = re.compile(r"^\.(if|endif)\b", re.IGNORECASE)
-
-#: Why the shared supply/ground entry is ``modelled: false`` although every
-#: net carries a series R: the R is per tap, and the star's centre is the pin
-#: an ideal source drives, so nothing one block draws moves the other's taps.
-_NO_SHARED_IMPEDANCE = (
-    " -- so no shared supply or ground path is claimed: in the star model "
-    "each tap's R ends at the net's own hub, which for a supply or ground pin "
-    "is held by the testbench's ideal source, and the two blocks' taps share "
-    "no impedance; a --distributed-rc ladder orders taps by a device-placement "
-    "proxy, and this run does not establish that it shares a segment between "
-    "the blocks; not a power-grid solve"
-)
-
-_SUBSTRATE_SCOPE = (
-    "one synthesized substrate net with a DC tie per extraction; no substrate "
-    "network between the blocks' taps. Every net's ground capacitance returns "
-    "to that one node, so in transient it couples nets across the block "
-    "boundary unless the tie holds it (at the default shunt it is capacitively "
-    "floating; see --substrate-tie-ohms) -- a common-node artifact of the "
-    "model, not a substrate prediction"
-)
 
 
 @dataclass(frozen=True)
@@ -164,13 +143,16 @@ def validate_declaration(
             "digital block switches during the analog suite, and that mode "
             "runs no measurement leg"
         )
-    named = tuple(dict.fromkeys(source.strip() for source in sources))
-    if any(not name for name in named):
-        raise PexError(
-            "--digital-switch-source was given an empty source name: name the "
-            "testbench's V-source card, e.g. --digital-switch-source Vclk"
-        )
-    return DigitalInPlace(cell=cell.strip(), sources=named)
+    named: dict[str, str] = {}
+    for source in sources:
+        name = source.strip()
+        if not name:
+            raise PexError(
+                "--digital-switch-source was given an empty source name: name the "
+                "testbench's V-source card, e.g. --digital-switch-source Vclk"
+            )
+        named.setdefault(voltage_source_name(name), name)
+    return DigitalInPlace(cell=cell.strip(), sources=tuple(named.values()))
 
 
 def placement_count(
@@ -278,56 +260,6 @@ def switching_sources(
     return found
 
 
-def boundary_paths(
-    *,
-    lateral_coupling: bool,
-    distributed_rc: bool,
-    substrate_dc_tie: Mapping[str, Any] | None,
-) -> dict[str, dict[str, Any]]:
-    """A modelled / not-modelled entry for each path that crosses the block
-    boundary, as the current parasitic model has it.
-
-    Reported, never re-derived: the coupling and supply entries quote
-    :data:`~klayout_tools.extract_base.PARASITIC_MODEL_SCOPE`, the one
-    statement of the model's limits that ``extraction.model`` and the written
-    netlist's header already carry, so this block cannot describe a different
-    model than the extraction it rode in on.
-
-    - ``inter_block_coupling`` -- modelled, because one extraction holds both
-      blocks' nets: vertical-overlap coupling between any two of them is
-      computed unconditionally, and ``lateral`` says whether the lateral pass
-      was in scope at all (``true`` only when a ``--critical-net`` selector
-      resolved to a net).
-    - ``shared_supply_ground`` -- **not modelled**: every net has its own
-      first-order series R, but the two blocks' taps on a supply pin share no
-      impedance, so supply noise does not cross between them.
-      ``distributed_rc`` says whether a ``--distributed-rc`` ladder was in
-      scope.
-    - ``substrate`` -- **not modelled**: one synthesized net with a DC tie,
-      whose ``substrate_dc_tie`` is quoted so a reader sees the tie the
-      blocks do share. That common node does couple the blocks in transient
-      when it floats, which the scope says. A substrate network is its own
-      capability.
-    """
-    return {
-        "inter_block_coupling": {
-            "modelled": True,
-            "lateral": lateral_coupling,
-            "scope": PARASITIC_MODEL_SCOPE["coupling"],
-        },
-        "shared_supply_ground": {
-            "modelled": False,
-            "distributed_rc": distributed_rc,
-            "scope": PARASITIC_MODEL_SCOPE["resistance"] + _NO_SHARED_IMPEDANCE,
-        },
-        "substrate": {
-            "modelled": False,
-            "scope": _SUBSTRATE_SCOPE,
-            "dc_tie": dict(substrate_dc_tie) if substrate_dc_tie else None,
-        },
-    }
-
-
 def extraction_top(declaration: DigitalInPlace | None, top: str) -> dict[str, str]:
     """``{"top": <extracted top>}`` for the report's ``extraction`` block when
     a declaration was made, else ``{}`` (that block then byte-identical).
@@ -347,18 +279,11 @@ def report_block(
     device_only_leg: bool,
     status: str = "pass",
     device_only_complete: bool = True,
-    lateral_coupling: bool,
-    distributed_rc: bool,
-    substrate_dc_tie: Mapping[str, Any] | None = None,
+    parasitics: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """The report's ``digital_in_place`` block, or ``None`` when the run
     declared nothing (every other field then byte-identical to before this
     option existed).
-
-    ``lateral_coupling`` and ``distributed_rc`` are the extraction's own
-    ``parasitics.critical_nets`` / ``parasitics.distributed_rc`` reduced to
-    booleans, so a ``--critical-net-pattern`` resolution counts exactly as a
-    plain ``--critical-net`` does.
 
     ``stimulus.legs`` names every leg, the schematic leg included: the same
     testbench runs on each, so the digital inputs switch on the schematic
@@ -369,6 +294,9 @@ def report_block(
     """
     if declaration is None:
         return None
+    matched, ladder = critical_net_reach(
+        parasitics.get("critical_nets", []), parasitics.get("nets", [])
+    )
     leg_field = "legs" if status == "pass" else "planned_legs"
     legs = ["schematic", "extracted"]
     if device_only_leg and (status != "pass" or device_only_complete):
@@ -384,8 +312,9 @@ def report_block(
             "verification": STIMULUS_VERIFICATION,
         },
         "boundary_paths": boundary_paths(
-            lateral_coupling=lateral_coupling,
-            distributed_rc=distributed_rc,
-            substrate_dc_tie=substrate_dc_tie,
+            lateral_coupling=matched
+            and parasitics.get("lateral_coupling") == "computed",
+            distributed_rc=ladder,
+            substrate_dc_tie=parasitics.get("substrate_dc_tie"),
         ),
     }

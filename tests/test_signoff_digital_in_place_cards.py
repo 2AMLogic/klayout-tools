@@ -9,6 +9,7 @@ from test_signoff_digital_in_place import (
     _OPTION,
     _edited,
     _item7,
+    _paths,
     _stimulus,
 )
 
@@ -51,7 +52,11 @@ def test_opt_in_requires_one_card_for_each_source_in_each_bench(tmp_path):
         block = _edited(stimulus=_stimulus(sources=sources, cards=rows))
         return _item7(
             tmp_path,
-            {**_COUPLED, "testbenches": [{}, {}], "digital_in_place": block},
+            {
+                **_COUPLED,
+                "testbenches": _COUPLED["testbenches"] * 2,
+                "digital_in_place": block,
+            },
             _OPTION,
         )
 
@@ -66,3 +71,40 @@ def test_opt_in_requires_testbenches_to_correspond_to_cards(tmp_path, benches):
         _item7(tmp_path, {**_COUPLED, "testbenches": benches}, _OPTION)["reason"]
         == REASON_DIGITAL_NOT_IN_PLACE
     )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _edited(cell=_BLOCK["top"]),
+        _edited(boundary_paths=_paths("inter_block_coupling", lateral=True)),
+        _edited(boundary_paths=_paths("inter_block_coupling", lateral=[1])),
+        _edited(boundary_paths=_paths("shared_supply_ground", distributed_rc=True)),
+        _edited(boundary_paths=_paths("shared_supply_ground", distributed_rc=0)),
+        _edited(
+            boundary_paths=_paths("substrate", scope="full substrate network solved")
+        ),
+        _edited(boundary_paths=_paths("substrate", dc_tie={"resistance_ohm": 47})),
+        _edited(stimulus=_stimulus(legs=["schematic", "extracted", "device-only"])),
+    ],
+)
+def test_claim_must_agree_with_the_enclosing_run(tmp_path, block):
+    item = _item7(tmp_path, {**_COUPLED, "digital_in_place": block}, _OPTION)
+    assert (item["status"], item["reason"]) == ("unmet", REASON_DIGITAL_NOT_IN_PLACE)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"critical_nets": [[]]},
+        {"parasitic_integrity": {"nets": [{"net": []}]}},
+        {"substrate_dc_tie": []},
+        {
+            "critical_nets": ["A"],
+            "parasitic_integrity": {"nets": [{"net": "A", "rc_model": "distributed"}]},
+        },
+    ],
+)
+def test_unusable_extraction_summary_is_unmet(tmp_path, fields):
+    envelope = {**_COUPLED, "extraction": {**_COUPLED["extraction"], **fields}}
+    assert _item7(tmp_path, envelope, _OPTION)["reason"] == REASON_DIGITAL_NOT_IN_PLACE

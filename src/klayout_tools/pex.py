@@ -1916,6 +1916,42 @@ def run_pex(
         layout_path, tops[0] if tops else None, digital_in_place
     )
 
+    single_testbench = len(testbench_paths) == 1
+    labels: list[str] = []
+    dut_paths: list[str] = []
+    # Capture the resolved schematic inputs before either side simulates (#2875).
+    input_identity: list[dict[str, Any]] = []
+
+    # Check every DUT include before simulation. A missing include or testbenches
+    # pointing at different DUTs must fail before launching any measurement leg.
+    for index, testbench_path in enumerate(testbench_paths):
+        label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
+        labels.append(label)
+
+        schematic_body_path, dut_path = _resolve_testbench_body(
+            testbench_path, requests[index]
+        )
+        dut_paths.append(dut_path)
+        input_identity.append(
+            {
+                "request_sha256": content_hash(testbench_path),
+                "netlist": schematic_body_path,
+                "netlist_sha256": content_hash(schematic_body_path),
+                "schematic_netlist_sha256": content_hash(dut_path),
+            }
+        )
+    _require_single_dut(dut_paths)
+    # Issue #10244: every testbench must drive every declared switching
+    # source with a time-varying card, checked on the resolved bodies before
+    # either side simulates.
+    digital_in_place_cards = _digital_in_place_sources(
+        digital_in_place,
+        [
+            (path, identity["netlist"])
+            for path, identity in zip(testbench_paths, input_identity, strict=True)
+        ],
+    )
+
     # Issue #7818: the 27 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
     # the public contract and stays unchanged.
@@ -2008,41 +2044,6 @@ def run_pex(
     # directory, and corner-slug subdirectories would overwrite each other's
     # logs/rawfiles whenever a testbench sets `options.keep_artifacts`.
 
-    single_testbench = len(testbench_paths) == 1
-    labels: list[str] = []
-    dut_paths: list[str] = []
-    # Capture the resolved schematic inputs before either side simulates (#2875).
-    input_identity: list[dict[str, Any]] = []
-
-    # Check every DUT include before simulation. A missing include or testbenches
-    # pointing at different DUTs must fail before launching any measurement leg.
-    for index, testbench_path in enumerate(testbench_paths):
-        label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
-        labels.append(label)
-
-        schematic_body_path, dut_path = _resolve_testbench_body(
-            testbench_path, requests[index]
-        )
-        dut_paths.append(dut_path)
-        input_identity.append(
-            {
-                "request_sha256": content_hash(testbench_path),
-                "netlist": schematic_body_path,
-                "netlist_sha256": content_hash(schematic_body_path),
-                "schematic_netlist_sha256": content_hash(dut_path),
-            }
-        )
-    _require_single_dut(dut_paths)
-    # Issue #10244: every testbench must drive every declared switching
-    # source with a time-varying card, checked on the resolved bodies before
-    # either side simulates.
-    digital_in_place_cards = _digital_in_place_sources(
-        digital_in_place,
-        [
-            (path, identity["netlist"])
-            for path, identity in zip(testbench_paths, input_identity, strict=True)
-        ],
-    )
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
         label: identity["request_sha256"]
@@ -2457,7 +2458,6 @@ def run_pex(
     # comparison can never be reported as an unconditional pass, while real
     # failures and errors retain precedence over coverage qualification.
     status = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
-    parasitics = extract_report.get("parasitics") or {}
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -2515,9 +2515,7 @@ def run_pex(
             status=status,
             device_only_leg=device_only_leg,
             device_only_complete=device_only_benches == len(testbench_paths),
-            lateral_coupling=bool(parasitics.get("critical_nets")),
-            distributed_rc=bool(parasitics.get("distributed_rc")),
-            substrate_dc_tie=parasitics.get("substrate_dc_tie"),
+            parasitics=extract_report.get("parasitics") or {},
         ),
         # Additive field (issue #2478): how this run's two legs were
         # measured, always present so a reader of a committed record never

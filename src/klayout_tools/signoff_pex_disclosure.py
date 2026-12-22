@@ -18,7 +18,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ._spice_voltage_source import is_switching_source_card
+from ._spice_voltage_source import is_switching_source_card, voltage_source_name
+from .pex_boundary_paths import boundary_paths, critical_net_reach
 
 
 def _pex_body_bias_disclosure(
@@ -200,15 +201,6 @@ HINT_DIGITAL_IN_PLACE = (
 )
 
 
-#: What `klt pex` writes as ``modelled`` for each boundary path. A block
-#: saying anything else claims coverage its extraction cannot produce, or
-#: omits coverage it always has.
-_EXPECTED_MODELLED = {
-    "inter_block_coupling": True,
-    "shared_supply_ground": False,
-    "substrate": False,
-}
-
 #: The only ``stimulus.verification`` `klt pex` writes (its
 #: ``STIMULUS_VERIFICATION``): the cards were checked, nothing was observed.
 _STIMULUS_VERIFICATION = "source_cards_only"
@@ -220,7 +212,8 @@ def _placement_ok(block: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool
     extraction = envelope.get("extraction")
     return (
         isinstance(cell, str)
-        and bool(cell)
+        and bool(cell.strip())
+        and cell != top
         and type(count) is int
         and count >= 1
         and isinstance(top, str)
@@ -249,8 +242,9 @@ def _cards_ok(cards: object, names: set[str], benches: list) -> bool:
     return len(seen) == len(cards)
 
 
-def _stimulus_ok(stimulus: object, benches: object) -> bool:
+def _stimulus_ok(stimulus: object, envelope: Mapping[str, Any]) -> bool:
     """The checked switching cards cover the run's testbenches and extracted leg."""
+    benches = envelope.get("testbenches")
     if not isinstance(stimulus, dict) or not isinstance(benches, list) or not benches:
         return False
     sources = stimulus.get("sources")
@@ -258,26 +252,81 @@ def _stimulus_ok(stimulus: object, benches: object) -> bool:
         isinstance(name, str) and name.strip() for name in sources
     ):
         return False
-    names = set(sources)
+    legs = stimulus.get("legs")
+    if legs == ["schematic", "extracted", "device-only"]:
+        if not isinstance(envelope.get("device_only_netlist"), dict):
+            return False
+    elif legs != ["schematic", "extracted"]:
+        return False
+    names = {voltage_source_name(name) for name in sources}
     return (
         bool(names)
         and len(names) == len(sources)
-        and all(isinstance(bench, dict) for bench in benches)
-        and stimulus.get("legs")
-        in (["schematic", "extracted"], ["schematic", "extracted", "device-only"])
+        and all(_both_sides_reported(bench) for bench in benches)
         and "planned_legs" not in stimulus
         and stimulus.get("verification") == _STIMULUS_VERIFICATION
-        and _cards_ok(stimulus.get("cards"), names, benches)
+        and _cards_ok(stimulus.get("cards"), set(sources), benches)
     )
 
 
-def _boundary_paths_ok(paths: object) -> bool:
-    """Every boundary path stated, as the parasitic model has it."""
-    if not isinstance(paths, dict) or set(paths) != set(_EXPECTED_MODELLED):
+def _both_sides_reported(bench: object) -> bool:
+    sides = bench.get("sides") if isinstance(bench, dict) else None
+    return isinstance(sides, dict) and all(
+        isinstance(sides.get(leg), dict) for leg in ("schematic", "extracted")
+    )
+
+
+def _reported_reach(extraction: Mapping[str, Any]) -> tuple[bool, bool] | None:
+    """Use the per-net RC models of the emitted networks, including star fallbacks."""
+    names = extraction.get("critical_nets")
+    integrity = extraction.get("parasitic_integrity")
+    nets = integrity.get("nets") if isinstance(integrity, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    if not isinstance(nets, list) or not all(
+        isinstance(n, dict) and isinstance(n.get("net"), str) for n in nets
+    ):
+        return None
+    return critical_net_reach(names, nets)
+
+
+def _boundary_paths_ok(paths: object, extraction: Mapping[str, Any]) -> bool:
+    """Check the quoted scope, tie and reach against the extraction in this report."""
+    if not isinstance(paths, dict):
         return False
+    coupling = paths.get("inter_block_coupling")
+    lateral = coupling.get("lateral") if isinstance(coupling, dict) else None
+    reach = _reported_reach(extraction)
+    if reach is None or type(lateral) is not bool:
+        return False
+    matched, ladder = reach
+    if (lateral and not matched) or (
+        ladder and extraction.get("distributed_rc") is not True
+    ):
+        return False
+    tie = extraction.get("substrate_dc_tie")
+    if tie is not None and not isinstance(tie, dict):
+        return False
+    # PEX adds reference_node to the extraction summary only.
+    expected = boundary_paths(
+        lateral_coupling=lateral,
+        distributed_rc=ladder,
+        substrate_dc_tie={k: v for k, v in tie.items() if k != "reference_node"}
+        if tie
+        else None,
+    )
+    return paths.keys() == expected.keys() and all(
+        _path_matches(paths[name], fields) for name, fields in expected.items()
+    )
+
+
+def _path_matches(path: object, fields: Mapping[str, Any]) -> bool:
+    if not isinstance(path, dict):
+        return False
+    # Python equates False with 0; the evidence fields have JSON types.
     return all(
-        isinstance(paths[name], dict) and paths[name].get("modelled") is modelled
-        for name, modelled in _EXPECTED_MODELLED.items()
+        key in path and type(path[key]) is type(value) and path[key] == value
+        for key, value in fields.items()
     )
 
 
@@ -285,23 +334,16 @@ def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None
     """The cited ``klt pex`` envelope's ``digital_in_place`` block when it
     can stand as a digital-in-place claim (issue #10244), else ``None``.
 
-    Read, never re-derived: ``klt pex --digital-in-place`` wrote it from the
-    placement it verified and the source cards it checked. ``None`` for an
-    envelope without the key (every run that declared nothing, and every
-    record committed before the option existed), for a non-object value,
-    and for any object that run could not have written: a ``cell`` placed an
-    integer number of times (at least once) under a ``top`` equal to
-    ``extraction.top``; a ``stimulus`` naming its sources, with ``legs`` that
-    include the extracted leg, one matching V card per source and testbench,
-    and ``source_cards_only`` verification; all three paths have the boolean
-    ``modelled`` the parasitic model supports.
+    This checks the reported fields and agreement with the enclosing extraction
+    and testbench summaries. Placement counts and source cards come from the
+    cited report. Signoff does not repeat the extraction or simulation.
     """
     block = envelope.get("digital_in_place")
     if not (
         isinstance(block, dict)
         and _placement_ok(block, envelope)
-        and _stimulus_ok(block.get("stimulus"), envelope.get("testbenches"))
-        and _boundary_paths_ok(block.get("boundary_paths"))
+        and _stimulus_ok(block.get("stimulus"), envelope)
+        and _boundary_paths_ok(block.get("boundary_paths"), envelope["extraction"])
     ):
         return None
     return block
