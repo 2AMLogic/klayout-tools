@@ -110,6 +110,7 @@ from .gen_res_serpentine import (
     _res_serpentine_describe,
     _res_serpentine_validate,
 )
+from .gen_res_width import _res_narrow_width_warnings
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
@@ -951,11 +952,9 @@ def _res_min_length_floor_um(
 
 def _res_short_length_warnings(family: str, params: dict[str, Any]) -> list[str]:
     """Advisory ``warnings[]`` entry when a poly ``res_array``'s ``length_um``
-    is below the deck's minimum width of a body-sized mask (issue #4203).
-
-    The SAB and the implant masks of the flavour span the resistor body
-    segment, whose length is exactly ``length_um``, so a shorter length draws a
-    mask narrower than the deck's ``*.width.*`` minimum."""
+    is below the deck's minimum width of a body-sized mask (issue #4203): the
+    SAB and implant masks span the body segment, whose length is ``length_um``,
+    so a shorter body draws one narrower than the deck's ``*.width.*`` rule."""
     worst = _res_min_length_floor_um(family, params)
     if worst is None or params["length_um"] >= worst[1]:
         return []
@@ -1164,6 +1163,7 @@ def _res_array_describe(
                 "res_array", family, params, checks=(("length_um", "poly"),)
             )
             + _res_short_length_warnings(family, params)
+            + _res_narrow_width_warnings(family, params)
         ),
     }
 

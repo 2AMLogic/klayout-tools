@@ -8805,7 +8805,7 @@ def test_build_mismatches_device_class_topology_names_each_class():
     logger.device_class_mismatches.append((None, _Cls("res_b")))
     logger.device_class_mismatches.append((None, object()))
 
-    e_a, e_b, e_none = lvs._build_mismatches(logger)
+    e_none, e_a, e_b = lvs._build_mismatches(logger)
     assert e_a["device"] == {"layout": None, "reference": None, "class": "res_a"}
     assert e_b["device"] == {"layout": None, "reference": None, "class": "res_b"}
     assert e_a["description"].startswith("device class could not be mapped")

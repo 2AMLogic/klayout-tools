@@ -51,14 +51,30 @@ _IHP_RES_SAB_UM = {
 #:   lands exactly ``space`` from the SAB. ``Sal.c`` (SAB extension over
 #:   GatPoly, 0.20um) is the ``side_extension_um``.
 #:
+#: - ``implanted`` (issue #10168), gf180mcu only: the numbers that replace
+#:   ``contact_space_um``/``side_extension_um`` for a flavour that also draws
+#:   the ``layer`` implant (``generic``, i.e. ``ppolyf_u``). The runset's
+#:   ``PRES.*`` rules measure the Pplus-covered resistor poly: ``PRES.6`` wants
+#:   the SAB 0.28um past it across the width and ``PRES.7`` wants its contacts
+#:   0.22um from the SAB. They are larger than ``SB.4``/``SB.9``/``SB.10``'s and
+#:   do not apply to ``1k``/``2k``/``3k``, which draw no Pplus and keep the
+#:   plain numbers. The SAB still ends where the marked body does, so the heads
+#:   stay outside it (``PRES.6`` is a width-direction overlap).
+#:
 #: Values are from the open GF180MCU DRM / ``sab.drc`` (SB.4: 0.15um,
-#: SB.9/SB.10: 0.22um) and IHP-Open-PDK 0.3.0's ``sg13g2_maximal.drc``. A
-#: family absent here draws the body-only SAB.
+#: SB.9/SB.10: 0.22um), ``pres.rb`` (PRES.6: 0.28um, PRES.7: 0.22um) and
+#: IHP-Open-PDK 0.3.0's ``sg13g2_maximal.drc``. A family absent here draws the
+#: body-only SAB.
 _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
     "gf180mcu": {
         "layer": (49, 0),
         "contact_space_um": 0.15,
         "side_extension_um": 0.22,
+        "implanted": {
+            "layer": (31, 0),
+            "contact_space_um": 0.22,
+            "side_extension_um": 0.28,
+        },
     },
     "sg13g2": _IHP_RES_SAB_UM,
     "sg13cmos5l": _IHP_RES_SAB_UM,
@@ -88,13 +104,18 @@ def _res_sab_geometry_um(
         return (0.0, 0.0)
     if entry["layer"] not in _PDK_RES_FLAVOR_LAYERS[family].get(flavor, ()):
         return (0.0, 0.0)
+    contact_space_um = entry.get("contact_space_um", 0.0)
     side_extension_um = entry["side_extension_um"]
+    implanted = entry.get("implanted")
+    if implanted and implanted["layer"] in _PDK_RES_FLAVOR_LAYERS[family][flavor]:
+        contact_space_um = implanted["contact_space_um"]
+        side_extension_um = implanted["side_extension_um"]
     if length_um:
         side_extension_um = max(
             side_extension_um,
             _sab_area_side_extension_um(family, entry["layer"], length_um, width_um),
         )
-    return (entry.get("contact_space_um", 0.0), side_extension_um)
+    return (contact_space_um, side_extension_um)
 
 
 def _res_sab_head_len_um(family: str, flavor: str, metal_level: int = 0) -> float:

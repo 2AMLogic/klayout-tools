@@ -3,8 +3,8 @@ re-hash of a file-backed ``functional-verification`` citation and the
 unverifiable-pin note (issues #3063, #3747, #4893), the shape-checked read of
 a cited envelope's ``provenance`` block (issue #9553), the
 ``citation.artifact_binding`` disclosure of a met artifact-anchored generic
-citation (issue #2718), and the refusal of an item 4 ``lvs`` citation whose
-layout drifted (issue #9705); extracted for the file-size ratchet."""
+citation (issue #2718), and the refusal of a citation whose layout stream
+drifted (issues #9705, #10181); extracted for the file-size ratchet."""
 
 from __future__ import annotations
 
@@ -26,9 +26,12 @@ from .signoff_unmet_reasons import (
 #: re-hash of the cited evidence file (``functional-verification``).
 CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
 
-#: T1 item 4 ("LVS clean"), whose ``lvs`` citation is refused on a drifted
-#: layout by :func:`lvs_layout_refusal` (issue #9705).
-LVS_ITEM_ID = 4
+#: The T1 item whose citation each layout-stream report kind refuses on a
+#: drifted layout: ``lvs`` 4 (#9705); ``drc`` 3, ``extract`` 2, ``erc`` 11 (#10181).
+LAYOUT_STREAM_ITEMS: dict[str, int] = {"lvs": 4, "drc": 3, "extract": 2, "erc": 11}
+
+#: T1 item 11, whose ``erc`` part :func:`layout_stream_refusal` refuses (#10181).
+POWER_DELIVERY_ITEM_ID = 11
 
 
 PIN_VERIFIED = "verified"
@@ -471,12 +474,12 @@ def unanchored_detail(
     return detail
 
 
-def lvs_layout_refusal(
+def layout_stream_refusal(
     item_id: int | None, resolution: Mapping[str, Any]
 ) -> str | None:
-    """:data:`_REASON_STALE_EVIDENCE` when item 4's ``lvs`` citation names a
-    layout that no longer re-hashes to what the compare ran on, else ``None``
-    (issue #9705).
+    """:data:`_REASON_STALE_EVIDENCE` when ``item_id``'s citation is a
+    :data:`LAYOUT_STREAM_ITEMS` kind naming a layout that no longer re-hashes
+    to what the report ran on, else ``None`` (issues #9705, #10181).
 
     ``input_verified`` is the existing layout re-hash (issue #2196). Only an
     explicit ``False`` -- a named layout was read and differs -- refuses.
@@ -486,6 +489,11 @@ def lvs_layout_refusal(
     per-citation verdict, so a list-form item names the stale member under
     ``detail.failed_citations`` through the ordinary aggregation.
     """
-    if item_id == LVS_ITEM_ID and resolution.get("input_verified") is False:
+    refusing = LAYOUT_STREAM_ITEMS.get(resolution["kind"])
+    if (
+        refusing is not None
+        and refusing == item_id
+        and resolution.get("input_verified") is False
+    ):
         return _REASON_STALE_EVIDENCE
     return None
