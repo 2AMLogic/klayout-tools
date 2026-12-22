@@ -25,7 +25,8 @@ Exit codes:
         get --all adds: nothing to restore (``entry_not_found``), an entry
         name that escapes the output directory (``name_escapes_root``), two
         entries with different digests claiming one file (``duplicate_name``)
-        and an output path that cannot be written (``write_failed``).
+        and -- like a single get -- an output path that cannot be written
+        (``write_failed``).
     (delete: 0 - dry run reported, or objects deleted / already absent; 1 - a
         referenced object, a broker refusal or an unreachable broker -- a
         broker without a delete op (404/405/501) is code
@@ -168,6 +169,22 @@ def _target_for_ref(
     return store.target_for_entry(entry), entry
 
 
+def _fetch_to_path(
+    client: store.BrokerClient, target: store.FetchTarget, output: str
+) -> dict[str, Any]:
+    """:func:`store.fetch_to` into the file ``output``. The OS refusing
+    ``output``'s directory, the ``.part`` file beside it or the move of the
+    verified file over ``output`` is ``write_failed``, as from ``get --all``
+    (issue #10453). Not the ``-o -`` path, whose stream is not a file of
+    ``get``'s to report on."""
+    try:
+        return store.fetch_to(client, target, output)
+    except OSError as exc:
+        raise store.ArtifactError(
+            f"cannot write {output}: {exc.strerror or exc}", "write_failed"
+        ) from None
+
+
 def run_get(args: argparse.Namespace) -> int:
     if getattr(args, "all", False):
         return _run_get_all(args)
@@ -186,8 +203,10 @@ def run_get(args: argparse.Namespace) -> int:
     try:
         client = store.resolve_broker(args.broker)
         target, entry = _target_for_ref(args.ref, args.repo)
-        output = sys.stdout.buffer if to_stdout else args.output
-        observed = store.fetch_to(client, target, output)
+        if to_stdout:
+            observed = store.fetch_to(client, target, sys.stdout.buffer)
+        else:
+            observed = _fetch_to_path(client, target, args.output)
     except store.ArtifactError as exc:
         return _error("get", exc, args.format)
     if to_stdout:
