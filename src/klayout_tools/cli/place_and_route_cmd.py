@@ -195,7 +195,8 @@ def _emit_fresh_run_report(
     `--format json`'s stdout a single parseable document), and a
     `pdk.rebuild_corners` report fails the command when any corner unit
     failed while still emitting the aggregated report (issue #3507, each
-    unit's warnings corner-prefixed).
+    unit's warnings corner-prefixed, the aggregate's own -- issue #10155's
+    unresolved engine version -- unprefixed).
 
     A report with no ``status`` is not a report (issue #9493): it is refused
     *before* anything reaches stdout, so an empty or truncated payload can
@@ -211,8 +212,9 @@ def _emit_fresh_run_report(
             code="report_missing_status",
         )
     emit_success(report, fmt, _print_text)
-    for run in report.get("corner_runs", [report]):
-        corner = run["corner"] if "corner_runs" in report else None
+    corner_runs = report.get("corner_runs")
+    for run in [report, *(corner_runs or [])]:
+        corner = run.get("corner") if corner_runs else None
         for warning in run.get("warnings", ()):
             line = format_warning_line(warning, corner)
             if line not in announced:

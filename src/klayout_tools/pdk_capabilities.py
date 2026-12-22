@@ -161,7 +161,7 @@ DECISIONS: Mapping[str, Mapping[str, Decision]] = MappingProxyType(
                     "Family role mapping; individual generator limits still apply.",
                 ),
                 "corner_resolution": Decision(
-                    "unsupported", "No implemented sg13g2 family corner resolver."
+                    "supported", "Implemented sg13g2 per-family corner-deck scanner."
                 ),
                 "remote_ami_transport": Decision(
                     "supported",

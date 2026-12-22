@@ -127,18 +127,20 @@ from .signoff_classify import _classify, _classify_failure_reason
 from .signoff_composition import compose_rows, composed_count_field
 from .signoff_corner_box import CornerBox, corner_member_outcome, read_corner_box
 
-# Item 3's DRC coverage disclosure and its #5789 ratchet, split out for
-# the size-ratchet ceiling like `signoff_derived_rows` below.
+# Item 3's DRC coverage disclosure and ratchets, split out for the size ceiling.
 from .signoff_coverage_disclosure import (
     drc_coverage_disclosure as _drc_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
     drc_waiver_disclosure,
-    item3_key_invalid,
-    read_require_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
     item3_coverage_verdict as _item3_coverage_verdict,
+)
+from .signoff_coverage_ratchet import (
+    COVERAGE_RATCHET_OFF,
+    CoverageRatchet,
+    read_coverage_ratchet,
 )
 from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_derived_rows import (
@@ -186,7 +188,7 @@ from .signoff_evidence_pin import (
     declared_hash_unbound_disclosure,
     generic_artifact_binding,
     generic_binding_check,
-    lvs_layout_refusal,
+    layout_stream_refusal,
     pin_disclosure,
     provenance_input_block,
     rehash_evidence_file,
@@ -3271,7 +3273,7 @@ def build_tier_report(
     whether that input hash was itself checked against the artifact the
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
-    only ever compared to another claim; disclosure only, never graded on
+    only ever compared to another claim; graded only by :func:`layout_stream_refusal`
     -- see :func:`_verify_input_artifact`), and ``exit_status``: for a file-backed entry
     this is *inferred* as ``0`` (a readable, classifiable, non-error
     envelope implies the producing command exited zero -- every ``klt``
@@ -3332,10 +3334,8 @@ def build_tier_report(
     # Issue #5462: the opt-in ratchet that fails item 5 on manifest-asserted
     # (rather than envelope-derived) row coverage.
     require_derived, require_derived_invalid = read_require_derived_rows(manifest)
-    # Issue #5789: the opt-in ratchet failing item 3 on a mis-declared gap.
-    require_coverage, require_coverage_invalid = read_require_coverage_disclosure(
-        manifest
-    )
+    # Issue #5789 / #10182: item 3's opt-in coverage ratchet, three or five fields.
+    coverage_ratchet = read_coverage_ratchet(manifest)
     # Issue #2839: T1 item 11's port-accessibility policy (provisional).
     power_port_policy = _read_power_port_policy(manifest.get("power_ports"))
 
@@ -3403,8 +3403,7 @@ def build_tier_report(
                         else None,
                         require_derived_rows=require_derived,
                         require_derived_rows_invalid=require_derived_invalid,
-                        require_coverage_disclosure=require_coverage,
-                        require_coverage_disclosure_invalid=require_coverage_invalid,
+                        coverage_ratchet=coverage_ratchet,
                         generator_exec=generator_exec,
                     )
             # Issue #6953: replaces only the bare "nothing was cited"
@@ -4378,7 +4377,7 @@ def _bind_anchored_citation(
     generator_exec: GeneratorExecution | None = None,
     execution_detail: dict[str, Any] | None = None,
 ) -> str | None:
-    """Refuse an LVS citation with a stale reference or, for item 4, a stale layout.
+    """Refuse a stale ``lvs`` reference or, for items 2-4, a stale layout stream.
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
@@ -4388,11 +4387,11 @@ def _bind_anchored_citation(
     """
     if check_kind == "lvs":
         reference_refusal = reference_drift.refusal(resolution, execution_detail)
-        return reference_refusal or lvs_layout_refusal(item_id, resolution)
+        return reference_refusal or layout_stream_refusal(item_id, resolution)
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return None
+        return layout_stream_refusal(item_id, resolution)
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
@@ -5185,8 +5184,7 @@ def _build_tier_item(
     na_scope: NaScope | None = None,
     require_derived_rows: bool = False,
     require_derived_rows_invalid: bool = False,
-    require_coverage_disclosure: bool = False,
-    require_coverage_disclosure_invalid: bool = False,
+    coverage_ratchet: CoverageRatchet = COVERAGE_RATCHET_OFF,
     corner_box: CornerBox | None = None,
     generator_exec: GeneratorExecution | None = None,
 ) -> dict[str, Any]:
@@ -5266,6 +5264,9 @@ def _build_tier_item(
     deliberately ahead of the ``allowed_kinds`` gate rather than folded into
     it: ``allowed_kinds`` answers "which artifact does this item accept",
     which is a question a build with no rules for the item cannot even pose.
+
+    ``coverage_ratchet`` (issues #5789, #10182) is item 3's opt-in
+    ``coverage_disclosed`` ratchet -- see :func:`.signoff_coverage_ratchet`.
     """
     citation = None
     failure_detail: dict[str, Any] = {}
@@ -5306,12 +5307,13 @@ def _build_tier_item(
         ):
             return "unmet", _REASON_WRONG_KIND, None, spec_detail
         _remember_envelope(met_envelopes, spec, sink)  # not for wrong_kind (#6027)
-        return _item3_coverage_verdict(  # Issue #5789: item 3's coverage refusal
+        # Issue #5789: refuse an item 3 whose declared coverage disagrees.
+        return _item3_coverage_verdict(
             item_id,
-            require_coverage_disclosure,
+            coverage_ratchet,
             spec,
             (spec_status, spec_reason, spec_citation, spec_detail),
-            envelope=sink[0] if sink else None,  # raw report, Issue #10243
+            sink[0] if sink else None,
         )
 
     raw_entry = _lookup_evidence(evidence, item_id, partition_kind)
@@ -5350,7 +5352,7 @@ def _build_tier_item(
     elif (
         report_list
         # Issue #5789: item 3's malformed key, likewise item 5's own.
-        or item3_key_invalid(item_id, require_coverage_disclosure_invalid)
+        or coverage_ratchet.problem_for(item_id) is not None
         or item_id in _ITEMS_ACCEPTING_MULTI_CITATION
         and (
             # Issue #5462: a mistyped ``require_derived_rows`` is item 5's
@@ -5388,9 +5390,7 @@ def _build_tier_item(
             require_derived=item5_require_derived,
             check_slices=not report_list,
             require_derived_invalid=item5_require_derived_invalid,
-            require_coverage_invalid=item3_key_invalid(
-                item_id, require_coverage_disclosure_invalid
-            ),
+            require_coverage_problem=coverage_ratchet.problem_for(item_id),
         )
         # Issue #5031: per-cell DRC/LVS lists state how many members counted.
         extra = with_member_coverage(item_id, report_list, raw_entry, extra)
@@ -5466,7 +5466,7 @@ def _grade_multi_citation(
     check_slices: bool = True,
     corner_box: CornerBox | None = None,
     require_derived_invalid: bool = False,
-    require_coverage_invalid: bool = False,
+    require_coverage_problem: str | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None, dict[str, Any], dict[str, Any]]:
     """Grade a list-form (or ``spec_rows``-bearing) evidence entry (issue
     #2959). Each member goes through the ordinary per-envelope path
@@ -5498,8 +5498,8 @@ def _grade_multi_citation(
     ``require_derived_rows``, item 5 only) an asserted row is not coverage: an
     otherwise passing set carrying one is ``unmet``/``partial_coverage`` with
     ``detail.asserted_rows``. ``require_derived_invalid`` (a non-boolean key)
-    is ``invalid_evidence``; so is ``require_coverage_invalid`` (issue #5789,
-    via :func:`_checked_multi_members`).
+    is ``invalid_evidence``; so is ``require_coverage_problem`` (a malformed
+    ratchet key's message, issue #5789, via :func:`_checked_multi_members`).
 
     A ``check_failed`` sim member still credits its passing tagged rows as
     derived. Its own verdict and failing rows retain their reasons (#6027).
@@ -5527,7 +5527,7 @@ def _grade_multi_citation(
         raw_entry,
         spec_rows,
         spec_rows_invalid,
-        require_coverage_invalid,
+        require_coverage_problem,
         check_slices,
         require_derived_invalid=require_derived_invalid,
         corner_box=corner_box,
@@ -5604,7 +5604,7 @@ def _checked_multi_members(
     raw_entry: Any,
     spec_rows: list[dict[str, Any]] | None,
     spec_rows_invalid: bool,
-    require_coverage_invalid: bool = False,
+    require_coverage_problem: str | None = None,
     check_slices: bool = True,
     *,
     require_derived_invalid: bool = False,
@@ -5617,8 +5617,8 @@ def _checked_multi_members(
         return None, corner_box.problem
     if require_derived_invalid:
         return None, "'require_derived_rows' must be a boolean"
-    if require_coverage_invalid:  # issue #5789: item 3's malformed key
-        return None, "'require_coverage_disclosure' must be a boolean"
+    if require_coverage_problem:  # issue #5789: item 3's malformed key
+        return None, require_coverage_problem
     if spec_rows_invalid:
         return None, "'spec_rows' for this item is malformed"
     # Issue #4190: no evidence entry -> zero members; only ``spec_rows`` grade.

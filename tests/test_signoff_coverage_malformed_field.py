@@ -17,8 +17,10 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report, check_tier_report
-from klayout_tools.signoff_coverage_disclosure import (
+from klayout_tools.signoff_coverage_ratchet import (
     COVERAGE_FIELDS,
+    EXTENDED_COVERAGE_FIELDS,
+    FULL_COVERAGE_FIELDS,
     malformed_coverage_fields,
 )
 from test_signoff import DRC_CLEAN_ENVELOPE, LVS_MATCH_ENVELOPE
@@ -37,12 +39,18 @@ def _malformed_envelope(field: str, value) -> dict:
 
 
 def test_malformed_coverage_fields_names_present_non_list_keys():
-    assert malformed_coverage_fields({"rules_skipped": "met5.4", "deck_scope": []}) == [
-        "rules_skipped"
-    ]
-    assert malformed_coverage_fields({"deck_scope": None}) == ["deck_scope"]
-    assert malformed_coverage_fields({"deck_layers": "65/20"}) == []
-    assert malformed_coverage_fields("not-a-block") == []
+    def named(block, fields=COVERAGE_FIELDS):
+        return malformed_coverage_fields({"coverage": block}, fields)
+
+    assert named({"rules_skipped": "met5.4", "deck_scope": []}) == ["rules_skipped"]
+    assert named({"deck_scope": None}) == ["deck_scope"]
+    assert named({"deck_layers": "65/20"}) == []
+    assert named("not-a-block") == []
+    assert malformed_coverage_fields(None, COVERAGE_FIELDS) == []
+    # Only the fields the active ratchet compares are named (#10283).
+    extended = {"unmodeled_rules": "CO.6a", "approximated_rules": 7}
+    assert named(extended) == []
+    assert named(extended, FULL_COVERAGE_FIELDS) == list(EXTENDED_COVERAGE_FIELDS)
 
 
 @pytest.mark.parametrize("field", COVERAGE_FIELDS)
@@ -73,6 +81,46 @@ def test_malformed_reported_field_is_refused_whatever_the_declaration(
         # The echoed citation is the ordinary, normalised one -- nothing more.
         assert item["detail"]["cited_evidence"]["file"] == drc
         assert item["detail"]["cited_evidence"]["coverage"][field] == []
+
+
+@pytest.mark.parametrize("field", FULL_COVERAGE_FIELDS)
+@pytest.mark.parametrize("value", _NOT_A_LIST)
+def test_full_ratchet_refuses_every_compared_field_that_is_not_a_list(
+    tmp_path, field, value
+):
+    """#10283: `require_full_coverage_disclosure` compares five fields, so all
+    five are refused when present but not a list -- the two extra ones
+    included -- whatever the declaration says."""
+    drc = _write(tmp_path, "drc.json", _malformed_envelope(field, value))
+    readable = {name: [] for name in FULL_COVERAGE_FIELDS if name != field}
+
+    for entry in (
+        {"file": drc},
+        {"file": drc, "coverage_disclosed": readable},
+        {"file": drc, "coverage_disclosed": {**readable, field: ["CO.6a"]}},
+    ):
+        item = _item3(entry, require_full_coverage_disclosure=True)
+
+        assert item["status"] == "unmet"
+        assert item["reason"] == "coverage_undisclosed"
+        assert item["detail"]["coverage_undisclosed"] == {
+            **_MALFORMED,
+            "fields": [field],
+        }
+        assert item["detail"]["cited_evidence"]["coverage"][field] == []
+
+
+@pytest.mark.parametrize("field", EXTENDED_COVERAGE_FIELDS)
+@pytest.mark.parametrize("value", _NOT_A_LIST)
+def test_three_field_ratchet_ignores_the_two_extended_fields(tmp_path, field, value):
+    """`require_coverage_disclosure` alone does not compare them, so a
+    malformed one grades as it did before."""
+    drc = _write(tmp_path, "drc.json", _malformed_envelope(field, value))
+
+    item = _item3({"file": drc}, require_coverage_disclosure=True)
+
+    assert item["status"] == "met"
+    assert "detail" not in item
 
 
 def test_text_names_every_malformed_field_under_the_cite_line(tmp_path, capsys):

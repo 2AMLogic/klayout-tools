@@ -72,6 +72,38 @@ class BatchNetlist(NetlistDigests):
         )
 
 
+def capture_digests(
+    request: dict[str, Any],
+    netlist_path: str,
+    dispatch_netlist_path: str,
+    *,
+    backend: str,
+    repo_root: str | None = None,
+) -> tuple[NetlistDigests, NetlistDigests]:
+    """``(dispatch snapshot, report digests)`` captured before any dispatch.
+
+    The ``batch`` backend ships, verifies and fingerprints the closure of
+    ``dispatch_netlist_path`` -- the request's own netlist, unless a rewrite
+    produced a copy (the per-instance mismatch gate, issue #10175). The
+    report's digests always pin the request's own files, so
+    ``environment.netlist_sha256`` / ``netlist_closure``, the completion
+    record's netlist identity and ``provenance.input.content_hash`` read the
+    same for a gated run on any backend and stay stable across the temp
+    directories a gated copy is written to. Both returns are one object when
+    nothing was rewritten or the backend stages nothing.
+    """
+    if backend != "batch":
+        report = NetlistDigests.capture(request, netlist_path, repo_root=repo_root)
+        return report, report
+    snapshot = BatchNetlist.capture(request, dispatch_netlist_path, repo_root=repo_root)
+    report = (
+        snapshot
+        if dispatch_netlist_path == netlist_path
+        else NetlistDigests.capture(request, netlist_path, repo_root=repo_root)
+    )
+    return snapshot, report
+
+
 def job_netlist(
     request: dict[str, Any],
     path: str,

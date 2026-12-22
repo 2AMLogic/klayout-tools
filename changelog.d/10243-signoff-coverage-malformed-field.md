@@ -7,5 +7,6 @@
   `coverage_undisclosed`, with `detail.coverage_undisclosed.reason:
   "malformed_coverage_field"` and `fields` naming each such field, whatever
   the declaration says; `--format text` names the fields. An absent field
-  still compares as the empty set. With the ratchet off, grading and JSON
-  output are unchanged.
+  still compares as the empty set. Under `require_full_coverage_disclosure`
+  the same applies to `unmodeled_rules` and `approximated_rules` (#10283).
+  With the ratchet off, grading and JSON output are unchanged.
