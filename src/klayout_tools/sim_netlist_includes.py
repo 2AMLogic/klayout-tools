@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+
+from ._spice_text import spice_lib_tokens
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -23,11 +25,7 @@ _NETLIST_INCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# `.lib <file> <section>`; the one-token `.lib <section>` opens a section.
-_NETLIST_LIB_RE = re.compile(
-    r"^(?P<lead>\s*\.lib\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>\s+[^\s$;].*)$",
-    re.IGNORECASE,
-)
+_LIB_DIRECTIVE = re.compile(r"^\s*\.lib(?:\s|$)", re.IGNORECASE)
 
 
 def _split_include_target(match: re.Match[str]) -> tuple[str, str]:
@@ -69,12 +67,7 @@ class IncludeSearchPath:
             self.dirs.append(directory)
 
     def resolve(self, target: str, origin: str) -> str:
-        """Absolute path of the include ``target`` carried by ``origin``: an
-        absolute or ``~`` target as itself; a relative one by the order
-        above, over the list and then ``origin``'s own directory (reached
-        only when ``origin`` was not :meth:`visit`ed). With no such file,
-        the path beside ``origin`` is returned, so a caller's "does not
-        resolve" error names the place a user expects the file."""
+        """Find the first existing target, defaulting to the carrier for diagnostics."""
         expanded = os.path.expanduser(target)
         if os.path.isabs(expanded):
             return os.path.abspath(expanded)
@@ -159,10 +152,25 @@ class _Reference:
     """One directive naming a file: its line, spelling and resolved file."""
 
     index: int
-    match: re.Match[str]
+    card_index: int
+    line: str
+    span: tuple[int, int]
     quote: str
     target: str
     hit: str
+
+    def relocated(self, destinations: dict[str, str]) -> str:
+        moved = destinations.get(os.path.realpath(self.hit))
+        if moved is None and not self.relative:
+            return self.line
+        start, end = self.span
+        return (
+            self.line[:start] + _quote(moved or self.hit, self.quote) + self.line[end:]
+        )
+
+    @property
+    def spelling(self) -> str:
+        return self.line[slice(*self.span)]
 
     @property
     def relative(self) -> bool:
@@ -177,22 +185,39 @@ class _Source:
     lines: list[str]
     refs: list[_Reference]
 
+    def render(self, destinations: dict[str, str]) -> bytes:
+        lines = list(self.lines)
+        for ref in self.refs:
+            lines[ref.index] = ref.relocated(destinations)
+        return "\n".join(lines).encode("utf-8", errors="surrogateescape")
+
 
 @dataclass
 class _LibraryReference:
     source: _Source
     index: int
-    match: re.Match[str]
+    card_index: int
+    span: tuple[int, int]
+    selected: str
     section: str | None
 
 
 class _ClosureWalk:
     """Read includes inline, then expand the referenced library sections."""
 
-    def __init__(self, netlist_path: str) -> None:
+    def __init__(
+        self,
+        netlist_path: str,
+        *,
+        skip: Callable[[str], bool] | None = None,
+        read_file: Callable[[str], str] | None = None,
+    ) -> None:
+        self.skip = skip
+        self.read_file = read_file or _read
         self.netlist_path = netlist_path
         self.search = IncludeSearchPath()
         self.sources: dict[str, _Source] = {}
+        self.inline_libraries: dict[str, list[_LibraryReference]] = {}
 
     def read(
         self, path: str, text: str, *, strict: bool, library: bool = False
@@ -220,7 +245,9 @@ class _ClosureWalk:
     ) -> Iterator[tuple[str, str, bool, str | None]]:
         self.search.visit(path)
         source = _Source(path, text.split("\n"), [])
-        self.sources[os.path.realpath(path)] = source
+        key = os.path.realpath(path)
+        self.sources[key] = source
+        first = len(libs)
         for index, line in enumerate(source.lines):
             include = _NETLIST_INCLUDE_RE.match(line)
             if include is not None:
@@ -228,16 +255,33 @@ class _ClosureWalk:
                 if child is not None:
                     hit, content, child_strict = child
                     yield hit, content, child_strict, section
+                elif source.refs and source.refs[-1].index == index:
+                    included = os.path.realpath(source.refs[-1].hit)
+                    libs.extend(
+                        replace(entry, section=section)
+                        for entry in self.inline_libraries.get(included, ())
+                    )
                 continue
-            lib = _NETLIST_LIB_RE.match(line)
-            if lib is not None:
-                libs.append(_LibraryReference(source, index, lib, section))
-            elif library:
-                definition = re.match(r"^\s*\.lib\s+(\S+)", line, re.IGNORECASE)
-                if definition is not None:
-                    section = definition.group(1).lower()
-                elif re.match(r"^\s*\.endl\b", line, re.IGNORECASE):
-                    section = None
+            if _LIB_DIRECTIVE.match(line):
+                tokens = spice_lib_tokens(source.lines, index)
+                if len(tokens) == 2:
+                    row, target = tokens[0]
+                    libs.append(
+                        _LibraryReference(
+                            source,
+                            row,
+                            index,
+                            target.span(),
+                            tokens[1][1].group().lower(),
+                            section,
+                        )
+                    )
+                elif library and len(tokens) == 1:
+                    section = tokens[0][1].group().lower()
+            elif library and re.match(r"^\s*\.endl\b", line, re.IGNORECASE):
+                section = None
+
+        self.inline_libraries[key] = libs[first:]
 
     def resolve_libs(self, libs: list[_LibraryReference], *, strict: bool) -> None:
         """Library files read their includes before expanding nested libraries."""
@@ -246,18 +290,22 @@ class _ClosureWalk:
         expanded: set[tuple[str, str]] = set()
         while pending:
             entry = pending.pop()
-            ref = self._reference(entry.source, entry.index, entry.match)
+            ref = self._reference(
+                entry.source, entry.index, entry.card_index, entry.span
+            )
             if ref is None or not os.path.isfile(ref.hit):
                 continue
             entry.source.refs.append(ref)
+            if self.skip and self.skip(ref.hit):
+                continue
             key = os.path.realpath(ref.hit)
-            section = entry.match.group("tail").split()[0].lower()
+            section = entry.selected
             if (key, section) in expanded:
                 continue
             expanded.add((key, section))
             if key not in libraries:
                 try:
-                    content = _read(ref.hit)
+                    content = self.read_file(ref.hit)
                 except OSError:
                     if strict and ref.relative:
                         raise
@@ -269,12 +317,29 @@ class _ClosureWalk:
                 child for child in reversed(libraries[key]) if child.section == section
             )
 
+    def write_dependencies(self, dest_dir: str, top_name: str) -> dict[str, str]:
+        """Write the dependencies whose meaning changes on relocation."""
+        top_key = os.path.realpath(self.netlist_path)
+        copied = _files_to_copy(self.sources, self.search.dirs) - {top_key}
+        stem = os.path.splitext(top_name)[0]
+        destinations = {top_key: os.path.join(dest_dir, top_name)}
+        for number, key in enumerate((k for k in self.sources if k in copied), 1):
+            name = f"{stem}.{number}_{os.path.basename(self.sources[key].path)}"
+            destinations[key] = os.path.join(dest_dir, name)
+        for key in copied:
+            with open(destinations[key], "wb") as handle:
+                handle.write(self.sources[key].render(destinations))
+        return destinations
+
     def _reference(
-        self, source: _Source, index: int, match: re.Match[str]
+        self, source: _Source, index: int, card_index: int, span: tuple[int, int]
     ) -> _Reference | None:
         """The file the directive names, or ``None`` when it is not klt's to
         resolve."""
-        quote, target = _split_include_target(match)
+        line = source.lines[index]
+        raw = line[slice(*span)]
+        quote = raw[0] if raw[0] in ("'", '"') else ""
+        target = raw[1:-1] if quote else raw
         # The executing corner expands the netlist body's own `$VAR` targets;
         # ngspice expands none below it. A run may pin PDK_ROOT, so that tree
         # is not guessed at here.
@@ -283,12 +348,12 @@ class _ClosureWalk:
         if not target or "$" in target:
             return None
         hit = self.search.resolve(target, source.path)
-        return _Reference(index, match, quote, target, hit)
+        return _Reference(index, card_index, line, span, quote, target, hit)
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
     ) -> tuple[str, str, bool] | None:
-        ref = self._reference(source, index, match)
+        ref = self._reference(source, index, index, match.span("target"))
         if ref is None:
             return None
         # Never newly refuse a netlist over what an absolute include holds.
@@ -302,10 +367,12 @@ class _ClosureWalk:
                 )
             return None
         source.refs.append(ref)
-        if os.path.realpath(ref.hit) in self.sources:
+        if os.path.realpath(ref.hit) in self.sources or (
+            self.skip and self.skip(ref.hit)
+        ):
             return None
         try:
-            text = _read(ref.hit)
+            text = self.read_file(ref.hit)
         except OSError:
             if strict:
                 raise
@@ -356,55 +423,21 @@ def absolutize_closure(
     top_name: str,
     strict: bool = True,
 ) -> str:
-    """Write ``top_text`` -- a rewrite of the netlist at ``netlist_path``
-    that will run from ``dest_dir`` instead of its own directory -- to
-    ``dest_dir/top_name`` so that it loads the files ngspice loads for the
-    netlist where it lies (:class:`IncludeSearchPath`, walked in the engine's
-    read order, absolute and ``~`` includes too). Every deck copy of a netlist
-    goes through here (issue #10229): the executing corner's and the
-    per-instance mismatch gated one.
-
-    The top's relative ``.include``/``.inc``/``.lib`` file references become
-    absolute. Library sections and their include dependencies also follow the
-    original search order. A file below it is referenced where it lies unless the move
-    could change what it loads, in which case it is written beside the top as
-    a rewritten copy, ``<top stem>.<n>_<name>``. The user's files are never
-    written. A ``$VAR`` target stays as written unless the file it names has
-    to be copied; one below the netlist body, or through ``$PDK_ROOT``, is not
-    read.
-
-    A relative target that resolves nowhere raises
-    :class:`IncludeRelocationError` when ``strict`` (and an unreadable file
-    ``OSError``); otherwise the line is left for the engine to report.
-    Returns ``dest_dir/top_name``."""
+    """Relocate the rewritten top deck and any dependencies whose meaning would
+    change in the new directory. Walk includes inline and libraries in section
+    expansion order. Leave the original files untouched. In strict mode
+    refuse a missing relative include before dispatch; otherwise let the
+    engine report it.
+    """
     netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
     walk = _ClosureWalk(netlist_path)
     libs = walk.read(netlist_path, top_text, strict=strict)
     walk.resolve_libs(libs, strict=strict)
-    sources = walk.sources
-    copied = _files_to_copy(sources, walk.search.dirs) - {top_key}
-
-    stem = os.path.splitext(top_name)[0]
-    placed = {top_key: top_path}
-    for number, key in enumerate((k for k in sources if k in copied), start=1):
-        name = f"{stem}.{number}_{os.path.basename(sources[key].path)}"
-        placed[key] = os.path.join(dest_dir, name)
-
-    for key, destination in placed.items():
-        source = sources[key]
-        lines = list(source.lines)
-        for ref in source.refs:
-            moved = placed.get(os.path.realpath(ref.hit))
-            if moved is None and not ref.relative:
-                continue
-            lines[ref.index] = (
-                f"{ref.match.group('lead')}{_quote(moved or ref.hit, ref.quote)}"
-                f"{ref.match.group('tail')}"
-            )
-        with open(destination, "wb") as handle:
-            handle.write("\n".join(lines).encode("utf-8", errors="surrogateescape"))
+    destinations = walk.write_dependencies(dest_dir, top_name)
+    with open(top_path, "wb") as handle:
+        handle.write(walk.sources[top_key].render(destinations))
     return top_path
 
 

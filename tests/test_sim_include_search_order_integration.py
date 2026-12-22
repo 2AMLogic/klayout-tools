@@ -50,7 +50,11 @@ def test_ungated_gated_and_staged_decks_load_the_same_files(tmp_path):
     gated = _loaded_closure(_gated(body))
     staged = _loaded_closure(_stage_deck(body, tmp_path / "job"))
 
-    assert gated[1:] == staged[1:] == ungated[1:]
+    assert staged[1:] == ungated[1:]
+    # The gate splices flat includes into the top design before selecting instances.
+    assert all(
+        line in gated[0] for text in ungated[1:] for line in text.splitlines() if line
+    )
     assert any("RVAL=1k" in text for text in ungated[1:])
     assert not any("RVAL=2k" in text for text in ungated + gated + staged)
     assert "klt_mmoff_XM1" in gated[0] and "klt_mmoff_XM1" not in ungated[0]

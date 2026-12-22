@@ -25,7 +25,7 @@ real reasons, recorded in :func:`fold_spice_continuations`.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 #: The package's shared inline-comment rule, as one pattern for every
 #: netlist reader (issue #5417). Two markers:
@@ -176,3 +176,23 @@ def circuit_lines(lines: Iterable[str]) -> Iterator[str]:
             in_control = False
         elif not in_control:
             yield card
+
+
+def spice_lib_tokens(
+    lines: Sequence[str], index: int
+) -> list[tuple[int, re.Match[str]]]:
+    """Token spans on a library card, including continuation lines."""
+    tokens: list[tuple[int, re.Match[str]]] = []
+    row = index
+    while row < len(lines):
+        line = strip_spice_inline_comment(lines[row])
+        start = len(line) - len(line.lstrip())
+        if row != index and not line[start:].startswith("+"):
+            break
+        start += 4 if row == index else 1
+        tokens.extend((row, token) for token in _LIB_TOKEN.finditer(line, start))
+        row += 1
+    return tokens
+
+
+_LIB_TOKEN = re.compile(r""""[^"]*"|'[^']*'|\S+""")

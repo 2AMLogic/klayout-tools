@@ -10,9 +10,10 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 
-# Backoff before the second and third visibility read of the live tests
-# (issue #9723).
-VISIBILITY_RETRY_DELAYS_S = (0.25, 0.5)
+# Backoff between the visibility reads of the live tests (issues #9723,
+# #10272): the fast pair before the second and third read, then 5 s and 15 s
+# before the fourth and fifth. One entry per read but the last.
+VISIBILITY_RETRY_DELAYS_S = (0.25, 0.5, 5, 15)
 
 # How `gh api` ends a failure whose response body carried a message.
 _TRANSIENT_VISIBILITY_RE = re.compile(r"\(HTTP 50[34]\)\s*$")
@@ -68,13 +69,15 @@ def retry_transient_visibility(
     (issue #9723: two CI runs in one day), and `repo_visibility` makes that a
     hard `IngestError` -- right for the production gate, which fails closed on
     anything it cannot confirm. A test that only needs the answer wraps the
-    probe in this: up to three reads, sleeping `VISIBILITY_RETRY_DELAYS_S`
+    probe in this: up to five reads, sleeping `VISIBILITY_RETRY_DELAYS_S`
     between them, for as long as the failure is the CLI's `(HTTP 503)` /
     `(HTTP 504)` diagnostic, or its exit-1 decoder failure carrying exactly
     the diagnostic one CI leg recorded (issue #9728) for the repository being
-    read. Any other `IngestError` (no login, a rejected token, a 404, no
-    output, a look-alike decoder message) propagates from its first read, and
-    so does the last one when every read was refused.
+    read. The two fast delays cover a momentary refusal; the two long ones
+    (issue #10272) an outage that outlives all three fast reads. Any other
+    `IngestError` (no login, a rejected token, a 404, no output, a look-alike
+    decoder message) propagates from its first read, and so does the last one
+    when every read was refused.
     """
 
     def repo_visibility(repo: str) -> str:

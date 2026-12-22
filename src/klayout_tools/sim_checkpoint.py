@@ -280,7 +280,7 @@ def netlist_closure_key(
             for item in staged.includes
         )
         if not local:
-            return offhost_closure_key(digests, staged.host_resolved_detail)
+            return offhost_closure_key(digests, staged.host_resolved_includes)
         return [{"sha256": digest} for digest in digests]
     except (sim_staging.IncludeStagingError, OSError) as exc:
         return unresolved_closure_key(str(exc))

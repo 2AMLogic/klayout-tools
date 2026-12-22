@@ -29,6 +29,7 @@ class _LocalIdentityStager(_ss._Stager):
     refusals. Its staged ``content`` is never shipped."""
 
     resolve_host = False
+    local_libraries = True
     netlist_path = ""
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
@@ -65,9 +66,6 @@ class _LocalIdentityStager(_ss._Stager):
         self.pending.append(_ss._Pending(local_path, name, mode, field, depth))
         return name
 
-    def _rewrite_netlist_lib(self, *args: Any, **kwargs: Any) -> str | None:
-        return None  # `.lib` contents are out of scope for the resume key
-
     @staticmethod
     def _require_decodable(*args: Any, **kwargs: Any) -> None:
         return None
@@ -80,8 +78,8 @@ def local_closure(
     Resolve body environment targets inline for a local execution; off-host
     identities retain the worker-resolved directives for the resume nonce."""
     stager = _LocalIdentityStager(reserved_names=("netlist.cir",), roots=tuple(roots))
-    stager.resolve_host = resolve_host
     stager.netlist_path = netlist_path
+    stager.resolve_host = resolve_host
     return _ss._stage_netlist_with(stager, netlist_path, "netlist.cir")
 
 

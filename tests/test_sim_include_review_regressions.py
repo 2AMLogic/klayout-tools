@@ -158,3 +158,29 @@ def test_deep_include_chain_can_resume_and_relocate(tmp_path):
     assert str(tmp_path / "chain/0.inc") in Path(deck).read_text()
     leaf.write_text(".param RVAL=900\n")
     assert _key(body) != key
+
+
+@pytest.mark.parametrize("sections", [["tt"], ["ss", "tt"], ["tt", "ss"]])
+def test_selected_library_sections_replay_shared_include_calls(tmp_path, sections):
+    # Both sections include the same file. Only the section selected on the
+    # calling card expands its nested library after the inline reads.
+    calls = "".join(f".lib models.lib {section}\n" for section in sections)
+    body = _write(tmp_path, "body.cir", calls)
+    _write(
+        tmp_path,
+        "models.lib",
+        ".lib ss\n.include shared.inc\n.endl\n.lib tt\n.include shared.inc\n.endl\n"
+        ".lib unused\n.lib absent.lib bad\n.endl\n",
+    )
+    _write(tmp_path, "shared.inc", ".lib\n+ nested.lib selected\n")
+    leaf = _write(tmp_path, "nested.lib", ".lib selected\n.param RVAL=1k\n.endl\n")
+    key = _key(body)
+    job = st.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+    assert [Path(f.source_path).name for f in job.includes] == [
+        "models.lib",
+        "shared.inc",
+        "nested.lib",
+    ]
+    assert len(key) == 3 and all(set(entry) == {"sha256"} for entry in key)
+    leaf.write_text(leaf.read_text().replace("1k", "2k"))
+    assert _key(body) != key

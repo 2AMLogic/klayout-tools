@@ -36,8 +36,8 @@ builders cannot drift apart on include handling:
 Two classes of include are deliberately **left verbatim**, because they are
 the executing host's to resolve, not this host's:
 
-1. A target naming an environment variable (``$PDK_ROOT/...``): it
-   describes a path on whichever host expands it.
+1. A target naming the runner's PDK root (``$PDK_ROOT/...``). Other body
+   environment includes must resolve on the submitting host and are staged.
 2. A target resolving under the PDK root this request already forwards to
    the executing host (``models.pdk_root``, else ``$PDK_ROOT``) -- per
    ``docs/cli/sim.md``'s "Remote backend", the model library is baked into
@@ -45,11 +45,9 @@ the executing host's to resolve, not this host's:
    PDK's whole multi-megabyte model closure through the transport on every
    submit.
 
-Scope note: in the netlist's own closure only ``.include``/``.inc`` is
-followed. ``.lib`` is the *model-library* channel (``models``/
-``models.pdk``), by default resolved on the executing host by the same
-``pdk.find_pdk`` path a local run uses -- see ``docs/cli/sim.md``'s "Model
-library resolution".
+File-bearing netlist ``.lib`` directives are expanded after inline includes.
+Relative libraries are staged with their selected sections' dependencies.
+Request-level model libraries are resolved on the executing host by default.
 
 **Opt-in model staging (issue #2668).** With ``options.stage_model_inputs:
 true`` the request's own model inputs are shipped too, through
@@ -95,7 +93,11 @@ from typing import Any
 
 from ._provenance import sha256_file_required
 from .sim_errors import SimError
-from .sim_netlist_includes import IncludeSearchPath
+from .sim_netlist_includes import (
+    _NETLIST_INCLUDE_RE,
+    IncludeSearchPath,
+    _split_include_target,
+)
 from .sim_param_file import declared_model_refs, rewrite_model_refs
 from .sim_provenance import closure_entries, staged_asset_json
 
@@ -108,11 +110,7 @@ _INCLUDE_RE = re.compile(
     r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>\S.*?)\s*$", re.IGNORECASE
 )
 
-#: A ``.lib`` directive line (issue #2668, followed only inside a staged
-#: *model* closure). ``rest`` is tokenized by :meth:`_Stager._parse_lib`:
-#: one token is a section *definition* (``.lib tt`` ... ``.endl``), left
-#: verbatim; two tokens are a file-bearing ``.lib <file> <section>``
-#: reference, staged and rewritten; anything else is refused by name.
+#: One-token library cards open sections. File-bearing cards select sections.
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
 _LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
 
@@ -160,6 +158,7 @@ MAX_STAGED_MODEL_BYTES = 256 * 1024 * 1024
 STAGED_MODEL_INPUTS_FIELD = "_staged_model_inputs"
 
 _MODE_NETLIST = "netlist"
+_MODE_LIBRARY = "netlist_library"
 _MODE_MODEL = "model"
 _MODE_BINARY = "binary"
 
@@ -356,6 +355,7 @@ def stage_netlist(
     reserved_names: Sequence[str] = (),
     roots: Sequence[str] = (),
     capture_bytes: bool = False,
+    design_only: bool = False,
 ) -> StagedNetlist:
     """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
     every file the job must carry, with each staged file's own directives
@@ -364,7 +364,8 @@ def stage_netlist(
     ``reserved_names`` are job-relative filenames already spoken for by the
     caller (e.g. the generated ``request.json``) and are never handed to a
     staged include. ``roots`` are the executing host's own directories (see
-    :func:`host_resolved_roots`).
+    :func:`host_resolved_roots`). Design-only scans leave environment includes
+    and library contents outside their instance or subcircuit selection.
 
     Raises :class:`IncludeStagingError` for a target that resolves nowhere
     on this host -- the "refuse what cannot be staged" half of issue #2485.
@@ -372,6 +373,7 @@ def stage_netlist(
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
+    stager.design_only = design_only
     stager.capture_bytes = capture_bytes
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
@@ -417,11 +419,11 @@ def netlist_closure(
 
     Raises :class:`IncludeStagingError` when the closure cannot be resolved.
     """
-    staged = stage_netlist(
-        netlist_path,
-        netlist_staged_name="netlist.cir",
-        roots=host_resolved_roots(request),
+    stager = _Stager(
+        reserved_names=("netlist.cir",), roots=host_resolved_roots(request)
     )
+    stager.local_libraries = True
+    staged = _stage_netlist_with(stager, netlist_path, "netlist.cir")
     return closure_entries(staged, repo_root)
 
 
@@ -822,6 +824,9 @@ class _Stager:
     file/byte totals the caps are checked against, and every file read."""
 
     capture_bytes = False
+    design_only = False
+    local_libraries = False
+    resolve_host = False
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
@@ -868,7 +873,7 @@ class _Stager:
                 f"{where}: cannot stage '{local_path}': {exc}"
             ) from exc
 
-        if mode == _MODE_NETLIST:
+        if mode in (_MODE_NETLIST, _MODE_LIBRARY):
             if self.netlist_files >= MAX_STAGED_INCLUDES:
                 raise IncludeStagingError(
                     f"netlist include closure exceeds {MAX_STAGED_INCLUDES} files "
@@ -901,7 +906,7 @@ class _Stager:
                 f"{MAX_STAGED_MODEL_BYTES // (1024 * 1024)} MiB (at "
                 f"'{local_path}', {where}) -- same remedy as the file-count cap"
             )
-        if mode == _MODE_NETLIST:
+        if mode in (_MODE_NETLIST, _MODE_LIBRARY):
             self.netlist_files += 1
             self.netlist_bytes += size
         self.total_files += 1
@@ -940,23 +945,28 @@ class _Stager:
     ) -> str | None:
         """The rewritten directive line, or ``None`` to keep it verbatim."""
         local_path = item.local_path
-        match = _INCLUDE_RE.match(body)
+        match = _NETLIST_INCLUDE_RE.match(body)
         if match is not None:
-            target = _unquote(match.group("target"))
+            _, target = _split_include_target(match)
+            tail = match.group("tail")
             if item.mode == _MODE_MODEL:
                 resolved = self._resolve_model_target(
                     target, item=item, index=index, directive="`.include`"
                 )
             else:
+                target = self._include_spelling(target, item, index)
                 env_form = self._client_pdk_root_form(target, origin=local_path)
                 if env_form is not None:
                     self._require_decodable(item, index, decodable)
                     self.host_directives.append(("include", env_form, "env_var"))
-                    return f'{match.group("prefix")}"{env_form}"'
+                    return f'{match.group("lead")}"{env_form}"{tail}'
                 resolved = self._resolve(target, origin=local_path)
                 if resolved is None:
                     reason = "env_var" if "$" in target else "pdk_root"
                     self.host_directives.append(("include", target, reason))
+                    if target != _split_include_target(match)[1]:
+                        self._require_decodable(item, index, decodable)
+                        return f'{match.group("lead")}"{target}"{tail}'
                     return None
                 if not os.path.isfile(resolved):
                     raise IncludeStagingError(
@@ -974,13 +984,13 @@ class _Stager:
             name = self._read_include(
                 item,
                 resolved,
-                mode=item.mode,
+                mode=_MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode,
                 where=f"included from '{local_path}' line {index}",
             )
-            return f'{match.group("prefix")}"{name}"'
+            return f'{match.group("lead")}"{name}"{tail}'
 
         if item.mode != _MODE_MODEL:
-            return self._rewrite_netlist_lib(body, item, index, decodable)
+            return None  # file-bearing libraries are expanded after inline includes
         lib_match = _LIB_RE.match(body)
         if lib_match is None:
             return None
@@ -1000,6 +1010,19 @@ class _Stager:
         )
         return f'{lib_match.group("prefix")} "{name}" {section}'
 
+    def _include_spelling(self, target: str, item: _Pending, index: int) -> str:
+        if self.design_only or "$" not in target or _PDK_ROOT_VAR_RE.search(target):
+            return target
+        expanded = os.path.expandvars(target)
+        if item.depth or "$" in expanded:
+            if self.local_libraries and not self.resolve_host:
+                return target  # report an unverifiable dependency
+            raise IncludeStagingError(
+                f"netlist '{item.local_path}' line {index}: cannot resolve "
+                f"environment include {target!r} in the submitting netlist body"
+            )
+        return expanded
+
     def _read_include(self, item: _Pending, path: str, *, mode: str, where: str) -> str:
         name = self.stage(
             path, mode=mode, field=item.field, where=where, depth=item.depth + 1
@@ -1008,32 +1031,23 @@ class _Stager:
             if pending.staged_name == name:
                 self.inline_pending = self.pending.pop(index)
                 break
+        else:
+            if mode == _MODE_NETLIST:
+                # Replay library calls when another section includes this file.
+                self.inline_pending = _Pending(
+                    path, name, mode, item.field, item.depth + 1
+                )
         return name
 
-    def _rewrite_netlist_lib(
-        self, body: str, item: _Pending, index: int, decodable: bool
-    ) -> str | None:
-        """Rewrite a netlist-body ``.lib <file> <section>`` the way ``.include``
-        is (issue #4097): an absolute path under this host's ``$PDK_ROOT``
-        becomes ``$PDK_ROOT/<rel>``; an absolute submitter-local path outside
-        every PDK root is refused, since the runner cannot read it. One-token
-        ``.lib <section>``, ``$VAR`` and relative targets stay verbatim."""
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
-            return None
-        try:
-            tokens = shlex.split(lib_match.group("rest"))
-        except ValueError:
-            return None
-        if len(tokens) != 2:
-            return None
-        target, section = tokens
+    def netlist_library(
+        self, target: str, item: _Pending, index: int
+    ) -> tuple[str | None, str | None]:
+        """Return the local library path, or the spelling owned by the worker."""
         env_form = self._client_pdk_root_form(target, origin=item.local_path)
         if env_form is not None:
-            self._require_decodable(item, index, decodable)
             self.host_directives.append(("lib", env_form, "env_var"))
-            return f'{lib_match.group("prefix")} "{env_form}" {section}'
-        if _PDK_ROOT_VAR_RE.search(target):
+            return None, env_form
+        if _PDK_ROOT_VAR_RE.search(target) and not self.resolve_host:
             raise IncludeStagingError(
                 f"netlist '{item.local_path}' line {index}: `.lib` target "
                 f"{target!r} names `$PDK_ROOT` literally, which the runner "
@@ -1043,11 +1057,22 @@ class _Stager:
                 "klt) and klt rewrites it for the runner, or add the section "
                 "via corners.process[].sections[]"
             )
-        expanded = os.path.expanduser(target)
-        if "$" in target or not os.path.isabs(expanded):
-            return None
-        if self._resolve(target, origin=item.local_path) is None:
-            return None  # under a forwarded root: the executing host owns it
+        if self.design_only and (
+            "$" in target or not os.path.isabs(os.path.expanduser(target))
+        ):
+            return None, None
+        resolved = self._resolve(target, origin=item.local_path)
+        if resolved is None:
+            reason = "env_var" if "$" in target else "pdk_root"
+            self.host_directives.append(("lib", target, reason))
+            return None, None
+        if self.local_libraries or not os.path.isabs(os.path.expanduser(target)):
+            if not os.path.isfile(resolved):
+                raise IncludeStagingError(
+                    f"netlist '{item.local_path}' line {index}: library {target!r} "
+                    "does not resolve to a readable file"
+                )
+            return resolved, None
         raise IncludeStagingError(
             f"netlist '{item.local_path}' line {index}: `.lib` target "
             f"{target!r} is an absolute path on this host that is not under "

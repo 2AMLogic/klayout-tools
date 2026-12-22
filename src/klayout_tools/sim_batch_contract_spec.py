@@ -92,17 +92,15 @@ class BatchJobInput:
 class BatchJobSpec:
     """2am's ``job.json`` -- everything optional except ``cmd``.
 
-    Field-for-field the contract ``batch-fleet-harness.sh`` parses:
-    ``cmd`` runs under ``bash -c`` in the job directory; ``tool`` is echoed
-    into ``status.json``; ``pdk_variant``/``pdk_root`` are exported (the
-    latter is layer 1 of the image's own PDK resolution order -- 2am's FSx
-    hook); ``cores_per_job`` divides the instance's *physical* core count to
-    derive ``$EDA_JOB_CONCURRENCY``; ``timeout_seconds`` caps the job,
-    clamped down by the instance watchdog.
-
-    ``inputs`` is **not** part of that contract -- it is this module's own
-    upload list (what lands under ``inputs/``), excluded from
-    :meth:`to_job_json` for exactly that reason.
+    Field-for-field the contract ``batch-fleet-harness.sh`` parses: ``cmd`` runs under
+    ``bash -c`` in the job directory; ``tool`` is echoed into ``status.json``;
+    ``pdk_variant``/``pdk_root`` are exported (the latter is layer 1 of the image's own
+    PDK resolution order -- 2am's FSx hook); ``cores_per_job`` divides the instance's
+    *physical* core count to derive ``$EDA_JOB_CONCURRENCY``; ``timeout_seconds`` caps
+    the job, clamped down by the instance watchdog; ``capacity`` states the purchase
+    model the request named (absent: the fleet's Spot default, issue #10198).
+    ``inputs`` is **not** part of that contract -- it is this module's own upload list
+    (what lands under ``inputs/``), excluded from :meth:`to_job_json` for that reason.
     """
 
     cmd: str
@@ -114,6 +112,7 @@ class BatchJobSpec:
     inputs: tuple[BatchJobInput, ...] = ()
     image_profile: str | None = None
     max_launch_attempts: int | None = None
+    capacity: str | None = None
     # Client-side provenance for kept netlists. Never serialized into job.json.
     include_sources: dict[str, str] = field(
         default_factory=dict, compare=False, repr=False
@@ -134,6 +133,7 @@ class BatchJobSpec:
             "cores_per_job",
             "timeout_seconds",
             "max_launch_attempts",
+            "capacity",
         ):
             value = getattr(self, key)
             if value is not None:

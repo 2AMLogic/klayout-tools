@@ -486,9 +486,9 @@ def gate_context(
     declarations -- which refuses the affected instance, the safe direction --
     rather than turning a gating request into a model-resolution error.
 
-    ``models`` is used as-is: :func:`sim._model_resolution_models`' staged-ref
-    view cannot apply here, because a staged worker request is off-host and
-    ``monte_carlo.instances`` is refused on off-host backends.
+    ``models`` is used as-is: ``sim._model_resolution_models``' staged-ref
+    view cannot apply here: this runs on the orchestrating host, before any
+    worker request exists (a worker never sees a selection, issue #10175).
     """
 
     def resolve(ref: str | None) -> str | None:

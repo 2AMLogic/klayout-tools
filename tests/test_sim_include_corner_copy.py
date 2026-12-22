@@ -97,6 +97,9 @@ def test_gated_copy_follows_the_search_into_a_file_named_by_path(
     ungated = _corner_deck(body, tmp_path / "ungated")
     gated = _corner_deck(_gated(body), tmp_path / "gated")
 
+    staged = _stage_deck(body, tmp_path / "job")
+    monkeypatch.delenv("KLT_TEST_ROOT")
+    assert _values(_loaded_closure(staged)) == {"RVAL=1k"}
     assert _values(_loaded_closure(ungated)) == {"RVAL=1k"}
     assert _values(_loaded_closure(gated)) == {"RVAL=1k"}
 
@@ -145,11 +148,18 @@ def test_corner_copy_leaves_an_unresolvable_target_for_the_engine(
 
 
 @requires_ngspice(min_major=46)
-@pytest.mark.parametrize("env_include", [False, True])
+@pytest.mark.parametrize("env_include", ["none", "sibling", "carrier"])
 def test_every_path_measures_the_same_sample(tmp_path, monkeypatch, env_include):
     """Each path's netlist goes through the corner's own include step, as
     ``klt sim`` runs it."""
-    body = _env_tree(tmp_path, monkeypatch) if env_include else _tree(tmp_path)
+    body = (
+        _env_tree(tmp_path, monkeypatch)
+        if env_include == "sibling"
+        else _tree(tmp_path)
+    )
+    if env_include == "carrier":
+        monkeypatch.setenv("FRAGS", str(tmp_path / "sub"))
+        body.write_text(BODY.replace("sub/frag.cir", "$FRAGS/frag.cir"))
     netlists = {
         "ungated": str(body),
         "gated": _gated(body),

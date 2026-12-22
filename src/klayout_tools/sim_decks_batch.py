@@ -10,7 +10,9 @@ inside the functions that use it, and :mod:`sim_decks_split` at load time.
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
 :func:`sim_decks._deck_batch_command`; a ``--dry-run`` and every slice of a
-split run go through it too. :func:`_run_decks_batch` submits, launches and
+split run go through it too, and :func:`dry_run_fields` is what the dry-run
+report adds on top of that preflight. :func:`_run_decks_batch` submits,
+launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
 through for capacity, so the report carries the same ``capacity_wait``
@@ -34,6 +36,7 @@ from . import (
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
+from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 
@@ -103,6 +106,17 @@ def _prepare_decks_batch(
         ),
     )
     return config, spec, job_ceiling
+
+
+def dry_run_fields(request: dict[str, Any], config: sim_batch.BatchConfig) -> dict:
+    """The top-level fields a deck-list ``--dry-run --backend batch`` report
+    adds once its batch preflight resolved: the pre-launch ``warn`` feature
+    diagnostic, when there is one (#9040), and the ``batch`` object every
+    dry run carries -- the resolved ``capacity`` (issue #10198) and an
+    explicit launch limit, as the corner dry run reports them."""
+    return sim_batch_plan.prelaunch_diagnostics_field(config) | {
+        "batch": dry_run_batch_fields(request.get("batch") or {})
+    }
 
 
 def _run_decks_batch(

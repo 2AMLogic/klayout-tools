@@ -885,18 +885,15 @@ def test_netlist_closure_missing_include_raises(tmp_path):
         st.netlist_closure({}, str(tmp_path / "top.spice"))
 
 
-def test_tilde_and_quoted_env_targets_still_host_resolved_off_host(tmp_path):
-    """Issue #2926: expansion happens on the executing host only; the
-    off-host stager leaves `$VAR` includes (quoted or `.inc`) verbatim."""
-    netlist = _write(
-        tmp_path, "tb.spice", ".inc ${INCDIR}/a.sp\n.include '$INCDIR/b.sp'\n"
-    )
-
-    staged = _stage(netlist)
-
-    assert staged.includes == ()
-    assert staged.netlist.local_path == str(netlist)
-    assert set(staged.host_resolved) == {"${INCDIR}/a.sp", "$INCDIR/b.sp"}
+def test_unset_body_environment_include_is_refused_before_staging(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("INCDIR", raising=False)
+    netlist = _write(tmp_path, "tb.spice", ".inc '${INCDIR}/a.sp'\n")
+    with pytest.raises(
+        st.IncludeStagingError, match="line 1: cannot resolve environment include"
+    ):
+        _stage(netlist)
 
 
 def test_netlist_lib_under_client_pdk_root_is_rewritten(tmp_path, monkeypatch):

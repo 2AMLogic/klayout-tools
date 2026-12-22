@@ -117,6 +117,7 @@ from . import (
     sim_injected,
     sim_list_report,
     sim_mc_frozen_stat,
+    sim_mismatch_closure,
     sim_mismatch_declarations,
     sim_mismatch_gate,
     sim_mismatch_scale,
@@ -197,7 +198,6 @@ from .ngspice_build import (
     probe_engine_build as _probe_engine_build,
 )
 from .pdk import PdkNotFoundError, find_pdk
-from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_scan import (
@@ -231,8 +231,9 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
-from .sim_batch_knobs import _resolve_max_launch_attempts
+from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
+from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
 from .sim_cause import _NGSPICE_FATAL_CODES
@@ -2432,7 +2433,7 @@ def _prepare_sim_request(
     )
 
     # Issue #2995: per-instance mismatch gating. Validated before any probe or
-    # backend dispatch; the gated netlist copy is what local backends run.
+    # backend dispatch; the gated netlist copy is what every backend runs (#10175).
     dispatch_netlist_path, monte_carlo_info = _maybe_gate_instances(
         netlist_path,
         monte_carlo_spec,
@@ -2443,6 +2444,8 @@ def _prepare_sim_request(
         gate_context=sim_mismatch_declarations.gate_context(
             models, request_dir, corner_points, _resolve_lib_ref
         ),
+        roots=sim_staging.host_resolved_roots(request),
+        host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
     # Issue #3919: `.subckt` override of the include closure. Applied on top of
@@ -2823,8 +2826,14 @@ def _run_sim_corners(
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
-    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
-    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
+    # A batch job ships the gated closure; the report cites the request (#10175).
+    netlist_digests, report_netlist_digests = _capture_netlist_digests(
+        request,
+        netlist_path,
+        dispatch_netlist_path,
+        backend=backend,
+        repo_root=repo_root,
+    )
     shard_fingerprint = resume_fingerprint(
         request,
         fingerprint_inputs,
@@ -2836,7 +2845,7 @@ def _run_sim_corners(
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
-        netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
+        netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3100,7 +3109,7 @@ def _run_sim_corners(
             hosts=hosts,
             request=request,
             corner_points=dispatch_points,
-            netlist_path=netlist_path,
+            netlist_path=dispatch_netlist_path,
             batch_netlist=netlist_digests,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -3177,7 +3186,7 @@ def _run_sim_corners(
             }
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,
-            netlist_path=netlist_path,
+            netlist_path=dispatch_netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
@@ -3296,7 +3305,7 @@ def _run_sim_corners(
         corner_points,
         corners,
         engine_version,
-        sim_batch_complete.netlist_identity(netlist_digests),
+        sim_batch_complete.netlist_identity(report_netlist_digests),
         backend=backend,
         attach_job_id=attach_job_id,
         outstanding=corners_skipped + corners_lost,
@@ -3407,7 +3416,7 @@ def _run_sim_corners(
         "models_lib_sha256_scope": (
             "client" if remote_environment is not None else "local"
         ),
-        **netlist_digests.environment(attach_job_id, resume, remote_environment),
+        **report_netlist_digests.environment(attach_job_id, resume, remote_environment),
     }
     environment.update(
         param_file_environment(
@@ -3556,7 +3565,7 @@ def _run_sim_corners(
         "measurements": measurements_rollup,
         "corners": corners,
     }
-    netlist_digests.pin_provenance_input(report["provenance"])
+    report_netlist_digests.pin_provenance_input(report["provenance"])
     # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
     # #8340 gate-level caveat, #9463 supply_v near-miss).
     diag_candidates = (
@@ -3755,13 +3764,13 @@ def _build_dry_run_report(
     report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
     here exactly as the real run emits them.
     """
-    max_launch_attempts = None
+    batch_fields: dict[str, Any] = {}
     if backend == "batch":
-        # Validate the model paths (#3917, #5449) and resolve the per-job limit
+        # Validate the model paths (#3917, #5449) and resolve the per-job knobs
         # even on hosts where the provision script or bucket is unavailable.
         _validate_batch_models_lib(request)
         _validate_batch_pdk_root(request)
-        max_launch_attempts = _resolve_max_launch_attempts(request.get("batch") or {})
+        batch_fields = dry_run_batch_fields(request.get("batch") or {})
     units: list[dict[str, Any]] = []
     for point in corner_points:
         unit: dict[str, Any] = {"corner_id": point.corner_id}
@@ -3789,8 +3798,8 @@ def _build_dry_run_report(
         "staged_files": staged_model_environment.get("staged_model_inputs", []),
         "warnings": warnings,
     }
-    if max_launch_attempts is not None:
-        report["batch"] = {"max_launch_attempts": max_launch_attempts}
+    if batch_fields:
+        report["batch"] = batch_fields
     if job_ceiling is not None:
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
@@ -4094,6 +4103,8 @@ def _maybe_gate_instances(
     backend: str,
     explicit_points: bool,
     gate_context: tuple[Any, ...] = (),
+    roots: tuple[str, ...] = (),
+    host_probe: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -4103,53 +4114,45 @@ def _maybe_gate_instances(
     :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported, before any corner is dispatched. The copy's
-    ``.include`` closure is re-pointed the way ngspice loads it, so the
-    gated run reads the files the ungated run does (#10229)."""
+    anything unsupported before dispatch. Flat design includes are spliced
+    into the gate input. Retained dependencies follow ngspice's search order."""
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
-    if backend in OFFHOST_BACKENDS or explicit_points:
-        raise SimError(
-            "request.monte_carlo.instances is only supported on local "
-            f"backends (got backend {backend!r}); the per-instance netlist "
-            "rewrite is not forwarded to remote/batch workers"
-        )
     vary = (monte_carlo_info or {}).get("vary")
     if vary not in ("mismatch", "both"):
         raise SimError(
             "request.monte_carlo.instances requires monte_carlo.vary "
             f"'mismatch' or 'both' (got {vary!r})"
         )
-    family = pdk_variant_family(pdk) if pdk else None
-    switch = sim_mismatch_gate.MISMATCH_SWITCH.get(family or "")
-    instance_param = sim_mismatch_gate.MISMATCH_INSTANCE_PARAM.get(family or "")
-    if switch is None and instance_param is None:
-        known_pdks = sim_mismatch_gate.MISMATCH_GATED_FAMILIES
-        raise SimError(
-            "request.monte_carlo.instances needs models.pdk naming a PDK with "
-            f"a known mismatch switch ({', '.join(known_pdks)}); got {pdk!r}"
-        )
+    offhost = backend in OFFHOST_BACKENDS
     try:
+        switch, instance_param = sim_mismatch_gate.resolve_gate(
+            pdk, backend=backend, offhost=offhost, explicit_points=explicit_points
+        )
         include, exclude = sim_mismatch_gate.validate_instances_spec(
             mc_spec["instances"]
         )
-        with open(netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
-            text = fh.read()
+        gated_path = os.path.join(
+            sim_subckt_override.scratch_dir(), "netlist.mismatch-gated.cir"
+        )
+        text, _files = sim_mismatch_closure.flatten(
+            netlist_path,
+            roots=roots,
+            offhost=offhost and not host_probe,
+            destination=gated_path,
+        )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
         )
         gated, rows = sim_mismatch_gate.gate_netlist(
             text, include, exclude, switch, instance_param, declared
         )
+        with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(gated)
+    except _IncludeRelocationError as exc:
+        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
     except (sim_mismatch_gate.GateError, OSError) as exc:
         raise SimError(str(exc)) from exc
-    work_dir = sim_subckt_override.scratch_dir()
-    try:
-        gated_path = _absolutize_closure(
-            netlist_path, gated, work_dir, top_name="netlist.mismatch-gated.cir"
-        )
-    except (_IncludeRelocationError, OSError) as exc:
-        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
     report = {
         # Whichever gate this run used: the `.param`, or the instance parameter.
         "switch": switch or instance_param,

@@ -80,8 +80,16 @@ def _vout(report: dict) -> list[float | None]:
     return values
 
 
-def _partial_checkpoint(tmp_path, monkeypatch) -> tuple[Path, Path]:
+def _partial_checkpoint(tmp_path, monkeypatch, *, library=False) -> tuple[Path, Path]:
     _write_divider(tmp_path)
+    if library:
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        (lib / "models.lib").write_text(".lib tt\n.include load.inc\n.endl tt\n")
+        (tmp_path / "load.inc").rename(lib / "load.inc")
+        (tmp_path / "body.spice").write_text(
+            BODY.replace('.include "parts.inc"', ".lib lib/models.lib tt")
+        )
     request = _local_request(tmp_path)
     artifacts = tmp_path / "results"
     with monkeypatch.context() as patch:
@@ -94,17 +102,27 @@ def _partial_checkpoint(tmp_path, monkeypatch) -> tuple[Path, Path]:
 
 
 @needs_ngspice
+@pytest.mark.parametrize("library", [False, True], ids=["include", "lib-section"])
 def test_transitive_include_edit_invalidates_a_partial_local_checkpoint(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, library
 ):
-    request, artifacts = _partial_checkpoint(tmp_path, monkeypatch)
-    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    request, artifacts = _partial_checkpoint(tmp_path, monkeypatch, library=library)
+    leaf = tmp_path / "lib/load.inc" if library else tmp_path / "load.inc"
+    leaf.write_text("R2 out 0 900\n")
 
     resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
     fresh = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "fresh"))
 
     assert resumed["environment"]["resume"]["resumed_corners"] == 0
     assert _vout(resumed) == pytest.approx([0.473684, 0.568421, 0.663158], abs=1e-5)
+    if library:
+        import hashlib
+
+        hashes = [entry["sha256"] for entry in fresh["environment"]["netlist_closure"]]
+        assert hashes == [
+            hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in (tmp_path / "body.spice", tmp_path / "lib/models.lib", leaf)
+        ]
     assert _vout(resumed) == _vout(fresh)
     assert resumed["status"] == fresh["status"] == "fail"
 

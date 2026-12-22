@@ -13,8 +13,10 @@
   engine's read order: the gated copy loads the files ngspice loads for the
   netlist where it lies, and a gated request whose closure has a
   relative target that resolves nowhere is refused before any corner runs.
-  `sim_mismatch_closure.flatten` (open #10215) is not on main yet and picks
-  the rule up when it lands.
+  The mismatch gate uses that search when splicing flat design includes.
+  The report and resume key cover files read through netlist library sections.
+  Staging ships non-PDK body environment includes with their dependencies
+  and refuses unreadable design targets before upload.
   The corner's own netlist copies (a `$VAR`/`~` include in the body, or
   `supply_waveforms`) keep the netlist's directory in that search too: a
   closure file is copied beside the deck only when reading it from where it
