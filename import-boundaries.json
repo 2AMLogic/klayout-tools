@@ -236,6 +236,7 @@
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
         "klayout_tools.drc_unmodeled_families",
+        "klayout_tools.drc_via_side_overlap",
         "klayout_tools.drc_violation_cap"
       ]
     },
@@ -940,6 +941,7 @@
         "klayout_tools.decks.gf180mcu_diodes",
         "klayout_tools.decks.gf180mcu_inductor",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
+        "klayout_tools.decks.gf180mcu_metal",
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
@@ -947,6 +949,7 @@
         "klayout_tools.decks.gf180mcu_unmodeled_feol",
         "klayout_tools.decks.gf180mcu_unsalicided_resistors",
         "klayout_tools.decks.gf180mcu_untranscribed",
+        "klayout_tools.decks.gf180mcu_via_side_overlap",
         "klayout_tools.decks.parasitics",
         "klayout_tools.decks.plain_rules",
         "klayout_tools.decks.rules",
