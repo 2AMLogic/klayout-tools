@@ -226,3 +226,14 @@ anything they describe in prose. Before that check existed, these fixtures
 drifted a whole coverage-schema version behind reality while the README went
 on documenting the stale shape as current
 ([#2028](https://github.com/2AMLogic/klayout-tools/issues/2028)).
+
+## The `digital-in-place/` sub-example
+
+[`digital-in-place/`](digital-in-place/README.md) is a second, self-contained
+worked example beside this one (issue
+[#10244](https://github.com/2AMLogic/klayout-tools/issues/10244)): a
+`kind: "mixed-signal"` block manifest whose analog item 7 cites a **coupled**
+`klt pex` run — the analog cell and a switching digital inverter under one
+enclosing top — with `require_digital_in_place`, so `klt signoff` refuses an
+analog-only report. Its own `generate.py` regenerates it; nothing simulated
+is committed there, so this directory's round-trip check does not cover it.
