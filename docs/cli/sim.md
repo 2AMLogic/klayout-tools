@@ -1129,7 +1129,11 @@ failed EC2 lookup records `assessed: false` with a short `reason`, prints
 one `klt sim: notice:` and submits. The admitted set is the one **at query
 time**: nothing is reserved, and `launch` re-runs admission against a fresh
 read. Without `options.mem_per_worker_mb` nothing is asked of the fleet and
-the report has no `instance_memory` key.
+the report has no `instance_memory` key. The preview asks for the job's own
+purchase model: under `batch.capacity: "on-demand"` it passes `--capacity
+on-demand`, so the Spot vCPU bounds are not applied to the admitted set --
+the instance cap and the daily budget still are -- exactly as the job's
+`launch` admits it ("On-demand capacity" under "Batch backend").
 
 **Reported pool.** A report's `environment.max_workers` (corner or deck list)
 is the pool width after every clamp (`1` on `local`); with the option it adds
@@ -1700,10 +1704,12 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. **The trade-off is the bound's honesty**: a stated bound that turns out too low kills the whole job at that age, and units that had finished inside it are lost with it, exactly like a fleet-ceiling kill -- state the wall you actually want the job killed at. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
+| `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
 
 For batch corner and deck-list requests, `klt sim --dry-run --format json`
 reports an explicit per-job limit at `batch.max_launch_attempts`. It omits
-the field when the request omits the limit or uses another backend.
+that field when the request omits the limit or uses another backend; the
+same `batch` object always carries the resolved `batch.capacity` (below).
 
 For capped corner and deck-list jobs, `klt sim` uploads the limit in each
 `job.json` and asks the provisioner for a report-only launch before spending
@@ -1717,6 +1723,74 @@ reports `batch_launch_attempts_exhausted`.
 Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
 campaign-wide attempts, runtime and cost separately.
+
+### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
+
+Every `klt sim` batch job is Spot by default, and a Spot instance can be
+reclaimed. `reconcile` relaunches an interrupted job, but nothing checkpoints:
+a long deck restarts from its first point, and reclaims have been observed
+60 to 70 minutes into a run -- inside the `simlong` profile's 7200 s ceiling.
+With `batch.max_launch_attempts: 1` the relaunch never comes, and the whole
+run is lost. `batch.capacity: "on-demand"` is the way to say "do not let a
+reclaim end this run": the fleet runs the same profile on capacity Spot
+cannot reclaim
+([2am#7149](https://github.com/2AMLogic/2am/issues/7149)), priced from its
+`BATCH_ONDEMAND_RATES` table.
+
+```json
+{
+  "backend": "batch",
+  "batch": {"capacity": "on-demand", "image_profile": "simlong", "job_timeout_s": 7200},
+  "decks": ["..."]
+}
+```
+
+- **Cost.** On-demand is the opt-in, list-rate purchase: a run that would
+  have been relaunch-free on Spot costs more here, for the same profile and
+  the same instance types. The default is unchanged: omit the key, or say
+  `"spot"`. The
+  submitting profile's IAM policy must permit the on-demand purchase (the
+  fleet's own `infra/aws/batch-fleet.md` calls it a stated interim); a
+  refusal there fails the launch outright -- it is not a capacity refusal,
+  so neither `capacity_wait_s` nor `--capacity-retries` waits it out.
+- **What the fleet admits.** An on-demand job is not held to the Spot vCPU
+  budget (`BATCH_MAX_VCPU` and a profile's own slice): the bounds that
+  produce most `batch_no_capacity` refusals on a busy fleet do not apply.
+  `BATCH_MAX_CONCURRENT_INSTANCES` and the daily budget still do, so a
+  launch can still be refused for the instance cap --
+  `batch.capacity_wait_s` / `--wait-for-capacity` and
+  `--capacity-retries` apply to that refusal as to any other. The
+  pre-submit instance-memory assessment asks the fleet's `admission` for
+  the job's own capacity, so its admitted set is the one `launch` would
+  see, and its read cache is kept per capacity: a Spot assessment is never
+  reused for an on-demand request, nor the reverse.
+- **The job contract.** `klt sim` writes a named `batch.capacity`, `"spot"`
+  included, into each uploaded `job.json` as `capacity` -- every shard of a
+  split run, and the `--submit-only` leg alike. An omitted key writes no
+  field, and Spot is the fleet's default for such a document. The
+  [job spec schema](../schemas/batch-job-spec.schema.json) accepts both
+  values; a job document written before this key exists is Spot. The
+  launcher reads the field from the document; klt passes no launch flag.
+- **The report.** Every `klt sim` batch report -- a corner sweep, a deck
+  list or a command list, one job or sharded -- carries
+  `environment.remote.capacity`, and under sharding each `fleet[]` /
+  `shards[]` member carries its own. `klt sim --dry-run --format json`
+  reports the resolved choice at `batch.capacity` for both request modes.
+  `--attach` reads the capacity from the collected job's own persisted
+  `job.json` (absent means Spot), so changing the local request cannot
+  describe a collected job falsely. After `--attach <shard map>`, and on a
+  `--resume`d corner sweep, the fleet level carries the field only when every
+  member reports the same value; otherwise it is left to the members. A deck
+  `shards[]` entry whose job left no environment, such as one still
+  unfinished under `--collect-partial`, reports `null`.
+- **What it does not say.** `capacity` records the purchase model that was
+  selected for the job. What the run met is still the observed record:
+  `lifecycle` and `spot` in `environment.remote`, the launch and status
+  fields, and any interruption information describe what happened to it.
+
+Other batch verbs (`klt drc`, `klt lvs`, `klt extract`, `klt netlist`,
+`klt place-and-route`, signoff) ignore `batch.capacity` and stage no
+capacity, as before.
 
 ### Asynchronous submit, status and cancel (`--submit-only`, `--job-status`, `--cancel`, [#3073](https://github.com/2AMLogic/klayout-tools/issues/3073), [#4351](https://github.com/2AMLogic/klayout-tools/issues/4351))
 
@@ -3154,7 +3228,9 @@ profile refuses that request. `job_ceiling.image_profile` identifies the selecte
 profile in preflight, and `environment.remote.image_profile` records the selection
 in the simulation report. It identifies the request’s profile. Longer jobs have
 more exposure to Spot reclaim, which has been observed after 60–70 minutes.
-For repeatedly reclaimed jobs, see the [on-demand fallback](https://github.com/2AMLogic/2am/issues/7149).
+For a run that must not be lost to a reclaim, `batch.capacity: "on-demand"`
+keeps it on capacity Spot cannot reclaim ("On-demand capacity" under "Batch
+backend").
 
 **Stating the bound: `batch.job_timeout_s`**
 ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). The serial
@@ -12253,10 +12329,12 @@ hand-written netlist wrapper:
 ```
 
 `include` and `exclude` are case-insensitive globs over **top-level `X`
-(subcircuit) instance names** of the request netlist. An instance is
-randomised when it matches `include` (or `include` is empty) and does not match
-`exclude`. At least one list must be non-empty. The netlist you wrote is not
-modified; a gated copy runs.
+(subcircuit) instance names** of the circuit the request netlist defines: the
+body's own instances and those of every flat, design-owned file it `.include`s
+at top level (see "The gate reads the body and its flat includes" below). An
+instance is randomised when it matches `include` (or `include` is empty) and
+does not match `exclude`. At least one list must be non-empty. The netlist you
+wrote is not modified; a gated copy runs.
 
 How every other `X` instance has its mismatch switched off depends on the PDK,
 because the PDKs differ structurally:
@@ -12360,13 +12438,110 @@ same as a mismatch-off run), so the PDK model cards do resolve the local
 `vdiff` stddev was 10.7 mV, and `m` is carried inside the wrapper verbatim.
 ngspice 42 has not been compared (unverified).
 
-Refused up front with a `SimError`: a glob that matches no `X` instance (or
-only non-subcircuit elements), a hierarchical glob (`.`/`/`), `vary:
-"process"`, a `models.pdk` whose family has neither a known mismatch switch nor
-a known instance parameter (supported today: `gf180mcu`, `sg13g2`, `sky130`),
-an unselected sg13g2 instance whose subcircuit does not declare `mm_ok` (above),
-and the `remote`/`batch` backends. Instances inside user `.subckt` bodies and
-in `.include`d files are not gated individually.
+**The gate reads the body and its flat includes
+([#10175](https://github.com/2AMLogic/klayout-tools/issues/10175)).** Under
+the "circuit body" convention above the DUT lives in its own file, and the
+body `.include`s it:
+
+```spice
+* body.spice -- the request's netlist
+.param vdd=1.8
+Vdd vdd 0 DC {vdd}
+.include "dut.spice"
+
+* dut.spice -- a flat fragment: top-level cards, no .subckt of its own
+XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1
+XM2 d2 g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1
+```
+
+ngspice reads that include as plain textual inclusion, so `XM1` and `XM2`
+are top-level instances of the circuit. klt reads it the same way before
+gating: every `.include`/`.inc` outside `.subckt` and `.control` blocks that
+names a file this host can read is spliced into the text the gate scans,
+recursively, and the same `include`/`exclude` lists apply across the body and
+its fragments. With `"instances": {"include": ["xm1"]}` on the deck above,
+`XM1` keeps ordinary mismatch and `XM2` runs inside one mismatch-off wrapper.
+Splicing is only how the gate reads: the gated copy is one file, written to a
+temporary directory, so every relative file reference the body and its
+fragments carry is pinned to the file it named beside the file that carried
+it. Left relative, a fragment's reference would name nothing in the copy's
+directory (ngspice looks a relative reference up in the working directory,
+the deck's directory and the including files' directories before the
+carrying file's own, measured on ngspice 46 and 47). The file-naming forms,
+and what the gated copy does with each (resolution measured on ngspice-46):
+
+| Form | In the gated copy |
+| --- | --- |
+| `.include`/`.inc <file>` | spliced (top level) or pinned |
+| `.lib <file> <section>`, quoted or bare, any case, with the file or section on a `+` continuation, with a trailing `;`/`$` comment | pinned |
+| `.lib <section>` … `.endl` (a section definition) | left as written: it names no file |
+| `source <file>` in `.control` | pinned (ngspice resolves it like an include); only a single bare argument |
+| `osdi`/`pre_osdi <file>`, `load <rawfile>` in `.control`; XSPICE `file=`/`input_file=` (`filesource`, `d_source`, `table2D`/`table3D`) | left as written: ngspice looks these up in the working directory (all but `load` also in the deck's directory), never beside the carrying file, so the splice does not change what they name |
+
+A target that is absolute, names an environment variable or starts with `~`
+is left as written, as is one with no file beside its carrying file. A `.lib`
+or `source` path containing whitespace is left as written too: ngspice-46
+reads neither, quoted or not, gated or not.
+
+A pinned path exists on this host only. On `remote`/`batch`, the job ships a
+pinned `.include`/`.inc` that has nothing after its target, like any other
+include. Every other pin is refused with a `SimError` that names the file and
+line, before anything is uploaded (and under `--dry-run`): `.lib <file>
+<section>` in any form, `source`, and a kept include with a trailing comment.
+`.include` the cards instead, name a PDK library by its absolute path under
+`$PDK_ROOT` on a one-line `.lib` with no comment, or run locally. A single-unit
+run under a host-default `$KLT_SIM_BACKEND` stays on this host, so it is not
+refused (with `resume` it is).
+
+What stays a directive, and outside the selection:
+
+- an include inside a `.subckt` body or a `.control` block — no instance in
+  it is top-level, so a fragment's own subcircuit internals are not gated;
+- an include the executing host resolves for itself — `$PDK_ROOT/...`, another
+  environment variable, a path under `models.pdk_root` or under this host's
+  `$PDK_ROOT` — the same classification the off-host backends stage with, so a
+  PDK model library is never spliced into the design's netlist;
+- a target that resolves to no readable file; the engine reports it, as it
+  would have without a gate.
+
+The same caps as the stager bound the read: a closure past 64 files or 32 MiB
+is refused with a `SimError` rather than gated in part.
+
+**Backends and PDK families.** The gate runs once, on the orchestrating host.
+
+| PDK family | Mechanism | `local`, `local-parallel` | `remote`, `batch` |
+| --- | --- | --- | --- |
+| sky130, gf180mcu | wrapper mode | gated | gated: the job ships the gated copy |
+| ihp-sg13g2 | instance-parameter mode | gated | refused |
+
+In wrapper mode the gated copy is an ordinary netlist, so a `remote`/`batch`
+job stages it with its include closure like any other netlist, and the
+worker-bound request carries the Monte Carlo block without `instances` — no
+worker gates a second time. This holds for one job and for a fleet: a shard
+still receives its own explicit sample points, with the sample IDs and seeds
+the client derived. `$KLT_SIM_BACKEND=batch` keeps such a run on `batch`
+(the existing single-unit rule still applies: one unit under a host default
+runs locally). The report keeps citing the request's own files on every
+backend: `environment.netlist_sha256` and `netlist_closure` are the digests of
+the body and fragment as written, never of the gated copy.
+
+**Verified on ngspice-47 with sky130A (2026-12-21, #10175).** The two-device
+deck above as a gated copy (the fragment spliced in, `XM2` wrapped once,
+`mc_mm_switch=0` in the wrapper) under `tt_mm`, two diode-connected devices at
+10 µA, `Vg = 0.9 V`, one operating point per seed. With `.options seed=1` and
+`seed=2`, `v(d)` of the randomised `XM1` read `5.342659e-02` and
+`4.692438e-02` V while `v(d2)` of the gated `XM2` read `4.954606e-02` V both
+times: the wrapper gates mismatch in the flattened copy exactly as it does in
+a body-level instance.
+
+Refused up front with a `SimError`: a glob that matches no `X` instance of the
+body or its flat includes (or only non-subcircuit elements), a hierarchical
+glob (`.`/`/`), `vary: "process"`, a `models.pdk` whose family has neither a
+known mismatch switch nor a known instance parameter (supported today:
+`gf180mcu`, `sg13g2`, `sky130`), an unselected sg13g2 instance whose
+subcircuit does not declare `mm_ok` (above), and the `remote`/`batch`
+backends in instance-parameter mode (ihp-sg13g2). Instances inside user
+`.subckt` bodies are not gated individually.
 
 The response adds `environment.monte_carlo.instance_mismatch`:
 

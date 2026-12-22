@@ -129,6 +129,9 @@ def _cache_key(config: BatchConfig) -> tuple[str, ...]:
         config.profile,
         config.region or "",
         config.image_profile or "sim",
+        # The capacity is an admission input (below): a Spot assessment must
+        # never answer for an on-demand request, nor the reverse (issue #10198).
+        config.capacity or "spot",
     )
 
 
@@ -136,9 +139,15 @@ def _admission_argv(config: BatchConfig) -> list[str]:
     """``batch-fleet-provision.sh admission`` for the job ``launch`` would
     submit: the resolved image profile (``launch`` derives one from the
     staged ``job.json``, which a preview has none of), one instance, and
-    the ``--profile``/``--region`` ``launch`` gets. No ``--capacity``: klt
-    stages none, so the preview takes the script's ``spot`` default as
-    that ``launch`` does."""
+    the ``--profile``/``--region`` ``launch`` gets. An on-demand job asks
+    for ``--capacity on-demand``, so the preview skips the Spot vCPU bounds
+    as its ``launch`` does (2am#6382; the instance cap and the daily budget
+    still apply). A Spot job passes no ``--capacity`` -- klt stages none,
+    so the preview takes the script's ``spot`` default as that ``launch``
+    does."""
+    on_demand = (
+        ["--capacity", config.capacity] if config.capacity == "on-demand" else []
+    )
     argv = [
         config.provision_script,
         "admission",
@@ -146,6 +155,7 @@ def _admission_argv(config: BatchConfig) -> list[str]:
         config.image_profile or "sim",
         "--instances",
         "1",
+        *on_demand,
         "--profile",
         config.profile,
     ]

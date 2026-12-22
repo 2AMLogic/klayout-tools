@@ -8,7 +8,7 @@ import pytest
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen_spiral_inductor import SHAPES, via_array_extent
 from klayout_tools.gen_spiral_inductor_rules import check_request
-from test_gen_spiral_inductor import _FAMILIES, _gen, _layout, _region
+from test_gen_spiral_inductor import _gen, _layout, _region
 from test_gen_spiral_inductor import pdk_root as pdk_root
 from test_gen_spiral_inductor_symmetric import _family, _symmetric
 
@@ -75,9 +75,9 @@ def _assert_conditional_side_overlap(cuts, metal, where):
 
 
 #: gf180mcuD widths at the array-count boundaries the 0.04 um side overlap
-#: sets (0.86: the first 2x2, 1.38: the first 3x3, 1.90: the first single-ended
-#: 4x4), the reported 1.4 and 2.2, and the default.
-_GF180_WIDTHS = (0.86, 1.37, 1.38, 1.4, 1.89, 1.9, 2.2, 5.0)
+#: sets (0.86: the first 2x2, 1.38: the first 3x3, 2.20: the first 4x4
+#: at the large-array pitch), the reported 1.4 and 1.9, and the default.
+_GF180_WIDTHS = (0.86, 1.37, 1.38, 1.4, 1.89, 1.9, 2.19, 2.2, 5.0)
 
 
 @pytest.mark.parametrize("turns", (1.25, 3.75))
@@ -89,7 +89,7 @@ def test_gf180_via_landing_sides_meet_the_conditional_overlap_rule(
     # The underpass used to stop 0.015 um beyond the array's far end beside a
     # side margin under 0.06 um (V4.3d), and a narrow trace gave the winding
     # under 0.04 um on three sides of each end cut (V5.4c).
-    _, _, top, below, via = next(f for f in _FAMILIES if f[0] == "gf180mcuD")
+    _, _, top, below, via = _family("gf180mcuD")
     report, gds = _gen(
         tmp_path, pdk_root, "gf180mcuD", shape=shape, width_um=width, turns=turns
     )

@@ -600,7 +600,7 @@ Resolves one install/variant.
 | `broken_symlinks` | array | Dangling symlinks found under any resolved `assets` directory (issue #1406). `[]` when the install is clean. |
 | `has_pcell_library` | boolean | The variant ships at least one Python package under `libs.tech/klayout/python/` (issue #1535) — the PDK's own KLayout PCell library. See below. |
 | `pcell_shim` | string | Additive (issue #4236): `present`, `missing` or `not_required` — whether the vendored compat shim a shipped PyCell package imports (ihp-sg13g2's `pycell4klayout-api`) is on disk. `missing` means the package exists but cannot load. See below. |
-| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory's realpath, issue #10153). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
+| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory itself, issues #10153 and #10161). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
 | `alternative_variants` | array | Additive (issue #3814): sorted names of the *other* variants in the chosen root when no variant was selected (no `--pdk`, no `$PDK`) and the first variant was taken as the default. `[]` when a variant was pinned or the root holds only one. See below. |
 | `compatibility` | object | Additive (issue #2759): whether the install's version identity matches the one a klt technology package declares. See "Package compatibility" below. |
 
@@ -760,17 +760,22 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 - A second install counts only when it holds the **resolved variant's own
   name**. A sibling `sky130B` next to the chosen `sky130A` is an unrelated
   PDK, not a competing build.
-- Installs are identified by the **realpath of their variant directory**,
-  never by the root spelling that reached them. A `$PDK_ROOT` naming the very
+- Installs are identified by **their variant directory itself** (its device and
+  inode, `os.stat`), never by a path string. A `$PDK_ROOT` naming the very
   store directory the search would have reached anyway is one install found
   twice, not two conflicting ones — and so is a `$PDK_ROOT` naming the
   symlink-resolved directory a PDK manager's `<root>/<variant>` link points
   at (`<root>/<family>/versions/<rev>`), the spelling a client that resolves
   symlinks before pinning passes
-  ([#10153](https://github.com/2AMLogic/klayout-tools/issues/10153)). A
+  ([#10153](https://github.com/2AMLogic/klayout-tools/issues/10153)), or one
+  that differs from a search root only in letter case on a case-insensitive
+  filesystem such as macOS's default, where the two spellings are the same
+  directory
+  ([#10161](https://github.com/2AMLogic/klayout-tools/issues/10161)). A
   genuinely separate install is still reported — once, under the first root
   that reaches it, even when later roots alias it or its version stamp equals
-  the chosen install's.
+  the chosen install's. A copied tree is separate: identity is the
+  directory's own inode, never its contents.
 - **The remedy is to pin the root** — `--pdk-root` (or a request-level
   `models.pdk_root` for [`klt sim`](sim.md)), which disables the search
   entirely and is therefore always unambiguous. `$PDK_ROOT` narrows the

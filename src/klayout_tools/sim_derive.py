@@ -103,10 +103,11 @@ def per_corner_measurements(
 
 
 def without_derive(request: dict[str, Any]) -> dict[str, Any]:
-    """``request`` for an off-host worker: ``measurements[]`` without its
-    ``derive`` entries, so a shard (which holds only part of the grid) and a
-    runner image that predates the form both run the per-corner measurements
-    exactly as before. Returns ``request`` itself when there is none."""
+    """``request`` for an off-host worker (issue #7184): ``measurements[]``
+    without its ``derive`` entries, so a shard (which holds only part of the
+    grid) and a runner image that predates the form both run the per-corner
+    measurements exactly as before. Returns ``request`` itself when there is
+    none."""
     measurements = request.get("measurements")
     if not isinstance(measurements, list) or not derive_measurements(measurements):
         return request

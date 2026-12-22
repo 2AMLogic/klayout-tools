@@ -505,6 +505,7 @@
         "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
+        "klayout_tools.functional_verification_sdf_timingcheck",
         "klayout_tools.functional_verification_sdf_unit_syntax",
         "klayout_tools.functional_verification_sdf_units",
         "klayout_tools.functional_verification_search_path",
@@ -1461,6 +1462,7 @@
         "klayout_tools.sim_batch_image",
         "klayout_tools.sim_batch_job_timeout",
         "klayout_tools.sim_batch_knobs",
+        "klayout_tools.sim_batch_launch_fields",
         "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
@@ -1527,6 +1529,7 @@
         "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
+        "klayout_tools.sim_mismatch_closure",
         "klayout_tools.sim_mismatch_declarations",
         "klayout_tools.sim_mismatch_gate",
         "klayout_tools.sim_mismatch_scale",
@@ -1821,7 +1824,8 @@
       "modules": [
         "klayout_tools.cli.yield_threshold_cmd",
         "klayout_tools.probit",
-        "klayout_tools.probit_document"
+        "klayout_tools.probit_document",
+        "klayout_tools.probit_empirical"
       ]
     }
   },

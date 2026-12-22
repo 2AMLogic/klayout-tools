@@ -8,6 +8,6 @@
   used to stop 0.015 µm beyond its array's far end), the `symmetric_ct` leads,
   the bridge, the tap lead and the winding ends. On gf180mcu the minimum
   `width_um` is now 0.86 µm (0.81 µm before) and a 3x3 array starts at 1.38 µm
-  (1.33 µm); a 4x4 array on a symmetric winding starts at 2.20 µm (2.15 µm).
+  (1.33 µm); a 4x4 array starts at 2.20 µm (2.15 µm at the large-array pitch).
   A narrower request is rejected naming `Vn.3d`/`Vn.4c`. Other families are
   unchanged. See `docs/cli/gen.md`.

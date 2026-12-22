@@ -96,6 +96,23 @@ def test_width_must_fit_multiple_via_cuts(tmp_path, pdk_root, variant, width):
         _gen(tmp_path, pdk_root, variant, width_um=width)
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+def test_gf180_top_metal_spacing_below_mt2a_is_rejected(tmp_path, pdk_root, shape):
+    # 0.40 clears the curated metal5.space rule but not the native MT.2a.
+    for spacing in (0.40, 0.455):  # Reproducer and last grid step below MT.2a.
+        with pytest.raises(GenError, match=r"spacing_um.*MT\.2a.*0\.46"):
+            _gen(tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=spacing)
+        assert not (tmp_path / "spiral.gds").exists()
+    _, gds = _gen(tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=0.46)
+    layout = _layout(gds)
+    assert _region(layout, (81, 0)).space_check(round(0.46 / layout.dbu)).is_empty()
+    # Metal4 is not the top metal: the same variant accepts 0.40 there.
+    _, gds = _gen(
+        tmp_path, pdk_root, "gf180mcuD", shape=shape, spacing_um=0.40, winding_metal=4
+    )
+    assert not _region(_layout(gds), (46, 0)).is_empty()
+
+
 def test_final_leg_must_fit_multiple_via_cuts(tmp_path, pdk_root):
     # A 5 um final leg fits one cut longitudinally, but cannot fit a 2x2 array.
     with pytest.raises(GenError, match="innermost leg 5 um.*2x2"):
@@ -178,7 +195,8 @@ def test_gf180_width_too_narrow_for_the_conditional_side_overlap_is_rejected(
 
 @pytest.mark.parametrize("topology", ("single", "symmetric_ct"))
 @pytest.mark.parametrize(
-    ("width", "cuts"), [(0.85, None), (0.86, 2), (1.37, 2), (1.38, 3), (2.2, 4)]
+    ("width", "cuts"),
+    [(0.85, None), (0.86, 2), (1.37, 2), (1.38, 3), (2.19, 3), (2.2, 4)],
 )
 def test_gf180_arrays_start_at_the_conditional_side_overlap_boundaries(
     topology, width, cuts
