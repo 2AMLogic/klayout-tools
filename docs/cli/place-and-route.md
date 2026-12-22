@@ -3917,8 +3917,10 @@ detailed_route -output_drc <output_dir>/<top>_route_pass_0_drc.rpt -output_maze 
 An omitted object emits the Tcl this command emitted before the field existed.
 
 **Errors, before OpenROAD runs.** Each is a `PlaceAndRouteError` naming
-`request.route_pin_access`; for `--backend batch` it is raised on the
-submitter before any upload.
+`request.route_pin_access`. For `--backend batch` the submitter raises it
+before any upload, except a layer check for a library with no built-in
+routing stack whose tech LEF the submitter cannot read: the worker raises
+that one before starting OpenROAD, as for `route_clock_layers`.
 
 - The value is not a JSON object, or has an unknown key.
 - A layer is not a single layer name (a range such as `"M1-M3"` is not

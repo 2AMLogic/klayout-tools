@@ -279,3 +279,36 @@ def test_batch_checks_custom_stack_when_available(fake, installed):
         # Without the custom LEF, only the worker can determine stack order.
         par_batch._preflight(request, str(path.parent), None)
         assert "tech LEF" in str(_refusal(str(path), "local"))
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_batch_checks_pin_access_layers_when_stack_is_known(fake, installed):
+    """A pin-access layer (issue #10349) is checked wherever the routing stack
+    can be known: on the submitter against a readable custom tech LEF, with
+    no transport call; otherwise only the worker can know the stack, so the
+    submitter defers and the worker's own validation names the field."""
+    path = Path(_rewrite(fake, route_pin_access={"via_access_layer": "M9"}))
+    request = json.loads(path.read_text())
+    request["pdk"] = {"cell_library": "acme_fd_sc_hd", "corner": CORNERS[0]}
+    path.write_text(json.dumps(request))
+    if installed:
+        tech = (
+            path.parent
+            / "install/sky130A/libs.ref/acme_fd_sc_hd/techlef"
+            / "acme_fd_sc_hd__nom.tlef"
+        )
+        tech.parent.mkdir(parents=True)
+        tech.write_text(
+            "LAYER M2\n TYPE ROUTING ;\nEND M2\nLAYER M10\n TYPE ROUTING ;\nEND M10\n"
+        )
+        error = _refusal(str(path), "batch")
+        assert (
+            "request.route_pin_access.via_access_layer: unknown routing layer 'M9' "
+            "(bottom to top: M2, M10)" in str(error)
+        )
+        assert not fake.calls
+    else:
+        # Without the custom LEF, only the worker can determine the stack.
+        par_batch._preflight(request, str(path.parent), None)
+        error = _refusal(str(path), "local")
+        assert "request.route_pin_access: cannot read tech LEF" in str(error)
