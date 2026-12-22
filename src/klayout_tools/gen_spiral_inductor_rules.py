@@ -1,5 +1,10 @@
 """Deck-derived rules for the ``spiral_inductor`` generator (issue #10068).
 
+A request names metal levels of the resolved variant's own stack -- the
+leading run of its family's ladder that the variant's curated stackup lists
+-- so ``0`` (the default) is the top of that stack, and GF180A's thick 30K
+top metal is refused rather than drawn against rules the deck lacks.
+
 The spiral's metal and via layers come from the resolved family's extraction deck's
 ``metals``/``vias`` ladder (``vias[i]`` joins ``metals[i]`` to
 ``metals[i + 1]``), the ordinary minima from the curated DRC deck's ``width``/``space``/
@@ -30,6 +35,15 @@ ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
 #: GF180MCU DRM V1.2b through V4.2b (native ``rule_decks/via.rb``).
 _GF180_LARGE_VIA_SPACE_UM = 0.36
 
+#: The variant whose top metal is the thick 30K MetalTop option, with the
+#: plane it is drawn on (native ``options.rb``: ``gf180mcuA`` is ``3LM`` with
+#: ``metal_top: '30K'``, so Metal3 is the top metal). Its ``metaltop_30k.rb``
+#: rules -- ``MT30.1a`` 1.8 um width, ``MT30.2`` 1.8 um spacing, ``MT30.5``/
+#: ``MT30.6`` via enclosure and ``MT30.8``'s 2x2 via array -- are rules the
+#: curated deck knowingly leaves unmodeled (``UNTRANSCRIBED_RULES``), so
+#: neither this generator nor ``klt drc`` can hold a winding on it to them.
+_GF180_THICK_TOP = ("gf180mcuA", (42, 0))
+
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
     """``(metals, vias)`` GDS layers of ``family``'s extraction deck."""
@@ -37,6 +51,16 @@ def metal_ladder(family: str) -> tuple[Metals, Metals]:
 
     deck = get_extraction_deck(family)
     return tuple(deck.metals), tuple(deck.vias)
+
+
+def stack_metals(variant: str, family: str) -> tuple[Metals, tuple[str, ...]]:
+    """``(metals, LEF names)`` of ``variant``'s own stack: the leading run of
+    ``family``'s metal ladder whose conductors the variant's curated stackup
+    lists (:func:`~klayout_tools.pdk_stackup.conductor_layers`)."""
+    from .pdk_stackup import conductor_layers
+
+    names = conductor_layers(variant)
+    return metal_ladder(family)[0][: len(names)], names
 
 
 def levels(params: dict[str, Any], metals: Metals) -> tuple[int, int]:
@@ -138,15 +162,17 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
     from .gen_layer_params import pdk_family
 
     family = pdk_family(variant)
-    metals, _ = metal_ladder(family)
+    metals, names = stack_metals(variant, family)
     winding, underpass = levels(params, metals)
     if winding - underpass != 1 or underpass < 1 or winding > len(metals):
         raise GenError(
             "generator 'spiral_inductor': winding_metal and underpass_metal must "
-            f"name two adjacent metal levels of {family} (1..{len(metals)}), the "
+            f"name two adjacent metal levels of {variant}'s {len(metals)}-metal "
+            f"stack ({names[0]}..{names[-1]}, levels 1..{len(metals)}), the "
             "winding directly above the underpass; resolved winding "
             f"{winding}, underpass {underpass}"
         )
+    _check_thick_top(variant, (metals, names), winding)
     dbu = get_nominal_dbu(family)
     width, spacing = params["width_um"], params["spacing_um"]
     symmetric = params.get("topology") in ("symmetric_ct", "differential")
@@ -210,6 +236,27 @@ def _check_top_metal_spacing(variant: str, spacing: float, layers: Metals) -> No
                 f"below the {variant} minimum on layer {layer[0]}/{layer[1]} "
                 f"(rule {TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID}: {floor:g} um)"
             )
+
+
+def _check_thick_top(
+    variant: str, stack: tuple[Metals, tuple[str, ...]], winding: int
+) -> None:
+    """Refuse a winding on GF180A's thick 30K top metal, naming the pair below
+    it: the ordinary rules of that pair are the ones this generator checks."""
+    from .gen_base import GenError
+
+    metals, names = stack
+    layer = metals[winding - 1]
+    if (variant, layer) == _GF180_THICK_TOP:
+        raise GenError(
+            f"generator 'spiral_inductor': the winding resolves to metal level "
+            f"{winding} ({layer[0]}/{layer[1]}), {variant}'s thick 30K MetalTop, "
+            "whose native MT30 rules (MT30.1a 1.8 um width, MT30.2 1.8 um "
+            "spacing, MT30.5/MT30.6 via enclosure and MT30.8's 2x2 via array) "
+            "the curated deck does not model, so no spiral is drawn on it; on "
+            f"{variant} name winding_metal {winding - 1} and underpass_metal "
+            f"{winding - 2} ({names[winding - 2]} over {names[winding - 3]})"
+        )
 
 
 def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
