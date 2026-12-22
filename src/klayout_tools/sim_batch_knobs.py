@@ -109,6 +109,51 @@ def _resolve_image_profile(
     return value
 
 
+def _refuse_request_above_profile_ceiling(
+    requested_s: float, fleet: dict[str, str], fleet_key: str, image_profile: str | None
+) -> None:
+    """Refuse a ``request.batch.max_job_seconds`` above the selected ``klt
+    sim`` image profile's configured ceiling (issue #10328), before any S3
+    write.
+
+    The request field is only the client's pre-submit budget: the fleet's
+    harness kills the job at the profile's ``MaxJobSeconds``, which 2am's
+    ``launch`` writes from ``fleet_key``, so a request value above it never
+    raises the kill and only hides that the job cannot finish. The error
+    names the request value, the profile and its configured limit, and
+    carries :data:`BATCH_IMAGE_PROFILE_CODE` so a fleet-backed dry run
+    re-raises it as the submit path's own refusal.
+
+    Nothing is compared, and nothing is guessed, unless the fleet config
+    states the limit: a verb whose job names no profile or a profile outside
+    :data:`SIM_IMAGE_PROFILES` (other batch verbs keep their behaviour), an
+    absent key, or one that is not a positive number all pass. The
+    ``$KLT_BATCH_MAX_JOB_SECONDS`` fallback is not this field and is never
+    compared.
+    """
+    if image_profile not in SIM_IMAGE_PROFILES:
+        return
+    raw = fleet.get(fleet_key)
+    if raw is None or not raw.strip():
+        return
+    try:
+        ceiling_s = float(raw.strip())
+    except ValueError:
+        return
+    if not is_finite_number(ceiling_s) or ceiling_s <= 0 or requested_s <= ceiling_s:
+        return
+    requested_text = str(requested_s).removesuffix(".0")
+    ceiling_text = str(ceiling_s).removesuffix(".0")
+    raise SimError(
+        f"request.batch.max_job_seconds {requested_text}s is above the "
+        f"{image_profile!r} image profile's whole-job ceiling of {ceiling_text}s "
+        f"({fleet_key} in {FLEET_CONFIG_FILENAME} beside the provision script): "
+        "the fleet kills the job at that ceiling whatever this field says, so "
+        f"it cannot raise it -- use at most {ceiling_text}s",
+        code=BATCH_IMAGE_PROFILE_CODE,
+    )
+
+
 def _resolve_max_job_seconds(
     batch_spec: dict[str, Any], fleet: dict[str, str], image_profile: str | None = None
 ) -> tuple[float, str]:
@@ -122,6 +167,10 @@ def _resolve_max_job_seconds(
     fallback). A present but not positive-finite number is a SimError
     naming its source, raised before any S3 write, never a silent fall
     through to a less specific source. An opt-in profile requires its fleet key.
+
+    A request value above the selected profile's configured ceiling is
+    refused by :func:`_refuse_request_above_profile_ceiling` (issue #10328);
+    an equal or lower one is the pre-submit budget as before.
 
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
@@ -163,6 +212,10 @@ def _resolve_max_job_seconds(
                 code=BATCH_IMAGE_PROFILE_CODE
                 if source == "fleet_config" and image_profile == "simlong"
                 else None,
+            )
+        if source == "request":
+            _refuse_request_above_profile_ceiling(
+                float(value), fleet, fleet_key, image_profile
             )
         return float(value), source
     return DEFAULT_BATCH_MAX_JOB_SECONDS, "default"
@@ -378,7 +431,10 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     (``poll_interval_s``, ``poll_timeout_s``) are parsed later by
     :func:`~klayout_tools.sim_batch.resolve_batch_config` once both resolve.
     Check ``max_job_seconds`` here only when the request supplies it, since
-    its fallback values come from the environment and the fleet file.
+    its fallback values come from the environment and the fleet file -- and
+    against no profile ceiling: with no ``batch-fleet.env`` to read, a value
+    above the selected profile's limit is left to the submit path to refuse
+    (issue #10328), never compared with a guessed one.
     Keep the resolver calls in the same order as the submit path;
     ``tests/test_sim_dry_run_batch_knobs.py`` fails when a resolver added to
     ``resolve_batch_config`` is neither mirrored here nor allowlisted there

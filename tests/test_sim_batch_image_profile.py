@@ -105,20 +105,113 @@ def test_invalid_profile_fails_on_submit_and_request_only_preflight(
         sb._validate_batch_request_knobs({"image_profile": value})
 
 
+#: Each ``klt sim`` profile, the ceiling ``request_on_fleet`` configures for it
+#: and the ``batch-fleet.env`` key the client reads that ceiling from.
+PROFILE_CEILINGS = [
+    ("sim", 3600, "BATCH_MAX_JOB_SECONDS"),
+    ("simlong", 7200, "BATCH_SIMLONG_MAX_JOB_SECONDS"),
+]
+
+
 def test_profile_ceiling_is_required_even_with_override(
     request_on_fleet, tmp_path, monkeypatch
 ):
-    request_on_fleet["batch"]["image_profile"] = "simlong"
+    batch = request_on_fleet["batch"]
+    batch["image_profile"] = "simlong"
+    # The environment fallback keeps its override behaviour (issue #10328).
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7400")
-    assert resolve(request_on_fleet).max_job_seconds_source == "env"
-    request_on_fleet["batch"]["max_job_seconds"] = 7500
-    cfg = resolve(request_on_fleet)
-    assert (cfg.max_job_seconds, cfg.max_job_seconds_source) == (7500, "request")
+    config = resolve(request_on_fleet)
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (7400, "env")
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV)
+    batch["max_job_seconds"] = 7000
+    config = resolve(request_on_fleet)
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (7000, "request")
     (tmp_path / "batch-fleet.env").write_text("BATCH_MAX_JOB_SECONDS=3600\n")
     with pytest.raises(sim.SimError, match="BATCH_SIMLONG_MAX_JOB_SECONDS"):
         resolve(request_on_fleet)
     with pytest.raises(sim.SimError, match="BATCH_SIMLONG_MAX_JOB_SECONDS"):
         sb.dry_run_runner_check(request_on_fleet, corner_count=1, timeout_s=4000)
+
+
+@pytest.mark.parametrize(("profile", "ceiling", "fleet_key"), PROFILE_CEILINGS)
+@pytest.mark.parametrize("check", ["warn", "enforce", "split"])
+def test_request_above_the_profile_ceiling_is_refused_before_upload(
+    tmp_path, request_on_fleet, monkeypatch, profile, ceiling, fleet_key, check
+):
+    batch = request_on_fleet["batch"]
+    batch.update(image_profile=profile, job_ceiling_check=check)
+    batch["max_job_seconds"] = ceiling + 300
+    with pytest.raises(sim.SimError) as exc:
+        resolve(request_on_fleet)
+    assert exc.value.code == "batch_image_profile_invalid"
+    message = str(exc.value)
+    for part in (f"{ceiling + 300:g}s", repr(profile), f"{ceiling:g}s", fleet_key):
+        assert part in message
+
+    calls = []
+    monkeypatch.setattr(
+        sb, "_run_subprocess", lambda argv, timeout_s: calls.append(argv)
+    )
+    path = tmp_path / "request.json"
+    path.write_text(
+        json.dumps(
+            {
+                **request_on_fleet,
+                "netlist": "body.spice",
+                "analysis": {"kind": "tran", "args": "1n 10n"},
+                "models": {"lib": "corners.lib"},
+                "corners": {"process": ["TYP"]},
+                "options": {"timeout_s": 4000},
+            }
+        )
+    )
+    (tmp_path / "body.spice").write_text(".param vdd=1\nVdd vdd 0 {vdd}\nR1 vdd 0 1k\n")
+    (tmp_path / "corners.lib").write_text("* models\n")
+    with pytest.raises(sim.SimError) as submitted:
+        sim.run_sim(str(path), backend="batch")
+    assert str(submitted.value) == message
+    assert calls == []
+    with pytest.raises(sim.SimError) as dried:
+        sim.run_sim(str(path), backend="batch", dry_run=True)
+    assert str(dried.value) == message
+
+
+def test_ceiling_error_preserves_fractional_seconds(request_on_fleet, tmp_path):
+    (tmp_path / "batch-fleet.env").write_text(
+        "BATCH_SIMLONG_MAX_JOB_SECONDS=7200.000000000001\n"
+    )
+    request_on_fleet["batch"].update(
+        image_profile="simlong", max_job_seconds=7200.000000000002
+    )
+    with pytest.raises(sim.SimError) as exc:
+        resolve(request_on_fleet)
+    message = str(exc.value)
+    assert "max_job_seconds 7200.000000000002s" in message
+    assert "ceiling of 7200.000000000001s" in message
+    assert "use at most 7200.000000000001s" in message
+
+
+@pytest.mark.parametrize(("profile", "ceiling"), [row[:2] for row in PROFILE_CEILINGS])
+@pytest.mark.parametrize("below_by", [0, 600], ids=["equal", "lower"])
+def test_request_at_or_below_the_profile_ceiling_is_the_pre_submit_budget(
+    request_on_fleet, profile, ceiling, below_by
+):
+    value = ceiling - below_by
+    request_on_fleet["batch"].update(
+        image_profile=profile, max_job_seconds=value, job_ceiling_check="enforce"
+    )
+    config = resolve(request_on_fleet)
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (value, "request")
+    assert json.loads(uploaded_job(config))["cmd"] == "true"
+    bound, _ = plan_batch_job(config, unit_count=1, timeout_s=value - 120)
+    assert (
+        bound["max_job_seconds"],
+        bound["max_job_seconds_source"],
+        bound["exceeds_ceiling"],
+    ) == (value, "request", False)
+    with pytest.raises(sim.SimError) as exc:
+        plan_batch_job(config, unit_count=1, timeout_s=value - 119)
+    assert exc.value.code == "batch_job_ceiling_exceeded"
 
 
 def test_dry_run_exercises_the_selected_fleet_profile(tmp_path, request_on_fleet):

@@ -171,6 +171,17 @@ def test_configless_host_stays_valid_for_a_valid_batch_block(tmp_path):
     assert "max_launch_attempts" not in local.get("batch", {})
 
 
+def test_configless_host_substitutes_no_profile_ceiling(tmp_path):
+    # Issue #10328: a profile's ceiling is stated only by batch-fleet.env, so
+    # a host without fleet configuration refuses no request value -- never
+    # the 3600 default or the simlong name -- where a fleet-backed host
+    # refuses this request against its configured limit.
+    knobs = {"image_profile": "simlong", "max_job_seconds": 7500}
+    sb._validate_batch_request_knobs(knobs)
+    path = _configless_batch_request(tmp_path, knobs)
+    assert sim.run_sim(path, backend="batch", dry_run=True)["status"] == "valid"
+
+
 def test_cli_knob_refusal_exits_1_with_the_code(tmp_path, capsys):
     path = _write_request(tmp_path, batch={"max_concurrent_jobs": -1})
     code = main(["sim", path, "--backend", "batch", "--dry-run", "--format", "json"])
