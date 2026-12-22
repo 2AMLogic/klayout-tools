@@ -2611,9 +2611,16 @@ winding layer joins routing on that layer too, which is what makes the
 (`TopMetal2.pin`), as well as on TopMetal1. The winding itself is *cut out* of
 TopMetal1 and TopMetal2 (the PDK's `topmetal*_con` excludes `IND`), which is
 what keeps the terminals apart; only recognised windings are cut, so ordinary
-unmarked top-metal routing is untouched. `SUB` is the NWell net when the
-marker lies over an NWell, the isolation island's `vsubs_iso<n>` inside one,
-and the deck's `vsubs` otherwise.
+unmarked top-metal routing is untouched. The vias that join a recognised
+winding's two layers go with it (issue #10235): on the `vias` layer between
+two adjacent `windings` levels, the footprint lying on the cut metal at
+*both* levels is cut too -- left in, it would land on nothing and
+`dead_metal[]` would report the device's own spiral-to-underpass array as a
+missing connection. That cut is just as narrow: a via that leaves the winding
+for other routing keeps that part, and one that merely shares the marker, or
+sits under a marker no entry recognised, is untouched. `SUB` is the NWell net
+when the marker lies over an NWell, the isolation island's `vsubs_iso<n>`
+inside one, and the deck's `vsubs` otherwise.
 
 **Not a device, and said so.** A marker that carries an `inductor*` label but
 is not recognised -- a missing or duplicated pin, a tap pin on the wrong
@@ -8667,6 +8674,18 @@ off to a rail. A dummy left deliberately untied therefore *does* show up here
 — correctly, since that geometry genuinely is absent from the netlist — but
 cross-check `dummy_devices_dropped` before treating it as a routing bug.
 
+**Known interaction — a recognised device's own internals.** Geometry a device
+abstraction consumed is not dead metal, and is not reported. A recognised
+sg13g2 inductor's winding is cut out of TopMetal1/TopMetal2, and the TopVia2
+footprint that joined the cut metal at *both* levels is cut with it (issue
+#10235) -- left in, it landed on nothing, and a block with inductors carried
+hundreds of guaranteed rows for the devices' own spiral-to-underpass vias,
+burying the one real floating via among them. The exclusion follows the
+recognised winding and nothing else: a via that lands on it from one side
+only, a floating via under the same `IND` marker, and everything under a
+marker no entry recognised stay eligible, as does the part of any via that
+leaves the winding for other routing. See "Spiral inductor devices".
+
 **Scope: the routing stack only.** Device-forming layers (poly, diffusion,
 well, tap) are deliberately out of scope — unnetted geometry there has its own
 sharper diagnostics (`unmodelled_poly`, `single_terminal_nets`,
@@ -10674,7 +10693,7 @@ numbering described in
 | `resistor_bend_approximations` | array\<object\> | Additive field (issue #9428): always a list, empty when no recognised resistor body with corners belongs to a class carrying no bend model -- one entry `{"device": str, "class": str, "bends": int}` per such device, whose `l_um` is the straight-bar `area / W` rather than a model-effective length. See "Folded (serpentine) bodies" above. |
 | `unbiased_pmos_body_nets` | array\<object\>  | One entry per extracted PMOS device whose body (`"b"`) terminal ties to an anonymous, KLayout-synthesized net rather than a real, named one (issue #555 — see "Known gap: an anonymous PMOS body net has no DC bias path" above), each `{ "device": "<device name>", "net": "<anonymous net name>" }`. A single aggregate prose entry (count baked in, e.g. `"148 PMOS devices tie their body to..."`) is also appended to `warnings[]` when this field is non-empty — not one line per device (issue #599). Always present, empty when no PMOS device's body net is anonymous — i.e. every device whose `nwell` island a drawn or derived well tie reaches (issue #1084). Present regardless of `--parasitics`/`--pdk`. |
 | `single_terminal_nets` | array\<object\>    | One entry per net with `device_count == 1` and `pin: false` (issue #596 — see "Single-device-terminal nets" above), each `{ "net": "<net name>", "device": "<owning device name>", "terminal": "<lower-cased terminal key>", "terminal_kind": "gate" \| "source" \| "drain" \| "body" \| "<literal terminal key>" }`. Up to two aggregate prose entries (one per `terminal_kind` bucket — `"gate"` vs. everything else — each with its bucket's count baked in) are also appended to `warnings[]`, phrased more strongly for the `"gate"` bucket — not one line per net (issue #599). Always present, empty when every net either has zero or 2+ device terminals, or is a declared pin. |
-| `dead_metal`       | array\<object\>            | One entry per connected cluster of routing-stack (`metals`/`vias`) geometry that joins no extracted net (issue #676 — see "Dead metal" above), each `{ "role": "metal<i>" \| "via<i>", "layer": int, "datatype": int, "bbox_um": {"left", "bottom", "right", "top"}, "shapes": int, "area_um2": number }`, sorted by `(layer, datatype, left, bottom)`. `role`'s `<i>` indexes the deck's own `metals`/`vias` tuple (`0` = bottom-most level); `shapes` counts the drawn shapes on that stream layer the cluster covers (one entry per *cluster*, not per polygon). XY overlap between adjacent metal levels is **not** connection — only a same-layer touch or a via landing joins two shapes, so a wire passing over another with no via between them is still dead. A labelled floating cluster (power strap, seal ring, bond pad) survives as a real named net and never appears here. A non-empty list also appends a single aggregate prose entry to `warnings[]` (count baked in, issue #599). `[]` under `--omit-dead-metal` (issue #5545) whatever the layout draws — see `dead_metal_omitted` below. Always present, empty when every metal/via shape joins a net. |
+| `dead_metal`       | array\<object\>            | One entry per connected cluster of routing-stack (`metals`/`vias`) geometry that joins no extracted net (issue #676 — see "Dead metal" above), each `{ "role": "metal<i>" \| "via<i>", "layer": int, "datatype": int, "bbox_um": {"left", "bottom", "right", "top"}, "shapes": int, "area_um2": number }`, sorted by `(layer, datatype, left, bottom)`. `role`'s `<i>` indexes the deck's own `metals`/`vias` tuple (`0` = bottom-most level); `shapes` counts the drawn shapes on that stream layer the cluster covers (one entry per *cluster*, not per polygon). XY overlap between adjacent metal levels is **not** connection — only a same-layer touch or a via landing joins two shapes, so a wire passing over another with no via between them is still dead. A labelled floating cluster (power strap, seal ring, bond pad) survives as a real named net and never appears here. A non-empty list also appends a single aggregate prose entry to `warnings[]` (count baked in, issue #599). `[]` under `--omit-dead-metal` (issue #5545) whatever the layout draws — see `dead_metal_omitted` below. Always present, empty when every metal/via shape joins a net. A recognised inductor's own winding vias are cut from the stack before registration with its winding (issue #10235), so they never appear here. |
 | `dead_metal_omitted` | boolean | (issue #5545) Whether `--omit-dead-metal` (request field `omit_dead_metal`) was passed: `dead_metal` above is `[]` and the aggregate dead-metal `warnings[]` line points at `dead_metal_summary` instead of at `dead_metal[]`. `false` for every other run, where `dead_metal[]`/`warnings[]` are unchanged. Always present. `klt extract --check <report> --rerun` replays the flag from this field. |
 | `dead_metal_summary` | object | (issue #5545) The per-layer roll-up of the *same* detection `dead_metal` above reports: `{ "clusters": int, "shapes": int, "area_um2": number, "by_layer": [{ "role", "layer", "datatype", "clusters", "shapes", "area_um2" }, ...] }`, `by_layer` sorted by `(layer, datatype)` with one entry per distinct `(role, layer, datatype)`. **Identical with and without `--omit-dead-metal`** — it is what makes the flag safe to commit, since the counts a reader acts on survive the dropped rows. Always present; all-zero totals and an empty `by_layer` when there is no dead metal. |
 | `matched_device_groups` | array\<object\>       | One entry per `--matched-group` declaration, in the order given (issue #1018 — see "Matched-device geometry check" above), each `{ "name": string, "instances": [string, ...], "unresolved_instances": [string, ...], "mismatched_fields": [{"field": string, "values": {"<instance name>": number, ...}}, ...] }`. `instances` echoes the declared member list verbatim; `unresolved_instances` (sorted) is the subset matching no extracted device; `mismatched_fields` lists every parameter that diverges across the group's resolved members (post-rounding equality — no numeric tolerance). A matching prose entry is also appended to `warnings[]` for a group with unresolved members and/or mismatched fields. Always present, empty (`[]`) when `--matched-group` was never given. |

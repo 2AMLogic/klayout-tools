@@ -13026,26 +13026,25 @@ def test_citation_input_verified_true_when_the_named_artifact_matches(tmp_path):
     assert item_3["citation"]["input_verified"] is True
 
 
-def test_citation_input_verified_false_when_the_named_artifact_changed(tmp_path):
+def test_citation_refused_stale_evidence_when_the_named_artifact_changed(tmp_path):
     """A manifest and an envelope agreeing with each other while the layout
-    was rewritten underneath them -- the exact silent case #2196 reports.
-    The verdict is deliberately unchanged: the item is still `met` (both
-    hashes still agree), and only `input_verified` says otherwise."""
+    was rewritten underneath them -- the exact silent case #2196 reports,
+    and the one #10181 closes for item 3: both hashes still agree, so the
+    pin gate passes, but the grader's own re-hash says the layout on disk is
+    not the one the report checked, and that is `stale_evidence`."""
     drc_path, layout_path = _drc_evidence_beside_its_layout(tmp_path)
     recorded = _hash_of(layout_path)
     layout_path.write_bytes(b"GDS-B -- rewritten after the report was made")
 
     result = build_tier_report(
         # The manifest pins exactly what the envelope self-reports, so the
-        # existing staleness gate is satisfied -- as it is today.
+        # existing staleness gate is satisfied.
         _manifest(evidence={"3": {"file": drc_path, "content_hash": recorded}})
     )
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
-    assert item_3["status"] == "met"
-    assert item_3["reason"] is None
-    assert item_3["citation"]["content_hash"] == recorded
-    assert item_3["citation"]["input_verified"] is False
+    assert (item_3["status"], item_3["reason"]) == ("unmet", "stale_evidence")
+    assert item_3["citation"] is None
 
 
 def test_citation_input_verified_null_for_an_unresolvable_path(tmp_path):
@@ -13175,34 +13174,6 @@ def test_generic_citation_input_verified_repo_relative_path_shape(tmp_path):
     item_8 = next(item for item in result["items"] if item["id"] == 8)
     assert item_8["status"] == "met"
     assert item_8["citation"]["input_verified"] is True
-
-
-def test_citation_input_verified_never_moves_a_verdict(tmp_path):
-    """The disclosure-only guarantee, stated as a test: an item graded with
-    a changed artifact renders byte-identically to one graded with an
-    unchanged artifact, apart from `input_verified` itself."""
-    unchanged_dir = tmp_path / "unchanged"
-    unchanged_dir.mkdir()
-    changed_dir = tmp_path / "changed"
-    changed_dir.mkdir()
-    unchanged_path, _ = _drc_evidence_beside_its_layout(unchanged_dir)
-    changed_path, layout_path = _drc_evidence_beside_its_layout(changed_dir)
-    layout_path.write_bytes(b"rewritten")
-
-    unchanged = build_tier_report(_manifest(evidence={"3": unchanged_path}))
-    changed = build_tier_report(_manifest(evidence={"3": changed_path}))
-
-    def item_3(result):
-        return next(item for item in result["items"] if item["id"] == 3)
-
-    assert unchanged["t1_met_count"] == changed["t1_met_count"]
-    assert item_3(unchanged)["status"] == item_3(changed)["status"] == "met"
-    assert item_3(unchanged)["reason"] == item_3(changed)["reason"] is None
-    unchanged_citation = dict(item_3(unchanged)["citation"], file=None)
-    changed_citation = dict(item_3(changed)["citation"], file=None)
-    assert unchanged_citation.pop("input_verified") is True
-    assert changed_citation.pop("input_verified") is False
-    assert unchanged_citation == changed_citation
 
 
 def test_sim_citation_resolves_the_repo_relative_path_shape(tmp_path):
@@ -13676,12 +13647,14 @@ def test_input_artifact_fields_name_only_recognised_kinds_and_fields():
 
 
 def test_cli_manifest_text_names_a_changed_input_artifact(tmp_path, capsys):
-    """The text rendering discloses it too -- a reviewer reading the
-    terminal output sees the same thing the JSON says."""
-    drc_path, layout_path = _drc_evidence_beside_its_layout(tmp_path)
-    layout_path.write_bytes(b"rewritten after the report was made")
+    """The text rendering discloses it too: a reviewer reading the terminal
+    output sees the same thing the JSON says. Since #10181 refuses a drifted
+    `drc`/`extract`/`erc` report outright, the line reaches a `MET` row through
+    a kind whose re-hash is still disclosure-only, like `pex`'s side inputs."""
+    pex_path, files = _pex_with_inputs(tmp_path)
+    files["dut.spice"].write_text("edited\n")
     manifest_path = _write(
-        tmp_path, "manifest.json", _manifest(evidence={"3": drc_path})
+        tmp_path, "manifest.json", _manifest(evidence={"7": pex_path})
     )
 
     main(["signoff", "--manifest", manifest_path, "--format", "text"])
@@ -14841,19 +14814,28 @@ def test_drc_citation_input_verified_true_from_a_different_checkout(tmp_path):
 def test_drc_citation_input_verified_false_when_the_repo_copy_changed(tmp_path):
     """Portability must not be bought with a false pass: a repo-scoped entry
     that resolves to a file whose bytes no longer match the recorded hash is
-    `False`, exactly as the pre-#2659 absolute path was on its own host."""
+    `False`, exactly as the pre-#2659 absolute path was on its own host --
+    and since #10181 that `False` refuses item 3 as `stale_evidence`."""
+    recorded = _hash_of_bytes(b"GDS-A")
     drc_path, _ = _repo_committed_evidence(
         tmp_path,
         "consumer",
-        _portable_drc_envelope(_hash_of_bytes(b"GDS-A")),
+        _portable_drc_envelope(recorded),
         "block.gds",
         b"GDS-B -- rewritten after the report was made",
     )
 
     result = build_tier_report(_manifest(evidence={"3": drc_path}))
 
+    assert (
+        signoff_module._verify_input_artifact(
+            "drc", _portable_drc_envelope(recorded), {}, recorded, drc_path
+        )
+        is False
+    )
     item_3 = next(item for item in result["items"] if item["id"] == 3)
-    assert item_3["citation"]["input_verified"] is False
+    assert (item_3["status"], item_3["reason"]) == ("unmet", "stale_evidence")
+    assert item_3["citation"] is None
 
 
 def test_drc_citation_input_verified_null_for_an_external_scope_entry(tmp_path):

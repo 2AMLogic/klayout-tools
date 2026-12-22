@@ -1,0 +1,11 @@
+* klt sim worked example: per-instance mismatch slopes (gf180mcuD)
+* Each device's drain is clamped by its own source, so each current
+* is observable on its own.
+.include dut-mismatch-sensitivity.spice
+Vdd vdd 0 5
+Vga ga 0 PULSE(5 3 1n 10p 10p 1 2)
+Vgb gb 0 PULSE(5 3 1n 10p 10p 1 2)
+Vgc gc 0 PULSE(0 2 1n 10p 10p 1 2)
+Vda da 0 1
+Vdb db 0 1
+Vdc dc 0 4

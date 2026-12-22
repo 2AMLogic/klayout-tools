@@ -22,13 +22,21 @@ _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 def _client_pdk_stamp(request: dict[str, Any] | None) -> dict[str, Any] | None:
     """The submitter's local view of the requested PDK variant's stamp (``SOURCES``,
     else bundle ``.pdk-store.json``, #5318); ``None`` when nothing comparable is
-    readable. The root is ``models.pdk_root``, else ``$PDK_ROOT``, else the install
-    the PDK search order resolves -- the one ``provenance.pdk`` names (#5474), so a
-    host that pins neither still gets a comparison rather than
-    ``client_stamp_unavailable`` (``models.pdk_root`` is refused for batch)."""
+    readable. The root is ``models.pdk_root``, else the install the PDK search
+    order resolves -- the one ``provenance.pdk`` names (#5474), so a host that
+    pins nothing still gets a comparison rather than ``client_stamp_unavailable``
+    (``models.pdk_root`` is refused for batch).
+
+    ``$PDK_ROOT`` is that search order's first candidate, not a pin of its own
+    (#10163): a flat root discovery does not take for the variant is skipped
+    for the stamp exactly as it is for ``models.lib``, so both describe one
+    install. It is read directly only when the search selects none."""
     models = (request or {}).get("models") or {}
-    root = models.get("pdk_root") or os.environ.get("PDK_ROOT")
-    return client_pdk_stamp(models.get("pdk"), root)
+    return client_pdk_stamp(
+        models.get("pdk"),
+        models.get("pdk_root"),
+        fallback_root=os.environ.get("PDK_ROOT"),
+    )
 
 
 def pdk_expectation(request: dict[str, Any] | None) -> dict[str, Any] | None:

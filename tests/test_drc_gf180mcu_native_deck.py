@@ -158,6 +158,7 @@ def test_cli_klayout_engine_uses_main_script_and_reports_it(
     assert out["native_deck"]["min_klayout_version"] == "0.30.9"
     assert out["native_deck"]["kind"] == "pdk_main_script"
     assert out["native_deck"]["min_klayout_version_defaulted"] is True
+    assert "options_effective" not in out["provenance"]["deck"]
 
 
 def _multi_install(tmp_path, variants: dict[str, tuple[str, ...]]) -> str:
