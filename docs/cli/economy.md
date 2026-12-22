@@ -413,7 +413,8 @@ klt economy nested.gds --top TOP --footprint-boundary 0,0,20,20 \
   declared independently of `bbox_um` — smaller, larger, or disjoint from the
   top cell — which is how geometry outside the intended placement region
   becomes visible. Each edge is rounded to the database grid and the report
-  echoes the rounded rectangle.
+  echoes the rounded rectangle. If the first coordinate is negative, attach
+  the value with `=`, for example `--footprint-boundary=-1,0,1,1`.
 - `--footprint-select SELECTOR` (repeatable) — the placements to measure.
   The boundary needs at least one selector and a selector needs the
   boundary.
@@ -422,8 +423,11 @@ klt economy nested.gds --top TOP --footprint-boundary 0,0,20,20 \
 level of the hierarchy, each array member on its own: `LEAF[1]`,
 `WRAP[0]/LEAF[2]`. Names follow the rule `--attribute` applies to
 `attribution.children[].name` at each level — `<cell>[<n>]`, the ordinal by
-position among same-cell instances, joined by `/` — so a leaf that
-`--flatten-wrappers` reports keeps the same name here. Unlike `--attribute`,
+position among same-cell instances, joined by `/`. Footprint paths encode
+a literal `~` as `~0` and a literal `/` as `~1` within each cell name.
+For example, the direct cell named `WRAP[0]/LEAF` has the selector
+`WRAP[0]~1LEAF[0]`, while `WRAP[0]/LEAF[0]` selects the nested leaf.
+The `cell` field retains the original cell name. Unlike `--attribute`,
 the walk always descends: a cell holding a single array instance is one
 child (`WRAP[0]`, its whole bbox) to `--attribute --flatten-wrappers`, while
 its members are still selectable here as `WRAP[0]/LEAF[0]` … `[2]`. A
@@ -451,8 +455,9 @@ nothing is an error.
 | `utilization` | `inside_area_um2 / boundary_area_um2`; never above `1.0`. |
 | `placements[]` | One row per selected placement, in hierarchical order (not selector order): `name`, `cell`, `bbox_um`, `bbox_area_um2`, `inside_um2`, `outside_um2`, each describing that placement's own box — so the row with `outside_um2 > 0` names the placement that sticks out. Rows may overlap each other; the three `*_area_um2` figures above always describe the merged union. |
 
-All areas are integer dbu² arithmetic scaled once at the end, so
-`inside_area_um2 + outside_area_um2 == union_area_um2` exactly.
+The inside and outside areas sum exactly to the union in integer dbu².
+Each area is converted independently to floating-point µm². Allow for
+rounding when comparing the sum in JSON.
 
 ```json
 "footprint_utilization": {

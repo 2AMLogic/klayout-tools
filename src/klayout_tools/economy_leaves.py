@@ -11,12 +11,13 @@ from typing import Any
 
 
 def _named_children(
-    cell: Any, parent_trans: Any, prefix: str
+    cell: Any, parent_trans: Any, prefix: str, *, escape_names: bool = False
 ) -> list[tuple[str, Any, Any, Any]]:
     """The instances of ``cell`` that have a bounding box, one entry per
     array member: ``(name, child cell, transform composed into top
     coordinates, child bbox in top coordinates)``. Names are
-    ``<cell>[<n>]`` under ``prefix``."""
+    ``<cell>[<n>]`` under ``prefix``. Footprint selectors escape each cell
+    name so a literal slash cannot introduce another path component."""
 
     elems: list[tuple[Any, Any, Any]] = []
     for inst in cell.each_inst():
@@ -34,7 +35,10 @@ def _named_children(
     for child, composed, ibox in elems:
         idx = counts.get(child.name, 0)
         counts[child.name] = idx + 1
-        out.append((f"{prefix}{child.name}[{idx}]", child, composed, ibox))
+        name = child.name
+        if escape_names:
+            name = name.replace("~", "~0").replace("/", "~1")
+        out.append((f"{prefix}{name}[{idx}]", child, composed, ibox))
     return out
 
 
@@ -75,7 +79,9 @@ def collect_placements(kdb: Any, top_cell: Any) -> list[tuple[str, str, Any]]:
 
     def walk(cell: Any, parent_trans: Any, prefix: str) -> list[tuple[str, str, Any]]:
         out: list[tuple[str, str, Any]] = []
-        for name, child, composed, ibox in _named_children(cell, parent_trans, prefix):
+        for name, child, composed, ibox in _named_children(
+            cell, parent_trans, prefix, escape_names=True
+        ):
             out.append((name, child.name, ibox))
             out.extend(walk(child, composed, name + "/"))
         return out

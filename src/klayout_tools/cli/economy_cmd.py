@@ -29,7 +29,7 @@ def _footprint_request(
     if any(not selector.strip() for selector in selectors):
         raise EconomyError("--footprint-select must name a placement")
     text = boundary if boundary.lstrip().startswith("[") else f"[{boundary}]"
-    rectangle = load_region(text, EconomyError, "--footprint-boundary")
+    rectangle = load_region(text, EconomyError, "--footprint-boundary", parse_int=float)
     assert rectangle is not None  # load_region returns None only for a None value
     return FootprintRequest(rectangle, tuple(selectors))
 

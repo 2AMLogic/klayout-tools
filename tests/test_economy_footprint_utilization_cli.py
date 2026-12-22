@@ -10,6 +10,7 @@ from ``helpers/economy_footprint_utilization_fixtures.py``.
 
 import json
 
+import klayout.db as kdb
 import pytest
 
 from helpers.economy_footprint_utilization_fixtures import (
@@ -55,6 +56,59 @@ def test_cli_rotated_wrapper_example(tmp_path, capsys):
     keys = list(payload)
     assert keys.index("footprint_utilization") < keys.index("provenance")
     assert keys[-1] == "provenance"
+
+
+def test_cli_exact_selector_distinguishes_literal_slash_from_hierarchy(
+    tmp_path, capsys
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    layer = layout.layer(1, 0)
+    top = layout.create_cell("TOP")
+    wrap = layout.create_cell("WRAP")
+    top.insert(kdb.CellInstArray(wrap.cell_index(), kdb.Trans()))
+    placements = [
+        (wrap, "LEAF", "WRAP[0]/LEAF[0]", 1),
+        (top, "WRAP[0]/LEAF", "WRAP[0]~1LEAF[0]", 4),
+        (top, "WRAP[0]~1LEAF", "WRAP[0]~01LEAF[0]", 7),
+    ]
+    for parent, cell_name, _, x in placements:
+        cell = layout.create_cell(cell_name)
+        cell.shapes(layer).insert(kdb.Box(0, 0, 1000, 1000))
+        parent.insert(kdb.CellInstArray(cell.cell_index(), kdb.Trans(x * 1000, 0)))
+    gds = str(tmp_path / "path-names.gds")
+    layout.write(gds)
+
+    for _, cell_name, selector, x in placements:
+        rc, payload, _ = run_economy(
+            capsys, gds, *flags(selector, boundary="0,0,10,10")
+        )
+        assert rc == 0
+        result = payload["footprint_utilization"]
+        assert result["placement_count"] == 1
+        assert result["union_area_um2"] == 1.0
+        assert result["utilization"] == 0.01
+        (row,) = result["placements"]
+        assert (row["name"], row["cell"], row["bbox_um"]["left"]) == (
+            selector,
+            cell_name,
+            x,
+        )
+
+
+def test_cli_boundary_accepts_signed_dbu_limits(tmp_path, capsys):
+    gds = single_leaf_layout(tmp_path / "probe.gds")
+    rc, payload, _ = run_economy(
+        capsys,
+        gds,
+        "--footprint-boundary=-2147483.648,0,2147483.647,20",
+        "--footprint-select",
+        "LEAF[0]",
+    )
+    assert rc == 0
+    result = payload["footprint_utilization"]
+    assert result["boundary_area_um2"] == pytest.approx((2**32 - 1) * 0.001 * 20)
+    assert result["inside_area_um2"] == 100.0
 
 
 def test_cli_accepts_the_json_array_boundary(tmp_path, capsys):
@@ -135,6 +189,12 @@ def test_cli_unknown_selector_exits_1(tmp_path, capsys):
     [
         ("NaN", "--footprint-boundary must be finite, got nan"),
         ("Infinity", "--footprint-boundary must be finite, got inf"),
+        pytest.param(
+            "9" * 350, "--footprint-boundary must be finite, got inf", id="integer"
+        ),
+        pytest.param(
+            "1e350", "--footprint-boundary must be finite, got inf", id="exponent"
+        ),
         (
             "1e+308",
             "--footprint-boundary [0.0, 0.0, 20.0, 1e+308] is too large to express "

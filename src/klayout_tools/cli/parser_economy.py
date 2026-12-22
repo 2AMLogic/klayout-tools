@@ -174,7 +174,8 @@ def add_economy_parser(
             "placement boundary for a 'footprint_utilization' block: "
             "x0,y0,x1,y1 (or a JSON array [left, bottom, right, top]) in "
             "micrometres and top-cell coordinates, with positive area; needs "
-            "--footprint-select (issue #10496)"
+            "--footprint-select. For a negative first coordinate use "
+            "--footprint-boundary=-1,0,1,1 (issue #10496)"
         ),
     )
     economy_parser.add_argument(

@@ -14,7 +14,8 @@ region is visible instead of lost.
 
 A request is a :class:`FootprintRequest`. Every instance under the top cell
 is a placement, at every level of the hierarchy, named the way ``--attribute``
-names its children (``LEAF[1]``, ``WRAP[0]/LEAF[2]``; see
+names its children (``LEAF[1]``, ``WRAP[0]/LEAF[2]``), with literal
+``~`` and ``/`` in cell names escaped as ``~0`` and ``~1`` (see
 :func:`klayout_tools.economy_leaves.collect_placements`). A selector is an
 exact name, otherwise an ``fnmatch`` glob that selects every match; a
 selector matching nothing is an error.
@@ -35,8 +36,9 @@ The block, in square micrometres::
 The three ``*_area_um2`` figures describe the merged boxes, so an overlap
 between two selected placements counts once; each ``placements[]`` row
 describes that placement's own box, so rows may overlap each other. Every
-area is integer dbu^2 arithmetic scaled once at the end, which keeps
-``inside + outside == union`` exact.
+area is computed in integer dbu^2, where ``inside + outside == union``
+holds exactly. Scaling each area to floating-point square micrometres
+can introduce rounding differences in the reported sum.
 
 Pure library: ``klayout.db`` arrives as ``kdb`` and the caller's
 ``EconomyError`` as ``error_cls``, so this module never imports
@@ -53,7 +55,8 @@ from ._layout import bbox_um_dict
 from .economy_leaves import collect_placements
 
 #: KLayout database coordinates are 32-bit integers, so a boundary edge
-#: beyond this cannot become a ``kdb.Box``.
+#: outside these limits cannot become a ``kdb.Box``.
+_MIN_DBU_COORD = -(2**31)
 _MAX_DBU_COORD = 2**31 - 1
 
 #: Placement names listed when a selector matches nothing.
@@ -93,7 +96,7 @@ def _boundary_box(
         edges = [round(value / dbu) for value in boundary]
     except OverflowError:
         raise refuse(f"{text} is too large to express in the layout's dbu") from None
-    if any(abs(edge) > _MAX_DBU_COORD for edge in edges):
+    if any(not _MIN_DBU_COORD <= edge <= _MAX_DBU_COORD for edge in edges):
         raise refuse(f"{text} is too large to express in the layout's dbu")
     box = kdb.Box(*edges)
     if not box.width() * box.height():
