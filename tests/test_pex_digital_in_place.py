@@ -214,6 +214,12 @@ def test_switching_source_name_is_case_insensitive_and_may_omit_the_v(tmp_path):
         "Vclk A 0 DC 1.8 $ a PULSE( in a comment does not count",
         "Vclk A 0 DC 1.8 ; PWL( likewise",
         "Vclk A 0 DC {pulse_level}",
+        "Vclk A 0 DC 1.8\n+ ; former PULSE(0 1)",
+        "Vclk A 0 DC 1.8\n+  // PWL(0 0 1n 1)",
+        "Vclk A 0 DC 1.8\n+  $former PULSE(0 1)",
+        "Vclk A 0 DC 0;former PULSE(0 1)",
+        "Vclk PULSE(0) 0 DC 1",
+        "Vclk A 0 DC {my_PULSE(0)}",
     ],
 )
 def test_a_source_that_is_not_time_varying_is_refused(tmp_path, card):
@@ -245,6 +251,41 @@ def test_continuation_lines_join_the_card_and_a_dut_is_not_a_source(tmp_path):
     )
     with pytest.raises(PexError, match="has no V-source"):
         switching_sources(DigitalInPlace("D", ("Vdd",)), bodies)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [".subckt unused A\n{}\n.ends", ".lib unused\n{}\n.endl", ".control\n{}\n.endc"],
+)
+def test_only_the_top_level_card_is_quoted(tmp_path, scope):
+    body = scope.format("Vclk A 0 DC 0") + "\n" + _PULSE
+    assert (
+        switching_sources(DigitalInPlace("D", ("clk",)), _bodies(tmp_path, body))[0][
+            "card"
+        ]
+        == _PULSE.strip()
+    )
+
+
+@pytest.mark.parametrize(
+    "body", [_PULSE + _PWL, ".if(0)\n" + _PULSE + ".endif\n" + _PWL]
+)
+def test_duplicate_and_conditional_source_definitions_are_refused(tmp_path, body):
+    with pytest.raises(PexError, match="once at unconditional top level"):
+        switching_sources(DigitalInPlace("D", ("clk",)), _bodies(tmp_path, body))
+
+
+def test_real_waveform_on_a_continuation_after_comments(tmp_path):
+    body = (
+        ".if (0)\nVunused A 0 DC 0\n.endif\nVclk A$1 0 DC 0 ; comment\n"
+        "+ PWL (0 0\n+ 10n 1.8) ; end"
+    )
+    assert (
+        switching_sources(DigitalInPlace("D", ("clk",)), _bodies(tmp_path, body))[0][
+            "card"
+        ]
+        == "Vclk A$1 0 DC 0 PWL (0 0 10n 1.8)"
+    )
 
 
 def test_switching_sources_is_a_no_op_without_a_declaration():

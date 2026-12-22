@@ -46,8 +46,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._layout import load_layout, resolve_top_cell
+from ._spice_text import fold_spice_continuations
+from ._spice_voltage_source import (
+    TIME_VARYING_SOURCE_FUNCTIONS,
+    is_switching_source_card,
+    source_line,
+    voltage_source_name,
+)
 from .extract_base import PARASITIC_MODEL_SCOPE
 from .extract_subcircuit import cell_placement_count
+from .netlist_block_wrapper import DeckScope
 from .pex_errors import PexError
 
 __all__ = [
@@ -62,22 +70,13 @@ __all__ = [
     "validate_declaration",
 ]
 
-#: The source functions a declared switching source may carry. ``PULSE`` and
-#: ``PWL`` are the two SPICE independent-source functions that describe a
-#: digital waveform; a ``DC``/``AC``/``SIN`` card does not, and is refused.
-TIME_VARYING_SOURCE_FUNCTIONS: tuple[str, ...] = ("PULSE", "PWL")
-
 #: What ``stimulus`` in the report establishes: every named source is a
 #: time-varying card in every testbench. Whether the digital logic actually
 #: toggled is not measured -- this value is in every report so a reader of a
 #: committed record cannot mistake the one for the other.
 STIMULUS_VERIFICATION = "source_cards_only"
 
-_FUNCTION_RE = re.compile(
-    r"\b(" + "|".join(TIME_VARYING_SOURCE_FUNCTIONS) + r")\s*\(", re.IGNORECASE
-)
-
-_INLINE_COMMENT_RE = re.compile(r"\s[;$]|\s//")
+_CONDITIONAL = re.compile(r"^\.(if|endif)\b", re.IGNORECASE)
 
 #: Why the shared supply/ground entry is ``modelled: false`` although every
 #: net carries a series R: the R is per tap, and the star's centre is the pin
@@ -205,38 +204,32 @@ def placement_count(
     return count
 
 
-def _cards(text: str) -> list[str]:
-    """The SPICE cards of a testbench body: blank lines and ``*`` comments
-    dropped, ``+`` continuation lines joined to the card they continue, and
-    ``;`` / ``$`` / ``//`` inline comments removed."""
-    cards: list[str] = []
-    current: str | None = None
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("*"):
-            continue
-        if line.startswith("+"):
-            if current is not None:
-                current += " " + line[1:].strip()
-            continue
-        if current is not None:
-            cards.append(current)
-        current = _INLINE_COMMENT_RE.split(line, maxsplit=1)[0].strip()
-    if current:
-        cards.append(current)
-    return cards
-
-
-def _source_card(cards: Sequence[str], name: str) -> str | None:
-    """The ``V``-source card named ``name`` (SPICE names are
-    case-insensitive, and the leading ``V`` may be given or omitted), or
-    ``None`` when the testbench has none."""
-    stem = name[1:] if name[:1].lower() == "v" else name
+def _source_cards(text: str, names: Sequence[str], bench: str) -> dict[str, str]:
+    """Index the declared sources in unconditional, top-level circuit scope."""
+    wanted = {voltage_source_name(name) for name in names}
+    physical = (source_line(raw) for raw in text.splitlines())
+    cards = fold_spice_continuations(
+        [line for line in physical if line and not line.startswith("*")]
+    )
+    scope = DeckScope()
+    conditional_depth = 0
+    found: dict[str, str] = {}
     for card in cards:
-        first = card.split()[0]
-        if len(first) > 1 and first[0] in "vV" and first[1:].lower() == stem.lower():
-            return card
-    return None
+        kind = scope.step(card)
+        if kind == "top_directive" and (match := _CONDITIONAL.match(card)):
+            conditional_depth += 1 if match[1].lower() == "if" else -1
+        if kind != "top_card":
+            continue
+        instance = card.split(None, 1)[0].lower()
+        if instance not in wanted:
+            continue
+        if conditional_depth or instance in found:
+            raise PexError(
+                f"--digital-switch-source: '{bench}' must define {instance!r} "
+                "once at unconditional top level"
+            )
+        found[instance] = card.rstrip()
+    return found
 
 
 def _stimulus_spec(card: str) -> str:
@@ -267,15 +260,15 @@ def switching_sources(
     found: list[dict[str, Any]] = []
     for index, (request_path, body_path) in enumerate(bodies):
         with open(body_path, encoding="utf-8") as handle:
-            cards = _cards(handle.read())
+            cards = _source_cards(handle.read(), declaration.sources, request_path)
         for name in declaration.sources:
-            card = _source_card(cards, name)
+            card = cards.get(voltage_source_name(name))
             if card is None:
                 raise PexError(
                     f"--digital-switch-source {name!r}: testbench "
                     f"'{request_path}' has no V-source by that name"
                 )
-            if _FUNCTION_RE.search(card) is None:
+            if not is_switching_source_card(card, name):
                 raise PexError(
                     f"--digital-switch-source {name!r}: testbench "
                     f"'{request_path}' drives it with '{_stimulus_spec(card)}', "
@@ -353,6 +346,8 @@ def report_block(
     instance_count: int,
     cards: Sequence[Mapping[str, Any]] | None,
     device_only_leg: bool,
+    status: str = "pass",
+    device_only_complete: bool = True,
     lateral_coupling: bool,
     distributed_rc: bool,
     substrate_dc_tie: Mapping[str, Any] | None = None,
@@ -370,10 +365,15 @@ def report_block(
     testbench runs on each, so the digital inputs switch on the schematic
     leg too, which has no placed digital neighbour to compare against. The
     report says what each leg was given rather than leaving it to be
-    inferred.
+    inferred. For incomplete or failed runs, ``planned_legs`` records the
+    requested configuration because some legs may have been skipped.
     """
     if declaration is None:
         return None
+    leg_field = "legs" if status == "pass" else "planned_legs"
+    legs = ["schematic", "extracted"]
+    if device_only_leg and (status != "pass" or device_only_complete):
+        legs.append("device-only")
     return {
         "top": top,
         "cell": declaration.cell,
@@ -381,8 +381,7 @@ def report_block(
         "stimulus": {
             "sources": list(declaration.sources),
             "cards": [dict(card) for card in cards or []],
-            "legs": ["schematic", "extracted"]
-            + (["device-only"] if device_only_leg else []),
+            leg_field: legs,
             "verification": STIMULUS_VERIFICATION,
         },
         "boundary_paths": boundary_paths(

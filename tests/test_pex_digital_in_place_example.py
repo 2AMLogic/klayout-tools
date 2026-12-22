@@ -95,6 +95,31 @@ def test_run_pex_refuses_a_bad_source_before_any_leg_runs(
         )
 
 
+@pytest.mark.parametrize("run", [run_pex_dry_run, run_pex])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Vsw A 0 DC\n+ 0 ; former PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)",
+        f".subckt spare A\n{_PULSE_CARD}\n.ends spare\nVsw A 0 DC 0",
+    ],
+)
+def test_only_the_active_source_can_supply_the_waveform(
+    example, monkeypatch, run, source
+):
+    _unreachable(monkeypatch, "run_sim")
+    bench = example / "testbench.spice"
+    bench.write_text(bench.read_text().replace(_PULSE_CARD, source))
+    with pytest.raises(PexError, match="drives it with 'DC'"):
+        run(
+            str(example / "mixed-signal.gds"),
+            [str(example / "pex.request.json")],
+            "sky130",
+            declared_pins=_PINS,
+            digital_in_place_cell="INV",
+            digital_switch_sources=["Vsw"],
+        )
+
+
 def test_dry_run_checks_the_declaration_like_the_real_run(example):
     args = (
         str(example / "mixed-signal.gds"),
@@ -115,7 +140,7 @@ def test_dry_run_checks_the_declaration_like_the_real_run(example):
 # --- End to end: one request over both blocks, one report ------------------ #
 
 
-def _pex(example, capsys, *extra):
+def _pex(example, capsys, *extra, pins="A,VPWR,VGND,VOUT"):
     exit_code = main(
         [
             "pex",
@@ -124,7 +149,7 @@ def _pex(example, capsys, *extra):
             "--deck",
             "sky130",
             "--pins",
-            "A,VPWR,VGND,VOUT",
+            pins,
             "-o",
             str(example / "extracted.spice"),
             "--backend",
@@ -194,13 +219,59 @@ def test_example_runs_both_blocks_through_one_request(example, capsys, monkeypat
 
 
 @_SKIP_NO_NGSPICE
+def test_pin_mismatch_reports_the_stimulus_legs_as_planned(
+    example, capsys, monkeypatch
+):
+    monkeypatch.chdir(example.parents[2])
+    schematic = example / "schematic.spice"
+    schematic.write_text(
+        schematic.read_text().replace("MIXED_TOP A VPWR", "MIXED_TOP VPWR A")
+    )
+    bench = example / "testbench.spice"
+    bench.write_text(bench.read_text().replace("Xdut A VPWR", "Xdut VPWR A"))
+
+    code, report = _pex(
+        example, capsys, "--digital-in-place", "INV", "--digital-switch-source", "Vsw"
+    )
+
+    assert code == 4 and report["pin_order_mismatch"]
+    assert all(row["extracted_value"] is None for row in report["delta"])
+    stimulus = report["digital_in_place"]["stimulus"]
+    assert "legs" not in stimulus
+    assert stimulus["planned_legs"] == ["schematic", "extracted"]
+
+
+@_SKIP_NO_NGSPICE
+def test_optional_leg_without_a_report_is_omitted_from_a_passing_run(
+    example, capsys, monkeypatch
+):
+    monkeypatch.chdir(example.parents[2])
+    monkeypatch.setattr(
+        "klayout_tools.pex._run_device_only_sim", lambda *args, **kwargs: None
+    )
+    code, report = _pex(
+        example,
+        capsys,
+        "--device-only-leg",
+        "--digital-in-place",
+        "INV",
+        "--digital-switch-source",
+        "Vsw",
+    )
+    assert code == 0 and report["status"] == "pass"
+    assert report["digital_in_place"]["stimulus"]["legs"] == ["schematic", "extracted"]
+
+
+@_SKIP_NO_NGSPICE
 def test_without_the_declaration_the_report_is_unchanged(example, capsys, monkeypatch):
     monkeypatch.chdir(example.parents[2])
     _, plain = _pex(example, capsys)
+    plain_netlist = (example / "extracted.spice").read_bytes()
     _, declared = _pex(
         example, capsys, "--digital-in-place", "INV", "--digital-switch-source", "Vsw"
     )
 
+    assert (example / "extracted.spice").read_bytes() == plain_netlist
     assert "digital_in_place" in plain and plain["digital_in_place"] is None
     # The declared run's one other addition: the top the statement is held to.
     assert "top" not in plain["extraction"]
@@ -217,8 +288,24 @@ def test_an_analog_only_report_leaves_item_7_unmet_under_the_opt_in(
     """AC 3: the same analog cell extracted alone still does not make the
     claim -- the manifest's `require_digital_in_place` says so."""
     monkeypatch.chdir(example.parents[2])
-    _, report = _pex(example, capsys)
+    # ANALOG_R has one labelled port. Its other resistor terminal is internal.
+    (example / "schematic.spice").write_text(
+        ".subckt ANALOG_R VOUT\nR1 inner VOUT 289.2 res_generic_po L=6U W=1U\n.ends\n"
+    )
+    (example / "testbench.spice").write_text(
+        '.include "schematic.spice"\n.model res_generic_po r\n'
+        "Vbias VOUT 0 DC 0.9\nXdut VOUT ANALOG_R\n"
+    )
+    request = example / "pex.request.json"
+    spec = json.loads(request.read_text())
+    spec["measurements"] = [spec["measurements"][0]]  # vout_avg on the resistor port
+    request.write_text(json.dumps(spec))
+    exit_code, report = _pex(example, capsys, "--top", "ANALOG_R", pins="VOUT")
 
+    assert exit_code == 0 and report["status"] == "pass"
+    netlist = (example / "extracted.spice").read_text()
+    assert ".SUBCKT ANALOG_R VOUT" in netlist
+    assert "MIXED_TOP" not in netlist
     assert report["digital_in_place"] is None
     assert (
         main(

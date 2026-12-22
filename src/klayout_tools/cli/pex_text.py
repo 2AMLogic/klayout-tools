@@ -132,11 +132,12 @@ def _print_digital_in_place(block: dict | None) -> None:
     if block is None:
         return
     stimulus = block["stimulus"]
+    leg_field = "planned_legs" if "planned_legs" in stimulus else "legs"
     print(
         f"digital_in_place: cell={block['cell']}  "
         f"instances={block['instance_count']}  "
         f"switched_by={','.join(stimulus['sources'])}  "
-        f"legs={','.join(stimulus['legs'])}  ({stimulus['verification']})"
+        f"{leg_field}={','.join(stimulus[leg_field])}  ({stimulus['verification']})"
     )
     print(
         "  boundary_paths: "

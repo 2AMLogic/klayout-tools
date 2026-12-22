@@ -18,6 +18,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ._spice_voltage_source import is_switching_source_card
+
 
 def _pex_body_bias_disclosure(
     kind: str, envelope: dict[str, Any]
@@ -228,18 +230,44 @@ def _placement_ok(block: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool
     )
 
 
-def _stimulus_ok(stimulus: object) -> bool:
-    """Named sources, checked on their cards, run on the extracted leg."""
-    if not isinstance(stimulus, dict):
+def _cards_ok(cards: object, names: set[str], benches: list) -> bool:
+    """Exactly one matching V card per (zero-based testbench index, declared name)."""
+    if not isinstance(cards, list) or len(cards) != len(names) * len(benches):
         return False
-    sources, legs = stimulus.get("sources"), stimulus.get("legs")
+    seen: set[tuple[int, str]] = set()
+    for entry in cards:
+        if not isinstance(entry, dict):
+            return False
+        index, name, card = (entry.get(key) for key in ("testbench", "source", "card"))
+        if type(index) is not int or not 0 <= index < len(benches):
+            return False
+        if not isinstance(name, str) or name not in names:
+            return False
+        if not isinstance(card, str) or not is_switching_source_card(card, name):
+            return False
+        seen.add((index, name))
+    return len(seen) == len(cards)
+
+
+def _stimulus_ok(stimulus: object, benches: object) -> bool:
+    """The checked switching cards cover the run's testbenches and extracted leg."""
+    if not isinstance(stimulus, dict) or not isinstance(benches, list) or not benches:
+        return False
+    sources = stimulus.get("sources")
+    if not isinstance(sources, list) or not all(
+        isinstance(name, str) and name.strip() for name in sources
+    ):
+        return False
+    names = set(sources)
     return (
-        isinstance(sources, list)
-        and bool(sources)
-        and all(isinstance(name, str) and name for name in sources)
-        and isinstance(legs, list)
-        and "extracted" in legs
+        bool(names)
+        and len(names) == len(sources)
+        and all(isinstance(bench, dict) for bench in benches)
+        and stimulus.get("legs")
+        in (["schematic", "extracted"], ["schematic", "extracted", "device-only"])
+        and "planned_legs" not in stimulus
         and stimulus.get("verification") == _STIMULUS_VERIFICATION
+        and _cards_ok(stimulus.get("cards"), names, benches)
     )
 
 
@@ -264,15 +292,15 @@ def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None
     and for any object that run could not have written: a ``cell`` placed an
     integer number of times (at least once) under a ``top`` equal to
     ``extraction.top``; a ``stimulus`` naming its sources, with ``legs`` that
-    include the extracted leg and ``verification`` of
-    ``source_cards_only``; and all three ``boundary_paths`` with the boolean
+    include the extracted leg, one matching V card per source and testbench,
+    and ``source_cards_only`` verification; all three paths have the boolean
     ``modelled`` the parasitic model supports.
     """
     block = envelope.get("digital_in_place")
     if not (
         isinstance(block, dict)
         and _placement_ok(block, envelope)
-        and _stimulus_ok(block.get("stimulus"))
+        and _stimulus_ok(block.get("stimulus"), envelope.get("testbenches"))
         and _boundary_paths_ok(block.get("boundary_paths"))
     ):
         return None

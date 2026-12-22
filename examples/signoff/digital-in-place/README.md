@@ -112,19 +112,24 @@ the citation. The command still exits `3`: the other T1 items are uncited
 (`no_evidence`), and that is the point — a skipped check never reads as a
 pass.
 
-Drop `--digital-in-place INV --digital-switch-source Vsw` from the `klt pex`
-line and re-run: the same analog cell, extracted alone, is still a passing
-`pex` report with `digital_in_place: null`, and the same manifest now
-renders item 7 analog
+Omitting `--digital-in-place INV --digital-switch-source Vsw` still extracts
+`MIXED_TOP` with both cells and produces the same extracted netlist. The
+report passes with `digital_in_place: null` because the run made no
+declaration. The example manifest then grades analog item 7 as follows.
 
 ```
 [UNMET] T1 #7 [analog] Post-layout verification
         reason: digital_not_in_place
 ```
 
-A manifest that does not set `require_digital_in_place` grades that
-analog-only report exactly as it always did (`met`), so no existing manifest
-changes verdict. A declared #9559 gap row under `spec_rows."7.analog"` keeps
+To extract the analog cell alone, select `--top ANALOG_R --pins VOUT`.
+Its schematic and testbench must match the resistor's single labelled port.
+The end-to-end test drives that port at 0.9 V and measures its average.
+That extraction also passes PEX and earns `digital_not_in_place` under the
+same manifest. [Analog-only control](../../../tests/test_pex_digital_in_place_example.py)
+
+Without the opt-in, both passing controls grade analog item 7 as `met`.
+A declared #9559 gap row under `spec_rows."7.analog"` keeps
 item 7 `unmet` even beside a coupled report: a gap is the manifest author
 saying the claim is not being made, so retire the row when the coupled run
 is cited.

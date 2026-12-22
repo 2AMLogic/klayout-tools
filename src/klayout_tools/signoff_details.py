@@ -257,13 +257,14 @@ def _format_digital_in_place(block: dict) -> str:
     """
     stimulus = block.get("stimulus")
     stimulus = stimulus if isinstance(stimulus, dict) else {}
+    leg_field = "planned_legs" if "planned_legs" in stimulus else "legs"
     paths = block.get("boundary_paths")
     paths = paths if isinstance(paths, dict) else {}
     shown = "  ".join(_format_boundary_path(n, e) for n, e in paths.items())
     return (
         f"cell={block.get('cell')} x{block.get('instance_count')}  "
         f"switched_by={_format_names(stimulus.get('sources'))}  "
-        f"legs={_format_names(stimulus.get('legs'))}  "
+        f"{leg_field}={_format_names(stimulus.get(leg_field))}  "
         f"({stimulus.get('verification') or 'unverified'})  "
         f"boundary_paths: {shown or 'unknown'}"
     )

@@ -71,6 +71,7 @@ _BLOCK = {
 
 _COUPLED = {
     **PEX_PASS_ENVELOPE,
+    "testbenches": [{"request": "bench.json"}],
     "extraction": {"top": "MIXED_TOP"},
     "digital_in_place": _BLOCK,
 }
@@ -162,6 +163,8 @@ def _paths(name, **changes):
         _edited(boundary_paths=_paths("inter_block_coupling", modelled=1)),
         _edited(stimulus=_stimulus(verification="observed_toggling")),
         _edited(stimulus=_stimulus(verification=None)),
+        _edited(stimulus=_stimulus(planned_legs=["schematic", "extracted"])),
+        _edited(stimulus=_stimulus(sources=["Vsw", "Vsw"])),
         _edited(stimulus=_stimulus(sources=[5])),
     ],
 )
@@ -411,6 +414,15 @@ def test_pex_and_signoff_text_render_the_boundary_paths_alike(capsys, reach):
     printed = capsys.readouterr().out.splitlines()[1].strip()
     assert _format_digital_in_place(block).endswith(printed)
     assert ("lateral=critical_nets_only" in printed) is reach
+
+
+def test_planned_legs_are_labelled_in_both_text_formats(capsys):
+    stimulus = _stimulus(planned_legs=["schematic", "extracted"])
+    del stimulus["legs"]
+    block = _edited(stimulus=stimulus)
+    _print_digital_in_place(block)
+    assert "planned_legs=schematic,extracted" in capsys.readouterr().out
+    assert "planned_legs=schematic, extracted" in _format_digital_in_place(block)
 
 
 def test_a_malformed_line_never_claims_a_path_was_modelled():

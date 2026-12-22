@@ -1251,6 +1251,7 @@
         "klayout_tools._spice_number",
         "klayout_tools._spice_text",
         "klayout_tools._spice_tokens",
+        "klayout_tools._spice_voltage_source",
         "klayout_tools._tcl",
         "klayout_tools._text",
         "klayout_tools._unionfind",
@@ -2313,6 +2314,11 @@
       "consumer": "pex",
       "exporter": "extract",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "pex",
+      "exporter": "netlist",
+      "reason": "Issue #10244: PEX uses DeckScope to distinguish top-level stimulus cards from subcircuit, control and library bodies."
     },
     {
       "consumer": "pex",

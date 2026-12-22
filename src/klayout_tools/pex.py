@@ -2134,6 +2134,7 @@ def run_pex(
         device_equivalence=equivalence,
     )
 
+    device_only_benches = 0
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
     # Compare the two selected headers once for every testbench. Older
@@ -2326,6 +2327,7 @@ def run_pex(
             net_map=net_maps[index],
         )
 
+        device_only_benches += device_only_report is not None
         if legs.submitting:
             # Issue #4619: submitted, not run -- nothing to grade yet.
             continue
@@ -2504,18 +2506,15 @@ def run_pex(
         # `_body_bias_report` for why an item-7 citation needs this in the
         # artifact it cites, and why this command does not grade on it.
         "body_bias": _body_bias_report(extract_report, tie_nets),
-        # Additive field (issue #10244): `null` unless --digital-in-place
-        # declared a placed, switching digital block; then the cell, its
-        # instance count, the switching cards verbatim, the legs they ran
-        # on, and a modelled / not-modelled entry per boundary path --
-        # reported beside `status`, never folded into it. See
-        # `pex_digital_in_place`.
+        # #10244: disclose the checked cards, simulation legs and boundary paths.
         "digital_in_place": _digital_in_place_report(
             digital_in_place,
             top=extract_report["top"],
             instance_count=digital_in_place_count,
             cards=digital_in_place_cards,
+            status=status,
             device_only_leg=device_only_leg,
+            device_only_complete=device_only_benches == len(testbench_paths),
             lateral_coupling=bool(parasitics.get("critical_nets")),
             distributed_rc=bool(parasitics.get("distributed_rc")),
             substrate_dc_tie=parasitics.get("substrate_dc_tie"),
