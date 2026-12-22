@@ -139,6 +139,8 @@ chmod +x "$STUB_DIR/git"
 #   gh pr list --state=merged ...                        -> cat $STUB_DIR/prs-merged.json (or [];
 #                                                           simulates a GraphQL rate-limit failure if
 #                                                           $STUB_DIR/pr-list-rate-limit exists)
+#   (either list failure exits with the code in $STUB_DIR/list-fail-exit, else 1,
+#    printing $STUB_DIR/rate-limit-message when present)
 #   gh api repos/{owner}/{repo}/issues/N/timeline --paginate -> cat $STUB_DIR/timeline-N.json (or [];
 #                                                           fails if $STUB_DIR/timeline-fail exists)
 #   gh api repos/{owner}/{repo}/issues?state=<state>&... -> REST fallback (#4526): cat
@@ -185,6 +187,7 @@ rate_limit_message() {
 
 case "$1" in
   auth)
+    echo "auth $2" >> "$STUB_DIR_FROM_ENV/credential-calls.log"
     if [[ -f "$STUB_DIR_FROM_ENV/auth-fail" ]]; then
       cat "$STUB_DIR_FROM_ENV/auth-fail" >&2
       exit 1
@@ -203,7 +206,7 @@ case "$1" in
       done
       if [[ -f "$STUB_DIR_FROM_ENV/issue-list-rate-limit-$state" ]]; then
         echo "$(rate_limit_message) (issue)" >&2
-        exit 1
+        exit "$(cat "$STUB_DIR_FROM_ENV/list-fail-exit" 2>/dev/null || echo 1)"
       fi
       canned="$STUB_DIR_FROM_ENV/issues-$state.json"
       if [[ -f "$canned" ]]; then cat "$canned"; else echo "[]"; fi
@@ -216,7 +219,7 @@ case "$1" in
     if [[ "$2" == "list" ]]; then
       if [[ -f "$STUB_DIR_FROM_ENV/pr-list-rate-limit" ]]; then
         echo "$(rate_limit_message) (pr)" >&2
-        exit 1
+        exit "$(cat "$STUB_DIR_FROM_ENV/list-fail-exit" 2>/dev/null || echo 1)"
       fi
       canned="$STUB_DIR_FROM_ENV/prs-merged.json"
       if [[ -f "$canned" ]]; then cat "$canned"; else echo "[]"; fi
@@ -228,6 +231,7 @@ case "$1" in
   api)
     path="$2"
     if [[ "$path" == "rate_limit" ]]; then
+      echo "api rate_limit" >> "$STUB_DIR_FROM_ENV/credential-calls.log"
       [[ -f "$STUB_DIR_FROM_ENV/rate-limit.json" ]] || { echo "HTTP 401: Bad credentials" >&2; exit 1; }
       [[ "$3" == "--jq" ]] && exec jq -r "$4" "$STUB_DIR_FROM_ENV/rate-limit.json"
       exec cat "$STUB_DIR_FROM_ENV/rate-limit.json"
@@ -287,7 +291,8 @@ reset_state() {
     rm -f "$STUB_DIR/timeline-fail" "$STUB_DIR/git-remote-fail" "$STUB_DIR/git-remote-url"
     rm -f "$STUB_DIR"/issue-list-rate-limit-* "$STUB_DIR/pr-list-rate-limit"
     rm -f "$STUB_DIR/rest-issues-fail" "$STUB_DIR/rest-prs-fail"
-    rm -f "$STUB_DIR/rate-limit-message" "$STUB_DIR/auth-fail" "$STUB_DIR/rate-limit.json"
+    rm -f "$STUB_DIR/list-fail-exit"
+    rm -f "$STUB_DIR/credential-calls.log" "$STUB_DIR/rate-limit-message" "$STUB_DIR/auth-fail" "$STUB_DIR/rate-limit.json"
     rm -f "$STUB_DIR/search-issues.json" "$STUB_DIR/search-fail" "$STUB_DIR/search-calls.log"
 }
 
@@ -1006,6 +1011,37 @@ run_cds --include-merged-prs --title "Alpha Bravo Charlie Delta"
 assert_eq "2" "$RC" "(u) Rate-limited GraphQL AND failed REST fallback (closed issues) -> exit 2"
 assert_contains "$ERR" "REST fallback also failed" "(u) stderr explains both GraphQL and REST failed (closed issues)"
 
+# (u2) #17581: a merged-PR or closed-issue listing the read route sheds
+# (exit 75, `loom-shed`), or one that fails for any other non-rate-limit
+# reason, leaves that pool unread. With a 100% match sitting in the unread
+# pool the verdict is inconclusive (exit 2), never "No duplicates found".
+for fail_case in shed generic; do
+    for pool in merged closed; do
+        reset_state
+        if [[ "$pool" == merged ]]; then
+            : > "$STUB_DIR/pr-list-rate-limit"
+            echo '[{"number": 901, "title": "Alpha Bravo Charlie Delta", "body": ""}]' > "$STUB_DIR/prs-merged.json"
+            pool_name="merged-PR pool"
+        else
+            : > "$STUB_DIR/issue-list-rate-limit-closed"
+            echo '[{"number": 1001, "title": "Alpha Bravo Charlie Delta", "body": ""}]' > "$STUB_DIR/issues-closed.json"
+            pool_name="closed-issue pool"
+        fi
+        if [[ "$fail_case" == shed ]]; then
+            echo "deferred: reader budget low until 2026-12-21T20:00:00Z (loom-shed)" > "$STUB_DIR/rate-limit-message"
+            echo 75 > "$STUB_DIR/list-fail-exit"
+        else
+            echo "stub gh: connection reset by peer" > "$STUB_DIR/rate-limit-message"
+        fi
+        run_cds --include-merged-prs --threshold 50 --title "Alpha Bravo Charlie Delta"
+        assert_eq "2" "$RC" "(u2) $fail_case $pool listing with a matching item -> exit 2 (inconclusive)"
+        assert_not_contains "$ERR" "No duplicates found" "(u2) $fail_case $pool listing never reports no duplicates"
+        assert_contains "$ERR" "$pool_name not searched" "(u2) $fail_case $pool listing names the unread pool"
+        run_cds --include-merged-prs --threshold 50 --title "Alpha Bravo Charlie Delta" --json
+        assert_eq "2" "$RC" "(u2) $fail_case $pool listing --json -> exit 2"
+    done
+done
+
 # (v) Regression: an ordinary successful (non-rate-limited) GraphQL call must
 # NOT trigger the REST fallback path or its labeling.
 reset_state
@@ -1283,14 +1319,32 @@ assert_not_contains "$OUT" "NEAR #8506" "(tc4) …with no demotion"
 echo ""
 echo "Testing the auth preflight under REST exhaustion (issue #10025)..."
 
-# `gh auth status` hits REST (/user), so an exhausted core quota made it fail
-# exactly like a missing login, and check-duplicate.sh told every Curator to
-# run `gh auth login`. A rate limit must now be named as one, with the reset
-# time, and exit 2 (inconclusive); a real auth failure keeps the old message.
+# The open-issue listing is the preflight. A healthy scan, including the
+# merged and closed pools, needs no credential-specific network request.
+reset_state
+run_cds --include-merged-prs --title "Alpha Bravo Charlie Delta"
+assert_eq "0" "$RC" "Empty readable pools -> exit 0"
+assert_eq "" "$(cat "$STUB_DIR/credential-calls.log" 2>/dev/null)" "Healthy scan makes no credential probes"
 
-# (ra1) auth status fails with gh's generic text while `gh api rate_limit`
+# A transport can exit successfully with an unreadable response.
+for bad_pool in '' '<html>gateway unavailable</html>' '{}'; do
+    reset_state
+    printf '%s' "$bad_pool" > "$STUB_DIR/issues-open.json"
+    run_cds --json --title "Alpha Bravo Charlie Delta"
+    assert_eq "2" "$RC" "Unreadable open-issue listing -> inconclusive"
+done
+
+reset_state
+touch "$STUB_DIR/issue-list-rate-limit-open"
+echo '{}' > "$STUB_DIR/rest-issues-open.json"
+run_cds --json --title "Alpha Bravo Charlie Delta"
+assert_eq "2" "$RC" "Unreadable open-issue REST fallback -> inconclusive"
+
+# (ra1) After a login error on the listing, auth status fails with gh's generic text while `gh api rate_limit`
 # (free of quota) shows core exhausted -> rate-limit message with the reset.
 reset_state
+touch "$STUB_DIR/issue-list-rate-limit-open"
+echo "To get started with GitHub CLI, please run: gh auth login" > "$STUB_DIR/rate-limit-message"
 echo "X Failed to log in to github.com account someone (default)" > "$STUB_DIR/auth-fail"
 echo '{"resources":{"core":{"limit":5000,"remaining":0,"reset":1790917200},"graphql":{"limit":5000,"remaining":4900,"reset":1790917200}}}' > "$STUB_DIR/rate-limit.json"
 run_cds --title "Alpha Bravo Charlie Delta"
@@ -1302,6 +1356,8 @@ assert_not_contains "$ERR" "Not authenticated" "(ra1) ...and never claims an aut
 # (ra2) The auth output itself carries a rate-limit phrasing and the probe is
 # unavailable -> still a rate limit, with a generic reset hint.
 reset_state
+touch "$STUB_DIR/issue-list-rate-limit-open"
+echo "To get started with GitHub CLI, please run: gh auth login" > "$STUB_DIR/rate-limit-message"
 echo "HTTP 403: API rate limit exceeded for user ID 1." > "$STUB_DIR/auth-fail"
 run_cds --title "Alpha Bravo Charlie Delta"
 assert_eq "2" "$RC" "(ra2) Rate-limit phrasing in auth output -> exit 2"
@@ -1310,6 +1366,8 @@ assert_not_contains "$ERR" "Not authenticated" "(ra2) ...not an auth failure"
 
 # (ra3) Genuine auth failure: quota is fine -> the original guidance.
 reset_state
+touch "$STUB_DIR/issue-list-rate-limit-open"
+echo "To get started with GitHub CLI, please run: gh auth login" > "$STUB_DIR/rate-limit-message"
 echo "X Failed to log in to github.com account someone (default)" > "$STUB_DIR/auth-fail"
 echo '{"resources":{"core":{"limit":5000,"remaining":4123,"reset":1790917200}}}' > "$STUB_DIR/rate-limit.json"
 run_cds --title "Alpha Bravo Charlie Delta"
@@ -1319,6 +1377,8 @@ assert_not_contains "$ERR" "rate limit exhausted" "(ra3) ...and does not blame t
 
 # (ra4) Bad token: the probe is refused too -> the auth message.
 reset_state
+touch "$STUB_DIR/issue-list-rate-limit-open"
+echo "To get started with GitHub CLI, please run: gh auth login" > "$STUB_DIR/rate-limit-message"
 echo "X Failed to log in to github.com account someone (default)" > "$STUB_DIR/auth-fail"
 run_cds --title "Alpha Bravo Charlie Delta"
 assert_eq "2" "$RC" "(ra4) Bad token -> exit 2"
