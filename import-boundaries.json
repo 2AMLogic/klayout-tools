@@ -1602,6 +1602,7 @@
         "klayout_tools.sim_snm_meas",
         "klayout_tools.sim_spiceinit",
         "klayout_tools.sim_staging",
+        "klayout_tools.sim_staging_directives",
         "klayout_tools.sim_step_evidence",
         "klayout_tools.sim_step_grading",
         "klayout_tools.sim_step_resolution",
