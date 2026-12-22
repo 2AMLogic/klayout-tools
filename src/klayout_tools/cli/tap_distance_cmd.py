@@ -53,7 +53,12 @@ def run(args: argparse.Namespace) -> int:
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"subject: {report['subject']}  taps: {report['taps']}")
-    print(f"max_distance_um: {report['max_distance_um']}")
+    # Issue #10385: one bound everywhere. A waiver marker drawn in the stream
+    # (sky130 areaid.ld, 81/14) is not read unless an expression names it.
+    print(
+        f"max_distance_um: {report['max_distance_um']} "
+        "(applied to all subject geometry; no marker layer is read)"
+    )
     print(f"status: {report['status']}")
     if report["status"] == "unsupported":
         print(f"reason: {report['reason']} -- {report['reason_detail']}")

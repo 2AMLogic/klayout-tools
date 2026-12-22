@@ -45,7 +45,7 @@ def native_output_id(stem: str, suffix: str, fallback: str) -> str:
 #: sky130`` clean yet fail the foundry runset on exactly these, so
 #: ``coverage.unmodeled_rules`` lists them rather than let a clean verdict read
 #: as full coverage. The open ``sky130A_mr.drc`` defines no latch-up or ESD
-#: rules, so there is no id to list for those (see ``docs/cli/drc.md``).
+#: rules, so there is no id to list for those (``sky130_tap.LATCHUP_NOTES``).
 #: Remove an id here when its rule is added.
 _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # Sorted (tests/test_drc_sky130_spacing.py enforces it), so per-group

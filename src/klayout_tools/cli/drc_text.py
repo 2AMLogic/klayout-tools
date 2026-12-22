@@ -55,12 +55,12 @@ def _print_coverage_gaps(coverage: dict) -> None:
             f"deck: {_abbreviate(unmodeled)} (see coverage.unmodeled_rules)"
         )
     # Issue #8663: the abbreviated list above can elide a whole family of
-    # checks, so each deck-declared note states that family in words.
+    # checks, so each deck-declared note states that family in words. A family
+    # the open runsets give no id (issue #10385) is named by its note alone.
     for note in coverage.get("unmodeled_notes") or []:
-        print(
-            f"warning: {note['description']} "
-            f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
-        )
+        rules = ", ".join(note["rules"])
+        ids = f"rules: {rules}" if rules else "no rule id is published"
+        print(f"warning: {note['description']} ({ids}; see coverage.unmodeled_notes)")
 
 
 def _print_coverage_assertion(assertion: dict | None) -> None:

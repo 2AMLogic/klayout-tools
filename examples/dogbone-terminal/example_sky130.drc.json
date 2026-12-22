@@ -616,6 +616,39 @@
           "n/psdm.8"
         ],
         "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      },
+      {
+        "topic": "latchup_tap_distance",
+        "rules": [],
+        "disposition": "deferred",
+        "markers": [
+          "81/14"
+        ],
+        "missing": [
+          "reference_geometry",
+          "distance_metric",
+          "boundary_inequality"
+        ],
+        "description": "The curated sky130 deck checks no latch-up tap-distance rule. A clean verdict says nothing about how far diffusion is from a tap, and areaid.ld (81/14) changes no result.",
+        "reason": "Deferred. The published layer table documents a 6 um tap-to-diffusion rule that is not checked inside areaid.ld, but no open source gives that rule's reference geometry, distance metric or boundary inequality. Magic's tech file, the only executable open check, applies 15 um everywhere and ignores the marker, so transcribing it alone would report nothing for diffusion between 6 and 15 um from a tap outside areaid.ld. Use klt tap-distance to measure against a bound you supply."
+      },
+      {
+        "topic": "guard_ring_esd",
+        "rules": [],
+        "disposition": "blocked_on_source",
+        "markers": [
+          "81/6",
+          "81/7",
+          "81/8",
+          "81/19"
+        ],
+        "missing": [
+          "design_rule_manual_latchup_section",
+          "design_rule_manual_esd_section",
+          "latchup_run"
+        ],
+        "description": "The curated sky130 deck checks no guard-ring construction rule and no ESD layout rule. A clean verdict says nothing about either, and drawing areaid.sf (81/6), areaid.sl (81/7), areaid.sr (81/8) or areaid.ed (81/19) neither checks nor establishes guard-ring construction or ESD compliance.",
+        "reason": "Blocked on source. The open documentation defines the latch-up device classes and the pad-connected markers but gives no ring width, contact pitch or clearance, and no rule that applies its latch-up and ESD criteria. The outstanding inputs are the latch-up and ESD sections of the design-rule manual and the latch-up run the periphery rules refer to."
       }
     ],
     "schema_version": 1,

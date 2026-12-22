@@ -369,3 +369,80 @@ def test_cli_text_format(tmp_path, capsys):
     )
     assert code == 3
     assert "status: fail" in out.out
+
+
+# --- one caller-supplied bound, whatever marker the stream draws (#10385) ---
+
+_SKY130_DIFF = (65, 20)
+_SKY130_TAP = (65, 44)
+_SKY130_AREAID_LD = (81, 14)  # sky130's low-tap-density waiver marker
+
+
+def _waiver_fixture(tmp_path, *, marker: bool) -> str:
+    """A 1 x 1 um diffusion 8 to 9 um from the one tap, optionally under the
+    marker that waives sky130's 6 um tap-to-diffusion rule."""
+    layers = {
+        _SKY130_DIFF: [_box(0, 0, 1, 1)],
+        _SKY130_TAP: [_box(9, 0, 10, 1)],
+    }
+    if marker:
+        layers[_SKY130_AREAID_LD] = [_box(-1, -1, 11, 2)]
+    return _write(tmp_path / f"waiver_{int(marker)}.gds", layers)
+
+
+@pytest.mark.parametrize("marker", [False, True], ids=["unmarked", "areaid_ld"])
+def test_max_distance_applies_inside_a_drawn_waiver_marker(tmp_path, capsys, marker):
+    path = _waiver_fixture(tmp_path, marker=marker)
+    base = ["tap-distance", path, "--subject", "65/20", "--taps", "65/44"]
+    base += ["--format", "json"]
+
+    code, out = _cli([*base, "--max-distance-um", "6"], capsys)
+    failed = json.loads(out.out)
+    assert code == 3 and failed["status"] == "fail"
+    assert [v["kind"] for v in failed["violations"]] == ["too_far"]
+
+    code, out = _cli([*base, "--max-distance-um", "15"], capsys)
+    passed = json.loads(out.out)
+    assert code == 0 and passed["status"] == "pass"
+
+    for report in (failed, passed):
+        assert report["max_distance_scope"] == "all_subject_geometry"
+        # 8 um edge gap and a 1 um wide subject: its far edge is 9 um away.
+        measurement = report["measurement"]
+        assert measurement["lower_bound_um"] <= 9.0
+        assert 9.0 <= measurement["measured_max_distance_um"] < 9.1
+
+
+def test_marker_changes_nothing_unless_an_expression_names_it(tmp_path):
+    plain = run_tap_distance(
+        _waiver_fixture(tmp_path, marker=False), "65/20", "65/44", 6
+    )
+    marked_path = _waiver_fixture(tmp_path, marker=True)
+    marked = run_tap_distance(marked_path, "65/20", "65/44", 6)
+    same = ("status", "violation_count", "measurement", "max_distance_scope")
+    assert {k: marked[k] for k in same} == {k: plain[k] for k in same}
+
+    # A marker-selected bound is the caller's to state, in --subject.
+    outside = run_tap_distance(marked_path, "65/20 - 81/14", "65/44", 6)
+    assert outside["status"] == "unsupported"
+    assert outside["reason"] == "subject_empty"
+    assert outside["max_distance_scope"] == "all_subject_geometry"
+    inside = run_tap_distance(marked_path, "65/20 & 81/14", "65/44", 15)
+    assert inside["status"] == "pass"
+
+
+def test_cli_text_and_help_say_the_bound_is_uniform(tmp_path, capsys):
+    path = _waiver_fixture(tmp_path, marker=True)
+    argv = ["tap-distance", path, "--subject", "65/20", "--taps", "65/44"]
+    code, out = _cli([*argv, "--max-distance-um", "6", "--format", "text"], capsys)
+    assert code == 3
+    assert (
+        "max_distance_um: 6.0 (applied to all subject geometry; "
+        "no marker layer is read)"
+    ) in out.out
+
+    with pytest.raises(SystemExit):
+        main(["tap-distance", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "applied to every point of the subject" in help_text
+    assert "areaid.ld" in help_text

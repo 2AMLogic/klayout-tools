@@ -481,14 +481,20 @@ uses `sha256:...` for this build's deck hash.
   `"<layer>/<datatype>"` string). Additive: `layers` is unchanged, so no
   `schema_version` bump.
 - `marker_blind_layers` (top-level) — `["<layer>/<datatype>", ...]` area-marker
-  layers (sky130: `81/2`, `areaid.ce`) the deck accepts but does **not** model
-  rule-switching for (issue #3815), so a result identical with and without the
-  marker is not mistaken for marker-aware behaviour. Deck-static (not narrowed
+  layers (sky130: `81/2`, `areaid.ce`, and the latch-up / ESD markers `81/6`,
+  `81/7`, `81/8`, `81/14`, `81/19`, issue #10385) the deck accepts but does
+  **not** model rule-switching for (issue #3815), so a result identical with
+  and without the marker is not mistaken for marker-aware behaviour. Deck-static (not narrowed
   by `--rule`); `[]` for a deck that declares none. `klt drc` reports the subset
   present in a stream as `coverage.marker_blind_layers_in_stream`. Additive: no
   `schema_version` bump.
 - `layer_table` (top-level) — every `{"name", "layer", "datatype"}` the deck
   names, sorted by `(layer, datatype)`; pinned by the report's `content_hash`.
+  sky130 names its latch-up / ESD area markers as the published layer table
+  does (issue #10385): `areaid.sf` 81/6, `areaid.sl` 81/7, `areaid.sr` 81/8,
+  `areaid.ld` 81/14, `areaid.ed` 81/19. Look one up by its numeric pair: the
+  published table also spells the seal-ring row (81/1, not named here)
+  `areaid.sl`.
 - `ambiguous_names` (top-level) — `[{"name", "pairs": [{"layer", "datatype"}]}]`
   for each name the deck gives to more than one pair (those pairs also appear
   individually in `layer_table`); `[]` when every name is unique.
