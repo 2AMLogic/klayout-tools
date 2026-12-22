@@ -75,3 +75,121 @@ class TestPreOsdiAndRunnerExpansion:
         (tmp_path / "deck.spice").write_text("* deck\n.end\n", encoding="utf-8")
         unit = {"deck": {"name": "deck.spice"}, "includes": []}
         assert sde.prepare_run_deck(unit, unit_dir=str(tmp_path)) == "deck.spice"
+
+
+class TestCommentedDirectives:
+    """A trailing ``$``/``;`` comment is not part of the target, on the
+    executing host as on the submitting one (#10305)."""
+
+    @pytest.mark.parametrize("comment", [" $ c", " ; c"])
+    @pytest.mark.parametrize(
+        "line, found",
+        [
+            (".include x.inc@c%", ("`.include`", "x.inc")),
+            (".inc ./x.inc@c%", ("`.include`", "./x.inc")),
+            ('.include "x.inc"@c%', ("`.include`", "x.inc")),
+            (".lib x.lib tt@c%", ("`.lib`", "x.lib")),
+            ('.lib "x.lib" tt@c%', ("`.lib`", "x.lib")),
+            ('.include "a $ b.inc"@c%', ("`.include`", "a $ b.inc")),
+            ('.include "a ; b.inc" ; c', ("`.include`", "a ; b.inc")),
+            (".include O'Brien.inc@c%", ("`.include`", "O'Brien.inc")),
+            (".lib tt", None),
+        ],
+    )
+    def test_scan_reads_the_target_without_the_comment(self, line, found, comment):
+        read = sde.closure_directive_target(line.replace("@c%", comment), where="w")
+        assert read == found
+
+    @pytest.mark.parametrize("comment", [" $ c", " ; c"])
+    @pytest.mark.parametrize("line", [".lib tt@c%", ".lib 'tt'@c%", ".LIB tt@c%"])
+    def test_scan_still_refuses_a_commented_lib_section_definition(self, line, comment):
+        with pytest.raises(sim.SimError, match="is a section definition"):
+            sde.closure_directive_target(line.replace("@c%", comment), where="w")
+
+    @pytest.mark.parametrize("line", [".lib tt ; c", ".lib x.inc tt ; c"])
+    def test_runner_leaves_a_lib_line_it_cannot_expand_alone(self, line):
+        assert sde.expand_directive_line(line + "\n") == line + "\n"
+
+    @pytest.mark.parametrize("comment", [" $ c", " ; c"])
+    @pytest.mark.parametrize(
+        "line, expected",
+        [
+            (".include $PDK_ROOT/a.spice@c%", ".include /opt/pdk/a.spice@c%"),
+            (".inc ${PDK_ROOT}/a.spice@c%", ".inc /opt/pdk/a.spice@c%"),
+            ('.include "$PDK_ROOT/a.spice"@c%', '.include "/opt/pdk/a.spice"@c%'),
+            (".lib $PDK_ROOT/a.lib tt@c%", ".lib /opt/pdk/a.lib tt@c%"),
+            (
+                "  .INCLUDE $PDK_ROOT/a.spice@c%\r\n",
+                "  .INCLUDE /opt/pdk/a.spice@c%\r\n",
+            ),
+        ],
+    )
+    def test_expansion_keeps_the_comment(
+        self, tmp_path, monkeypatch, line, expected, comment
+    ):
+        monkeypatch.setenv("PDK_ROOT", "/opt/pdk")
+        expanded = sde.expand_directive_line(line.replace("@c%", comment))
+        assert expanded == expected.replace("@c%", comment)
+
+    def test_expansion_keeps_the_comment_after_a_requoted_target(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("KLT_INC", "/opt/pdk models")
+        line = '.include "${KLT_INC}/a.spice" $ models\n'
+        assert sde.expand_directive_line(line) == (
+            '.include "/opt/pdk models/a.spice" $ models\n'
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '.include "a $ b.inc" $ c\n',
+            '.include "a ; b.inc"\n',
+            ".include O'Brien.inc $ c\n",
+        ],
+    )
+    def test_filename_keeps_its_own_comment_markers(self, tmp_path, line):
+        assert sde.expand_directive_line(line) == line
+
+    def test_unset_variable_with_comment_is_left_to_the_engine(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("KLT_INC", raising=False)
+        line = ".include $KLT_INC/a.spice $ models\n"
+        assert sde.expand_directive_line(line) == line
+
+    def test_runner_expands_a_commented_deck_into_the_sidecar_only(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("PDK_ROOT", "/opt/pdk")
+        monkeypatch.setenv("KLT_INC", "/opt/pdk models")
+        (tmp_path / "x.inc").write_text(
+            ".include ${KLT_INC}/y.sp ; nested $ models\n", encoding="utf-8"
+        )
+        deck = (
+            "* deck\n.lib $PDK_ROOT/a.lib tt $ corner\n"
+            '.include "${KLT_INC}/b.spice" ; models\n'
+            ".include x.inc $ nested\n"
+            ".lib tt\n.endl tt\n"
+        )
+        unit_dir = tmp_path / "unit"
+        unit_dir.mkdir()
+        (unit_dir / "deck.spice").write_text(deck, encoding="utf-8")
+        (unit_dir / "x.inc").write_bytes((tmp_path / "x.inc").read_bytes())
+        unit = {
+            "deck": {"name": "deck.spice"},
+            "includes": [{"name": "x.inc"}],
+        }
+        run_name = sde.prepare_run_deck(unit, unit_dir=str(unit_dir))
+        assert run_name == ".klt-expanded-deck.spice"
+        assert (unit_dir / "deck.spice").read_text(encoding="utf-8") == deck
+        assert (unit_dir / run_name).read_text(encoding="utf-8") == (
+            "* deck\n.lib /opt/pdk/a.lib tt $ corner\n"
+            '.include "/opt/pdk models/b.spice" ; models\n'
+            ".include x.inc $ nested\n"
+            ".lib tt\n.endl tt\n"
+        )
+        # A staged include is expanded in place, its comment kept too.
+        assert (unit_dir / "x.inc").read_text(encoding="utf-8") == (
+            '.include "/opt/pdk models/y.sp" ; nested $ models\n'
+        )

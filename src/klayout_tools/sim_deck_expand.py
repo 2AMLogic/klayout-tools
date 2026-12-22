@@ -18,6 +18,7 @@ from typing import Any
 
 from . import sim_staging
 from .sim_errors import SimError
+from .sim_staging_directives import _directive_text
 
 #: A ``pre_osdi <file>`` control command, classified like an include
 #: target. The staged file is a binary shared library, so it is shipped but
@@ -44,14 +45,25 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     model-reference form PDK corner selection uses -- whose file must be
     staged, left to the executing host, or rejected exactly like an include
     target. Any other ``.lib`` shape is rejected by name rather than
-    guessed at, so it cannot slip past the pre-launch check."""
-    match = sim_staging._INCLUDE_RE.match(line)
+    guessed at, so it cannot slip past the pre-launch check.
+
+    Both directives are read without a trailing ``;``/``$`` comment
+    (#10305), by the same quote-aware rule the stager gives a netlist
+    (#10268), so ``.include x.inc $ c`` names ``x.inc`` and a quoted
+    filename keeps its own ``;``/``$``. ngspice skips the comment on such
+    a reference line too, so the deck still ships verbatim. A section
+    *definition* is the exception: ngspice does not find a section whose
+    ``.lib`` line carries a comment, so that shape stays refused, by
+    name. ``pre_osdi`` is a control-block command, not a netlist
+    directive, and is read as written."""
+    directive = _directive_text(line)
+    match = sim_staging._INCLUDE_RE.match(directive)
     if match is not None:
         return "`.include`", sim_staging._unquote(match.group("target"))
     osdi = pre_osdi_target(line)
     if osdi is not None:
         return "`pre_osdi`", osdi
-    lib_match = sim_staging._LIB_RE.match(line)
+    lib_match = sim_staging._LIB_RE.match(directive)
     if lib_match is None:
         return None
     try:
@@ -62,6 +74,12 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     else:
         problem = f"{len(tokens)} argument(s)"
     if len(tokens) == 1:
+        if directive != line:
+            raise SimError(
+                f"{where}: `.lib {tokens[0]}` is a section definition with a "
+                "trailing comment, which ngspice does not read -- put the "
+                "comment on a `*` line of its own"
+            )
         return None
     if len(tokens) == 2:
         return "`.lib`", tokens[0]
@@ -74,9 +92,11 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
 
 def expand_directive_line(line: str) -> str:
     """Expand ``$VAR``/``~`` in one ``.include``/``.inc``/``.lib <file>
-    <section>``/``pre_osdi`` target on the executing host. A line with
-    nothing to expand, or whose variable is unset (the engine then reports
-    it), is returned as is."""
+    <section>``/``pre_osdi`` target on the executing host. Only the target
+    is replaced: a trailing ``;``/``$`` comment stays on the line, where
+    ngspice reads it as one (#10305). A line with nothing to expand, or
+    whose variable is unset (the engine then reports it), is returned as
+    is."""
     ending = line[len(line.rstrip("\r\n")) :]
     body = line[: len(line) - len(ending)]
     try:
