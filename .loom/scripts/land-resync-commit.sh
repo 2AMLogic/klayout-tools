@@ -609,20 +609,29 @@ is_pure_copy_surface_path() {
     esac
 }
 
-# Maps a path already matched by is_pure_copy_surface_path() to the defaults/
-# source path resync would have copied it from (mirrors
-# _loom_pure_copy_surface_source_path()). Only meaningful when this checkout
-# IS the Loom source repo (a local defaults/ tree exists) -- see the caller.
-pure_copy_surface_source_path() {
-    case "$1" in
-        .loom/hooks/*) printf '%s\n' "$REPO_ROOT/defaults/hooks/${1#.loom/hooks/}" ;;
-        .loom/scripts/*) printf '%s\n' "$REPO_ROOT/defaults/scripts/${1#.loom/scripts/}" ;;
-        .loom/roles/*) printf '%s\n' "$REPO_ROOT/defaults/roles/${1#.loom/roles/}" ;;
-        .loom/docs/*) printf '%s\n' "$REPO_ROOT/defaults/docs/${1#.loom/docs/}" ;;
-        .loom/runtimes/*) printf '%s\n' "$REPO_ROOT/defaults/runtimes/${1#.loom/runtimes/}" ;;
-        .loom/bin/*) printf '%s\n' "$REPO_ROOT/defaults/.loom/bin/${1#.loom/bin/}" ;;
-        *) return 1 ;;
-    esac
+# In the Loom source repo an untracked installed path is resync output only
+# when the copy walk ships its source (#17592). The answer comes from the
+# same inventory resync-installed.sh walks with (loom_source_ships in
+# lib/install-metadata-json.sh), so a consumer's own file beside an untracked
+# or ignored defaults/ copy is never committed. Loaded once, on first need;
+# without the shared inventory nothing here is committed on a guess.
+SOURCE_INVENTORY_READY=0
+load_source_inventory() {
+    [[ "$SOURCE_INVENTORY_READY" -eq 0 ]] || return 0
+    # shellcheck source=./lib/install-metadata-json.sh
+    if ! source "$SCRIPT_DIR/lib/install-metadata-json.sh" 2>/dev/null \
+        || ! declare -F loom_source_ships >/dev/null 2>&1; then
+        err "Cannot tell which files this Loom source ships: $SCRIPT_DIR/lib/install-metadata-json.sh is missing or predates the shared source inventory (#17592)."
+        return 1
+    fi
+    # Read by the loom_source_* functions in the sourced lib.
+    # shellcheck disable=SC2034
+    LOOM_SOURCE_ROOT="$(CDPATH='' cd -P -- "$REPO_ROOT" && pwd -P)" || return 1
+    LOOM_SOURCE_MODE="$(loom_source_mode)" || return 1
+    if [[ "$LOOM_SOURCE_MODE" == git ]]; then
+        loom_source_index_load || return 1
+    fi
+    SOURCE_INVENTORY_READY=1
 }
 
 # Preserve literal pathnames. Classify both ends of a rename independently
@@ -682,10 +691,18 @@ while IFS= read -r -d '' line; do
         FOREIGN_PATHS+=("$path")
         continue
     }
-    if [[ "$IS_LOOM_SOURCE_REPO" -eq 1 && "$code" == "??" ]] && is_pure_copy_surface_path "$path"; then
-        src="$(pure_copy_surface_source_path "$path")"
-        if [[ ! -e "$src" ]]; then
-            RETIRED_PATHS+=("$path")
+    if [[ "$IS_LOOM_SOURCE_REPO" -eq 1 && "$code" == "??" ]] \
+        && { is_pure_copy_surface_path "$path" || [[ "$path" == .claude/commands/loom/* || "$path" == .claude/agents/* ]]; }; then
+        load_source_inventory || exit "$EXIT_ERROR"
+        if ! loom_source_ships "$path"; then
+            # Mirrors resync-installed.sh's staging recipe: an unshipped
+            # pure-copy path is left out (retired, or the consumer's own
+            # file); one among commands or agents is unrelated dirt.
+            if is_pure_copy_surface_path "$path"; then
+                RETIRED_PATHS+=("$path")
+            else
+                FOREIGN_PATHS+=("$path")
+            fi
             continue
         fi
     fi
@@ -741,7 +758,7 @@ if [[ "${#FOREIGN_PATHS[@]}" -gt 0 ]]; then
 fi
 
 if [[ "${#RETIRED_PATHS[@]}" -gt 0 ]]; then
-    warn "Excluded from the commit (matches a pure-copy-surface path but has no defaults/ counterpart today -- presumed retired-but-unlisted, #6613/#7336):"
+    warn "Excluded from the commit (matches a pure-copy-surface path but has no defaults/ counterpart today that the source ships -- presumed retired-but-unlisted, #6613/#7336, or the checkout's own file beside an untracked source copy, #17592):"
     for p in "${RETIRED_PATHS[@]}"; do
         printf -v p '%q' "$p"
         warn "    $p"

@@ -1065,7 +1065,7 @@ $ klt netlist <sch> -o <spice> --block --format json \
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), or `--check` found the committed netlist still matches (`"match"`). |
 | `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
-| `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. |
+| `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. `--ignore-comments` without `--check` is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 
 **Gate on `status`, not the exit code.** These codes are additive — a future
