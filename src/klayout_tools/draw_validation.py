@@ -7,11 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ._c_stdout import stream_format
-from .layout_diff_flat import (
-    _BOOLEAN_COORD_MAX,
-    _BOOLEAN_COORD_MIN,
-    _BOOLEAN_SPAN_MAX,
-)
+from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN, BOOLEAN_SPAN_MAX
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -63,7 +59,7 @@ def _reject_unknown_keys(
 _INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
 _INT32_RANGE = f"signed 32-bit database-unit range [{_INT32_MIN}, {_INT32_MAX}]"
 _ERASE_RANGE = (
-    f"coordinate range [{_BOOLEAN_COORD_MIN}, {_BOOLEAN_COORD_MAX}] an erase "
+    f"coordinate range [{BOOLEAN_COORD_MIN}, {BOOLEAN_COORD_MAX}] an erase "
     "window's region boolean supports"
 )
 
@@ -132,21 +128,20 @@ def _erase_window_box(
 
     A window feeds ``each_touching`` and a region boolean, which stall on a
     box that touches either end of the signed 32-bit range and fail past a
-    span of ``_BOOLEAN_SPAN_MAX``: the bounds :mod:`layout_diff_flat` holds
-    the flattened XOR to, one unit tighter than an ordinary coordinate. The
+    span of ``BOOLEAN_SPAN_MAX``. These limits also apply to flattened XOR. The
     corners are taken in request order, so a refusal names ``rect_um[k]`` as
     the request wrote it, including for a reversed window.
     """
     rect, scope, index = window
     field = f"erase_um[{index}].rect_um"
-    to_dbu = _make_to_dbu(dbu_um, _BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX, _ERASE_RANGE)
+    to_dbu = _make_to_dbu(dbu_um, BOOLEAN_COORD_MIN, BOOLEAN_COORD_MAX, _ERASE_RANGE)
     x0, y0, x1, y1 = (to_dbu(v, f"{field}[{k}]") for k, v in enumerate(rect))
     box = kdb.Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
     for axis, span in (("x", box.right - box.left), ("y", box.top - box.bottom)):
-        if span > _BOOLEAN_SPAN_MAX:
+        if span > BOOLEAN_SPAN_MAX:
             raise DrawError(
                 f"{field} spans {span} dbu on the {axis} axis, above the "
-                f"{_BOOLEAN_SPAN_MAX} an erase window's region boolean supports"
+                f"{BOOLEAN_SPAN_MAX} an erase window's region boolean supports"
             )
     return box, scope
 
