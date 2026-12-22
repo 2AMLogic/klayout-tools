@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .pex_artifact_root import _extract_only_netlist_path, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
     with_fidelity_warnings,
@@ -1481,21 +1482,6 @@ def _testbench_inputs(
     }
 
 
-def _own_pex_root(
-    ownership: contextlib.ExitStack, artifacts_dir: str | None, layout_path: str
-) -> None:
-    """Own the PEX artifact root (``artifacts_dir`` or ``.klt/pex/``) (#2770)."""
-    ownership.enter_context(
-        output_lock.hold_output_dir(
-            artifacts_dir
-            if artifacts_dir
-            else os.path.join(
-                os.path.dirname(os.path.abspath(layout_path)), ".klt", "pex"
-            )
-        )
-    )
-
-
 #: File name of the flattened schematic DUT ``--flatten-schematic`` writes
 #: under the run's artifact root (issue #2889).
 FLATTENED_SCHEMATIC_NAME = "schematic-dut.flat.spice"
@@ -1847,7 +1833,11 @@ def run_pex(
       raise :class:`PexError`; ``reference_netlist`` is the one accepted
       extra, since ``model_mismatch``, ``instance_params_not_carried`` and
       ``device_delta`` compare the two netlists' text and need no
-      measurement leg.
+      measurement leg. With no ``output`` its netlist is written under
+      ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``) as
+      ``<layout stem>_pex.spice``, never as the ``<layout>.spice`` a
+      committed ``klt extract`` netlist conventionally occupies (issue
+      #10369); an explicit ``output`` is written exactly as given.
 
     **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
     and the extraction options (``deck_options`` through
@@ -1855,7 +1845,8 @@ def run_pex(
     :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`).
+    multi-top mode (:mod:`klayout_tools.pex_multi_top`). In every other mode
+    an omitted ``output`` keeps `klt extract`'s own ``<layout>.spice`` default.
     ``device_equivalence`` is compiled up front, so a malformed expression
     raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
     extracted netlists after extraction, before any leg runs. ``backend``,
@@ -1990,6 +1981,8 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
+    if extract_only and output is None:
+        output = _extract_only_netlist_path(artifacts_dir, layout_path)
     extract_report, per_top_reports = extract_every_top(
         layout_path,
         deck_name,
