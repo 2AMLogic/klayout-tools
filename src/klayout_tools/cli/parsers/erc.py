@@ -67,8 +67,14 @@ def add_erc_parser(
         help=(
             "PDK antenna-ratio limit table to check each level's "
             "antenna_ratio against (currently: sky130, ihp-sg13g2, gf180mcu). "
-            "Optional -- omit to still report every level's antenna_ratio, "
-            "just with verdict 'unchecked' everywhere. Not validated by argparse -- "
+            "Only roles the table names are graded: a role it has no limit "
+            "for (e.g. sky130 met3 and above) stays 'unchecked' unless the "
+            "spec's antenna_limits array supplies one -- see docs/cli/erc.md, "
+            "'Sky130 antenna-ratio limits' and 'Caller-supplied antenna "
+            "limits'. Optional -- omit to still report every level's "
+            "antenna_ratio, graded only where a spec antenna_limits entry "
+            "applies and 'unchecked' everywhere else (status 'not_checked', "
+            "exit 4, when nothing is graded). Not validated by argparse -- "
             "an unknown name exits 1 with a clean error, per "
             "docs/cli/erc.md's exit-code contract, rather than argparse's "
             "usage-error exit 2."
@@ -117,17 +123,19 @@ def add_erc_parser(
         "--omit-antenna-tables",
         action="store_true",
         help=(
-            "drop the all-ungraded gates[] array "
-            "(gate_count keeps the real count) and collapse the antenna "
-            "coverage's per-gate skipped/gate_reference_level entries to "
-            "one aggregate entry each, so a dense layout's report is small "
-            "enough to commit verbatim (issue #3011). Sets "
-            "antenna_tables_omitted: true; every verdict, erc_findings and "
-            "the exit code are identical to the same run without it. "
-            "Valid with --findings-only, or without --pdk when no antenna "
-            "level is graded (issue #4385); with --pdk (no --findings-only) "
-            "or spec antenna_limits that grade a level it exits 1, so a "
-            "real verdict is never dropped."
+            "shrink the report so a dense layout's output is small enough "
+            "to commit verbatim (issue #3011). Sets antenna_tables_omitted: "
+            "true; every verdict, erc_findings, coverage and the exit code "
+            "are identical to the same run without it. With --findings-only, "
+            "or without --pdk when no antenna level is graded (issue #4385), "
+            "gates becomes [] and the antenna coverage collapses to one "
+            "aggregate entry per category. With --pdk (issue #10216), gates "
+            "keeps only the gates that did not pass or pass_partial -- "
+            "violate, unchecked and exempt rows, verbatim -- and a new "
+            "antenna_summary object counts the rest per verdict and per "
+            "stackup level; gate_count keeps the real count. Without --pdk, "
+            "spec antenna_limits that grade a level exit 1, so a real "
+            "verdict is never dropped."
         ),
     )
     erc_parser.add_argument(
