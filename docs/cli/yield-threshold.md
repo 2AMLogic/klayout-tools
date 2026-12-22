@@ -192,24 +192,33 @@ levels. Do not read `confidence` as the coverage of either the interpolated
 crossing or the true response quantile.
 
 **`p84 − p16` against `2 · sigma`.** For a normal threshold 16 % and 84 % are
-one sigma either side of the median, so on a grid fine relative to the
-transition `p84 − p16` approximates `2 · sigma` without assuming a link. On a
-coarse grid it does not. The interpolation follows the chord between two
-sampled levels, and how far that chord sits from the response — and so the
-size and direction of the shift — depends on the curvature of the response
-around the bracketing levels. For a unimodal symmetric response such as a
-normal threshold, a CDF is convex below its median and concave above it, so
-the chord can reach 16 % early and 84 % late: `p16` and `p84` move **outward**
-and `p84 − p16` **overstates** the spread. For a normal response sampled on a
-grid centred on the median, a 1.5 σ spacing puts the interpolated 16 %
-crossing at −1.18 σ against a true −0.99 σ, and `p84 − p16` reads 2.35 σ for
-a true 2 σ — about 18 % high; at 1.0 σ spacing the same reading is within
-1 %. `p50` shifts less — not at all for a symmetric response on levels placed
-symmetrically about its median. More trials at the same levels narrow `ci`
-while that bias persists, so a narrow interval around an inflated spread is
-not evidence of either. When the spread matters, sample finely enough around
-16 % and 84 % that the level spacing is a small fraction of the transition
-width, or quote the probit `sigma` when the link holds.
+approximately one sigma either side of the median, so on a grid fine relative
+to the transition `p84 − p16` approximates `2 · sigma` without assuming a link.
+A coarse grid can give a substantially different spread. The interpolation
+follows the chord between two sampled levels. The size and direction of
+the shift depend on the curvature of the response around the bracketing
+levels. For a unimodal symmetric response such as a normal threshold, the
+CDF is convex below its median and concave above it.
+When the bracketing levels for 16 % and 84 % lie on their respective sides
+of the median, the chord can reach 16 % early and 84 % late, pushing
+`p16` and `p84` **outward** and inflating the spread. A bracket spanning
+the median can shift a crossing in either direction.
+
+The size of the error depends on both the spacing and the placement of the
+levels relative to the target crossings. For a normal response with a level
+at the median, a uniform 1.5 σ spacing puts the interpolated 16 % crossing
+of the population CDF at −1.18 σ relative to the median, against a true
+−0.99 σ, and `p84 − p16` reads 2.35 σ against a true percentile spread of
+1.99 σ (about 18 % high). At 1.0 σ spacing the overstatement ranges from
+about 0.2 % with a level at the median to 12 % with a half-step offset.
+At 0.25 σ spacing it stays under 1 % across placements. For a symmetric
+response with a unique median, the population `p50` has no interpolation
+error when levels are placed symmetrically about that median. Asymmetric
+placement can shift it too.
+More trials at the same levels narrow `ci`, and any population interpolation
+bias persists. When the spread matters, sample finely enough around 16 % and
+84 % that the level spacing is a small fraction of the transition width,
+or quote the probit `sigma` when the link holds.
 
 For the latch-offset corner that motivated this (6/40, 3/40, 29/40, 30/40 and
 40/40 deciding high at 0.30 V to 0.50 V in 50 mV steps), the fit converges
