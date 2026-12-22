@@ -11,6 +11,46 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-21
 
+- **PR #10209**: feat(sim): report deterministic per-instance mismatch slopes
+- **PR #10197**: feat: add klt sta --work-dir to relocate a run's scratch files
+- **PR #10186**: feat: record effective gf180mcu native DRC options
+- **PR #10178**: fix: stamp the batch client's PDK from the install models.lib resolved under
+- **PR #10162**: fix: report nets joined by abutting pins as connected, not unrouted
+- **PR #10189**: feat: retain native evidence in DRC cross-checks
+- **PR #10196**: fix: skip function and task arguments when reading netlist ports
+- **PR #10183**: feat(drc): classify unmapped native findings in cross-check reports
+- **PR #10167**: test: reduce the SRAM stack behind the surviving blocked-GCell routes
+- **PR #10164**: fix(lvs): count reference fillers and tap cells as one cell when deriving power pins
+- **PR #10157**: refactor(mom): share one potential-matrix fill via an optional cutoff
+- **PR #10159**: fix(pdk): dedupe ambiguous PDK roots by variant directory realpath
+- **PR #10152**: refactor(mom): carry classified bundle bars into both meshers
+- **PR #10139**: fix: count owned MOS contacts once at the graph terminal cap
+- **PR #10138**: feat: add symmetric centre-tapped spiral_inductor winding
+- **PR #10130**: feat(erc): disclose when a dedicated tie's well carries taps of more than one class
+- **PR #10137**: feat: scope the coverage floor check to selected modules
+- **PR #10145**: build(deps): Bump the npm-minor-patch group across 1 directory with 3 updates
+- **PR #10142**: build(deps): Bump the cargo-minor-patch group across 5 directories with 4 updates
+- **PR #10143**: build(deps): Bump approx from 0.5.1 to 0.7.0 in /native/mom
+- **PR #10144**: build(deps): Bump types-pyyaml from 6.0.12.20261122 to 6.0.12.20261206
+- **Issue #10179** (closed): sim: expose deterministic per-instance mismatch slopes and model-scaled contributions for transient measurements
+- **Issue #10154** (closed): place-and-route: a net whose terminals connect by abutting macro pins is reported unrouted (status failed)
+- **Issue #10171** (closed): drc --engine klayout: the report records only the deck vars the caller passed, not the option values the runset resolved
+- **Issue #10184** (closed): klt sta: scratch directory is fixed to the request file's directory, with no option to place it elsewhere
+- **Issue #10163** (closed): sim (batch): a flat $PDK_ROOT is honoured for the client PDK stamp but not for models.lib, so the two can describe different installs
+- **Issue #10170** (closed): drc --engine both refuses --repeat and --keep-deck-artifacts, so a cross-check record cannot carry native stability or raw artifacts
+- **Issue #10173** (closed): equiv yosys-sequential: stage 2 exits 1 on a Yosys sat -show parse error when the flattened netlist contains a $pmux, instead of reporting a verdict
+- **Issue #10172** (closed): drc --engine both: native ids that fired outside a mapping group carry no curated disposition
+- **Issue #10160** (closed): Friction: gate-level-verilog LVS leaves reference filler/endcap masters unpruned when the reference also instantiates a tap cell with fewer declared supply pins
+- **Issue #10149** (closed): GRT: zero-capacity GCells survive #10002 fix: shared reduced repro for sky130-npu#43 and sky130-riscv-soc#37
+- **Issue #10148** (closed): MoM: reuse the production potential-matrix fill in threshold sensitivity tests
+- **Issue #10153** (closed): pdk: a $PDK_ROOT naming the symlink-resolved spelling of a search root's own install is reported as a second, conflicting install
+- **Issue #10141** (closed): MoM: reuse the bar classifier for parallel-bundle topology
+- **Issue #10135** (closed): resistance-graph: the terminal cap counts every via landing, so nets the #9965 grouping would reduce stay graph_too_large
+- **Issue #10069** (closed): klt gen: symmetric center-tapped spiral winding geometry
+- **Issue #10190** (closed): gate-level-verilog LVS: a connectionless cell whose only non-supply pin is dangling on every signal-bearing master is pruned as power-only, so a missing cell reports match
+- **Issue #10177** (closed): equiv yosys-sequential: no way to supply an FSM encoding map, so RTL cannot be proven against its synthesized netlist when synth re-encodes a state register
+- **Issue #10122** (closed): klt erc: disclose when a checked tie's well carries taps of more than one class (tap_is_dedicated is trusted unchecked)
+- **Issue #10132** (closed): PR CI cannot see coverage-floor breaches: the ratchet only runs in the merge queue, so PRs are ejected for it
 - **PR #10129**: feat: forward pex measure-command stderr live and keep klt-measure-stderr.log
 - **PR #10131**: feat(scripts): bench the SRAM post_route_spef extraction live on Spot, before and after the windowed lookups
 - **PR #10089**: feat: add square and octagonal spiral_inductor generator

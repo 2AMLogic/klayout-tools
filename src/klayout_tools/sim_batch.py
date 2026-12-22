@@ -326,6 +326,7 @@ from .sim_batch_job_timeout import (
 from .sim_batch_knobs import (
     DEFAULT_CAPACITY_RETRIES,
     _read_fleet_config,
+    _resolve_capacity,
     _resolve_image_profile,
     _resolve_interrupted_grace_s,
     _resolve_max_concurrent_jobs,
@@ -336,6 +337,7 @@ from .sim_batch_knobs import (
     resolve_capacity_retries,
     resolve_capacity_wait_s,
 )
+from .sim_batch_launch_fields import launch_fields
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -392,6 +394,8 @@ class BatchConfig:
     runner_images: list[dict[str, Any]] | None = None
     image_profile: str | None = None
     max_launch_attempts: int | None = None
+    capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
+    staged_capacity: str | None = None  #: As the request named it, for job.json.
 
     def launch_environment(
         self,
@@ -400,16 +404,7 @@ class BatchConfig:
         shards: Sequence[dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Report a shared fleet limit only when every supplied shard confirms it."""
-        fields: dict[str, Any] = {}
-        if self.image_profile is not None:
-            fields["image_profile"] = self.image_profile
-        if shards is not None:
-            _batch_common.set_shared_launch_limit(fields, shards)
-        elif self.max_launch_attempts is not None:
-            fields["max_launch_attempts"] = self.max_launch_attempts
-        if include_concurrency and self.max_concurrent_jobs is not None:
-            fields["max_concurrent_jobs"] = self.max_concurrent_jobs
-        return fields
+        return launch_fields(self, include_concurrency, shards)
 
     def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
         """Reuse the pointer snapshot across all gates and shards of this request."""
@@ -705,9 +700,10 @@ def resolve_batch_config(
     _validate_batch_models_lib(request)
     _validate_batch_pdk_root(request)
     batch_spec = request.get("batch") or {}
-    # Only `klt sim` honors `max_launch_attempts` (#7950).
+    # Only `klt sim` honors `max_launch_attempts` (#7950) and selects a capacity.
     sim_set = image_profiles == SIM_IMAGE_PROFILES
     max_launch_attempts = _resolve_max_launch_attempts(batch_spec) if sim_set else None
+    capacity = _resolve_capacity(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
     fleet = _read_fleet_config(provision_script)
 
@@ -765,6 +761,8 @@ def resolve_batch_config(
         capacity_wait_s=wait.requested_s,
         capacity_wait=wait,
         max_launch_attempts=max_launch_attempts,
+        capacity=capacity,
+        staged_capacity=batch_spec.get("capacity") if sim_set else None,
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
         max_job_seconds=max_job_seconds,
@@ -1204,6 +1202,7 @@ def submit_job(
         with open(job_json_path, "w", encoding="utf-8") as handle:
             if config.image_profile not in (None, "sim"):
                 spec = replace(spec, image_profile=config.image_profile)
+            spec = replace(spec, capacity=config.staged_capacity)
             json.dump(spec.to_job_json(), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
         with sim_batch_observer.publication(job_id):
@@ -1346,7 +1345,7 @@ def _submitted_job_config(
     job_id: str,
     runner: remote_transport.CommandRunner | None = None,
 ) -> BatchConfig:
-    """Read the launch limit from the job being collected, including legacy jobs."""
+    """Read the launch limit and the capacity from the job being collected."""
     uri = f"{job_uri(config, job_id)}/job.json"
     try:
         result = _run_checked(
@@ -1361,13 +1360,14 @@ def _submitted_job_config(
         if not isinstance(spec, dict):
             raise ValueError("expected a job object")
         limit = _resolve_max_launch_attempts(spec)
+        capacity = _resolve_capacity(spec)
     except (BatchError, ValueError, SimError) as exc:
         # This job still exists. A contract read error must not invite a paid resubmit.
         raise SimError(
-            f"cannot read launch limit from job {job_id!r}: {exc}",
+            f"cannot read the launch contract from job {job_id!r}: {exc}",
             code=getattr(exc, "code", None),
         ) from exc
-    return replace(config, max_launch_attempts=limit)
+    return replace(config, max_launch_attempts=limit, capacity=capacity)
 
 
 def poll_status(

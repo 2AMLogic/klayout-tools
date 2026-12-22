@@ -1,16 +1,19 @@
-"""The PDK-ambiguity warning :mod:`klayout_tools.pdk` hands to its callers.
+"""The PDK-ambiguity warning :mod:`klayout_tools.pdk` hands to its callers,
+and the install identity that decides whether there is anything to warn about.
 
 Split out of :mod:`klayout_tools.pdk` (file-size ratchet, issue #5449) and
 re-exported from it, so ``pdk.ambiguity_warning`` / ``pdk.AMBIGUITY_REMEDY``
-keep working for every existing caller.
+keep working for every existing caller; ``pdk`` also builds its
+``ambiguous_roots`` on :func:`install_identity` (issue #10161).
 
-Pure formatter, like the rest of ``pdk``: nothing here prints. A caller emits
-the returned string itself -- to stderr for a CLI verb, or into its own
-diagnostics channel.
+:func:`ambiguity_warning` is a pure formatter, like the rest of ``pdk``:
+nothing here prints. A caller emits the returned string itself -- to stderr
+for a CLI verb, or into its own diagnostics channel.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._home_path import home_relative
@@ -28,6 +31,27 @@ AMBIGUITY_REMEDY = (
     "request's models.pdk_root) to disable the search and choose "
     "deliberately."
 )
+
+
+def install_identity(variant_dir: str) -> tuple[int, int] | str:
+    """The key every spelling of one PDK install shares: its variant directory.
+
+    ``(st_dev, st_ino)`` from ``os.stat``, symlinks followed, so every path to
+    one directory is one install -- a store's ``<root>/<variant>`` link and its
+    target (issue #10153), a bind mount, or a spelling that differs from
+    another only in case on a case-insensitive filesystem, which
+    ``os.path.realpath`` does not fold (issue #10161). Two directories with
+    identical contents keep inodes of their own and stay two installs -- a
+    copied tree, even one whose files are hard links to the other's. When
+    ``os.stat`` raises ``OSError`` the realpath stands in: a ``str`` never
+    equals a ``(st_dev, st_ino)``, so a directory that could not be identified
+    is reported, never merged.
+    """
+    try:
+        status = os.stat(variant_dir)
+    except OSError:
+        return os.path.realpath(variant_dir)
+    return (status.st_dev, status.st_ino)
 
 
 def ambiguity_warning(
