@@ -3176,7 +3176,9 @@ For an exempt gate, `gates[]` keeps the entry — it is still a gate, and
   `supply_net`, `count` = the gate's `levels[]` length. **Inapplicable, not
   skipped**: no requested antenna work failed to run, so an exemption never
   turns `clean` into `clean_partial`; a run in which *every* gate is exempt
-  reports `not_checked` (exit 4) with `nothing_checked_reasons: ["supply_net"]`.
+  grades no antenna level, so it reports `not_checked` (exit 4) with
+  `nothing_checked_reasons: ["supply_net"]` only when `erc_findings` is empty
+  — any finding gives `violations` (exit 3) instead.
 
 The exemption needs no `--pdk` — it is a property of the net, not of the
 limit table — and `--findings-only` reports are unchanged, since nothing is

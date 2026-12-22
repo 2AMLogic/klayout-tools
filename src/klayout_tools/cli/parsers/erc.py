@@ -74,8 +74,9 @@ def add_erc_parser(
             "limits'. Optional -- omit to still report every level's "
             "antenna_ratio, graded only where a spec antenna_limits entry "
             "applies and 'unchecked' everywhere else (status 'not_checked', "
-            "exit 4, when nothing is graded). Not validated by argparse -- "
-            "an unknown name exits 1 with a clean error, per "
+            "exit 4, when nothing is graded and erc_findings is empty; any "
+            "finding gives 'violations' (exit 3)). Not validated by argparse "
+            "-- an unknown name exits 1 with a clean error, per "
             "docs/cli/erc.md's exit-code contract, rather than argparse's "
             "usage-error exit 2."
         ),
@@ -112,11 +113,13 @@ def add_erc_parser(
             "to a full run -- including erc.floating_gate, whose predicate "
             "is evaluated directly off the connectivity graph -- while "
             "gates[].levels[]'s accumulated areas/ratios come back null, "
-            "every antenna verdict 'unchecked', and status 'not_checked' "
-            "(exit 4), with every level in coverage.skipped for reason "
-            "'findings_only'. Gate on erc_status, as any --pdk-less run "
-            "already must. Mutually exclusive with --pdk (a limit table "
-            "with nothing to grade) -- passing both exits 1."
+            "every antenna verdict 'unchecked', with every level in "
+            "coverage.skipped for reason 'findings_only'. No antenna level "
+            "is graded, so status is 'not_checked' (exit 4) only when "
+            "erc_findings is empty -- any finding gives 'violations' (exit "
+            "3). Gate on erc_status, as any --pdk-less run already must. "
+            "Mutually exclusive with --pdk (a limit table with nothing to "
+            "grade) -- passing both exits 1."
         ),
     )
     erc_parser.add_argument(
