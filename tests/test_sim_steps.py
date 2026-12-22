@@ -1102,7 +1102,7 @@ def test_checkpoint_fingerprint_covers_the_ordered_step_definition(tmp_path):
         assert fingerprint(variant) != base
 
 
-def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch):
+def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch, stub_sim_build):
     log = _step_log(
         steps=2, values={"lo__vout": 2.0, "hi__vout": 2.2, "line_sens": 0.6666667}
     )
