@@ -238,21 +238,24 @@ class _LiveLogs:
 
     def wrapper_environment(self) -> dict[str, str]:
         overrides = {"KLT_OPENROAD_INVOCATION_ID": self.record["invocation_id"]}
-        # Normalize paths before encoding them into the retained record.
-        recorded = overrides.copy()
         if self.directory is not None:
-            cidfile = self.directory / "container.cid"
-            overrides["KLT_OPENROAD_CIDFILE"] = str(cidfile)
-            recorded["KLT_OPENROAD_CIDFILE"] = _recorded_path(cidfile, self.repo_root)
-        if self.input_files:
-            overrides[INPUT_FILES_ENV] = input_files_env_value(self.input_files)
-            recorded[INPUT_FILES_ENV] = input_files_env_value(
-                _recorded_path(path, self.repo_root) for path in self.input_files
-            )
-        self.record["env_overrides"] = recorded
+            overrides["KLT_OPENROAD_CIDFILE"] = str(self.directory / "container.cid")
+        # Only what klt itself sets is recorded -- never the inherited
+        # environment, which may hold secrets. The cidfile is a host path and
+        # normalized like the argv path arguments.
+        self.record["env_overrides"] = {
+            name: _recorded_path(value, self.repo_root)
+            if name == "KLT_OPENROAD_CIDFILE"
+            else value
+            for name, value in overrides.items()
+        }
         env = dict(os.environ)
         env.pop("KLT_OPENROAD_CIDFILE", None)
         env.update(overrides)
+        # Mount paths belong to the launcher. Artifact-backed STA inputs use
+        # scratch copies here and keep their URI identities in reports.
+        if self.input_files:
+            env[INPUT_FILES_ENV] = input_files_env_value(self.input_files)
         return env
 
     def read_container_id(self) -> str | None:

@@ -5,8 +5,8 @@
   absolute file paths its Tcl reads in `KLT_OPENROAD_INPUT_FILES`, including
   the paths reached through symlinks. An input directly under the home
   directory adds only that file. Files under existing mounts keep their
-  access mode. The invocation record normalizes these paths in
-  `engine_logs[].env_overrides`. Regenerate the wrapper with
+  access mode. The mount list stays in the launch environment so STA reports
+  keep artifact URIs as input identities. Regenerate the wrapper with
   `scripts/install-openroad-docker.sh`, or run an older wrapper from a
   common ancestor of the request and inputs. See the Docker recipe in
   `docs/cli/place-and-route.md`.

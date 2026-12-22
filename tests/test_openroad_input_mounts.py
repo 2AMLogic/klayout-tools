@@ -283,11 +283,8 @@ def test_no_input_files_leaves_an_inherited_value_and_records_nothing(
     assert mounts.INPUT_FILES_ENV not in logs.record["env_overrides"]
 
 
-def test_record_normalizes_each_input_file_like_the_argv_paths(tmp_path, close_logs):
-    """The record is committable (issue #6764): a file inside the
-    request's checkout is recorded repo-relative, one outside as
-    ``<external>``, one line per file, while the launch itself gets the
-    real host paths."""
+def test_input_file_paths_are_only_passed_to_the_launcher(tmp_path, close_logs):
+    """The mount list can include scratch copies of artifact-backed inputs."""
     logs = close_logs(
         tmp_path,
         (str(tmp_path / "views/a.lef"), "/elsewhere", str(tmp_path / "my%0A\nfile")),
@@ -297,14 +294,9 @@ def test_record_normalizes_each_input_file_like_the_argv_paths(tmp_path, close_l
     assert env[mounts.INPUT_FILES_ENV] == (
         f"{tmp_path}/views/a.lef\n/elsewhere\n{tmp_path}/my%250A%0Afile"
     )
-    assert logs.record["env_overrides"][mounts.INPUT_FILES_ENV] == (
-        "views/a.lef\n<external>\nmy%250A%0Afile"
-    )
+    assert mounts.INPUT_FILES_ENV not in logs.record["env_overrides"]
     _, final = logs.finish("exited", 0, {})
-    assert final["env_overrides"][mounts.INPUT_FILES_ENV] == (
-        "views/a.lef\n<external>\nmy%250A%0Afile"
-    )
-    assert "/elsewhere" not in json.dumps(final)
+    assert mounts.INPUT_FILES_ENV not in final["env_overrides"]
 
 
 def test_run_openroad_hands_the_script_inputs_to_the_engine_launch(
@@ -331,7 +323,7 @@ def test_run_openroad_hands_the_script_inputs_to_the_engine_launch(
         container_id_wait_s=0.0,
     )
     assert seen["env"][mounts.INPUT_FILES_ENV] == str(views / "sram.lef")
-    assert result.engine_log["env_overrides"][mounts.INPUT_FILES_ENV] == "<external>"
+    assert mounts.INPUT_FILES_ENV not in result.engine_log["env_overrides"]
     assert str(views) not in json.dumps(result.engine_log)
 
 
