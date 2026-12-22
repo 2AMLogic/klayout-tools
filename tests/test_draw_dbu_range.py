@@ -6,7 +6,8 @@ anything below `1e-77` as a silent zero and asserts on `16**63` and above. A
 finite `params.dbu_um` beyond that range used to reach the writer, which
 printed its own `ERROR:` line ahead of the JSON envelope and left a truncated
 file in place of any existing output. These tests pin the refusal at field
-validation and the round-trip of the controls just inside each bound.
+validation and the round-trip of nearby controls. Around powers of 16 the
+writer can also overflow a mantissa within the exponent range.
 """
 
 import json
@@ -18,7 +19,6 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.draw import REQUEST_SCHEMA, DrawError, draw
-from klayout_tools.draw_validation import GDS2_REAL_MAX, GDS2_REAL_MIN
 
 #: The writer's floor, ``1e-77``, on the metre value ``dbu * 1e-6``.
 _LOW = 1e-71
@@ -28,7 +28,9 @@ _HIGH = 16.0**63
 
 _LOW_INSIDE = [_LOW, math.nextafter(_LOW, math.inf), 1e-70, 1e-65]
 _LOW_OUTSIDE = [math.nextafter(_LOW, 0.0), 1e-72, 1e-90]
-_HIGH_INSIDE = [16.0**63 * (1.0 - 1e-5), 1e75, 1e70]
+_USER_UNIT_POWER = 16.0**-29
+_METRE_UNIT_POWER = _USER_UNIT_POWER * 1e6
+_HIGH_INSIDE = [_HIGH * (1.0 - 1e-8), 1e75, 1e70]
 _HIGH_OUTSIDE = [_HIGH, 1e80, 1e300]
 
 
@@ -54,15 +56,6 @@ def _read_back(output):
     layout = kdb.Layout()
     layout.read(str(output))
     return layout
-
-
-def test_bounds_follow_the_two_units_record_values():
-    """The floor is what the metre value can carry (``1e-77``); the ceiling is
-    what the micrometre value can (``16**63``), held a margin below the
-    writer's assertion."""
-    assert GDS2_REAL_MIN == 1e-77
-    assert GDS2_REAL_MIN * 1e6 == _LOW
-    assert _HIGH * (1.0 - 1e-4) < GDS2_REAL_MAX < _HIGH
 
 
 @pytest.mark.parametrize(
@@ -94,8 +87,10 @@ def test_refused_dbu_leaves_an_existing_output_byte_identical(tmp_path):
 
 @pytest.mark.parametrize(
     "dbu_um",
-    _LOW_INSIDE + _HIGH_INSIDE,
-    ids=[_id(v) for v in _LOW_INSIDE + _HIGH_INSIDE],
+    _LOW_INSIDE
+    + _HIGH_INSIDE
+    + [math.nextafter(_USER_UNIT_POWER, 0.0), math.nextafter(_METRE_UNIT_POWER, 0.0)],
+    ids=_id,
 )
 def test_in_range_dbu_is_written_and_preserved(tmp_path, dbu_um):
     output = tmp_path / "out.gds"
@@ -104,9 +99,39 @@ def test_in_range_dbu_is_written_and_preserved(tmp_path, dbu_um):
 
     assert report["dbu_um"] == dbu_um
     layout = _read_back(output)
-    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12)
+    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12, abs=0)
     box = layout.top_cell().bbox()
     assert (box.width(), box.height()) == (10, 10)
+
+
+@pytest.mark.parametrize(
+    "dbu_um",
+    [_USER_UNIT_POWER, _METRE_UNIT_POWER, math.nextafter(_USER_UNIT_POWER, math.inf)],
+    ids=_id,
+)
+def test_mantissa_overflow_in_either_units_real(tmp_path, dbu_um):
+    # Which powers overflow depends on the platform's log(). Read both reals
+    # directly from KLayout's writer: Layout.read only exposes the metre real.
+    layout = kdb.Layout()
+    layout.dbu = dbu_um
+    layout.create_cell("TOP")
+    data = layout.write_bytes(kdb.SaveLayoutOptions())
+    start = data.index(bytes.fromhex("00140305")) + 4  # UNITS record header
+    units = []
+    for pos in (start, start + 8):
+        exponent = data[pos] - 64
+        mantissa = int.from_bytes(data[pos + 1 : pos + 8], "big")
+        units.append(mantissa * 16.0 ** (exponent - 14))
+
+    output = tmp_path / "out.gds"
+    request = _request({"dbu_um": dbu_um, "shapes": _shapes(dbu_um)}, output)
+    if units == pytest.approx([dbu_um, dbu_um * 1e-6], rel=1e-12, abs=0):
+        draw(request)
+        assert _read_back(output).dbu == pytest.approx(dbu_um, rel=1e-12, abs=0)
+    else:
+        with pytest.raises(DrawError, match=r"params\.dbu_um"):
+            draw(request)
+        assert not output.exists()
 
 
 @pytest.mark.parametrize(
@@ -133,7 +158,7 @@ def test_other_stream_formats_are_not_range_checked(tmp_path, name):
     draw(_request({"dbu_um": dbu_um, "shapes": _shapes(dbu_um)}, output))
 
     layout = _read_back(output)
-    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12)
+    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12, abs=0)
 
 
 def _run_cli(args, cwd):

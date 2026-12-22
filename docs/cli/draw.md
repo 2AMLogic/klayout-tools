@@ -54,8 +54,10 @@ in CI.
   Every coordinate below is given in microns and converted to integer database
   units by rounding to the nearest `dbu_um`. For GDS2 output (a `.gds*` name, or
   a name KLayout cannot resolve, which falls back to GDS2) an explicit `dbu_um`
-  must also be one the GDS2 `UNITS` record can encode — at least `1e-71` and
-  below about `7.2e75` — or the request fails before anything is written.
+  must be encodable in both fields of the GDS2 `UNITS` record, one in microns
+  and one in metres. The request fails before writing if either field would
+  underflow to zero or overflow its exponent or mantissa. Mantissa overflow
+  can occur at or near powers of 16 even within the exponent range.
 - `shapes` (array, **required, non-empty**) — an empty or missing `shapes` is an
   error; `klt draw` will not write an empty layout. Exception: with `base_gds`
   set, `shapes` may be empty if `erase_um` is non-empty (see
