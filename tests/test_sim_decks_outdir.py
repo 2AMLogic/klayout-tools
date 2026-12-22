@@ -6,6 +6,11 @@ regular file -- is a ``SimError`` at the directory-creation boundary, so
 fresh path and a symlink to an existing directory keep accepting unit
 outputs; and the artifact install of an off-host run shares the boundary.
 
+Issue #10266 adds the per-unit boundary: an ``--outdir`` that exists but
+cannot hold a unit directory -- unwritable, or with the unit's path taken by
+something that is not a directory -- is the same structured failure, raised
+before any engine starts.
+
 The CLI cases drive the real entry point (``klayout_tools.cli.main``) through
 the real dispatcher with nothing mocked -- the only stand-in is the
 deterministic stub engine of ``tests/test_sim_decks.py``; the off-host cases
@@ -18,6 +23,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -45,6 +51,30 @@ def dangling_symlink(tmp_path: Path, name: str = "dangling") -> tuple[Path, Path
     link, target = tmp_path / name, tmp_path / f"{name}-target"
     link.symlink_to(target)
     return link, target
+
+
+@pytest.fixture
+def readonly_outdir(tmp_path: Path) -> Iterator[Path]:
+    """``<tmp_path>/out``: an existing directory this test identity cannot
+    create a unit directory in. Mode bits alone do not establish that (root
+    writes through ``0o555``), so the fixture probes with a real creation
+    attempt and skips where it succeeds -- a privileged run then never passes
+    without having exercised the denial."""
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    outdir.chmod(0o555)
+    try:
+        (outdir / ".probe").touch()
+    except PermissionError:
+        pass
+    else:
+        (outdir / ".probe").unlink()
+        outdir.chmod(0o755)
+        pytest.skip("this identity writes into a mode-0555 directory (root)")
+    try:
+        yield outdir
+    finally:
+        outdir.chmod(0o755)
 
 
 def run_cli(tmp_path: Path, outdir: str, fmt: str = "json") -> int:
@@ -142,6 +172,68 @@ class TestCliOutdirIsNotADirectory:
             assert (real / name).is_file()
 
 
+def assert_refused_before_any_engine(
+    captured, fmt: str, outdir: Path, blocked: Path, left: list[str]
+) -> None:
+    """Exit already checked by the caller: the refusal is the envelope (or
+    the text diagnostic), it names ``blocked``, and ``outdir`` still holds
+    exactly ``left`` -- no unit directory, so no engine ever ran."""
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    if fmt == "json":
+        envelope = json.loads(captured.err)
+        assert envelope["schema_version"] == 1
+        assert envelope["error"]["command"] == "sim"
+        assert str(blocked) in envelope["error"]["message"]
+    else:
+        assert captured.err.startswith("klt sim: ")
+        assert str(blocked) in captured.err
+    assert sorted(path.name for path in outdir.iterdir()) == left
+
+
+class TestCliUnitDirectoryCannotBeCreated:
+    """Issue #10266: the top-level ``--outdir`` passes ``ensure_outdir`` when
+    it exists, so the failure used to escape at the per-unit ``os.makedirs``
+    as a ``PermissionError`` traceback. It is the same structured failure
+    now, and no engine starts."""
+
+    @pytest.mark.parametrize("fmt", ["json", "text"])
+    def test_readonly_outdir_is_a_sim_error(
+        self, tmp_path, capsys, readonly_outdir, fmt
+    ):
+        assert run_cli(tmp_path, str(readonly_outdir), fmt) == 1
+
+        assert_refused_before_any_engine(
+            capsys.readouterr(), fmt, readonly_outdir, readonly_outdir / "tt_27c", []
+        )
+
+    @pytest.mark.parametrize("fmt", ["json", "text"])
+    @pytest.mark.parametrize("kind", ["regular-file", "dangling-symlink"])
+    def test_unit_path_taken_by_a_non_directory_is_the_same_failure(
+        self, tmp_path, capsys, fmt, kind
+    ):
+        """A writable ``--outdir`` whose first unit's path cannot become a
+        directory: the run stops there, and what took the path is left as is."""
+        outdir = tmp_path / "out"
+        outdir.mkdir()
+        if kind == "regular-file":
+            blocked = outdir / "tt_27c"
+            blocked.write_text("not a directory\n", encoding="utf-8")
+        else:
+            blocked, target = dangling_symlink(outdir, "tt_27c")
+
+        assert run_cli(tmp_path, str(outdir), fmt) == 1
+
+        assert_refused_before_any_engine(
+            capsys.readouterr(), fmt, outdir, blocked, ["tt_27c"]
+        )
+        if kind == "regular-file":
+            assert blocked.read_text(encoding="utf-8") == "not a directory\n"
+        else:
+            assert blocked.is_symlink()
+            assert not target.exists()
+
+
 class TestRunSimOutdir:
     def test_dangling_symlink_raises_sim_error_keeping_the_mkdir_cause(self, tmp_path):
         link, target = dangling_symlink(tmp_path)
@@ -159,6 +251,61 @@ class TestRunSimOutdir:
         assert caught.value.code is None
         assert link.is_symlink()
         assert not target.exists()
+
+    @pytest.mark.parametrize("backend", ["local", "local-parallel"])
+    def test_readonly_outdir_names_the_unit_directory_and_keeps_the_cause(
+        self, tmp_path, readonly_outdir, backend
+    ):
+        """Both in-process dispatches (issue #10266): serial, and across the
+        unit pool, where the ``SimError`` must cross the thread boundary.
+        Exactly one unit's directory is named -- the first in request order
+        serially, whichever unit the pool observed failing first."""
+        request = deck_request(tmp_path)
+        write_request(tmp_path, request)
+
+        with pytest.raises(SimError, match="cannot create output directory") as caught:
+            sim.run_sim(
+                str(tmp_path / "request.json"),
+                backend=backend,
+                artifacts_dir=str(readonly_outdir),
+            )
+
+        unit_dirs = [str(readonly_outdir / deck["id"]) for deck in request["decks"]]
+        message = str(caught.value)
+        assert sum(unit_dir in message for unit_dir in unit_dirs) == 1
+        assert isinstance(caught.value.__cause__, PermissionError)
+        assert caught.value.code is None
+        assert list(readonly_outdir.iterdir()) == []
+
+    @pytest.mark.parametrize("kind", ["regular-file", "dangling-symlink"])
+    def test_unit_path_taken_by_a_non_directory_is_refused_before_any_engine(
+        self, tmp_path, kind
+    ):
+        outdir = tmp_path / "out"
+        outdir.mkdir()
+        if kind == "regular-file":
+            blocked = outdir / "tt_27c"
+            blocked.write_text("not a directory\n", encoding="utf-8")
+        else:
+            blocked, target = dangling_symlink(outdir, "tt_27c")
+        write_request(tmp_path, deck_request(tmp_path))
+
+        with pytest.raises(SimError, match="cannot create output directory") as caught:
+            sim.run_sim(
+                str(tmp_path / "request.json"),
+                backend="local",
+                artifacts_dir=str(outdir),
+            )
+
+        assert str(blocked) in str(caught.value)
+        assert "the path exists but is not a directory" in str(caught.value)
+        assert caught.value.__cause__.errno == errno.EEXIST
+        if kind == "regular-file":
+            assert blocked.read_text(encoding="utf-8") == "not a directory\n"
+        else:
+            assert blocked.is_symlink()
+            assert not target.exists()
+        assert [path.name for path in outdir.iterdir()] == ["tt_27c"]
 
 
 class TestEnsureOutdir:

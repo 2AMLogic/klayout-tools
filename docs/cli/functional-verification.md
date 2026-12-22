@@ -1065,6 +1065,15 @@ Icarus emits one diagnostic *per failing SDF entry*, so a real failure
 arrives in volume while a splice corrupts only the single line the
 interleaved flush landed in.
 
+The splice does not reach the reported `timingcheck` count (issue #10257).
+Ignoring the spliced line used to drop it from the benign count as well, and
+since every warning echoes the SDF's absolute path, whether a line was split
+followed the length of the run directory: the same project reported 299 or
+300 of 300 sections depending only on where it sat. `count` is now the
+number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads (see the
+class table below); the transcript's own warning count only raises it, and
+no `stdbuf` workaround is needed.
+
 **Known limitation, inherited from Icarus**: no setup/hold violation
 *reporting* on this path — it models delays only, so `$setuphold`-driven `X`
 propagation on a violated flop does not happen and this path is *less*
@@ -1589,10 +1598,11 @@ machine-readable instead of requiring a transcript hand-count:
 }
 ```
 
-`partial` is `false` and `dropped` is `{}` when the transcript scan finds
-no counted diagnostic and normalization removes no delay entries.
-These values describe observed diagnostics and deliberate
-pre-annotation drops, not proof that every delay and timing check applied.
+`partial` is `false` and `dropped` is `{}` when the SDF carries no
+`TIMINGCHECK` section, the transcript scan finds no other counted diagnostic
+and normalization removes no delay entries. These values describe the SDF's
+own timing checks, observed diagnostics and deliberate pre-annotation
+drops, not proof that every delay and timing check applied.
 Both keys are additive, alongside the existing `file`/`corner`/`annotated`;
 `entries` (issue #2364) is additive the same way, echoing the request's
 entry population — `"all"` or `"interconnect"` — so a stored report is
@@ -1614,7 +1624,7 @@ the run and identify the affected cell arcs in `arcs`.
 
 | Class | Source | Meaning |
 |---|---|---|
-| `timingcheck` | Transcript scan (issue #1102) | Icarus implements SDF delays but not SDF `TIMINGCHECK`; every `TIMINGCHECK` section in the SDF was dropped by the simulator. |
+| `timingcheck` | SDF text (issue #10257; a transcript count before, issue #1102) | Icarus implements SDF delays but not SDF `TIMINGCHECK`; every `TIMINGCHECK` section in the SDF was dropped by the simulator. `count` is the number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads: one section counts once however many `SETUP`/`HOLD`/`WIDTH` checks it holds, because Icarus warns once per section. The count comes from those files and not from the captured transcript, so it is the same whatever the absolute project and run paths are and however many seeds ran. The transcripts' own warning count only raises it. |
 | `zero_delay_alias_port_interconnect` | SDF-text normalization (issue #2285) | An `INTERCONNECT` entry whose destination is a top-level port bit the netlist drives through an `assign` alias, carrying zero delay at every corner, was removed before annotation because Icarus cannot insert an intermodpath across that join. |
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
 | `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |

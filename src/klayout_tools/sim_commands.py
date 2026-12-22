@@ -47,7 +47,7 @@ from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
 from ._jsonnum import is_number
-from .sim_errors import SimError, request_options
+from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
 
 #: Top-level request field and report ``mode`` of a command-list request.
 COMMANDS_FIELD = "commands"
@@ -494,7 +494,7 @@ def _failed_units_report(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        os.makedirs(unit_dir, exist_ok=True)
+        ensure_outdir(unit_dir)
         reports.append(
             _unit_report(
                 unit,
@@ -520,12 +520,12 @@ def _failed_units_report(
 
 def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
     """Run one unit's steps in a fresh ``unit_dir``: stop at the first
-    non-zero step; each step is bounded by the unit's ``timeout_s``."""
-    shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir)
+    non-zero step; each step is bounded by the unit's ``timeout_s``. Raises
+    ``SimError`` if the unit directory cannot be created."""
+    ensure_fresh_dir(unit_dir)
     for item in unit["inputs"]:
         dest = os.path.join(unit_dir, item["name"])
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        ensure_outdir(os.path.dirname(dest))
         shutil.copyfile(item["source"], dest)
     diagnostics: list[dict[str, str]] = []
     exit_code: int | None = 0
@@ -571,7 +571,7 @@ def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
 def _run_local(
     units: list[dict[str, Any]], *, backend: str, outdir: str, max_workers: int
 ) -> dict[str, Any]:
-    os.makedirs(outdir, exist_ok=True)
+    ensure_outdir(outdir)
 
     def run(unit: dict[str, Any]) -> dict[str, Any]:
         return run_command_unit(unit, unit_dir=os.path.join(outdir, unit["id"]))
@@ -686,12 +686,12 @@ def _install_units(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        shutil.rmtree(unit_dir, ignore_errors=True)
+        ensure_fresh_dir(unit_dir)
         source = os.path.join(collected, UNITS_OUTPUT_DIRNAME, unit["id"])
         diagnostics: list[dict[str, str]] = []
         exit_code: int | None = None
         if os.path.isdir(source):
-            shutil.copytree(source, unit_dir)
+            shutil.copytree(source, unit_dir, dirs_exist_ok=True)
             try:
                 with open(
                     os.path.join(unit_dir, EXIT_CODE_FILENAME), encoding="utf-8"
@@ -699,8 +699,6 @@ def _install_units(
                     exit_code = int(handle.read().strip())
             except (OSError, ValueError):
                 pass
-        else:
-            os.makedirs(unit_dir)
         if exit_code is None:
             diagnostics.append(
                 {
@@ -726,7 +724,7 @@ def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
     """Submit one batch job. After packaging, failures become failed units."""
-    os.makedirs(outdir, exist_ok=True)
+    ensure_outdir(outdir)
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s, for_launch=True

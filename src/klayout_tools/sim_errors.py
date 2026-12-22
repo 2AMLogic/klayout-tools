@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 
 
 class SimError(Exception):
@@ -71,3 +72,27 @@ def ensure_outdir(outdir: str) -> None:
             else exc.strerror or str(exc)
         )
         raise SimError(f"cannot create output directory {outdir!r}: {detail}") from exc
+
+
+def ensure_fresh_dir(path: str) -> None:
+    """Recreate ``path`` as an empty directory, or raise :class:`SimError`
+    naming it.
+
+    Whatever is at ``path`` is removed first, and that removal reports no
+    error of its own -- so anything still there afterwards is refused rather
+    than reused: an earlier run's directory (its results must never pass for
+    this run's), a file, a symbolic link. The creation itself is
+    :func:`ensure_outdir` (issue #10280).
+    """
+    shutil.rmtree(path, ignore_errors=True)
+    if os.path.lexists(path):
+        leftover = (
+            "an earlier directory could not be removed"
+            if os.path.isdir(path) and not os.path.islink(path)
+            else "a file or symbolic link is in its place"
+        )
+        raise SimError(
+            f"cannot create output directory {path!r}: {leftover} "
+            "(remove it or choose another output directory)"
+        )
+    ensure_outdir(path)
