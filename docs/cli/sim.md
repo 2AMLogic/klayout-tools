@@ -808,6 +808,10 @@ Consequences:
 - A derived `expr` reads the engine's stored vector, not the rounded text
   printed for an earlier `expr`: with default digits `vout` prints as
   `0.6666778`, yet `(vout - 0.6666778) * 1e9` evaluates to `-22.59...`, not `0`.
+  That holds for `expr` results only. A `.meas` card declared inside an
+  `analysis_steps[]` step is capped at seven significant digits both as
+  reported and as read through `<step>.<name>`; see
+  [Step-scoped `.meas` cards](#step-scoped-meas-cards-analysis_steps) below.
 - Defaults are unchanged: with no `ngspice_init`, formatting is whatever the
   installed ngspice defaults to.
 - For a bounded transient interval, use [windowed transient expression reductions](#windowed-transient-expression-reductions).
@@ -892,6 +896,51 @@ on a host whose `PATH` ngspice is older. The report does not record the
 requested or effective formatting digits (no precision field); that is
 deliberately deferred, since requested settings do not prove the effective
 ones for arbitrary netlists or ambient init files.
+
+#### Step-scoped `.meas` cards (`analysis_steps[]`)
+
+A `.meas` card declared inside an `analysis_steps[]` step runs as ngspice's
+control-scope `meas` command. That command prints its result line at
+`measureprec` digits, but it stores the result as a vector by first formatting
+it with C `%e` -- six decimals, seven significant digits -- and `klt sim`
+reports that stored vector. A `<step>.<name>` reference in a derived `expr`
+reads the same vector. So inside a step a card is capped at seven significant
+digits, both as reported and as read, whatever `measureprec`, `numdgt` or
+`NGSPICE_MEAS_PRECISION` is set to. The scalar `analysis` form is not affected:
+it reports the printed line. The report stays self-consistent -- a derived
+figure equals what the reported values give -- but it carries the card's
+rounding, up to `5e-7` of the card's value.
+
+Verified live on ngspice 42 and 47 with the divider above, `tran 1n 100n` and
+the card `.meas tran vavg AVG v(out) FROM=50n TO=100n`, isolated `HOME`:
+
+| Where the card runs | `measureprec=12` | Result line in the log | Reported value |
+|---|---|---|---|
+| scalar `analysis` | honoured on 47 | `6.666777774074e-01` | `0.6666777774074` |
+| `analysis_steps[]` step | honoured on 47 | `6.666777774074e-01` | `0.6666778` |
+
+On 42, which ignores `measureprec`, the line is `6.666778e-01` and both forms
+report `0.6666778`. Beside the card in the same step, `{"name": "vmean",
+"expr": "mean(v(out))"}` with `numdgt=12` reports `0.6666777774074`, and a
+derived `wave.vavg - wave.vmean` reports `2.26e-08` where the exact difference
+is `0`: the card's rounding, read back through its stored vector. Widening only
+the reported card value would not fix that -- it would leave the derived figure
+disagreeing with the reported values -- so the values are kept as they are.
+
+When a step result needs more than seven significant digits:
+
+- Declare it as a step-scoped `expr` with `numdgt` whenever the quantity is an
+  expression over the step's own sweep (`mean(v(out))`, `vecmax(v(out))`,
+  `vecmin(v(out))`, ...): its vector is the solver's double. These are not
+  the card reductions under another name: `mean()` is the unweighted mean of
+  the saved points, where a card's `AVG` is time-weighted.
+- A card-only form (a `FROM`/`TO` window, `FIND ... AT=`, `WHEN`,
+  `TRIG`/`TARG`) at more digits needs the scalar `analysis` form, which
+  reports the line: run that measurement as its own request with
+  `measureprec`. A scalar [`windowed`](#windowed-transient-expression-reductions)
+  reduction also expands to a `.meas` card and is refused inside a step.
+- Build a derived figure that has to resolve a small difference from `expr`
+  results, not from cards.
 
 ## Xyce engine
 
@@ -4002,7 +4051,7 @@ Submission prints the warning before upload and proceeds under either
 `enforce` or `warn`. The worker can then refuse an unsupported request after
 the instance launches.
 
-**Mandatory features (`transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645)).**
+**Mandatory features (`transition`, [#10206](https://github.com/2AMLogic/klayout-tools/issues/10206); `transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645)).**
 A runner that predates `measurements[].transfer` would drop the metric (and one
 that predates `stimulus` would simulate with the digital control lines
 undriven), so
@@ -6791,7 +6840,7 @@ conditions, so a large transient keeps only the signals you named resident
 klt always adds every `v(x)`/`i(x)` (and derivative forms such as `vdb(x)`,
 `vm(a,b)`) referenced by a declared measurement, so measurements stay
 correct. Covered (issue #5559): the `measurements[].spice` and
-`measurements[].expr` text, `crossings.signal`, `step_resolution.signal`,
+`measurements[].expr` text, `crossings.signal`, `transition.signal`, `step_resolution.signal`,
 the `settled` clock and `settled.mean.signal`/`settled.peak.signal`,
 `cycle_mean.signal` and `cycle_mean.align`, `energy.voltage` plus the
 implied `i(<energy.source>)`, `stress.a`/`stress.b` (bare node names, saved
@@ -8461,7 +8510,7 @@ again. Only `v(...)` references are quoted (derivative suffixes such as
 diagnostics and the report all keep your spelling. The same holds for the
 sibling forms that dump a request-supplied signal through a `let` (issue
 [#9243](https://github.com/2AMLogic/klayout-tools/issues/9243)):
-`step_resolution.signal`, the `settled` clock and `settled.mean.signal` /
+`step_resolution.signal`, `transition.signal`, the `settled` clock and `settled.mean.signal` /
 `settled.peak.signal`, `cycle_mean.signal` / `cycle_mean.align` and
 `eye.signal` all quote the same way on their `let`, and all keep your
 spelling everywhere else.
@@ -9343,6 +9392,75 @@ measurement, replacing a hand-built chain of ~40 `expr` entries (a windowed
   (release segment `0.9.3`). The worker preflight exercises its installed CLI
   on a small request to distinguish development builds.
 - **Out of scope.** RJ/DJ jitter decomposition and bathtub curves.
+
+## Transition time between measured levels (`measurements[].transition`)
+
+Measure how long a signal takes to travel between two fractions of its own swing.
+Each corner measures the levels before and after the edge, so changes in supply
+voltage or loading also change the thresholds. This example grades a 10–90% rise
+time against a 3 µs limit.
+
+```json
+{"analysis": {"kind": "tran", "args": "10n 45u"},
+ "measurements": [{
+   "name": "t_rise_out", "unit": "s", "limits": {"max": 3e-6},
+   "transition": {
+     "signal": "v(out)", "edge": "rise", "from": "9u", "to": "40u",
+     "start_level": {"from": "5u", "to": "9u"},
+     "end_level": {"from": "40u", "to": "45u"}
+   }
+ }]}
+```
+
+- `signal` is a single-line ngspice vector expression such as `v(outp) - v(outn)`.
+  Set `edge` to `"rise"` or `"fall"`. All three windows require `from < to`
+  in seconds or SPICE time literals. The start-level window must precede the
+  edge window, and the end-level window must follow it. Adjacent windows may
+  share an endpoint.
+- Each level is the trapezoidal time average over its window, with linear
+  interpolation at the endpoints. The excursion is the maximum minus the
+  minimum over that same interval. Optional `level_tol` is a finite nonnegative
+  number, default `0.01`. Each excursion may be at most `level_tol × |end − start|`.
+- Optional `fractions` defaults to `[0.1, 0.9]` and requires two numbers
+  satisfying `0 < first < second < 1`. The threshold for each fraction `f` is
+  `start + f × (end − start)`. Each threshold must have exactly one crossing
+  inside the inclusive edge window, in the requested direction. Its time is
+  linearly interpolated between bracketing samples. A sample exactly on the
+  threshold counts on the segment arriving at it.
+- The scalar `value` is the second crossing time minus the first, in seconds,
+  positive for either direction. The ordinary scalar grading rules apply.
+  The additive `transition` object records `start_level`, `end_level`,
+  `start_excursion`, `end_excursion`, and two arrays in fraction order,
+  `thresholds` (in signal units) and `crossing_times` (in seconds).
+
+For example, a linear fall from 1 V to 0 V over 10 ns starting at 10 ns gives
+this measurement with the default fractions and a 10 ns maximum limit:
+
+```json
+{"name":"t_fall","unit":"s","value":8e-9,"status":"pass","margin":2e-9,
+ "transition":{"start_level":1,"end_level":0,"start_excursion":0,"end_excursion":0,
+               "thresholds":[0.9,0.1],"crossing_times":[11e-9,19e-9]}}
+```
+
+A failed measurement has `status: "error"`, `value: null` and a `measurement`
+diagnostic beginning with one of these tokens.
+
+| Diagnostic token | Cause |
+|---|---|
+| `[transition_vector_missing]` | The signal did not resolve, its rawfile could not be read, or a required sample is invalid. |
+| `[transition_window_outside]` | The saved time span does not cover a requested window. |
+| `[transition_level_unsettled]` | A level window's excursion exceeds the allowed fraction of the swing. |
+| `[transition_no_swing]` | The levels are equal, their difference is unusable, or their order disagrees with the requested edge. |
+| `[transition_threshold_not_reached]` | A threshold has no crossing in the edge window. |
+| `[transition_threshold_ambiguous]` | A threshold has multiple crossings counting both directions, its crossing is against the requested edge, or the second crossing does not follow the first. |
+
+Validation, including `--dry-run`, requires a single ngspice transient analysis.
+Unknown keys, malformed requests, another form in the same entry, `optional: true`,
+`engine: "xyce"` and `analysis_steps[]` are refused before a corner starts.
+Local, remote and batch runs reduce the corner's ASCII signal rawfile in Python.
+Successful extraction removes that intermediate file. Remote and batch require
+runner feature `transition` at release segment **0.10.11** or later. The worker
+also dry-runs a small request to check its installed parser.
 
 ## Edge-window step report (`measurements[].step_resolution`)
 
@@ -10316,8 +10434,12 @@ Each part guards against a plausible but wrongly paired number:
   Step failure is read from these markers, not guessed from measurements.
 - **Plot-qualified references.** A step-qualified reference
   (`light.vout`) becomes ngspice's own plot-qualified vector
-  (`{$klt_plot_0}.vout`), so it always reads that step's solve at full
-  double precision, not a printed and rounded copy.
+  (`{$klt_plot_0}.vout`), so it always reads that step's own solve, never a
+  printed and rounded copy of an `expr` result. The one exception is a
+  step-scoped `.meas` card: ngspice stores the `meas` result as a seven
+  significant digit vector, so a reference to a card reads that rounding
+  ([Measurement output precision](#measurement-output-precision-measureprec--numdgt),
+  [Step-scoped `.meas` cards](#step-scoped-meas-cards-analysis_steps)).
 - **Unique log keys.** Each step result is copied to `<step>__<name>`, so two
   steps that both measure `vout` are harvested separately.
 - **Derived expressions run last**, in a fresh empty plot. A bare node
