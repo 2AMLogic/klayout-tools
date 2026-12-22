@@ -1,0 +1,14 @@
+Write a copy of a GDSII or OASIS layout with its database unit rewritten to
+--dbu while preserving the hierarchy and cell names. The target unit must be a
+whole multiple of the source unit. During coarsening, stored values and cell-
+local shape outlines must fit the target grid. The output is updated only
+after a successful write. See docs/cli/rescale.md.
+
+positional arguments:
+  file path to a GDSII or OASIS layout file
+
+options:
+  -h, --help show this help message and exit
+  --dbu UM target database unit in micrometres, e.g. 0.001; a whole multiple of the stream's own unit, coarser or equal to it
+  -o, --output OUTPUT output path for the copy; must differ from the input
+  --format {text,json} output format (default: text)
