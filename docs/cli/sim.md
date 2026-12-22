@@ -8555,7 +8555,11 @@ must be an object. Its `min` and `max` fields are each optional and take
 either a number or a supply-relative object such as
 `{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
 `limits`, `min`, or `max`. String and boolean bounds are also invalid
-(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+(use `3e-6` for `"3u"`). A numeric bound must also be finite: the `NaN`,
+`Infinity` and `-Infinity` literals are not standard JSON but the request
+loader accepts them, and a `NaN` bound would grade every value `pass`. They
+are refused like a string bound, as is an integer too large to convert to a
+float. Validation runs before any corner starts, including
 under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
 the measurement, the field and the value.
 
@@ -13726,7 +13730,9 @@ see [`eval.md`](eval.md)'s `gates[].exit_code` row.
 
 Both declarations are **validated up front**, before the first corner is
 dispatched: each must be an object declaring at least one of `min`/`max`,
-each bound must be a number (a JSON boolean is rejected), and `min <= max`.
+each bound must be a finite number (a JSON boolean and the `NaN`, `Infinity`
+and `-Infinity` literals are rejected, as is an integer too large to convert
+to a float), and `min <= max`.
 Unlike `limits` — which is read defensively and silently scores a typo'd key
 as no bound at all (see "`coverage`" below) — a malformed plausibility bound
 fails the whole request with exit `1`. A bound exists specifically to
