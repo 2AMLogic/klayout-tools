@@ -101,6 +101,9 @@ def run_put(args: argparse.Namespace) -> int:
     names = _put_entry_names(args)
     if isinstance(names, str):
         return emit_error("artifact put", names, args.format, exit_code=2)
+    if args.keep_existing_producer and not args.manifest:
+        problem = "--keep-existing-producer applies to --manifest only"
+        return emit_error("artifact put", problem, args.format, exit_code=2)
     try:
         client = store.resolve_broker(args.broker)
         repo = store.resolve_repo(args.repo)
@@ -122,19 +125,28 @@ def run_put(args: argparse.Namespace) -> int:
             )
             for path, name in zip(args.files, names, strict=True)
         ]
+        entries = [r["entry"] for r in results]
+        merge = None
         if args.manifest:
-            store.add_entries(args.manifest, [r["entry"] for r in results])
+            merged = store.add_entries(
+                args.manifest, entries, keep_existing=args.keep_existing_producer
+            )
+            # Report the entries as the manifest now holds them: one the merge
+            # kept (--keep-existing-producer) is the stored entry, not this run's.
+            entries = merged["entries"]
+            merge = {"appended": merged["appended"], "restamped": merged["restamped"]}
     except store.ArtifactError as exc:
         return _error("put", exc, args.format)
     payload = {
         "schema_version": 1,
         "status": "stored",
         "manifest": args.manifest,
-        "entries": [r["entry"] for r in results],
+        "entries": entries,
         "objects": [
             {"sha256": r["entry"]["sha256"], "key": r["key"], "uploaded": r["uploaded"]}
             for r in results
         ],
+        "merge": merge,
     }
     emit_success(payload, args.format, _print_put_text)
     return 0
@@ -144,8 +156,12 @@ def _print_put_text(payload: dict[str, Any]) -> None:
     for entry, obj in zip(payload["entries"], payload["objects"], strict=True):
         verb = "stored " if obj["uploaded"] else "present"
         print(f"{verb} {entry['sha256']}  {entry['size']:>12}  {entry.get('name', '')}")
-    if payload["manifest"]:
-        print(f"manifest: {payload['manifest']}")
+    merge = payload["merge"]
+    if merge is not None:
+        print(
+            f"manifest: {payload['manifest']} ({merge['appended']} appended, "
+            f"{merge['restamped']} re-stamped)"
+        )
 
 
 def _is_bare_sha256(ref: str) -> bool:
