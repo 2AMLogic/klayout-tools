@@ -1007,6 +1007,60 @@ it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
 the other families draw no pads and are byte-for-byte unchanged.
 
+**Migration: `TAP_PAD<k>` and custom routing clients (issue #10315).**
+`TAP_PAD<k>` is a *reporting* addition (klt `v0.8.0`, issue #4143): the
+generator drew these pads before (issue #3648) without reporting them, and
+the pad geometry did not change when the ports appeared. Each entry is a
+body-tap **obstacle**, never a signal pin and never a place a route may
+pass through: `x_um`/`y_um` is the pad centre and `width_um` its side on
+the local-metal layer -- exactly the pad's own Metal1 (`34/0`) connected
+component. A client that found the taps by inference instead ("every Metal1
+connected component of the cell that contains no reported port is a tap
+pad", e.g. `klt components` minus the `ports[]` points) silently loses its
+obstacle set once the ports are reported: each pad's component now contains
+a port, so it is treated as claimed and dropped. The failure is a short,
+not an open -- a route that crosses a tap pad lands on the cell's own
+substrate/well tie, so `klt extract` joins that signal net onto the supply
+rail's net (`merged_net_labels[]` names the group, e.g.
+`GND_DRV|x2_n4|x3_lockout`, `pin_count` drops below the label count, and
+`klt lvs` splits `layout_only_pins`/`reference_only_pins` on the same
+names). Migrate in either of two ways.
+
+*Use the entries directly.* The `TAP_PAD<k>` ports are the obstacle set; no
+`klt components` pass is needed:
+
+```python
+def tap_pad_boxes(report):
+    """Cell-local (x0, y0, x1, y1) of every body-tap pad the cell draws."""
+    pads = []
+    for port in report.get("ports", []):
+        if not port["name"].startswith("TAP_PAD"):
+            continue
+        half = port["width_um"] / 2.0
+        pads.append((port["x_um"] - half, port["y_um"] - half,
+                     port["x_um"] + half, port["y_um"] + half))
+    return pads
+```
+
+*Keeping the inference: classify signal ports separately.* Exclude the
+`TAP_PAD` prefix from the port points that claim a component, so an explicit
+tap-pad entry no longer removes its own pad from the obstacle set. This form
+also reads a report from before `v0.8.0` (no `TAP_PAD<k>` entries) exactly
+as the old code did:
+
+```python
+signal_ports = [(p["x_um"], p["y_um"]) for p in report.get("ports", [])
+                if not p["name"].startswith("TAP_PAD")]
+```
+
+Either way, check the migrated client with `klt extract` on its output:
+`pin_count` equals the number of labelled nets, `merged_net_labels` is
+`[]`, and no `* pin` line carries a `|`. `diff_pair` reports the same
+ports on `gf180mcu`, so the same two forms apply to it. (`klt
+layout-plan execute` needs none of this: it binds a group's bulk net to its
+own first `TAP_PAD<k>` pad itself -- see
+[`layout-plan-execute.md`](layout-plan-execute.md).)
+
 **Below `UNIT_MIN_W_UM`: `dogbone_terminals` (issue #4851).** Set
 `"dogbone_terminals": true` to let `w_um` drop below `0.42` µm down to the
 resolved PDK's own active min width (sg13g2 `activ.width.1`: 0.15 µm; smaller
