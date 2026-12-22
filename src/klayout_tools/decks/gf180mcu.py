@@ -100,8 +100,8 @@ which is also where the ``_LV``/``_MV`` rule-id suffixes come from. Their
 ``provenance`` therefore cites ``comp.drc`` rather than the DRM CSV the
 other ``DF.*``-family entries cite.
 
-Their **end-of-line** companions (``CO.6a``/``CO.6b``, ``Vn.3c``/``Vn.3d``,
-``Vn.4b``/``Vn.4c``) are deliberately **not** transcribed (disclosed in
+Their **end-of-line** companions (``CO.6a``/``CO.6b``, ``Vn.3c``/``Vn.4b``)
+are deliberately **not** transcribed (disclosed in
 ``coverage.unmodeled_rules``, issue #3968): each conditions a
 0.06um margin on a narrow-metal (< 0.34um) end-of-line predicate, expressed
 in the PDK deck via ``first_edges``/``second_edges``/``extended_in``
@@ -111,6 +111,11 @@ the same class of gap as sky130's untranscribed holes-area rules
 (``m1.7``/``m2.7``/``m3.7``/``m4.7``/``m5.7``), and left for a follow-on
 that extends the vocabulary rather than approximated with a wrong
 threshold.
+
+``Vn.3d``/``Vn.4c`` are **not** end-of-line rules: the conditional via side
+overlap (under 0.04um on one side puts 0.06um on the adjacent sides, at any
+metal width) is transcribed as eight ``check="via_side_overlap"`` rules
+since issue #10348 (:mod:`.gf180mcu_via_side_overlap`).
 
 Provenance note (why this deck isn't transcribed from a ``.lydrc`` script
 the way ``sky130.py`` was): the companion KLayout-runnable DRC deck lives in
@@ -539,15 +544,23 @@ from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
     _gf180mcu_lvs_provenance,
 )
+from .gf180mcu_metal import metal_rules
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_sab import sab_rules
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES, UNMODELED_NATIVE_RULES
 from .gf180mcu_unsalicided_resistors import UNSALICIDED_RESISTORS
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
+from .gf180mcu_via_side_overlap import via_side_overlap_rules
 
 # Sibling modules whose bytes join this deck's `provenance.deck.content_hash`
 # (`_deck_hash.py`); a module that contributes `DECK` rules must be listed.
-DRC_RULE_SOURCES = ("gf180mcu_diodes", "gf180mcu_sab", "gf180mcu_unsalicided_resistors")
+DRC_RULE_SOURCES = (
+    "gf180mcu_diodes",
+    "gf180mcu_metal",
+    "gf180mcu_sab",
+    "gf180mcu_unsalicided_resistors",
+    "gf180mcu_via_side_overlap",
+)
 
 # `RuleProvenance.source_repo`/`.commit` shared by every gf180mcu width/space
 # rule's provenance below (issue #747, piloted on this deck's 26 width/space
@@ -677,34 +690,6 @@ def _tap_distance_spec(
         dualgate=(55, 0),
         v5_xtor=(112, 1),
     )
-
-
-def _routing_metal_rules() -> list[DrcRule]:
-    # DRM 7.13 Metaln gives the same minimum for width (Mn.1) and spacing (Mn.2a).
-    scope = "7.13 Metaln"
-    metals = (
-        ("metal1", 34, 230),
-        ("metal2", 36, 280),
-        ("metal3", 42, 280),
-        ("metal4", 46, 280),
-        ("metal5", 81, 280),
-    )
-    return [
-        DrcRule(
-            id=f"{metal}.{check}.1",
-            description=f"minimum {metal} {measurement}",
-            layer=(gds_layer, 0),
-            check=check,
-            threshold_dbu=threshold_dbu,
-            scope=scope,
-            provenance=_gf180mcu_provenance(scope, rule_id),
-        )
-        for metal, gds_layer, threshold_dbu in metals
-        for check, measurement, rule_id in (
-            ("width", "width", "Mn.1"),
-            ("space", "spacing", "Mn.2a"),
-        )
-    ]
 
 
 # D1 and D3 from the module's known approximations, disclosed per checked rule.
@@ -1053,8 +1038,8 @@ DECK: list[DrcRule] = [
         # -> 0.01um. Re-derived from `rule_decks/via1.drc`, whose V1.4a is
         # `via1.enclosed(metal2, 0.01.um, euclidian) OR via1.not(metal2)` --
         # exactly the pair of conditions our "enclosing" check reports.
-        # The end-of-line companions "V1.4b"/"V1.4c" are not modeled (see
-        # the module docstring's end-of-line coverage note).
+        # "V1.4b" (end-of-line) is not modeled -- see the module docstring's
+        # end-of-line note; "V1.4c" is `metal2.via_side_overlap.via1.1` (#10348).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V1.4a"),
     ),
     DrcRule(
@@ -1222,7 +1207,8 @@ DECK: list[DrcRule] = [
         # (Metal5 as the conductor above Via4).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.4a"),
     ),
-    *_routing_metal_rules(),
+    *via_side_overlap_rules(_gf180mcu_klayout_deck_provenance),  # Vn.3d/Vn.4c
+    *metal_rules(_gf180mcu_provenance),
     DrcRule(
         id="metaltop.width.1",
         description="minimum metaltop width (standard 6K angstrom thickness)",
@@ -2389,10 +2375,11 @@ _MT_MSLOT_UNMODELED_RULES: tuple[str, ...] = (
 #: Metal1-5 wide-metal spacing and the narrow-line end-of-line companions this
 #: deck does not transcribe (issue #3968). `Mn.2b` ("space to wide Metaln",
 #: length and width > 10um) needs a wide-metal predicate and `CO.6a`/`CO.6b`,
-#: `Vn.3c`/`Vn.3d`, `Vn.4b`/`Vn.4c` an end-of-line (narrow metal < 0.34um)
-#: predicate, neither of which `DrcRule`'s vocabulary can express. Ids are the
-#: native runset's (`M1.2b`...`M5.2b`; via ids are stack-keyed, so no `V5.*`
-#: for this fixed 5LM stack). Remove an id here when its rule is added.
+#: `Vn.3c`/`Vn.4b` an end-of-line (narrow metal < 0.34um) predicate, neither
+#: of which `DrcRule`'s vocabulary can express; `Vn.3d`/`Vn.4c` are not
+#: end-of-line rules and are transcribed (#10348). Ids are the native runset's
+#: (`M1.2b`...`M5.2b`; via ids are stack-keyed, so no `V5.*` for this 5LM stack).
+#: Remove an id here when its rule is added.
 _METAL_EOL_UNMODELED_RULES: tuple[str, ...] = (
     "CO.6a",
     "CO.6b",
@@ -2401,7 +2388,7 @@ _METAL_EOL_UNMODELED_RULES: tuple[str, ...] = (
     "M3.2b",
     "M4.2b",
     "M5.2b",
-    *(f"V{n}.{rule}" for n in (1, 2, 3, 4) for rule in ("3c", "3d", "4b", "4c")),
+    *(f"V{n}.{rule}" for n in (1, 2, 3, 4) for rule in ("3c", "4b")),
 )
 
 # (layer, datatype) -> upstream layer name, from gf180mcu.lyp's layer-map

@@ -88,16 +88,20 @@ verticals and the `ny` trunk. **Every routing coordinate is hand-chosen** (see
 All three on one backend, curated gf180mcu deck, in-process `klayout.db`, no
 standalone KLayout and no PDK install:
 
-- **`klt drc` curated deck: `clean`, 0 violations**, 43 rules checked, 71
+- **`klt drc` curated deck: `clean`, 0 violations**, 45 rules checked, 91
   inapplicable to the geometry. This is **not** full coverage: the report's
-  `coverage.unmodeled_rules` lists 744 rules the deck does not transcribe
+  `coverage.unmodeled_rules` lists 736 rules the deck does not transcribe
   (gf180mcu `DF.*_MV`, `MT.2b`/`MT.3`/`MT.4`, `MT30.*`, `MSLOT<n>.*`, the
   `DF.*_LV` remainder, antenna, dummy fill and density rules, …). Since
   #10165 that list names every id the PDK's own runset emits on the 5LM
   stack that no curated rule transcribes, including the wide-metal and
   narrow-line end-of-line classes (#3968). Poly-to-contact spacing
   (`CO.7`/`CO.8`) is in the list: the 0.15 µm gap is by construction, not
-  checked.
+  checked. The conditional via side overlap `V1.3d`/`V1.4c` is transcribed
+  since issue #10348; the foundry runset reported it at 20 of this layout's
+  via1 landings (a 0.30 µm Metal1 pad and Metal2 ending 0.01 µm past the
+  0.26 µm via), so a pad is now 0.34 µm and Metal2 runs 0.19 µm beyond a
+  via1's centre, and the runset reports none.
 - **`klt extract`**: 14 devices (7 nfet, 7 pfet), 13 nets, 8 pins.
 - **`klt lvs`** (`klayout` engine) against `row_mix_gf180.sp`: `match`. The one
   warning is a `bjt` device class with no devices on either side.
