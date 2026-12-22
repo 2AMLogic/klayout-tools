@@ -2950,10 +2950,8 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
     script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
 - **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
   later run in the same `DIR` overwrites same-named scripts and metrics while
-  every invocation keeps its own log directory. Two requests whose DEFs share
-  a file name generate the same script names, which is safe one after
-  another; started together, the second is refused instead of overwriting the
-  first's files — see
+  every invocation keeps its own log directory. Concurrent runs need
+  separate scratch directories. See
   [Output-directory ownership](#output-directory-ownership).
 - **Containerized `openroad`.** `openroad` reads its script from `DIR` and
   writes its metrics there. The documented wrapper
@@ -2966,7 +2964,6 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
 
 Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
-Additive: no response field and no `schema_version` changes.
 
 ## Retained OpenROAD logs
 
@@ -3126,21 +3123,28 @@ directory — `.klt/sta/` next to the request, or `DIR` with
 [`--work-dir`](#scratch-directory---work-dir-issue-10184) — for the whole
 run: every session of a `corners[]` request, and `--check <report> --rerun`.
 Ownership is taken before the directory is created. A second run on the same
-directory (any relative or symlink alias of it) — or on an ancestor or
-descendant of it — fails immediately with error code `outdir_locked`: exit
-`1`, empty stdout, the standard error envelope on stderr, and nothing under
-the directory modified. Two requests whose DEFs share a file name therefore
-cannot run at once in one directory, and neither can two runs of the same
-request: wait for the first to finish, or give each its own `DIR`.
+directory (including relative and symlink aliases) or on an ancestor or
+descendant fails immediately with error code `outdir_locked`. It exits `1`
+with empty stdout, reports the error on stderr (in the standard error envelope
+with `--format json`), and leaves the scratch directory untouched.
+This also affects requests for different DEFs that previously ran safely in
+parallel in one directory. To run in parallel, give each invocation a separate,
+non-overlapping `--work-dir DIR` (for example, sibling directories). To reuse
+one directory, wait for the first run to finish.
 
 Without that ownership each session executed whichever bytes were on disk
 when it started — the other request's script, or a splice of both — and a
 run could report another request's constraints under `status: "ok"`.
 `outdir_lock_unavailable` (same exit/streams) means locking itself is not
-possible here. A killed or crashed run releases ownership automatically; a
-leftover owner record never blocks the next run. Runs made one after another
-keep the file names and report paths documented above, so `--check --rerun`
-of a report committed from the default layout still reads `match`. A later
+possible here. A killed or crashed run releases ownership automatically, and
+a leftover owner record never blocks the next run. If `klt sta` is killed with
+`SIGKILL`, its OpenROAD process or container can keep writing to the scratch
+directory after ownership is released. Wait for the engine to exit before
+reusing the directory.
+
+Runs made one after another keep the file names and report paths documented
+above, so `--check --rerun` of a report committed from the default layout
+still reads `match`. A later
 run still overwrites same-named scripts and metrics, so the `sta_*.tcl` on
 disk is the latest run's; a report's `engine_log.script_sha256` records the
 script that run executed. Full policy, library exceptions and platform
