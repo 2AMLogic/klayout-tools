@@ -269,7 +269,7 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import sdf_time_unit as _sdf_unit
-from ._jsonnum import is_finite_number, is_number
+from ._jsonnum import is_finite_number
 from ._openroad_engine import (
     OpenRoadResult,
     container_runtime_hint,
@@ -1879,7 +1879,7 @@ def _validate_constraints(
         clock_period_ns = validate_period(  # values reach create_clock -period
             clock_period_ns, "request.constraints", "clock_period_ns"
         )
-    elif not is_number(clock_period_ns) or clock_period_ns <= 0:
+    elif not is_finite_number(clock_period_ns) or clock_period_ns <= 0:
         raise PostRouteStaError(
             "request.constraints.clock_period_ns must be a positive number"
         )

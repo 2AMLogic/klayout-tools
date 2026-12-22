@@ -2350,9 +2350,10 @@ stability statement, concrete precedents, and drift-detection guidance, and
     this note — not a reason to add it speculatively today.
   - `aux_content_hash` (issue #9665, `klt equiv` only) — present **only**
     when a side of the request declares an input file besides `sources`
-    (a side's `liberty`, `liberty_fallback`, `blackbox_verilog` or
-    `blackbox_liberty`), and absent otherwise, so a request
-    without one keeps a byte-identical block. A `sha256:`-prefixed digest of
+    (a side's `liberty` — its own, or the file the top-level `pdk`
+    selector resolved for it, issue #10194 — its `liberty_fallback`,
+    `blackbox_verilog` or `blackbox_liberty`), and absent otherwise, so a
+    request without one keeps a byte-identical block. A `sha256:`-prefixed digest of
     those files, built the way `content_hash` is built for sources — a
     single file's own hash, several files' combined order-independent one —
     over content and never paths, so a remote-run envelope verifies from a
@@ -2868,6 +2869,7 @@ its handle in an ordinary checkout.
 | Command | Field(s) | `SCHEMA_VERSION` | Originating issue |
 |---|---|---|---|
 | `synthesize` | `partial.netlist_path`, `partial.stats_path`, `netlist_path`, `script_path`, `run_script_path`, `restructuring.restructured_netlist_path`, `arithmetic.candidates[].measured.{netlist_path,script_path}` | 2 | #1844 |
+| `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed) | 2 | #10226 |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
 | `size` | `models_lib` | 2 | #1274 |
@@ -3176,15 +3178,29 @@ All eight share one contract:
   echo that names no path (`scope: "external"`/`"absent"`, or no field) and
   on a path that resolves to an existing file. An explicit input override
   (`klt drc <file> --check`, `klt lvs --layout`/`--reference`) still wins and
-  is the path diagnosed when *it* is missing. `hint` is `null` unless the
-  input sits beside the report. When set, it always names the report's
-  directory to run `--check` from, and adds an "or pass …" clause only
-  where the verb has an override: `lvs`'s layout and reference and `drc`'s
-  input. `lvs`'s runset-deck line (`--deck-file` is refused with `--check`)
-  and both `erc --check` lines (`--check` is mutually exclusive with ERC's
-  positional inputs) have none, so their hints name only the report's
-  directory. `klt drc --check`'s other echoed-path line,
-  `provenance.waivers.content_hash`, and `klt erc --check`'s deck line carry
+  is the path diagnosed when *it* is missing. With the input beside the
+  report, `hint` names the report's directory to run `--check` from, and
+  adds an "or pass …" clause only where the verb has an override: `lvs`'s
+  layout and reference and `drc`'s input. `lvs`'s runset-deck line
+  (`--deck-file` is refused with `--check`) and both `erc --check` lines
+  (`--check` is mutually exclusive with ERC's positional inputs) have none,
+  so their remedies name only the report's directory. The remedy is followed
+  by both roots (#10218): the current working directory a plain path was
+  resolved against, and the report's checkout root that a repo-scoped echo
+  uses (or an explanation naming the report directory if no checkout
+  contains it). A plain relative path missing everywhere gets that
+  explanation alone. A repo-scoped echo whose report sits outside every
+  checkout resolves to no
+  path at all and is diagnosed from what it recorded: `resolved` is the
+  recorded path, `resolved_against` is `null`, and the hint says to run
+  `--check` on a report kept inside the checkout. `hint` is `null` for an
+  absolute path that is not beside the report, for a `$PDK_ROOT/` token no
+  root could place, and for a repo-scoped echo whose checkout exists but
+  does not hold the recorded file: that file is looked for under the
+  checkout as an absolute path, which both `path` and `resolved` then carry
+  (`resolved_against` is `null`). `klt drc --check`'s other
+  echoed-path line, `provenance.waivers.content_hash`, and `klt erc
+  --check`'s deck line carry
   no such block (they are not routed through the same resolution; the deck
   line resolves packaged decks by name, and DRC's deck line has its own
   `deck_not_found` block). Additive by the envelope

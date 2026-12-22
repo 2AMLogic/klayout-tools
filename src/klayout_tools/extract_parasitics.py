@@ -1244,11 +1244,11 @@ def _detect_dead_metal(
     ``routing_layers`` is one ``(role, (layer, datatype), region, index)``
     tuple per registered ``metals``/``vias`` level: ``region`` is the exact
     :class:`kdb.Region` handed to ``LayoutToNetlist.register`` (so black-box
-    masking and the MiM top-via exclusion are already applied to it) and
-    ``index`` is that call's returned layer index. For each level, the union
-    of ``polygons_of_net(net, index)`` over every surviving net is what the
-    extraction *did* account for; whatever is left after subtracting it is
-    geometry no ``nets[]`` entry mentions.
+    masking, the MiM top-via exclusion and an inductor's winding-via cut are
+    already applied to it) and ``index`` is that call's returned layer index.
+    For each level, the union of ``polygons_of_net(net, index)`` over every
+    surviving net is what the extraction *did* account for; whatever is left
+    after subtracting it is geometry no ``nets[]`` entry mentions.
 
     **Electrical contact, not projection.** The netted union comes from the
     extracted connectivity graph, which joins two metal levels only through a

@@ -24,6 +24,9 @@ warns, never touches the network -- which is what makes
 :func:`_validate_batch_request_knobs` safe to call twice: once on the dry
 run, before the host-dependent resolution, and again inside
 :mod:`klayout_tools.sim_batch.resolve_batch_config`.
+:func:`dry_run_batch_fields` echoes what the dry run resolved -- the
+purchase model (:func:`_resolve_capacity`, issue #10198) and an explicit
+launch limit -- as a report's ``batch`` object.
 
 This module does not import :mod:`klayout_tools.sim_batch` at runtime
 (only for typing), so :mod:`klayout_tools.sim_batch` can import it freely.
@@ -177,6 +180,47 @@ def _resolve_max_launch_attempts(batch_spec: dict[str, Any]) -> int | None:
             code="batch_launch_attempts_invalid",
         )
     return value
+
+
+#: The fleet's two purchase models (``job.json``'s ``capacity``, 2am#7149):
+#: ``spot`` is the default -- cheap, and reclaimable -- and ``on-demand`` runs
+#: the same profile on capacity Spot cannot reclaim, priced from
+#: ``BATCH_ONDEMAND_RATES`` and outside the Spot vCPU budget (issue #10198).
+BATCH_CAPACITIES = ("spot", "on-demand")
+DEFAULT_BATCH_CAPACITY = "spot"
+
+#: Machine-readable ``error.code`` of a ``request.batch.capacity`` that is
+#: not one of :data:`BATCH_CAPACITIES`.
+BATCH_CAPACITY_CODE = "batch_capacity_invalid"
+
+
+def _resolve_capacity(batch_spec: dict[str, Any]) -> str:
+    """``request.batch.capacity`` (issue #10198): ``"spot"`` (the default) or
+    ``"on-demand"``, else :class:`~klayout_tools.sim.SimError` before any S3
+    write. An omitted key is Spot; a present key must be one of the two exact
+    strings, so ``None``, a number, a bool or a container is refused rather
+    than read as the default."""
+    value = batch_spec.get("capacity", DEFAULT_BATCH_CAPACITY)
+    if not isinstance(value, str) or value not in BATCH_CAPACITIES:
+        raise SimError(
+            "request.batch.capacity must be one of "
+            f"{', '.join(BATCH_CAPACITIES)} (got {value!r})",
+            code=BATCH_CAPACITY_CODE,
+        )
+    return value
+
+
+def dry_run_batch_fields(batch_spec: dict[str, Any]) -> dict[str, Any]:
+    """The ``batch`` object of a ``klt sim --dry-run`` report: the resolved
+    capacity (issue #10198) and an explicit launch limit, resolved from the
+    request alone so a host without fleet configuration reports what the
+    submit would stage. The knobs were validated already, by
+    :func:`_validate_batch_request_knobs` or ``resolve_batch_config``."""
+    fields: dict[str, Any] = {"capacity": _resolve_capacity(batch_spec)}
+    limit = _resolve_max_launch_attempts(batch_spec)
+    if limit is not None:
+        fields["max_launch_attempts"] = limit
+    return fields
 
 
 def _resolve_max_concurrent_jobs(batch_spec: dict[str, Any]) -> int | None:
@@ -341,6 +385,7 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     (issue #6646).
     """
     _resolve_max_launch_attempts(batch_spec)
+    _resolve_capacity(batch_spec)
     resolve_capacity_wait_s(batch_spec)
     _resolve_runner_version_check(batch_spec)
     _resolve_image_profile(batch_spec)

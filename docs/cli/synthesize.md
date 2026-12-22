@@ -12,6 +12,7 @@ klt synthesize <request> [--pdk VARIANT] [--pdk-root ROOT] \
     [--equiv-engine yosys|yosys-sequential] \
     [--yosys-timeout-s SECONDS] \
     [--restructure-timing] [--restructure-max-iterations N] \
+    [--order-sensitivity N] [--seed S] \
     [--format text|json]
 ```
 
@@ -68,6 +69,20 @@ flag line carries cleanly — not positional RTL file args.
   `--restructure-timing` makes (default:
   `klayout_tools.restructure.DEFAULT_MAX_ITERATIONS`, `8`); no effect
   unless `--restructure-timing` is given.
+- `--order-sensitivity` — `N` (integer ≥ 1): measure how far a semantically
+  neutral edit moves `instance_count`/`area_um2`. Those figures depend on
+  the **order of the `reg` declarations in the source** by several percent
+  (see "Declaration-order sensitivity" below), so the flag re-runs this
+  run's own mapping on `N` seeded permutations of the top module's eligible
+  declarations and reports `min`/`median`/`max` of both figures beside the
+  as-written run in an additive `sensitivity` block. Only complete
+  single-line `reg` declarations with no initializer, outside comments and
+  conditionals, move; the top-level figures stay the as-written run's. Each
+  variant is one more full mapping run. Off by default, and without it the
+  response is unchanged. Not valid with `--check`.
+- `--seed` — seed for the `--order-sensitivity` permutations (default `0`).
+  The same seed gives the same permutations, on any Python version; no
+  effect unless `--order-sensitivity` is given.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -1730,8 +1745,8 @@ separately if it turns out to matter for evidence-record committing.
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — pre-characterized blocks this design instantiates but carries no RTL for. See "Hard macros" below for the shared shape and per-verb behaviour. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
-| `constraints.clock_period_ns` | number \| null | The target clock period in nanoseconds, consumed as ABC's own delay target: passed as `abc -D <clock_period_ns × 1000>` picoseconds, and echoed in the response as `timing.delay_target_ps`. Must be a positive number when given (a non-numeric or non-positive value is an error, never silently ignored). Yosys still has no SDC-reading step — this is the request field translated into the one delay knob the engine does expose. Also the target `--restructure-timing` restructures the `sta` stage's `worst_path` against — required (not `null`) whenever that flag is given. |
-| `constraints.clocks` | array\<{port, period_ns}\> \| null | Per-clock periods for a multi-clock design (issue #2883). Each entry needs a unique non-empty `port` and a positive `period_ns`; unknown keys, an empty list, or a malformed entry are errors. `abc -D` takes a single global number, so per-clock periods are **not** individually enforced: when `clock_period_ns` is omitted the **smallest** listed `period_ns` becomes the ABC delay target (and the `--restructure-timing` target); an explicit `clock_period_ns` always takes precedence. The response's `clock_targets` states exactly what was applied. |
+| `constraints.clock_period_ns` | number \| null | The target clock period in nanoseconds, consumed as ABC's own delay target: passed as `abc -D <clock_period_ns × 1000>` picoseconds, and echoed in the response as `timing.delay_target_ps`. Must be a finite positive number when given: a non-numeric or non-positive value, a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts), an integer too large for a float, or a period too large to express in picoseconds is an error naming the field, raised before any engine runs (issue #10249), never silently ignored. Yosys still has no SDC-reading step — this is the request field translated into the one delay knob the engine does expose. Also the target `--restructure-timing` restructures the `sta` stage's `worst_path` against — required (not `null`) whenever that flag is given. |
+| `constraints.clocks` | array\<{port, period_ns}\> \| null | Per-clock periods for a multi-clock design (issue #2883). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the `clock_period_ns` refusals apply to every entry, naming its index; issue #10249); unknown keys, an empty list, or a malformed entry are errors. `abc -D` takes a single global number, so per-clock periods are **not** individually enforced: when `clock_period_ns` is omitted the **smallest** listed `period_ns` becomes the ABC delay target (and the `--restructure-timing` target); an explicit `clock_period_ns` always takes precedence. The response's `clock_targets` states exactly what was applied. |
 | `constraints.multicycle_paths` | array of objects | Optional mapped-netlist setup/hold exceptions. Requires named clocks. See [Multicycle timing on the mapped netlist](#multicycle-timing-on-the-mapped-netlist). |
 | `constraints.dont_use` | array\<string\> \| omitted | Standard cells this run must not map to, as ABC `-dont_use` cell names/globs (issue #2382) — **merged with** the built-in per-library exclusion table by default, see "ABC constraints, delay target, and cell exclusions" above for the merge semantics and `constraints.dont_use_mode`. Each entry must be a non-empty string of cell-name/glob characters (`[A-Za-z0-9_.*?!\[\]-]`) and must match **at least one** cell in the resolved liberty — a pattern matching nothing is an error, never a silent no-op. The fully-resolved list is echoed back as the response's `cell_exclusions.effective`. |
 | `constraints.dont_use_mode` | string \| omitted | How `constraints.dont_use` combines with the built-in per-library table: `"additive"` (default — both), `"replace"` (only the request's, requires a non-empty `dont_use`), `"none"` (no exclusion at all, rejects a non-empty `dont_use`). An unknown value is an error. |
@@ -1933,8 +1948,8 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `yosys_timeout_s` | number | Present **only when an override set the budget** — the `--yosys-timeout-s` flag, the `KLT_YOSYS_TIMEOUT_S` environment variable, or the request's `yosys_timeout_s` field (flag > env > request, see "Yosys budget overrides"): the per-invocation Yosys budget this run used, in seconds. Also recorded as `provenance.yosys_timeout_s`. Absent by default, so existing committed reports are unchanged. Additive; no `schema_version` bump. |
 | `run_id` | string | Identifier of this invocation's retained directory, relative to `<request_dir>/.klt/synthesize/`. Additive; includes failed-run collision protection when supplied in a request. |
 | `status` | string | `"ok"` on completed mapping, including structural findings (exit 3). A generic ABC timeout with a checkpoint produces `"inconclusive"` (exit 4). |
-| `instance_count` | integer | Total standard-cell instances after liberty mapping, rolled up over the **whole design hierarchy** — `stat -json`'s per-module `num_cells` aggregated recursively across every sub-module Yosys left un-flattened, each level scaled by its instance count (issue #821; the top module's own `num_cells` alone is `0` for a design whose top is a pure wrapper). Matches `stat -json`'s own `design.num_cells` rollup. **Deliberately not named `cell_count`**: `klt layout-metrics`'s existing `cell_count` field counts *distinct cell definitions* in a GDS hierarchy, a different concept. |
-| `area_um2` | number | `stat -json`'s `area`, in µm² (the liberty's own unit). `0.0` for a design whose only cells are internal, non-liberty primitives (e.g. an inferred latch — Yosys's own `stat -liberty ... -json` omits the `area` key entirely in that case; verified live, issue #1588). |
+| `instance_count` | integer | Total standard-cell instances after liberty mapping, rolled up over the **whole design hierarchy** — `stat -json`'s per-module `num_cells` aggregated recursively across every sub-module Yosys left un-flattened, each level scaled by its instance count (issue #821; the top module's own `num_cells` alone is `0` for a design whose top is a pure wrapper). Matches `stat -json`'s own `design.num_cells` rollup. **Deliberately not named `cell_count`**: `klt layout-metrics`'s existing `cell_count` field counts *distinct cell definitions* in a GDS hierarchy, a different concept. **A property of the design *and* of the order of its `reg` declarations** (issue #10226): reordering only those lines moves this figure by several percent in either direction, so a difference of that size between two single runs is not, by itself, a result — `--order-sensitivity` reports the band, see "Declaration-order sensitivity" below. |
+| `area_um2` | number | `stat -json`'s `area`, in µm² (the liberty's own unit). `0.0` for a design whose only cells are internal, non-liberty primitives (e.g. an inferred latch — Yosys's own `stat -liberty ... -json` omits the `area` key entirely in that case; verified live, issue #1588). Depends on declaration order as `instance_count` does, and not monotonically with it: the smallest count is not the smallest area (issue #10226). |
 | `sequential_area_um2` | number \| null | `stat -json`'s `sequential_area` — a floorplan hint for a future P&R step. `null` when the resolved Yosys build's `stat -json` output omits the field (distro-packaged Yosys < ~0.67, e.g. Ubuntu 24.04's 0.33 — see #560); present as a number on Yosys 0.67+. |
 | `instance_counts_by_type` | object\<string, int\> | `stat -json`'s `num_cells_by_type`, rolled up over the whole hierarchy the same way `instance_count` is, keys sorted for determinism — the synthesis analogue of `klt drc`'s `rule_counts` / `klt extract`'s `device_counts`. Keys are always real leaf standard-cell types; a sub-module *name* (which `stat -json` reports as a pseudo cell type in the parent module's own block) is never reported as one, it is expanded into the cells it instantiates (issue #821). Includes every declared macro's own cell type — see `macro_instance_counts_by_type`/`macro_instance_count` below for the split-out view. |
 | `macros` | array\<object\> | **Always present** (issue #2635) — echo of `request.macros`, each entry's `lef`/`lib`/`gds`/`verilog_blackbox` paths in the `{path, scope}` shape (same convention as `netlist_path`), plus `blackbox_source` (`"liberty"` \| `"verilog_blackbox"` \| `"lef"` — which of the three ways this run made the macro visible to Yosys, see "Hard macros" below) and `blackbox_path` (the file actually `read_liberty -lib`/`read_verilog -lib`'d, including a `"lef"`-sourced run's generated stub). `[]` when the request declared none. |
@@ -1963,6 +1978,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
 | `arithmetic` | object \| null | `null` unless `request.arithmetic` was given (issue #1722) — the arithmetic-architecture substitution and, in `"auto"` mode, the per-candidate delay/area table it selected from: `{mode, requested, min_width, status, reason, adder_widths, target_period_ns, selected_architecture, candidates, selected_measured}`. See "Arithmetic architecture" above for the full field-by-field description; each `candidates[].measured.netlist_path`/`script_path` is the same `{path, scope}` shape as the top-level fields (issue #1844). |
 | `baseline` | object \| null | `null` unless `request.baseline` was given (issue #1588) — a comparison against a prior run: `{ref, instance_count, area_um2, critical_path_ns, delta_pct}`. `ref` identifies what was compared against — `request.baseline.ref` when given, else (issue #1844) the resolved `response_path`/`netlist_path`'s repo-relative form (or `<outside repo>` when it resolves outside the invocation's repo) — never the literal, potentially-absolute request string. `ref` itself stays a plain string either way. `area_um2`/`critical_path_ns` (and their `delta_pct` siblings) are present only when both this run and the baseline produced a number; `instance_count` is always present. `delta_pct` is `(current - baseline) / baseline * 100` per metric — see "`baseline`" below. |
+| `sensitivity` | object, optional | **Present only when `--order-sensitivity N` was given** (issue #10226) — without the flag the response is unchanged. The band `instance_count`/`area_um2` move over when only the order of the source's eligible `reg` declarations changes: `{n, seed, status, reason, movable_declarations, as_written, variants, measured, failed, instance_count, area_um2}`. `as_written` is the control (this run's own two figures); `instance_count`/`area_um2` are `{min, median, max}` over the measured permutations, or `null` when none was measured. `status` is `"ok"`, `"no_movable_declarations"`, `"top_module_not_found"` or `"all_variants_failed"` (each with a free-text `reason`, `null` for `"ok"`); on an exit-4 `inconclusive` response the block is `{status: "not_run", reason: "abc_timeout"}`. `variants[]` has one row per permutation — `{index, status, instance_count, area_um2, reason, source_path, script_path, netlist_path}` — and a variant whose run failed is listed with `status: "failed"` and the engine's message, excluded from the band and counted in `failed`, never dropped. The three paths use the `{path, scope}` shape of `netlist_path`; `netlist_path` is `null` for a failed variant. See "Declaration-order sensitivity" below. Additive; no `schema_version` bump. |
 
 ## `structural`: latches, combinational loops, multiply-driven nets
 
@@ -2445,6 +2461,135 @@ error (not a raw `STA-0171`); re-running `klt synthesize` with the same
 inputs will not clear it. A clean netlist — including a `latch_map`-mapped
 one, where the mapped latch is a cell instance — emits none.
 
+## Declaration-order sensitivity: the `sensitivity` block
+
+[Issue #10226](https://github.com/2AMLogic/klayout-tools/issues/10226).
+`instance_count` and `area_um2` are presented as properties of the design,
+but they are also properties of the **order of the declarations in the
+source**. Permuting only the module-level single-line `reg` declarations of
+a Verilog source — the same multiset of lines, every variant elaborating —
+leaves the netlist handed to ABC identical by every `stat` figure after
+`synth -noabc` (cell count, wire count, the per-cell-type counts) and still
+moves the mapped instance count by several percent, in both directions. The
+as-written ordering is not an extreme of its own reorderings, so a
+difference of a few tens of cells between two versions of an RTL file
+cannot be told apart, on single runs, from an ordering artifact. The spread
+arises in ABC's mapping pass itself; it was not attributed further inside
+ABC.
+
+`--order-sensitivity N [--seed S]` measures that noise floor instead of
+removing it. It re-runs **this run's own mapping** on `N` seeded
+permutations of the eligible declarations and returns the band beside the
+as-written run:
+
+```
+klt synthesize request.json --order-sensitivity 6 --seed 0 --format json
+```
+
+```json
+"sensitivity": {
+  "n": 6,
+  "seed": 0,
+  "status": "ok",
+  "reason": null,
+  "movable_declarations": 24,
+  "as_written": { "instance_count": 1558, "area_um2": 14866.7584 },
+  "variants": [
+    {
+      "index": 0,
+      "status": "ok",
+      "instance_count": 1583,
+      "area_um2": 14905.5456,
+      "reason": null,
+      "source_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/top.v", "scope": "repo" },
+      "script_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/synth_top.ys", "scope": "repo" },
+      "netlist_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/top_synth.v", "scope": "repo" }
+    }
+  ],
+  "measured": 6,
+  "failed": 0,
+  "instance_count": { "min": 1560, "median": 1584.5, "max": 1600 },
+  "area_um2": { "min": 14759.1552, "median": 14873.0144, "max": 14940.5792 }
+}
+```
+
+(measured on Yosys 0.67 against `sky130_fd_sc_hd`; `variants[]` abbreviated
+to its first row.)
+
+**The control is the as-written run, and it is not part of the band.** The
+top-level `instance_count`/`area_um2` never change — they remain the
+measurement of the netlist `netlist_path` names — and
+`sensitivity.as_written` repeats them. `instance_count`/`area_um2` inside
+the block are `min`/`median`/`max` over the permutations alone (the median
+of an even count is the mean of the two middle values). Folding the control
+into the band would hide the one case worth seeing: above, the as-written
+count of `1558` is *below* the whole band `[1560, 1600]`, while its area
+sits *inside* `[14759.16, 14940.58]` — the smallest count is not the smallest
+area, so each metric gets its own band. A cell-count comparison between two
+versions of an RTL file is therefore made band against band, with the same
+seed and `N` on both sides; a single-run difference inside the band is not
+a result.
+
+**What moves.** Only lines that are provably neutral to reorder, whole
+lines at a time:
+
+- a complete single-line `reg` declaration with no initializer —
+  `reg [W-1:0] a, b;`, `reg signed [3:0] c;` — so an initial value can never
+  end up ahead of the statement meant to follow it;
+- inside the top module's body, past its header: ports, parameters and
+  every other module stay exactly where they are;
+- outside every comment and string literal;
+- at the module's unconditional scope: not inside any `begin`/`end`,
+  `function`, `task`, `generate` or `case` block, not inside a
+  `` `ifdef ``/`` `ifndef `` region, not the single item of a bare
+  generate-level `if`/`else`/`for`, and carrying no compiler directive of
+  its own.
+
+A construct the scanner does not recognise is left in place; that can only
+narrow the band, never make a variant mean something different from the
+source. Every variant is the same multiset of lines as the source by
+construction, is checked against it again before anything runs, and is
+kept as a debuggable artifact under
+`.klt/synthesize/<run_id>/order_sensitivity/variant_<i>/` beside the
+script and netlist it produced.
+
+**What a reorder can still change** is the one positional thing Verilog
+has: a `` `define `` takes effect from its own line onward, so a moved line
+that uses a macro can land above the macro's definition. Yosys rejects that
+variant (`Non-constant range in declaration`); it is then listed in
+`variants[]` with `status: "failed"` and the engine's message in `reason`,
+excluded from the band, and counted in `failed` — reported, never silently
+dropped. (A `parameter`/`localparam` referenced before its declaration is
+accepted by Yosys and elaborates to the same design.) A failed variant does
+not change the exit code: it is a finding inside `sensitivity`, not a tool
+failure.
+
+**Statuses.** `"ok"` — at least one variant measured; the band covers
+exactly the measured ones. `"no_movable_declarations"` — the top module has
+fewer than two eligible lines, so there is only one ordering.
+`"top_module_not_found"` — no source declares `module <hdl_toplevel>`
+literally (a macro or an `` `include `` produces it). `"all_variants_failed"`
+— every variant was excluded. In each of the last three cases `variants[]`
+and both bands are as the reason says and the bands are `null` — never a
+copy of the control standing in for a measurement — and `reason` is a
+free-text explanation (`null` exactly when `status` is `"ok"`). On an
+exit-4 `inconclusive` response (generic ABC timeout) the block is
+`{"status": "not_run", "reason": "abc_timeout"}`: there is no control to
+measure against.
+
+**Cost and reproducibility.** Each variant is one more full mapping run
+with the same liberty, exclusions, ABC constraints/script/budget, tie
+cells, latch map, macro declarations, parameters and defines as the
+as-written run, so choose `N` for the design's synthesis time. Permutations
+are a pure function of `(seed, index, number of eligible lines)` — a
+Fisher–Yates shuffle driven by SHA-256, independent of the Python version
+and of `N` — so the same seed gives the same permutations on every host,
+and a larger `N` extends a smaller one (`--order-sensitivity 4 --seed 0`
+is a prefix of `--order-sensitivity 8 --seed 0`). The measurement is of
+ABC's mapping, not of `synth`: under `sv_frontend: "sv2v"` the permutations
+are applied to the converted Verilog Yosys reads. `--check --rerun` does
+not replay it: see "Full mode" below.
+
 ## `baseline`: optional QoR delta against a prior run
 
 [Issue #1588](https://github.com/2AMLogic/klayout-tools/issues/1588):
@@ -2643,6 +2788,13 @@ Run-scoped bookkeeping is dropped from **both** sides before the diff:
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`
 report `"drifted"` unconditionally. The embedded `fresh` report in the
 response is never canonicalized — read the real paths off it.
+
+The opt-in `sensitivity` block (issue #10226) is dropped from both sides
+too: `--rerun` does not replay `--order-sensitivity` — comparing band
+against band is a follow-up — so a committed report that carries one is
+verified on everything else and the block is simply not compared.
+`--order-sensitivity` together with `--check` is refused (exit `1`) rather
+than ignored.
 
 **Known limitations.** `--verify-equivalence`/`--restructure-timing` and
 their tuning knobs are not echoed anywhere in the response, so they cannot be

@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number
 from .post_route_sta_errors import PostRouteStaError
 
 
 def _period_number(value: Any, where: str) -> float:
-    if not is_number(value):
+    if not is_finite_number(value):
         raise PostRouteStaError(f"{where} must be a positive number")
     if value <= 0:
         raise PostRouteStaError(f"{where} must be greater than zero")

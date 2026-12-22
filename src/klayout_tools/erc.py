@@ -93,6 +93,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _skipped_accumulation_levels,
 )
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
+from .erc_antenna_summary import antenna_summary, project_gates
 from .erc_antenna_supply import _supply_net_exemption, _supply_nets
 from .erc_deck_devices import _deck_device_cuts, _resolve_deck
 from .erc_disclosure import (
@@ -198,10 +199,11 @@ from .evidence_canonicalize import rerun_result_for
 #: thing `antenna_ratio_max: null` has always meant for the limit), which
 #: is why it is an opt-in flag rather than a default: no existing caller's
 #: report can acquire a null it did not ask for.
-#: Issue #3011 adds the opt-in ``--omit-antenna-tables`` (``--findings-only``
-#: only) and the top-level boolean ``antenna_tables_omitted`` -- additive:
-#: ``false`` on every run that does not pass the flag, with every other field
-#: of such a run byte-identical to before.
+#: Issue #3011 adds the opt-in ``--omit-antenna-tables`` and the top-level
+#: boolean ``antenna_tables_omitted`` -- additive: ``false`` on every run that
+#: does not pass the flag, every other field byte-identical to before. Issue
+#: #10216 lets a ``--pdk`` run under that flag keep its non-passing rows
+#: beside an ``antenna_summary`` of the rest -- present only under the flag.
 #: Issue #2234 adds two more optional spec keys, both additive and inert
 #: unless used: ``ties[].tap_boxes`` (a caller-asserted list of tap-geometry
 #: boxes, an alternative to ``tap_requires``/``tap_is_dedicated`` -- see
@@ -2299,15 +2301,15 @@ def run_erc(
     half to a caller who asked for one.
 
     ``omit_antenna_tables`` (optional, default ``False``, issue #3011) is
-    valid with ``findings_only``, or (issue #4385) with no ``pdk`` provided
-    no antenna level ends up graded (a spec ``antenna_limits`` entry can
-    grade one without a ``pdk``); otherwise :class:`ErcError`, so a real
-    verdict is never dropped. It
-    projects the finished report, after every verdict is rolled up: ``gates``
-    becomes ``[]`` (``gate_count`` keeps the real count) and the antenna
-    ``coverage`` collapses to one aggregate entry per category, so the output
-    of a dense layout is small enough to commit verbatim. The top-level
-    ``antenna_tables_omitted`` echoes the flag.
+    valid with ``findings_only``, with a ``pdk`` (issue #10216), or without
+    one when no level is graded -- a spec ``antenna_limits`` entry grading
+    one without a ``pdk`` raises :class:`ErcError`, so a real verdict is
+    never dropped. It projects the finished report after every verdict is
+    rolled up. Without ``pdk``, ``gates`` becomes ``[]`` and the antenna
+    ``coverage`` collapses to one aggregate entry per category. With one,
+    ``coverage`` is unchanged, ``gates`` keeps every gate that is neither
+    ``pass`` nor ``pass_partial`` verbatim, and ``antenna_summary`` counts
+    the rest. ``gate_count`` and ``antenna_tables_omitted`` are unchanged.
 
     Returns a dict matching the documented ``klt erc`` JSON schema (see
     ``docs/cli/erc.md``), including ``schema_version``, (issue #861)
@@ -2340,12 +2342,6 @@ def run_erc(
     layout/top cell, or a layout in which no net carries any geometry on the
     declared gate role at all.
     """
-    if omit_antenna_tables and not findings_only and pdk is not None:
-        raise ErcError(
-            "--omit-antenna-tables drops tables that only a --findings-only "
-            "or --pdk-less run leaves ungraded, so it cannot be combined "
-            f"with --pdk {pdk!r} unless --findings-only is also given"
-        )
     if compact and not findings_only:
         raise ErcError(
             "--compact summarises the per-gate antenna scaffolding a "
@@ -2550,7 +2546,8 @@ def run_erc(
     any_antenna_violation = any(
         level["verdict"] == "violate" for gate in gates for level in gate["levels"]
     )
-    if omit_antenna_tables and not findings_only:
+    projected = omit_antenna_tables and pdk is not None
+    if omit_antenna_tables and not findings_only and pdk is None:
         if any(
             level["verdict"] in {"pass", "violate"}
             for gate in gates
@@ -2562,7 +2559,7 @@ def run_erc(
                 "pass --findings-only or drop --omit-antenna-tables"
             )
     coverage = _antenna_coverage(
-        gates, pdk, findings_only, omit_antenna_tables, compact
+        gates, pdk, findings_only, omit_antenna_tables and not projected, compact
     )
 
     # The common rollup rule (issue #2109, this adapter's own #2115) decides
@@ -2672,6 +2669,9 @@ def run_erc(
         if compact
         else None
     )
+    kept_gates = (
+        project_gates(gates) if projected else ([] if omit_antenna_tables else gates)
+    )
     report = {
         "schema_version": SCHEMA_VERSION,
         # Normalised to `{path, scope}` (issue #2703) -- the layout
@@ -2689,11 +2689,11 @@ def run_erc(
         "findings_only": findings_only,
         "gate_role": gate_role,
         "gate_count": len(gates),
-        # (issue #3011) `--omit-antenna-tables`: the all-`unchecked` per-gate
-        # table is dropped from a `--findings-only` report; `gate_count`
-        # above and every verdict were computed from the full list.
+        # (issues #3011, #10216) `--omit-antenna-tables` drops the ungraded per-gate
+        # table, or a `--pdk` run's passing rows; every count came from the full list.
         "antenna_tables_omitted": omit_antenna_tables,
-        "gates": [] if omit_antenna_tables else gates,
+        "gates": kept_gates,
+        **({"antenna_summary": antenna_summary(gates)} if projected else {}),
         # (issue #2497) One entry per declared `nets[]` entry, in spec
         # order: the island count `erc.unconnected_net` graded it on, even
         # when that count passed. `[]` when the spec declares no `nets`.
@@ -2745,15 +2745,15 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
     re-hashes its rule sources against ``provenance.deck.content_hash``. A
     missing recorded hash fails the check.
 
-    Relative echoed paths are re-hashed relative to the current working
-    directory -- the same convention ``klt lvs --check`` uses -- and an
-    echoed path that names no existing file carries the additive
-    ``input_not_found`` block ``klt drc``/``klt lvs`` attach (issue #6655):
-    the five keys ``path``/``resolved``/``found_relative_to_report``/
-    ``resolved_against``/``hint`` (``klt lvs`` adds a sixth,
-    ``resolved_repo_root``, which ERC does not emit), with the hint naming
-    only the report's directory, because ``--check`` is mutually exclusive
-    with the positional inputs and so offers no override flag to name.
+    The ``spec`` string is re-hashed relative to the current working
+    directory (the ``klt lvs --check`` convention); a repo-scoped ``file``
+    against the checkout containing the report (issue #10218). An echoed
+    path naming no existing file carries the additive ``input_not_found``
+    block ``klt drc``/``klt lvs`` attach (issue #6655): the five keys
+    ``path``/``resolved``/``found_relative_to_report``/``resolved_against``/
+    ``hint`` (``klt lvs`` adds ``resolved_repo_root``, which ERC omits). The
+    remedy names only the report's directory -- ``--check`` is mutually
+    exclusive with the positional inputs, so no override flag exists to name.
 
     The result additionally carries the informational ``advisories`` list
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects

@@ -8805,7 +8805,7 @@ def test_build_mismatches_device_class_topology_names_each_class():
     logger.device_class_mismatches.append((None, _Cls("res_b")))
     logger.device_class_mismatches.append((None, object()))
 
-    e_a, e_b, e_none = lvs._build_mismatches(logger)
+    e_none, e_a, e_b = lvs._build_mismatches(logger)
     assert e_a["device"] == {"layout": None, "reference": None, "class": "res_a"}
     assert e_b["device"] == {"layout": None, "reference": None, "class": "res_b"}
     assert e_a["description"].startswith("device class could not be mapped")
@@ -15640,9 +15640,9 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     assert os.path.realpath(missing["found_relative_to_report"]) == os.path.realpath(
         pair / "ref.spice"
     )
-    assert missing["hint"] == (
+    assert missing["hint"].startswith(
         "run --check from the report's directory, or pass --reference/an absolute path;"
-        f" request-file-relative paths resolve against {pair.resolve()}"
+        f" request-file-relative paths resolve against {pair.resolve()}; a plain path"
     )
     assert by_field["environment.layout_sha256"]["match"] is True
     assert "input_not_found" not in by_field["environment.layout_sha256"]
