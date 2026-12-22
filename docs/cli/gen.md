@@ -4034,6 +4034,21 @@ the macro, so with the variable unset those two cells used to fail with
   'gf180mcuA'`, or the exported value next to the one the variant corresponds
   to. The vendor's own reason is the `ERROR:` line on stderr (`Current stack
   (A) doesn't allow this option`).
+- **The vendor draws for it, or nothing is written.** KLayout keeps a
+  library's PCell variant for as long as any layout in the process uses it,
+  keyed by the PCell and its parameters only, and answers a matching request
+  from that variant without running the vendor code again — so the variable
+  is not read, whatever it holds. This only arises in one process that keeps
+  a layout alive across requests (the Python API, an embedding application);
+  one `klt gen` run holds none. There, a request that would reuse a live
+  variant drawn under another value exits `1` with `… was not drawn: another
+  layout in this process still holds a variant with the same parameters drawn
+  under GF_PDK_OPTION=D …` and writes no file. So does one that would reuse a
+  variant klt did not draw (another caller of the library did): klt cannot
+  tell which value that one saw. A variant klt drew under the same value is
+  shared as before. The variant and the layouts using it are left as they
+  are; release the layout that holds it, or run the request in its own
+  process.
 
 The value is the resolved variant's, where the PDK's macro assumes `D`
 whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`

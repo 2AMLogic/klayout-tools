@@ -14,21 +14,32 @@ import json
 import os
 import sys
 
+import klayout.db as kdb
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import pdk_pcell
 from klayout_tools.cli import main
-from klayout_tools.pdk_pcell import PdkPCellError, generate_pdk_pcell
+from klayout_tools.pdk_pcell import (
+    PdkPCellError,
+    generate_pdk_pcell,
+    list_pdk_pcells,
+)
 from klayout_tools.pdk_pcell_env import variant_env_value
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _COUNTER = itertools.count()
 
+#: Every draw asks for these, so two draws of one install are the identical
+#: request KLayout answers from a live variant when one exists.
+_PARAMS = {"w_um": 2.0}
+
 #: ``produce_impl`` reads the variable as gf180mcu's ``cap_mim`` does, appends
 #: what it saw to the module's ``SEEN``, and refuses option ``A`` with the
-#: vendor's own ``TypeError`` so a failed draw is reachable too.
+#: vendor's own ``TypeError`` so a failed draw is reachable too. The box is
+#: one um taller per option letter, so the geometry says which option drew it.
 _OPTION_PACKAGE = '''\
 import os
 
@@ -53,7 +64,8 @@ class {klass}(pya.PCellDeclarationHelper):
         if option == "A":
             raise TypeError(f"Current stack ({{option}}) doesn't allow this option")
         layer = self.cell.layout().layer(pya.LayerInfo(1, 0))
-        self.cell.shapes(layer).insert(pya.DBox(0.0, 0.0, self.w_um, 1.0))
+        height = 1.0 + "ABCD".find(option or "A")
+        self.cell.shapes(layer).insert(pya.DBox(0.0, 0.0, self.w_um, height))
 
 
 class {libklass}(pya.Library):
@@ -101,23 +113,69 @@ class _Toy:
         """What the vendor PCell read, one entry per ``produce_impl`` run."""
         return sys.modules[self.package].SEEN
 
+    @property
+    def written(self):
+        """The GDS files this install's draws have written so far."""
+        return sorted(self.outputs.glob(f"{self.package}_*.gds"))
+
     def draw(self):
-        """One ``--pdk-pcell`` request. Each asks for a new width, so KLayout
-        produces a fresh variant instead of reusing one the library cached."""
+        """One ``--pdk-pcell`` request, with the same parameters every time:
+        only the output path differs between two draws."""
         draw = next(self._draws)
         return generate_pdk_pcell(
             {
                 "pdk_pcell": f"{self.library}/ToyCap",
                 "pdk": {"variant": self.variant, "root": str(self.root)},
-                "params": {"w_um": 2.0 + draw},
+                "params": _PARAMS,
                 "options": {"output": str(self.outputs / f"{self.package}_{draw}.gds")},
             }
         )
+
+    def refused(self):
+        """Draw, expecting the reuse refusal; returns its message. The
+        exception is dropped here: its traceback would keep the refused
+        request's frames alive past the assertion it is needed for."""
+        with pytest.raises(PdkPCellError, match="was not drawn") as excinfo:
+            self.draw()
+        message = str(excinfo.value)
+        del excinfo
+        return message
+
+
+def _box(layout):
+    """The drawn box of the one vendor variant in a layout klt produced."""
+    return str(layout.top_cell().dbbox())
+
+
+def _set_option(monkeypatch, value):
+    """Export ``GF_PDK_OPTION=value``; ``None`` leaves it unset for klt to supply."""
+    if value is None:
+        monkeypatch.delenv("GF_PDK_OPTION", raising=False)
+    else:
+        monkeypatch.setenv("GF_PDK_OPTION", value)
 
 
 @pytest.fixture
 def unset_option(monkeypatch):
     monkeypatch.delenv("GF_PDK_OPTION", raising=False)
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Keep every layout klt draws alive, as a caller composing several
+    devices in one process does. KLayout keeps a library variant for as long
+    as a layout uses it, so this is what makes a second identical request a
+    reuse. A test empties the list to let the variants go."""
+    layouts = []
+    produce = pdk_pcell.produce_pdk_pcell
+
+    def produce_and_keep(*args, **kwargs):
+        result = produce(*args, **kwargs)
+        layouts.append(result[0])
+        return result
+
+    monkeypatch.setattr(pdk_pcell, "produce_pdk_pcell", produce_and_keep)
+    return layouts
 
 
 @pytest.mark.parametrize(
@@ -264,3 +322,109 @@ def test_family_without_a_variant_variable_is_left_alone(tmp_path, unset_option)
 
     assert toy.seen == [None]
     assert report["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "drawn", "wanted"),
+    [
+        # The caller's C is live; the variable is then unset and klt supplies D.
+        ("C", None, "C", "D"),
+        # klt's own D is live; the caller then exports B.
+        (None, "B", "D", "B"),
+    ],
+)
+def test_live_variant_drawn_under_another_option_is_not_reused(
+    tmp_path, monkeypatch, held, first, second, drawn, wanted
+):
+    """KLayout answers a request from a live variant with the same parameters
+    without running the vendor PCell again, so the variable klt holds is never
+    read: before the fix the second request wrote the first option's geometry
+    and reported the second option."""
+    toy = _Toy(tmp_path, "gf180mcuD")
+    _set_option(monkeypatch, first)
+    toy.draw()
+    (live,) = held
+    box = _box(live)
+    _set_option(monkeypatch, second)
+
+    message = toy.refused()
+
+    assert f"drawn under GF_PDK_OPTION={drawn}" in message
+    assert f"GF_PDK_OPTION={wanted} draws" in message
+    # Refused, not redrawn: the vendor ran once, the layout that holds the
+    # variant is as it was, and the refused request wrote nothing.
+    assert toy.seen == [drawn]
+    assert _box(live) == box
+    assert len(toy.written) == 1
+    assert os.environ.get("GF_PDK_OPTION") == second
+
+    # Once nothing holds the variant, the identical request is drawn afresh.
+    del live
+    held.clear()
+    toy.draw()
+
+    assert toy.seen == [drawn, wanted]
+    assert _box(held[0]) != box
+
+
+def test_live_variant_klt_did_not_draw_is_not_reused(tmp_path, monkeypatch):
+    """Another caller of the library drew the variant with ``D`` exported and
+    still holds it. klt cannot tell what it was drawn under, and stack ``A``
+    -- which refuses this cell -- must not be handed ``D``'s geometry."""
+    toy = _Toy(tmp_path, "gf180mcuA")
+    list_pdk_pcells("gf180mcuA", str(toy.root))
+    monkeypatch.setenv("GF_PDK_OPTION", "D")
+    other = kdb.Layout()
+    other.create_cell("ToyCap", toy.library, _PARAMS)
+    monkeypatch.delenv("GF_PDK_OPTION")
+
+    message = toy.refused()
+
+    assert "klt did not draw" in message
+    assert "klt set GF_PDK_OPTION=A" in message
+    assert toy.seen == ["D"]
+    assert toy.written == []
+    assert "GF_PDK_OPTION" not in os.environ
+
+    # With the other layout gone the vendor runs for A, and refuses as it
+    # does in a process of its own.
+    other._destroy()
+    with pytest.raises(PdkPCellError, match="failed while producing geometry"):
+        toy.draw()
+
+    assert toy.seen == ["D", "A"]
+    assert toy.written == []
+
+
+def test_live_variant_drawn_under_the_same_option_is_reused(
+    tmp_path, unset_option, held
+):
+    """Two identical devices for one option share the variant, as before: the
+    refusal is for a variant that may be another option's geometry."""
+    toy = _Toy(tmp_path, "gf180mcuD")
+
+    toy.draw()
+    report = toy.draw()
+
+    assert toy.seen == ["D"]
+    assert report["warnings"] == []
+    assert len(toy.written) == 2
+    assert _box(held[0]) == _box(held[1])
+
+
+def test_refused_request_does_not_keep_the_variant_live(tmp_path, monkeypatch, held):
+    """The refusal's advice is to release the layout holding the variant. That
+    has to be enough while the refusal itself is still being handled, so the
+    refused request must not hold the variant too."""
+    toy = _Toy(tmp_path, "gf180mcuD")
+    _set_option(monkeypatch, "C")
+    toy.draw()
+    _set_option(monkeypatch, None)
+
+    with pytest.raises(PdkPCellError, match="was not drawn") as excinfo:
+        toy.draw()
+    held.clear()
+    toy.draw()
+
+    assert excinfo.value is not None
+    assert toy.seen == ["C", "D"]

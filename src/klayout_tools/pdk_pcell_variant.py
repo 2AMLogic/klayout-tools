@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from . import gf180mcu_ldmos
 from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_variant
-from .pdk_pcell_env import VariantEnv, variant_env
+from .pdk_pcell_env import VariantEnv, add_variant, variant_env
 from .pdk_pcell_params import resolve_pcell_params
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -125,6 +125,11 @@ def produce_pdk_pcell(
     a fresh top cell at the PDK's output stream dbu (#8845, a
     `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
 
+    For a family with a PDK-variant variable, a live variant KLayout would
+    reuse is refused unless klt drew it under the same value
+    (:func:`klayout_tools.pdk_pcell_env.add_variant`): the vendor code does
+    not run again for it, so it may be another option's geometry.
+
     Returns ``(layout, top, post_draw, env)``. The third is what
     :func:`apply_post_draw` did to the variant for a cell registered in
     :data:`_POST_DRAWS`, else ``None``; the correction runs on the variant in
@@ -164,9 +169,20 @@ def produce_pdk_pcell(
     _apply_tkinter_workaround(entry["package"])
     try:
         # The vendor's produce_impl runs inside add_pcell_variant, so that is
-        # the call the variant variable has to be in place for.
+        # the call the variant variable has to be in place for -- and it only
+        # runs when KLayout has no live variant with these parameters, which
+        # is what ``conflict`` reports.
         with variant_env(pdk_info["variant"]) as env:
-            variant = layout.add_pcell_variant(handle, declaration.id(), values)
+            variant, conflict = add_variant(
+                layout, handle, declaration.id(), values, env
+            )
+        if conflict is not None:
+            # Drop this layout's hold on the variant it must not use, so the
+            # refusal does not itself keep that variant live.
+            layout._destroy()
+            raise PdkPCellError(
+                f"PDK PCell '{entry['library']}/{pcell_name}' was not drawn: {conflict}"
+            )
         check_pcell_variant(layout, variant, entry["library"], pcell_name, env)
         top = layout.create_cell(cell_name)
         top.insert(kdb.CellInstArray(variant, kdb.Trans()))

@@ -13,6 +13,11 @@
   unchanged; when it disagrees with the resolved variant the cell is still
   drawn for the exported option and `warnings` names both values. A gf180mcu
   PCell that fails while drawing now ends its error with the variable, the
-  value the PCell saw and where it came from. `docs/cli/gen.md` documents the
+  value the PCell saw and where it came from. Within one process, KLayout
+  answers a request from a live variant with the same parameters without
+  running the vendor PCell again, so the variable is not read: a gf180mcu
+  request that would reuse a variant drawn under another value, or one klt
+  did not draw, now exits `1` with `… was not drawn …` and writes nothing,
+  and the live variant is left untouched. `docs/cli/gen.md` documents the
   variable, and that gf180mcu's resistor PCells describe `l` as "Width" and
   `w` as "Length", which is how `ppolyf_u_high_Rs_resistor` extracts.
