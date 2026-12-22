@@ -24,11 +24,17 @@ to report. No metal-width predicate is involved, which is what sets these two
 ids apart from the narrow-line ``Vn.3c``/``Vn.4b``.
 
 :func:`run_via_side_overlap` is the runset's own four edge operations and
-reports its marker: one polygon per merged ``l1.or(l2)`` shape, so a
-violation count here is the native deck's. ``"enclosing_adjacent"``
-(sky130's ``via.5a`` family) is the special case with both thresholds equal
-and whole-cut markers; it cannot hold two thresholds, and reusing it with
-either value misses the mixed-margin cases or over-reports them.
+reports its markers as the runset's ``l1.or(l2)`` does: one per polygon of
+that boolean OR, unmerged, so a violation count here is the native deck's.
+The OR joins some side-sharing polygons and leaves others apart -- a cut
+whose triggering corner marks the whole cut and whose adjacent side falls
+short of the minimum is two markers, the cut and the strip -- so
+``drc._check_rule_on_cell`` records this rule's term without the strict
+merge every other polygon term gets.
+``"enclosing_adjacent"`` (sky130's ``via.5a`` family) is the special case
+with both thresholds equal and whole-cut markers; it cannot hold two
+thresholds, and reusing it with either value misses the mixed-margin cases
+or over-reports them.
 
 The first operation is a facing-edge check, the primitive issue #9785 found
 expensive on dense routing, so it runs on
@@ -163,8 +169,10 @@ def run_via_side_overlap(
 
     The same shape ``drc._run_check`` returns, so ``_check_rule_on_cell``
     reports the rule like any other: no edge pairs, and the markers as
-    polygons. ``region`` is the conductor and ``other_region`` the cut,
-    exactly as the rest of the engine resolved them for the rule.
+    polygons -- one per polygon of the runset's ``l1.or(l2)``, the boolean
+    OR and not a concatenation, which joins where the runset's does.
+    ``region`` is the conductor and ``other_region`` the cut, exactly as the
+    rest of the engine resolved them for the rule.
     """
     import klayout.db as kdb
 
@@ -195,4 +203,4 @@ def run_via_side_overlap(
     markers = adjacent.enclosed_check(
         conductor.edges(), minimum, metrics=kdb.Metrics.Projection
     ).polygons()
-    return kdb.EdgePairs(), markers + cut.interacting(meeting)
+    return kdb.EdgePairs(), markers | cut.interacting(meeting)

@@ -54,6 +54,12 @@ _ROWS = [
     ((0.015, 0.2, 0.035, 0.2), (0.015, 0.2, 0.035, 0.2), {}, "opposite sides"),
     ((0.015, 0.06, 0.2, 0.2), (0.015, 0.06, 0.2, 0.2), {}, "adjacent side at 0.06"),
     ((0.04, 0.05, 0.2, 0.2), (0.04, 0.05, 0.2, 0.2), {}, "trigger at 0.04"),
+    (
+        (0.015, 0.01, 0.1, 0.055),
+        _WIDE,
+        {"below": 2},
+        "triggering corner with a short adjacent side: the cut and the strip",
+    ),
 ]
 _CUT_BBOX = {"left": 0, "bottom": 0, "right": 260, "top": 260}
 _LEVELS = pytest.mark.parametrize("level", sorted(_STACK))
@@ -157,6 +163,23 @@ def test_marker_is_the_adjacent_side_shortfall_then_the_whole_cut(tmp_path):
     assert [(v["rule"], v["bbox"]) for v in report["violations"]] == [
         ("metal4.via_side_overlap.via4.1", _CUT_BBOX),
         ("metal5.via_side_overlap.via4.1", _CUT_BBOX),
+    ]
+
+
+def test_a_triggering_corner_and_a_short_adjacent_side_are_two_markers(tmp_path):
+    # Left (0.015) and bottom (0.01) trigger and meet, so `l2` is the whole
+    # cut; the top side is adjacent to the left one and 0.055 um falls short
+    # of 0.06, so `l1` is the strip above the cut. The runset's `l1.or(l2)`
+    # leaves the two apart where they share the cut's top side, and reports
+    # one marker per polygon.
+    path = _gds(4, (0.015, 0.01, 0.1, 0.055), _WIDE, tmp_path / "via.gds")
+    report = run_drc(path, "gf180mcu", rules=["*.via_side_overlap.*"])
+    assert [(v["rule"], v["bbox"]) for v in report["violations"]] == [
+        ("metal4.via_side_overlap.via4.1", _CUT_BBOX),
+        (
+            "metal4.via_side_overlap.via4.1",
+            {"left": 0, "bottom": 260, "right": 260, "top": 315},
+        ),
     ]
 
 

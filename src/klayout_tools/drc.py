@@ -1644,9 +1644,12 @@ def _record_polygons(
     layer_label: str,
     cell: Any,
     polygons: Any,
+    merge: bool = True,
 ) -> None:
-    """Record one violation per merged polygon in ``polygons``."""
-    for polygon in polygons.each_merged():
+    """Record one violation per polygon in ``polygons``, strictly merged
+    unless ``merge`` is false (``via_side_overlap`` hands over the runset's
+    own markers)."""
+    for polygon in polygons.each_merged() if merge else polygons.each():
         bbox = polygon.bbox()
         points = [[pt.x, pt.y] for pt in polygon.each_point_hull()]
         _record_violation(state, rule, layer_label, cell, bbox, points)
@@ -1778,6 +1781,11 @@ def _check_rule_on_cell(
     #   holds the merged cuts whose bounding box exceeds the *upper*
     #   bound of a fixed-size rule like gf180mcu's `CO.1`/`Vn.1`
     #   (#2370) -- the half no `Region` check primitive reports.
+    #
+    # `via_side_overlap` records its term unmerged: it is the runset's own
+    # `l1.or(l2).output`, whose marker count `each_merged()` can change -- a
+    # cut whose triggering corner marks the whole cut and whose adjacent side
+    # falls short of the minimum is two markers there, the cut and the strip.
     polygon_terms = [
         term
         for term in (
@@ -1786,8 +1794,9 @@ def _check_rule_on_cell(
         )
         if term is not None
     ]
+    merge = rule.check != "via_side_overlap"
     for polygon_term in polygon_terms:
-        _record_polygons(state, rule, layer_label, cell, polygon_term)
+        _record_polygons(state, rule, layer_label, cell, polygon_term, merge)
 
 
 def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:

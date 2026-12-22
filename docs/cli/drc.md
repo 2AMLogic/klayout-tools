@@ -2102,9 +2102,11 @@ through `klayout.db`. `DrcRule.threshold_dbu` is the adjacent-side minimum
 metals of the 5LM stack (`metal1.via_side_overlap.via1.1` for `V1.3d`,
 `metal2.via_side_overlap.via1.1` for `V1.4c`, and so on up to
 `metal5.via_side_overlap.via4.1` for `V4.4c`), and their markers are the
-runset's: one polygon per merged `l1.or(l2)` shape -- the strip between an
-adjacent cut side and the metal edge that falls short of 0.06 um, or the whole
-cut when two adjacent sides trigger. `"enclosing_adjacent"` above is the
+runset's: one per polygon of its `l1.or(l2)` -- the strip between an
+adjacent cut side and the metal edge that falls short of 0.06 um, the whole
+cut when two adjacent sides trigger, and both as two markers when one cut
+has a triggering corner and a short adjacent side, so a count here is the
+native deck's. `"enclosing_adjacent"` above is the
 single-threshold special case and cannot hold both values. The first
 operation is a facing-edge check, so it takes the `"enclosing"` reduction
 of issue #9785 when that pays.
