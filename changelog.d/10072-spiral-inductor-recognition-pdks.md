@@ -14,6 +14,15 @@
   refused otherwise, naming it. `device_classes` gains `inductor` and
   `inductor3` on the three decks, so `klt lvs` reads their `X` cards back and
   matches a reference with the outer ends swapped while a tap on an outer
-  net is a mismatch. Unmarked metal is untouched. See
+  net is a mismatch. Unmarked metal is untouched. The additional rule sources
+  change `provenance.deck.content_hash` for sky130, gf180mcu and sg13cmos5l.
+  Reports pinned to the previous hashes become stale after upgrading.
+  `klt drc --check` exits 3, `klt lvs --expect-deck-hash` rejects the previous
+  hash, and signoff reports `deck_drift` as `stale`. On sg13cmos5l, shapes on
+  `TEXT.drawing` (63/0) move from `ignored_layers` to
+  `device_recognition_only_layers` in extraction reports. On sg13g2, the
+  `drc_hints.notes` text for `recognition_marker: true` now identifies the
+  marker and pin layers by layer/datatype (27/0 and 27/2) instead of their
+  `IND` and `IND.pin` names. See
   [`docs/cli/gen.md`](docs/cli/gen.md) and
   [`docs/cli/extract.md`](docs/cli/extract.md) "Spiral inductor devices".
