@@ -35,7 +35,14 @@ def test_preflight_and_dry_run_size_real_jobs(tmp_path, monkeypatch, capsys, mod
     if cap is not None:
         argv += ["--max-units-per-job", str(cap)]
     assert main(argv) == 0
-    assert json.loads(capsys.readouterr().out)["requests"][0]["status"] == "dry_run"
+    member = json.loads(capsys.readouterr().out)["requests"][0]
+    assert member["status"] == "dry_run"
+    # The reported plan counts the jobs a submission would launch.
+    assert member["plan"] == {
+        "unit_count": 6,
+        "shard_count": 2 if cap is None else 6,
+        "warnings": [],
+    }
     assert calls == []
 
 
