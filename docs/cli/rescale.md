@@ -1,0 +1,212 @@
+# `klt rescale`
+
+Write a copy of a GDSII or OASIS layout stream with its database unit
+rewritten to a coarser one, exactly, and nothing else changed.
+
+```
+klt rescale <file> --dbu <um> -o <output> [--format text|json]
+```
+
+A deck can require one database unit: gf180mcu's native DRC runset emits a
+whole-design `DBU` marker unless the layout is at `0.001` µm. No other verb
+moves an *existing* stream onto it. `klt gen-compose` picks the composed
+unit itself, `klt clip`, `klt cut` and `klt gen` keep the input's or the
+PDK's unit and take none, and `klt draw` takes one only for shapes described
+in JSON. A stream drawn at `0.0005` could only be brought to `0.001` by
+regenerating it (whose generators may have changed geometry) or by editing
+GDS records by hand (issue #10340).
+
+```bash
+klt rescale composed_0p0005.gds --dbu 0.001 -o composed.gds
+klt cells composed.gds                        # dbu_um: 0.001
+```
+
+- `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
+  auto-detects the stream format on read; the extension is not authoritative.
+- `--dbu <um>` — **required.** The target database unit in micrometres, e.g.
+  `0.001`. It must be a whole-number multiple of the stream's own unit —
+  coarser than it, or equal to it.
+- `-o`/`--output` — **required.** Output path for the copy. It must differ
+  from `<file>`: this verb writes a copy and never edits a stream in place.
+- `--format` — `text` (default, a human-readable summary) or `json`.
+
+## What is divided
+
+Every value the stream stores in database units is divided by one whole
+`factor`, the target unit over the stream's own, and the unit itself is
+rewritten. In micrometres nothing moves: a vertex at `100` units of
+`0.0005` µm is the same `0.05` µm as `50` units of `0.001` µm.
+
+The stored values are, in **every cell of the stream** — under the first
+top cell, under a second one, or in a cell no other cell calls:
+
+- every box corner and polygon vertex, a hole's included;
+- every path point, and a path's width and begin/end extensions (GDSII
+  `PATHTYPE 4`);
+- every text anchor and explicit text size;
+- every instance's displacement, and an array's `a`- and `b`-vector.
+
+Nothing else is a database-unit value, so nothing else changes: cell names
+and hierarchy, layer numbers, texts' strings, rotations and mirrors,
+an instance's magnification and angle, an array's counts and properties all
+stay as the input has them.
+
+## What is refused
+
+A rescale that would round anything is refused: exit `1`, no output file,
+and a message naming the cell, the layer (or the text or instance) and the
+one offending value.
+
+```bash
+$ klt rescale odd.gds --dbu 0.001 -o odd_1nm.gds
+klt rescale: 'odd.gds' cannot be rescaled onto dbu=0.001: a path on layer 68/20 in cell 'TOP' carries path width 11 dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written
+```
+
+Every cell is measured before anything is written, so a refusal leaves no
+partial output, and an output path that already holds a file from an
+earlier run is left untouched.
+
+A target that is not a whole multiple of the stream's own unit is refused
+the same way. That includes a **finer** target (`--dbu 0.00025` on a
+`0.0005` stream): moving onto a finer unit could never round, but nothing
+asks for one here, so it is reported as the mistake it is rather than
+quietly writing a finer stream. A target **equal** to the stream's own unit
+is `factor` `1`: the stream is copied and its unit written back as given.
+
+A path is measured by its stored points, width and extensions, not by its
+outline. The outline KLayout derives from a path sits half a width off its
+points, so a path whose rescaled width is odd has an outline half a unit
+off the target grid even though every stored value divided exactly. The
+copy is then exactly the same path drawn natively at the target unit —
+which is the guarantee this verb makes. `klt gen-compose` measures a block
+through the `ongrid` primitive the DRC engine uses, which sees a path as
+that outline, so it refuses such a path where this verb rescales it (see
+[`klt gen-compose`](gen-compose.md), "Reconciling mismatched `dbu`s").
+
+## What is guaranteed
+
+When every stored value divides evenly the output is **byte-for-byte the
+same layout written natively at the target unit** by klt's writer — not a
+patch of the input's records, but the stream `klt` would have written had
+the layout been drawn at that unit from the start.
+
+## Determinism
+
+The copy is written through the shared `write_layout()` helper — the same
+timestamp-suppressing `SaveLayoutOptions` every `klt` generator and drawing
+verb uses (issue #320) — so two runs against the same input with the same
+`--dbu` produce byte-identical output.
+
+## Engine
+
+`klt rescale` runs fully headless via the pip `klayout` package's native
+batch database API (`klayout.db`) — `Layout.read`, a per-cell walk of the
+stored values, `Layout.transform`, `Layout.write` — no GUI, no Qt, and no
+dependency on the standalone `klayout` application binary.
+
+The copy holds what KLayout's reader made of the input, as for every
+`klt`-written stream. `-o` is written in the format its name asks for:
+`.oas` writes OASIS, and anything else GDSII. A `.oas` input read into a
+`.gds` output is rescaled all the same.
+
+## Why a separate verb, not a `--dbu` on another one
+
+The unit of a stream and what the stream contains are independent
+decisions. `klt clip` answers "give me this window, or this cell's
+subtree" and `klt gen-compose` answers "place these blocks"; a `--dbu` on
+either would tie the unit to one of those and leave every other stream
+without a way to change it. `klt rescale` answers "give me this same stream
+at that unit" for any stream, so it is its own verb.
+
+## Related verbs
+
+- [`klt gen-compose`](gen-compose.md) — applies the same measurement to
+  each block it composes, rescaling a finer block onto the composed unit.
+- [`klt clip`](clip.md) — writes a window or a cell's subtree out as its
+  own stream, at the input's unit.
+- [`klt cut`](cut.md) — writes a copy with selected shapes removed, at the
+  input's unit.
+- [`klt cells`](cells.md) — reports the `dbu_um` of the input and of the
+  copy.
+- [`klt draw`](draw.md) — `dbu_um` there is the unit a JSON description is
+  drawn at, not one an existing stream is moved to.
+
+## JSON schema (the contract)
+
+**JSON is the API.** Human-readable text output is a courtesy; the JSON
+schema below is the stable contract. Per the project's rules, **breaking
+(renaming, removing, or retyping) a field is a breaking change**. New fields
+may be added without breaking the contract, so consumers should ignore
+unknown fields. See [`docs/json-contract.md`](../json-contract.md) for the
+envelope shared across all `klt` commands (`schema_version`, error shape,
+exit codes).
+
+```json
+{
+  "schema_version": 1,
+  "file": "composed_0p0005.gds",
+  "output": "composed.gds",
+  "source_dbu_um": 0.0005,
+  "target_dbu_um": 0.001,
+  "factor": 2,
+  "cell_count": 4
+}
+```
+
+### Top-level fields
+
+| Field             | Type            | Description                                                                                          |
+| ----------------- | --------------- | ---------------------------------------------------------------------------------------------------- |
+| `schema_version`  | integer         | Version of this command's JSON shape (starts at `1`).                                                 |
+| `file`            | string          | The input layout path exactly as provided on the command line.                                        |
+| `output`          | string          | The output layout path exactly as provided on the command line (`-o`).                                |
+| `source_dbu_um`   | number (float)  | The input stream's database unit in micrometres, as KLayout read it — same semantics as `klt cells`' `dbu_um`. |
+| `target_dbu_um`   | number (float)  | The database unit of the copy: the `--dbu` value as given.                                            |
+| `factor`          | integer         | `target_dbu_um / source_dbu_um`, the whole number every stored value was divided by; `1` when the target equals the source unit. |
+| `cell_count`      | integer         | Cells in the output stream — every cell of the input, which the copy preserves.                        |
+
+## Exit codes
+
+| Code | Meaning                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------- |
+| `0`  | Ran successfully — the rescaled copy was written.                                                      |
+| `1`  | Failed to run — bad layout file, a `--dbu` that is not a positive number, a target that is not a whole multiple of the stream's own unit, a stored value the factor does not divide, an `--output` that is the input, or an unwritable output path. |
+| `2`  | Usage error (missing `--dbu` or `-o`, bad `--format` value) — from argparse.                          |
+
+Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
+contract, a future release may still add a code above `2`; a consumer
+should gate on the payload's own fields rather than assume the codes above
+are exhaustive forever.
+
+On error (exit `1`), a concise message is written to **stderr** and nothing
+is written to stdout, and no output file is written. No Python traceback is
+printed. No error of this verb carries an `error.code`.
+
+- `--format text` (default): a plain-text line prefixed `klt rescale:`.
+- `--format json`: the documented JSON error envelope (see
+  [`docs/json-contract.md`](../json-contract.md)):
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "rescale",
+    "message": "'odd.gds' cannot be rescaled onto dbu=0.001: a path on layer 68/20 in cell 'TOP' carries path width 11 dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written"
+  }
+}
+```
+
+## Errors
+
+The text after `klt rescale: ` on stderr, by cause:
+
+| Cause | Message |
+| ----- | ------- |
+| `--dbu` not a positive number | `--dbu must be a positive number of micrometres, e.g. 0.001 (got 'abc')` |
+| Target not a whole multiple of the source unit | `'in.gds' has dbu=0.0005, which the target dbu=0.00075 is not an exact integer multiple of -- a stream can only be rescaled onto a whole multiple of its own dbu, so the request is refused and no output is written` |
+| Target finer than the source unit | `'in.gds' has dbu=0.0005, and the target dbu=0.00025 is finer still -- a stream is only rescaled onto a coarser unit, a whole multiple of its own dbu, so the request is refused and no output is written` |
+| A stored value the factor does not divide | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. The middle names what carries the value: `a shape vertex on layer L/D in cell 'C'` (a box corner or polygon vertex), `a path on layer L/D in cell 'C'`, `text 'T' in cell 'C' on layer L/D`, or `instance of cell 'X' in cell 'C''s displacement` / `array a-vector` / `array b-vector`; then `coordinate (x, y)`, `path point (x, y)`, `path width w`, `path begin extension w`, `path end extension w` or `text size w` |
+| `--output` is the input | `--output must differ from the input: klt rescale writes a copy, it never edits a stream in place` |
+| Missing input | `file not found: in.gds` |
+| Unreadable input | `could not read layout 'in.gds': ...` |
+| Unwritable output | `could not write output '<path>': ...` |

@@ -1,0 +1,125 @@
+"""Rewrite a GDSII/OASIS stream at a chosen, coarser database unit, exactly
+(issue #10340).
+
+Pure library: :func:`run_rescale` returns plain Python data (a
+JSON-serialisable ``dict``) and never prints, mirroring ``cut.py``.
+Serialisation and human-readable formatting live in the CLI command module
+(``cli/rescale_cmd.py``).
+
+Why this exists: a deck can require one database unit -- gf180mcu's runset
+emits a whole-design ``DBU`` marker unless ``layout.dbu == 0.001`` -- and no
+``klt`` verb used to move an *existing* stream onto it. ``klt gen-compose``
+picks the composed unit itself, ``klt clip``/``klt cut``/``klt gen`` keep the
+input's or the PDK's unit and take none, and ``klt draw`` takes one only for
+shapes described in JSON. A stream drawn at 0.0005 could not be brought to
+0.001 except by regenerating it (whose generators may have changed geometry)
+or by editing GDS records by hand.
+
+What it does: every stored database value -- each coordinate, a path's width
+and extensions, a text's anchor and size, an instance's displacement and
+array vectors -- is divided by one whole ``factor``, the target unit over the
+stream's own, and the unit itself is rewritten. When every value divides
+evenly the micrometre geometry is unchanged and the output is byte-for-byte
+the same layout written natively at the target unit. A target that is finer
+than the stream's unit or not a whole multiple of it, and any single value
+the division would round, are refused: exit without an output file, rather
+than a silently lossy stream. The measurement and the rescale are
+:func:`klayout_tools.gen_compose_dbu.rescale_stream`, the whole-stream form
+of what ``klt gen-compose`` takes per block.
+
+Nothing else changes. The stream is read, rescaled in place, and written
+back through the shared :func:`~klayout_tools._layout.write_layout` -- no
+flattening, no renaming, every cell of the stream including those under a
+second top cell. What the copy can carry is what KLayout's reader held, as
+for every ``klt``-written stream.
+
+Headless invariant: uses only the pip ``klayout`` package's batch database
+API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
+``klayout`` application binary.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from ._jsonnum import is_finite_number
+from ._layout import load_layout, write_layout
+from .gen_compose_dbu import DbuReconcileError, rescale_stream
+
+
+class RescaleError(Exception):
+    """Raised when no rescaled stream can be written: an unreadable input, a
+    ``target_dbu`` that is not a positive finite number, an output path that
+    is the input, a target unit the stream's own does not divide a whole
+    number of times (a finer one included), a stored value the factor does
+    not divide, or a write failure. The CLI turns this into a clean stderr
+    message + exit code 1, never a traceback."""
+
+
+def run_rescale(
+    layout_path: str, output_path: str, *, target_dbu: float
+) -> dict[str, Any]:
+    """Write a copy of ``layout_path`` at ``output_path`` with its database
+    unit rewritten from the stream's own to ``target_dbu`` (micrometres); the
+    input itself is never modified.
+
+    ``target_dbu`` must be a positive finite number, and one the stream's own
+    unit divides a whole number of times: the ``factor`` every stored value is
+    divided by. A finer target, or one that is not a whole multiple, raises
+    :class:`RescaleError`; so does a stream carrying any value the factor does
+    not divide -- an odd vertex, path point, path width or extension, text
+    anchor or size, instance displacement or array vector, in **any** cell of
+    the stream. Every check runs before anything is written. A target equal
+    to the stream's own unit is ``factor`` ``1``: the stream is copied as it
+    is, its unit written back exactly as given.
+
+    Returns a dict matching the schema ``docs/cli/rescale.md`` documents::
+
+        {
+            "schema_version": 1,
+            "file": <layout_path as provided>,
+            "output": <output_path as provided>,
+            "source_dbu_um": <the input stream's database unit, float>,
+            "target_dbu_um": <target_dbu as given, float>,
+            "factor": <target_dbu_um / source_dbu_um, int>,
+            "cell_count": <int>,
+        }
+
+    ``cell_count`` counts every cell of the stream, all of which the copy
+    preserves and rescales.
+
+    Raises :class:`RescaleError` for a missing/unreadable input layout, a bad
+    ``target_dbu``, an ``output_path`` that is ``layout_path``, a lossy
+    request, or a write failure. Nothing is written except on success.
+    """
+    if not is_finite_number(target_dbu) or target_dbu <= 0:
+        raise RescaleError(
+            "target_dbu must be a positive finite number of micrometres, "
+            f"got {target_dbu!r}"
+        )
+    if os.path.realpath(output_path) == os.path.realpath(layout_path):
+        raise RescaleError(
+            "--output must differ from the input: klt rescale writes a copy, "
+            "it never edits a stream in place"
+        )
+
+    layout = load_layout(layout_path, RescaleError)
+    source_dbu = layout.dbu
+    try:
+        factor = rescale_stream(layout, target_dbu)
+    except DbuReconcileError as exc:
+        raise RescaleError(f"'{layout_path}' {exc}") from exc
+
+    cell_count = layout.cells()
+    write_layout(layout, output_path, RescaleError)
+
+    return {
+        "schema_version": 1,
+        "file": layout_path,
+        "output": output_path,
+        "source_dbu_um": source_dbu,
+        "target_dbu_um": target_dbu,
+        "factor": factor,
+        "cell_count": cell_count,
+    }

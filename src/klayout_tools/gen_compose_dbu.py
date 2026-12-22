@@ -15,6 +15,12 @@ displacement at dbu 0.0005 lands at (3, 4) after a 0.5x transform).
 The refinement direction (coarser block onto a finer composed dbu) stays
 byte-for-byte what #1514 shipped: an exact integer magnification is always
 lossless, so no measurement is taken there.
+
+:func:`rescale_stream` is the whole-stream form, for a stream that already
+exists rather than a block being composed: ``klt rescale`` (issue #10340)
+runs the same path, text and instance measurement and the same coarsening
+over every cell of the layout, takes only that direction, and reads box and
+polygon vertices off the stored shapes (:func:`_vertex_offender`).
 """
 
 from __future__ import annotations
@@ -26,7 +32,9 @@ class DbuReconcileError(Exception):
     """A block's own dbu cannot be losslessly reconciled onto the composed
     cell's dbu. :mod:`klayout_tools.gen_compose` catches this and re-raises
     its own :class:`GenComposeError` prefixed with the block id and gds path
-    (this module does not import those names -- they live above it)."""
+    (this module does not import those names -- they live above it).
+    :func:`rescale_stream` raises it for a stream that cannot be rescaled
+    exactly, and its caller prefixes the stream's path the same way."""
 
 
 #: Relative tolerance for stream-dbu equality and exact integer-ratio checks.
@@ -288,3 +296,116 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
         src_layout.transform(kdb.ICplxTrans(1.0 / float(ratio)))
     src_layout.dbu = target_dbu
     return ratio
+
+
+def _vertex_offender(
+    layout: Any, cells: list[Any], ratio: int
+) -> tuple[str, str] | None:
+    """Describe the first box corner or polygon vertex -- hull or hole --
+    in any of ``cells``' *own* shapes that the division by ``ratio`` would
+    round, or ``None`` when every one divides.
+
+    The stored points are read straight off each shape rather than through
+    :func:`_shape_vertex_offender`'s ``kdb.Region`` view. That view turns a
+    path into its outline, whose vertices sit half a width off the path's own
+    points, so a path whose points and width both divide exactly by
+    ``ratio`` can put an outline vertex off the grid: a false refusal where
+    a path is exactly its points, width and extensions, which
+    :func:`_path_off_grid` measures. A path is skipped here for that reason,
+    and a text because it has no outline; both are
+    :func:`_stored_shape_offender`'s to measure.
+    """
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            info = layout.get_info(layer_index)
+            layer_name = f"layer {info.layer}/{info.datatype}"
+            for shape in cell.shapes(layer_index).each():
+                if not (shape.is_box() or shape.is_polygon()):
+                    continue
+                polygon = shape.polygon
+                points = list(polygon.each_point_hull())
+                for hole in range(polygon.holes()):
+                    points += list(polygon.each_point_hole(hole))
+                for point in points:
+                    if point.x % ratio or point.y % ratio:
+                        return (
+                            f"a shape vertex on {layer_name} in cell '{cell.name}'",
+                            f"coordinate ({point.x}, {point.y})",
+                        )
+    return None
+
+
+def rescale_stream(layout: Any, target_dbu: float) -> int:
+    """Rescale **every** cell of ``layout`` onto the coarser ``target_dbu``
+    exactly, in place, and return the integer ``factor`` the stored values
+    were divided by (issue #10340).
+
+    The whole-stream counterpart of :func:`reconcile_block_dbu`'s coarsening
+    branch, for a stream that already exists rather than a block being
+    composed. Three things differ, each the issue's own rule:
+
+    - the walk is the whole layout, every cell by index -- a cell under a
+      second top cell, or one no top cell calls at all, is checked and
+      rescaled like any other, where a composition carries one top cell's
+      tree;
+    - only the coarsening direction is taken. A target finer than the
+      layout's own dbu, or not an exact integer multiple of it, is refused
+      where :func:`reconcile_block_dbu` refines (always losslessly): here
+      nothing asks for a finer grid, so a finer target is a mistake to
+      report, not a request to honour;
+    - a target equal to the layout's own dbu (up to stream-encoding noise,
+      :func:`dbu_matches`) is ``factor`` ``1``: nothing to divide, and the dbu
+      is only written back as ``target_dbu`` exactly.
+
+    Every stored database value is then divided by ``factor`` through
+    ``kdb.Layout.transform`` -- coordinates, path widths and extensions,
+    text sizes, instance displacements and array vectors -- which rounds to
+    nearest. So the stored values are measured first over every cell:
+    :func:`_stored_shape_offender` (path and text fields),
+    :func:`_vertex_offender` (box and polygon points) and
+    :func:`_instance_vector_offender`. The first value the division would
+    round raises :class:`DbuReconcileError` naming it, and nothing is touched
+    before every check passes: when every value divides evenly the result is
+    byte-for-byte the same layout written natively at ``target_dbu``.
+    """
+    source_dbu = layout.dbu
+    if dbu_matches(source_dbu, target_dbu):
+        layout.dbu = target_dbu
+        return 1
+    if target_dbu < source_dbu:
+        raise DbuReconcileError(
+            f"has dbu={source_dbu}, and the target dbu={target_dbu} is finer "
+            "still -- a stream is only rescaled onto a coarser unit, a whole "
+            "multiple of its own dbu, so the request is refused and no output "
+            "is written"
+        )
+    factor = _integer_ratio(target_dbu, source_dbu)
+    if factor is None:
+        raise DbuReconcileError(
+            f"has dbu={source_dbu}, which the target dbu={target_dbu} is not "
+            "an exact integer multiple of -- a stream can only be rescaled "
+            "onto a whole multiple of its own dbu, so the request is refused "
+            "and no output is written"
+        )
+    cells = [layout.cell(index) for index in range(layout.cells())]
+    for check in (
+        _stored_shape_offender,
+        _vertex_offender,
+        _instance_vector_offender,
+    ):
+        offender = check(layout, cells, factor)
+        if offender is None:
+            continue
+        what, detail = offender
+        raise DbuReconcileError(
+            f"cannot be rescaled onto dbu={target_dbu}: {what} carries "
+            f"{detail} dbu, which is not a multiple of the factor {factor} "
+            f"-- rescaling would round it, so the request is refused and no "
+            "output is written"
+        )
+
+    import klayout.db as kdb
+
+    layout.transform(kdb.ICplxTrans(1.0 / float(factor)))
+    layout.dbu = target_dbu
+    return factor

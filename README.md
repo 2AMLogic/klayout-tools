@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 73 verbs
+(the badge above always shows the current release); `main` has 74 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -194,6 +194,7 @@ klt tap-distance design.gds --subject '65/20' --taps '65/44' --max-distance-um 1
 klt components design.gds --conductors '[{"name":"m1","layer":[68,20]}]'  # connected components, no deck
 klt clip design.gds --cell SUBCELL -o subcell.gds  # write a bbox region or named cell's subtree out as its own stream
 klt cut design.gds -o cut.gds --remove-layer 68/20 --remove-box 10,0,11,5  # copy of a stream with selected shapes removed (a negative control)
+klt rescale design_0p0005.gds --dbu 0.001 -o design.gds  # copy of a stream at a coarser database unit, exactly (refuses a rescale that would round)
 klt inspect macro.gds --cell MACRO --flattened --layer 68/20 --shapes  # list a stream's shapes, labels and instances record by record, with transforms
 klt stats design.gds --per-layer         # densities, bbox, polygon counts
 klt economy design.gds                   # utilization, whitespace map, bbox tightness, area-budget check
@@ -252,7 +253,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 73 verbs, and the from-source install above
+shows its version); `main` has 74 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development
