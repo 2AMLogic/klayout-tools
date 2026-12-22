@@ -471,17 +471,12 @@ def goodness_of_fit(
 ) -> dict[str, Any]:
     """Pearson chi-square and deviance of the fit against the grouped counts.
 
-    ``dof = levels - 2``. ``reliable`` is ``False`` when any expected count
-    (either outcome) is below 5, where the chi-square reference is poor.
-    ``link_consistent`` is the verdict on the link itself: ``p_value >= 1 -
-    confidence``, so ``True`` means the normal link was **not rejected** at
-    that level -- not that the response is a normal CDF. It is decided
-    whatever ``reliable`` says (a tiny ``p_value`` rejects the link even
-    where the reference is approximate) and is ``None`` whenever ``p_value``
-    is. With small expected counts (``reliable`` is ``False``) the reference
-    is approximate and the test has little power, so a response that is not
-    a normal CDF can easily go undetected; read ``link_consistent``
-    together with ``reliable``.
+    ``dof = levels - 2``. With any expected count below 5, ``reliable``
+    is ``False``, the chi-square reference is approximate, and the test
+    has little power. Read ``link_consistent`` alongside ``reliable``.
+    ``link_consistent`` is ``None`` without a ``p_value``. Otherwise,
+    ``True`` (``p_value >= 1 - confidence``) means only that the test
+    did not reject the normal link at that level.
     """
     pearson = deviance = 0.0
     reliable = True
