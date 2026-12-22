@@ -229,6 +229,7 @@ def test_partial_attach_reports_an_interrupted_shard_from_its_status_read(
     counts and the unfinished-shard diagnostics read as before."""
     fleet, calls = _install_workers(monkeypatch)
     request = _two_unit_request(tmp_path)
+    request["batch"]["max_launch_attempts"] = 3
     submitted = _run(tmp_path, request, submit_only=True)
     done, interrupted = (shard["job_id"] for shard in submitted["shards"])
     fleet.statuses[done] = {"state": "done", "exit_code": "0", **_FACTS["d0"]["status"]}
@@ -278,6 +279,10 @@ def test_partial_attach_reports_an_interrupted_shard_from_its_status_read(
     assert own["runner_compatibility"] == "unknown"
     assert own["worker_environment"] is None
     assert own["runner_model_inputs"] is None
+    # Its job.json was not read, so this client's launch selections are not
+    # reported as the job's, nor as the run's.
+    assert "max_launch_attempts" not in own and "capacity" not in own
+    assert "max_launch_attempts" not in remote
     # The launch facts the map recorded reach the shard like any other's.
     assert "capacity_wait" not in own  # this fake launch observed no wait
     assert own["job_ceiling"]["per_unit_timeout_s"] == 30

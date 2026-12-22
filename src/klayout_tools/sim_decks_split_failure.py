@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import Lock
 from typing import Any
 
@@ -68,7 +69,9 @@ def unfinished_report(
     type, elapsed seconds (issue #10200) -- beside the runner identity of a
     job collected without its artifacts, unknown. It names no
     ``worker_environment``: nothing of the worker was collected, so the
-    merged report leaves the shard's worker observations ``None``.
+    merged report leaves the shard's worker observations ``None``. Its
+    ``job.json`` was not read either, so this client's own launch limit and
+    capacity are not reported as the job's (issue #10198).
     ``status`` is ``None`` when that read failed."""
     message = (
         f"shard still unfinished (--collect-partial): remote job "
@@ -79,7 +82,11 @@ def unfinished_report(
         worker_request, code=SHARD_UNFINISHED_CODE, message=message, outdir=outdir
     )
     report["environment"]["remote"].update(
-        **sim_batch.batch_environment(config, job_id, status or {}),
+        **sim_batch.batch_environment(
+            replace(config, max_launch_attempts=None, capacity=None),
+            job_id,
+            status or {},
+        ),
         **sim_batch.read_runner_identity(None),
         runner_model_inputs=None,
     )
