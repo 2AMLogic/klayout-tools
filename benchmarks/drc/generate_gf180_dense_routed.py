@@ -74,6 +74,7 @@ PARAMETERS = (
     ("metal2-enclosure", 10, "Metal2 around every via, DBU"),
     ("contacts-per-segment", 10, "nominal contacts per contact segment"),
     ("vias-per-segment", 6, "nominal vias per via segment"),
+    ("jog", 0, "y offset in DBU of contact segments after the first (0: straight)"),
 )
 TOP_CELL, TILE_CELL = "dense_routed_top", "dense_routed_tile"
 
@@ -113,7 +114,7 @@ def _generator_values(args: argparse.Namespace) -> dict[str, int]:
         flag.replace("-", "_"): getattr(args, flag.replace("-", "_"))
         for flag, _, _ in PARAMETERS
     }
-    return {**values, "jog": args.jog, "seed": args.seed}
+    return {**values, "seed": args.seed}
 
 
 def _sha256(path: Path) -> str:
@@ -447,12 +448,6 @@ def _fixture_options(target: argparse.ArgumentParser) -> None:
     """The generator parameters ``generate`` and ``run`` both accept."""
     for flag, default, help_text in PARAMETERS:
         target.add_argument(f"--{flag}", type=int, default=default, help=help_text)
-    target.add_argument(
-        "--jog",
-        type=int,
-        default=0,
-        help="y offset in DBU of contact segments after the first (0: straight wire)",
-    )
     target.add_argument("--seed", type=int, default=9785)
 
 
