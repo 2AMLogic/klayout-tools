@@ -364,7 +364,7 @@ def _launch(
             errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    code = None
+    first_error = None
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
@@ -375,16 +375,18 @@ def _launch(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if error and code is None:
-            code = error.code or "batch_error"
+        if first_error is None:
+            first_error = error
     if failures:
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=code or "batch_launch_unknown",
-        )
+            code=(first_error.code or "batch_error")
+            if first_error
+            else "batch_launch_unknown",
+        ) from first_error
 
 
 def _launch_shard(

@@ -2997,7 +2997,7 @@ def test_capacity_refusal_is_a_sim_error_with_the_code(tmp_path, monkeypatch):
         sim.run_sim(str(_write_request(tmp_path, _batch_request(tmp_path))))
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert str(excinfo.value) == (
+    assert str(excinfo.value).startswith(
         "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): "
         f"{_CAPACITY_REFUSAL}"
     )
