@@ -461,7 +461,7 @@
     },
     {
       "path": "src/klayout_tools/sim_staging.py",
-      "lines": 1222
+      "lines": 996
     },
     {
       "path": "src/klayout_tools/sim_steps.py",
@@ -625,7 +625,7 @@
     },
     {
       "path": "tests/test_draw.py",
-      "lines": 1036
+      "lines": 991
     },
     {
       "path": "tests/test_drc.py",

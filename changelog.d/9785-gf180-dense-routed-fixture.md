@@ -6,3 +6,6 @@
   facing-edge check, the containment subtraction and the reduction separately on a
   written fixture; `run` runs the full curated deck in-process, with `--variant
   baseline` handing only the two Metal1 enclosure rules the plain primitive.
+  With `--source` the generator arrays the cell tree of an existing layout, the
+  committed `blocks/gf180-efuse-otp` `die_top`, instead of the drawn tile, which
+  reproduces the slow case a drawn tile cannot.

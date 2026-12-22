@@ -4895,6 +4895,94 @@ klt lvs request.json \
 - Rejected with `--check`, which re-verifies the committed report's own
   recorded deck hash instead.
 
+## A verdict that flipped after a toolchain bump (issue #10304)
+
+A layout that compared `match` under one `klt` build can report `mismatch`
+under a later one with no design edit. A deck revision or a change to the
+extraction or comparison code can affect the result on the same bytes. The
+`mismatch` report lists the devices and nets that failed to pair exactly as
+it would for a real layout error, and it carries no memory of the earlier
+`match`. Three readings separate the cases, and all three start from the
+**earlier report** — keep it (`--format json`, committed beside the design).
+When a report cannot locate its own inputs, pass them with `--layout` and
+`--reference` ("Explicit inputs" under "`--check` / `--rerun`" below).
+
+1. **Did an input change?** `klt lvs --check <earlier report>` (cheap mode)
+   re-hashes the layout, the reference and the deck. If every hash reads
+   `[OK]` in text output (`match: true` for each `checks[]` entry in JSON),
+   the checked bytes match the earlier report.
+   `[DRIFTED] environment.layout_sha256` is a layout change.
+   `[DRIFTED] provenance.deck.content_hash` is a deck revision.
+2. **Did the build change?** Read each `[DRIFT] provenance.*` line after
+   the hash checks, or each `advisories[]` entry in JSON.
+   `provenance.klt_version` identifies a change in the `klt` build.
+   A change in the KLayout Python wheel appears as
+   `provenance.klayout_version` or, for a binary-backed report, as
+   `provenance.klayout_module_version`. These advisories leave the check
+   status and exit code unchanged. If every hash is `[OK]`, the check
+   still prints `status: match` and exits `0`.
+3. **Does this build compare those bytes differently?** `klt lvs --check
+   <earlier report> --rerun` (full mode) re-runs the compare under the
+   current build from the report's own inputs. If the layout and reference
+   hashes matched in step 1, a `status` drift row from `match` to `mismatch`
+   confirms the flip on the same design bytes. Text output shows the drift
+   rows. With `--format json`, look for
+   `{"field": "status", "committed": "match", "fresh": "mismatch"}` in
+   `drift[]` and inspect the new mismatches in the embedded `fresh` report.
+   Other rows can reflect fields the newer build added or recomputed, such
+   as `counts.*` or `body_verification.*`. The version advisories from
+   step 2 are excluded from `drift[]`.
+
+```text
+status: drifted
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+  [DRIFTED] provenance.deck.content_hash
+      expected: sha256:c3f2cce4…
+      actual:   sha256:51626a28…
+  [DRIFT] provenance.klt_version: 0.9.2 (report) vs 0.10.11.dev90+g20da29826b34 (current)
+```
+
+The layout and the reference are the bytes that matched; the deck moved, and
+so did the build. To re-create the earlier verdict from the report alone,
+resolve the old deck hash to its release and run that release in a
+throwaway environment on the same inputs
+([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)).
+
+**An unchanged deck hash does not rule out an extraction change.**
+`provenance.deck.content_hash` is the identity of the deck module and its
+rule sources; the recognition and binding code that reads them is not part
+of it. #8337 moved the body of a 5 V/6 V NMOS inside a `DNWELL` island onto
+the island's net — a `match` → `mismatch` flip for a reference written
+against the earlier binding (see
+[`extract.md`](extract.md#the-8337-binding-can-turn-a-matching-design-into-a-mismatch-issue-10304))
+— while the `gf180mcu` hash stayed `6cb7af10…` on both sides of the commit.
+`--expect-deck-hash` passes through such a change. When the layout and
+reference hashes also match, cheap mode can report `match` alongside a
+version advisory. Use step 3 to see whether the build change affected LVS.
+
+**Going forward.** Pass `--expect-deck-hash` with the
+`provenance.deck.content_hash` of a reviewed report on every fresh run, so a
+deck bump fails loudly (exit `1`) naming the deck and both hashes, and
+identify the revision with `klt deck resolve --content-hash <hash>`. Pass
+the full hash from the report. The example above abbreviates it for display.
+`klt deck hash --deck <name>` reads the hash a build will use before any
+run. The deck pin covers only the deck. Review the version advisories
+against the last accepted report even when the pin passes.
+
+To confirm that MOS bulks alone are the cause, re-run the same request with
+`options.ignore_mos_bulk: true` ("`device.bulk_ignored`" below): a verdict
+that becomes `match` says the two sides disagree on nothing but bulk
+connectivity. That is a diagnostic, not a repair — it disconnects every MOS
+bulk on both sides, so the `match` it reaches verifies G/D/S topology only.
+
+For #8337, check which net the island's P+ tie actually connects to for
+each isolated 5 V/6 V NMOS. If that is the intended body net, put the
+reference bulk on that net. If the tie connects to the wrong net, correct
+the layout. If the reduced case still reports `mismatch` with the tie and
+reference bulk both on the intended net, report the regression with the
+reduced layout, both reports and the `--check --rerun` output.
+
 ## Batch backend
 
 `--backend batch` runs one `layout.file` compare on the batch runner (issue
@@ -8993,9 +9081,12 @@ noisy rather than informative (`pdk` is always `null` for LVS reports in
 practice regardless). A version missing from either side — an older report
 predating these fields, or an unresolvable current version — is treated as
 "unknown", not "drift", and is silently omitted rather than reported. Text
-output (`--format text`, the default) renders each entry as `[DRIFT]
+output (`--format text`, the default) prints one `[DRIFT]` line per
+advisory after the hash checks. For example, a changed `klt` build prints `[DRIFT]
 provenance.klt_version: 0.3.0+g634e074ff484 (report) vs 0.3.1+gabc1234
-(current)`, printed after the `checks[]` lines.
+(current)`. If a verdict changes while the deck hash stays the same,
+check all version advisories for a change in `klt` or KLayout, as described
+in "A verdict that flipped after a toolchain bump" above.
 
 **`layout` resolves from any checkout (issue #2659).** Since
 `schema_version` 2 it is the `{path, scope}` envelope built from the
@@ -9028,7 +9119,8 @@ indistinguishable from "the recorded hash no longer matches". So a
 `checks[]` entry for `layout`/`reference` now carries an **additional,
 optional** `input_not_found` block whenever the echoed path could not be
 found. A recorded digest gives the unavailable field its own status, and the
-path hint identifies where the verifier looked.
+path hint identifies where the verifier looked. In this example, `/work` is
+the checkout root and the current working directory.
 
 ```json
 {
@@ -9043,14 +9135,16 @@ path hint identifies where the verifier looked.
     "found_relative_to_report": "/work/pair/design.gds",
     "resolved_against": "/work",
     "resolved_repo_root": null,
-    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair"
+    "hint": "run --check from the report's directory, or pass --layout/an absolute path; request-file-relative paths resolve against /work/pair; a plain path resolves against the current working directory (/work), not the report's directory; a repo-scoped echo ({path, scope: \"repo\"}) resolves against the checkout containing the report (/work)"
   }
 }
 ```
 
 - `path` — the echoed path verbatim, as the committed report recorded it.
 - `resolved` — the absolute path that was actually looked for (the echoed
-  path anchored to the current working directory).
+  path anchored to the current working directory). For a repo-scoped echo
+  whose report sits outside every checkout nothing was looked for (#10218),
+  and the recorded path itself is given.
 - `found_relative_to_report` — the absolute path the input *does* occupy
   relative to the committed report's own directory, when it is there;
   `null` otherwise (always `null` for an echoed absolute path, which has no
@@ -9059,10 +9153,19 @@ path hint identifies where the verifier looked.
   intact, `--check` was just invoked from somewhere else.
 - `resolved_against` — the directory a relative recorded path was anchored
   to (the current working directory); `null` for an absolute path, which
-  has no anchor.
+  has no anchor, and for a repo-scoped echo no checkout placed.
 - `hint` — when the input exists alongside the report, names the report
-  directory and the override for the missing input. Otherwise the value is
-  `null`.
+  directory and the override for the missing input, then both roots
+  (#10218): the current working directory for a plain path and the report's
+  checkout root for a repo-scoped echo. If no checkout contains the report,
+  the hint says so and names the report directory. A plain relative path
+  missing everywhere gets the anchor explanation alone. A repo-scoped echo
+  whose report sits outside every checkout gets the advice to run `--check`
+  on a report kept inside the checkout. The value is `null` for an absolute
+  path not beside the report, for a `$PDK_ROOT/` token no root could place,
+  and for a repo-scoped echo whose checkout exists but does not hold the recorded
+  file (`path` and `resolved` are then the absolute path looked for under
+  that checkout).
 - `resolved_repo_root` (issue #5845) — when `--check` resolves a repo-scoped
   input, this names the repo root it discovered from the committed report's
   directory. On a nested-repo report, use this field to check which tree

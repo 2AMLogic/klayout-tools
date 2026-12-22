@@ -10,6 +10,7 @@ from . import macros as macro_spec
 from ._jsonnum import is_finite_number
 from ._macros_blackbox import validate_blackbox_entry
 from ._sta_multicycle import validate_multicycle_paths
+from .output_lock import OutputLockError
 from .post_route_sta_errors import PostRouteStaError
 from .synthesize_abc_stages import SynthesizeError
 
@@ -20,10 +21,10 @@ def _resolve_clocks(constraints: dict[str, Any] | None) -> list[dict[str, Any]]:
 
     Each entry must be an object with a non-empty string ``port`` (unique
     across the list) and a positive finite numeric ``period_ns`` that converts
-    to a finite picosecond target. Unknown entry keys and a non-array / empty
-    list are errors -- a request that means to constrain several clocks but
-    expresses it wrongly must not be silently downgraded, exactly as for
-    ``clock_period_ns``.
+    to a picosecond target inside ABC's range (:func:`_period_to_ps`).
+    Unknown entry keys and a non-array / empty list are errors -- a request
+    that means to constrain several clocks but expresses it wrongly must not
+    be silently downgraded, exactly as for ``clock_period_ns``.
     """
     if not constraints:
         return []
@@ -78,6 +79,14 @@ def _validate_clock_entry(entry: Any, where: str) -> dict[str, Any]:
     return {"port": port, "period_ns": period}
 
 
+#: ABC parses ``abc -D`` as a C ``int``, so the integer picosecond delay
+#: target must land in this inclusive range. Outside it ABC either fails on
+#: a bare usage line or -- past 2**32 ps -- silently wraps to a different
+#: target while the response echoes the requested one (issue #10291).
+_ABC_DELAY_TARGET_MIN_PS = 1
+_ABC_DELAY_TARGET_MAX_PS = 2147483647
+
+
 def _period_to_ps(period_ns: int | float, field: str) -> int:
     """A nanosecond clock period as the integer picosecond ABC delay target.
 
@@ -86,13 +95,27 @@ def _period_to_ps(period_ns: int | float, field: str) -> int:
     multiply past what a float holds (``1e308`` nanoseconds, or the integer
     ``10**308``), which used to escape as an uncaught ``OverflowError`` from
     the verb or hand ``abc -D`` a target hundreds of digits long.
+
+    Raises the same way when the *rounded* target falls outside
+    :data:`_ABC_DELAY_TARGET_MIN_PS` to :data:`_ABC_DELAY_TARGET_MAX_PS`,
+    the inclusive range ABC parses ``-D`` into as a C ``int`` (issue
+    #10291). The bound is applied after rounding, so ``2147483.6474``
+    nanoseconds is the maximum target; ``0.0005`` rounds to zero and is
+    refused, ``0.001`` is the minimum target.
     """
     period_ps = period_ns * 1000
     if not is_finite_number(period_ps):
         raise SynthesizeError(
             f"{field} ({period_ns!r}) is too large to express in picoseconds"
         )
-    return int(round(period_ps))
+    target_ps = int(round(period_ps))
+    if not _ABC_DELAY_TARGET_MIN_PS <= target_ps <= _ABC_DELAY_TARGET_MAX_PS:
+        raise SynthesizeError(
+            f"{field} ({period_ns!r}) rounds to {target_ps} ps, outside the "
+            f"ABC delay target range ({_ABC_DELAY_TARGET_MIN_PS} to "
+            f"{_ABC_DELAY_TARGET_MAX_PS} ps)"
+        )
+    return target_ps
 
 
 def mapped_sta_constraints(constraints: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -180,7 +203,7 @@ def constrained_timing_fields(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
         )
-    except (OSError, PostRouteStaError) as exc:
+    except (OSError, PostRouteStaError, OutputLockError) as exc:
         count = len(constraints["multicycle_paths"])
         scope = "constraints.multicycle_paths[0]"
         if count > 1:

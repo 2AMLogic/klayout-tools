@@ -14,7 +14,12 @@ from typing import Any, NamedTuple
 
 from ._jsonnum import is_int
 from .extract_base import SUBSTRATE_DC_TIE_RESISTANCE_OHM
-from .extract_netselect import _build_net_selectors, _selects_critical
+from .extract_netselect import (
+    _build_net_selectors,
+    _selects_critical,
+    _validate_probe_selectors,
+    split_exact_net_selectors,
+)
 from .extract_resistance_graph_caps import validate_resistance_graph_caps
 from .extract_spef import ExtractError
 
@@ -136,7 +141,14 @@ def validate_run_extract_args(
     mom_rlc_inductance_nh: Any,
     matched_device_groups: Any,
     parasitics: Any,
+    probes: Any = (),
 ) -> ValidatedExtractArgs:
+    """Validate the flag combinations that need no layout (issue #5196).
+
+    ``probes`` is this request's ``--probe`` list; it is read only to
+    check a ``probe:`` net selector against the probe names given (issue
+    #10207), so an unknown one fails before the layout is even opened.
+    """
     from .extract_parasitics import parse_parasitic_variants
 
     if mom_net is not None and not parasitics:
@@ -171,17 +183,32 @@ def validate_run_extract_args(
 
     # `--critical-net` (issue #976) requires `--parasitics`: it scopes the
     # lateral-coupling pass onto the same lumped-RC extraction this flag
-    # piggybacks on, same reasoning as `--mom-net`/`--spef` above.
-    critical_nets_set = frozenset(critical_nets) if critical_nets else None
+    # piggybacks on, same reasoning as `--mom-net`/`--spef` above. A
+    # `probe:<name>` / `literal:<name>` entry (issue #10207) is selector
+    # syntax, not a net name: it leaves the exact-name set here and joins
+    # `NetSelectors` below, resolved against the extraction itself.
+    critical_exact = split_exact_net_selectors(critical_nets)
+    parasitics_exact = split_exact_net_selectors(parasitics_nets)
+    critical_nets_set = (
+        frozenset(critical_exact.names) if critical_exact.names else None
+    )
     if critical_nets_set is not None and not parasitics:
         raise ExtractError("--critical-net requires --parasitics")
 
     # `--parasitics-net` (issue #1700) requires `--parasitics`: it scopes the
     # lumped-RC ground pass itself, so without that pass there is nothing to
     # scope -- same reasoning as `--critical-net` immediately above.
-    parasitics_nets_set = frozenset(parasitics_nets) if parasitics_nets else None
+    parasitics_nets_set = (
+        frozenset(parasitics_exact.names) if parasitics_exact.names else None
+    )
     if parasitics_nets_set is not None and not parasitics:
         raise ExtractError("--parasitics-net requires --parasitics")
+    _validate_probe_selectors(
+        critical_exact.probes, "--critical-net", probes, parasitics
+    )
+    _validate_probe_selectors(
+        parasitics_exact.probes, "--parasitics-net", probes, parasitics
+    )
 
     # `--parasitic-variant` (issue #3056) requires `--parasitics`: it edits
     # the injected network, which only exists with that pass.
@@ -219,6 +246,8 @@ def validate_run_extract_args(
         parasitics_net_patterns,
         strict_net_patterns,
         parasitics=parasitics,
+        critical_exact=critical_exact,
+        parasitics_exact=parasitics_exact,
     )
     if (
         distributed_rc

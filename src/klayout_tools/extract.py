@@ -369,6 +369,10 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
+
+# `--probe` evaluation (issues #2986, #10207) lives in its own module: the
+# rows now resolve `probe:` net selectors as well as filling `probes[]`.
+from .extract_probes import _evaluate_probes, _validate_probes
 from .extract_progress import _staged as _staged
 from .extract_progress import _timed, advance, stage
 
@@ -1156,6 +1160,8 @@ def run_extract(
     ``metal<i>``) answered on this run's own extraction -- no second pass --
     into the response's ``probes`` array. An unknown role is an
     :class:`ExtractError`; a point on no extracted net is ``found: false``.
+    A probe's net can also be selected for the parasitics passes of the same
+    run: see ``critical_nets`` below.
 
     ``def_net_names`` (``klt extract --def-net-names``, issue #951, Epic #700
     Phase 3) names each routed net from the **DEF net name** KLayout's LEF/DEF
@@ -1190,6 +1196,19 @@ def run_extract(
     since a caller may legitimately name several candidate nets across
     several blocks/runs. ``None``/empty (the default) skips this entirely --
     byte-identical to before this feature existed.
+
+    An entry of ``critical_nets`` or ``parasitics_nets`` spelled
+    ``probe:<name>`` (issue #10207) selects the net the ``probes`` entry
+    called ``<name>`` found, on this same extraction -- the way to scope a
+    pass to an unlabelled net without knowing its ``\\$N`` placeholder.
+    ``literal:<name>`` is the escape for a net literally spelled that way.
+    The probe rows are evaluated before the parasitics pass and reused for
+    ``probes[]``; a selector naming no probe, finding no net, or landing on a
+    net the passes never select is an :class:`ExtractError` raised before any
+    parasitics is computed. The resolved names join the net set the way a
+    pattern's matches do, and the response's ``parasitics.critical_net_probes``
+    / ``parasitics.parasitics_net_probes`` give ``{probe name: {"net",
+    "net_id"}}``.
 
     ``parasitic_variants`` (``klt extract --parasitic-variant <variant>``,
     repeatable, issue #3056) drops parasitic elements at injection time so a
@@ -2207,6 +2226,7 @@ def run_extract(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         matched_device_groups=matched_device_groups,
         parasitics=parasitics,
+        probes=probes,
     )
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
@@ -4062,89 +4082,6 @@ def _probe_named_net(
         if net is not None:
             return bool(net.name)
     return False
-
-
-def _probe_regions(
-    role: str,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> list[kdb.Region]:
-    """The conductor region(s) a ``--probe`` ``layer`` ``role`` addresses --
-    the same role -> region pairing :func:`_label_probe_targets` uses for
-    labels (``well`` -> ``nwell``/``tap``, ``poly``, ``metal<i>``)."""
-    if role == "well":
-        return [nwell, tap]
-    if role == "poly":
-        return [poly]
-    return [metals[int(role[len("metal") :])]]
-
-
-def _validate_probes(deck: ExtractionDeck, probes: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse a ``--probe`` whose ``layer`` is not one of ``deck``'s roles
-    (issue #2986), quoting the available ones the way ``--label-layer`` does."""
-    roles = deck.label_layer_roles
-    for probe in probes:
-        if probe["layer"] not in roles:
-            raise ExtractError(
-                f"--probe {probe['name']!r}: deck has no layer role "
-                f"{probe['layer']!r} (available: {', '.join(roles)})"
-            )
-
-
-def _evaluate_probes(
-    l2n: kdb.LayoutToNetlist,
-    final_circuit: kdb.Circuit | None,
-    probes: Sequence[Mapping[str, Any]],
-    dbu: float,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> list[dict[str, Any]]:
-    """``--probe`` point-to-net results (issue #2986), in request order.
-
-    Runs on the live ``l2n`` after every rename/purge pass, so ``net`` is the
-    final ``nets[].name`` and ``cluster_id`` the final ``nets[].net_id``. A
-    probe is ``found`` only when the net under the point is one of
-    ``final_circuit``'s nets -- empty space, a masked black-box region and a
-    floating wire the purge removed all report ``found: false``.
-    """
-    import klayout.db as kdb
-
-    final_ids = (
-        {net.cluster_id for net in final_circuit.each_net()}
-        if final_circuit is not None
-        else set()
-    )
-    results: list[dict[str, Any]] = []
-    for probe in probes:
-        point = kdb.Point(round(probe["x"] / dbu), round(probe["y"] / dbu))
-        net = next(
-            (
-                hit
-                for region in _probe_regions(probe["layer"], poly, nwell, tap, metals)
-                if (hit := l2n.probe_net(region, point)) is not None
-            ),
-            None,
-        )
-        if net is not None and net.cluster_id not in final_ids:
-            net = None
-        results.append(
-            {
-                "name": probe["name"],
-                "layer": probe["layer"],
-                "x_um": probe["x"],
-                "y_um": probe["y"],
-                "found": net is not None,
-                "net": None
-                if net is None
-                else spice_safe_net_name(net.expanded_name()),
-                "cluster_id": None if net is None else net.cluster_id,
-            }
-        )
-    return results
 
 
 def _unnamed_label_positions(
@@ -7224,6 +7161,34 @@ def _extract_netlist(
     if dead_metal:
         warnings.append(_dead_metal.dead_metal_warning(dead_metal, omitted=False))
 
+    # The *final* top circuit (after the purge and pin promotion/demotion
+    # passes above have already run), so `net_id`/`pin_index` in the JSON
+    # response line up with the exact net objects `nets[]`/the written
+    # `.SUBCKT` actually carry. It can be `None` here -- the legitimate
+    # "nothing extracted" case (no devices, no named/labelled nets, no
+    # subcircuits -- see `run_extract`'s own docstring comment on why
+    # `circuit` can be `None`) -- in which case there is nothing to map.
+    # Nothing below mutates the netlist before this function returns, so the
+    # parasitics pass and the label geometry below all read this same object.
+    final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+
+    # `--probe` (issue #2986): point-to-net queries against this same live
+    # `l2n`, after every rename/purge pass. Evaluated once, here -- before
+    # the parasitics pass -- because a `probe:` net selector (issue #10207)
+    # resolves through these same rows, and an unresolved one must fail
+    # before `parasitics_compute` spends its time; the rows are then reused
+    # verbatim for the report's `probes[]` further down.
+    probe_report = _evaluate_probes(
+        l2n,
+        final_circuit_for_labels,
+        probes,
+        layout.dbu,
+        poly,
+        nwell,
+        tap,
+        metals,
+    )
+
     # Parasitics geometry must be read *before* `l2n` (which owns the shape
     # database `polygons_of_net` reads) is garbage-collected below, so compute
     # it here while the graph is still live. Returned as plain data; the R/C
@@ -7237,7 +7202,11 @@ def _extract_netlist(
         if net_selectors is not None:
             # Issue #2974: patterns can only resolve once the nets exist.
             critical_nets, parasitics_nets = net_selectors.resolve(
-                circuit, deck, critical_nets, parasitics_nets
+                circuit,
+                deck,
+                critical_nets,
+                parasitics_nets,
+                probe_results=probe_report,
             )
         with stage("parasitics_compute"):
             parasitic_nets = _compute_parasitics(
@@ -7341,11 +7310,7 @@ def _extract_netlist(
     # the *final* top circuit (after the purge and pin promotion/demotion
     # passes above have already run), so `net_id`/`pin_index` in the JSON
     # response line up with the exact net objects `nets[]`/the written
-    # `.SUBCKT` actually carry. The top circuit can be `None` here -- the
-    # legitimate "nothing extracted" case (no devices, no named/labelled
-    # nets, no subcircuits -- see `run_extract`'s own docstring comment on
-    # why `circuit` can be `None`) -- in which case there is nothing to map.
-    final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+    # `.SUBCKT` actually carry.
     net_label_positions = (
         _net_label_positions(
             l2n, final_circuit_for_labels, layout.dbu, label_layer_index
@@ -7354,23 +7319,11 @@ def _extract_netlist(
         else {}
     )
 
-    # `--probe` (issue #2986): point-to-net queries against this same live
-    # `l2n`, after every rename/purge pass, reported through the
+    # The `--probe` rows evaluated above, reported through the
     # `probe_results` out-parameter so this function's return tuple stays
     # unchanged.
-    if probes and probe_results is not None:
-        probe_results.extend(
-            _evaluate_probes(
-                l2n,
-                final_circuit_for_labels,
-                probes,
-                layout.dbu,
-                poly,
-                nwell,
-                tap,
-                metals,
-            )
-        )
+    if probe_report and probe_results is not None:
+        probe_results.extend(probe_report)
 
     # Issue #1666: per-device GDS-level instance attribution, keyed by
     # `Device.id()` -- unlike `net_label_positions` this needs no live `l2n`
