@@ -24,8 +24,9 @@ in a recorded path drives the terminal and a newline forges an output line.
 So each control character in such a value is shown as the escape ``repr``
 gives it, before ``print`` and whatever the stream's handler is; the
 renderers are :func:`klayout_tools.cli.output.render_check_text`,
-:func:`klayout_tools.cli.output.render_rerun_drift` and ``klt sim --check``'s
-own ``error`` / ``diagnosis`` / ``note`` lines.
+:func:`klayout_tools.cli.output.render_rerun_drift`, ``klt sim --check``'s
+own ``error`` / ``diagnosis`` / ``note`` lines and the lines
+``klt signoff --attest --check`` adds after the drift render.
 """
 
 from __future__ import annotations

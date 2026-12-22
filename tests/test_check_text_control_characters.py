@@ -20,6 +20,8 @@ from helpers.sim_report_check import _edit_report, _write
 from helpers.sim_report_check import tree as tree
 from klayout_tools.cli import main, sim_check_cmd
 from klayout_tools.cli.output import emit_success, render_check_text, render_rerun_drift
+from klayout_tools.cli.signoff_attest_cmd import _print_attestation_check_text
+from klayout_tools.signoff_attest import build_attestation, render_envelope
 
 #: What a hostile report records: an ANSI colour sequence, ESC ``[`` ``31`` ``m``.
 _ESCAPE = "\x1b[31m"
@@ -372,6 +374,85 @@ def test_sim_check_cli_keeps_a_recorded_escape_off_the_terminal(tree, capsys):
     envelope = json.loads(wire)
     expected = f"closure file not found: {tmp / recorded}"
     assert envelope["checks"][0]["error"] == expected
+
+
+def test_attest_check_cli_keeps_carried_values_off_the_terminal(tmp_path, capsys):
+    """``signoff --attest --check`` composes its own ``[FAIL]`` and ``[SKIP]``
+    lines from a carried ``local_only`` check, after the shared drift render:
+    the committed error, output tail and arguments are escaped there too."""
+    for name in (".git", "tb", "attest"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "tb" / "a.spice").write_text("* a\n")
+    argv = [str(tmp_path / "no-such-tool"), _ESCAPE + "arg\n"]
+    document = {
+        "schema_version": 1,
+        "kind": "t1-attestation-inventory",
+        "t1_item": 9,
+        "pins": {
+            "pdk": {"name": "sky130A", "revision": "0fe599b2" * 5},
+            "tools": {"ngspice": "42"},
+        },
+        "testbenches": [
+            {"path": "tb/a.spice", "cold_start": {"argv": argv, "local_only": True}}
+        ],
+    }
+    inventory = tmp_path / "attest" / "item9.json"
+    inventory.write_text(json.dumps(document))
+    envelope = build_attestation(9, str(inventory))
+    checks = envelope["attestation"]["checks"]
+    [command] = [check for check in checks if check["check"] == "command"]
+    command["error"] = "gone " + _ESCAPE + "\n[PASS] forged"
+    command["output_tail"] = "row " + _ESCAPE + "\nrow two"
+    committed = tmp_path / "attest" / "env.json"
+    committed.write_text(render_envelope(envelope))
+
+    args = ["signoff", "--attest", "9", "--inventory", str(inventory)]
+    assert main([*args, "--check", str(committed), "--format", "text"]) == 3
+
+    out = capsys.readouterr().out
+    _assert_no_control_characters(out)
+    lines = out.splitlines()
+    ran = f"cold_start tb/a.spice: {argv[0]} {_SHOWN}arg\\n"
+    assert f"[FAIL] {ran} (gone {_SHOWN}\\n[PASS] forged)" in lines
+    assert f"    | row {_SHOWN}" in lines
+    assert "    | row two" in lines
+    skipped = ran.replace("tb/a.spice", "cold_start")  # No testbench is kept.
+    assert f"[SKIP] {skipped} (local_only, not run; committed outcome: fail)" in lines
+
+
+def test_attest_check_text_escapes_notes_and_pin_remedy(capsys):
+    """The other lines the attestation renderer adds: a note's path (from the
+    inventory) and the pin remedy's recorded version and inventory paths."""
+    result = {
+        "report": "env.json",
+        "status": "match",
+        "drift": [],
+        "fresh_status": "fail",
+        "build_drift": {"state": "current"},
+        "notes": [{"path": "n" + _ESCAPE + ".yml", "note": "raw bytes differ"}],
+        "fresh": {"attestation": {"checks": []}},
+        "pin_remedy": {
+            "tool": "klt",
+            "pinned": "1.0" + _ESCAPE,
+            "running": "1.1",
+            "installable": None,
+            "checked": False,
+            "inventories": ["i\n.json"],
+            "commands": ["klt" + _ESCAPE],
+        },
+    }
+    before = json.dumps(result)
+
+    _print_attestation_check_text(result)
+
+    out = capsys.readouterr().out
+    _assert_no_control_characters(out)
+    lines = out.splitlines()
+    assert f"[NOTE] n{_SHOWN}.yml: raw bytes differ" in lines
+    assert f"pin klt 1.0{_SHOWN}: installability was not checked (--offline)" in lines
+    assert "  i\\n.json" in lines
+    assert f"  klt{_SHOWN}" in lines
+    assert json.dumps(result) == before
 
 
 @pytest.mark.parametrize("renderer", [render_check_text, render_rerun_drift])

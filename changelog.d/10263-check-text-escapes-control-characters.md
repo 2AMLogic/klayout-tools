@@ -11,5 +11,7 @@
   gives it (`\x1b`, `\n`, `\x9b`), so the line reads
   `actual:   None (input not found: \x1b[31mRED\x1b[0m.gds)` and stays one
   line; the `error`, `diagnosis` and `note` lines of `klt sim --check`
-  likewise. Text for a value without a control character, printable non-ASCII
+  likewise, as do the note, failed-check, skipped-check and pin-remedy lines
+  of `klt signoff --attest --check` (a failed command's output tail keeps one
+  `|` row per line). Text for a value without a control character, printable non-ASCII
   included, is unchanged, and so are `--format json` and the exit codes.
