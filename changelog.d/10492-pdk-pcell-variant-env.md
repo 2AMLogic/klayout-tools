@@ -16,8 +16,9 @@
   value the PCell saw and where it came from. Within one process, KLayout
   answers a request from a live variant with the same parameters without
   running the vendor PCell again, so the variable is not read: a gf180mcu
-  request that would reuse a variant drawn under another value, or one klt
-  did not draw, now exits `1` with `… was not drawn …` and writes nothing,
-  and the live variant is left untouched. `docs/cli/gen.md` documents the
+  request can reuse a live variant only when its geometry matches a validated
+  draw for the same option. This check also covers in-place library refreshes.
+  A failed draw releases its layout so the caller can correct the option
+  and retry while handling the error. `docs/cli/gen.md` documents the
   variable, and that gf180mcu's resistor PCells describe `l` as "Width" and
   `w` as "Length", which is how `ppolyf_u_high_Rs_resistor` extracts.

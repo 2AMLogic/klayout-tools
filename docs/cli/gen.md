@@ -4041,14 +4041,12 @@ the macro, so with the variable unset those two cells used to fail with
   is not read, whatever it holds. This only arises in one process that keeps
   a layout alive across requests (the Python API, an embedding application);
   one `klt gen` run holds none. There, a request that would reuse a live
-  variant drawn under another value exits `1` with `… was not drawn: another
-  layout in this process still holds a variant with the same parameters drawn
-  under GF_PDK_OPTION=D …` and writes no file. So does one that would reuse a
-  variant klt did not draw (another caller of the library did): klt cannot
-  tell which value that one saw. A variant klt drew under the same value is
-  shared as before. The variant and the layouts using it are left as they
-  are; release the layout that holds it, or run the request in its own
-  process.
+  variant succeeds only if a live klt layout holds a validated draw for the
+  same option and the proposed geometry matches its static copy of the cell
+  hierarchy. Refreshing the vendor library can redraw the same cell under a
+  different option. If klt cannot verify the geometry, it exits `1` with
+  `… was not drawn …` before writing a file. Release the layout holding the
+  shared variant or run the request in a fresh process.
 
 The value is the resolved variant's, where the PDK's macro assumes `D`
 whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`

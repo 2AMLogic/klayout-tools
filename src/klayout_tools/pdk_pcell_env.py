@@ -44,9 +44,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from .pdk_families import pdk_variant_family
+from .pdk_pcell_checks import check_pcell_variant
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
 
 #: PDK family -> the environment variable its vendor PCells read for the
 #: variant. The value is the variant's option letter -- the part of the
@@ -57,12 +62,17 @@ _VARIANT_ENV_NAMES: dict[str, str] = {"gf180mcu": "GF_PDK_OPTION"}
 # inferred value as though its own caller had set it.
 _ENV_LOCK = RLock()
 
-#: The library variant cells klt drew while holding a variant variable, each
-#: with the value the vendor PCell read: ``id(cell) -> (cell, value)``. KLayout
-#: destroys a library's variant when the last layout using it goes, and
-#: :func:`add_variant` drops the record then, so a record never outlives the
-#: geometry it describes. Only touched inside :func:`variant_env`'s lock.
-_DRAWN_UNDER: dict[int, tuple[Any, str]] = {}
+
+@dataclass
+class _ValidatedDraw:
+    source: kdb.Cell
+    option: str
+    snapshot: kdb.Layout
+
+
+# A client layout owns the evidence for its own variant. Releasing the
+# layout also releases its snapshot unless another client shares that draw.
+_VALIDATED_DRAWS: WeakKeyDictionary[kdb.Layout, _ValidatedDraw] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True)
@@ -143,47 +153,76 @@ def variant_env(variant: str) -> Iterator[VariantEnv | None]:
                 os.environ.pop(name, None)
 
 
+def _snapshot(cell: kdb.Cell) -> kdb.Layout:
+    """Copy the validated proxy and its descendants into ordinary, static cells."""
+    import klayout.db as kdb
+
+    snapshot = kdb.Layout()
+    snapshot.dbu = cell.layout().dbu
+    for layer in cell.layout().layer_infos():
+        snapshot.layer(layer)
+    top = snapshot.create_cell(cell.name)
+    top.copy_tree(cell)
+    top.set_properties(cell.properties())
+    top.copy_meta_info(cell)
+    return snapshot
+
+
+def _matches_snapshot(cell: kdb.Cell, snapshot: kdb.Layout) -> bool:
+    import klayout.db as kdb
+
+    # LayoutDiff compares numerical stream layers. A named-only layer cannot
+    # participate in the proof, so require a fresh draw in that case.
+    if any(
+        info.layer < 0 or info.datatype < 0
+        for info in (*cell.layout().layer_infos(), *snapshot.layer_infos())
+    ):
+        return False
+    return kdb.LayoutDiff().compare(
+        cell, snapshot.top_cell(), kdb.LayoutDiff.Silent | kdb.LayoutDiff.WithMetaInfo
+    )
+
+
 def add_variant(
-    layout: Any,
-    handle: Any,
-    pcell_id: int,
+    layout: kdb.Layout,
+    handle: kdb.Library,
+    declaration: kdb.PCellDeclaration,
     values: dict[str, Any],
     env: VariantEnv | None,
-) -> tuple[int, str | None]:
-    """``layout.add_pcell_variant`` that also says whether the vendor drew the
-    variant under ``env``. Call it inside :func:`variant_env`.
+) -> int:
+    """Add and validate a variant under the held environment.
 
-    Returns ``(variant, conflict)``. ``conflict`` is ``None`` when the vendor
-    drew the variant in this call, or when the live variant KLayout reused is
-    one klt drew under the same value -- two identical devices for one option
-    share a variant, as they always have. Otherwise it is the reason the
-    reused variant cannot answer this request, and the caller must not use
-    it: klt drew it under another value, or did not draw it at all (another
-    caller of the library did) and so cannot tell.
-
-    The reused variant is refused, never redrawn: redrawing would change the
-    library cell the layouts already using it were produced from.
+    A library refresh can redraw the same source cell in place under any
+    option. Accept a cache hit only if its option and full cell tree match a
+    successful draw. The snapshot has no live links to the vendor library.
     """
-    if env is None:
-        return layout.add_pcell_variant(handle, pcell_id, values), None
+    from .pdk_pcell import PdkPCellError
+
     library = handle.layout()
-    live = {cell.cell_index() for cell in library.each_cell()}
-    variant = layout.add_pcell_variant(handle, pcell_id, values)
-    source = library.cell(layout.cell(variant).library_cell_index())
-    for key in [key for key, (cell, _) in _DRAWN_UNDER.items() if cell._destroyed()]:
-        del _DRAWN_UNDER[key]
+    live = {cell.cell_index() for cell in library.each_cell()} if env else set()
+    variant = layout.add_pcell_variant(handle, declaration.id(), values)
+    check_pcell_variant(layout, variant, handle.name(), declaration.name(), env)
+    if env is None:
+        return variant
+
+    proxy = layout.cell(variant)
+    source = library.cell(proxy.library_cell_index())
     if source.cell_index() not in live:
-        _DRAWN_UNDER[id(source)] = (source, env.value)
-        return variant, None
-    drawn = _DRAWN_UNDER.get(id(source), (None, None))[1]
-    if drawn == env.value:
-        return variant, None
-    origin = (
-        f"that klt did not draw, so the {env.name} it was drawn under is unknown"
-        if drawn is None
-        else f"drawn under {env.name}={drawn}"
-    )
-    return variant, (
+        _VALIDATED_DRAWS[layout] = _ValidatedDraw(source, env.value, _snapshot(proxy))
+        return variant
+
+    draw = next((d for d in _VALIDATED_DRAWS.values() if d.source is source), None)
+    if draw is None:
+        origin = "whose draw klt cannot verify from a live layout"
+    elif draw.option != env.value:
+        origin = f"previously drawn under {env.name}={draw.option}"
+    elif _matches_snapshot(proxy, draw.snapshot):
+        _VALIDATED_DRAWS[layout] = draw
+        return variant
+    else:
+        origin = "whose current geometry cannot be verified against klt's saved draw"
+    raise PdkPCellError(
+        f"PDK PCell '{handle.name()}/{declaration.name()}' was not drawn: "
         "another layout in this process still holds a variant with the same "
         f"parameters {origin}, and KLayout reuses a live variant instead of "
         "running the vendor PCell again, so the result may not be what "

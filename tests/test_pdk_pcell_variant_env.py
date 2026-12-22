@@ -64,7 +64,11 @@ class {klass}(pya.PCellDeclarationHelper):
         if option == "A":
             raise TypeError(f"Current stack ({{option}}) doesn't allow this option")
         layer = self.cell.layout().layer(pya.LayerInfo(1, 0))
-        height = 1.0 + "ABCD".find(option or "A")
+        # D and E have the same layers, shape counts and bounding box.
+        height = 4.0 if option == "E" else 1.0 + "ABCD".find(option or "A")
+        if option in ("D", "E"):
+            x = 100 if option == "E" else 0
+            self.cell.shapes(self.layout.layer(2, 0)).insert(pya.Box(x, 0, x + 50, 50))
         self.cell.shapes(layer).insert(pya.DBox(0.0, 0.0, self.w_um, height))
 
 
@@ -380,7 +384,7 @@ def test_live_variant_klt_did_not_draw_is_not_reused(tmp_path, monkeypatch):
 
     message = toy.refused()
 
-    assert "klt did not draw" in message
+    assert "cannot verify" in message
     assert "klt set GF_PDK_OPTION=A" in message
     assert toy.seen == ["D"]
     assert toy.written == []
@@ -410,6 +414,9 @@ def test_live_variant_drawn_under_the_same_option_is_reused(
     assert report["warnings"] == []
     assert len(toy.written) == 2
     assert _box(held[0]) == _box(held[1])
+    del held[0]
+    toy.draw()
+    assert toy.seen == ["D"]
 
 
 def test_refused_request_does_not_keep_the_variant_live(tmp_path, monkeypatch, held):
@@ -428,3 +435,61 @@ def test_refused_request_does_not_keep_the_variant_live(tmp_path, monkeypatch, h
 
     assert excinfo.value is not None
     assert toy.seen == ["C", "D"]
+
+
+@pytest.mark.parametrize("refresh_option", ["A", "E"])
+def test_refreshed_variant_cannot_supply_another_options_geometry(
+    tmp_path, unset_option, monkeypatch, held, refresh_option
+):
+    toy = _Toy(tmp_path, "gf180mcuD")
+    toy.draw()
+    library = kdb.Library.library_by_name(toy.library)
+    source = library.layout().top_cell()
+    original_box = source.bbox()
+    monkeypatch.setenv("GF_PDK_OPTION", refresh_option)
+    library.layout().refresh()
+    monkeypatch.delenv("GF_PDK_OPTION")
+
+    assert toy.seen == ["D", refresh_option]
+    if refresh_option == "E":
+        assert source.bbox() == original_box
+        assert source.bbox_per_layer(library.layout().layer(2, 0)) == kdb.Box(
+            100, 0, 150, 50
+        )
+    toy.refused()
+    assert len(toy.written) == 1
+    assert "GF_PDK_OPTION" not in os.environ
+
+
+def test_failed_draw_releases_variant_while_exception_is_held(tmp_path, monkeypatch):
+    toy = _Toy(tmp_path, "gf180mcuD")
+    monkeypatch.setenv("GF_PDK_OPTION", "A")
+    with pytest.raises(PdkPCellError, match="failed while producing geometry") as error:
+        toy.draw()
+
+    assert toy.written == []
+    monkeypatch.delenv("GF_PDK_OPTION")
+    report = toy.draw()
+
+    assert "GF_PDK_OPTION=A" in str(error.value)
+    assert report["warnings"] == []
+    assert toy.seen == ["A", "D"]
+    assert len(toy.written) == 1
+
+
+def test_refresh_cannot_make_a_failed_draw_eligible_for_reuse(
+    tmp_path, unset_option, monkeypatch
+):
+    toy = _Toy(tmp_path, "gf180mcuA")
+    with pytest.raises(PdkPCellError, match="failed while producing geometry") as first:
+        toy.draw()
+
+    monkeypatch.setenv("GF_PDK_OPTION", "D")
+    kdb.Library.library_by_name(toy.library).layout().refresh()
+    monkeypatch.delenv("GF_PDK_OPTION")
+    with pytest.raises(PdkPCellError, match="failed while producing geometry"):
+        toy.draw()
+
+    assert "GF_PDK_OPTION=A" in str(first.value)
+    assert toy.seen == ["A", "A"]
+    assert toy.written == []
