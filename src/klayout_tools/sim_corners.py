@@ -225,6 +225,21 @@ def _refuse_non_finite_axis(values: Any, field: str) -> None:
             refuse_non_finite(value, f"{field}[{index}]")
 
 
+def _expand_supply_axis(supply_spec: dict[str, list[float]]) -> list[dict[str, float]]:
+    """Zip all rails by index, yielding one empty point when no rails are declared."""
+    if not supply_spec:
+        return [{}]
+    lengths = {len(values) for values in supply_spec.values()}
+    if len(lengths) != 1:
+        raise SimError(zipped_length_message("corners.supply_v", supply_spec))
+    (count,) = lengths
+    for rail, values in supply_spec.items():
+        _refuse_non_finite_axis(values, f"corners.supply_v.{rail}")
+    return [
+        {key: values[i] for key, values in supply_spec.items()} for i in range(count)
+    ]
+
+
 def expand_corners(
     corners_spec: dict[str, Any], exclude_spec: list[dict[str, Any]]
 ) -> list[CornerPoint]:
@@ -264,19 +279,7 @@ def expand_corners(
     ]
 
     supply_spec: dict[str, list[float]] = corners_spec.get("supply_v") or {}
-    if supply_spec:
-        lengths = {len(values) for values in supply_spec.values()}
-        if len(lengths) != 1:
-            raise SimError(zipped_length_message("corners.supply_v", supply_spec))
-        (count,) = lengths
-        for rail, values in supply_spec.items():
-            _refuse_non_finite_axis(values, f"corners.supply_v.{rail}")
-        supply_points = [
-            {key: values[i] for key, values in supply_spec.items()}
-            for i in range(count)
-        ]
-    else:
-        supply_points = [{}]
+    supply_points = _expand_supply_axis(supply_spec)
 
     supply_waveforms = sim_supply_waveform.parse_supply_waveforms(
         corners_spec, supply_spec, SimError
