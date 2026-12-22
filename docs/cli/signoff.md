@@ -5164,6 +5164,7 @@ produced the same red.
 | `unmet_reason_counts` (issue #5903) | No — neither verdict nor `doc_drift` | A pure function of `items[]`' `status`/`reason`, which stay compared, so it cannot hide a change; excluding it keeps a report committed before the field existed from reading `drifted` on an upgrade alone. |
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck. Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
+| `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
 | `t1_item_count`, `build_t1_item_count`, `t1_met_count` | **Yes** | A checklist that *gained, lost or renumbered* an item — as opposed to being reworded — moves these. That is a real change to the yardstick and still fails. |
 
@@ -5932,6 +5933,35 @@ the run reported must satisfy both of:
 
 An empty `corners` list never passes — a characterization of zero corners
 proves nothing.
+
+**A failed row names its failing corners (issue #10448).** A `check_failed`
+row over a `sta` citation carries `detail.sta_timing_failed`: every corner
+that failed the two conditions above, in envelope order, with the values
+compared:
+
+```json
+"sta_timing_failed": [
+  {"corner": "ss_100C_1v60", "timing_status": "constrained",
+   "worst_slack_ns": -0.12, "worst_hold_slack_ns": 0.02011,
+   "failed": ["setup"]}
+]
+```
+
+- `failed` holds `"setup"`, `"hold"` or both. A corner that is not
+  `"constrained"` is `["timing_status"]` alone, because its slacks are not read.
+- A flat (single-corner) envelope yields one entry, `corner: null` with
+  `single_corner: true`.
+- When `detail.failed_citations` lists more than one member, the key covers
+  every failed `sta` member in member order, and each entry also carries
+  `citation`.
+- The key is absent on a passing citation and under any other `reason`. It is
+  also absent when no corner failed these conditions, as on a row refused only
+  for a non-`ok` `status`, an empty `corners` list or an opt-in below.
+
+`--format text` prints one `timing failed:` line per entry under the row's
+`reason:`. The key is additive, so `schema_version` is unchanged. Under
+`--check` a report committed without it still reads `match`
+([exclusions](#verifying-a-committed-report---check-issue-2249)).
 
 **The envelope's own `status` is graded (issue #7711).** `klt sta` always
 emits `status: "ok"` and a failed run never emits the envelope

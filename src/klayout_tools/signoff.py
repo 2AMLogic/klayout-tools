@@ -46,7 +46,7 @@ from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
 from . import signoff_reference_drift as reference_drift
-from ._jsonnum import is_finite_number, is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
 from .coverage import (
@@ -343,10 +343,13 @@ from .signoff_sta_constraints import (
 )
 from .signoff_sta_geometry import (
     STA_BOOL_OPTIONS,
+    sta_corner_failed_checks,
     sta_failure_detail,
     sta_manifest_fields,
     sta_opt_in_refusal,
     sta_status_ok,
+    sta_timing_failed_detail,
+    sta_timing_failed_row_detail,
 )
 
 # The store-pin companion resolution (issue #5963): a `klt yield` citation
@@ -1596,42 +1599,10 @@ def _build_drift(provenance: Any) -> dict[str, Any]:
     return {"state": state, "cited_klt_version": cited, "running_klt_version": running}
 
 
-def _sta_corner_timing_passed(fields: dict[str, Any]) -> bool:
-    """Whether one `klt sta` corner's reported timing counts as closed
-    (issue #1959).
-
-    Two conditions, in order:
-
-    1. ``timing_status == "constrained"`` -- every slack value in this scope
-       is a real measurement, not OpenSTA's unconstrained-design sentinel
-       (``1e+39``, ``docs/cli/sta.md``: "Require ``timing_status ==
-       'constrained'`` before reading any slack number"). The sentinel is a
-       *positive* number, so skipping this check would report "timing
-       closed" for a design that was never timed at all.
-    2. ``worst_slack_ns`` is a real number ``>= 0`` (a corner with no reported
-       setup slack proves nothing), and ``worst_hold_slack_ns`` is either ``None``
-       (no hold path to measure -- e.g. a purely combinational design, per
-       ``docs/cli/sta.md``) or a real number ``>= 0``. The entry-level opt-in
-       ``require_measured_hold_slack`` (#9742) refuses that ``None`` case.
-    """
-    if fields.get("timing_status") != "constrained":
-        return False
-
-    setup = fields.get("worst_slack_ns")
-    if not is_number(setup) or setup < 0:
-        return False
-
-    hold = fields.get("worst_hold_slack_ns")
-    if hold is None:
-        return True
-    if not is_number(hold):
-        return False
-    return hold >= 0
-
-
 def _sta_timing_passed(envelope: dict[str, Any]) -> bool:
     """Whether a `klt sta` envelope reports closed timing across every
-    corner it characterised (issue #1959).
+    corner it characterised (issue #1959), each corner graded by
+    :func:`~.signoff_sta_geometry.sta_corner_failed_checks`.
 
     Handles both documented response shapes (``docs/cli/sta.md``): the
     multi-corner ``pdk.corners`` shape (a ``corners`` list, one entry per
@@ -1653,10 +1624,10 @@ def _sta_timing_passed(envelope: dict[str, Any]) -> bool:
         if not corners:
             return False
         return all(
-            isinstance(corner, dict) and _sta_corner_timing_passed(corner)
+            isinstance(corner, dict) and not sta_corner_failed_checks(corner)
             for corner in corners
         )
-    return _sta_corner_timing_passed(envelope)
+    return not sta_corner_failed_checks(envelope)
 
 
 def _sta_worst_corner(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -4267,6 +4238,7 @@ def _grade_check_outcome(
             return {"foundry_cell_exceptions": applied}, None
         failure_detail["foundry_cell_exceptions"] = {"applied": False, "lapsed": lapsed}
     reason = _non_passing_reason(kind, envelope, allowed_kinds=allowed_kinds)
+    failure_detail.update(sta_timing_failed_detail(kind, reason, envelope))
     if reason == _REASON_RUNSET_UNRECOGNISED_DEVICE:
         # Issue #6902: name the recognition gaps (disclosure only).
         failure_detail["runset_device_gaps"] = unrecognised_device_gaps(envelope)
@@ -5550,9 +5522,13 @@ def _grade_multi_citation(
 
     if failed:
         first = failed[0][2]
+        labels = [_citation_label(spec) for spec, _, _ in failed]
         detail = {
             **first[3],
-            "failed_citations": [_citation_label(spec) for spec, _, _ in failed],
+            "failed_citations": labels,
+            **sta_timing_failed_row_detail(
+                first[1], labels, [g[3] for *_, g in failed]
+            ),
             **row_info,
         }
         return "unmet", first[1], None, detail, extra

@@ -10,6 +10,8 @@ sub-blocks that supply their evidence.
 
 from __future__ import annotations
 
+import json
+
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
 from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
@@ -200,6 +202,32 @@ def print_layout_stream_mismatch(item: dict) -> None:
             f"({citation}) hashed {conflict['content_hash']}, "
             "which item 2 did not attest"
         )
+
+
+def _print_sta_timing_failed(item: dict) -> None:
+    """Issue #10448: one line per `klt sta` corner that failed the slack or
+    ``timing_status`` rule, with the values compared, so a ``check_failed``
+    row says which corner and which side. Prints nothing for every other
+    item."""
+    for entry in (item.get("detail") or {}).get("sta_timing_failed") or []:
+        corner = entry["corner"] or (
+            "(single corner)" if entry.get("single_corner") else "(unnamed corner)"
+        )
+        values = ", ".join(
+            f"{key}={json.dumps(entry[key])}"
+            for key in ("worst_slack_ns", "worst_hold_slack_ns", "timing_status")
+        )
+        source = f" [{entry['citation']}]" if "citation" in entry else ""
+        print(
+            f"        timing failed: {corner} ({', '.join(entry['failed'])}): "
+            f"{values}{source}"
+        )
+
+
+def print_unmet_listings(item: dict) -> None:
+    """The per-offender lines under an unmet item's ``reason:`` line."""
+    _print_sta_timing_failed(item)
+    print_layout_stream_mismatch(item)
 
 
 def print_binding_members(members: list[dict] | None) -> None:
