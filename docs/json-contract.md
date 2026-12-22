@@ -3868,13 +3868,18 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   (the plot directory), or the `remote`/`batch` backends that collect results
   locally); a temporary-only run takes no lock. `place-and-route`: the
   existing `.klt/place-and-route/` beside the request (no new flag).
-- **Identity and policy.** Paths are canonicalised (relative, `..` and
-  symlink aliases contend). Same root: exclusive. Ancestor and descendant
-  exclude each other (a `klt sim` on `<pex outdir>/<testbench>/schematic`
-  is refused while `klt pex` owns `<pex outdir>`). Unrelated roots, and
-  distinct siblings under a common ancestor, run concurrently. `run_pex`'s
-  own `run_sim` calls inherit its ownership and never self-contend; within
-  one thread, re-entry on an owned root or its descendants is free, while
+- **Identity and policy.** Relative paths, `..` and symlinks resolve to a
+  canonical path. Existing components use their on-disk spelling, so `Work`
+  and `work` contend wherever the filesystem treats them as the same
+  directory. A run can lock its output before creating it. Until a component
+  exists, its spelling is used verbatim, so cooperating runs must use the
+  same case for that component. Ownership of the same root is exclusive.
+  While `klt pex` owns `<pex outdir>`, a `klt sim` run on
+  `<pex outdir>/<testbench>/schematic` is refused, and vice versa.
+  Unrelated roots and distinct siblings (including `Work` and `work` on a
+  case-sensitive filesystem) run concurrently. `run_pex`'s own `run_sim`
+  calls inherit its ownership. Within one thread, re-entry on an owned root
+  or its descendants is free, while
   owning a descendant and then requesting its ancestor is refused (acquire
   outermost first). Acquisition never blocks, so it cannot deadlock. A child
   process does not inherit a lock, with one additive exception (#3291):
@@ -3889,10 +3894,10 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   `klt`, and distributed remote writers are not covered; there is no
   cross-host lock service. Lock files live in the registry, never in the
   artifact root, and are never deleted (so all processes lock the same
-  inode). If `fcntl.flock` is unavailable (Windows) or the registry is
-  unusable, the run fails with `outdir_lock_unavailable` rather than running
-  unprotected. A `fork()` without `exec` shares the lock descriptor; such
-  workers outliving a killed owner keep the lock until they exit.
+  inode). The run fails with `outdir_lock_unavailable` if it cannot identify
+  the directory, use the registry, or obtain `fcntl.flock` (Windows).
+  A `fork()` without `exec` shares the lock descriptor, so workers that
+  outlive a killed owner keep the lock until they exit.
 
 ### Aggregate (set) envelopes: `klt sim --batch-set` (issue #2869)
 

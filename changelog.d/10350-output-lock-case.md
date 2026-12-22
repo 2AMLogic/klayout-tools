@@ -1,0 +1,1 @@
+- Output-directory locks now recognize case aliases of existing directories on case-insensitive filesystems, including when one run owns an ancestor of the other run's output (#10350).

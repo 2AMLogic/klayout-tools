@@ -23,10 +23,10 @@ Design (clean-room; no third-party lock code was consulted):
   part of the exclusion policy. The registry is ``$KLT_LOCK_DIR`` when set,
   else ``/tmp/klt-locks-<uid>``. Processes only exclude each other when they
   resolve the same registry directory on the same host.
-* **Identity is the canonical path.** Relative paths, ``..`` and symlink
-  aliases are resolved with :func:`os.path.realpath` before hashing, so every
-  alias contends on the same lock. (Case-insensitive filesystems are not
-  folded: two spellings that differ only in case are distinct identities.)
+* **Identity is the canonical path.** Relative paths, ``..`` and symlinks are
+  resolved before hashing. Existing components use their on-disk spelling,
+  so case aliases on a case-insensitive filesystem share a lock. Components
+  that do not exist yet keep the caller's spelling.
 * **Ancestor/descendant policy.** Owning a root takes an *exclusive* lock on
   that root's lock file and a *shared* lock on the lock file of every
   ancestor directory. Hence: two runs on the same root exclude each other; a
@@ -60,6 +60,7 @@ import json
 import os
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from ._jsonnum import is_int
@@ -151,13 +152,50 @@ class OutputLockUnavailableError(OutputLockError):
     code = CODE_UNAVAILABLE
 
 
-def canonical_dir(path: str | os.PathLike[str]) -> str:
-    """Return the identity of ``path``: absolute, ``..``/symlinks resolved.
+def _same_entry(path: Path, target: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(os.lstat(path), target)
+    except FileNotFoundError:
+        return False
 
-    Works for a directory that does not exist yet (the unresolvable tail is
-    kept verbatim), so ownership can be taken before the first ``mkdir``.
-    """
-    return os.path.realpath(os.path.abspath(os.fspath(path)))
+
+def _stored_name(parent: Path, name: str, target: os.stat_result) -> str:
+    # On a case-sensitive filesystem the usual ASCII path needs no directory
+    # listing. This also works under searchable but unreadable parents.
+    if name.isascii():
+        other = name.swapcase()
+        if other == name or not _same_entry(parent / other, target):
+            return name
+
+    names = os.listdir(parent)
+    if name in names:
+        return name
+    # lstat excludes symlinks to this directory. Require a unique match so
+    # two mount points exposing the same inode cannot give us an arbitrary key.
+    matches = [stored for stored in names if _same_entry(parent / stored, target)]
+    if len(matches) == 1:
+        return matches[0]
+    raise OutputLockUnavailableError(
+        f"cannot determine the stored name of '{parent / name}'"
+    )
+
+
+def canonical_dir(path: str | os.PathLike[str]) -> str:
+    """Resolve aliases of existing components and keep the missing tail verbatim."""
+    resolved = Path(os.path.realpath(os.path.abspath(path)))
+    parent = Path(resolved.anchor)
+    try:
+        for index, name in enumerate(resolved.parts[1:], start=1):
+            try:
+                target = os.lstat(parent / name)
+            except (FileNotFoundError, NotADirectoryError):
+                return str(parent.joinpath(*resolved.parts[index:]))
+            parent /= _stored_name(parent, name, target)
+    except OSError as exc:
+        raise OutputLockUnavailableError(
+            f"cannot identify output directory '{path}': {exc}"
+        ) from exc
+    return str(parent)
 
 
 def _registry_dir() -> str:
