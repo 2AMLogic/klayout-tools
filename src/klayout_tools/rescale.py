@@ -42,6 +42,7 @@ import os
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ._c_stdout import output_dbu_problem
 from ._jsonnum import is_finite_number
 from ._layout import load_layout, write_layout
 from .gen_compose_dbu import DbuReconcileError, rescale_stream
@@ -49,7 +50,8 @@ from .gen_compose_dbu import DbuReconcileError, rescale_stream
 
 class RescaleError(Exception):
     """Raised when no rescaled stream can be written: an unreadable input, a
-    ``target_dbu`` that is not a positive finite number, an output path that
+    ``target_dbu`` that is not a positive finite number or that the output's
+    stream format cannot carry, an output path that
     is the input, a target unit the stream's own does not divide a whole
     number of times (a finer one included), a stored value the factor does
     not divide, or a write failure. The CLI turns this into a clean stderr
@@ -71,6 +73,13 @@ def run_rescale(
     stored width divides. Every cell is checked before writing. A target equal
     to the stream's own unit is ``factor`` ``1``: the stream is copied as it
     is, its unit written back exactly as given.
+
+    ``target_dbu`` must also be a unit the stream format ``output_path``
+    names can carry (:func:`klayout_tools._stream_dbu.stream_dbu_problem`).
+    KLayout writes an OASIS unit above one metre as a stream it cannot read
+    back, and a GDS2 unit below the ``UNITS`` record's range as zero, so one
+    the format cannot carry is refused before the input is read (issue
+    #10381).
 
     Returns a dict matching the schema ``docs/cli/rescale.md`` documents::
 
@@ -96,6 +105,14 @@ def run_rescale(
         raise RescaleError(
             "target_dbu must be a positive finite number of micrometres, "
             f"got {target_dbu!r}"
+        )
+    # The requested name selects both the stream format and compression.
+    output_name = os.path.basename(output_path)
+    problem = output_dbu_problem(output_name, target_dbu)
+    if problem:
+        raise RescaleError(
+            f"the target dbu={target_dbu} {problem}, so the request is refused "
+            "and no output is written"
         )
     destination = (
         os.path.realpath(output_path) if os.path.islink(output_path) else output_path
@@ -124,8 +141,7 @@ def run_rescale(
         with TemporaryDirectory(
             dir=os.path.dirname(destination) or ".", prefix=".klt-rescale-"
         ) as staging_dir:
-            # The requested name selects both the stream format and compression.
-            staged_path = os.path.join(staging_dir, os.path.basename(output_path))
+            staged_path = os.path.join(staging_dir, output_name)
             write_layout(layout, staged_path, RescaleError)
             os.replace(staged_path, destination)
     except (OSError, RescaleError) as exc:
