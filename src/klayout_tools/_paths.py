@@ -4,8 +4,7 @@ the ``klt`` verb modules.
 Offers: ``resolve_relative`` (anchor a user-supplied path at the request's
 directory), ``load_request_json`` / ``load_spec_json`` (read a JSON request or
 spec file), ``validate_request_shape`` / ``load_request_arg`` (request dispatch
-and shape checks), ``inline_excerpt`` (a bounded quote of an inline argument
-for an error message), ``parse_layer_datatype``, ``validate_via_entries`` and
+and shape checks), ``parse_layer_datatype``, ``validate_via_entries`` and
 ``reject_unknown_keys`` (spec parsing), ``tcl_net_list`` and
 ``count_spef_nets_annotated`` (OpenSTA Tcl helpers), ``resolve_tool_binary``
 (``options.<tool>_binary`` -> ``$KLT_<TOOL>_BINARY`` -> ``PATH``).
@@ -25,6 +24,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ._layer_spec import parse_layer_datatype_strict
+from ._text import inline_excerpt
 
 
 def resolve_relative(path: str, base_dir: str) -> str:
@@ -421,27 +421,6 @@ def looks_like_request_document(value: str) -> bool:
             return False
         return head.decode("utf-8", errors="replace").lstrip()[:1] == "{"
     return value.lstrip()[:1] == "{"
-
-
-#: The longest inline argument an error message quotes back whole (issue
-#: #10463). Roomy enough for a mistyped path, which is what a short value
-#: that is neither a file nor JSON usually is.
-INLINE_EXCERPT_LIMIT = 200
-
-
-def inline_excerpt(value: str) -> str:
-    """``value`` as an error message should quote it: whole up to
-    :data:`INLINE_EXCERPT_LIMIT` characters, otherwise that many leading
-    characters followed by ``...``.
-
-    An argument that is not an existing file is parsed as inline JSON, and
-    the "neither an existing file nor valid inline JSON" message names the
-    value. Quoted whole, a large inline document made that message, and the
-    error envelope carrying it, as large as the document.
-    """
-    if len(value) <= INLINE_EXCERPT_LIMIT:
-        return value
-    return value[:INLINE_EXCERPT_LIMIT] + "..."
 
 
 def load_request_arg(

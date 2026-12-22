@@ -121,7 +121,8 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
-from ._paths import inline_excerpt, load_request_json
+from ._paths import load_request_json
+from ._text import inline_excerpt
 from .drc import DrcError, run_drc
 from .eval_status import EvalError as EvalError
 from .eval_status import (

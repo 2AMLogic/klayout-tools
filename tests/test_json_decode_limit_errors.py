@@ -33,13 +33,15 @@ from klayout_tools import (
 )
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_mutation_proposals as fv_proposals
-from klayout_tools._paths import (
-    INLINE_EXCERPT_LIMIT,
-    inline_excerpt,
-    load_request_arg,
-    load_request_json,
-)
+from klayout_tools._paths import load_request_arg, load_request_json
+from klayout_tools._text import INLINE_EXCERPT_LIMIT, inline_excerpt
 from klayout_tools.cli import main
+from test_synthesize import (
+    _base_request,
+    _setup_success_env,
+    _stub_yosys_success,
+    _write_request,
+)
 
 _DEPTH = 1_000_000
 
@@ -157,12 +159,25 @@ def test_drc_load_waivers_raises_drcerror(undecodable, tmp_path):
 
 
 def test_synthesize_read_stats_raises_synthesizeerror(undecodable, tmp_path):
-    """The stats file is Yosys' own output, not user input, but a damaged one
-    is still reported as this command's error. The user-supplied
-    ``request.baseline.response_path`` is covered in ``test_synthesize.py``,
-    through ``run_synthesize``."""
+    """Report a damaged Yosys stats file as a synthesis error."""
     with pytest.raises(synthesize.SynthesizeError, match="not valid JSON"):
         synthesize._read_stats(_write(tmp_path, undecodable), "top")
+
+
+@pytest.mark.usefixtures("real_build_identity_git")
+def test_run_synthesize_baseline_response_path_undecodable_json(
+    undecodable, tmp_path, monkeypatch
+):
+    _setup_success_env(tmp_path, monkeypatch)
+    _stub_yosys_success(monkeypatch)
+    (tmp_path / "bad.json").write_text(undecodable, encoding="utf-8")
+    request_path = _write_request(
+        tmp_path / "request.json",
+        _base_request(baseline={"response_path": "bad.json"}),
+    )
+
+    with pytest.raises(synthesize.SynthesizeError, match="is not valid JSON"):
+        synthesize.run_synthesize(request_path)
 
 
 def test_layout_plan_json_raises_usage_error(undecodable):

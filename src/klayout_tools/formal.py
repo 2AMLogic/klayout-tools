@@ -118,8 +118,6 @@ def load_request(request_path: str) -> dict[str, Any]:
     except (OSError, UnicodeDecodeError) as exc:
         raise FormalError(f"could not read request '{request_path}': {exc}") from exc
     except (ValueError, RecursionError) as exc:
-        # Not only JSONDecodeError: an over-long integer literal is a plain
-        # ValueError and a too-deep document a RecursionError (issue #10463).
         raise FormalError(f"request '{request_path}' is not valid JSON: {exc}") from exc
     return validate_request_shape(
         request,
