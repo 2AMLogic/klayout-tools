@@ -152,16 +152,43 @@ def test_unreadable_launcher_fails_with_one_diagnostic_line(tmp_path: Path) -> N
     _assert_refused(result, tmp_path, klt, "it cannot be read (Permission denied)")
 
 
-def test_non_python_target_is_not_started(tmp_path: Path) -> None:
-    """The target of the ``#!`` line would leave a marker if anything ran it."""
+@pytest.mark.parametrize("name", ["launcher", "pythontex", "python3-config"])
+def test_non_python_target_is_not_started(tmp_path: Path, name: str) -> None:
+    """The target of the ``#!`` line would leave a marker if anything ran it,
+    whether or not its name begins with ``python``."""
     marker = tmp_path / "started"
     target = _script(
-        tmp_path / "tools" / "launcher",
+        tmp_path / "tools" / name,
         f"#!/bin/sh\n: > {shlex.quote(str(marker))}\n",
     )
     klt = _script(tmp_path / "bin" / "klt", f"#!{target}\n")
     result = _generate(tmp_path, [tmp_path / "bin"])
     _assert_refused(result, tmp_path, klt, "not a Python interpreter")
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("launcher", "reason"),
+    [
+        pytest.param("#!/missing/env python3\n", "'/missing/env', not a", id="no-env"),
+        pytest.param(
+            "#!/usr/bin/env -S -u python3\n", "gives env '-S -u python3'", id="unset"
+        ),
+    ],
+)
+def test_env_line_without_a_command_starts_no_python_on_path(
+    tmp_path: Path, launcher: str, reason: str
+) -> None:
+    """The first line names an ``env`` that does not exist; in the second
+    ``python3`` is the variable ``-u`` unsets and there is no command. The
+    ``python3`` on ``PATH`` would leave a marker if either line reached it."""
+    marker = tmp_path / "started"
+    _script(
+        tmp_path / "pybin" / "python3", f"#!/bin/sh\n: > {shlex.quote(str(marker))}\n"
+    )
+    klt = _script(tmp_path / "bin" / "klt", launcher)
+    result = _generate(tmp_path, [tmp_path / "bin", tmp_path / "pybin"])
+    _assert_refused(result, tmp_path, klt, reason)
     assert not marker.exists()
 
 
@@ -294,6 +321,77 @@ def test_nothing_is_started_for_a_launcher_without_a_python(
     assert reason in str(refusal.value.code)
     assert launches.probes == []
     assert launches.execs == []
+
+
+#: Names that only begin with ``python``.
+NOT_PYTHON_NAMES = ["pythontex", "pythonw", "python-config", "python3-config"]
+NOT_PYTHON_NAMES += ["python3.13-config", "python3x", "python3.", "python3.13.1"]
+#: ``#!`` lines whose command is not read, and the reason given. ``{bin}`` is
+#: the scratch ``PATH``; ``{bin}/gone-env`` stands for an ``env`` that is missing.
+UNREAD_LINES = [
+    *[("#!{bin}/" + name, name + "', not a Python") for name in NOT_PYTHON_NAMES],
+    *[("#!/usr/bin/env " + name, name + "', not a") for name in NOT_PYTHON_NAMES],
+    ("#!/missing/env python3", "'/missing/env', not a Python interpreter"),
+    ("#!{bin}/gone-env python3", "gone-env', which is not an executable file"),
+    ("#!env python3", "'env', not a Python interpreter"),
+    ("#!/usr/bin/env -S -u python3", "gives env '-S -u python3'"),
+    ("#!/usr/bin/env -u python3", "gives env '-u python3'"),
+    ("#!/usr/bin/env -i python3", "gives env '-i python3'"),
+    ("#!/usr/bin/env -- python3", "gives env '-- python3'"),
+    ("#!/usr/bin/env A=1 python3", "gives env 'A=1 python3'"),
+    ("#!/usr/bin/env -S A=1 python3", "gives env '-S A=1 python3'"),
+    ("#!/usr/bin/env python3 -E", "gives env 'python3 -E'"),
+    ("#!/usr/bin/env -S 'python3'", "which is not 'COMMAND'"),
+    ("#!/usr/bin/env -S $P/python3", "which is not 'COMMAND'"),
+    ("#!/usr/bin/env", "names no interpreter"),
+    ("#!/usr/bin/env -S", "names no interpreter"),
+    ("#!python3", "'python3' by a relative path"),
+    ("#!bin/python3", "'bin/python3' by a relative path"),
+    ("#!/usr/bin/env ./python3", "'./python3' by a relative path"),
+]
+
+
+@pytest.mark.usefixtures("no_klayout")
+@pytest.mark.parametrize(
+    ("line", "reason"), UNREAD_LINES, ids=[line for line, _ in UNREAD_LINES]
+)
+def test_nothing_is_started_for_a_line_whose_command_is_not_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interpreter: ModuleType,
+    launches: _Launches,
+    line: str,
+    reason: str,
+) -> None:
+    """A looser reading of each line ends at an executable file: the utility
+    of that name, or the ``python3`` on ``PATH`` (``./python3`` from here)."""
+    scratch = tmp_path / "bin"
+    for name in ["python3", *NOT_PYTHON_NAMES]:
+        _script(scratch / name, "#!/bin/sh\n")
+    klt = _script(scratch / "klt", line.format(bin=scratch) + "\n")
+    monkeypatch.chdir(scratch)
+    launchers = ("/usr/bin/env", str(scratch / "gone-env"))
+    monkeypatch.setattr(interpreter, "ENV_LAUNCHERS", launchers, raising=False)
+    with pytest.raises(SystemExit) as refusal:
+        interpreter.ensure_klayout(str(GENERATOR))
+    assert str(klt) in str(refusal.value.code)
+    assert reason in str(refusal.value.code)
+    assert launches.probes == []
+    assert launches.execs == []
+
+
+@pytest.mark.parametrize(
+    "name", ["python", "python3", "python3.13", "python3.13t", "python3d", "python2.7m"]
+)
+def test_python_executable_names_are_read_without_a_launch(
+    tmp_path: Path, interpreter: ModuleType, launches: _Launches, name: str
+) -> None:
+    python = _script(tmp_path / "bin" / name, "#!/bin/sh\n")
+    lines = [f"#!{python}", f"#!{python} -E", f"#!/usr/bin/env {name}"]
+    for line in [*lines, f"#!/usr/bin/env -S {name} -E"]:
+        klt = _script(tmp_path / "bin" / "klt", line + "\n")
+        assert interpreter.klt_python(str(klt)) == str(python), line
+    assert launches.probes == []
 
 
 @pytest.mark.usefixtures("no_klayout")

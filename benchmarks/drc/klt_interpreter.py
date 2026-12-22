@@ -7,13 +7,14 @@ again under it, with the checkout's ``src`` ahead on ``PYTHONPATH`` so the code
 under test is the one that runs.
 
 Only a Python interpreter is ever started. The ``#!`` line is read as bytes
-and must name a ``python*`` executable, directly or through ``env``; that
+and must name a Python executable (``PYTHON_NAME``), by absolute path or
+through ``/usr/bin/env`` (``_env_command`` lists the two forms read); that
 executable must then import ``klayout.db`` in a probe before the script is
-handed to it. A compiled or unreadable ``klt``, a shell wrapper, a missing
-interpreter and a Python without ``klayout`` each end in a one-line
-``SystemExit``, and the target of a non-Python ``#!`` line is not run at all.
-Interpreter options on the ``#!`` line are dropped: ``-E`` or ``-I`` would
-discard the ``PYTHONPATH`` this module sets.
+handed to it. A compiled or unreadable ``klt``, a shell wrapper, an ``env``
+line with options, a missing interpreter and a Python without ``klayout`` each
+end in a one-line ``SystemExit``, and the target of any other ``#!`` line is
+not run at all, not even for the probe. Interpreter options on the ``#!`` line
+are dropped: ``-E`` or ``-I`` would discard the ``PYTHONPATH`` this module sets.
 """
 
 from __future__ import annotations
@@ -25,9 +26,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-#: Basenames taken for a Python interpreter: ``python``, ``python3``,
-#: ``python3.13``, ``python3.13t``. ``python3-config`` is not one.
-PYTHON_NAME = re.compile(r"python[0-9.]*[a-z]*")
+#: Basenames taken for a Python interpreter: ``python``, then optionally a
+#: version (``python3``, ``python3.13``) and after it ABI flags (``python3.13t``,
+#: ``python3d``). ``pythontex``, ``pythonw`` and ``python3-config`` are not.
+PYTHON_NAME = re.compile(r"python(?:[0-9]+(?:\.[0-9]+)?[dmtu]{0,3})?")
+#: The ``env`` launchers read. Another path ending in ``env`` is not taken for one.
+ENV_LAUNCHERS = ("/usr/bin/env", "/bin/env")
+#: A command ``env`` is given: no option, ``NAME=value``, quoting or expansion.
+ENV_COMMAND = re.compile(r"[A-Za-z0-9_/.][A-Za-z0-9_/.+-]*")
 #: Set for the second run; a second import failure there is not retried (#10267).
 REEXEC_FLAG = "KLT_BENCH_REEXEC"
 #: Only an interpreter prints the answer; a program that echoes its arguments
@@ -47,6 +53,30 @@ def _refusal(klt: str, why: str) -> SystemExit:
     )
 
 
+def _env_command(klt: str, words: list[str]) -> str:
+    """The command of ``/usr/bin/env COMMAND`` or ``/usr/bin/env -S COMMAND
+    [ARG ...]``. Every other form is refused: after an option (``-u NAME``,
+    ``-i``), a ``NAME=value`` word or quoting, which word is the command, and
+    what it would run with, is for ``env`` to say and not for this module."""
+    launcher, arguments = words[0], words[1:]
+    if not shutil.which(launcher):
+        raise _refusal(
+            klt, f"its '#!' line starts {launcher!r}, which is not an executable file"
+        )
+    split = arguments[:1] == ["-S"]
+    if split:
+        arguments = arguments[1:]
+    if not arguments:
+        raise _refusal(klt, "its '#!' line names no interpreter")
+    if not ENV_COMMAND.fullmatch(arguments[0]) or (len(arguments) > 1 and not split):
+        raise _refusal(
+            klt,
+            f"its '#!' line gives env {' '.join(words[1:])!r}, which is not "
+            "'COMMAND' or '-S COMMAND [ARG ...]'",
+        )
+    return arguments[0]
+
+
 def klt_python(klt: str) -> str:
     """The Python interpreter on the ``#!`` line of the ``klt`` launcher.
 
@@ -60,16 +90,16 @@ def klt_python(klt: str) -> str:
     if not line.startswith(b"#!"):
         raise _refusal(klt, "it has no '#!' line (a compiled launcher?)")
     words = os.fsdecode(line[2:]).split()
-    if words and os.path.basename(words[0]) == "env":
-        # env [-S] [NAME=value ...] command: skip what precedes the command.
-        words = [
-            word for word in words[1:] if not word.startswith("-") and "=" not in word
-        ]
     if not words:
         raise _refusal(klt, "its '#!' line names no interpreter")
-    command = words[0]
+    through_env = words[0] in ENV_LAUNCHERS
+    command = _env_command(klt, words) if through_env else words[0]
     if not PYTHON_NAME.fullmatch(os.path.basename(command)):
         raise _refusal(klt, f"its '#!' line runs {command!r}, not a Python interpreter")
+    # Only env looks a bare name up on PATH; any other relative path depends
+    # on the directory klt is started from.
+    if not os.path.isabs(command) and (os.path.dirname(command) or not through_env):
+        raise _refusal(klt, f"its '#!' line names {command!r} by a relative path")
     python = shutil.which(command)
     if not python:
         missing = (
