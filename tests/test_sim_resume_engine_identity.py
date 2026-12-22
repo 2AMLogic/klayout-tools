@@ -195,10 +195,27 @@ def test_only_a_local_ngspice_sweep_answers_for_its_engine(
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize(
+    ("stored", "description"),
+    [
+        (None, "an executable the checkpoint does not record"),
+        ({**IDENTITY, "version_banner": 46}, "ngspice-? sha256 aaaaaaaaaaaa"),
+        (
+            {**IDENTITY, "version_banner": ["ngspice-46"]},
+            "ngspice-? sha256 aaaaaaaaaaaa",
+        ),
+        ({**IDENTITY, "binary_sha256": 123}, "ngspice-47 sha256 ?"),
+        ({**IDENTITY, "binary_sha256": ["bad digest"]}, "ngspice-47 sha256 ?"),
+        (
+            {**IDENTITY, "ngspice_binary": ["/bad/path"]},
+            "? ngspice-47 sha256 aaaaaaaaaaaa",
+        ),
+    ],
+)
 def test_a_local_ngspice_sweep_announces_the_checkpoint_it_sets_aside(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, stored, description
 ):
-    path = _write_checkpoint(tmp_path, None)
+    path = _write_checkpoint(tmp_path, stored)
     monkeypatch.setattr(
         sim_resume_engine, "local_engine_identity", lambda binary: IDENTITY
     )
@@ -208,7 +225,9 @@ def test_a_local_ngspice_sweep_announces_the_checkpoint_it_sets_aside(
     )
 
     assert reused == {} and checkpoint.engine_identity is IDENTITY
-    assert "discarded 1 checkpointed corner(s)" in capsys.readouterr().err
+    notice = capsys.readouterr().err
+    assert "discarded 1 checkpointed corner(s)" in notice
+    assert description in notice.split(";")[0]
 
 
 def test_without_resume_no_checkpoint_is_opened(monkeypatch):

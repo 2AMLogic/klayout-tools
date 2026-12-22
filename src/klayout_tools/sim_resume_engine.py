@@ -12,10 +12,10 @@ one. Off-host workers and ``xyce`` are judged by the fingerprint alone.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from . import _warn
 from .ngspice_build import engine_version, probe_engine_build
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_echo_checks import OFFHOST_BACKENDS
@@ -29,8 +29,8 @@ def local_engine_identity(ngspice_binary: str | None) -> dict[str, Any] | None:
     the path ``_resolve_ngspice_binary`` settled on, the binary's content hash
     and its ``--version`` banner -- what a local report already carries as
     ``environment.ngspice_binary`` and ``engine_build``. A rebuilt binary at
-    the same path hashes differently, and an engine replaced beneath an
-    unchanged wrapper script banners differently. A field this run could not
+    the same path hashes differently. A replacement behind an unchanged
+    wrapper is detectable only if its banner changes. A field this run could not
     read stays ``None``, which equals only another ``None``. ``None`` when
     there is no binary."""
     if ngspice_binary is None:
@@ -73,15 +73,19 @@ def open_resume_checkpoint(
 def _describe_engine(identity: Any) -> str:
     if not isinstance(identity, dict):
         return "an executable the checkpoint does not record (written before #10329)"
-    build = engine_version(identity.get("version_banner") or "") or "?"
-    digest = (identity.get("binary_sha256") or "?")[:12]
-    return f"{identity.get('ngspice_binary') or '?'} ngspice-{build} sha256 {digest}"
+
+    def field(name: str) -> str:
+        value = identity.get(name)
+        return value if isinstance(value, str) and value else "?"
+
+    build = engine_version(field("version_banner")) or "?"
+    digest = field("binary_sha256")[:12]
+    return f"{field('ngspice_binary')} ngspice-{build} sha256 {digest}"
 
 
 def _notice_discarded(completed: int, recorded: Any, current: Any) -> None:
-    print(
+    _warn.warn(
         f"klt sim: notice: --resume discarded {completed} checkpointed "
         f"corner(s) recorded under {_describe_engine(recorded)}; "
-        f"{_describe_engine(current)} resolves now -- re-running every corner",
-        file=sys.stderr,
+        f"{_describe_engine(current)} resolves now -- re-running every corner"
     )
