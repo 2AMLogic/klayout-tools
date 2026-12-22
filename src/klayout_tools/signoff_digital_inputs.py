@@ -72,13 +72,34 @@ def request_sha256(document: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+#: The most bytes of a named request the grader reads. The digest is of the
+#: parsed document, so the file cannot be streamed as a re-hashed source is;
+#: a request is a source list and a handful of options, far under this.
+REQUEST_MAX_BYTES = 4 * 1024 * 1024
+
+
 def _request_file_sha256(path: str) -> str | None:
     """:func:`request_sha256` of the JSON document at ``path``, or ``None``
-    when it cannot be read or parsed."""
+    when it cannot be compared: not a regular file, over
+    :data:`REQUEST_MAX_BYTES`, unreadable, or not a UTF-8 JSON document.
+
+    The path is one the manifest chose, so it is read under the guard
+    :func:`~klayout_tools._digest.sha256_file` gives every other re-hash -- a
+    regular file only: reading a device such as ``/dev/zero`` never ends,
+    and opening a FIFO with no writer never returns -- and at most one byte
+    past the bound, whatever size the file reports. A document nested past
+    the parser's stack raises ``RecursionError``, which is not a
+    ``ValueError``; it is a request that was not compared, like the rest.
+    """
+    if not os.path.isfile(path):
+        return None
     try:
-        with open(path, encoding="utf-8") as handle:
-            return request_sha256(json.load(handle))
-    except (OSError, ValueError):
+        with open(path, "rb") as handle:
+            data = handle.read(REQUEST_MAX_BYTES + 1)
+        if len(data) > REQUEST_MAX_BYTES:
+            return None
+        return request_sha256(json.loads(data.decode("utf-8")))
+    except (OSError, ValueError, RecursionError):
         return None
 
 

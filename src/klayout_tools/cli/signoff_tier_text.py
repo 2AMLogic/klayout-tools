@@ -18,6 +18,7 @@ from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
+from ._stdout_encoding import escaped
 from .color import Palette
 
 
@@ -286,7 +287,10 @@ def print_unverified_graded_citations(item: dict) -> None:
 
     A refused ``functional-verification`` citation (issue #10460) also names
     each input that did not verify, from ``detail.fv_inputs``: the changed
-    source or request, and any that could not be compared.
+    source or request, and any that could not be compared. A source's
+    ``path`` is the cited report's own text and a request's the manifest's,
+    so both go through :func:`escaped`: an ESC or a line break in one prints
+    as ``\\x1b`` or ``\\n`` instead of driving the terminal or starting a row.
     """
     graded = item.get("citations_graded") or []
     for position, entry in enumerate(graded, start=1):
@@ -299,8 +303,8 @@ def print_unverified_graded_citations(item: dict) -> None:
         said = _FV_INPUT_STATEMENTS.get(entry.get("status"))
         if said is not None:
             print(
-                f"        input {said[0]} ({entry.get('role')}): "
-                f"{entry.get('path')} -- {said[1]}"
+                f"        input {said[0]} ({escaped(entry.get('role'))}): "
+                f"{escaped(entry.get('path'))} -- {said[1]}"
             )
 
 

@@ -6264,6 +6264,11 @@ with `reason: stale_evidence`, whether or not the manifest pins the report.
   `scope: "external"` input, and an entry that records no digest, were not
   compared, so the citation keeps its grade, as one with an unverifiable
   layout does. The one exception is a request the manifest names (below).
+- **For `sta`, only the geometry source is re-hashed.** The Liberty and SPEF
+  files that [`klt sta --check`](sta.md#--check----rerun-issue-5841) also
+  compares, and a committed `.sdc`, are not read here, so an edit to one of
+  them leaves the citation's grade as it was. Run
+  `klt sta <request> --check <report>` beside the manifest for those.
 - **A passing citation renders as it did before.** No key is added to a `met`
   citation, and the source re-hash only ever moves `input_verified` to
   `false`. A `functional-verification` citation whose sources all match keeps
@@ -6333,6 +6338,12 @@ existing `input CHANGED (member i of n)` line of a list-form item:
         reason: stale_evidence
 ```
 
+A source's `path` is the cited report's own text, and a request's is the
+manifest's, so the text line shows each control character in one as its
+escape: a path holding an ESC or a line break prints `\x1b` or `\n` on the
+input's own line, and cannot drive the terminal or start a row. The JSON
+carries the path as it was written.
+
 An `sta` refusal carries `cited_evidence` alone;
 `klt sta <request> --check <report>` (exit `3`) names the changed hash.
 
@@ -6352,12 +6363,18 @@ request only when the evidence entry names it:
   source list) is `stale`, and the citation is `unmet`/`stale_evidence`.
 - The path resolves as an input path a report names does, including the
   git-index basis, for a file- or command-backed entry alike.
+- The request is read only when it is a regular file, and compared only when
+  it is at most 4 MiB. A path that is anything else (a device such as
+  `/dev/zero`, a FIFO, a directory, or a link to one) is never opened, and a
+  larger file is not parsed. A request is a source list and a handful of
+  options, far under that bound.
 - Naming a request asks for the comparison, so it does not fail open: a
-  request that is missing, not JSON or untracked, and a report that records no
-  `request_sha256`, grade `unmet` with reason `unverifiable_provenance` and
-  the request's `fv_inputs` entry `unverifiable` (text: `input NOT COMPARED
-  (request): <path>`). A stale source takes precedence and reads
-  `stale_evidence`.
+  request that is missing, untracked, not a regular file, over the size bound
+  or not a UTF-8 JSON document (one nested too deeply to parse included), and
+  a report that records no `request_sha256`, grade `unmet` with reason
+  `unverifiable_provenance` and the request's `fv_inputs` entry `unverifiable`
+  (text: `input NOT COMPARED (request): <path>`). A stale source takes
+  precedence and reads `stale_evidence`.
 - The value must be a non-empty string; anything else makes the entry
   malformed (`invalid_evidence`). It has no effect on a citation of any other
   kind.
