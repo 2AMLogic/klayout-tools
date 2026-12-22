@@ -6308,40 +6308,40 @@ def test_sky130_unmarked_metal1_bar_is_not_a_resistor(tmp_path):
     assert report["device_counts"] == {}
 
 
-def test_pdk_resolved_leaves_sky130_metal_resistor_as_bare_r_card(tmp_path):
-    """Regression/carve-out guard (issue #1621): `res_generic_m1` has no
-    curated resistor-model table entry (sky130's own
-    `sky130_fd_pr__model__r+c.model.spice` defines no `.subckt` for it,
-    only a bare `.model sky130_fd_pr__res_generic_m1 r ...` card -- see
-    `decks/sky130.py`'s provenance comment), so it stays the bare `R`-card
-    form under `--pdk`, exactly like without `--pdk` -- never a guessed
-    subcircuit call. Mirrors sg13g2's
-    `test_pdk_resolved_leaves_res_metal1_as_bare_r_card`. The card still
-    gains its own `L=`/`W=` geometry suffix (issue #1927) even though the
-    trailing model-name token is unchanged."""
+@pytest.mark.parametrize(
+    ("name", "metal_gds_layer", "r_ohm"),
+    [
+        ("res_generic_m1", 68, 0.72),
+        ("res_generic_m2", 69, 0.72),
+        ("res_generic_m3", 70, 0.282),
+        ("res_generic_m4", 71, 0.282),
+        ("res_generic_m5", 72, 0.174),
+    ],
+)
+def test_pdk_resolved_writes_sky130_metal_resistor_under_its_pdk_model(
+    tmp_path, name, metal_gds_layer, r_ohm
+):
+    """Regression (issue #10380): `res_generic_m1`..`m5` have no `.subckt`
+    (sky130's `sky130_fd_pr__model__r+c.model.spice` wraps none around their
+    `.model` cards, #1621), so under `--pdk` each stays the primitive `R`
+    card, never an `X` call, but its model token becomes the `.model` the
+    PDK's own `sky130.lib.spice` corners define. That token is the *only*
+    byte that differs from the no-`--pdk` deck, which keeps the bare class
+    token: value, nodes, `L=`/`W=`, the class comment and `devices[].class`/
+    `device_counts` are unchanged (sg13g2's `res_metal1`/`res_metal2` too)."""
     path = _write_gds(
-        _make_sky130_metal_resistor_layout(68), tmp_path / "res_generic_m1.gds"
+        _make_sky130_metal_resistor_layout(metal_gds_layer), tmp_path / "r.gds"
     )
-    out = str(tmp_path / "res_generic_m1.spice")
-    report = run_extract(
-        path,
-        "sky130",
-        pdk_variant="sky130A",
-        pdk_root=_make_pdk_install(tmp_path, "sky130A"),
-        output=out,
-    )
-
-    assert report["device_counts"] == {"res_generic_m1": 1}
-    text = Path(out).read_text()
-    device_lines = [
-        line for line in text.splitlines() if line and line[0] in ("M", "X", "R")
-    ]
-    (card,) = device_lines
-    assert card.startswith("R")
-    tokens = card.split()
-    assert tokens[-3] == "res_generic_m1"
-    assert tokens[-2].startswith("L=")
-    assert tokens[-1].startswith("W=")
+    pdk = {"pdk_variant": "sky130A", "pdk_root": _make_pdk_install(tmp_path, "sky130A")}
+    bound = run_extract(path, "sky130", output=str(tmp_path / "b.spice"), **pdk)
+    plain = run_extract(path, "sky130", output=str(tmp_path / "p.spice"))
+    for report in (bound, plain):
+        assert report["device_counts"] == {name: 1}
+        assert report["devices"][0]["class"] == name
+    bound_text = Path(bound["netlist_path"]).read_text()
+    plain_text = Path(plain["netlist_path"]).read_text()
+    assert plain_text.count(f"R$1 RA RB {r_ohm} {name} L=6U W=1U") == 1
+    assert bound_text == plain_text.replace(f" {name} ", f" sky130_fd_pr__{name} ")
 
 
 # --------------------------------------------------------------------------- #
