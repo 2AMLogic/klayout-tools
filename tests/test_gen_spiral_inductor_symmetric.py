@@ -212,7 +212,7 @@ def test_symmetric_winding_is_drc_clean_on_every_family(
         {
             "winding_metal": 2,
             "underpass_metal": 1,
-            "width_um": 0.62,
+            "width_um": 0.66,
             "spacing_um": 0.46,
             "outer_diameter_um": 20.0,
         },

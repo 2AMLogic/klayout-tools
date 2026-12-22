@@ -116,7 +116,9 @@ def _port_landing_pad_floor_um(
     own side (a pad smaller than its cut leaves the cut sticking out; a pair
     with an enclosure rule already implies it, one without does not). On
     sky130 that floors a li1 pad over mcon at 0.17um and a met1 pad over
-    mcon at ``met1.area.1``'s 0.2881um, where the baseline drew 0.42um.
+    mcon at ``met1.enclosing_adjacent.mcon.1``'s 0.29um (m1.5, issue #10366;
+    ``met1.area.1``'s 0.2881um before it, drawn as 0.29um on the grid either
+    way), where the baseline drew 0.42um.
 
     The fallback differs from the intermediate floor's on purpose. An
     intermediate pad is the ladder's own invention, so a deck that declares

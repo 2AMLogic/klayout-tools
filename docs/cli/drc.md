@@ -382,9 +382,9 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 154,
+  "rule_count": 159,
   "groups": {
-    "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
+    "check": { "angle": 39, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 5, "poly": 1, "...": 0 }
   },
   "rules": [
@@ -576,7 +576,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 154,
+  "deck_rule_count": 159,
   "subset": true
 }
 ```
@@ -616,7 +616,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 10 of 159 rules (149 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2064,7 +2064,8 @@ this engine does not evaluate (see "Coverage" below).
 ### `"enclosing_adjacent"`: the two-adjacent-edges enclosure rules
 
 `sky130A_mr.drc` pairs each primary cut-enclosure rule with a larger one that
-applies to two *adjacent* edges (`via.5a`, `m2.5`, `via2.5`, `via3.5`). The
+applies to two *adjacent* edges (`li.5`, `m1.5`, `via.5a`, `m2.5`, `via2.5`,
+`via3.5`). The
 curated deck models them with `check="enclosing_adjacent"`, which follows the
 runset exactly: the cut edges enclosed by less than the threshold
 (`enclosing_check(..., projection).second_edges`) are tested for a corner,
@@ -2076,10 +2077,44 @@ A cut with no facing metal edge at all is not reported here; the primary
 
 `via2.5` is applied to met2 (`met2.enclosing_adjacent.via2.1`): the official
 rule's message says "m3" but its code reads `m2.enclosing(via2, ...)`.
-`li.5` stays on its zero-margin floor: the official rule is scoped to
-contacts outside `areaid:ce`, which the curated deck does not model, so a
-corner check on all `licon1` would flag legal core cells.
-`coverage.unmodeled_rules` lists `li.5` (floor-modeled only) and `ct.4` (no curated rule), so a `clean` verdict is not read as covering them.
+The contact level carries the same rule three times (issue #10366):
+
+| deck rule | official id | margin | cut operand |
+| --- | --- | --- | --- |
+| `li1.enclosing_adjacent.licon1.1` | `li.5` (`sky130A_mr.drc`) | 0.08 um | `licon.not(areaid_ce)` |
+| `met1.enclosing_adjacent.mcon.1` | `m1.5` (`sky130A_mr.drc`) | 0.06 um | `mcon.not(areaid_ce)` |
+| `tap.enclosing_adjacent.licon.1` | `licon.7` (`sky130A.lydrc`) | 0.12 um | `licon.not(areaid_ce)`, in isolated tap |
+
+All three are periphery rules (flag `P` in the SkyWater rule table), so a
+core-cell contact is outside them: the `areaid:ce` exclusion is applied with
+`other_layer_subtract`, and for `li.5`/`m1.5` it is the runset's own operand.
+`licon.7` exists only in `sky130A.lydrc`, in a group that file keeps switched
+off (`FEOL = false`), and its expression there measures every tap. The rule
+table publishes it narrower, as "enclosure of licon by one of two adjacent
+edges of isolated tap", and the deck follows the table: the rule reads the
+tap polygons that do not abut diffusion (`layer_selection:
+sky130_isolated_tap`) and drops `areaid:ce` cuts. A layout whose taps are all
+butted grades it `inapplicable` (`inapplicable_empty_checked_region`).
+The runset states `licon.7` as "one of 2 opposite edges": a cut passes
+when one pair of opposite edges is fully enclosed. For a rectangular cut that
+is the same verdict as "no two adjacent edges both short". A flush edge
+counts as short, so a cut flush with its conductor on two sides that meet at
+a corner is a finding; flush on two opposite sides (a minimum-width `li1`
+strap) is legal. `li1.enclosing.licon1.1` and `tap.enclosing.licon.1` keep
+their zero threshold beside these rules: they report a cut that escapes its
+conductor, which the corner test cannot see.
+
+Measured against open_pdks `f6eeac7d` with KLayout 0.30.12, `li.5` and `m1.5`
+report the same counts as their source expressions, and all three rules
+report 0, on all 442 `sky130_fd_sc_hd` and 70 `sky130_fd_sc_hvl` cells, the
+28 `sky130_ef_io` cells, the 266 `sky130_fd_pr` cells, a
+`sky130_sram_1kbyte` macro and this repo's GCD macros. The unnarrowed
+`sky130A.lydrc` expression for `licon.7` reports 352 cuts on 80
+`sky130_fd_pr__rf_*` cells and 8580 on that SRAM macro, every one in a tap
+butted against diffusion; on an isolated tap it and the deck rule agree.
+Not checked: the other sides of a butted tap, which Magic holds to 0.12 um
+(its `surround` counts the butted diffusion as enclosure).
+`coverage.unmodeled_rules` lists `ct.4` (no curated rule), so a `clean` verdict is not read as covering it.
 
 ### Required containment for single-population cuts (`require_containment`, issue #2726)
 
@@ -2920,7 +2955,7 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 154
+design rule manual (which spans hundreds of rules). It currently covers 159
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
 `tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
@@ -2949,12 +2984,12 @@ Broken down by check kind:
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
 | `enclosed`   |     3 |
-| `enclosing_adjacent` | 4 |
+| `enclosing_adjacent` | 7 |
 | `separation` |     2 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
-| `angle`      |    37 |
-| **total**    |**154**|
+| `angle`      |    39 |
+| **total**    |**159**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -2962,11 +2997,9 @@ Broken down by check kind:
 touches `hvi` is not an HV well and is not flagged. **Approximation**: the
 runset's marker is `hvi | rdl | uhvi | vhvi`; only `hvi` is read here, so a
 well touching `hvi` while also sitting inside an `rdl` (74/20), `uhvi` (74/22)
-or `vhvi` (74/21) marker would be flagged. The `m1.5`/`m2.5`/`via.5a`/`via2.5`/
-`via3.5` refinements are not modelled and are listed in
-`coverage.unmodeled_rules`.)
+or `vhvi` (74/21) marker would be flagged.)
 
-(`enclosing_adjacent` is the four two-adjacent-edges enclosure rules, issue #3316 — see "`enclosing_adjacent`" below. `isolated` is `nwell.space.1`, issue #1654 — see below. `area` is the
+(`enclosing_adjacent` is the seven two-adjacent-edges enclosure rules, issues #3316 and #10366 — see "`enclosing_adjacent`" above. `isolated` is `nwell.space.1`, issue #1654 — see below. `area` is the
 five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 `met{1..5}.holes_area.1` holes-area rules, issue #1976 — see the next
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
@@ -3033,7 +3066,7 @@ heads meet `licon.1b/c` — the deck has no such rule;
 independent check. This gap is documentation-only: no field of the JSON
 `coverage` object changes.
 
-Nine of these rules approximate official rules our engine cannot transcribe
+Seven of these rules approximate official rules our engine cannot transcribe
 literally. `diff.width.1` and `tap.width.1` (issue #2321) are the two
 curated halves of one rule defined on a *compound* layer expression (a
 boolean union of two mask layers — `difftap.1`'s `diff.or(tap)`), each
@@ -3041,10 +3074,9 @@ checking one drawn layer of the union, because the native
 `Region` check primitives check one layer, or one layer against one other
 layer, at a time — they do not evaluate arbitrary layer expressions the way
 the DRC-DSL script runner does. `li1.enclosing.licon1.1` and
-`tap.enclosing.licon.1` (issue #2321) approximate `second_edges`-conditional
-enclosure rules (`li.5`, `licon.7`) at their unconditional zero-margin
-floor, the one positive-margin transcription that provably flags no
-correct-by-construction geometry. `licon1.width.1` and `mcon.width.1` (issue
+`tap.enclosing.licon.1` (issue #2321) are no longer among them: they are the
+containment halves of `li.5` and `licon.7`, whose margins the
+`enclosing_adjacent` rules enforce (issue #10366). `licon1.width.1` and `mcon.width.1` (issue
 #2594) carry both halves (as of issue #2835) of the two fixed-size cut rules
 `licon.1` ("min/max. licon length : 0.17um") and `ct.1`
 ("minimum/maximum width of mcon : 0.17um"). The cut selections above exclude
@@ -3073,9 +3105,8 @@ plain minimum-width check with no maximum counterpart in either
 golden-deck cross-check recording no disagreement for it — so it was never
 actually an approximation of a max-bound rule and is not listed here.)
 Every approximation is called out explicitly in its rule's docstring; the
-threshold *values* used are always the real, unmodified source values, with
-exactly one documented exception pattern (the `second_edges` zero floor
-above) described next.
+threshold *values* used are always the real, unmodified source values; the
+two zero-threshold containment rules are described next.
 
 **No deck authors a `"density"` rule, and that is a decision, not an
 unstated gap (issue #1975).** The `"density"` check kind exists (issue #812,
@@ -3148,24 +3179,22 @@ The deck keys on gf180 `comp` 22/0, so it passes vacuously on pure sky130
 content even with a boundary, and `klt drc` reports `coverage_unknown` (exit 4)
 for it when clean because it declares no rule categories.
 
-`li1.enclosing.licon1.1` (issue #551) is that one exception, and the only
-rule in either deck whose threshold is deliberately *not* its source value.
-It closes the same asymmetry as gf180mcu's `metal1.enclosing.contact.1`
-below — `diff` and `poly` (the layers *below* `licon1`) were checked by
-`licon.5`/`licon.8`, but `li1`, the conductor immediately *above* it, was
-not — but its source rule, `li.5`, requires its 0.08 um margin only on **two
-adjacent edges** of each cut, a per-edge-pair conditional `DrcRule`'s
-vocabulary cannot express. Real layout takes advantage of that: a
-minimum-width `li1` strap sits exactly flush with the cut on the other two
-edges, so an unconditional 0.08 um enclosure check flags correct-by-
-construction geometry (measured against this repo's own corpus: 6-56 sites
-per standard cell, 6566 across the OpenROAD-produced GCD macro). The rule is
-therefore transcribed at li.5's *unconditional floor* — a 0.0 um threshold,
-i.e. "`li1` must actually cover the `licon1` cut it lands on", carried
-entirely by the zero-overlap escape term described above. That catches the
-defect class the issue reports (a conductor missing part of its cut) with no
-false positives on correct geometry; the 0.08 um two-adjacent-edges half
-stays uncovered, like the end-of-line variants noted for gf180mcu below.
+`li1.enclosing.licon1.1` (issue #551) and `tap.enclosing.licon.1` (issue
+#2321) carry a 0.0 um threshold, i.e. "`li1` (or `tap`) must actually cover
+the `licon1` cut it lands on", reported entirely by the zero-overlap escape
+term described above. They close the same asymmetry as gf180mcu's
+`metal1.enclosing.contact.1` below: `diff` and `poly` (the layers *below*
+`licon1`) were checked by `licon.5`/`licon.8`, but `li1`, the conductor
+immediately *above* it, was not. Their source rules, `li.5` and `licon.7`,
+publish 0.08 um and 0.12 um, but only on one of every two *adjacent* edges
+of a cut, and real layout takes advantage of that: a minimum-width `li1`
+strap sits exactly flush with the cut on two opposite edges, so an
+unconditional 0.08 um enclosure check flags correct-by-construction geometry
+(measured against this repo's own corpus: 6-56 sites per standard cell, 6566
+across the OpenROAD-produced GCD macro). The published margins are therefore
+separate rules, `li1.enclosing_adjacent.licon1.1` and
+`tap.enclosing_adjacent.licon.1` (issue #10366; see "`enclosing_adjacent`"
+above), which report nothing on that corpus.
 
 `met1.area.1`/`met2.area.1`/`met3.area.1`/`met4.area.1`/`met5.area.1`
 (issue #1955) are five of the ten `"area"`-kind rules the kind-breakdown
@@ -3220,21 +3249,29 @@ Three transcribed absences, recorded rather than inferred — the issue's own
   angle-checked.** It is the one layer in the OFFGRID block with an `ongrid`
   call and no `with_angle` call; its angle constraint lives in the `FEOL`
   block instead, under a different rule id (`rfdiode.1`), which this deck
-  does not transcribe. Hence 38 `ongrid` rules and 37 `angle` rules.
-- **`diff`/`tap` angle is transcribed at its 45-degree floor, not its
-  90-degree headline value.** The source block splits each of those two
-  layers by a *three-input* derived layer —
-  `diff.not(areaid_en.and(uhvi)).with_angle(0 .. 90)` (`x.2`) versus
-  `diff.and(areaid_en.and(uhvi)).with_angle(0 .. 45)` (`x.2c`) — and
-  `DerivedLayer` combines exactly two drawn layers, so neither half is
-  expressible. Both rules therefore carry the *weaker* of the two limits: a
-  corner under 45 degrees is under 90 too, so this can only under-report,
-  never flag geometry the official deck would pass. Same "transcribe the
-  unconditional floor" pattern as `li1.enclosing.licon1.1`/
-  `tap.enclosing.licon.1` above. These two are also the only rules in the
-  group left voltage-*dependent* (they genuinely have a second published
-  column, so the `coverage.voltage_domain_warnings` gate's premise holds for
-  them); every other rule in the group is `voltage_independent`.
+  does not transcribe. Hence 38 `ongrid` rules and, with the `diff`/`tap`
+  pairs below, 39 `angle` rules.
+- **`diff`/`tap` angle is a rule pair split by `areaid_en & uhvi`.** The
+  source block splits each of those two layers by a *three-input* derived
+  layer — `diff.not(areaid_en.and(uhvi)).with_angle(0 .. 90)` (`x.2`) versus
+  `diff.and(areaid_en.and(uhvi)).with_angle(0 .. 45)` (`x.2c`).
+  `<layer>.angle.1` is the first, 90 degrees outside the intersection of the
+  two markers, and `<layer>.angle.2` the second, 45 degrees inside it; the
+  scope is the same geometric clip, a named `layer_selection`
+  (`sky130_cuts.en_uhvi_scope`), since `DerivedLayer` combines only two drawn
+  layers. A layout that draws neither marker has an empty inside region, and
+  `<layer>.angle.2` is reported `inapplicable`. Before issue #10366 both
+  layers carried the 45-degree limit everywhere, so a diff or tap corner
+  between 45 and 90 degrees outside the marker passed. These four are also
+  the only rules in the group left voltage-*dependent* (their source rule
+  has a second published column); every other rule in the group is
+  `voltage_independent`.
+
+  What the pair does **not** catch is a 45-degree *edge*: `with_angle` bounds
+  the interior corner angle, and a chamfer or octagon has 135-degree corners,
+  so neither this deck nor the PDK runsets select it at a 90-degree limit
+  (KLayout 0.30.14: an octagon reports 0, a 45-45-90 triangle 2). Magic's
+  `angles allactive 90` rejects such an edge.
 - **`capm`/`capm2` (MiM-cap top plates) get no grid or angle rule at all,**
   because the source OFFGRID block checks neither — even though both carry
   width/space/enclosure rules here and sit directly on `via3`/`via4` and
@@ -5854,7 +5891,7 @@ marker, not that the marker was ignored quietly.
 leaves out, so a `clean` verdict is not read as full coverage of the foundry
 runset (issue #3031). For sky130 these are:
 
-- the "two-adjacent-edges-relaxed" enclosure refinements (`m1.5`, `m2.5`,
+- the "two-adjacent-edges-relaxed" enclosure refinements (`m2.5`,
   `via.5a`, `via2.5`, `via3.5`, ...), which need a per-edge-pair primitive
   `DrcRule` does not have; the deck checks only each family's primary
   (stricter-margin, all-edges) rule;
@@ -6228,13 +6265,14 @@ carry a populated `provenance` citing their own `sky130A_mr.drc` rule id
 `m3.7`/`m4.7`/`m5.7`, and issue #2321's `tap.width.1` cites the same
 `difftap.1` source id `diff.width.1` already carries (both halve the same
 compound rule), issue #2594's `licon1.width.1`/`mcon.width.1` cite
-`licon.1` and `ct.1_a`/`ct.1_b`, and every one of issue #2642's 75 `OFFGRID`-group rules
-(38 `ongrid` + 37 `angle`) cites its own `x.1b`/`x.3a`/`x.2`/`x.2c` source id,
+`licon.1` and `ct.1_a`/`ct.1_b`, and every one of the 77 `OFFGRID`-group rules
+(38 `ongrid` + 39 `angle`, issues #2642 and #10366) cites its own `x.1b`/`x.3a`/`x.2`/`x.2c` source id,
 and issue #3031's `nwell.enclosed.hvi.1` cites `nwell.9`, and issue #2934's six `npc`/`nsdm`/`psdm` width and spacing rules cite `npc.1`/`npc.2`/`nsdm.1`/`psdm.1`/`n/psdm.1`, and #3316's four
 `enclosing_adjacent` rules cite `via.5a`/`m2.5`/`via2.5`/`via3.5`,
 and issue #5251's six enclosure rules cite `licon.5`/`licon.8`/`via.4a`/`via2.4`/`via3.4`/`via4.4`,
 and #9037's `tap.enclosed.nwell.1` cites `difftap.10`,
-so 141 of its 154 rules are covered.
+and #10366's three `enclosing_adjacent` rules cite `li.5`/`licon.7`/`m1.5`,
+so 146 of its 159 rules are covered.
 
 ### The golden-pair manifest (`tests/golden_deck/`)
 

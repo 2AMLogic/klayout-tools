@@ -41,6 +41,8 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
 _BAR_EDGE = [(111.275, False), (111.28, True)]
 
 #: Octagonal met1 windings either side of the 45-degree width tolerance.
+#: Both are narrower than the 0.66 um a met1 landing needs under m1.5, so the
+#: tests that draw them use ``plain_landing_floor``.
 _WIDTH_EDGE = [(0.63, False), (0.64, True)]
 
 #: The winding layer and a representative film thickness (um) per level.
@@ -51,6 +53,17 @@ _FILMS = {
     ("gf180mcuD", 3): ("42/0", 0.55),
     ("gf180mcuD", 5): ("81/0", 1.0025),
 }
+
+
+@pytest.fixture()
+def plain_landing_floor(monkeypatch):
+    """Size the via landing to the plain ``enclosing`` rules alone. The
+    adjacent-edge rules keep every sky130 winding at 0.65 um or wider, where
+    each width on the grid is inside the 45-degree tolerance, so its edge is
+    drawable only with them set aside (issue #10366)."""
+    monkeypatch.setattr(
+        "klayout_tools.gen_spiral_inductor_rules.ENCLOSURE_CHECKS", ("enclosing",)
+    )
 
 
 def _solve(tmp_path, gds, level, variant="sky130A"):
@@ -130,7 +143,7 @@ def test_bar_limit_boundary_matches_the_solver(
 
 @pytest.mark.parametrize(("width", "compatible"), _WIDTH_EDGE)
 def test_width_tolerance_boundary_matches_the_solver(
-    tmp_path, pdk_root, width, compatible
+    tmp_path, pdk_root, plain_landing_floor, width, compatible
 ):
     report, gds = _gen(
         tmp_path, pdk_root, shape="octagonal", winding_metal=2, width_um=width
@@ -152,11 +165,34 @@ def test_width_tolerance_boundary_matches_the_solver(
     ],
 )
 def test_outside_the_range_warns_with_what_to_change(
-    tmp_path, pdk_root, params, advice
+    tmp_path, pdk_root, plain_landing_floor, params, advice
 ):
     report, _ = _gen(tmp_path, pdk_root, **params)
     assert report["inductor"]["mom"]["compatible"] is False
     assert len(report["warnings"]) == 1 and advice in report["warnings"][0]
+
+
+@pytest.mark.parametrize("level", [2, 3])
+def test_narrowest_sky130_windings_are_inside_the_width_tolerance(
+    tmp_path, pdk_root, level
+):
+    """The landing floor the deck sets (0.66 um on met1 under m1.5, 0.65 um
+    on met2) is already inside the tolerance, and so is every wider width."""
+    floor = {2: 0.66, 3: 0.65}[level]
+    with pytest.raises(GenError, match="cannot enclose a 2x2 underpass via"):
+        _gen(
+            tmp_path,
+            pdk_root,
+            shape="octagonal",
+            winding_metal=level,
+            width_um=floor - 0.01,
+        )
+    report, _ = _gen(
+        tmp_path, pdk_root, shape="octagonal", winding_metal=level, width_um=floor
+    )
+    assert report["inductor"]["mom"]["width_deviation"] < WIDTH_TOL
+    for step in range(round(floor * 100), 72):
+        assert min_octagonal_width_um(step / 100, 0.005) == pytest.approx(step / 100)
 
 
 def test_recognition_marker_is_outside_the_range(tmp_path, pdk_root):

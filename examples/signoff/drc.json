@@ -46,6 +46,7 @@
       "79/20",
       "80/20",
       "81/2",
+      "81/57",
       "81/125",
       "82/64",
       "86/20",
@@ -97,6 +98,7 @@
       "capm2.separation.via4.1",
       "capm2.space.1",
       "capm2.width.1",
+      "diff.angle.2",
       "diff.enclosing.licon.1",
       "dnwell.angle.1",
       "dnwell.ongrid.1",
@@ -109,6 +111,7 @@
       "hvtr.angle.1",
       "hvtr.ongrid.1",
       "li1.enclosing.licon1.1",
+      "li1.enclosing_adjacent.licon1.1",
       "licon1.angle.1",
       "licon1.ongrid.1",
       "licon1.width.1",
@@ -120,6 +123,7 @@
       "mcon.width.1",
       "met1.enclosing.mcon.1",
       "met1.enclosing.via.1",
+      "met1.enclosing_adjacent.mcon.1",
       "met1.enclosing_adjacent.via.1",
       "met2.angle.1",
       "met2.area.1",
@@ -193,8 +197,10 @@
       "rpm.ongrid.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.angle.2",
       "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
+      "tap.enclosing_adjacent.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
       "tap.width.1",
@@ -375,7 +381,6 @@
       "ldntm.2",
       "li.1a",
       "li.3a",
-      "li.5",
       "li.6",
       "li.7",
       "li.8",
@@ -399,7 +404,6 @@
       "licon.2d",
       "licon.4",
       "licon.6",
-      "licon.7",
       "licon.8a",
       "lvtn.1",
       "lvtn.12",
@@ -414,7 +418,6 @@
       "m1.3ab",
       "m1.4a",
       "m1.4a_a",
-      "m1.5",
       "m1.x",
       "m2.11",
       "m2.3ab",
@@ -679,6 +682,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "diff.angle.2",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
         "id": "diff.enclosing.licon.1",
         "reason": "no_applicable_geometry"
       },
@@ -727,6 +734,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "li1.enclosing_adjacent.licon1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "licon1.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -768,6 +779,10 @@
       },
       {
         "id": "met1.enclosing.via.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "met1.enclosing_adjacent.mcon.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1063,11 +1078,19 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "tap.angle.2",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "tap.enclosed.nwell.1",
         "reason": "no_applicable_geometry"
       },
       {
         "id": "tap.enclosing.licon.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "tap.enclosing_adjacent.licon.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1195,7 +1218,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257",
+      "content_hash": "sha256:addf954ae85c09c02e108975cb77e5193c326ee009163bab056701f326c87f83",
       "released": null
     },
     "input": {

@@ -9,9 +9,22 @@ from klayout_tools.drc import run_drc
 # operands, in operand order (#2835). Spelled out here rather than derived from
 # ``CUT_SELECTION_LAYERS`` so the projection is checked against an independent
 # expectation: licon reads RPM, URPM, PSDM, POLY and POLY_RS; mcon reads areaid:ce.
+# The diff/tap x.2 / x.2c angle pairs read areaid_en and uhvi, and licon.7's
+# isolated tap reads diff (#10366).
 _CUT_SELECTOR_PAIRS = {
     "sky130_ordinary_licon": [(86, 20), (79, 20), (94, 20), (66, 20), (66, 13)],
     "sky130_ordinary_mcon": [(81, 2)],
+    "sky130_outside_en_uhvi": [(81, 57), (74, 22)],
+    "sky130_inside_en_uhvi": [(81, 57), (74, 22)],
+    "sky130_isolated_tap": [(65, 20)],
+}
+# Markers a rule subtracts from its cut operand (``other_layer_subtract``),
+# listed after the rule's own operands: li.5, licon.7 and m1.5 read areaid:ce
+# (#10366).
+_CUT_SUBTRACT_PAIRS = {
+    "li1.enclosing_adjacent.licon1.1": [(81, 2)],
+    "tap.enclosing_adjacent.licon.1": [(81, 2)],
+    "met1.enclosing_adjacent.mcon.1": [(81, 2)],
 }
 
 
@@ -34,11 +47,21 @@ def test_deck_rules_layer_refs_match_the_deck_pair_for_every_rule():
     selected = set()
     for rule, entry in zip(get_deck("sky130"), report["rules"], strict=True):
         pairs = [rule.layer] + ([rule.other_layer] if rule.other_layer else [])
+        pairs += _CUT_SUBTRACT_PAIRS.get(rule.id, [])
         pairs += _CUT_SELECTOR_PAIRS.get(rule.layer_selection, [])
         assert [(r["layer"], r["datatype"]) for r in entry["layer_refs"]] == pairs
+        assert list(rule.other_layer_subtract) == _CUT_SUBTRACT_PAIRS.get(rule.id, [])
         if rule.layer_selection in _CUT_SELECTOR_PAIRS:
             selected.add(rule.id)
-    assert selected == {"licon1.width.1", "mcon.width.1"}
+    assert selected == {
+        "licon1.width.1",
+        "mcon.width.1",
+        "diff.angle.1",
+        "diff.angle.2",
+        "tap.angle.1",
+        "tap.angle.2",
+        "tap.enclosing_adjacent.licon.1",
+    }
 
 
 def _sky130_deck_layer_tuples() -> set[tuple[int, int]]:
@@ -85,8 +108,13 @@ def test_run_drc_coverage_fully_covered_stream(tmp_path):
     # The ordinary licon/mcon size rules (#2835) select cuts away from the
     # precision-resistor and areaid:ce regions, and the box above sits inside
     # both, so add one ordinary cut per layer clear of every exemption layer.
-    for cut_layer in ((66, 44), (67, 44)):
-        top.shapes(layout.layer(*cut_layer)).insert(kdb.Box(1000, 1000, 1010, 1010))
+    # The diff/tap angle limit is split by areaid_en & uhvi (#10366), and the
+    # box above sits inside that overlap, so the outside halves need their own
+    # diff and tap shape clear of it as well.
+    for clear_layer in ((66, 44), (67, 44), (65, 20)):
+        top.shapes(layout.layer(*clear_layer)).insert(kdb.Box(1000, 1000, 1010, 1010))
+    # licon.7 reads isolated tap (#10366): one tap shape clear of every diff.
+    top.shapes(layout.layer(65, 44)).insert(kdb.Box(2000, 2000, 2010, 2010))
     path = tmp_path / "fully_covered.gds"
     layout.write(str(path))
 

@@ -2949,17 +2949,16 @@ def test_run_drc_sky130_li1_enclosing_licon1_clean(tmp_path):
 
 
 def test_run_drc_sky130_li1_enclosing_licon1_flush_edges_clean(tmp_path):
-    """The reason `li1.enclosing.licon1.1` is transcribed at li.5's
-    zero-margin floor rather than its published 0.08 um: li.5 only requires
-    that margin on *two adjacent* edges, so real layout routinely lands a
-    minimum-width li1 strap exactly flush with the cut on the other two. That
-    geometry is legal and must stay clean -- an unconditional 0.08 um check
-    would flag it (and, measured against this repo's own corpus, 6-56 sites
-    per standard cell)."""
+    """Why `li1.enclosing.licon1.1` keeps li.5's zero-margin floor: li.5 owes
+    its 0.08 um on one of every two *adjacent* edges only, so real layout lands
+    a minimum-width li1 strap flush with the cut on two opposite sides. That is
+    legal and must stay clean (an unconditional 0.08 um check flags 6-56 sites
+    per standard cell). Flush on two *adjacent* sides, which this test drew
+    until #10366, is li.5: see `tests/test_drc_sky130_adjacent_cuts.py`."""
     path = _sky130_li_licon_stack(
         tmp_path,
         "li1_licon1_flush",
-        kdb.Box(1000, 1000, 1600, 1600),  # flush on the left and bottom edges
+        kdb.Box(1000, 600, 1170, 1600),  # flush on the left and right edges
         kdb.Box(1000, 1000, 1170, 1170),
     )
 
@@ -5846,14 +5845,14 @@ def test_sky130_deck_check_kind_breakdown():
     `enclosed` rule; #3031 adds `nwell.enclosed.hvi.1`; #3316 adds the 4
     `enclosing_adjacent` rules; #2934 adds npc/nsdm/psdm width + isolated
     spacing; #4282 adds `poly.space.1`/`diff.space.1`/`tap.space.1`; #9037 adds
-    `tap.enclosed.nwell.1`): 154 rules total -- 23 `width`, 16 `space`,
-    4 `isolated`, 17 `enclosing`, 3 `enclosed`, 4 `enclosing_adjacent`,
-    2 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly (at the
-    exact number that changed) if a future rule addition/removal drifts from
-    that table without updating it."""
+    `tap.enclosed.nwell.1`; #10366 adds 3 `enclosing_adjacent` and 2 `angle`):
+    159 rules -- 23 `width`, 16 `space`, 4 `isolated`, 17 `enclosing`,
+    3 `enclosed`, 7 `enclosing_adjacent`, 2 `separation`, 10 `area`, 38 `ongrid`,
+    39 `angle`. Fails loudly (at the exact number that changed) if a future rule
+    addition/removal drifts from that table without updating it."""
     deck = get_deck("sky130")
 
-    assert len(deck) == 154
+    assert len(deck) == 159
     counts = Counter(rule.check for rule in deck)
     assert counts == {
         "width": 23,
@@ -5861,11 +5860,11 @@ def test_sky130_deck_check_kind_breakdown():
         "isolated": 4,
         "enclosing": 17,
         "enclosed": 3,
-        "enclosing_adjacent": 4,
+        "enclosing_adjacent": 7,
         "separation": 2,
         "area": 10,
         "ongrid": 38,
-        "angle": 37,
+        "angle": 39,
     }
 
 
@@ -8603,8 +8602,9 @@ def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     assert coverage_state(report) == "full"
     assert report["coverage"]["skipped"] == []
     assert report["coverage"]["inapplicable"]  # the rules with nothing to check
+    # Absent layers, except diff.angle.2: no diff inside `areaid_en & uhvi` (#10366).
     assert all(
-        record["reason"] == "no_applicable_geometry"
+        record["reason"] == "no_applicable_geometry" or record["id"] == "diff.angle.2"
         for record in report["coverage"]["inapplicable"]
     )
     rollup = coverage_rollup(report)

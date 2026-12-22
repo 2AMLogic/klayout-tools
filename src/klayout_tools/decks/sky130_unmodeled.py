@@ -35,12 +35,9 @@ def native_output_id(stem: str, suffix: str, fallback: str) -> str:
 
 
 #: Official sky130A_mr.drc rule ids this curated deck knowingly does *not*
-#: transcribe (issue #3031): the "2-adjacent-edges-relaxed" enclosure
-#: refinements, which need a per-edge-pair primitive ``DrcRule`` does not have
-#: (see the "primary rule only" notes on ``met1.enclosing.mcon.1``,
-#: ``via.enclosing.met1.1`` and their ``met2``/``met3`` siblings), and the
-#: width/spacing/overlap checks on the thick-oxide and marker layers (``hvi``,
-#: ``hvntm``, ``hvtp``, ``hvtr``, ``pad``, ``rdl``; issue #3802), which the
+#: transcribe (issue #3031), among them the width/spacing/overlap checks on
+#: the thick-oxide and marker layers (``hvi``, ``hvntm``, ``hvtp``, ``hvtr``,
+#: ``pad``, ``rdl``; issue #3802), which the
 #: deck gives only ongrid/angle rules. A layout can be ``klt drc --deck
 #: sky130`` clean yet fail the foundry runset on exactly these, so
 #: ``coverage.unmodeled_rules`` lists them rather than let a clean verdict read
@@ -62,8 +59,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     #   (ct.1_a/ct.1_b) but cannot check the shape (issue #2835). The licon
     #   counterpart is licon.1_c below.
     # - ct.4 ("mcon must be covered by li") has no curated rule (issue #5233).
-    # - li.5 is only floor-modeled by ``li1.enclosing.licon1.1`` (zero margin):
-    #   the official 0.08um on two adjacent edges is not checked (issue #5233).
     # - difftap.*: diff/tap width, gate, abutment, spacing, well-enclosure and
     #   areaid:en checks (#5254); only difftap.1/.3/.10 are transcribed
     #   (difftap.10 as ``tap.enclosed.nwell.1``, issue #9037). extd.* likewise.
@@ -140,7 +135,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "ldntm.2",
     "li.1a",
     "li.3a",
-    "li.5",
     "li.6",
     "li.7",
     "li.8",
@@ -164,7 +158,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "licon.2d",
     "licon.4",
     "licon.6",
-    "licon.7",
     "licon.8a",
     "lvtn.1",
     "lvtn.12",
@@ -179,7 +172,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "m1.3ab",
     "m1.4a",
     "m1.4a_a",
-    "m1.5",
     "m1.x",
     "m2.11",
     "m2.3ab",

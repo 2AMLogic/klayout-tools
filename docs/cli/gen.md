@@ -2949,9 +2949,10 @@ last leg, centred half a width from its end. Every landing requires at least
 `2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
 before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
-sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
-and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
+sky130 `met1.enclosing_adjacent.mcon.1`, `met1`/`met2.enclosing_adjacent.via.1`,
+`met2.enclosing_adjacent.via2.1` and `met3.enclosing_adjacent.via3.1`
+(0.06–0.09 µm) set the minimum width at winding levels 2, 3, 4 and 5 to
+0.66, 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
 sg13cmos5l declare no such rule on these vias. The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
@@ -3105,10 +3106,11 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
   widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
   at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
   and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
-  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
-  diagonals and fails, 0.64 µm passes),
-  and the warning names the next width that passes. Square windings have no
-  45° legs.
+  the width (on the 5 nm grid, 0.63 µm draws 0.6364 µm diagonals and fails,
+  0.64 µm passes), and the warning names the next width that passes. No
+  shipped deck draws a winding that narrow: the via landing needs 0.65 µm on
+  sky130 and 0.81 µm on gf180mcu, and every width on the grid from 0.65 µm
+  up is inside the tolerance. Square windings have no 45° legs.
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.

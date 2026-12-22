@@ -175,6 +175,14 @@ def cell_primary_region(rule: DrcRule, cell: Any, layer_index: int | None) -> An
         return sky130_cuts.ordinary_licon(cell, region)
     if rule.layer_selection == sky130_cuts.ORDINARY_MCON:
         return sky130_cuts.ordinary_mcon(cell, region)
+    if rule.layer_selection in (
+        sky130_cuts.OUTSIDE_EN_UHVI,
+        sky130_cuts.INSIDE_EN_UHVI,
+    ):
+        inside = rule.layer_selection == sky130_cuts.INSIDE_EN_UHVI
+        return sky130_cuts.en_uhvi_scope(cell, region, inside=inside)
+    if rule.layer_selection == sky130_cuts.ISOLATED_TAP:
+        return sky130_cuts.isolated_tap(cell, region)
     return select_primary_region(rule, region)
 
 
