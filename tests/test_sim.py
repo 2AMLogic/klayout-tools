@@ -10949,7 +10949,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     assert {"batch_job_failed", "batch_job_timeout", "batch_poll_timeout"} <= emittable
 
     assert emittable - sim._GRADING_MARKER_CODES <= sim.DIAGNOSTIC_CODES
-    # Codes emitted during or after grading are outside the selectable vocabulary.
     assert sim._GRADING_MARKER_CODES <= emittable
     assert not (sim._GRADING_MARKER_CODES & sim.DIAGNOSTIC_CODES)
 
