@@ -143,6 +143,7 @@ from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
     _find_engine_logs,
     attribute_modelname,
+    engine_log_unavailable_note,
     hint_existing_fatal,
     with_runner_hints,
 )
@@ -1951,17 +1952,13 @@ def _engine_log_note(
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a readable engine-log tail and its worker-attributed fatal cause.
     A job without a collected log gets an explanation and no diagnostic."""
-    logs = _find_engine_logs(collected)
+    logs = found = _find_engine_logs(collected)
     if unit_dirs is not None:
         logs = [
             p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
         ]
     if not logs:
-        return (
-            "engine log unavailable: no ngspice.log/xyce.log in the collected "
-            "outputs (engine logs are retrieved only when artifacts are kept)",
-            None,
-        )
+        return engine_log_unavailable_note(len(found)), None
     text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])

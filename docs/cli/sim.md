@@ -4713,10 +4713,39 @@ Recovered corners appear in request order with their original verdicts.
 Each unit with missing or invalid evidence receives `batch_job_timeout`.
 With workers predating completion records (including 0.10.0), every corner
 receives that fallback. When units were recovered, the job entry’s
-`recovered_corners` gives their count. Even if all corners finished, the
-job keeps `state: "timeout"` and the overall report has `status: "error"`
-(exit 4). To refuse an over-ceiling bound before upload, set
-`"batch": {"job_ceiling_check": "enforce"}` in the request.
+`recovered_corners` gives their count. When a recovered record states the
+worker's engine version, the same entry carries it as
+`runner_engine_version`, and a single-job report's
+`environment.engine_version` takes that value; otherwise the key is absent.
+Even if all corners finished, the job keeps `state: "timeout"` and the
+overall report has `status: "error"` (exit 4). To refuse an over-ceiling
+bound before upload, set `"batch": {"job_ceiling_check": "enforce"}` in the
+request.
+
+The `batch_job_timeout` diagnostic quotes an engine-log tail only from a
+regular `ngspice.log` / `xyce.log` placed directly in an unfinished unit's
+own directory. A recovered unit's log, a log from any other directory and a
+log nested deeper are never quoted. When the collected outputs hold only
+such logs, the message gives their count and says that none is directly in
+an unfinished unit's directory: typically the unit was cut off before it
+wrote one. When the outputs hold no engine log at all, the message says so
+and adds that logs come back only when artifacts are kept.
+
+**What the record check covers.** Each completion record carries
+`payload_sha256`, the SHA-256 of its own payload, and an identity value
+derived from the job id, the request and the staged input bytes. With the
+retained-file hashes, these catch a truncated or corrupted record, a record
+from another job or an earlier run, and a retained file that changed after
+grading. They do not authenticate the record. The hash is stored in the file
+it covers and the identity value appears in the job's own command, so anyone
+who can write the job's outputs can change a verdict, recompute the hash and
+have the record accepted. Recovered results are therefore as trustworthy as
+write access to the job's S3 prefix, which is also the trust boundary of a
+collected `report.json`. The client validates each recovered corner's
+identity, status and runtime, its measurement names, values, margins and
+statuses, and the shape of its diagnostics. It passes every other field
+through as recorded, so a rewritten record can bring non-finite numbers in
+`measurements[].limits`, or extra keys, into the emitted report.
 
 For deck lists, see [Recovering finished decks after a whole-job
 timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412) and
