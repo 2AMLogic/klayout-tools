@@ -2909,8 +2909,13 @@ before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
 sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
 and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
-sg13cmos5l declare no such rule on these vias. The winding is
+at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
+declare no such rule on these vias. gf180mcu's curated deck declares none
+either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
+side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
+landing -- the underpass's and the leads' far ends included -- gets at least
+0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
+(#10298). The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
 width differs from an axis leg's by at most one grid step. That is the
@@ -3088,6 +3093,8 @@ are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
 On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
 (`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
+Like the single-ended landing, all five give every cut side at least 0.04 µm
+under `Vn.3d`/`Vn.4c` (#10298), so a 4 × 4 array starts at 2.20 µm.
 On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
 least 0.46 µm between traces under the native top-metal rule `MT.2a`.
 

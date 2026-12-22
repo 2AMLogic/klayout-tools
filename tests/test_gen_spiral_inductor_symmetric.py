@@ -27,12 +27,14 @@ from klayout_tools.gen_spiral_inductor import (
     _closest_approach,
     min_facing_gap,
     spiral_inductor_layout,
+    via_array_extent,
 )
 from klayout_tools.gen_spiral_inductor_mom import _legs
 from klayout_tools.gen_spiral_inductor_rules import check_request
 from klayout_tools.gen_spiral_inductor_spec import spiral_inductor_layer_params
 from test_gen_spiral_inductor import (
     _FAMILIES,
+    _assert_conditional_side_overlap,
     _covers,
     _gen,
     _layout,
@@ -372,6 +374,59 @@ def test_symmetric_via_landings_are_multi_cut_and_enclosed_by_both_metals(
         expected_count, min_gap = (8, 0.36) if width == 5.0 else (3, 0.26)
         assert n == expected_count
         assert cuts.space_check(round(min_gap / layout.dbu)).is_empty()
+
+
+#: gf180mcuD widths at the array-count boundaries the 0.04 um side overlap
+#: sets (0.86: the first 2x2, 1.38: the first 3x3, 2.20: the first 4x4, spaced
+#: by the large-array rule), the reported 1.4, 1.9 and 2.2, and the default,
+#: each with the cuts a side it draws.
+_GF180_LANDINGS = ((0.86, 2), (1.38, 3), (1.4, 3), (1.9, 3), (2.2, 4), (5.0, 8))
+
+
+@pytest.mark.parametrize("turns", (1.25, 1.5))
+@pytest.mark.parametrize(("width", "n"), _GF180_LANDINGS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_symmetric_gf180_landings_meet_the_conditional_overlap_rule(
+    tmp_path, pdk_root, shape, width, n, turns
+):
+    # The leads stopped 0.015 um beyond their arrays' far ends beside a side
+    # margin under 0.06 um, and a narrow trace gave the half-windings, the
+    # bridge and the tap lead under 0.04 um on three sides of their end cuts.
+    _, _, top, below, via = _family("gf180mcuD")
+    report, gds = _symmetric(
+        tmp_path, pdk_root, "gf180mcuD", shape=shape, width_um=width, turns=turns
+    )
+    layout = _layout(gds)
+    winding, underpass, cuts = (
+        _region(layout, top),
+        _region(layout, below),
+        _region(layout, via),
+    )
+    assert report["inductor"]["via_cuts_per_side"] == n
+    rules, _, _ = check_request(
+        "gf180mcuD",
+        {
+            "topology": "symmetric_ct",
+            "width_um": width,
+            "spacing_um": 5.0,
+            "outer_diameter_um": 100.0,
+            "winding_metal": 0,
+            "underpass_metal": 0,
+        },
+    )
+    half = round(via_array_extent(n, rules) / layout.dbu) + 1
+    landings = report["inductor"]["landings"]
+    assert sorted(landings) == ["ct", "inner_minus", "inner_plus", "minus", "plus"]
+    for name, (x, y) in landings.items():
+        cx, cy = round(x / layout.dbu), round(y / layout.dbu)
+        landing = cuts.interacting(
+            kdb.Region(kdb.Box(cx - half, cy - half, cx + half, cy + half))
+        )
+        assert landing.count() == n * n, name
+        assert (landing - winding).is_empty()
+        assert (landing - underpass).is_empty()
+        for metal, label in ((winding, "winding"), (underpass, "underpass")):
+            _assert_conditional_side_overlap(landing, metal, f"{name} {label}")
 
 
 @pytest.mark.parametrize(

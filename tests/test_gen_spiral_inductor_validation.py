@@ -10,7 +10,8 @@ from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError
-from klayout_tools.gen_spiral_inductor import SHAPES
+from klayout_tools.gen_spiral_inductor import SHAPES, spiral_inductor_layout
+from klayout_tools.gen_spiral_inductor_rules import check_request
 from test_gen_spiral_inductor import _gen, _layout, _region
 from test_gen_spiral_inductor import pdk_root as pdk_root
 
@@ -145,6 +146,63 @@ def test_via_landing_meets_adjacent_edge_enclosure(
     assert not [v["rule"] for v in verdict["violations"] if "enclosing" in v["rule"]]
     assert_transcribed_rules_pass(verdict)
     assert report["inductor"]["via_cuts_per_side"] == 2
+
+
+@pytest.mark.parametrize("level", [None, 2])
+@pytest.mark.parametrize("width", [0.82, 0.84])
+def test_gf180_width_too_narrow_for_the_conditional_side_overlap_is_rejected(
+    tmp_path, pdk_root, level, width
+):
+    # A 2x2 in an 0.82 or 0.84 um trace leaves 0.02 or 0.03 um on three sides
+    # of each winding end cut: under 0.04 um beside an adjacent side under
+    # 0.06 um, which the native Vn.4c refuses and the curated deck cannot.
+    via_level = 4 if level is None else level
+    with pytest.raises(
+        GenError,
+        match=f"width_um {width:g} cannot enclose a 2x2 underpass via on both "
+        f"metals.*V{via_level}.3d/V{via_level}.4c",
+    ):
+        _gen(
+            tmp_path,
+            pdk_root,
+            "gf180mcuD",
+            width_um=width,
+            **(
+                {}
+                if level is None
+                else {"winding_metal": level + 1, "underpass_metal": level}
+            ),
+        )
+    assert not (tmp_path / "spiral.gds").exists()
+
+
+@pytest.mark.parametrize("topology", ("single", "symmetric_ct"))
+@pytest.mark.parametrize(
+    ("width", "cuts"), [(0.85, None), (0.86, 2), (1.37, 2), (1.38, 3), (2.2, 4)]
+)
+def test_gf180_arrays_start_at_the_conditional_side_overlap_boundaries(
+    topology, width, cuts
+):
+    # Every landing side gets at least the 0.04 um of Vn.3d/Vn.4c, so a 2x2,
+    # a 3x3 and a 4x4 at the 0.36 um large-array spacing need 0.86, 1.38 and
+    # 2.20 um; the boundary itself is legal.
+    params = {
+        "topology": topology,
+        "shape": "square",
+        "width_um": width,
+        "spacing_um": 5.0,
+        "outer_diameter_um": 100.0,
+        "turns": 1.5,
+        "winding_metal": 0,
+        "underpass_metal": 0,
+    }
+    if cuts is None:
+        with pytest.raises(GenError, match=f"width_um {width:g} cannot enclose"):
+            check_request("gf180mcuD", params)
+        return
+    rules, _, _ = check_request("gf180mcuD", params)
+    assert rules.via_enclosure_um == 0.04
+    assert spiral_inductor_layout(params, rules)["via_cuts_per_side"] == cuts
 
 
 @pytest.mark.parametrize("shape", SHAPES)

@@ -271,7 +271,7 @@ def test_bar_test_uses_curated_film_when_lef_is_absent(tmp_path, pdk_root):
         tmp_path,
         pdk_root,
         "gf180mcuD",
-        width_um=0.83,
+        width_um=0.86,
         spacing_um=0.3,
         turns=1.0,
         outer_diameter_um=4.455,

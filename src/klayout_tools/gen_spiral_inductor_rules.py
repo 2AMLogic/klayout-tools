@@ -5,7 +5,8 @@ The spiral's metal and via layers come from the resolved family's extraction dec
 ``metals[i + 1]``), the ordinary minima from the curated DRC deck's ``width``/``space``/
 ``enclosing``/``enclosing_adjacent`` rules, and the manufacturing grid from
 its ``ongrid`` rules. Symmetric GF180 routing also checks the native
-``MT.2a`` spacing floor and the large via-array rule ``Vn.2b``.
+``MT.2a`` spacing floor and the large via-array rule ``Vn.2b``, and every GF180
+landing gives each cut side the conditional overlap of ``Vn.3d``/``Vn.4c``.
 """
 
 from __future__ import annotations
@@ -24,11 +25,22 @@ Metals = tuple[tuple[int, int], ...]
 #: landing is a centred square array, so its four margins are equal and an
 #: ``enclosing_adjacent`` rule (sky130's ``via.5a``/``m2.5``/``via2.5``/
 #: ``via3.5``: two adjacent edges both under the threshold) binds exactly
-#: like a plain ``enclosing`` rule of the same threshold.
+#: like a plain ``enclosing`` rule of the same threshold. A conditional rule
+#: the deck does not transcribe is floored through :func:`via_side_overlap`.
 ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
 
 #: GF180MCU DRM V1.2b through V4.2b (native ``rule_decks/via.rb``).
 _GF180_LARGE_VIA_SPACE_UM = 0.36
+
+#: GF180MCU DRM ``Vn.3d``/``Vn.4c`` (native ``rule_decks/via.rb``,
+#: ``via_rule_3d``/``via_rule_4c``, which condition on no metal width): where
+#: the lower or upper metal overlaps a cut by under 0.04 um on one side, the
+#: adjacent sides must overlap by 0.06 um. The curated deck transcribes
+#: neither (``coverage.unmodeled_rules``). A landing is a square array in a
+#: trace a width wide, so its end cuts see one margin on three sides and can
+#: only satisfy the rule with 0.04 um on every side.
+_GF180_VIA_SIDE_OVERLAP_UM = 0.04
+_GF180_VIA_ADJACENT_SIDE_OVERLAP_UM = 0.06
 
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
@@ -89,6 +101,21 @@ def landing_enclosure(
     return rule_id, threshold * dbu
 
 
+def via_side_overlap(family: str, via_level: int) -> tuple[str, float, float]:
+    """``(rule id, side um, adjacent um)`` of the conditional side overlap
+    ``family``'s native runset demands of the via on metal level ``via_level``
+    (1 = the bottom via): a metal side overlapping a cut by under the side um
+    needs the adjacent um on both adjacent sides; ``("", 0.0, 0.0)`` when the
+    runset declares none."""
+    if family == "gf180mcu":
+        return (
+            f"V{via_level}.3d/V{via_level}.4c",
+            _GF180_VIA_SIDE_OVERLAP_UM,
+            _GF180_VIA_ADJACENT_SIDE_OVERLAP_UM,
+        )
+    return "", 0.0, 0.0
+
+
 def spiral_rules(
     family: str, winding: int, underpass: int, *, symmetric: bool = False
 ) -> SpiralRules:
@@ -96,7 +123,10 @@ def spiral_rules(
     ``winding`` whose underpass is the level directly below it. The via
     landing's enclosure is the largest of both metals' enclosure rules
     (:func:`landing_enclosure`) plus one grid step, so a cut edge snapped to
-    grid never dips under the rule."""
+    grid never dips under the rule, and never under the family's conditional
+    side overlap (:func:`via_side_overlap`): gf180mcu's cut, spacing and grid
+    make every array half-side a whole number of grid steps, so the landing
+    meets that one exactly."""
     from .decks import get_nominal_dbu
     from .gen_layer_params import cut_fixed_size_um, mfg_grid_um
 
@@ -116,13 +146,14 @@ def spiral_rules(
         or dbu
     )
     _, enclosure = landing_enclosure(family, (winding_layer, underpass_layer), via)
+    _, side_overlap, _ = via_side_overlap(family, underpass)
     return SpiralRules(
         winding=winding_layer,
         underpass=underpass_layer,
         via=via,
         via_cut_um=cut,
         via_space_um=(deck_rule(family, "space", via) or ("", 0))[1] * dbu,
-        via_enclosure_um=enclosure + grid,
+        via_enclosure_um=max(enclosure + grid, side_overlap),
         grid_um=grid,
         via_large_array_space_um=(
             _GF180_LARGE_VIA_SPACE_UM if symmetric and family == "gf180mcu" else 0.0
@@ -194,7 +225,7 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
                 f"generator 'spiral_inductor': params.{name} {value:g} um must be "
                 f"a multiple of the {family} manufacturing grid, {grid:g} um"
             )
-    _check_landing_width(family, rules, width)
+    _check_landing_width(family, rules, width, underpass)
     return rules, winding, underpass
 
 
@@ -212,7 +243,9 @@ def _check_top_metal_spacing(variant: str, spacing: float, layers: Metals) -> No
             )
 
 
-def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
+def _check_landing_width(
+    family: str, rules: SpiralRules, width: float, via_level: int
+) -> None:
     """Refuse a ``width_um`` too narrow to enclose a 2x2 underpass via by the
     binding enclosure rule on both metals, naming that rule."""
     from .gen_base import GenError
@@ -220,14 +253,25 @@ def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
     rule_id, enclosure = landing_enclosure(
         family, (rules.winding, rules.underpass), rules.via
     )
+    side_rule, side_overlap, adjacent = via_side_overlap(family, via_level)
     needed = 2 * (via_array_extent(2, rules) + rules.via_enclosure_um)
     if width + 1e-9 < needed:
-        binding = f", rule {rule_id}: {enclosure:g} um" if rule_id else ""
+        if side_overlap > enclosure + rules.grid_um:
+            binding = (
+                f", rule {side_rule}: a side under {side_overlap:g} um needs "
+                f"{adjacent:g} um on its adjacent sides"
+            )
+        else:
+            binding = (
+                f" including one grid step, rule {rule_id}: {enclosure:g} um"
+                if rule_id
+                else ""
+            )
         raise GenError(
             f"generator 'spiral_inductor': params.width_um {width:g} cannot "
             "enclose a 2x2 underpass via on both metals (cut "
             f"{rules.via_cut_um:g} um, space {rules.via_space_um:g} um, "
-            f"enclosure {rules.via_enclosure_um:g} um including one grid step"
+            f"enclosure {rules.via_enclosure_um:g} um"
             f"{binding}); use a width of at least "
             f"{snap_up(needed, 2 * rules.grid_um):g} um"
         )

@@ -118,6 +118,65 @@ def _covers(region, x_um, y_um):
     ).is_empty()
 
 
+#: GF180MCU DRM ``Vn.3d``/``Vn.4c`` (native ``rule_decks/via.rb``): a lower- or
+#: upper-metal side overlapping a via cut by under 0.04 um needs 0.06 um on
+#: both adjacent sides. The curated deck transcribes neither, so a landing is
+#: measured against them here in database units.
+_GF180_NARROW_SIDE_DB = 40
+_GF180_ADJACENT_SIDE_DB = 60
+_ADJACENT_SIDES = (
+    ("left", "bottom"),
+    ("bottom", "right"),
+    ("right", "top"),
+    ("top", "left"),
+)
+
+
+def _side_overlaps(cut, metal, probe_um=2.0):
+    """Overlap (DBU) of ``metal`` beyond each side of the cut box ``cut``: the
+    run of metal outward from that side across its whole length, which is the
+    margin the native projection-metric check reads on a landing's
+    axis-aligned edges and never more. A side with no metal edge within
+    ``probe_um`` reports the probe."""
+    probe = round(probe_um * 1000)
+    x0, y0, x1, y1 = cut.left, cut.bottom, cut.right, cut.top
+    strips = {
+        "left": kdb.Box(x0 - probe, y0, x0, y1),
+        "bottom": kdb.Box(x0, y0 - probe, x1, y0),
+        "right": kdb.Box(x1, y0, x1 + probe, y1),
+        "top": kdb.Box(x0, y1, x1, y1 + probe),
+    }
+    overlaps = {}
+    for side, strip in strips.items():
+        gap = (kdb.Region(strip) - metal).bbox()
+        if gap.empty():
+            overlaps[side] = probe
+        elif side == "left":
+            overlaps[side] = x0 - gap.right
+        elif side == "right":
+            overlaps[side] = gap.left - x1
+        elif side == "bottom":
+            overlaps[side] = y0 - gap.top
+        else:
+            overlaps[side] = gap.bottom - y1
+    return overlaps
+
+
+def _assert_conditional_side_overlap(cuts, metal, where):
+    """``Vn.3d``/``Vn.4c`` on ``metal``: no cut in ``cuts`` has a side
+    overlapping by under 0.04 um beside a side overlapping by under 0.06 um;
+    equality at either boundary is legal."""
+    for polygon in cuts.each():
+        overlaps = _side_overlaps(polygon.bbox(), metal)
+        for a, b in _ADJACENT_SIDES:
+            for side, other in ((a, b), (b, a)):
+                if overlaps[side] < _GF180_NARROW_SIDE_DB:
+                    assert overlaps[other] >= _GF180_ADJACENT_SIDE_DB, (
+                        f"{where}: {side} overlap {overlaps[side]} nm beside "
+                        f"{other} overlap {overlaps[other]} nm at {polygon.bbox()}"
+                    )
+
+
 # --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
@@ -253,6 +312,38 @@ def test_underpass_via_is_a_multi_cut_landing_inside_both_metals(
     assert (cuts - winding).is_empty() and (cuts - underpass).is_empty()
     assert underpass.count() == 1
     assert inductor["via_layer"] == {"layer": via[0], "datatype": via[1], "name": None}
+
+
+#: gf180mcuD widths at the array-count boundaries the 0.04 um side overlap
+#: sets (0.86: the first 2x2, 1.38: the first 3x3, 1.90: the first single-ended
+#: 4x4), the reported 1.4 and 2.2, and the default.
+_GF180_WIDTHS = (0.86, 1.37, 1.38, 1.4, 1.89, 1.9, 2.2, 5.0)
+
+
+@pytest.mark.parametrize("turns", (1.25, 3.75))
+@pytest.mark.parametrize("width", _GF180_WIDTHS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_gf180_via_landing_sides_meet_the_conditional_overlap_rule(
+    tmp_path, pdk_root, shape, width, turns
+):
+    # The underpass used to stop 0.015 um beyond the array's far end beside a
+    # side margin under 0.06 um (V4.3d), and a narrow trace gave the winding
+    # under 0.04 um on three sides of each end cut (V5.4c).
+    _, _, top, below, via = next(f for f in _FAMILIES if f[0] == "gf180mcuD")
+    report, gds = _gen(
+        tmp_path, pdk_root, "gf180mcuD", shape=shape, width_um=width, turns=turns
+    )
+    layout = _layout(gds)
+    winding, underpass, cuts = (
+        _region(layout, top),
+        _region(layout, below),
+        _region(layout, via),
+    )
+    n = report["inductor"]["via_cuts_per_side"]
+    assert n >= 2 and cuts.count() == n * n
+    assert (cuts - winding).is_empty() and (cuts - underpass).is_empty()
+    for metal, name in ((winding, "winding"), (underpass, "underpass")):
+        _assert_conditional_side_overlap(cuts, metal, f"width_um {width} {name}")
 
 
 @pytest.mark.parametrize(
