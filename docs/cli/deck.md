@@ -459,8 +459,9 @@ uses `sha256:...` for this build's deck hash.
   `0.0`.
 - `limits` — the kind-specific numerics for exactly those kinds:
   `area_min_um2`/`area_max_um2`, `density_window_um`/`density_min`/
-  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`), or
-  `angle_limit_deg` (`angle`). Always present; `{}` for a plain
+  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`),
+  `angle_limit_deg` (`angle`), or `orientation_step_deg` (`edge_orientation`).
+  Always present; `{}` for a plain
   distance check, whose one number is `value_um`. Unset bounds are `null`.
   `grid_um` is already a physical micrometre distance on the rule (a
   manufacturing grid, not a deck-nominal-dbu count), so unlike every other

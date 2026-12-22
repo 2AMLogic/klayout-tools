@@ -1185,7 +1185,19 @@
     ],
     "unknown": [],
     "nothing_checked": false,
-    "nothing_checked_reasons": []
+    "nothing_checked_reasons": [],
+    "approximated_rules": [
+      {
+        "rule": "diff.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the corner bound ran on diff (65/20). sky130A_mr.drc uses polygon corner checks for x.2 outside areaid_en & uhvi and x.2c inside. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allactive 90`), which this rule leaves unchecked."
+      },
+      {
+        "rule": "li1.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a across local interconnect. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
+      }
+    ]
   },
   "provenance": {
     "klt_version": null,
@@ -1195,7 +1207,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257",
+      "content_hash": "sha256:4dbf690de83a38800770bffd9c3476eb8166a2aa666abb8e35316028126a5ee0",
       "released": null
     },
     "input": {

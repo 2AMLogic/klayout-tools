@@ -2807,6 +2807,23 @@ are vacuous when their layer is absent (no polygons, so no vertices and no
 corners), so an absent layer classifies as `inapplicable`, like every other
 single-layer kind.
 
+### `"edge_orientation"` check kind
+
+This single-layer rule checks the direction of each boundary edge of the
+merged layer, including hole boundaries. Set `orientation_step_deg` to 90
+for horizontal and vertical edges, or 45 to also allow both diagonals.
+Each violation marks the endpoints of one failing segment. A square with a
+45-degree chamfer produces one marker at step 90 and none at step 45.
+An internal seam between touching polygons produces no marker.
+
+For sky130, `coverage.approximated_rules` names each checked
+`diff.angle.1` (65/20), `tap.angle.1` (65/44), and `li1.angle.1` (67/20)
+where only the corner bound ran, including on clean layouts. In open_pdks
+`f6eeac7d`, Magic's `sky130A.tech` applies the 90-degree edge rule `x.2`
+to `allactive` and `*locali,rli`. The KLayout `sky130A_mr.drc` runset uses
+polygon corner bounds on diffusion and tap (90° outside `areaid_en & uhvi`,
+45° inside), and a 45° corner bound on local interconnect (`x.3a`).
+
 ### `"both"` — cross-check the two engines (issue #3973)
 
 ```
@@ -3255,8 +3272,9 @@ lists the live set; the runset layers with no curated GDS number are listed
 in its `OFFGRID_UNCHECKED_LAYERS`). There is **no**
 `"angle"` rule: the runset's `<layer>_angle` statements are
 `edges.without_angle(0).without_angle(45)…` edge-direction checks, not the
-`with_angle` corner-angle primitive sky130 uses, and no `DrcRule` check kind
-expresses them. Before this, a `klt gen mos_array` guard-ring cell the runset
+`with_angle` corner-angle primitive sky130 uses. The curated gf180mcu deck
+does not transcribe those direction checks. Before the grid rules were added,
+a `klt gen mos_array` guard-ring cell the runset
 failed with `contact_OFFGRID` read `clean` here.
 
 **`sg13g2` and `sg13cmos5l` remain uncovered.** They author no

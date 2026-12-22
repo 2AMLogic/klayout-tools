@@ -793,6 +793,13 @@ them. `bbox`, `polygon`, `violation_count` and `rule_counts` are unchanged,
 and `--engine klayout` keeps the former containment-only attribution. See
 `docs/cli/drc.md`, "Per-instance attribution".
 
+Curated DRC adds `edge_orientation` as a `violations[].check` value (#10389).
+Its `polygon` is the two endpoints of the failing boundary edge in database
+units. The corresponding `klt deck rules` entry reports the allowed step in
+`limits.orientation_step_deg` (45 or 90). Sky130 uses the existing
+`coverage.approximated_rules` array to disclose where it checked only the
+corner angle, including on clean runs.
+
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
 `pin.declared_short` it **forces** `status: "mismatch"`, so a request whose

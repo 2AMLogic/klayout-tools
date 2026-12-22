@@ -20,6 +20,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.decks import get_deck
+from klayout_tools.decks.history import deck_rules
 from klayout_tools.decks.rules import DrcRule
 from klayout_tools.decks.sky130 import (
     _OFFGRID_ROWS,
@@ -27,7 +28,7 @@ from klayout_tools.decks.sky130 import (
     OFFGRID_UNCHECKED_LAYERS,
 )
 from klayout_tools.decks.sky130_unmodeled import _NATIVE_OUTPUT_ID_STEMS
-from klayout_tools.drc import DrcError, _run_grid_check, run_drc
+from klayout_tools.drc import DrcError, _run_grid_check, list_deck_rules, run_drc
 
 
 def _write(path, shapes, dbu: float = 0.001) -> str:
@@ -50,6 +51,105 @@ def _met1_wire(right_dbu: int) -> dict:
     enough and spaced far enough to trip no other sky130 met1 rule, so the
     only thing the fixture varies is whether its vertices are on-grid."""
     return {(68, 20): [kdb.Box(0, 0, right_dbu, 300)]}
+
+
+def _chamfer(cut_x=1000):
+    return kdb.Polygon(
+        [
+            kdb.Point(0, 0),
+            kdb.Point(4000, 0),
+            kdb.Point(4000, 3000),
+            kdb.Point(4000 - cut_x, 4000),
+            kdb.Point(0, 4000),
+        ]
+    )
+
+
+def _orientation_rule(step):
+    return DrcRule(
+        id="metal.direction",
+        description="Allowed metal edge directions",
+        layer=(68, 20),
+        check="edge_orientation",
+        threshold_dbu=0,
+        orientation_step_deg=step,
+    )
+
+
+@pytest.mark.parametrize("step", [45, 90])
+def test_edge_orientation_reports_merged_boundary_segments(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    # Only the chamfer and the chamfered hole can contribute markers.
+    # The shared diagonal is inside the square formed by the triangles.
+    shared = [kdb.Point(0, 0), kdb.Point(4000, 4000)]
+    plate = kdb.Polygon(kdb.Box(9500, -500, 14500, 4500))
+    plate.insert_hole(list(_chamfer(2000).moved(10000, 0).each_point_hull()))
+    path = _write(
+        tmp_path / "edges.gds",
+        {
+            rule.layer: [
+                kdb.Box(-6500, 0, -5000, 1500),
+                kdb.Polygon([*shared, kdb.Point(0, 4000)]),
+                kdb.Polygon([*shared, kdb.Point(4000, 0)]),
+                _chamfer().moved(5000, 0),
+                plate,
+            ]
+        },
+    )
+
+    report = run_drc(path, "sky130")
+    expected = [[[12000, 4000], [14000, 3000]]]
+    if step == 90:
+        expected.insert(0, [[8000, 4000], [9000, 3000]])
+    assert report["rule_counts"] == {rule.id: len(expected)}
+    assert sorted(sorted(v["polygon"]) for v in report["violations"]) == expected
+    assert {v["check"] for v in report["violations"]} == {"edge_orientation"}
+
+
+def test_edge_orientation_catalog_reports_a_step_in_degrees(monkeypatch):
+    step = 45
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.decks.get_deck", lambda name: [rule])
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    (row,) = deck_rules("sky130")["rules"]
+    assert row["limits"] == {"orientation_step_deg": step}
+    assert row["value_um"] is row["value_dbu"] is None
+    assert list_deck_rules("sky130")["rules"][0]["threshold_um"] is None
+
+
+@pytest.mark.parametrize("step", [None, 30])
+def test_edge_orientation_rejects_invalid_step(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    path = _write(tmp_path / "bad_step.gds", _met1_wire(1500))
+    with pytest.raises(DrcError, match=r"metal\.direction.*orientation_step_deg"):
+        run_drc(path, "sky130")
+
+
+@pytest.mark.parametrize(
+    ("stem", "layer"),
+    [
+        ("tap", (65, 44)),
+        ("diff", (65, 20)),
+        ("li1", (67, 20)),
+    ],
+)
+def test_sky130_clean_angle_rule_discloses_unchecked_direction(tmp_path, stem, layer):
+    shapes = {layer: [_chamfer()]}
+    if stem == "tap":
+        shapes[94, 20] = [kdb.Box(-500, -500, 4500, 4500)]
+    report = run_drc(_write(tmp_path / "chamfer.gds", shapes), "sky130")
+    rule_id = f"{stem}.angle.1"
+    assert report["status"] == "clean"
+    assert rule_id in report["coverage"]["rules_checked"]
+    (note,) = report["coverage"]["approximated_rules"]
+    assert note["rule"] == rule_id
+    assert note["class"] == "edge_orientation"
+    for term in ("x.2", stem, f"{layer[0]}/{layer[1]}", "90", "corner"):
+        assert term in note["description"]
+    if stem != "li1":
+        assert "outside areaid_en & uhvi" in note["description"]
 
 
 def test_offgrid_vertex_on_met1_is_flagged(tmp_path):

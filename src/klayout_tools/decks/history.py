@@ -29,6 +29,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..drc_check_kinds import _NON_DISTANCE_CHECKS
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .rules import DrcRule
 
@@ -397,19 +399,6 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
         decks.append(entry)
 
     return {"schema_version": 1, "decks": decks}
-
-
-#: Check kinds whose threshold is *not* ``DrcRule.threshold_dbu`` -- see
-#: :class:`~klayout_tools.decks.rules.DrcRule`'s own field notes. Rules of
-#: these kinds author ``threshold_dbu=0`` as an unused placeholder, so
-#: :func:`deck_rules` must report ``value_um: null`` for them rather than a
-#: fabricated ``0.0`` (issue #2308).
-#: ``"ongrid"``/``"angle"`` (issue #2642) are the vertex check kinds: a grid
-#: in micrometres and a minimum interior corner angle in degrees, neither of
-#: them a ``threshold_dbu`` distance either.
-_NON_DISTANCE_CHECKS = frozenset(
-    {"area", "density", "antenna", "ongrid", "angle", "comp_coverage", "tap_distance"}
-)
 
 
 def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
@@ -1153,6 +1142,8 @@ def _rule_limits(rule: DrcRule, nominal_dbu: float) -> dict[str, Any]:
         return {"grid_um": rule.grid_um}
     if rule.check == "angle":
         return {"angle_limit_deg": rule.angle_limit_deg}
+    if rule.check == "edge_orientation":
+        return {"orientation_step_deg": rule.orientation_step_deg}
     if rule.check == "tap_distance" and rule.region_spec is not None:
         spec: Any = rule.region_spec
         # Physical micrometres already, like `grid_um` -- no dbu conversion.

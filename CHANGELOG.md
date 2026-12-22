@@ -15,6 +15,11 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- Curated DRC rules can check merged boundary edges for 45° or 90° orientation
+  steps (#10389). Sky130 reports the unchecked Magic `x.2` edge direction in
+  `coverage.approximated_rules` when a diffusion, tap or local-interconnect
+  corner-angle rule runs.
+
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
   (#10170). The cross-check records native stability and the retained file
   manifest under `reports.native`. Native run 1 supplies the comparison and
