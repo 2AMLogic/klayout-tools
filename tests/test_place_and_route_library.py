@@ -246,9 +246,9 @@ def test_validated_new_keys():
     lib = _validate_library(_ASAP7)
     assert lib["route_layers"] == "M2-M7"
     assert lib["antenna_diode"] == ("ANTENNA", "I")
-    assert lib["tapcell"] == ("TAPCELL", "ENDCAP", 25)
+    assert lib["tapcell"] == ("TAPCELL", "ENDCAP", 25, None)
     assert lib["filler"] == ("FILL1", "FILL2")
-    assert _validate_library({"tapcell": None})["tapcell"] == (None, None, None)
+    assert _validate_library({"tapcell": None})["tapcell"] == (None, None, None, None)
 
 
 def test_route_script_uses_supplied_layers_diode_tap_filler():
