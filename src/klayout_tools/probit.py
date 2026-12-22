@@ -474,10 +474,14 @@ def goodness_of_fit(
     ``dof = levels - 2``. ``reliable`` is ``False`` when any expected count
     (either outcome) is below 5, where the chi-square reference is poor.
     ``link_consistent`` is the verdict on the link itself: ``p_value >= 1 -
-    confidence``, so the response is a normal CDF in the stimulus at that
-    confidence. It is decided whatever ``reliable`` says (a tiny ``p_value``
-    rejects the link even where the reference is approximate) and is ``None``
-    whenever ``p_value`` is.
+    confidence``, so ``True`` means the normal link was **not rejected** at
+    that level -- not that the response is a normal CDF. It is decided
+    whatever ``reliable`` says (a tiny ``p_value`` rejects the link even
+    where the reference is approximate) and is ``None`` whenever ``p_value``
+    is. With small expected counts (``reliable`` is ``False``) the reference
+    is approximate and the test has little power, so a response that is not
+    a normal CDF can easily go undetected; read ``link_consistent``
+    together with ``reliable``.
     """
     pearson = deviance = 0.0
     reliable = True
