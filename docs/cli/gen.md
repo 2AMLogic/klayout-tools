@@ -1037,8 +1037,14 @@ def tap_pad_boxes(report):
         if not port["name"].startswith("TAP_PAD"):
             continue
         half = port["width_um"] / 2.0
-        pads.append((port["x_um"] - half, port["y_um"] - half,
-                     port["x_um"] + half, port["y_um"] + half))
+        pads.append(
+            (
+                port["x_um"] - half,
+                port["y_um"] - half,
+                port["x_um"] + half,
+                port["y_um"] + half,
+            )
+        )
     return pads
 ```
 
@@ -1049,8 +1055,11 @@ also reads a report from before `v0.8.0` (no `TAP_PAD<k>` entries) exactly
 as the old code did:
 
 ```python
-signal_ports = [(p["x_um"], p["y_um"]) for p in report.get("ports", [])
-                if not p["name"].startswith("TAP_PAD")]
+signal_ports = [
+    (p["x_um"], p["y_um"])
+    for p in report.get("ports", [])
+    if not p["name"].startswith("TAP_PAD")
+]
 ```
 
 Either way, check the migrated client with `klt extract` on its output:
