@@ -7,9 +7,10 @@ names each object by its sha256, plus whatever Markdown summary the repo
 writes beside it. `klt` and a reviewer then check the bytes by hash.
 
 ```
-klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N |
-    --name-prefix PREFIX [--name-root DIR]] [--media-type T] [--producer-tool T]
-    [--producer-version V] [--commit SHA] [--broker URL] [--format text|json]
+klt artifact put FILE... [--manifest PATH [--keep-existing-producer]]
+    [--repo OWNER/NAME] [--name N | --name-prefix PREFIX [--name-root DIR]]
+    [--media-type T] [--producer-tool T] [--producer-version V] [--commit SHA]
+    [--broker URL] [--format text|json]
 klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
     [--format text|json]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
@@ -126,7 +127,10 @@ optional. An unknown field or a malformed one fails the whole manifest.
 - `producer.commit` defaults to `git rev-parse HEAD` in the current directory,
   and is `null` outside a checkout.
 - `put --manifest PATH` merges into the file, creating it if needed. An entry
-  with the same `sha256` and `name` as an existing entry replaces it.
+  with the same `sha256` and `name` as an existing entry replaces it, so that
+  entry's `producer` becomes the current run's. `put --keep-existing-producer`
+  leaves the existing entry as it is instead (see
+  [Merging into an existing manifest](#merging-into-an-existing-manifest---keep-existing-producer)).
 
 ## `put`
 
@@ -134,8 +138,10 @@ optional. An unknown field or a malformed one fails the whole manifest.
 per file. It exits `0` when every file is stored or was already present.
 
 `--format json`: `{schema_version: 1, status: "stored", manifest, entries,
-objects: [{sha256, key, uploaded}]}`. `uploaded` is `false` for an object that
-was already stored.
+objects: [{sha256, key, uploaded}], merge}`. `uploaded` is `false` for an
+object that was already stored. `merge` is `{appended, restamped}` for a run
+with `--manifest` and `null` for one without (see
+[Merging into an existing manifest](#merging-into-an-existing-manifest---keep-existing-producer)).
 
 ### A stalled upload is retried
 
@@ -214,6 +220,59 @@ This is the writer-side twin of
 [`get --all`](#restoring-a-whole-manifest---all): store a run with
 `--name-prefix <collection>/<id>/ --name-root <staged>` and bring it back with
 `klt artifact get MANIFEST --all -o <collection>/<id>`.
+
+### Merging into an existing manifest (`--keep-existing-producer`)
+
+```
+klt artifact put FILE... --manifest PATH [--keep-existing-producer]
+```
+
+`put --manifest PATH` identifies an entry by its `sha256` and `name` together.
+For each file it puts:
+
+- If the manifest has no entry with that pair, the entry is appended. The same
+  bytes under a new name are a new entry, even though the store already holds
+  the object and the file is reported `present`.
+- If the manifest has one, the default is that the new entry replaces it in
+  place. The entry keeps its position and takes this run's `producer`, so a
+  run from a later commit or another `klt` version changes `producer.version`
+  and `producer.commit` on every entry it puts again.
+- With `--keep-existing-producer` the existing entry is left exactly as it is,
+  in its position. A resumed run then only appends, and the manifest's git
+  diff is purely additive.
+
+The flag keeps the whole existing entry, not only its `producer`: a
+`--media-type` given on the resuming run does not change an entry that is
+kept. The flag needs `--manifest`. Without one, `put` exits `2` before the
+broker is asked anything.
+
+With or without the flag, a run with `--manifest` reports what the merge did:
+
+- `merge.appended` counts the entries added to the manifest.
+- `merge.restamped` counts the existing entries whose `producer` this run
+  changed. An entry replaced by one with an identical `producer` is not
+  counted, and with `--keep-existing-producer` the count is always `0`.
+- `entries` holds, for each file in argument order, the entry as the manifest
+  now has it. For a kept entry that is the existing one, not the one this run
+  built. `objects[].uploaded` still says, per file, whether bytes were sent.
+- In text, the last line is `manifest: PATH (N appended, M re-stamped)`, after
+  the `stored` or `present` line of each file.
+
+For example, `old.txt` was stored from an earlier commit. A resume puts it
+again beside `new.txt` and `alias.txt`, a copy of `old.txt`:
+
+```
+$ klt artifact put old.txt new.txt alias.txt --manifest m.json --keep-existing-producer
+present 0a78ee5b…e7ac1a            10  old.txt
+stored  ffcf40a6…60d9f8            10  new.txt
+present 0a78ee5b…e7ac1a            10  alias.txt
+manifest: m.json (2 appended, 0 re-stamped)
+```
+
+The same run without the flag, on the same starting manifest, reports
+`2 appended, 1 re-stamped`. Repeating either command reports
+`0 appended, 0 re-stamped`. The file is rewritten each time in `put`'s own
+formatting, so a manifest that `put` wrote comes out byte for byte the same.
 
 ## `get`
 
