@@ -1103,12 +1103,11 @@ def test_checkpoint_fingerprint_covers_the_ordered_step_definition(tmp_path):
 
 
 def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch):
-    _write_body(tmp_path)
     log = _step_log(
         steps=2, values={"lo__vout": 2.0, "hi__vout": 2.2, "line_sens": 0.6666667}
     )
     decks = _stub_ngspice(monkeypatch, log)
-    body = tmp_path / "body.spice"
+    body = _write_body(tmp_path)
     request = _two_point_request(corners={"temperature_c": [27, 85]})
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
@@ -1142,6 +1141,7 @@ def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch):
         "marker": "from-checkpoint",
     }
     checkpoint = sim._Checkpoint(sim._checkpoint_path(str(artifacts)), fingerprint)
+    checkpoint.engine_identity = sim.local_engine_identity("ngspice")
     checkpoint.record(points[0].corner_id, recorded, "46")
 
     report = sim.run_sim(str(path), artifacts_dir=str(artifacts), resume=True)

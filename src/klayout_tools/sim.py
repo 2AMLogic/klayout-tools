@@ -374,6 +374,8 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
+from .sim_resume_engine import local_engine_identity as local_engine_identity
+from .sim_resume_engine import open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -2671,13 +2673,12 @@ def _prepare_sim_request(
 def _open_resume_checkpoint(
     checkpoint_path: str,
     *,
-    resume: bool,
+    resume: bool | None,
     fingerprint: Callable[[], str],
+    run: _ResolvedSimRequest,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming."""
-    if not resume:
-        return {}, None, None
-    return restore_checkpoint(checkpoint_path, fingerprint())
+    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run)
 
 
 def _run_sim_corners(
@@ -2792,12 +2793,11 @@ def _run_sim_corners(
     waveform_vectors = resolved.waveform_vectors
 
     # `pre_completed` holds corner reports already recorded by a prior,
-    # interrupted run of this *same* request (fingerprint-matched); those
-    # units are never re-dispatched. `checkpoint` (when not None) is handed
-    # to the backend so it can persist each newly-completed corner
-    # incrementally -- if this run is itself interrupted, only the corners
-    # actually completed here are lost from the next resume, not the whole
-    # sweep.
+    # interrupted run of this *same* request (fingerprint-matched, and for a
+    # local ngspice sweep under the same executable, #10329); those units are
+    # never re-dispatched. `checkpoint` (when not None) is handed to the
+    # backend to persist each newly-completed corner, so an interrupted run
+    # loses only the corners completed here, not the whole sweep.
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
@@ -2842,7 +2842,7 @@ def _run_sim_corners(
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
-        checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
+        checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
