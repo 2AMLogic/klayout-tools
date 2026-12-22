@@ -21,9 +21,11 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_transport import (
+    _RESERVATION_DIAGNOSTIC,
     _RETRYABLE_LAUNCH_CODES,
     _TRANSIENT_CREDENTIAL_REASONS,
     BATCH_LAUNCH_CREDENTIALS_CODE,
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
     CREDENTIAL_RETRY_DELAYS,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
@@ -53,19 +55,6 @@ _CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
 #: shared-quota exhaustion, so it is classified with the Spot capacity refusal
 #: (issue #4103).
 _VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
-
-#: ``BatchError.code`` for a launch the fleet refused because it could not
-#: confirm the reservation record it had just written (issue #10485).
-BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
-
-#: The same script's ``reservation_take`` refusal, in both budget modes
-#: (``fail "cannot confirm this launch's [vCPU ]reservation under <prefix>/
-#: (S3 error, access denial or throttling) ..."``). It is raised during
-#: admission, before the launch's start record and before any fleet request,
-#: so the job it names is still unlaunched.
-_RESERVATION_UNCONFIRMED = re.compile(
-    r"cannot confirm this launch's (?:vCPU )?reservation under "
-)
 
 #: Re-launches of one job after unconfirmed reservations, per ``launch_job``
 #: call. The script discards the failed write's own error, so the refusal
@@ -102,7 +91,7 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
         return BATCH_NO_CAPACITY_CODE
     reason = _classify_credential_reason(stderr)
-    if _RESERVATION_UNCONFIRMED.search(stderr) and (
+    if _RESERVATION_DIAGNOSTIC.search(stderr) and (
         reason is None or reason in _TRANSIENT_CREDENTIAL_REASONS
     ):
         return BATCH_RESERVATION_UNCONFIRMED_CODE

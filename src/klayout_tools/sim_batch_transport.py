@@ -30,6 +30,7 @@ LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
+BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
 _RETRYABLE_LAUNCH_CODES = frozenset(
     {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
 )
@@ -37,6 +38,18 @@ _RETRYABLE_LAUNCH_CODES = frozenset(
 CREDENTIAL_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0)
 #: Credential failures where the lookup itself failed, so a replay can succeed.
 _TRANSIENT_CREDENTIAL_REASONS = frozenset({"imds", "retrieval"})
+
+# Only the fleet's recognized refusal text is safe to copy to reports. If a
+# path or suffix changes, the short marker still identifies the refusal.
+_RESERVATION_DIAGNOSTIC = re.compile(
+    r"(?:error: )?cannot confirm this launch's (?:vCPU )?reservation(?= under )"
+    r"(?: under _records/_admission/inflight/ \(S3 error, access denial or throttling\)"
+    r"(?: — refusing to launch under BATCH_MAX_VCPU=[0-9]+ "
+    r"\(batch-fleet\.md §vCPU budget\)"
+    r"|, so no other launch would count it while it is in flight and "
+    r"BATCH_MAX_CONCURRENT_INSTANCES=[0-9]+ cannot be held across hosts — "
+    r"refusing to launch: the instance cap refuses in both budget modes)?)?"
+)
 
 DEFAULT_AWS_METADATA_SERVICE_TIMEOUT = "10"
 DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS = "10"
@@ -432,6 +445,9 @@ def _run_checked(
                 result.returncode,
                 _classify_credential_reason(detail) or "unresolvable",
             )
+        if code == BATCH_RESERVATION_UNCONFIRMED_CODE:
+            refusal = _RESERVATION_DIAGNOSTIC.search(detail)
+            detail = refusal[0] if refusal else "unconfirmed launch reservation"
         if redact:
             detail = detail.replace(redact, "<bucket>")
         raise BatchError(

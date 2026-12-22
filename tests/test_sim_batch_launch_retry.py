@@ -31,6 +31,12 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_launch_credentials import (
+    _FAKE_ACCESS_KEY,
+    _FAKE_IMDS_TOKEN,
+    _FAKE_SECRET,
+    _FAKE_SESSION,
+)
 
 #: The refusal as the fleet printed it on 2026-12-22 (enforced vCPU budget).
 _RESERVATION_REFUSAL = (
@@ -199,6 +205,38 @@ def test_unconfirmed_reservation_without_a_wait_names_the_remedy_at_once(tmp_pat
     assert phases == ["launching", "launch_refused"]
 
 
+@pytest.mark.parametrize(
+    ("refusal", "wait_s", "attempts"),
+    [(_RESERVATION_REFUSAL, 0, 1), (_RESERVATION_REFUSAL_WARN, 600, 4)],
+)
+def test_terminal_reservation_refusal_omits_provider_output(
+    tmp_path, refusal, wait_s, attempts
+):
+    stderr = (
+        f"{_IMDS_TIMEOUT} X-aws-ec2-metadata-token={_FAKE_IMDS_TOKEN}\n"
+        f"{_FAKE_ACCESS_KEY} {refusal} AWS_SECRET_ACCESS_KEY={_FAKE_SECRET}\n"
+        f"AWS_SESSION_TOKEN={_FAKE_SESSION}"
+    )
+    runner = _RefusingRunner(refusals=attempts, stderr=stderr)
+    error, _, _ = _launch(tmp_path, runner, wait_s=wait_s)
+
+    assert isinstance(error, sb.BatchError) and error.code == _CODE
+    assert len(runner.argvs_matching("--apply")) == attempts
+    assert refusal in error.detail
+    assert "IMDS" in error.recovery_hint
+    assert all(setting in error.recovery_hint for setting in _METADATA_SETTINGS)
+    for secret in (_FAKE_ACCESS_KEY, _FAKE_SECRET, _FAKE_IMDS_TOKEN, _FAKE_SESSION):
+        assert secret not in str(error)
+
+
+def test_unfamiliar_reservation_path_is_omitted_from_public_detail(tmp_path):
+    marker = "cannot confirm this launch's vCPU reservation"
+    runner = _RefusingRunner(refusals=1, stderr=f"{marker} under {_FAKE_SECRET}/")
+    error, _, _ = _launch(tmp_path, runner, wait_s=0)
+    assert isinstance(error, sb.BatchError) and error.code == _CODE
+    assert marker in error.detail and _FAKE_SECRET not in str(error)
+
+
 def test_a_recovered_reservation_counts_its_wait_and_keeps_capacity_behaviour(
     tmp_path,
 ):
@@ -359,12 +397,16 @@ def _fleet(tmp_path, monkeypatch, runner, *, resume=False):
 def test_sharded_reservation_refusal_is_never_a_fresh_submission(
     tmp_path, monkeypatch, capsys
 ):
-    refused = _RefusingRunner(refusals=10_000)
+    refused = _RefusingRunner(
+        refusals=10_000,
+        stderr=f"{_IMDS_TIMEOUT} {_FAKE_IMDS_TOKEN}\n{_RESERVATION_REFUSAL}",
+    )
     first = _fleet(tmp_path, monkeypatch, refused, resume=True)
 
     # Each shard is uploaded once and launched 1 + RESERVATION_RETRY_LIMIT
     # times: no ``--capacity-retries`` pass and no replacement job id.
     assert first["status"] == "error" and len(refused.uploads()) == 4
+    assert _FAKE_IMDS_TOKEN not in json.dumps(first)
     jobs = {argv[argv.index("--job") + 1] for argv in refused.argvs_matching("--apply")}
     assert len(jobs) == 2 and len(refused.argvs_matching("--apply")) == 8
     for corner in first["corners"]:

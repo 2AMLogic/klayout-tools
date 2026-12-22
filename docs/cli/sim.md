@@ -2424,8 +2424,9 @@ budget; with no budget it is one attempt, as for a capacity refusal. Nothing
 is uploaded again. The launcher discards the failed write's own error, so the
 message cannot say whether a credential lookup timed out, S3 throttled the
 write, or the write was denied. The error that ends the launch keeps the
-launcher's text, names the bound that was spent, and adds that a timed-out
-EC2 instance metadata (IMDS) lookup on the submitting host is a possible
+recognized reservation diagnostic and omits surrounding provider output.
+It names the bound that was spent and adds that a timed-out EC2 instance
+metadata (IMDS) lookup on the submitting host is a possible
 cause, with the two settings to check (`AWS_METADATA_SERVICE_TIMEOUT`,
 `AWS_METADATA_SERVICE_NUM_ATTEMPTS`). It is **not** a capacity refusal: a
 sharded run reports the shard as `lost_shard` without a `--capacity-retries`

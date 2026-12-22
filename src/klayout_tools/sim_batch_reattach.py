@@ -16,11 +16,11 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
-from .sim_batch_launch import BATCH_RESERVATION_UNCONFIRMED_CODE
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
     BATCH_LAUNCH_CREDENTIALS_CODE,
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
 
