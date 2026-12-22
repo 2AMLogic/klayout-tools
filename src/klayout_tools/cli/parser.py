@@ -77,6 +77,7 @@ from .parsers.physical_checks import (
     add_socket_check_parser,
     add_tap_distance_parser,
 )
+from .parsers.rescale import add_rescale_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
 from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
@@ -166,9 +167,8 @@ class _BuildVersionAction(argparse.Action):
 def _no_subcommand_handler(parser: argparse.ArgumentParser):
     """Build a ``func`` default that prints ``parser``'s help and exits 2.
 
-    Shared by every grouped-verb parser (``pdk``, ``deck``, ``kb``, ...) so
-    invoking the group with no subcommand reports usage instead of silently
-    no-op'ing.
+    Shared by every grouped-verb parser (``pdk``, ``deck``, ``kb``, ...) so invoking
+    the group with no subcommand reports usage instead of silently no-op'ing.
     """
 
     def _handler(_args: argparse.Namespace) -> int:
@@ -208,8 +208,7 @@ def create_parser() -> argparse.ArgumentParser:
         help=(
             "print the running build's identity and exit -- bare `klt X.Y.Z` "
             "for a tagged release, a dev version such as "
-            "`klt X.Y.(Z+1).devN+g<sha>` otherwise (see `klt version "
-            "--format json`)"
+            "`klt X.Y.(Z+1).devN+g<sha>` otherwise (see `klt version --format json`)"
         ),
     )
     # No default handler: absence of a subcommand is handled by main().
@@ -228,6 +227,7 @@ def create_parser() -> argparse.ArgumentParser:
     add_inspect_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
     add_cut_parser(subparsers, _add_format_arg)
+    add_rescale_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
         subparsers,

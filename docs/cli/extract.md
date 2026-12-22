@@ -2586,16 +2586,17 @@ so a cmos5l instance can only populate `m1p`..`m4p`. For `sg13cmos5l` this
 is the deck's *only* capacitor family — its forbidden-layer rule blocks the
 MiM stack outright, so `ExtractionDeck.capacitors` stays empty there.
 
-### Spiral inductor devices (issue #6726)
+### Spiral inductor devices (issues #6726, #10071, #10072)
 
 IHP's `inductor2` and `inductor3` PyCells are plain TopMetal1/TopMetal2 under an
 `IND` marker, so an extractor that ignores them shorts each winding's terminals
 through the spiral. Before #6726 a layout with one two-terminal winding and two
 differently named pin labels reported `merged_net_labels` `a|b`, no device, and
 no warning; before #10071 a centre-tapped winding was rejected the same way, as
-"a different inductor family". The `sg13g2` deck now recognises both families
+"a different inductor family". The `sg13g2` deck recognises both families
 and extracts each winding as one device whose signal terminals are its labelled
-ports, plus `SUB`:
+ports, plus `SUB`; since #10072 the `sg13cmos5l`, `sky130` and `gf180mcu` decks
+recognise the same two families on the layers the table further down names.
 
 | Device text on TEXT (63/0) | `devices[].class` | Terminals | Written card |
 |---|---|---|---|
@@ -2627,9 +2628,38 @@ markers its text claims:
 - `inductor2*` (`inductor`): exactly one `LA` and one `LB` pin, and no `LC`
   pin.
 - `inductor3*` (`inductor3`): exactly one `LA`, one `LB` and one `LC` pin,
-  where the `LA`/`LB` pins lie on TopMetal1 (the symmetric winding's outer
-  ends) and the `LC` pin on TopMetal2 (the tap brought out under the winding)
-  -- the PDK's `ind_la_tm1`, `ind_lb_tm1` and `ind_lc_tm2`.
+  where the `LA`/`LB` pins lie on the crossing metal (the symmetric winding's
+  outer ends) and the `LC` pin on the winding metal (the tap brought out
+  under the winding) -- sg13g2's `ind_la_tm1`, `ind_lb_tm1` and `ind_lc_tm2`.
+
+**Decks and layers (issue #10072).** Every curated deck except `asap7`
+declares both families, `device_classes` listing `inductor` and `inductor3`.
+Each entry names its own marker, pin, label and device-text layers and its
+winding, underpass and port metal:
+
+| Deck | Marker | Pin | Labels and device text | Winding / port metal | Recognised by |
+| ---- | ------ | --- | ---------------------- | -------------------- | ------------- |
+| `sg13g2` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal2 134/0 winding, TopMetal1 126/0 underpass; `inductor2` ports on TopMetal2, `inductor3` on TopMetal1 | the PDK's `ind_derivations.lvs`/`ind_connections.lvs` |
+| `sg13cmos5l` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal1 126/0 winding, Metal4 50/0 and Metal3 30/0 crossings; `inductor2` ports on TopMetal1, `inductor3` on Metal4 | the PDK's own rule: the same `ind_*.lvs` files, with `sg13cmos5l.lvs` rebinding the coil to `topmetal1` over `metal4.join(metal3)` |
+| `sky130` | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25, both | met5 72/20 winding, met4 71/20 underpass; `inductor2` ports on met5, `inductor3` on met4 | **klt's convention**, not a sky130 device rule |
+| `gf180mcu` | `IND_MK` 151/5 | 151/6 | 151/10, both | Metal5 81/0 winding, Metal4 46/0 underpass; `inductor2` ports on Metal5, `inductor3` on Metal4 | **klt's convention**, not a gf180mcu device rule |
+
+On the two IHP decks the rule is the PDK's own: `ind_cross` lists Metal4 and
+Metal3 on cmos5l, and `klt` recognises `inductor3`'s outer ends on Metal4
+(the level under TopMetal1), so a coil whose outer ends leave on Metal3 is
+reported as not recognised. sky130 and gf180mcu have no LVS rule for a
+spiral -- `sky130.lvs` names its three characterized `sky130_fd_pr__ind_*`
+coils by geometry and has their extraction commented out, and
+`gf180mcu.lvs` reads `ind_mk` without deriving anything from it -- so there
+the marker/pin/label rule above is klt's convention on the PDK's inductor
+layers, and a winding recognised this way is **not** a characterized PDK
+device. Two choices on those decks are klt's own: sky130's single pin layer
+(`inductor.term1`; `term2`/`term3` are left to the PDK's cells, the labels
+tell the terminals apart) and the family text on the pin label layer, and
+gf180mcu's pin and label datatypes, 6 and 10 on the `IND_MK` layer number,
+which the PDK layer map assigns only at datatype 5. `klt gen spiral_inductor`
+with `recognition_marker: true` draws exactly these shapes
+([`gen.md`](gen.md)); its defaults are the winding and underpass of the table.
 
 **Terminals.** Each pin is conductor in its own right: external routing joins
 it by touching the pin on the family's port metal -- TopMetal2 for
@@ -2641,10 +2671,11 @@ share a net through external routing. A port the recognition rule ties to one
 winding layer joins routing on that layer too, which is what makes the
 `inductor3` tap reachable on TopMetal2, where the PCell declares its pin
 (`TopMetal2.pin`), as well as on TopMetal1. The winding itself is *cut out* of
-TopMetal1 and TopMetal2 (the PDK's `topmetal*_con` excludes `IND`), which is
+every winding and crossing layer of its entry (the PDK's `topmetal*_con`
+excludes `IND`), which is
 what keeps the terminals apart; only recognised windings are cut, so ordinary
 unmarked top-metal routing is untouched. The vias that join a recognised
-winding's two layers go with it (issue #10235): on the `vias` layer between
+winding's layers go with it (issue #10235): on the `vias` layer between
 two adjacent `windings` levels, the footprint lying on the cut metal at
 *both* levels is cut too -- left in, it would land on nothing and
 `dead_metal[]` would report the device's own spiral-to-underpass array as a
@@ -2661,10 +2692,11 @@ naming no recognised family -- leaves its winding as plain wire (the
 terminals stay merged, as before) and adds exactly one `warnings[]` entry
 naming why, from the rule whose family the label names. A layout mixing both
 families earns no diagnostic: a recognised `inductor3` is not second-guessed
-by the `inductor2` rule. An `IND` marker with no `inductor*` label (27/0 is
-also an exclusion layer in both MiM capacitor flavours, `mimcap_exclude` and
-`rfmimcap_exc`, so a bare marker is not an inductor claim) or no winding metal
-under it (an isolated label) is silent.
+by the `inductor2` rule. A marker with no `inductor*` label (on sg13g2, 27/0
+is also an exclusion layer in both MiM capacitor flavours, `mimcap_exclude`
+and `rfmimcap_exc`, so a bare marker is not an inductor claim) or no winding
+metal under it (an isolated label) is silent -- which is also why a sky130
+`inductor.drawing` or gf180mcu `IND_MK` shape of the PDK's own changes nothing.
 
 **Not modelled.** No `w`/`s`/`d`/turns parameters are measured (so a
 reference's `w=`/`s=`/`d=`/`nr_r=` are not compared) and nothing computes
