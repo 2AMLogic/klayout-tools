@@ -2682,9 +2682,9 @@ def test_stubbed_sdf_tolerates_the_benign_timingcheck_warning(tmp_path, monkeypa
 def test_stubbed_sdf_counts_timingcheck_drops_across_both_transcripts(
     tmp_path, monkeypatch
 ):
-    """The dropped-diagnostic count is a sum across build and test
-    transcripts -- `TIMINGCHECK` lines can land in either, the same as the
-    actionable-diagnostic scan they sit alongside (issue #1102)."""
+    """Where the SDF carries no `TIMINGCHECK` section of its own to count (the SDF's
+    count takes precedence, issue #10257), the dropped-diagnostic count is a sum across
+    build and test transcripts, like the actionable scan beside it (issue #1102)."""
     request_path = _sdf_request(tmp_path)
     _stub_runner(
         monkeypatch,
@@ -4257,11 +4257,11 @@ def test_stubbed_sdf_interconnect_mode_counts_dropped_iopath_entries(
 ):
     """The JSON contract for issue #2364: a run that selected
     `options.sdf.entries: "interconnect"` is machine-distinguishable from an
-    every-entry annotation -- the response echoes `entries`, `partial` is
-    true, and `dropped` names the `iopath_interconnect_only` class with the
-    count of module-path delay entries the mode set aside, while
-    `environment.sdf.file` still names the caller's *own* SDF rather than
-    the filtered copy handed to `$sdf_annotate`."""
+    every-entry annotation -- the response echoes `entries`, `partial` is true,
+    and `dropped` names the `iopath_interconnect_only` class with the count of
+    module-path delay entries the mode set aside, while `environment.sdf.file`
+    still names the caller's *own* SDF. The SDF's one `TIMINGCHECK` section is
+    the `timingcheck` class, counted from the SDF text (issue #10257)."""
     _write(tmp_path / "dly.v", _SDF_DUT_V)
     _write(tmp_path / "test_dly.py", "# stub -- never imported\n")
     _write(tmp_path / "route.sdf", _mixed_entry_sdf_text())
@@ -4284,9 +4284,9 @@ def test_stubbed_sdf_interconnect_mode_counts_dropped_iopath_entries(
     assert sdf["entries"] == "interconnect"
     assert sdf["annotated"] is True
     assert sdf["partial"] is True
-    assert sdf["dropped"].keys() == {"iopath_interconnect_only"}
+    assert sdf["dropped"].keys() == {"iopath_interconnect_only", "timingcheck"}
     entry = sdf["dropped"]["iopath_interconnect_only"]
-    assert entry["count"] == 2
+    assert (entry["count"], sdf["dropped"]["timingcheck"]["count"]) == (2, 1)
     assert (
         entry["reason"] == fv.SDF_BENIGN_DIAGNOSTIC_REASONS[fv.SDF_IOPATH_DROPPED_CLASS]
     )

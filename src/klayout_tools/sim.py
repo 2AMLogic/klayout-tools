@@ -231,7 +231,7 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
-from .sim_batch_knobs import _resolve_max_launch_attempts
+from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
@@ -3765,13 +3765,13 @@ def _build_dry_run_report(
     report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
     here exactly as the real run emits them.
     """
-    max_launch_attempts = None
+    batch_fields: dict[str, Any] = {}
     if backend == "batch":
-        # Validate the model paths (#3917, #5449) and resolve the per-job limit
+        # Validate the model paths (#3917, #5449) and resolve the per-job knobs
         # even on hosts where the provision script or bucket is unavailable.
         _validate_batch_models_lib(request)
         _validate_batch_pdk_root(request)
-        max_launch_attempts = _resolve_max_launch_attempts(request.get("batch") or {})
+        batch_fields = dry_run_batch_fields(request.get("batch") or {})
     units: list[dict[str, Any]] = []
     for point in corner_points:
         unit: dict[str, Any] = {"corner_id": point.corner_id}
@@ -3799,8 +3799,8 @@ def _build_dry_run_report(
         "staged_files": staged_model_environment.get("staged_model_inputs", []),
         "warnings": warnings,
     }
-    if max_launch_attempts is not None:
-        report["batch"] = {"max_launch_attempts": max_launch_attempts}
+    if batch_fields:
+        report["batch"] = batch_fields
     if job_ceiling is not None:
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:

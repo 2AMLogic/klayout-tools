@@ -105,11 +105,11 @@ def bare_name_ngspice_resolution(monkeypatch):
 def transient_visibility_retry(monkeypatch):
     """The live ingest-canary cases re-read a visibility `gh api` refused
     with a transient failure instead of failing the leg (issues #9723,
-    #9728): ``ingest_canary_helpers.retry_transient_visibility`` wraps
-    ``repo_visibility`` -- up to three reads, 0.25 s and 0.5 s apart -- for
-    ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1 decoder
-    failure. ``scripts/ingest-canary.py``'s own gate stays single-read: the
-    retry exists only where a test asks for it.
+    #9728, #10272): ``ingest_canary_helpers.retry_transient_visibility`` wraps
+    ``repo_visibility`` -- up to five reads, 0.25 s, 0.5 s, 5 s and 15 s
+    apart -- for ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1
+    decoder failure. ``scripts/ingest-canary.py``'s own gate stays
+    single-read: the retry exists only where a test asks for it.
 
     Opt in per test, by parameter or ``pytest.mark.usefixtures``.
     """
