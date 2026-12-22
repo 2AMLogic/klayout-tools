@@ -254,9 +254,26 @@ def _print_gate_count(report: dict) -> None:
 
 
 def _print_antenna_tables_omitted(report: dict) -> None:
-    """The ``--omit-antenna-tables`` note, printed only when the flag was used."""
+    """The ``--omit-antenna-tables`` note, printed only when the flag was used,
+    followed by the gate and per-level counts of a ``--pdk`` projection
+    (issue #10216)."""
     if report.get("antenna_tables_omitted"):
         print("antenna_tables_omitted: True (--omit-antenna-tables)")
+    summary = report.get("antenna_summary")
+    if summary is None:
+        return
+    counts = " ".join(f"{k}={v}" for k, v in summary["gates"].items())
+    print(f"antenna_summary (gates): {counts}")
+    for level in summary["levels"]:
+        worst = level["worst"]
+        worst_text = (
+            f"{worst['antenna_ratio']} ({worst['gate_id']})" if worst else "none"
+        )
+        print(
+            f"antenna_summary {level['layer']}: pass={level['pass']} "
+            f"violate={level['violate']} unchecked={level['unchecked']} "
+            f"with_conductor={level['gates_with_conductor']} worst_ratio={worst_text}"
+        )
 
 
 def _print_compact_note(report: dict) -> None:
