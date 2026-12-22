@@ -153,6 +153,16 @@ corner-invariant echo appears only when the field was given, and a
 same entry keys through the shared validator. See
 [`docs/cli/sta.md`](cli/sta.md)'s "Multicycle paths" and "Timing exceptions".
 
+`klt sta`'s virtual clocks are a third case (issue #10192): the additive
+request key `constraints.virtual_clocks` (`[{name, period_ns}]`, port-less
+clocks that `input_delays[].clock`, `output_delays[].clock` and
+`clock_groups` may name), again with no `schema_version` bump. Every request
+without the key generates byte-identical Tcl and an unchanged response; on
+the response side `clock_targets` gains `virtual_clocks` only when the key
+was given. An older `klt` silently ignores the key the same way, since
+`constraints` has no unknown-key check, so that echo is how a caller confirms
+the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
