@@ -7,7 +7,9 @@ checker's `Breach` rows; only `.kind` and `.confirmed` are read.
 from __future__ import annotations
 
 
-def breach_guidance(breaches: list, *, cache_missed: bool) -> list[str]:
+def breach_guidance(
+    breaches: list, *, cache_missed: bool, checkout_stalled: bool = False
+) -> list[str]:
     """What the reader should do about `breaches` (a non-empty list)."""
     kinds = {b.kind for b in breaches}
     failing = [b for b in breaches if b.kind == "compute" and b.confirmed]
@@ -40,12 +42,12 @@ def breach_guidance(breaches: list, *, cache_missed: bool) -> list[str]:
             "baseline of recent runs allows, and the pool was not measurably busy",
             "at the time. What to do, in order:",
             "  1. Read the `basis` column. `rolling` compares against the median",
-            "     of recent baseline-branch runs; `fixed ceiling` means that job",
+            "     of recent merge-group runs; `fixed ceiling` means that job",
             "     has too little history yet and is on the committed fallback in",
             "     .github/ci-wall-clock-budget.json.",
             "  2. If the slowdown is real, shrink the job -- or, if the new cost",
             "     is justified, say so in the PR. A rolling baseline absorbs a",
-            "     justified increase on its own within a few baseline-branch runs;",
+            "     justified increase on its own within a few merge-group runs;",
             "     no number has to be hand-edited for that.",
             "  3. If you believe the pool was busy and this check could not see it",
             "     (contention from workloads outside this repo's own Actions",
@@ -59,5 +61,10 @@ def breach_guidance(breaches: list, *, cache_missed: bool) -> list[str]:
             guidance.append(
                 "Cache-miss rebuild time is ALREADY excluded above, so this "
                 "breach is not the cache service."
+            )
+        if checkout_stalled:
+            guidance.append(
+                "Checkout time is ALREADY excluded above (#5964), so this "
+                "breach is not the checkout step either."
             )
     return guidance

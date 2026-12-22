@@ -8,7 +8,7 @@ Capability A of [Epic #393](https://github.com/2AMLogic/klayout-tools/issues/393
 ("mixed-signal as a first-class path"), issue #438.
 
 ```
-klt lef-abstract <file> --socket <descriptor.json> --macro-name <name>
+klt lef-abstract (<file> | --no-layout) --socket <descriptor.json> --macro-name <name>
                   --cell-library <library> [--top <cell>] [--class <CLASS>]
                   [--symmetry "<axes>"] [--pdk <variant>] [--pdk-root <root>]
                   [-o/--output <path.lef>] [--obs-mode {detailed,coarse}]
@@ -18,6 +18,9 @@ klt lef-abstract <file> --socket <descriptor.json> --macro-name <name>
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
   auto-detects the stream format on read.
+- `--no-layout` — emit a layout-free black-box abstract from the socket
+  descriptor alone (issue #5714); see "Layout-free mode" below. Exactly one
+  of `<file>` / `--no-layout` is required.
 - `--socket` — required. Path to a socket descriptor JSON file (see
   [`docs/schemas/socket.schema.json`](../schemas/socket.schema.json), the
   same descriptor `klt socket-check` validates a layout against). Not
@@ -83,19 +86,37 @@ LEF importer does not expose:
 An unresolvable PDK, tech LEF, or KLayout layer-map file is a clear
 application error (exit `1`), matching `klt place-and-route`'s own posture.
 
+The report's `tech_lef` names that tech LEF without the install's location
+(issue #9155). The file is read from its path on disk, but the report carries
+it as the `"$PDK_ROOT/<relative>"` token `klt drc` and `klt lvs` use for a
+deck inside the install (#8493): relative to the root the PDK search resolved
+— `$PDK_ROOT`, `--pdk-root`, or a store — so it is the same string wherever
+the install is mounted, and a report written from a repo-relative invocation
+passes `klt env-provenance lint-envelope` without post-processing. A reading
+host expands `$PDK_ROOT` against its own install (see the `tech_lef` row
+below). A symlink inside the root that leads out of it, to a store elsewhere,
+keeps the in-root spelling, which still resolves to the file that was read;
+a tech LEF outside the root is reported as given.
+
 ## Socket descriptor to LEF MACRO translation
 
 | Socket descriptor field | LEF translation |
 | --- | --- |
-| `outline` | The macro's `ORIGIN 0 0` + `SIZE` (`x1 - x0` BY `y1 - y0`). Every emitted coordinate is shifted by `(-x0, -y0)` into this macro-local frame — verified against a real sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF, both of which declare `ORIGIN 0.000 0.000` with already-macro-local coordinates. |
-| `pins[]` | One `PIN <name> ... END <name>` per declared pin — see "Pins" below. |
+| `outline` | The macro's `FOREIGN <macro> <x0> <y0>` + `ORIGIN 0 0` + `SIZE` (`x1 - x0` BY `y1 - y0`). Every emitted coordinate is shifted by `(-x0, -y0)` into this macro-local frame — verified against a real sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF, both of which declare `ORIGIN 0.000 0.000` with already-macro-local coordinates. The `FOREIGN` point (issue #9153) is the source of that same shift — the outline's lower-left corner snapped to the run's database unit, i.e. the GDS point the macro-local origin sits on — so a reader that honours `FOREIGN` (KLayout's LEF/DEF reader, which `klt place-and-route`'s DEF-to-GDS merge reads through) lands the source GDS cell on the placed `SIZE` box instead of `(x0, y0)` away from it. The same two numbers are reported as `frame_shift_um`; see "GDS frame alignment" below. |
+| `pins[]` | One `PIN <name> ... END <name>` per distinct pin name — see "Pins" below. |
 | `reserved_layers[]` | **Not translated.** Describes layers reserved *for the integrator* (forbidden to this block) — the opposite concept from a macro's own `OBS` (this block's own obstruction geometry a router must avoid). |
 | `budgets[]` | **Not translated.** Unverified interface budgets (resistance/capacitance/current) have no LEF representation. |
 | (everything else drawn) | `OBS`, per routing-type LEF layer — see "Obstructions" below. |
 
 ### Pins
 
-Each declared pin becomes a `PIN <name>` block:
+Each declared pin name becomes one `PIN <name>` block. A name declared more
+than once — a net tied at two edges of the macro, one socket entry per pad
+position — becomes a single `PIN` holding one `PORT` per entry (each with its
+own `LAYER` and `RECT`s), in socket order; an entry with no PORT geometry
+(`geometry_source: "none"`) adds no `PORT` (issue #8336). Same-named entries
+must agree on `DIRECTION` and `USE`; if they do not, the run fails with an
+application error (exit 1) and writes no file.
 
 - **`DIRECTION`/`USE`** — taken verbatim from the descriptor's own
   `pins[].direction`/`pins[].use` fields (added to
@@ -141,6 +162,15 @@ Each declared pin becomes a `PIN <name>` block:
   to a known routing LEF layer gets `"none"` (no `PORT` at all) and a
   `warnings[]` entry.
 
+  A `PORT` carries each distinct `RECT` statement once (issue #10113). The
+  sibling search above can match one box once per datatype it is drawn on,
+  and two shapes whose coordinates differ in the database can still agree
+  at the writer's four-decimal precision; the first occurrence is written,
+  in first-occurrence order, and the repeats are not. An equal rectangle in
+  another `PORT` or on another layer is that port's or layer's own and is
+  kept. The entry's `rects_um` lists the retained rectangles; the report's
+  `duplicate_shapes_dropped` counts the repeats that were not written.
+
   A `geometry_source: "none"` pin is not itself an error here — this
   command still writes a structurally valid LEF — but if that pin is later
   wired into a real net and placed via `klt place-and-route`'s
@@ -165,7 +195,48 @@ as one `RECT` per resulting axis-aligned box, or `POLYGON` for anything
 else (e.g. an L-shaped region left after subtracting a pin's port —
 KLayout's own hole-resolution via `to_simple_polygon()` keeps this a single,
 self-touching point list, an acceptable simplification for an abstract
-view rather than a hole-aware multi-`RECT` decomposition).
+view rather than a hole-aware multi-`RECT` decomposition). Within one `OBS`
+layer each distinct `RECT`/`POLYGON` statement is written once (issue
+#10113): the union above already combines overlapping shapes, and of what
+it leaves, two statements are the same when they are the same kind with
+equal coordinates at the writer's four-decimal precision -- the first
+occurrence is kept. The same statement on another layer is kept there.
+
+### Routing-resource figure
+
+Issue #5677 (additive). A hierarchical floorplan has to answer, before it
+commits, *"how much routing resource does this abstract leave over the
+macro, per layer?"* — the question that decides whether a top-level route
+can cross a hard macro at all when macros abut with no channel. The
+`routing_resource` array answers it from the same final OBS regions the
+command has already built (pin ports subtracted, clipped to the outline),
+in either `--obs-mode`, so it is a static property of the emitted abstract
+rather than a guess from the tech LEF's pitches:
+
+- `obstructed_fraction` — the OBS area actually written, divided by the
+  macro outline area. `0.0` on a fully free layer; in `coarse` mode the
+  whole-macro bounding rectangle normally drives it near `1.0`.
+- `free_tracks` — the count of the layer's preferred-direction tracks whose
+  **full-length** strip across the macro (at the layer's own `WIDTH`,
+  centred on each track, entirely inside the outline) is unobstructed. This
+  is the "will N nets fit across this macro?" number. Track positions use
+  the tech LEF `OFFSET`/`PITCH` for the layer; a missing `OFFSET` defaults
+  the track origin to `0` (the LEF/DEF convention for an unstated grid
+  origin).
+- `direction` and `pitch_um` — the tech LEF's own `DIRECTION` and the
+  track pitch (the `PITCH` component along the non-preferred axis), so the
+  figure is auditable against the deck it came from.
+
+One entry exists per routing layer of the tech LEF — including layers with
+no OBS geometry at all, so a fully free layer is never silently absent. In
+`coarse` mode a layer whose bounding rectangle spans the outline honestly
+reports `free_tracks: 0`; in `detailed` mode the real remainder shows.
+A layer missing a usable `DIRECTION`, `PITCH`, or `WIDTH` — or whose pitch
+or width does not survive the conversion to the layout's database units
+(rounds to ≤ 0 dbu) — cannot enumerate a track grid: it reports
+`free_tracks: null` (and `pitch_um: null` when `DIRECTION`/`PITCH` is the
+missing one) plus a `warnings[]` entry — never a guessed grid.
+`obstructed_fraction` needs none of those and is always reported.
 
 ## Response
 
@@ -180,8 +251,9 @@ view rather than a hole-aware multi-`RECT` decomposition).
   "site": null,
   "symmetry": [],
   "size_um": { "width": 5.0, "height": 5.0 },
+  "frame_shift_um": { "x": 0.0, "y": 0.0 },
   "cell_library": "sky130_fd_sc_hd",
-  "tech_lef": "/abs/path/sky130_fd_sc_hd__nom.tlef",
+  "tech_lef": "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
   "pins": [
     { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]] },
     { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]] }
@@ -190,6 +262,11 @@ view rather than a hole-aware multi-`RECT` decomposition).
   "unroutable_pins": [],
   "obs": [{ "layer": "met1", "shape_count": 1 }],
   "obs_shape_count": 1,
+  "duplicate_shapes_dropped": 0,
+  "routing_resource": [
+    { "layer": "li1", "direction": "VERTICAL", "pitch_um": 0.46, "obstructed_fraction": 0.0, "free_tracks": 11 },
+    { "layer": "met1", "direction": "HORIZONTAL", "pitch_um": 0.34, "obstructed_fraction": 0.06, "free_tracks": 13 }
+  ],
   "warnings": [],
   "self_check": { "status": "pass", "findings": [], "missing_macros": [], "unexpected_macros": [] },
   "power_pins": {
@@ -218,15 +295,18 @@ view rather than a hole-aware multi-`RECT` decomposition).
 | `site` | null | Always `null` in this version — this command never declares a `SITE` reference (real hard-macro LEFs, e.g. sky130's own SRAM macros, declare none either); reserved for a future explicit `--site` flag. |
 | `symmetry` | array\<string\> | Echo of `--symmetry` (split on whitespace), or `[]`. |
 | `size_um` | object | `{width, height}` — the outline's own extent. |
+| `frame_shift_um` | object | Issue #9153 (additive): `{x, y}` — the outline's lower-left corner snapped to the database unit. It is the shift every emitted `PIN`/`OBS` coordinate received (`(-x, -y)` into the macro-local frame) and the point written to the LEF's `FOREIGN` statement — rounded like `size_um`. `{x: 0.0, y: 0.0}` for an outline at the origin. See "GDS frame alignment" below. |
 | `cell_library` | string | Echo of `--cell-library`. |
-| `tech_lef` | string | The resolved tech LEF path this run's routing-layer/`SITE` header came from. |
-| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. |
-| `pin_count` | integer | `len(pins)`. |
+| `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
+| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
+| `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
-| `obs` | array\<object\> | `{layer, shape_count}` per LEF layer with obstruction geometry, layer-name sorted. |
-| `obs_shape_count` | integer | Sum of every `obs[].shape_count`. |
-| `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, or a pin's layer did not resolve to a known routing LEF layer. `[]` on a run with no such notes. |
+| `obs` | array\<object\> | `{layer, shape_count}` per LEF layer with obstruction geometry, layer-name sorted. `shape_count` is the number of `RECT`/`POLYGON` statements the layer's `OBS` block carries -- repeated statements are dropped before writing (issue #10113). |
+| `obs_shape_count` | integer | Sum of every `obs[].shape_count`: the obstruction statements actually written. |
+| `duplicate_shapes_dropped` | integer | Issue #10113 (additive): the number of repeated `PIN` and `OBS` statements that were not written, so that each `PORT` and each `OBS` layer carries a statement once. Two shapes are the same statement when they are the same kind (`RECT` or `POLYGON`) with equal coordinates at the LEF's four-decimal precision -- the first occurrence is kept. An equal statement in another `PORT` or on another layer is not a repeat. `0` when nothing was dropped. Shapes the per-layer `OBS` union already combined are never counted here. |
+| `routing_resource` | array\<object\> | Issue #5677 (additive): one entry per routing layer of the tech LEF — layers with OBS geometry and fully free layers alike — layer-name sorted: `{layer, direction, pitch_um, obstructed_fraction, free_tracks}`. See "Routing-resource figure" below. |
+| `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, or a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess). `[]` on a run with no such notes. |
 | `self_check` | object | Structural self-check of the LEF file **read back from disk** after writing (issue #2769) — see "Structural self-check" below. `{status, findings, missing_macros, unexpected_macros}`; `status` is `"pass"` or `"fail"` and is the verdict of record for whether `output` may be consumed. |
 | `power_pins` | object | Issue #2839 (additive): the supply-pin verdict over the same read-back bytes — see "Supply-pin verdict" below. Affects the exit code only with `--require-power-pins`. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF; `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `<file>`. |
@@ -325,8 +405,8 @@ envelope for the GDS side) to check that every declared supply has a LEF
 | Code | Meaning |
 | --- | --- |
 | `0` | The LEF abstract was written and `self_check.status` is `"pass"`. |
-| `1` | Failed to run — bad layout/socket descriptor, an ambiguous/missing top cell, an unresolvable PDK/tech-LEF/layer-map for `--cell-library`, an unwritable output path, or the written file could not be read back for its self-check. Error envelope on stderr; no report. |
-| `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
+| `1` | Failed to run — bad layout/socket descriptor, a tech LEF with no `DATABASE MICRONS` under `--no-layout`, an ambiguous/missing top cell, an unresolvable PDK/tech-LEF/layer-map for `--cell-library`, an unwritable output path, or the written file could not be read back for its self-check. Error envelope on stderr; no report. |
+| `2` | Usage error (missing argument, bad `--format` value, neither/both of `<file>` and `--no-layout`, or `--no-layout` with `--top`/`--obs-mode`/`--require-power-pins`) — from argparse. |
 | `3` | The LEF abstract was written and the full report emitted, but `self_check.status` is `"fail"` (issue #2769). Do not consume the file. Also returned, with `--require-power-pins` only, when `power_pins.status` is `"fail"` (issue #2839). |
 
 A pin resolving to synthesized (rather than drawn) geometry, or to no
@@ -337,6 +417,53 @@ Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
 should gate on the payload's own fields rather than assume the codes above
 are exhaustive forever.
+
+## Layout-free mode (`--no-layout`, issue #5714)
+
+For a block that has no layout and will not get one (a compiled memory, a
+third-party hard macro, a deliberately scoped-out sub-block), the socket
+descriptor alone is a sufficient declaration — no second schema:
+
+- **Footprint** — the descriptor `outline`, as always.
+- **Pins** — every pin is `geometry_source: "synthesized"` (sized from the
+  pin's `width_um`/`height_um`, else the tech-LEF routing layer `WIDTH`); a
+  pin whose layer does not resolve to a routing LEF layer is still
+  `"none"` and listed in `unroutable_pins`. `pins: []` gives a footprint-only
+  black box.
+- **OBS** — one rectangle per routing LEF layer covering the whole outline,
+  minus the declared pin ports (the `coarse` shape with the outline as the
+  region): the interior is out of scope and the pins are the only way in.
+- **Database unit** — taken from the tech LEF's `DATABASE MICRONS`.
+- **Report** — `file` is `{"path": null, "scope": "absent"}`;
+  `provenance.input` pins the socket descriptor with role `source`.
+  `obs_mode` echoes the resolved default `"detailed"` (the flag itself is a
+  usage error here; the field is a fixed echo in this mode, not a mode
+  selection).
+  `schema_version` is unchanged.
+  `frame_shift_um` and the LEF `FOREIGN` point come from the descriptor
+  `outline` exactly as in the layout-backed mode — uniform, though there is
+  no GDS cell here for them to align.
+- **`power_pins`** is still reported but can only fail (`port_not_drawn`
+  for every supply pin), so `--require-power-pins` is rejected as a usage
+  error. `--top` and `--obs-mode` are rejected too (nothing to select or
+  vary).
+
+SITE/row/track quantisation of the footprint is not performed in either mode.
+
+## GDS frame alignment (`FOREIGN`, issue #9153)
+
+A macro's GDS cell is not necessarily drawn with its lower-left corner at
+the origin — that is the normal case for a block assembled inside a larger
+frame, and exactly why every emitted coordinate is shifted by `(-x0, -y0)`.
+The emitted `FOREIGN <macro> <x0> <y0>` statement (reported as
+`frame_shift_um`) records the point in the GDS cell that the macro-local
+origin — the lower-left corner of the `SIZE` box — sits on. A DEF-to-GDS
+merge that honours `FOREIGN` therefore lands a placed instance's drawn
+content on its placed `SIZE` box; the `FOREIGN <macro> 0 0` this command
+used to write for every outline landed such a block `(x0, y0)` away from
+it, with no error anywhere. Verified against KLayout's LEF/DEF reader (the
+one `klt place-and-route`'s own merge reads through); how other tools
+interpret a non-zero `FOREIGN` point is not verified here.
 
 ## Round-tripping through `klt place-and-route`
 

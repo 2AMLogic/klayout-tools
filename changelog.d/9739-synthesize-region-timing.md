@@ -1,0 +1,1 @@
+- `klt synthesize` identifies ABC delays and targets as region-local, explains the output load used at region boundaries, and shows when the wire-load model is unknown (#9739).

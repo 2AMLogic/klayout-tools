@@ -114,6 +114,26 @@ def test_nonconvergence_unit_is_retried_with_same_seeds(tmp_path, monkeypatch):
     assert len(seeds) == 1
 
 
+def test_fail_on_diagnostic_naming_convergence_retry_is_rejected(tmp_path, monkeypatch):
+    """Issue #8552: the retry record is attached after the unit is graded
+    (the retried unit above grades `pass` with the warning present), so
+    naming it in `options.fail_on_diagnostic` was accepted and inert. It is
+    now an application error."""
+    decks: list[str] = []
+    _stub(monkeypatch, fail_first={1: "Error: time step too small"}, decks=decks)
+    request = _request(
+        tmp_path,
+        {
+            "retry_on_convergence_error": True,
+            "fail_on_diagnostic": ["convergence_retry"],
+        },
+    )
+    with pytest.raises(sim.SimError, match="emitted, never selectable") as excinfo:
+        sim.run_sim(str(request))
+    assert "convergence_retry" in str(excinfo.value)
+    assert decks == []
+
+
 def test_unit_still_failing_stays_error_with_retry_recorded(tmp_path, monkeypatch):
     decks: list[str] = []
     _stub(monkeypatch, fail_first={0: "always:Error: time step too small"}, decks=decks)
@@ -136,9 +156,34 @@ def test_non_convergence_errors_are_never_retried(tmp_path, monkeypatch):
         decks=decks,
     )
     # Sample 0: singular_matrix only -> measurement missing, different class.
-    sim.run_sim(str(_request(tmp_path, {"retry_on_convergence_error": True})))
+    report = sim.run_sim(str(_request(tmp_path, {"retry_on_convergence_error": True})))
     assert attempts[0] == 1
     assert attempts[1] == 2
+    unit = next(c for c in report["corners"] if c["monte_carlo"]["sample_index"] == 0)
+    assert unit["status"] == "error"
+    (note,) = [d for d in unit["diagnostics"] if d["code"] == "convergence_retry"]
+    assert note["severity"] == "info"
+    assert "not retried" in note["message"]
+    assert "singular_matrix" in note["message"]
+
+
+def test_timestep_too_small_with_analysis_aborted_is_retried(tmp_path, monkeypatch):
+    decks: list[str] = []
+    attempts = _stub(
+        monkeypatch,
+        fail_first={
+            1: "Error: time step too small\n"
+            "run simulation(s) aborted\n"
+            "Timestep too small; time = 1e-9, timestep = 5e-23"
+        },
+        decks=decks,
+    )
+    report = sim.run_sim(str(_request(tmp_path, {"retry_on_convergence_error": True})))
+    assert attempts[1] == 2
+    unit = next(c for c in report["corners"] if c["monte_carlo"]["sample_index"] == 1)
+    assert unit["status"] == "pass"
+    (note,) = [d for d in unit["diagnostics"] if d["code"] == "convergence_retry"]
+    assert "recovered" in note["message"]
 
 
 @pytest.mark.parametrize(

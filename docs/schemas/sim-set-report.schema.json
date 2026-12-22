@@ -14,8 +14,8 @@
   ],
   "properties": {
     "schema_version": { "const": 1 },
-    "status": { "enum": ["pass", "fail", "error", "valid"] },
     "dry_run": { "const": true },
+    "status": { "enum": ["pass", "fail", "error"] },
     "request_count": { "type": "integer", "minimum": 1 },
     "max_in_flight": { "type": "integer", "minimum": 1 },
     "submitted": { "type": "integer", "minimum": 0 },
@@ -34,7 +34,41 @@
           "job_id": { "type": ["string", "null"] },
           "job_ids": { "type": "array", "items": { "type": "string" } },
           "report": { "type": ["string", "null"] },
-          "plan": { "type": ["object", "null"] },
+          "expected_report": {
+            "type": "string",
+            "description": "Assigned report location for a not_launched member with an allocated job. A later collection may write here."
+          },
+          "interrupted": { "type": "boolean" },
+          "interrupted_retries": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many --retry-interrupted resumes the member used (issue #9310). Present only when at least one was used."
+          },
+          "capacity_retries": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many --capacity-retries re-submits the set spent on the member, whether it then finished, failed or ended not_launched (issue #9993). Present only when at least one was spent."
+          },
+          "shards": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["job_id", "last_state", "interrupted_observations"],
+              "properties": {
+                "job_id": { "type": "string" },
+                "last_state": { "type": "string" },
+                "interrupted_observations": { "type": "integer", "minimum": 0 },
+                "error": {
+                  "type": "object",
+                  "required": ["message", "code"],
+                  "properties": {
+                    "message": { "type": "string" },
+                    "code": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          },
           "error": {
             "type": ["object", "null"],
             "required": ["message", "code"],

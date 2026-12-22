@@ -2,7 +2,7 @@
 
 Data-only sibling of :mod:`klayout_tools.gen_layer_params` (issue #3722), in
 the oversized-module split series (#1875, #3689): the geometry floors, the
-``_PDK_ROLE_LAYERS`` layer map and the cap-geometry floor tables. The
+``PDK_ROLE_LAYERS`` layer map and the cap-geometry floor tables. The
 resolver functions that read them stay in ``gen_layer_params``, which
 re-exports every name here so existing imports are unchanged. This module
 imports nothing from ``gen``.
@@ -39,7 +39,7 @@ CONTACT_GAP_SAFE_UM = 0.3
 UNIT_MIN_W_UM = 0.42
 
 #: Smallest gate length (um) `mos_array`/`diff_pair` default their ``l_um``
-#: param to -- comfortably clear of both curated decks' rules with margin, so
+#: param to -- comfortably clear of the curated decks' rules with margin, so
 #: a caller who never touches ``l_um`` gets a device with no DRC risk at all.
 #: A request *below* this is no longer a DRC risk either (see
 #: :data:`SD_PAD_GATE_GAP_MIN_UM` -- issue #1187): :func:`_mos_finger_positions`
@@ -55,18 +55,18 @@ GATE_LENGTH_SAFE_MIN_UM = 0.28
 
 #: Smallest S/D-local-metal-pad-to-pad gap (um) :func:`_mos_finger_positions`
 #: guarantees across every poly gate stripe, regardless of the requested
-#: ``l_um`` (issue #1187). Exceeds both curated decks' same-layer
-#: metal-spacing rule with margin (gf180mcu ``metal1.space.1``: 0.23um is the
-#: binding one; sky130's ``li1.space.1`` is only 0.17um) -- the same pair
-#: :data:`GATE_LENGTH_SAFE_MIN_UM`'s own margin was sized against, but kept as
-#: its own named constant, strictly smaller than that default, so a caller's
-#: existing ``l_um >= GATE_LENGTH_SAFE_MIN_UM`` output never shifts by even a
-#: single dbu: at ``l_um == GATE_LENGTH_SAFE_MIN_UM`` the computed offset
-#: (below) is already zero. Below it, each side of every gate stripe is
+#: ``l_um`` (issue #1187). Exceeds the curated decks' same-layer metal-spacing
+#: rule (gf180mcu ``metal1.space.1``: 0.23um is the binding one; sky130's
+#: ``li1.space.1`` is 0.17um -- the pair :data:`GATE_LENGTH_SAFE_MIN_UM`'s
+#: margin was sized against -- and sg13g2's ``metal1.space.1`` 0.18um), but
+#: kept as its own named constant, strictly smaller than that default, so a
+#: caller's existing ``l_um >= GATE_LENGTH_SAFE_MIN_UM`` output never shifts
+#: by even a single dbu: at ``l_um == GATE_LENGTH_SAFE_MIN_UM`` the computed
+#: offset (below) is already zero. Below it, each side of every gate stripe is
 #: pushed out by ``max(0, (SD_PAD_GATE_GAP_MIN_UM - l_um) / 2)`` -- padding
-#: the unit device's own pitch, never the requested gate length -- so the
-#: S/D pads stay legally spaced even at a PDK's absolute minimum gate length
-#: (e.g. sky130's 0.15um).
+#: the unit device's own pitch, never the requested gate length -- so the S/D
+#: pads stay legally spaced even at a PDK's absolute minimum gate length (e.g.
+#: sky130's 0.15um).
 SD_PAD_GATE_GAP_MIN_UM = 0.25
 
 #: Extra margin (um) `cap_array`'s bottom-plate conductor (sky130's `met3`)
@@ -77,20 +77,15 @@ SD_PAD_GATE_GAP_MIN_UM = 0.25
 #: `CapacitorDevice.bottom_plate_oversize_um`'s docstring). Sized generously
 #: so the bottom conductor's own edge is never the limiting edge of the
 #: top/bottom overlap area `CapacitorDevice.area_cap_f_um2` derives `C` from
-#: (`extract.py`'s `_capacitor_plate_regions`), and so the top-plate via's
+#: (`extract.py`'s `capacitor_plate_regions`), and so the top-plate via's
 #: own `ENCLOSURE_MARGIN_UM` clearance from the bottom-plate edge is never in
 #: question either.
 CAP_BOTTOM_PLATE_MARGIN_UM = 0.5
 
-#: Clearance (um) `cap_array`'s top-plate escape pad (issue #1494) keeps
-#: beyond the bottom plate's own top edge before landing. Like
-#: `CAP_BOTTOM_PLATE_MARGIN_UM` itself, this is an implementation choice, not
-#: a transcribed DRC rule (no curated deck constrains an escape pad's
-#: clearance from an unrelated layer) -- reusing that same margin value keeps
-#: the escape pad's own bounding box well clear of the bottom plate's sheet,
-#: the exact silent-short hazard issue #1494 diagnosed (a via stepping down
-#: at the *reported* port position must never be able to land on the bottom
-#: plate).
+#: Generic distance (um) from the bottom plate's north edge to the near
+#: edge of the top-plate escape pad. A via ladder can descend at the pad
+#: without shorting the bottom plate (#1494). A family can increase this
+#: distance with ``cap_top_escape_clearance_min_um`` (#8914).
 CAP_TOP_ESCAPE_CLEARANCE_UM = CAP_BOTTOM_PLATE_MARGIN_UM
 
 #: Distance (um) `cap_array`'s ``connect="parallel"`` top-plate via grid
@@ -140,7 +135,7 @@ GUARD_RING_DEFAULT_PADDING_UM = 0.5
 #: https://github.com/google/gf180mcu-pdk (Apache-2.0) commit `de3240d`,
 #: `docs/physical_verification/design_manual/tables_clear/29_BondPad1_70.csv`
 #: -- scoped to the 5LM variant that deck (and `bond_pad`'s own `top_metal`
-#: role, below) already exclusively models; see `_PDK_ROLE_LAYERS`'s
+#: role, below) already exclusively models; see `PDK_ROLE_LAYERS`'s
 #: `"top_metal"` entries. sky130's curated deck has no equivalent hard rule
 #: (only `pad.2`'s unrelated 1.27um pad-to-pad *spacing* check,
 #: `sky130.lydrc` line 695) -- like `WELL_ENCLOSURE_MARGIN_UM`, this constant
@@ -213,7 +208,7 @@ ESD_MAX_FINGERS_PER_RING = 32
 #: from "the layer doesn't exist" -- sky130's `well` entry below is a real
 #: GDS layer (`klayout_tools.decks.sky130.EXTRACTION_DECK.nwell`), just one
 #: no curated *DRC* rule happens to check.
-_PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
+PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
     "sky130": {
         "active": (65, 20),  # diff.drawing
         "tap": (65, 44),  # tap.drawing -- width- and licon-enclosure-checked
@@ -534,11 +529,11 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
         # library uses for its ESD clamps". Reusing it here gives a
         # grounded-gate ESD MOSFET the same voltage-domain marking its
         # diode-clamp counterparts already carry, distinguishing it from an
-        # ordinary core `mos_array` unit -- no curated *DRC* rule currently
-        # checks `Dualgate` in this deck (`dualgate.drc` is cited but not
-        # transcribed, see the module docstring), so drawing it never affects
-        # `klt drc --deck gf180mcu` status.
+        # ordinary core `mos_array` unit. `diode` (issue #6614) draws it as the
+        # 6V flavour's required `Dualgate`; the deck checks only its width and
+        # spacing (`dualgate.width.1`/`dualgate.space.1`).
         "esd_mark": (55, 0),  # Dualgate
+        "diode_mark": (115, 5),  # diode_mk -- DiodeDevice.marker in decks/gf180mcu.py
         # Salicide-block role, shared with `_PDK_RES_FLAVOR_LAYERS`'s own
         # gf180mcu `"generic"` mask set -- the *same* SAB (49/0) layer, not a
         # second private one: SAB is documented above as a general
@@ -571,7 +566,7 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
         # Unlike sky130/sg13g2, this stack needs three things beyond the four
         # plate/via roles, all of them per-family data rather than new
         # geometry code (see the tables immediately below
-        # :data:`_PDK_ROLE_LAYERS`):
+        # :data:`PDK_ROLE_LAYERS`):
         #
         # - the top plate is only *recognised* where `CAP_MK` (117/5) and
         #   `MIM_L_MK` (117/10) also cover it (that entry's
@@ -666,10 +661,8 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
         # 0.01um Metal1-encloses-Via1 -- is not even drawn by `guard_ring`).
         # Not recognised by `klt extract` as a distinct well/substrate *tie*
         # the way `well_island`'s own `well_tap_implant` role makes
-        # gf180mcu's tap ring recognisable
-        # (issue #1084) -- `guard_ring`/`diff_pair` draw no such implant on
-        # any currently-supported family, gf180mcu included, so this is not
-        # a new gap sg13g2 introduces.
+        # gf180mcu's tap ring recognisable (issue #1084); not a new gap.
+        "pplus": (14, 0),  # pSD.drawing; only `guard_ring`'s P-tap (#5231)
         "res_mark": (128, 0),  # PolyRes.drawing --
         # `EXTRACTION_DECK.resistors[0]` (`"rsil"`, sg13g2's lowest-sheet-rho
         # recognised poly resistor, 7 ohm/sq)'s `marker` field (issue #369's
@@ -909,17 +902,9 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
     },
 }
 
-#: Per-PDK-family geometry **floors** (um) for `cap_array`'s drawn MiM stack,
-#: keyed the same way :data:`_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` keys its own
-#: per-family geometry override. Every value is applied as a ``max(generic,
-#: floor)``, never as a replacement, so a family absent from this table (or
-#: absent a given key) draws exactly the generic geometry
-#: :func:`_cap_unit_layout` computes from `CAP_BOTTOM_PLATE_MARGIN_UM`/
-#: `CONTACT_SIZE_UM`/`ENCLOSURE_MARGIN_UM` -- sky130's output is
-#: byte-for-byte unchanged by anything here.
-#:
-#: Keys (all optional per family, ``0.0`` when absent -- see
-#: :func:`_cap_geometry_min_um`):
+#: Per-family geometry floors (um) for the drawn MiM stack. Missing keys
+#: resolve to 0.0 in :func:`_cap_geometry_min_um`. Each dimension uses
+#: ``max(generic, floor)``.
 #:
 #: - ``cap_bottom_plate_margin_min_um`` -- how far the bottom-plate conductor
 #:   must extend past the top plate on every side.
@@ -928,9 +913,17 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:   via's landing pad (and of the escape stub/pad drawn on the same layer).
 #: - ``cap_min_spacing_um`` -- minimum spacing between adjacent unit cells,
 #:   floored under `params.spacing_um`.
+#: - ``cap_top_escape_clearance_min_um`` -- minimum distance from the bottom
+#:   plate's top edge to the near edge of the top-plate escape pad,
+#:   floored under :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`.
 #:
 #: Per-family provenance:
 #:
+#: - ``sky130`` (#8914): `sky130A_mr.drc` rule `capm.2b_a` requires 1.2um
+#:   between a disjoint met3 pad and ``(capm and met3).sized(0.14)``.
+#:   With a 1.0um escape clearance the ladder's met3 pad clears the derived
+#:   plate by 1.325um (``1.0 + 0.21 - 0.245 + 0.5 - 0.14``, formerly
+#:   0.825um). The curated sky130 deck omits this rule.
 #: - ``sg13g2`` (issues #1455/#2576): two floors --
 #:
 #:   - ``cap_top_via_metal_min_w_um`` 1.64um (issue #1455) --
@@ -945,11 +938,11 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:     `libs.tech/klayout/tech/drc/rule_decks/beol/6_11_mim.drc`, value
 #:     `drc_rules['Mim_c']` = 0.6 in that deck's `sg13g2_tech_default.json`).
 #:     This family's plate pair is `MIM` over `Metal5` (see
-#:     :data:`_PDK_ROLE_LAYERS`'s own sg13g2 `cap_top_plate`/
+#:     :data:`PDK_ROLE_LAYERS`'s own sg13g2 `cap_top_plate`/
 #:     `cap_bottom_plate` entries), so MIM.c governs exactly this margin, and
 #:     the generic `CAP_BOTTOM_PLATE_MARGIN_UM` (0.5um) misses it by 0.1um --
 #:     every pre-#2576 sg13g2 `cap_array` stream carried that shortfall at
-#:     any `plate_w_um`/`plate_h_um`. Unlike every other floor in this table,
+#:     any `plate_w_um`/`plate_h_um`. Like the sky130 escape clearance,
 #:     it is transcribed from the **PDK's own signoff deck** rather than from
 #:     this repo's curated `klayout_tools.decks.sg13g2` `DECK`, because that
 #:     curated deck carries no `MIM` rule group at all: `klt drc --deck
@@ -992,6 +985,7 @@ _PDK_ROLE_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
 #:     so without this floor every multi-unit gf180mcu request would violate
 #:     `klt drc --deck gf180mcu`.
 _PDK_CAP_GEOMETRY_MIN_UM: dict[str, dict[str, float]] = {
+    "sky130": {"cap_top_escape_clearance_min_um": 1.0},
     "sg13g2": {
         # MIM.c ("Min. Metal5 enclosure of MIM is 0.60 um") -- the drawn
         # `Metal5` bottom plate's own enclosure of the `MIM` top plate, which
@@ -1018,4 +1012,5 @@ _CAP_GEOMETRY_MIN_KEYS = (
     "cap_top_via_min_w_um",
     "cap_top_via_metal_min_w_um",
     "cap_min_spacing_um",
+    "cap_top_escape_clearance_min_um",
 )

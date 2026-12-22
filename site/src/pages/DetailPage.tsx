@@ -5,10 +5,11 @@ import { Table, TableBody, TableRow, TableHead, TableCell } from "@/components/u
 import { WaveformViewer } from "@/components/waveform";
 import { StimulusPlayground, isPlaygroundEligible } from "@/components/playground";
 import { GdsViewer } from "@/components/layout";
+import { BlockFieldPanel } from "@/components/field";
 // Imported from `@/lib/gds/layerNames` rather than the `@/lib/gds` barrel on
 // purpose: the barrel also reaches the generated PDK color tables, which must
 // stay inside the viewer's lazily-loaded chunk (see `GdsViewer.tsx`).
-import { layerNamesFromRenders, type PdkFamily } from "@/lib/gds/layerNames";
+import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
 import { blockAssetUrl } from "@/lib/blockAssets";
 
 /**
@@ -65,68 +66,6 @@ const STATUS_BORDER_CLASS: Record<Layout["status"], string> = {
   no_artifacts: "border-fog-dim text-fog-dim",
   "in design — simulation evidence": "border-cyan text-cyan",
 };
-
-/**
- * `layout.json`'s own `pdk` values (issue #1285) -- `klt`'s deck-name
- * vocabulary, see `docs/cli/layout-metrics.md` -- mapped onto this page's
- * PDK families. Only `sg13g2` differs from its family name: `klt` names the
- * deck after the process, the viewer after the foundry+process.
- */
-const PDK_FAMILY_BY_LAYOUT_PDK: Record<string, PdkFamily> = {
-  sky130: "sky130",
-  gf180mcu: "gf180mcu",
-  sg13g2: "ihp-sg13g2",
-};
-
-/**
- * Infers a block's PDK family from its slug prefix (issue #1060). This is
- * the fallback for blocks whose `layout.json` carries no explicit `pdk`
- * field (issue #1285 added it, but it is optional and omit-absent), so it
- * is deliberately conservative: an unrecognized prefix returns `undefined`
- * rather than guessing wrong.
- */
-function inferPdkFamily(slug: string): PdkFamily | undefined {
-  if (slug.startsWith("gf180mcu_") || slug.startsWith("gf180-")) return "gf180mcu";
-  if (slug.startsWith("sky130")) return "sky130";
-  if (slug.startsWith("sg13g2-")) return "ihp-sg13g2";
-  return undefined;
-}
-
-/**
- * Resolves a block's `GdsViewer` `pdkFamily` prop (issue #1060, carried
- * forward by #943, made explicit-first by #1285).
- *
- * `layout.pdk` wins whenever it is present and recognized -- the content
- * pipeline knows the PDK exactly for every block it can (`tests/corpus/
- * <pdk>/` for corpus blocks, `--pdk` for a canary ingest) and writes it
- * into the contract, so the site does not have to guess. `layoutPdk` is
- * absent for blocks that predate the field, and can be an unrecognized
- * string (the field is a plain `string` in the contract, not an enum);
- * both cases fall back to the `inferPdkFamily()` slug heuristic, which is
- * exactly the pre-#1285 behavior.
- *
- * When neither source yields a family, `undefined` is returned -- the
- * renderer then colors layers by a deterministic per-layer hue instead of
- * styling them with a wrong PDK's palette -- and a warning is logged so an
- * unrecognized slug prefix (or `pdk` value) doesn't go unnoticed.
- */
-function resolveViewerPdkFamily(slug: string, layoutPdk?: string): PdkFamily | undefined {
-  const explicitFamily =
-    layoutPdk !== undefined ? PDK_FAMILY_BY_LAYOUT_PDK[layoutPdk] : undefined;
-  if (layoutPdk !== undefined && !explicitFamily) {
-    console.warn(
-      `resolveViewerPdkFamily: unrecognized layout.json pdk "${layoutPdk}" for slug "${slug}" -- falling back to the slug heuristic.`,
-    );
-  }
-
-  const family = explicitFamily ?? inferPdkFamily(slug);
-  if (!family) {
-    console.warn(
-      `resolveViewerPdkFamily: could not infer a PDK family for slug "${slug}" -- the viewer will color layers by a generated fallback palette instead of guessing wrong.`,
-    );
-  }
-  return family;
-}
 
 /**
  * Human-readable caption for one `layout.renders` entry (issue #942).
@@ -217,10 +156,19 @@ export function DetailPage({ layout }: DetailPageProps) {
   };
 
   return (
-    <main className="mx-auto max-w-[44rem] px-6 pt-12 pb-16">
-      <p className="text-[0.9rem]">
-        <a href="/">&larr; Back to gallery</a>
-      </p>
+    <main className="mx-auto w-full max-w-[52rem] flex-1 px-6 pt-10 pb-16">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.9rem]">
+        <a href="/#gallery">&larr; Back to Silicon Signoff Bench</a>
+        {canView && (
+          <button
+            type="button"
+            onClick={openViewer}
+            className="rounded border border-orange bg-panel px-3 py-1 font-mono text-[0.78rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+          >
+            Inspect GDS in browser
+          </button>
+        )}
+      </div>
 
       <header className="mt-6">
         <h1 className="inline font-mono text-[1.8rem] break-words text-orange">{displayName}</h1>
@@ -332,7 +280,7 @@ export function DetailPage({ layout }: DetailPageProps) {
                   className="block aspect-4/3 w-full bg-night object-contain"
                 />
                 {canView && (
-                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.85rem] text-fog opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.85rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
                     Click to explore &rarr;
                   </span>
                 )}
@@ -365,7 +313,7 @@ export function DetailPage({ layout }: DetailPageProps) {
                       className="block aspect-4/3 w-full bg-night object-contain"
                     />
                     {canView && (
-                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.75rem] text-fog opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.75rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
                         Click to explore &rarr;
                       </span>
                     )}
@@ -408,6 +356,23 @@ export function DetailPage({ layout }: DetailPageProps) {
           ) : (
             <WaveformViewer slug={layout.slug} signals={layout.signals} />
           )}
+        </section>
+      )}
+
+      {layout.em_export_file !== undefined && (
+        <section aria-label="3D Electrostatic Field" className="mt-9">
+          <h2 className="mb-2 font-mono text-[1.1rem] text-cyan">
+            3D Electrostatic Coupling Field
+          </h2>
+          <p className="mb-4 text-[0.85rem] text-fog-dim">
+            Solved directly from a parallel routed metal bundle extracted out of this block&rsquo;s
+            committed GDSII layout. Drag to orbit in 3D WebGL; scroll to zoom.
+          </p>
+          <BlockFieldPanel
+            exportUrl={blockAssetUrl(layout.slug, layout.em_export_file)}
+            width={680}
+            height={380}
+          />
         </section>
       )}
 

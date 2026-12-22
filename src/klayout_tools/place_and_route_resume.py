@@ -21,27 +21,60 @@ import os
 from typing import Any
 
 from ._provenance import sha256_file
+from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
 
 #: Request keys that do not influence what a stage computes; the per-stage
 #: script text and input-file hashes already pin everything that does.
-_REQUEST_HASH_EXCLUDE = ("target_stage",)
+_REQUEST_HASH_EXCLUDE = ("target_stage", "threads", "stage_timeout_s")
+
+# Route acceptance also depends on Python checks that do not change the Tcl.
+_ROUTE_CHECK_VERSION = b"route_blocked_gcell_overflow\0"
 
 
 def commit_path(output_dir: str, hdl_toplevel: str, stage: str) -> str:
     return os.path.join(output_dir, f"{hdl_toplevel}_{stage}.commit.json")
 
 
+def floorplan_def_path(stage: str, floorplan: dict[str, Any]) -> str | None:
+    """The ``def``-method floorplan's DEF for the one stage whose Tcl
+    ``read_def``s it, exactly as the Tcl names it (issue #10279): the
+    request-anchored path ``_resolve_floorplan_def_path`` produced, so the
+    hash follows the file OpenROAD opens from any cwd. ``None`` for every
+    other stage and floorplan method, and for a ``def_path`` validation
+    leaves to the engine (a non-string, or empty).
+    """
+    if stage != "floorplan" or floorplan.get("method") != "def":
+        return None
+    def_path = floorplan.get("def_path")
+    return def_path if isinstance(def_path, str) and def_path else None
+
+
 def input_files(
-    base: list[str | None], macro_liberty_paths: list[str], macros: list[dict[str, Any]]
+    base: list[str | None],
+    macro_liberty_paths: list[str],
+    macros: list[dict[str, Any]],
+    floorplan_def_path: str | None = None,
 ) -> list[str | None]:
-    """Every file a stage's output depends on, in a stable order."""
-    return [*base, *macro_liberty_paths, *(macro["lef"] for macro in macros)]
+    """Every file a stage's output depends on, in a stable order.
+
+    A ``floorplan_def_path`` -- the ``def``-method floorplan's DEF, from
+    :func:`floorplan_def_path` -- adds the DEF's *contents* to the stage
+    key. The request and the Tcl carry only its pathname, so without this a
+    DEF edited at the same path kept the old floorplan checkpoint and every
+    stage chained to it. It is appended only when given, so a floorplan that
+    reads no DEF keeps its key.
+    """
+    files = [*base, *macro_liberty_paths, *(macro["lef"] for macro in macros)]
+    if floorplan_def_path:
+        files.append(floorplan_def_path)
+    return files
 
 
 def stage_input_hash(
     *,
+    stage: str,
     previous_hash: str | None,
     request: dict[str, Any],
     script_lines: list[str],
@@ -49,12 +82,24 @@ def stage_input_hash(
 ) -> str:
     """Digest of everything the stage's output depends on."""
     digest = hashlib.sha256()
+    # The Tcl did not change when we began rejecting unconverged placement.
+    # Invalidate pre-gate checkpoints and any descendants chained to them.
+    if stage in DETAILED_PLACEMENT_STAGES:
+        digest.update(b"DPL-0701\0")
+    if stage == "route":
+        digest.update(_ROUTE_CHECK_VERSION)
     digest.update((previous_hash or "").encode())
     trimmed = {k: v for k, v in request.items() if k not in _REQUEST_HASH_EXCLUDE}
     digest.update(json.dumps(trimmed, sort_keys=True, default=str).encode())
     digest.update("\n".join(script_lines).encode())
     for path in input_files:
-        digest.update((sha256_file(path) or "-").encode())
+        try:
+            file_hash = sha256_file(path)
+        except OSError as exc:
+            raise PlaceAndRouteError(
+                f"could not hash {stage} input '{path}': {exc}"
+            ) from exc
+        digest.update((file_hash or "-").encode())
     return digest.hexdigest()
 
 
@@ -74,6 +119,9 @@ def load_commit(
         or not isinstance(record.get("stage_entry"), dict)
         or not isinstance(record.get("engine_logs"), list)
     ):
+        return None
+    # Older route records predate per-pin library reports. Replay the route once.
+    if stage == "route" and "library_limit_report_path" not in record["stage_entry"]:
         return None
     artifacts = record.get("artifacts")
     if not isinstance(artifacts, list) or not all(

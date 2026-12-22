@@ -20,6 +20,7 @@ import shutil
 
 import pytest
 
+from helpers.subprocess_fakes import _patch_yosys_run
 from klayout_tools import pdk as pdk_module
 from klayout_tools import synthesize
 from klayout_tools.synthesize import (
@@ -37,7 +38,6 @@ from klayout_tools.synthesize import (
 )
 
 HAVE_YOSYS = shutil.which("yosys") is not None
-
 
 # --------------------------------------------------------------------------- #
 # request.arithmetic validation
@@ -201,43 +201,33 @@ def test_selection_returns_none_when_every_candidate_is_disqualified():
 # --------------------------------------------------------------------------- #
 
 
-def test_measurement_prefers_the_native_sta_worst_path():
+@pytest.mark.parametrize(
+    ("sta", "abc_delay_ps", "delay_ns", "source", "meets"),
+    [
+        ({"worst_path": {"delay_ns": 4.0}}, 9000.0, 4.0, "sta", True),
+        (None, 9000.0, 9.0, "abc_stime", False),
+        (None, None, None, None, None),
+    ],
+)
+def test_measurement_uses_the_selected_delay_source(
+    sta, abc_delay_ps, delay_ns, source, meets
+):
+    scope = {"scope": "region_local", "scope_note": "Scope note from ABC timing."}
     measurement = _candidate_measurement(
         instance_count=10,
         area_um2=1.5,
-        sta={"worst_path": {"delay_ns": 4.0}},
-        abc_timing={"critical_path_ps": 9000.0},
+        sta=sta,
+        abc_timing={"critical_path_ps": abc_delay_ps, **scope},
         target_period_ns=5.0,
     )
-    assert measurement["delay_ns"] == 4.0
-    assert measurement["delay_source"] == "sta"
-    assert measurement["meets_constraint"] is True
-
-
-def test_measurement_falls_back_to_abc_stime():
-    measurement = _candidate_measurement(
-        instance_count=10,
-        area_um2=1.5,
-        sta=None,
-        abc_timing={"critical_path_ps": 9000.0},
-        target_period_ns=5.0,
-    )
-    assert measurement["delay_ns"] == 9.0
-    assert measurement["delay_source"] == "abc_stime"
-    assert measurement["meets_constraint"] is False
-
-
-def test_measurement_never_fabricates_a_delay():
-    measurement = _candidate_measurement(
-        instance_count=10,
-        area_um2=1.5,
-        sta=None,
-        abc_timing=None,
-        target_period_ns=5.0,
-    )
-    assert measurement["delay_ns"] is None
-    assert measurement["delay_source"] is None
-    assert measurement["meets_constraint"] is None
+    assert measurement == {
+        "instance_count": 10,
+        "area_um2": 1.5,
+        "delay_ns": delay_ns,
+        "delay_source": source,
+        "meets_constraint": meets,
+        **(scope if source == "abc_stime" else {}),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -277,7 +267,7 @@ def test_measure_candidate_disqualifies_on_yosys_timeout(tmp_path, monkeypatch):
         assert cmd[:2] == ["yosys", "-s"]
         raise synthesize.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
-    monkeypatch.setattr(synthesize.subprocess, "run", fake_run)
+    _patch_yosys_run(monkeypatch, fake_run)
 
     engine_options = _EngineOptions(
         liberty_path="/abs/lib.lib",

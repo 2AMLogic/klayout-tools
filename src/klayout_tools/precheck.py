@@ -26,15 +26,17 @@ flat violations list to figure out what kind of problem it is looking at.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ._check_result import finish as _finish
 from ._check_result import fmt_layer as _fmt_layer
 from ._check_result import skipped as _skipped
-from ._layout import cells_in_hierarchy, load_layout
+from ._layout import cell_placement_weights, cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
 from ._provenance import build_provenance
 from .decks import (
+    ExtractionDeck,
     UnknownExtractionDeckError,
     deck_source_path,
     get_extraction_deck,
@@ -106,10 +108,10 @@ def run_precheck(
     ``docs/json-contract.md``); it started at ``1`` and was bumped to ``2``
     for issue #452: ``layer_whitelist`` violations' ``shapes`` field is now
     weighted by placement multiplicity across the full cell hierarchy
-    (:func:`_cell_placement_weights`) rather than summed once per cell
-    *definition* -- a breaking value-semantics change to an already-shipped
-    field, not merely an additive one, so it earns the bump even though the
-    field's name and type are unchanged.
+    (:func:`klayout_tools._layout.cell_placement_weights`) rather than summed
+    once per cell *definition* -- a breaking value-semantics change to an
+    already-shipped field, not merely an additive one, so it earns the bump
+    even though the field's name and type are unchanged.
 
     ``status`` is ``"fail"`` iff any check's own ``status`` is ``"fail"`` --
     a ``"skipped"`` check (one whose optional input, e.g. ``grid_um``, was
@@ -214,53 +216,42 @@ def _bbox_dict(bbox: Any) -> dict[str, int]:
     }
 
 
-def _cell_placement_weights(
-    layout: Any, scope_cell_indices: set[int] | None = None
-) -> dict[int, int]:
-    """Total placement multiplicity for every cell definition in ``layout``.
+def _collect_polygon_violations(
+    layout: Any,
+    top_cells: list[Any],
+    violation_polygon: Callable[[Any], Any | None],
+) -> list[dict[str, Any]]:
+    """Collect placed violation polygons under the selected top cells.
 
-    A cell can be placed multiple times, at multiple hierarchy depths, and
-    that placement count is *not* additive across an instantiation chain --
-    a cell placed 4 times inside a cell that is itself placed 10 times is
-    placed 40 times overall, not 14. This walks the hierarchy top-down
-    (``Layout.each_cell_top_down()`` guarantees every cell is visited only
-    after all of its instantiating parents have already been visited, and
-    that every top cell -- one with no parent instantiations -- is visited
-    first) accumulating, for each child instance/array, the instantiating
-    parent's own weight multiplied by that instance's placement count
-    (``Instance.size()``: 1 for a single instance, ``na * nb`` for a regular
-    array). A cell with no entry yet when visited has no instantiating
-    parent (a top cell, per ``each_cell_top_down``'s ordering guarantee) and
-    starts at weight 1: it exists standalone in the layout.
-
-    This is a hierarchy walk over instances/arrays (cost proportional to
-    the number of instantiation edges), never a full recursive shape
-    flatten -- important for macro-scale, deeply-hierarchical input where
-    literally flattening every shape (e.g. via ``begin_shapes_rec``) would
-    be far more expensive.
-
-    ``scope_cell_indices`` (issue #554), when given, restricts both the
-    walk and the resulting weights to that set of cell indices -- the
-    ``--top`` cell's own hierarchy (see
-    :func:`klayout_tools._layout.cells_in_hierarchy`). A cell outside the
-    scope contributes no weight to anything, and is itself skipped when
-    visited, so a shared cell definition placed under both the chosen top
-    cell *and* an unrelated one is only weighted for placements reachable
-    from the chosen top cell. ``None`` (the default) preserves today's
-    whole-layout walk exactly.
+    The callback inspects the current recursive shape iterator and returns a
+    polygon in top-cell coordinates for each finding. Both checks use that
+    same polygon for the bounding box and hull in the sorted records.
     """
-    weights: dict[int, int] = {}
-    for cell_index in layout.each_cell_top_down():
-        if scope_cell_indices is not None and cell_index not in scope_cell_indices:
-            continue
-        weight = weights.setdefault(cell_index, 1)
-        cell = layout.cell(cell_index)
-        for inst in cell.each_inst():
-            child_index = inst.cell_index
-            if scope_cell_indices is not None and child_index not in scope_cell_indices:
-                continue
-            weights[child_index] = weights.get(child_index, 0) + weight * inst.size()
-    return weights
+    violations: list[dict[str, Any]] = []
+    for layer_index in layout.layer_indexes():
+        info = layout.get_info(layer_index)
+        layer_label = _fmt_layer((info.layer, info.datatype))
+        for cell in top_cells:
+            iterator = cell.begin_shapes_rec(layer_index)
+            while not iterator.at_end():
+                polygon = violation_polygon(iterator)
+                if polygon is not None:
+                    violations.append(
+                        {
+                            "cell": iterator.cell().name,
+                            "layer": layer_label,
+                            "bbox": _bbox_dict(polygon.bbox()),
+                            "polygon": [
+                                [pt.x, pt.y] for pt in polygon.each_point_hull()
+                            ],
+                        }
+                    )
+                iterator.next()
+
+    violations.sort(
+        key=lambda v: (v["cell"], v["layer"], v["bbox"]["left"], v["bbox"]["bottom"])
+    )
+    return violations
 
 
 # --------------------------------------------------------------------------- #
@@ -281,33 +272,14 @@ def _check_offgrid(
             f"of database units at this layout's dbu ({layout.dbu} um)"
         )
 
-    violations: list[dict[str, Any]] = []
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        layer_label = _fmt_layer((info.layer, info.datatype))
-        for cell in top_cells:
-            iterator = cell.begin_shapes_rec(layer_index)
-            while not iterator.at_end():
-                shape = iterator.shape()
-                polygon = shape.polygon
-                if polygon is not None:
-                    polygon = polygon.transformed(iterator.trans())
-                    if not _polygon_on_grid(polygon, grid_dbu):
-                        violations.append(
-                            {
-                                "cell": iterator.cell().name,
-                                "layer": layer_label,
-                                "bbox": _bbox_dict(polygon.bbox()),
-                                "polygon": [
-                                    [pt.x, pt.y] for pt in polygon.each_point_hull()
-                                ],
-                            }
-                        )
-                iterator.next()
+    def offgrid_polygon(iterator: Any) -> Any | None:
+        polygon = iterator.shape().polygon
+        if polygon is None:
+            return None
+        placed = polygon.transformed(iterator.trans())
+        return None if _polygon_on_grid(placed, grid_dbu) else placed
 
-    violations.sort(
-        key=lambda v: (v["cell"], v["layer"], v["bbox"]["left"], v["bbox"]["bottom"])
-    )
+    violations = _collect_polygon_violations(layout, top_cells, offgrid_polygon)
     return _finish("offgrid", violations)
 
 
@@ -324,34 +296,14 @@ def _polygon_on_grid(polygon: Any, grid_dbu: int) -> bool:
 
 
 def _check_zero_area(layout: Any, top_cells: list[Any]) -> dict[str, Any]:
-    violations: list[dict[str, Any]] = []
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        layer_label = _fmt_layer((info.layer, info.datatype))
-        for cell in top_cells:
-            iterator = cell.begin_shapes_rec(layer_index)
-            while not iterator.at_end():
-                shape = iterator.shape()
-                # `.polygon` is None for text shapes (labels) -- excluded
-                # here on purpose, see `pin_labels_over_drawing` for the
-                # text-specific check.
-                if shape.polygon is not None and shape.area() == 0:
-                    polygon = shape.polygon.transformed(iterator.trans())
-                    violations.append(
-                        {
-                            "cell": iterator.cell().name,
-                            "layer": layer_label,
-                            "bbox": _bbox_dict(polygon.bbox()),
-                            "polygon": [
-                                [pt.x, pt.y] for pt in polygon.each_point_hull()
-                            ],
-                        }
-                    )
-                iterator.next()
+    def zero_area_polygon(iterator: Any) -> Any | None:
+        shape = iterator.shape()
+        if shape.area() != 0:
+            return None
+        polygon = shape.polygon
+        return polygon.transformed(iterator.trans()) if polygon is not None else None
 
-    violations.sort(
-        key=lambda v: (v["cell"], v["layer"], v["bbox"]["left"], v["bbox"]["bottom"])
-    )
+    violations = _collect_polygon_violations(layout, top_cells, zero_area_polygon)
     return _finish("zero_area", violations)
 
 
@@ -401,7 +353,7 @@ def _check_layer_whitelist(
         return _skipped("layer_whitelist", "no --allowed-layers given")
 
     allowed = {tuple(entry) for entry in allowed_layers}
-    weights = _cell_placement_weights(layout, scope_cell_indices)
+    weights = cell_placement_weights(layout, scope_cell_indices)
     cells = (
         list(layout.each_cell())
         if scope_cell_indices is None
@@ -445,17 +397,11 @@ def _check_layer_whitelist(
 # --------------------------------------------------------------------------- #
 
 
-def _check_pin_labels_over_drawing(
-    layout: Any, top_cells: list[Any], deck_name: str | None
-) -> dict[str, Any]:
-    if deck_name is None:
-        return _skipped("pin_labels_over_drawing", "no --deck given")
-
-    try:
-        deck = get_extraction_deck(deck_name)
-    except UnknownExtractionDeckError as exc:
-        raise PrecheckError(str(exc)) from exc
-
+def _label_drawing_pairs(
+    deck: ExtractionDeck,
+) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+    """The deck's ``(label layer, paired drawing layer)`` checks, in deck
+    order: well, poly, then each metal that declares a label layer."""
     pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
     if deck.well_label is not None:
         pairs.append((deck.well_label, deck.nwell))
@@ -464,13 +410,19 @@ def _check_pin_labels_over_drawing(
     for label, metal in zip(deck.metal_labels, deck.metals, strict=False):
         if label is not None:
             pairs.append((label, metal))
+    return pairs
 
-    if not pairs:
-        return _skipped(
-            "pin_labels_over_drawing",
-            f"deck '{deck_name}' declares no label layers",
-        )
 
+def _stray_label_violations(
+    layout: Any,
+    top_cells: list[Any],
+    pairs: list[tuple[tuple[int, int], tuple[int, int]]],
+) -> list[dict[str, Any]]:
+    """Stray labels under ``top_cells``: for each pair, the labels on its
+    label layer that interact with no shape on its paired drawing layer (all
+    of them, when the stream does not carry the drawing layer at all), as
+    ``{"cell", "layer", "text", "position"}`` records sorted by ``(cell,
+    layer, text, x, y)``."""
     # Imported lazily, matching drc.py's own lazy `klayout.db` import
     # convention (paid only once load_layout() already read the file).
     import klayout.db as kdb
@@ -512,4 +464,26 @@ def _check_pin_labels_over_drawing(
             v["position"]["y"],
         )
     )
+    return violations
+
+
+def _check_pin_labels_over_drawing(
+    layout: Any, top_cells: list[Any], deck_name: str | None
+) -> dict[str, Any]:
+    if deck_name is None:
+        return _skipped("pin_labels_over_drawing", "no --deck given")
+
+    try:
+        deck = get_extraction_deck(deck_name)
+    except UnknownExtractionDeckError as exc:
+        raise PrecheckError(str(exc)) from exc
+
+    pairs = _label_drawing_pairs(deck)
+    if not pairs:
+        return _skipped(
+            "pin_labels_over_drawing",
+            f"deck '{deck_name}' declares no label layers",
+        )
+
+    violations = _stray_label_violations(layout, top_cells, pairs)
     return _finish("pin_labels_over_drawing", violations)

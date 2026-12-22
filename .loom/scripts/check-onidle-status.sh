@@ -39,6 +39,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -124,7 +126,7 @@ if ! command -v jq &>/dev/null; then
 fi
 
 if [[ -z "$ROOT" ]]; then
-    ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+    ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 fi
 ROOT="$(cd "$ROOT" && pwd)"
 

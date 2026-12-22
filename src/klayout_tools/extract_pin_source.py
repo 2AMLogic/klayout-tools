@@ -1,0 +1,152 @@
+"""Declared-pin identity for a layout extracted with ``pin_source_cells``
+(issue #8807).
+
+``pin_source_cells`` (issue #1513) decides *which nets are top-level pins* by
+probing only the labels drawn inside the named cell(s). The declared-pin
+machinery (``declared_pins`` / ``def_pins`` / ``rename_declared_pins``) decides
+*which declared name a pin is* by matching against every comma-joined label on
+the promoted net -- including internal labels drawn in non-abstracted child
+cells that are never pin sources. On a composed layout where two physically
+separate conductors share an internal label, that mismatch reads one net as
+carrying two declared names (a false ``declared_pin_short``) and one name as
+matching two nets (a false duplicate-name warning).
+
+This module carries the *selected* labels -- the texts the pin-source probe
+actually reached -- per physical net, keyed by ``Net.cluster_id`` (the same key
+:func:`klayout_tools.extract_pin_clusters._promoted_pin_nets_by_cluster`
+groups promoted pins by), so declared-pin identity can follow them. Without
+``pin_source_cells`` there is no selection and every helper here reduces to the
+original joined-label match.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
+
+#: ``Net.cluster_id`` of a top-circuit net -> the label texts drawn inside a
+#: ``pin_source_cells`` cell that probe to it.
+SelectedLabels = dict[int, set[str]]
+
+# Both messages share their tail; only the subject differs.
+_DUPLICATE_SUBJECTS = {
+    "declared": "declared pin name{plural} (--pins / layout.declared_pins)",
+    "def": "declared DEF PINS name{plural} (--def-pins)",
+}
+
+
+def note_selected_label(
+    selected_by_cluster: SelectedLabels, net: Any, text: str, top_name: str
+) -> None:
+    """Record that the ``pin_source_cells`` label ``text`` probes to ``net``.
+
+    ``Net.cluster_id`` is only unique within one circuit, so a probe that
+    lands in a circuit other than the top circuit is not recorded -- it can
+    never be matched to a promoted top-level pin by cluster.
+    """
+    if net.circuit().name == top_name:
+        selected_by_cluster.setdefault(net.cluster_id, set()).add(text)
+
+
+def declared_pin_hits(
+    net: Any,
+    declared: Collection[str],
+    selected_by_cluster: Mapping[int, Collection[str]] | None = None,
+) -> set[str]:
+    """The declared names ``net`` carries.
+
+    With no ``selected_by_cluster`` (``pin_source_cells`` not given) this is
+    the original any-component match against the net's comma-joined name.
+    With it, a net the pin-source probe reached is identified by the selected
+    labels alone -- an internal child-cell label is not a pin name, so it can
+    neither short two declared names nor duplicate one -- and the same label
+    drawn twice on one conductor is one name (a set). A net absent from the
+    mapping reached the promoted set only because its joined name equals that
+    of a probed net (the pin-source keep-list is by name); it has no selected
+    label of its own, so it keeps the joined-name match.
+    """
+    components: Collection[str] = net.expanded_name().split(",")
+    if selected_by_cluster is not None:
+        components = selected_by_cluster.get(net.cluster_id, components)
+    return {component for component in components if component in declared}
+
+
+def duplicated_declared_pin_names(
+    netlist: kdb.Netlist,
+    top_name: str,
+    declared: frozenset[str] | None,
+    selected_by_cluster: Mapping[int, Collection[str]] | None = None,
+) -> list[str]:
+    """Return the sorted, de-duplicated subset of ``declared`` whose
+    any-component-label match (issue #1390/#1687) hits 2+ *physically
+    disconnected* nets in the top circuit's currently-promoted pins --
+    issue #2000.
+
+    ``declared_pins``/``def_pins`` demote by net *name*
+    (``_reconcile_top_pins``), so when two disconnected nets happen to carry
+    the identical drawn text label and that shared name is declared, both
+    independently survive their own reconciliation pass: each is a
+    genuinely distinct electrical node (a different ``Net.cluster_id``), not
+    a duplicate reading of the same one. Demoting either would risk silently
+    hiding a real split-net connectivity defect from a downstream `klt lvs`
+    reference netlist -- the same trade-off `ignored_layers[]`'s own
+    "extracts as multiple disconnected nets instead of one" warning
+    documents for an undeclared-connectivity-layer split, a few hundred
+    lines up in :func:`run_extract`. So this does not change which nets are
+    promoted -- it only lets a caller see that a single declared name now
+    maps to more than one promoted pin, which is otherwise invisible short
+    of diffing the written ``.SUBCKT`` port list for KLayout's own
+    ``$1``-suffixed disambiguation of the repeated net name.
+
+    Call *after* the caller's own demotion pass for ``declared`` has already
+    run, so this only sees nets that are still promoted pins. With
+    ``pin_source_cells`` that includes the pin-source demotion, which is why
+    the caller defers this check until after it and passes
+    ``selected_by_cluster`` (see :func:`declared_pin_hits`).
+    """
+    circuit = netlist.circuit_by_name(top_name)
+    if circuit is None or not declared:
+        return []
+
+    name_net_ids: dict[str, set[int]] = {}
+    for pin in circuit.each_pin():
+        net = circuit.net_for_pin(pin.id())
+        if net is None or not net.name:
+            continue
+        for component in declared_pin_hits(net, declared, selected_by_cluster):
+            name_net_ids.setdefault(component, set()).add(net.cluster_id)
+
+    return sorted(name for name, ids in name_net_ids.items() if len(ids) > 1)
+
+
+def duplicate_pin_warnings(
+    netlist: kdb.Netlist,
+    top_name: str,
+    declared: frozenset[str] | None,
+    *,
+    kind: str,
+    selected_by_cluster: Mapping[int, Collection[str]] | None = None,
+) -> list[str]:
+    """The issue #2000 ``warnings[]`` entry (as a 0-or-1 item list) for the
+    declared names in ``declared`` that match 2+ disconnected promoted nets.
+
+    ``kind`` is ``"declared"`` (``--pins`` / ``layout.declared_pins``) or
+    ``"def"`` (``--def-pins``) and only selects the wording.
+    """
+    duplicated = duplicated_declared_pin_names(
+        netlist, top_name, declared, selected_by_cluster
+    )
+    if not duplicated:
+        return []
+    count = len(duplicated)
+    subject = _DUPLICATE_SUBJECTS[kind].format(plural="s" if count != 1 else "")
+    return [
+        f"{count} {subject} each matched 2+ physically disconnected nets in "
+        f"the layout: {', '.join(duplicated)} -- every matching net is kept "
+        "promoted (demoting one would risk hiding a genuine split-net "
+        "connectivity defect from a downstream `klt lvs` reference netlist), "
+        "so pin_count can exceed the declared set's size -- issue #2000"
+    ]

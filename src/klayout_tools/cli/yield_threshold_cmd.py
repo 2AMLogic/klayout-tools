@@ -4,13 +4,16 @@ decision circuits (issue #2976).
 Reads a records document of per-sample ``(stimulus, outcome)`` pairs (per
 corner) and reports the threshold mean/sigma with profile-likelihood
 confidence intervals, per-stimulus-level proportions with Clopper-Pearson
-intervals, a goodness-of-fit check and, optionally, the stimulus at a target
-error rate. Pure Python; needs no native extension. Output goes through the
-shared envelope helpers in :mod:`.output` -- see ``docs/json-contract.md``.
+intervals, distribution-free crossings, a goodness-of-fit check and,
+optionally, the stimulus at a target error rate. Pure Python; needs no native
+extension. Output goes through the shared envelope helpers in
+:mod:`.output` -- see ``docs/json-contract.md``.
 
 Exit codes:
     0 - the records were read and every corner reported (a corner whose data
         cannot be fitted is reported with a ``fit.status``, not an error)
+    3 - a declared limit failed
+    4 - the fit cannot establish a declared limit
     1 - the records document is missing/unreadable/malformed or an option is
         invalid -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
 (2 is reserved for argparse usage errors.)
@@ -38,7 +41,7 @@ def run(args: argparse.Namespace) -> int:
     except ThresholdError as exc:
         return emit_error(COMMAND, str(exc), args.format)
     emit_success(payload, args.format, _print_text)
-    return 0
+    return {"fail": 3, "insufficient_evidence": 4}.get(payload.get("status", "pass"), 0)
 
 
 def _fmt(value: float | None) -> str:
@@ -47,6 +50,13 @@ def _fmt(value: float | None) -> str:
 
 def _interval(ci: dict) -> str:
     return f"[{_fmt(ci['lower'])}, {_fmt(ci['upper'])}]"
+
+
+def _crossing(entry: dict | None) -> str:
+    if entry is None:
+        return "n/a [n/a, n/a]"
+    lo, hi = entry["ci"]
+    return f"{_fmt(entry['stimulus'])} [{_fmt(lo)}, {_fmt(hi)}]"
 
 
 def _print_text(payload: dict) -> None:
@@ -83,7 +93,13 @@ def _print_text(payload: dict) -> None:
                 f"    gof: chi2={_fmt(gof['pearson_chi2'])} dof={gof['dof']} "
                 f"p={_fmt(gof['p_value'])}"
                 + ("" if gof["reliable"] else f" ({gof['reason']})")
+                + ("" if gof["link_consistent"] is not False else " link rejected")
             )
+        crossings = corner["crossings"]
+        print(
+            "  crossings: "
+            + "  ".join(f"{key} {_crossing(entry)}" for key, entry in crossings.items())
+        )
         target = corner["target"]
         if target is not None:
             flag = (
@@ -95,3 +111,17 @@ def _print_text(payload: dict) -> None:
                 f"({flag}); "
                 f"N resolves {target['resolvable_error_rate']:.3g}"
             )
+        for name, check in corner.get("checks", {}).items():
+            upper = _fmt(check["sigma_ci_upper"])
+            operands = (
+                f"sigma upper {upper} <= {check['maximum']:g}"
+                if name == "sigma_max"
+                else f"separation {check['separation']:g} ({check['source']}) >= "
+                f"{check['multiple']:g} * sigma upper {upper}"
+            )
+            reason = f" ({check['reason']})" if "reason" in check else ""
+            print(f"  {name}: {check['verdict']} | {operands}{reason}")
+        if "verdict" in corner:
+            print(f"  corner verdict: {corner['verdict']}")
+    if "status" in payload:
+        print(f"campaign verdict: {payload['status']}")

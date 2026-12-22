@@ -24,6 +24,8 @@ What gets written:
   host-identity provenance fields listed under "Normalized fields" below.
   These are the evidence `manifest.json` cites; no verdict-bearing field,
   content hash, or coverage entry in them is ever hand-written.
+  Each LVS net correspondence names `CURRENT_MIRROR` on both sides and has
+  null anchors because the two SPICE netlists carry no layout geometry.
 - `manifest.json` -- the block manifest itself, citing T1 items 3 (DRC) and
   4 (LVS) and nothing else, so the report comes back with a visible mix of
   `MET` and `UNMET`/`no_evidence` items.

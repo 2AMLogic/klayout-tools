@@ -44,24 +44,15 @@ from __future__ import annotations
 from typing import Any
 
 from ._layout import clip_box as _clip_box
-from ._layout import load_layout
-from ._layout import region as _region
-from ._layout import select_top_cells as _select_top_cells_shared
-from ._layout import texts as _texts
-
-#: Floating-point-noise cleanup applied to every micrometre value this module
-#: reports -- same precision ``extract.py``'s ``black_box_regions`` uses.
-_PRECISION_UM = 6
-
-
-class ComponentsError(Exception):
-    """Raised when a components report cannot even be attempted: a
-    missing/unreadable layout file, a malformed conductor/via/label-layer
-    spec, or a named ``top`` cell that is not present in the stream.
-
-    The CLI turns this into a clean stderr message + exit code 1, never a
-    traceback.
-    """
+from ._layout import load_layout, select_top_cells
+from .components_errors import ComponentsError
+from .components_graph import components_for_cell
+from .components_probe import probe_entry, validate_probes
+from .components_specs import (
+    validate_conductors,
+    validate_label_layers,
+    validate_vias,
+)
 
 
 def run_components_report(
@@ -71,6 +62,7 @@ def run_components_report(
     label_layers: list[dict[str, Any]] | None = None,
     region_um: tuple[float, float, float, float] | None = None,
     top: str | None = None,
+    probes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Report every geometric connected component across ``conductors`` +
     ``vias``, joined only where an explicit via lands, per top cell.
@@ -121,6 +113,19 @@ def run_components_report(
     (required only to disambiguate a multi-top stream); omitted, every top
     cell in the stream is reported.
 
+    ``probes`` (optional, issue #5552) is a list of ``{"name": str, "layer":
+    str, "x": float, "y": float}`` point lookups -- the same spec shape ``klt
+    extract --probe`` takes (``cli/_parsing.parse_probes`` parses the flag
+    into it). ``layer`` is the ``name`` of one ``conductors`` entry;
+    ``x``/``y`` are micrometres in the top cell's frame. Each entry is
+    answered against the very ``LayoutToNetlist`` graph this report is built
+    from, so a hit's ``component_id`` is always one of the reported
+    ``components[].id``. ``name`` must be unique. A point on empty space, on
+    a different conductor only, or outside ``region_um`` reports ``found:
+    false`` -- never an error. Because ``component_id`` is scoped to one
+    cell's component numbering, ``probes`` requires exactly one top cell in
+    scope: pass ``top`` for a multi-top stream.
+
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/components.md``)::
 
@@ -156,6 +161,11 @@ def run_components_report(
                 },
                 ...
             ],
+            "probes": [
+                {"name": str, "layer": str, "x_um": float, "y_um": float,
+                 "found": bool, "component_id": str | None},
+                ...
+            ],
         }
 
     ``components`` is sorted deterministically (by cell name, then bounding
@@ -175,11 +185,14 @@ def run_components_report(
 
     Raises :class:`ComponentsError` if the file is missing/unreadable, the
     conductor/via/label-layer specs are malformed or reference an unknown
-    conductor name, or a named ``top`` cell is absent from the stream.
+    conductor name, a named ``top`` cell is absent from the stream, a probe
+    spec is malformed or names a conductor that was not declared, or
+    ``probes`` is given with more than one top cell in scope.
     """
-    conductor_specs = _validate_conductors(conductors)
-    via_specs = _validate_vias(vias or [], conductor_specs)
-    label_specs = _validate_label_layers(label_layers or [], conductor_specs)
+    conductor_specs = validate_conductors(conductors)
+    via_specs = validate_vias(vias or [], conductor_specs)
+    label_specs = validate_label_layers(label_layers or [], conductor_specs)
+    probe_specs = validate_probes(probes or [], conductor_specs, ComponentsError)
 
     layout = load_layout(layout_path, ComponentsError)
 
@@ -187,24 +200,36 @@ def run_components_report(
     # matching ring_check.py's/extract.py's own ordering.
     import klayout.db as kdb
 
-    top_cells = _select_top_cells(layout, top)
+    top_cells = select_top_cells(layout, top, ComponentsError)
     dbu = layout.dbu
     clip_box = _clip_box(kdb, region_um, dbu) if region_um is not None else None
 
-    components: list[dict[str, Any]] = []
-    for cell in top_cells:
-        components.extend(
-            _components_for_cell(
-                kdb,
-                layout,
-                cell,
-                conductor_specs,
-                via_specs,
-                label_specs,
-                clip_box,
-                dbu,
-            )
+    if probe_specs and len(top_cells) > 1:
+        names = ", ".join(cell.name for cell in top_cells)
+        raise ComponentsError(
+            f"probes need a single top cell in scope, but {len(top_cells)} "
+            f"are ({names}) -- pass --top to pick one"
         )
+
+    components: list[dict[str, Any]] = []
+    # Probe name -> the (cell name, cluster id) the point landed on, or None.
+    # Resolved to a `component_id` below, once the deterministic sort has
+    # assigned ids.
+    probe_clusters: dict[str, tuple[str, int] | None] = {}
+    for cell in top_cells:
+        cell_components, cell_probes = components_for_cell(
+            kdb,
+            layout,
+            cell,
+            conductor_specs,
+            via_specs,
+            label_specs,
+            clip_box,
+            dbu,
+            probe_specs,
+        )
+        components.extend(cell_components)
+        probe_clusters.update(cell_probes)
 
     # Deterministic, diff-clean ordering (mirrors ring_check.py/drc.py): the
     # engine's own cluster-enumeration order is not guaranteed stable across
@@ -220,6 +245,17 @@ def run_components_report(
     )
     for index, component in enumerate(components):
         component["id"] = f"{component['cell']}:{index}"
+
+    # `_cluster_id` is carried privately from `_describe_net` only so a probe
+    # hit can be named by the id the sort above assigns; it is never part of
+    # the reported schema.
+    component_ids = {
+        component.pop("_cluster_id"): component["id"] for component in components
+    }
+    probes_report = [
+        probe_entry(spec, probe_clusters.get(spec["name"]), component_ids)
+        for spec in probe_specs
+    ]
 
     return {
         "schema_version": 1,
@@ -239,6 +275,7 @@ def run_components_report(
         "dbu_um": dbu,
         "component_count": len(components),
         "components": components,
+        "probes": probes_report,
     }
 
 
@@ -250,360 +287,3 @@ def _echo_spec(spec: dict[str, Any], **extra: Any) -> dict[str, Any]:
         if spec.get(key) is not None:
             echoed[key] = [list(layer) for layer in spec[key]]
     return echoed
-
-
-def _qualified_region(layout: Any, cell: Any, spec: dict[str, Any]) -> Any:
-    """The spec's layer region after its optional ``and`` then ``not`` booleans.
-
-    Plain boolean (not ``interacting``): a shape straddling a qualifier
-    layer's edge is split, so only the overlapping/non-overlapping part
-    survives. A qualifier layer absent from the layout is an empty region
-    (``and`` then empties the entry, ``not`` is a no-op).
-    """
-    region = _region(layout, cell, spec["layer"])
-    for key in ("and", "not"):
-        layers = spec.get(key)
-        if layers is None:
-            continue
-        mask = _region(layout, cell, layers[0])
-        for layer in layers[1:]:
-            mask = mask + _region(layout, cell, layer)
-        mask = mask.merged()
-        region = region & mask if key == "and" else region - mask
-    return region
-
-
-def _components_for_cell(
-    kdb: Any,
-    layout: Any,
-    cell: Any,
-    conductor_specs: list[dict[str, Any]],
-    via_specs: list[dict[str, Any]],
-    label_specs: list[dict[str, Any]],
-    clip_box: Any | None,
-    dbu: float,
-) -> list[dict[str, Any]]:
-    """Compute every connected component for one top ``cell``."""
-    conductor_regions: dict[str, Any] = {}
-    for spec in conductor_specs:
-        region = _qualified_region(layout, cell, spec)
-        if clip_box is not None:
-            region &= kdb.Region(clip_box)
-        conductor_regions[spec["name"]] = region
-
-    via_regions: dict[str, Any] = {}
-    for spec in via_specs:
-        region = _qualified_region(layout, cell, spec)
-        if clip_box is not None:
-            region &= kdb.Region(clip_box)
-        via_regions[spec["name"]] = region
-
-    label_texts: dict[str, Any] = {}
-    for spec in label_specs:
-        texts = _texts(layout, cell, spec["layer"])
-        if clip_box is not None:
-            texts = texts.interacting(kdb.Region(clip_box))
-        label_texts[spec["name"]] = texts
-
-    l2n = kdb.LayoutToNetlist(cell.name, dbu)
-    conductor_index = {
-        name: l2n.register(region, name) for name, region in conductor_regions.items()
-    }
-    via_index = {
-        name: l2n.register(region, name) for name, region in via_regions.items()
-    }
-
-    # Same-layer merge: touching shapes on one conductor/via always join,
-    # regardless of any via mapping.
-    for region in conductor_regions.values():
-        l2n.connect(region)
-    for region in via_regions.values():
-        l2n.connect(region)
-
-    # Via-mediated joins only -- never a direct conductor<->conductor
-    # connect(), so bare XY overlap between un-via'd conductors is never
-    # treated as a connection (see this module's docstring).
-    for spec in via_specs:
-        conductor_a, conductor_b = spec["between"]
-        via_region = via_regions[spec["name"]]
-        l2n.connect(conductor_regions[conductor_a], via_region)
-        l2n.connect(via_region, conductor_regions[conductor_b])
-
-    # No `extract_devices()` call (nothing here recognises a device) and no
-    # `Netlist.purge()` call afterwards -- every connected cluster, including
-    # an isolated island with no via/label, survives as its own net below.
-    l2n.extract_netlist()
-    netlist = l2n.netlist()
-    circuit = netlist.circuit_by_name(cell.name)
-    if circuit is None:
-        return []
-
-    components: list[dict[str, Any]] = []
-    for net in circuit.each_net():
-        component = _describe_net(
-            kdb,
-            net,
-            l2n,
-            cell.name,
-            conductor_specs,
-            conductor_index,
-            via_specs,
-            via_index,
-            label_specs,
-            label_texts,
-            clip_box,
-            dbu,
-        )
-        if component is not None:
-            components.append(component)
-    return components
-
-
-def _describe_net(
-    kdb: Any,
-    net: Any,
-    l2n: Any,
-    cell_name: str,
-    conductor_specs: list[dict[str, Any]],
-    conductor_index: dict[str, int],
-    via_specs: list[dict[str, Any]],
-    via_index: dict[str, int],
-    label_specs: list[dict[str, Any]],
-    label_texts: dict[str, Any],
-    clip_box: Any | None,
-    dbu: float,
-) -> dict[str, Any] | None:
-    """Build one component entry for ``net``, or ``None`` if it carries no
-    geometry at all (can happen for a net KLayout creates with zero shapes)."""
-    total_region = kdb.Region()
-
-    conductors_present: list[dict[str, Any]] = []
-    for spec in conductor_specs:
-        region = l2n.polygons_of_net(net, conductor_index[spec["name"]])
-        shape_count = region.count()
-        if shape_count == 0:
-            continue
-        total_region += region
-        conductors_present.append(
-            {
-                "name": spec["name"],
-                "layer": list(spec["layer"]),
-                "shape_count": shape_count,
-                "area_um2": round(region.area() * dbu * dbu, _PRECISION_UM),
-            }
-        )
-
-    vias_present: list[dict[str, Any]] = []
-    for spec in via_specs:
-        region = l2n.polygons_of_net(net, via_index[spec["name"]])
-        shape_count = region.count()
-        if shape_count == 0:
-            continue
-        total_region += region
-        vias_present.append(
-            {
-                "name": spec["name"],
-                "layer": list(spec["layer"]),
-                "shape_count": shape_count,
-                "area_um2": round(region.area() * dbu * dbu, _PRECISION_UM),
-            }
-        )
-
-    if total_region.is_empty():
-        return None
-
-    # Each label layer is scoped to its own declared `conductor` (issue
-    # #1579): only that conductor's shapes in this net are tested against the
-    # label's texts, so a text sitting on a lower conductor's pin/label layer
-    # is never pulled into a different, upper-layer component that merely
-    # crosses over it in XY with no via joining them. A label layer with no
-    # declared `conductor` keeps the original any-layer behaviour, matching
-    # against every conductor/via region present in this component.
-    labels: set[str] = set()
-    for spec in label_specs:
-        texts = label_texts[spec["name"]]
-        conductor_name = spec["conductor"]
-        if conductor_name is not None:
-            scope_region = l2n.polygons_of_net(net, conductor_index[conductor_name])
-        else:
-            scope_region = total_region
-        for text in texts.interacting(scope_region).each():
-            labels.add(text.string)
-
-    box = total_region.bbox()
-    touches_crop_boundary = False
-    if clip_box is not None:
-        touches_crop_boundary = (
-            box.left == clip_box.left
-            or box.right == clip_box.right
-            or box.bottom == clip_box.bottom
-            or box.top == clip_box.top
-        )
-
-    return {
-        "id": "",  # assigned after the deterministic sort in the caller
-        "cell": cell_name,
-        "bbox_um": {
-            "left": round(box.left * dbu, _PRECISION_UM),
-            "bottom": round(box.bottom * dbu, _PRECISION_UM),
-            "right": round(box.right * dbu, _PRECISION_UM),
-            "top": round(box.top * dbu, _PRECISION_UM),
-        },
-        "conductors": conductors_present,
-        "vias": vias_present,
-        "labels": sorted(labels),
-        "touches_crop_boundary": touches_crop_boundary,
-    }
-
-
-def _select_top_cells(layout: Any, top: str | None) -> list[Any]:
-    """Return the top cells to report on, honouring an optional ``top`` filter.
-
-    Delegates to the shared ``_layout.select_top_cells`` helper (issue #554),
-    the same "optional scope, default to every top cell" pattern
-    ``ring_check.py``/``drc.py``/``precheck.py`` already share.
-    """
-    return _select_top_cells_shared(layout, top, ComponentsError)
-
-
-def _validate_conductors(conductors: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not conductors:
-        raise ComponentsError("conductors must contain at least one entry")
-
-    specs: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for entry in conductors:
-        name = _require_name(entry, "conductors")
-        if name in seen_names:
-            raise ComponentsError(f"duplicate conductor name: {name!r}")
-        seen_names.add(name)
-        layer = _require_layer(entry, "conductors", name)
-        spec = {"name": name, "layer": layer}
-        spec.update(_require_qualifiers(entry, "conductors", name))
-        specs.append(spec)
-    return specs
-
-
-def _validate_vias(
-    vias: list[dict[str, Any]], conductor_specs: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    conductor_names = {spec["name"] for spec in conductor_specs}
-
-    specs: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for entry in vias:
-        name = _require_name(entry, "vias")
-        if name in seen_names:
-            raise ComponentsError(f"duplicate via name: {name!r}")
-        seen_names.add(name)
-        layer = _require_layer(entry, "vias", name)
-
-        between = entry.get("between")
-        if (
-            not isinstance(between, list)
-            or len(between) != 2
-            or not all(isinstance(v, str) for v in between)
-        ):
-            raise ComponentsError(
-                f"via {name!r} 'between' must be a two-element list of "
-                f"conductor names, got {between!r}"
-            )
-        conductor_a, conductor_b = between
-        if conductor_a == conductor_b:
-            raise ComponentsError(
-                f"via {name!r} 'between' must name two different conductors, "
-                f"got {between!r}"
-            )
-        for conductor_name in (conductor_a, conductor_b):
-            if conductor_name not in conductor_names:
-                raise ComponentsError(
-                    f"via {name!r} 'between' references unknown conductor "
-                    f"{conductor_name!r}"
-                )
-        spec = {"name": name, "layer": layer, "between": (conductor_a, conductor_b)}
-        spec.update(_require_qualifiers(entry, "vias", name))
-        specs.append(spec)
-    return specs
-
-
-def _validate_label_layers(
-    label_layers: list[dict[str, Any]], conductor_specs: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    conductor_names = {spec["name"] for spec in conductor_specs}
-
-    specs: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for entry in label_layers:
-        name = _require_name(entry, "label_layers")
-        if name in seen_names:
-            raise ComponentsError(f"duplicate label layer name: {name!r}")
-        seen_names.add(name)
-        layer = _require_layer(entry, "label_layers", name)
-
-        conductor = entry.get("conductor")
-        if conductor is not None:
-            if not isinstance(conductor, str) or not conductor:
-                raise ComponentsError(
-                    f"label_layers entry {name!r} 'conductor' must be a "
-                    f"non-empty string, got {conductor!r}"
-                )
-            if conductor not in conductor_names:
-                raise ComponentsError(
-                    f"label_layers entry {name!r} 'conductor' references "
-                    f"unknown conductor {conductor!r}"
-                )
-        specs.append({"name": name, "layer": layer, "conductor": conductor})
-    return specs
-
-
-def _require_name(entry: Any, field: str) -> str:
-    if not isinstance(entry, dict):
-        raise ComponentsError(f"each {field} entry must be an object, got {entry!r}")
-    name = entry.get("name")
-    if not isinstance(name, str) or not name:
-        raise ComponentsError(f"each {field} entry requires a non-empty 'name' string")
-    return name
-
-
-def _layer_pair(value: Any) -> tuple[int, int] | None:
-    if (
-        isinstance(value, (list, tuple))
-        and len(value) == 2
-        and all(isinstance(v, int) and not isinstance(v, bool) for v in value)
-    ):
-        return (value[0], value[1])
-    return None
-
-
-def _require_layer(entry: dict[str, Any], field: str, name: str) -> tuple[int, int]:
-    layer = entry.get("layer")
-    pair = _layer_pair(layer) if isinstance(layer, list) else None
-    if pair is None:
-        raise ComponentsError(
-            f"{field} entry {name!r} 'layer' must be a [layer, datatype] pair "
-            f"of integers, got {layer!r}"
-        )
-    return pair
-
-
-def _require_qualifiers(
-    entry: dict[str, Any], field: str, name: str
-) -> dict[str, list[tuple[int, int]]]:
-    """Validate the optional ``and``/``not`` boolean layer lists of an entry."""
-    qualifiers: dict[str, list[tuple[int, int]]] = {}
-    for key in ("and", "not"):
-        if key not in entry:
-            continue
-        value = entry[key]
-        pairs = (
-            [_layer_pair(v) if isinstance(v, list) else None for v in value]
-            if isinstance(value, list)
-            else []
-        )
-        if not pairs or any(p is None for p in pairs):
-            raise ComponentsError(
-                f"{field} entry {name!r} {key!r} must be a non-empty list of "
-                f"[layer, datatype] integer pairs, got {value!r}"
-            )
-        qualifiers[key] = pairs  # type: ignore[assignment]
-    return qualifiers

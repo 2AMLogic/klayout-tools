@@ -32,7 +32,10 @@ from helpers.metrics_regression import (
     flatten_metrics,
     load_golden_metrics,
 )
-from klayout_tools import drc, extract, gen, gen_compose, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import drc, extract, gen, gen_compose
+
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 GOLDEN_DIR = Path(__file__).parent / "golden_metrics"
 OTA_GOLDEN_PATH = GOLDEN_DIR / "sky130_5t_ota_gen_compose.json"
@@ -102,7 +105,11 @@ def build_5t_ota_metrics(tmp_path: Path, pdk_root: Path) -> dict[str, float | in
                     ],
                 },
             ],
-            "routing": {"layer_role": "metal", "width_um": 0.17},
+            # `VOUT` runs on met1 (`metal2`, via-dropped to each li1 pin), not
+            # li1 (`metal`): on li1 the straight run from `diffpair.Q1_1_D`
+            # to `mirror.M1_1_S` crosses Q2's two li1 columns and shorts its
+            # drain and source onto `VOUT` (#9625).
+            "routing": {"layer_role": "metal2", "width_um": 0.17},
             "options": {"cell_name": "ota_top_0", "output": str(output)},
         }
     )
@@ -122,15 +129,6 @@ def build_5t_ota_metrics(tmp_path: Path, pdk_root: Path) -> dict[str, float | in
     )
     metrics.update(flatten_metrics(drc_report, prefix="drc"))
     return metrics
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars / host search space -- mirrors test_gen_compose.py."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
 @pytest.fixture()

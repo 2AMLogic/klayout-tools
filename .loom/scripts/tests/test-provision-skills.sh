@@ -32,11 +32,9 @@ PROVISION_LIB="$REPO_ROOT/scripts/install/provision-skills.sh"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
+# Local assert_eq kept: takes (actual, expected, msg); shared assert_eq is (expected, actual, msg).
 assert_eq() {
     if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 (expected '$2', got '$1')"; fi
-}
-assert_contains() {
-    if [[ "$1" == *"$2"* ]]; then pass "$3"; else fail "$3 (missing substring: '$2' in: $1)"; fi
 }
 
 if [[ ! -f "$PROVISION_LIB" ]]; then
@@ -54,7 +52,7 @@ make_real_checkout() {
     local c; c="$(mktemp -d)"
     mkdir -p "$c/defaults/.claude/commands/loom" "$c/defaults/.claude/agents"
     # A handful of representative skill files + a cross-referenced include.
-    for s in builder judge sweep probe-protocol; do
+    for s in builder judge sweep judge-reference; do
         echo "# $s skill" > "$c/defaults/.claude/commands/loom/$s.md"
     done
     echo "# star skill" > "$c/defaults/.claude/commands/loom/star.md"

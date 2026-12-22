@@ -1,0 +1,33 @@
+Report utilization (per cell and for the top), a whitespace map (grid +
+largest exact empty regions), bounding-box tightness/aspect-ratio/dead-
+margins, and optional area-budget/reference-area and AREA-EFF (issue #1086)
+bounds checks for one top cell of a GDSII or OASIS layout stream.
+
+positional arguments:
+  file path to a GDSII or OASIS layout file
+
+options:
+  -h, --help show this help message and exit
+  --top TOP top cell to report on when the stream has more than one (required in that case; optional otherwise)
+  --grid-cols GRID_COLS whitespace-grid column count (default: 4)
+  --grid-rows GRID_ROWS whitespace-grid row count (default: 4)
+  --max-empty-regions MAX_EMPTY_REGIONS cap on how many largest empty regions to report (default: 10)
+  --content-layers L/D[,L/D...] layer set for the top-level drawn area, utilization, tightness, dead margins, whitespace and AREA-EFF figures: comma-separated layer/datatype pairs (e.g. 68/20,69/20), so a boundary or blanket well layer covering the whole bbox no longer saturates them; the full top-cell bbox stays the measurement frame and the selection is echoed in 'content_layers' (default: every non-annotation layer; issue #9940)
+  --budget-um2 BUDGET_UM2 area budget in square micrometres; when given, reports a PASS/FAIL 'budget' block against the top cell's bbox area
+  --reference-area-um2 REFERENCE_AREA_UM2 a comparable hand-designed reference's area in square micrometres; when given, reports a 'reference' block with the ratio to the top cell's bbox area
+  --area-eff-max-dead-margin-um AREA_EFF_MAX_DEAD_MARGIN_UM AREA-EFF hard bound (issue #1086): cap in micrometres on any single edge of dead_margins_um; when given, adds an 'area_eff' block with a 'dead_margins' PASS/FAIL check
+  --area-eff-min-utilization AREA_EFF_MIN_UTILIZATION AREA-EFF calibrated bound (issue #1086): per-block- kind utilization floor (see the economy-review skill's rubric table); when given, adds an 'area_eff' block with a 'utilization' PASS/FAIL check
+  --area-eff-max-empty-region-fraction AREA_EFF_MAX_EMPTY_REGION_FRACTION AREA-EFF hard bound (issue #1086): cap on the largest single empty region's area as a fraction of the top cell's bbox area; when given, adds an 'area_eff' block with a 'largest_empty_region_fraction' PASS/FAIL check
+  --area-eff-require-bbox-tightness AREA-EFF hard bound (issue #1086): require bbox_tightness == 1.0; when given, adds an 'area_eff' block with a 'bbox_tightness' PASS/FAIL check
+  --what-if MOVES_JSON what-if floorplan estimate (issue #4661): apply instance moves and cell reshapes from MOVES_JSON to an in-memory copy and report the same figures plus a 'what_if' block (overlaps, broken contacts); writes nothing, runs no DRC, legality is never checked
+  --attribute add an 'attribution' block partitioning the top cell's bbox into direct child instance bboxes and labelled gap components (issue #4660)
+  --flatten-wrappers with --attribute, expand wrapper children (cells holding two or more instances) into leaf placements named by hierarchical path (issue #5179)
+  --device-classes add a 'device_classes' block partitioning the top cell's bbox into MOS, resistor, capacitor, tap, routing and spacing area, read off an extraction deck or a caller-supplied class map (issue #8990); needs exactly one of --deck or --device-class-map
+  --deck NAME extraction deck supplying the recognition layers for --device-classes (the names klt extract --deck takes)
+  --device-class-map FILE JSON device-class map for --device-classes, for a PDK with no curated deck: the deck's own field names (active, poly, tap, conductors, resistors[], capacitors[]) with layers as 'L/D'
+  --leases LEASES_JSON named-clearance check (issue #8991): judge each lease in LEASES_JSON ({'leases': [{name, between: [<selector>, <selector>], min_um?, max_um?}]}) against the layout and add a 'leases' block with per-lease measured_um and pass/below_min/above_max; a failing lease is a recorded verdict. A selector is <instance>.<edge>, bbox.<edge>, or ring:<layer>/<datatype>.inner.<edge> (issue #8992: an edge of the hole in the top cell's single-polygon geometry on that layer)
+  --format {text,json} output format (default: text)
+  --pnr-report REPORT_JSON place-and-route report JSON (requires --attribute): adds attribution.pnr_decomposition splitting the bbox into logical cells, physical-only cells, core whitespace, die margin and guard ring, plus overrun_ratio (issue #5181)
+  --cell-footprint add a 'cell_footprint' block: per-master abutment footprint (prBoundary, else --lef SIZE, else bbox) and a logic/sequential/buffer/clock-tree/fill/tap/endcap split (issue #5180)
+  --group-by-instance-prefix SEP group placed instances by the first SEP-delimited component of their name (implies --cell-footprint); reports 'unavailable' when the layout carries no instance names
+  --lef PATH LEF file or directory supplying MACRO SIZE for masters with no prBoundary (repeatable; first path wins); needs --cell-footprint

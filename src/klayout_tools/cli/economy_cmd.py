@@ -2,18 +2,88 @@
 
 import argparse
 
-from ..economy import EconomyError, economy_report
-from .output import emit_error, emit_success, render_table
+from ..economy import EconomyError
+from ..economy_content import parse_content_layers
+from ..economy_device_classes import check_device_class_args
+from ..economy_footprint import economy_report_with_footprint
+from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_table
+
+
+def register(parser: argparse.ArgumentParser) -> None:
+    """Add ``--pnr-report`` (issue #5181), the ``--cell-footprint`` family
+    (issue #5180) and bind the command handler."""
+    parser.add_argument(
+        "--pnr-report",
+        metavar="REPORT_JSON",
+        help=(
+            "place-and-route report JSON (requires --attribute): adds "
+            "attribution.pnr_decomposition splitting the bbox into logical "
+            "cells, physical-only cells, core whitespace, die margin and "
+            "guard ring, plus overrun_ratio (issue #5181)"
+        ),
+    )
+    parser.add_argument(
+        "--cell-footprint",
+        action="store_true",
+        dest="cell_footprint",
+        help=(
+            "add a 'cell_footprint' block: per-master abutment footprint "
+            "(prBoundary, else --lef SIZE, else bbox) and a logic/sequential/"
+            "buffer/clock-tree/fill/tap/endcap split (issue #5180)"
+        ),
+    )
+    parser.add_argument(
+        "--group-by-instance-prefix",
+        default=None,
+        dest="group_by_instance_prefix",
+        metavar="SEP",
+        help=(
+            "group placed instances by the first SEP-delimited component of "
+            "their name (implies --cell-footprint); reports 'unavailable' "
+            "when the layout carries no instance names"
+        ),
+    )
+    parser.add_argument(
+        "--lef",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help=(
+            "LEF file or directory supplying MACRO SIZE for masters with no "
+            "prBoundary (repeatable; first path wins); needs --cell-footprint"
+        ),
+    )
+    parser.set_defaults(func=run)
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.flatten_wrappers and not args.attribute:
+        return emit_error(
+            "economy",
+            "--flatten-wrappers requires --attribute",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     try:
-        report = economy_report(
+        check_device_class_args(args.deck, args.device_class_map, args.device_classes)
+        content_layers = parse_content_layers(
+            args.content_layers, "--content-layers", EconomyError
+        )
+    except EconomyError as exc:
+        return emit_error(
+            "economy",
+            str(exc),
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    try:
+        report = economy_report_with_footprint(
             args.file,
             top=args.top,
             grid_cols=args.grid_cols,
             grid_rows=args.grid_rows,
             max_empty_regions=args.max_empty_regions,
+            content_layers=content_layers,
             budget_um2=args.budget_um2,
             reference_area_um2=args.reference_area_um2,
             area_eff_max_dead_margin_um=args.area_eff_max_dead_margin_um,
@@ -23,7 +93,16 @@ def run(args: argparse.Namespace) -> int:
             ),
             area_eff_require_bbox_tightness=args.area_eff_require_bbox_tightness,
             what_if=args.what_if,
+            leases=args.leases,
             attribute=args.attribute,
+            pnr_report=args.pnr_report,
+            flatten_wrappers=args.flatten_wrappers,
+            cell_footprint=args.cell_footprint,
+            group_by_instance_prefix=args.group_by_instance_prefix,
+            lef_paths=tuple(args.lef or ()),
+            device_classes=args.device_classes,
+            deck=args.deck,
+            device_class_map=args.device_class_map,
         )
     except EconomyError as exc:
         return emit_error("economy", str(exc), args.format)
@@ -62,6 +141,22 @@ def _print_what_if(what_if: dict | None) -> None:
         )
 
 
+def _print_leases(leases: dict | None) -> None:
+    if leases is None:
+        return
+    print(f"leases: {leases['status']} ({len(leases['leases'])} lease(s))")
+    for lease in leases["leases"]:
+        bounds = ", ".join(
+            f"{key[:-3]}={lease[key]:g}"
+            for key in ("min_um", "max_um")
+            if lease[key] is not None
+        )
+        print(
+            f"  {lease['name']}: {lease['between'][0]} -> {lease['between'][1]}  "
+            f"measured={lease['measured_um']:.3f} um  [{bounds}]  {lease['status']}"
+        )
+
+
 def _print_attribution(attribution: dict | None) -> None:
     if attribution is None:
         return
@@ -72,10 +167,107 @@ def _print_attribution(attribution: dict | None) -> None:
     )
     attr_rows: list[tuple[str, ...]] = []
     for c in attribution["children"]:
-        attr_rows.append(("child", str(c["name"]), f"{c['bbox_area_um2']:.3f}"))
+        attr_rows.append(("child", str(c["name"]), f"{c['bbox_area_um2']:.3f}", "-"))
     for g in attribution["gap_components"]:
-        attr_rows.append(("gap", str(g["position"]), f"{g['area_um2']:.3f}"))
-    render_table(("kind", "name", "area_um2"), attr_rows, left_aligned={0, 1})
+        attr_rows.append(
+            (
+                "gap",
+                str(g["position"]),
+                f"{g['area_um2']:.3f}",
+                f"{g['drawn_area_um2']:.3f}",
+            )
+        )
+    render_table(
+        ("kind", "name", "area_um2", "drawn_um2"), attr_rows, left_aligned={0, 1}
+    )
+    for g in attribution["gap_components"]:
+        for comp in g["drawn_components"]:
+            print(
+                f"drawn_component: gap={g['position']} "
+                f"bbox={_fmt_bbox(comp['bbox_um'])} "
+                f"drawn={comp['drawn_area_um2']:.3f} um2 "
+                f"pieces={comp['piece_count']}"
+            )
+    pnr = attribution.get("pnr_decomposition")
+    if pnr is not None:
+        ratio = pnr["overrun_ratio"]
+        print(
+            f"pnr_decomposition: sums_to_total={pnr['sums_to_total']} "
+            f"residual={pnr['residual_um2']:.3f} um2 "
+            f"bbox={pnr['bbox_area_um2']:.3f} um2 "
+            f"overrun_ratio={'n/a' if ratio is None else f'{ratio:.3f}'}"
+        )
+        for term in (
+            "logical_cells",
+            "physical_only_cells",
+            "core_whitespace",
+            "die_margin",
+            "guard_ring",
+        ):
+            print(f"  {term}: {pnr[term]['area_um2']:.3f} um2  [{pnr[term]['source']}]")
+    print()
+
+
+def _print_device_classes(block: dict | None) -> None:
+    if block is None:
+        return
+    bbox_area = block["bbox_area_um2"]
+    print(
+        f"device_classes: source={block['source']} "
+        f"sums_to_total={block['sums_to_total']} "
+        f"residual={block['residual_um2']:.3f} um2"
+    )
+
+    def pct(area: float) -> str:
+        return f"{100.0 * area / bbox_area:.2f}" if bbox_area else "-"
+
+    rows = [(name, f"{area:.3f}", pct(area)) for name, area in block["classes"].items()]
+    rows.append(("total", f"{block['sum_um2']:.3f}", pct(block["sum_um2"])))
+    render_table(("class", "area_um2", "pct_of_bbox"), rows, left_aligned={0})
+    print()
+
+
+def _print_footprint(fp: dict | None) -> None:
+    if fp is None:
+        return
+    print(
+        f"cell_footprint: {fp['instance_count']} instance(s), "
+        f"total={fp['total_footprint_um2']:.3f} um2, "
+        f"physical_only={fp['physical_only_um2']:.3f} um2"
+    )
+    render_table(
+        ("master", "category", "source", "count", "footprint_um2"),
+        [
+            (
+                m["master"],
+                m["category"],
+                m["source"],
+                str(m["instance_count"]),
+                f"{m['footprint_um2']:.3f}",
+            )
+            for m in fp["masters"]
+        ],
+        left_aligned={0, 1, 2},
+    )
+    grouping = fp.get("grouping")
+    if grouping is None:
+        return
+    if grouping["status"] != "ok":
+        print(f"grouping: {grouping['status']} ({grouping['reason']})")
+        return
+    render_table(
+        ("group", "instances", "footprint_um2", "share_of_bbox"),
+        [
+            (
+                g["group"],
+                str(g["instance_count"]),
+                f"{g['footprint_um2']:.3f}",
+                "-" if g["share_of_bbox"] is None else f"{g['share_of_bbox']:.4f}",
+            )
+            for g in grouping["groups"]
+        ],
+        left_aligned={0},
+    )
     print()
 
 
@@ -89,6 +281,8 @@ def _print_text(report: dict) -> None:
         f"  ({report['bbox_area_um2']:.3f} um2 / {report['bbox_area_mm2']:.6f} mm2)"
     )
     print(f"aspect_ratio: {report['aspect_ratio']}")
+    content = report["content_layers"]
+    print(f"content_layers: {content['source']} {', '.join(content['layers'])}")
     print(f"utilization: {report['utilization']:.4f}")
     print(f"bbox_tightness: {report['bbox_tightness']:.4f}")
     m = report["dead_margins_um"]
@@ -126,6 +320,8 @@ def _print_text(report: dict) -> None:
             f"budget={budget['budget_um2']:.3f} um2, "
             f"margin={budget['margin_um2']:.3f} um2)"
         )
+
+    _print_leases(report.get("leases"))
 
     reference = report.get("reference")
     if reference is not None:
@@ -165,6 +361,8 @@ def _print_text(report: dict) -> None:
 
     _print_what_if(report.get("what_if"))
     _print_attribution(report.get("attribution"))
+    _print_device_classes(report.get("device_classes"))
+    _print_footprint(report.get("cell_footprint"))
 
     cells = report["cells"]
     if not cells:

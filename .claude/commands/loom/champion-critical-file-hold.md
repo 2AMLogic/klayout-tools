@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Champion: Critical-File Durable Hold (#6879, #9016)
 
 A sub-step of [`champion-pr-merge.md`](champion-pr-merge.md) → "Safety Criteria"
@@ -10,7 +13,7 @@ episode. It owns one label (`loom:blocked` + a reason-only park record,
 Rationale: `.loom/docs/critical-file-hold.md`.
 ## The rules
 
-- A critical-file FAIL is a **one-way terminal state**, so it gets a durable
+- A critical-file FAIL (one the protected-merge safeguards, below, did not admit) is a **one-way terminal state**, so it gets a durable
   `loom:blocked` hold on the `merge-risk` criterion's pattern — **never** the "Transient
   failures" template, nor the `merge-risk` criterion's sticky-hold machinery (#4742).
 - A FAIL skips Steps 2-3 for this PR **in every state, `released` included** —
@@ -24,6 +27,30 @@ Rationale: `.loom/docs/critical-file-hold.md`.
   through the Doctor round-trip).
 - The release is scoped to a **diff, not a commit id** (#9416): this verdict is a
   pure function of the file list, so the operator decided about that change.
+
+## Protected-merge safeguards (#16712)
+
+Operator ruling 2026-12-03 (#16708): a critical-file FAIL is no longer terminal by default.
+Before the check-loop can FAIL a hit, it asks `protected_merge_admits_critical`
+([`champion-protected-merge.md`](champion-protected-merge.md)). When the change is additive
+or cleanly revertible (`loom-daemon forge revert-safety`), widens no credential, App or token
+grant (`loom-daemon forge grant-widening`), has all required CI green and two Judge approvals
+from different runtimes on the pinned head, and the post-merge revert watch is registered,
+this tick receives `$CRITICAL_FILES_RESULT="PASS"`: an open episode closes through the
+ordinary PASS row, so a PR held before this rule is released the first tick its evidence is
+complete. Otherwise the FAIL and this machine apply as below, and the hold notice carries a
+`<!-- champion:protected-merge state=operator|waiting head=<sha> -->` line naming why:
+`operator` is the one human class (a grant widening), `waiting` clears on its own once the
+evidence exists. The operator's release below still works for either.
+
+## Repo-declared critical paths (#13542)
+
+A repo may add its own critical paths in `.loom/config.json` → `champion.extraCriticalPaths`
+(bash globs on the full path, matched against `filename` and `previous_filename`). A hit
+fails `critical-files` on any edit and enters this machine like a built-in hit; the hold
+comment names the matched glob. It is checked before `standing_auth_eval`, so no
+standing-authorization class or carve-out can waive it, and it never joins the kept set:
+the human release below is the only release.
 
 ## A covering standing authorization means no hold (#12528)
 
@@ -43,6 +70,12 @@ migrations) is never satisfiable by a class, with one exception (#13102): an opt
 `loom-daemon forge additive-migrations <pr>` clears (only newly added `.sql` files holding
 `CREATE TABLE/INDEX IF NOT EXISTS`, `ALTER TABLE … ADD COLUMN` or `INSERT OR IGNORE INTO … SELECT`);
 any other statement, an edited or deleted migration, or a failed read keeps the hold.
+
+A second opt-in class key, `"lockedDepsOnly": true` (2am#6942, operator ruling 2026-11-07), lets a
+class cover a `Cargo.toml` hit for a PR that `loom-daemon forge locked-deps-only <pr>` clears: a new
+workspace crate whose dependencies are all already in `Cargo.lock`. A new registry or git package,
+a version bump, a `git =`/`registry =`/`build =`/`links =`/`[patch]`/`[replace]` line, an out-of-repo
+`path =`, or a manifest change with no `Cargo.lock` change keeps the hold. It does not touch the kept set.
 
 A `"criticalFilesOnly": true` class (#12648) passes `critical-files` the same way, but is
 matched against the critical-file hits alone (the files `critical-files` flags, and each
@@ -80,7 +113,8 @@ matching row wins:
 | State | Action on FAIL |
 |---|---|
 | `released`, recorded head == current head | nothing at all: no label, no comment |
-| either, label present (a human put it back) | hold stands, silently — except that a changed standing-authorization digest is recorded once (#12933) |
+| either, label present AND the latest marker records the current head (a repeat tick) | hold stands, silently — except that a changed standing-authorization digest is recorded once (#12933) |
+| either, label present but the latest marker records an older head, or none (#14833) | re-hold at the current head: a fresh hold notice records `champion:hold-state head=<current>`; the label stays. No equivalence carry — the label's presence is the operator's standing decision, and the marker must name the head `--release-hold` reads |
 | `held`, label absent, recorded head == current head | **respect the release**: acknowledge once, do **not** re-add the label |
 | `none` | fresh hold: notice + `loom:blocked` |
 | either, head moved but the PR's own change provably did not (#9416), or only the operator's `release-scope:` paths changed (#13114) | **respect, re-recorded at the new head** with the equivalence kind |
@@ -89,8 +123,9 @@ matching row wins:
 The #9416 row: `loom-daemon forge verdict-equivalent <pr> <recorded> <head>`
 (Judge's staleness verb; never re-derive it here) proves from the repository
 that the change survived the move (`tree`, `clean-merge`,
-`rebase-patch-identical`). An unreadable forge compare is retried (2×) and, if it
-stays unreadable, re-arms with `equivalence=unread` in the notice and in the
+`rebase-patch-identical`). An unreadable forge compare is retried (2×), then compared from local git
+(#13359: equal non-empty merge-base-relative patches keep the release); only if
+both reads fail does it re-arm, naming each failed read, with `equivalence=unread` in the notice and in the
 `hold.transition` trigger. **Requested-change carry (#13114)**: a trusted human
 (never a bot or Champion) comment posted after the hold may carry one
 `release-scope: <path> [<path>...]` line; the tick passes those paths as
@@ -144,7 +179,7 @@ CF_SCOPE=$(jq -r --arg h "$HOLD_MARKER" --arg r "$RELEASED_MARKER" '
   | [$c[($i + 1):][]
      | select((.author.login | test("\\[bot\\]$") | not) and (.body | test("^<!-- champion:|Automated by [A-Za-z]+ role") | not))
      | .body | split("\n")[] | capture("^release-scope:[ \\t]+(?<p>.+)$").p][-1] // ""
-  | split(" ")[] | select(test("^[A-Za-z0-9._/@+-]+$"))' <<<"$CF_JSON" 2>/dev/null | head -50 | paste -sd' ')
+  | split(" ")[] | select(test("^[A-Za-z0-9._/@+-]+$"))' <<<"$CF_JSON" 2>/dev/null | head -50 | paste -sd' ' -)   # explicit `-`: BSD paste (macOS) has no implicit stdin
 
 # Head moved; did the PR's change? Sets CF_EQUIV_KIND (empty => re-arm), CF_EQUIV_WHY,
 # CF_EQUIV_CAUSE (`unread`: the forge compare never answered, #13114; `base-unread`: the PR base branch was unreadable, #13149).
@@ -176,12 +211,18 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
   CF_EQUIV_KIND=""
   if [ "$CF_STATE" = released ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
     CF_ACTION=none          # released at this head, already acknowledged
-  elif [ "$HOLD_LABEL_NOW" = true ] && [ "$CF_STATE" != none ]; then
-    CF_ACTION=stands        # label back on: a human re-asserted the hold
+  elif [ "$HOLD_LABEL_NOW" = true ] && [ "$CF_STATE" != none ] && [ -n "$STATE_HEAD" ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
+    CF_ACTION=stands        # label on AND the latest marker is at this head: a repeat tick
   elif [ "$CF_STATE" = held ] && [ -n "$STATE_HEAD" ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
     CF_ACTION=respect
   elif [ "$CF_STATE" = none ]; then
     CF_ACTION=hold          # fresh episode
+  elif [ "$HOLD_LABEL_NOW" = true ]; then
+    CF_ACTION=hold          # label on but the marker is at an OLDER head (or legacy): this
+                            # FAIL re-holds the PR at a NEW head (#14833) — a fresh notice
+                            # records it, or `--release-hold` reads the stale head and refuses
+                            # a valid release. No equivalence carry: the label's presence is
+                            # the operator's standing decision (row order above).
   elif cf_change_unmoved; then
     CF_ACTION=respect       # head moved, the PR's own change did not (#9416)
   else
@@ -200,6 +241,9 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       ;;
     defer) echo "#$PR_NUMBER: untrusted markers, no release honored (#10875)" ;;
     stands)
+      if [ "$CF_TRUST" = ok ]; then
+        protected_merge_record_hold "$PR_NUMBER" critical-file "$HEAD_SHA" "${CRITERION3_PROTECTED_RESULT:-}" "$CF_JSON"
+      fi
       # Idempotent; this and hold|rearm alone assert the hold.
       echo "Critical-file hold already posted for #$PR_NUMBER — hold stands, no comment"
       # #12933: the daemon drew this hold because the standing-authorization
@@ -229,6 +273,27 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       [ -n "${CRITERION3_SUSPECT_LINE:-}" ] &&
         CF_SUSPECT_NOTE="
 - **Matched suspect line** (in \`[${CRITERION3_SUSPECT_SECTION:-?}]\`): \`${CRITERION3_SUSPECT_LINE}\`"
+      # #13296: a forge read failure holds too; show its HTTP status/message, not just "could not read".
+      [ -n "${CRITERION3_SUSPECT_ERROR:-}" ] &&
+        CF_SUSPECT_NOTE="${CF_SUSPECT_NOTE}
+- **Suspect-line check error**: \`${CRITERION3_SUSPECT_ERROR}\`"
+      # #13542: a repo-declared path (`champion.extraCriticalPaths`) held it: name the glob. Such a
+      # hold is never waivable by a class; only the operator's release applies. Empty otherwise.
+      CF_DECLARED_NOTE=""
+      [ -n "${CRITERION3_DECLARED_PATH:-}" ] &&
+        CF_DECLARED_NOTE="
+- **Declared critical path** (\`champion.extraCriticalPaths\`): \`${CRITERION3_DECLARED_FILE}\` matches \`${CRITERION3_DECLARED_PATH}\`"
+      # #16712: the protected-merge safeguards did not admit this PR. Say whether it waits for
+      # the operator (a grant widening) or for evidence; the marker lets the census tell them apart.
+      CF_PROTECTED_NOTE=""
+      case "${CRITERION3_PROTECTED_RESULT:-}" in
+        OPERATOR) CF_PROTECTED_NOTE="
+<!-- champion:protected-merge state=operator head=$HEAD_SHA -->
+- **Permission increase (human approval, #16712)**: ${PROTECTED_MERGE_WHY}" ;;
+        WAIT) CF_PROTECTED_NOTE="
+<!-- champion:protected-merge state=waiting head=$HEAD_SHA -->
+- **Awaiting automatic safeguards (#16712)**: ${PROTECTED_MERGE_WHY}. $(case "$PROTECTED_MERGE_WHY" in "reversal not established"*) printf 'This waits for rework or evidence: Champion re-checks every tick, but a reversal that is not established does not resolve by itself.' ;; *) printf 'No operator action is needed; Champion re-checks every tick and the hold clears once the evidence exists.' ;; esac)" ;;
+      esac
       CF_WF_NOTE=""   # #10539
       gh pr diff "$PR_NUMBER" --name-only 2>/dev/null | grep -q '^\.github/workflows/' &&
         CF_WF_NOTE="
@@ -244,14 +309,15 @@ Merging workflow files needs the \`workflow\` token scope: \`gh auth refresh -h 
 
 ${CF_REARM_NOTE}This PR modifies a critical file and cannot be automatically merged:
 
-- **Critical File Exclusion Check**: <FILE_PATH> matches critical-file pattern \`<PATTERN>\`${CF_SUSPECT_NOTE}
+- **Critical File Exclusion Check**: <FILE_PATH> matches critical-file pattern \`<PATTERN>\`${CF_SUSPECT_NOTE}${CF_DECLARED_NOTE}${CF_PROTECTED_NOTE}
 
-**Next steps** — to merge it yourself, two commands, in either order, no race:
+**Next steps** — to merge it yourself, one audited command (#13517):
 
 \`\`\`bash
-gh pr edit $PR_NUMBER --remove-label \"loom:blocked\"
-./.loom/scripts/merge-pr.sh $PR_NUMBER
+./.loom/scripts/merge-pr.sh $PR_NUMBER --release-hold
 \`\`\`
+
+It refuses if the head moved since this hold or the Judge approval, and records who released it.
 
 On a merge-queue repo, skip \`merge-pr.sh\`: after your release Champion hands the PR to the queue itself (#13321).
 

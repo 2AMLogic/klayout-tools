@@ -37,6 +37,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers.tool_probes import HAVE_NGSPICE
+
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -45,13 +47,6 @@ import design_agent_benchmark as dab  # noqa: E402
 REPO_ROOT = Path(__file__).parent.parent
 TASKS_DIR = REPO_ROOT / "benchmarks" / "design-agent" / "tasks"
 SCHEMA_PATH = REPO_ROOT / "benchmarks" / "design-agent" / "schema" / "task.schema.json"
-
-#: `KLT_SKIP_NGSPICE_TESTS=1` (local-only, set by `npm run check:ci` -- never
-#: by CI) opts a host with ngspice installed out of this slow tier too; see
-#: `tests/test_extract.py`'s `HAVE_NGSPICE` for the full rationale (issue #1651).
-HAVE_NGSPICE = shutil.which("ngspice") is not None and (
-    os.environ.get("KLT_SKIP_NGSPICE_TESTS") != "1"
-)
 
 
 def _have_sky130_ngspice_pdk() -> bool:
@@ -69,7 +64,7 @@ def _have_sky130_ngspice_pdk() -> bool:
         from klayout_tools.pdk import find_pdk
 
         resolution = find_pdk(variant="sky130A")
-    except Exception:  # noqa: BLE001 -- any resolution failure means "no"
+    except Exception:  # -- any resolution failure means "no"
         return False
     variant_dir = Path(resolution["root"]) / resolution["variant"]
     return (variant_dir / "libs.tech" / "ngspice" / "sky130.lib.spice").is_file()
@@ -1936,7 +1931,7 @@ def _write_reference_cache_fixture(
     shipped task's own ``reference/<id>/`` directory uses, and return the
     task dict `check_reference_solutions`/`run_attempt` expect. Uses a
     plain ``{"lib": "models.lib"}`` (no ``pdk``/``pdk_root`` key) so
-    `_resolve_models_lib` resolves it as a local file, never touching the
+    `resolve_models_lib` resolves it as a local file, never touching the
     real PDK discovery path -- these tests must not depend on a PDK being
     installed."""
     ref_dir = repo_root / "ref"

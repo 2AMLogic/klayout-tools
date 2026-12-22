@@ -5,8 +5,8 @@ Version 1 adds ``schema_version``, ``known``, ``checked`` identities and
 ``skipped``/``inapplicable``/``unknown`` identity/reason records to a producer's
 existing ``coverage`` fields. ``nothing_checked`` remains available, but
 requires *known* zero checked work: unknown execution is not proof of zero
-or complete execution. Skips describe requested work; inapplicable records
-never count as skipped requests. All identities are unique within a block.
+or complete execution. Skipped and inapplicable records may carry a count.
+All identities are unique within a block.
 
 ``coverage_state`` validates the versioned contract before classifying it.
 It reports full/partial/zero/unknown/malformed or legacy. Optional Verilator
@@ -24,25 +24,33 @@ migration contract the six per-path adapters build against are documented in
 ``docs/coverage-contract.md``.
 
 The JSON Schema is ``docs/schemas/coverage.schema.json``. Cross-list identity
-uniqueness is additionally enforced here. This module imports no producer or
-consumer; the contract can be shared without changing verb boundaries.
+uniqueness is additionally enforced by the block layer. This module imports no
+producer or consumer; the contract can be shared without changing verb
+boundaries.
+
+The Phase 1 block layer -- the v1 schema constants, :func:`work_id`,
+:func:`build_nothing_checked`, :func:`build_check_coverage`,
+:func:`coverage_validation_error` and :func:`coverage_state`` -- lives in
+:mod:`klayout_tools.coverage_work` (issues #5343 and #8802) and is
+re-exported here, so every public name on ``klayout_tools.coverage`` is
+unchanged. This module keeps the reason-code catalog
+(:data:`NOTHING_CHECKED_REASONS`) and the Phase 2 rollup decision table with
+its consumer helpers.
 """
 
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
-COVERAGE_SCHEMA_VERSION = 1
-REASON_NO_RELEVANT_CHECKS = "no_relevant_checks"
-
-
-def work_id(domain: str, *parts: str | int) -> str:
-    """Stable, unambiguous identities even when user names contain separators."""
-    return domain + ":" + json.dumps(parts, separators=(",", ":"), ensure_ascii=True)
-
+from .coverage_work import COVERAGE_SCHEMA_VERSION as COVERAGE_SCHEMA_VERSION
+from .coverage_work import REASON_NO_RELEVANT_CHECKS as REASON_NO_RELEVANT_CHECKS
+from .coverage_work import CoverageWorkRecord as CoverageWorkRecord
+from .coverage_work import build_check_coverage as build_check_coverage
+from .coverage_work import build_nothing_checked as build_nothing_checked
+from .coverage_work import coverage_state as coverage_state
+from .coverage_work import coverage_validation_error as coverage_validation_error
+from .coverage_work import work_id as work_id
 
 #: The reason codes :data:`NOTHING_CHECKED_REASONS` documents, as module
 #: constants so producers never spell one wrong and consumers can match on
@@ -99,156 +107,6 @@ NOTHING_CHECKED_REASONS: dict[str, str] = {
         "no schematic-vs-extracted delta row was produced, so nothing was compared"
     ),
 }
-
-
-def build_nothing_checked(reasons: list[str]) -> dict[str, Any]:
-    """The two convention keys, derived from ``reasons``.
-
-    ``nothing_checked`` is exactly "at least one reason applies", so a
-    producer can never emit the incoherent ``{"nothing_checked": true,
-    "nothing_checked_reasons": []}`` (or its inverse) by hand. ``reasons`` is
-    copied and left in the caller's order -- the codes are declared per verb
-    and their order is the verb's own narrative, not something to re-sort.
-    """
-    return {
-        "nothing_checked": bool(reasons),
-        "nothing_checked_reasons": list(reasons),
-    }
-
-
-def _identity_list_error(value: Any, *, records: bool) -> str | None:
-    if not isinstance(value, list):
-        return "work must be an array"
-    identities = []
-    for item in value:
-        if records:
-            if not isinstance(item, dict) or set(item) != {"id", "reason"}:
-                return "work records require id and reason"
-            reason = item["reason"]
-            if not isinstance(reason, str) or not re.fullmatch(
-                r"[a-z][a-z0-9_]*", reason
-            ):
-                return "work reason must be a nonempty stable code"
-            item = item["id"]
-        if not isinstance(item, str) or not item.strip():
-            return "work identity must be a nonempty string"
-        identities.append(item)
-    if len(set(identities)) != len(identities):
-        return "work identities must be unique"
-    return None
-
-
-def _work_lists_error(block: dict[str, Any]) -> str | None:
-    identities = []
-    for field in ("checked", "skipped", "inapplicable", "unknown"):
-        error = _identity_list_error(block.get(field), records=field != "checked")
-        if error:
-            return f"{field}: {error}"
-        identities.extend(
-            block[field] if field == "checked" else [r["id"] for r in block[field]]
-        )
-    if len(set(identities)) != len(identities):
-        return "work identity occurs in more than one coverage category"
-    return None
-
-
-def coverage_validation_error(block: Any) -> str | None:
-    """Validate a common v1 block, including consistency of derived fields."""
-    if not isinstance(block, dict):
-        return "coverage must be an object"
-    version = block.get("schema_version")
-    if type(version) is not int or version != COVERAGE_SCHEMA_VERSION:
-        return "unsupported or missing coverage.schema_version"
-    if type(block.get("known")) is not bool:
-        return "coverage.known must be a boolean"
-    error = _work_lists_error(block)
-    if error:
-        return error
-    return _coverage_consistency_error(block)
-
-
-def _coverage_consistency_error(block: dict[str, Any]) -> str | None:
-    if block["known"] != (not block["unknown"]):
-        return "known contradicts unknown work"
-    zero = block["known"] and not block["checked"]
-    if type(block.get("nothing_checked")) is not bool:
-        return "nothing_checked must be a boolean"
-    if block["nothing_checked"] != zero:
-        return "nothing_checked contradicts checked/unknown work"
-    reasons = block.get("nothing_checked_reasons")
-    error = _identity_list_error(reasons, records=False)
-    if error:
-        return f"nothing_checked_reasons: {error}"
-    if any(not re.fullmatch(r"[a-z][a-z0-9_]*", reason) for reason in reasons):
-        return "nothing_checked_reasons must be stable reason codes"
-    if bool(reasons) != zero:
-        return "nothing_checked_reasons contradicts nothing_checked"
-    return None
-
-
-def build_check_coverage(
-    *,
-    checked: list[str],
-    skipped: list[dict[str, str]] | None = None,
-    inapplicable: list[dict[str, str]] | None = None,
-    unknown: list[dict[str, str]] | None = None,
-    nothing_checked_reasons: list[str] | None = None,
-) -> dict[str, Any]:
-    """Build one deterministic common block without aliasing producer data."""
-    block: dict[str, Any] = {
-        "schema_version": COVERAGE_SCHEMA_VERSION,
-        "known": not bool(unknown),
-        "checked": sorted(checked),
-    }
-    for key, values in (
-        ("skipped", skipped),
-        ("inapplicable", inapplicable),
-        ("unknown", unknown),
-    ):
-        block[key] = sorted((dict(r) for r in values or []), key=lambda r: r["id"])
-    zero = block["known"] and not checked
-    reasons = nothing_checked_reasons or sorted(
-        {r["reason"] for r in (skipped or []) + (inapplicable or [])}
-    )
-    block.update(
-        build_nothing_checked((reasons or [REASON_NO_RELEVANT_CHECKS]) if zero else [])
-    )
-    error = coverage_validation_error(block)
-    if error:
-        raise ValueError(f"invalid coverage: {error}")
-    return block
-
-
-def coverage_state(envelope: dict[str, Any]) -> str:
-    """Classify validated checked-work coverage; never infer legacy fullness."""
-    block = envelope.get("coverage")
-    legacy = (
-        "unknown"
-        if envelope.get("engine") == "klayout"
-        and isinstance(envelope.get("violations"), list)
-        else "legacy"
-    )
-    if block is None:
-        return legacy
-    if not isinstance(block, dict):
-        return "malformed"
-    fields = {
-        "schema_version",
-        "known",
-        "checked",
-        "skipped",
-        "inapplicable",
-        "unknown",
-    }
-    if not fields.intersection(block):
-        return "zero" if block.get("nothing_checked") is True else legacy
-    if coverage_validation_error(block):
-        return "malformed"
-    if not block["known"]:
-        return "unknown"
-    if block["nothing_checked"]:
-        return "zero"
-    return "partial" if block["skipped"] else "full"
 
 
 #: The eight rows of the common rollup decision table (issue #2109). The six
@@ -471,19 +329,18 @@ def rollup_status(
     }[rollup.result]
 
 
-def coverage_skipped_work(envelope: dict[str, Any]) -> list[dict[str, str]]:
+def coverage_skipped_work(envelope: dict[str, Any]) -> list[CoverageWorkRecord]:
     """The requested work a :data:`RESULT_PARTIAL` envelope did not check.
 
     ``[]`` for every other row, including a legacy envelope whose own
     verb-specific fields describe a gap (`klt drc`'s ``rules_skipped``, say):
-    those are not the versioned, identity-bearing records this contract
-    defines, and re-reading them here would relabel legacy data as a common
-    partial claim. Records are returned as copies, in the producer's own
-    sorted order, so a consumer can quote them without aliasing the source.
+    legacy fields do not establish partial coverage. Records are copied in
+    producer order so a consumer can quote them without editing the source.
     """
     if coverage_state(envelope) != RESULT_PARTIAL:
         return []
-    return [dict(record) for record in envelope["coverage"]["skipped"]]
+    records: list[CoverageWorkRecord] = envelope["coverage"]["skipped"]
+    return [record.copy() for record in records]
 
 
 def coverage_nothing_checked(envelope: dict[str, Any]) -> bool:

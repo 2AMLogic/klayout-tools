@@ -3,8 +3,7 @@
 # mode "next steps" recipe can never stage a credential path, whatever that
 # path is called (#7818, #8005, #9141).
 #
-# Split out of test-resync-installed.sh (which is frozen by the file-size
-# ratchet, .loom/docs/file-size-policy.md) rather than grown in place -- see
+# Split out of test-resync-installed.sh rather than grown in place -- see
 # that file's own header for the full fixture-based test catalog this one
 # does not duplicate.
 #
@@ -103,11 +102,11 @@ fi
 # than piping `grep -A1` into `grep -qF`: a pipe into an early-exit consumer
 # under `pipefail` can SIGPIPE the producer and report a spurious failure
 # (scripts/check-pipefail-early-exit.sh, #7790).
-ADD_LINE_CTX="$(grep -A1 "git add" <<< "$OUT")"
-if grep -q "git add -- " <<< "$ADD_LINE_CTX"; then
+ADD_LINE_CTX="$(grep -A1 "git --literal-pathspecs add" <<< "$OUT")"
+if grep -q "git --literal-pathspecs add -- " <<< "$ADD_LINE_CTX"; then
     pass "(#9141) the next-steps recipe stages an explicit path list (sanity: this suite would be vacuous otherwise)"
 else
-    fail "(#9141) no 'git add -- <paths>' suggestion found at all — test fixture/assumptions are stale (out=$OUT)"
+    fail "(#9141) no 'git --literal-pathspecs add -- <paths>' suggestion found at all — test fixture/assumptions are stale (out=$OUT)"
 fi
 # The two shapes #9141 retired. `-A` stages everything not excluded; a `:!`
 # pathspec is the exclusion list that made that "safe" only for predicted
@@ -143,17 +142,10 @@ echo "Test group 2: the emitted recipe, actually run, stages no credential path 
 # at the end of a pipeline can SIGPIPE its producer under `pipefail`
 # (scripts/check-pipefail-early-exit.sh, #7790).
 #
-# In --output mode the script prints the allowlist TWICE -- once in
-# suggest_commit_if_resync_only_dirt()'s one-liner (`cd <dir> && git add -- …
-# && git commit …`) and once in print_output_mode_next_steps()' step list.
-# Both are built from the same RESYNC_DIRT_PATHS array, so either is a valid
-# sample; this takes the first. Everything from the first ` && ` on is dropped
-# so only the `git add` runs: the chained `git commit` would consume the index
-# and leave `git diff --cached` empty, making every check below vacuous for a
-# reason that has nothing to do with what was staged.
+# Take just the standalone add step so the subsequent commit cannot consume
+# the index before the assertions below inspect it.
 ADD_LINE_PLAIN="$(sed -e $'s/\033\\[[0-9;]*m//g' <<< "$ADD_LINE_CTX")"
-ADD_CMD="$(grep -m1 -o "git add -- .*" <<< "$ADD_LINE_PLAIN")"
-ADD_CMD="${ADD_CMD%% && *}"
+ADD_CMD="$(grep -m1 -o "git --literal-pathspecs add -- .*" <<< "$ADD_LINE_PLAIN")"
 if [[ -n "$ADD_CMD" ]]; then
     pass "(#9141) the emitted git add command was extracted verbatim from the script's own output: $ADD_CMD"
 else
@@ -191,7 +183,7 @@ done
 # then the only thing that can keep a credential out of the index.
 #
 # Stripped rather than deleted, deliberately. `.gitignore` is itself a resync
-# surface (#9345), so the run's allowlist NAMES it -- and `git add -- <paths>`
+# surface (#9345), so the run's allowlist NAMES it -- and `git --literal-pathspecs add -- <paths>`
 # fails the whole invocation if any named path is absent, which would stage
 # nothing and make every check below vacuous. A present-but-stale block is
 # also the more faithful model of the hosts #7818 documents: the file exists,

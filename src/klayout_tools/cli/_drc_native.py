@@ -1,0 +1,185 @@
+"""Native-engine deck resolution for ``klt drc`` (issue #4002).
+
+Split out of :mod:`klayout_tools.cli.drc_cmd` to keep that module under its
+per-file size ceiling.
+"""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+from .. import pdk
+from .._drc_gf180_3lm import configure_prelude
+from ..drc import DrcError
+from ..pdk_native_drc import native_drc_main_script, native_drc_sibling_deck
+from ._parsing import parse_deck_options
+
+#: Sibling decks a ``--deck-var`` opts into (issue #9294), keyed by the
+#: resolved PDK variant. sky130A's variant-named ``sky130A.lydrc`` sets its
+#: section switches as Ruby constants (``FEOL = false``), so a ``feol`` ``-rd``
+#: global reaches a deck that never reads it and the MiM ``capm.*`` rules,
+#: which sit in the FEOL section, cannot run through it. The sibling
+#: ``sky130A_mr.drc`` reads ``$feol``/``$beol``/``$offgrid`` but defaults each
+#: to false, so ``deck_vars_defaulted`` names the sections the default deck
+#: keeps on and an opt-in run supplies unless the caller set them. Never
+#: selected on its own: the two decks differ in rule inventory and
+#: implementation.
+_OPT_IN_SIBLINGS: dict[str, dict[str, Any]] = {
+    "sky130A": {
+        "global": "feol",
+        "sibling": "sky130A_mr.drc",
+        "deck_vars_defaulted": {"beol": "true", "offgrid": "true"},
+    },
+}
+
+#: Values that leave an opt-in global off -- the sibling's own
+#: ``$feol == "0" || $feol == "false"`` test, matched without regard to case.
+_OFF_VALUES = ("0", "false")
+
+
+def _family_variant(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """``(variant, error)``: the PDK variant constrained to ``--deck``'s family
+    (issue #5211). ``error`` carries the :class:`pdk.PdkNotFoundError` message
+    when no install of the deck's family exists (or ``--pdk`` is another
+    family); a deck-less or unknown-family request is unconstrained."""
+    deck_name = getattr(args, "deck", None)
+    if not deck_name:
+        return args.pdk, None
+    try:
+        info = pdk.find_pdk_for_deck(deck_name, variant=args.pdk, root=args.pdk_root)
+    except pdk.PdkNotFoundError as exc:
+        return None, str(exc)
+    return info.get("variant", args.pdk), None
+
+
+def native_family_error(args: argparse.Namespace) -> str | None:
+    """Why the native engine cannot run for ``--deck`` (issue #5211), or
+    ``None``. ``--deck-file`` bypasses the constraint."""
+    if args.deck_file is not None:
+        return None
+    return _family_variant(args)[1]
+
+
+def no_deck_message(args: argparse.Namespace) -> str:
+    """The ``DrcError`` text for ``--engine klayout`` finding no deck script."""
+    family_error = native_family_error(args)
+    if family_error is not None:
+        return f"no PDK-native klayout DRC deck: {family_error}"
+    return (
+        "no PDK-native klayout DRC deck script found for this PDK "
+        "variant -- pass --deck-file to point at one directly (see "
+        "docs/cli/drc.md, 'Engine' -> 'klayout')"
+    )
+
+
+def _opt_in_sibling(
+    variant: str | None, root: str | None, deck_vars: dict[str, str]
+) -> tuple[str, dict[str, str]] | None:
+    """``(sibling_deck_file, effective_deck_vars)`` for the sibling deck a
+    truthy ``--deck-var`` opts into (issue #9294), or ``None`` to keep the
+    default resolution. The effective globals are the entry's defaults with
+    the caller's own globals merged over them, so an explicit value wins.
+
+    ``variant``/``root`` resolve exactly as they do for the variant-named
+    deck, so the opt-in keys on the variant that deck comes from: a variant
+    with no entry, or the global unset or explicitly off, changes nothing.
+    Raises :class:`DrcError` when the opt-in is requested and the resolved
+    install ships no readable sibling.
+    """
+    if not deck_vars:
+        return None
+    info = pdk.find_pdk(variant=variant, root=root)
+    entry = _OPT_IN_SIBLINGS.get(info["variant"])
+    if entry is None:
+        return None
+    requested = deck_vars.get(entry["global"])
+    if requested is None or requested.lower() in _OFF_VALUES:
+        return None
+    sibling = native_drc_sibling_deck(
+        entry["sibling"], variant=info["variant"], root=root
+    )
+    if sibling is None:
+        raise DrcError(
+            f"--deck-var {entry['global']}={requested} selects the PDK-native "
+            f"deck {entry['sibling']!r} for {info['variant']}, but the resolved "
+            f"install ({info['root']}) ships no readable {entry['sibling']} in "
+            "its KLayout DRC deck directory. Pass --deck-file <path> to point "
+            "at a deck directly (see docs/cli/drc.md, 'Engine' -> 'klayout')"
+        )
+    return sibling, {**entry["deck_vars_defaulted"], **deck_vars}
+
+
+def resolve_native_deck(
+    args: argparse.Namespace,
+) -> tuple[str | None, dict[str, str], str | None, dict | None]:
+    """Resolve ``(deck_file, deck_vars, min_klayout_version, native_deck)``
+    for the native engine (issue #4002).
+
+    ``--deck-file`` wins untouched. Otherwise an opt-in ``--deck-var`` (issue
+    #9294, :data:`_OPT_IN_SIBLINGS`) selects the PDK's sibling deck with its
+    defaulted sections merged under the caller's globals. Otherwise the
+    variant-named deck (:func:`pdk.drc_deck_file`, unchanged for
+    sky130/IHP) is tried, then the PDK's family main script (gf180mcu), whose
+    default ``variant`` global and version floor apply unless the caller set
+    them (``--deck-var`` and ``--min-klayout-version`` override).
+    ``native_deck`` is the additive report block, ``None`` when the family
+    script was not used.
+
+    Repeatable ``--deck-var NAME=VALUE`` (issue #1302) becomes the
+    ``deck_vars`` mapping the engine threads through as extra ``-rd`` script
+    globals. It is parsed by the shared
+    :func:`._parsing.parse_deck_options` (issue #6738), so ``klt drc``,
+    ``klt lvs`` and ``klt extract`` accept one spelling and raise
+    :class:`DrcError` (a clean exit 1) for a malformed entry. Only the
+    klayout engine reaches this resolver, so under ``--engine curated`` the
+    flag is ignored, not rejected -- the treatment ``--deck-file`` and
+    ``--timeout-s`` get too.
+    """
+    deck_vars = parse_deck_options(args.deck_var, DrcError, flag="--deck-var") or {}
+    min_version = args.min_klayout_version
+    if args.deck_file is not None:
+        return args.deck_file, deck_vars, min_version, None
+    variant, error = _family_variant(args)
+    if error is not None:
+        return None, deck_vars, min_version, None
+    sibling = _opt_in_sibling(variant, args.pdk_root, deck_vars)
+    if sibling is not None:
+        sibling_file, sibling_vars = sibling
+        return sibling_file, sibling_vars, min_version, None
+    deck_file = pdk.drc_deck_file(variant=variant, root=args.pdk_root)
+    if deck_file is not None:
+        return deck_file, deck_vars, min_version, None
+    found = native_drc_main_script(variant=variant, root=args.pdk_root)
+    if found is None:
+        return None, deck_vars, min_version, None
+    defaulted = {k: v for k, v in found["deck_vars"].items() if k not in deck_vars}
+    deck_vars = {**defaulted, **deck_vars}
+    floor_defaulted = min_version is None
+    if floor_defaulted:
+        min_version = found["min_klayout_version"]
+    native = {
+        "kind": found["kind"],
+        "variant": found["variant"],
+        "deck_file": found["deck_file"],
+        "deck_vars_defaulted": defaulted,
+        "min_klayout_version": min_version,
+        "min_klayout_version_defaulted": floor_defaulted,
+    }
+    configure_prelude(native, deck_vars)
+    return found["deck_file"], deck_vars, min_version, native
+
+
+def attach_native_deck(result: dict, native: dict | None) -> dict:
+    """Add the additive ``native_deck`` report block when one was resolved.
+
+    Its ``deck_file`` is the ``$PDK_ROOT/<relative>`` token the native report
+    itself recorded (issue #8493) whenever that report ran, so an
+    ``--engine both`` envelope and its ``reports.native`` side agree."""
+    if native is not None and isinstance(result, dict):
+        side = (result.get("reports") or {}).get("native") or {}
+        run = side.get("native_deck") if isinstance(side, dict) else None
+        if isinstance(run, dict) and "deck_file" in run:
+            native = {**native, "deck_file": run["deck_file"]}
+        result["native_deck"] = {**native, **result.get("native_deck", {})}
+    return result

@@ -8,6 +8,30 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_base import (
+    _ANTENNA_CANDIDATES_BEGIN,
+    _ANTENNA_CANDIDATES_END,
+    _ANTENNA_REPAIR_PASS_LINE,
+)
+
+# The routing completeness block lives in ``place_and_route_completeness``;
+# its public names stay importable from here for the route script, the flow
+# and the tests that read them.
+from .place_and_route_completeness import _NO_PIN_SHAPES
+from .place_and_route_completeness import (
+    ROUTING_COMPLETENESS_BEGIN as ROUTING_COMPLETENESS_BEGIN,
+)
+from .place_and_route_completeness import (
+    ROUTING_COMPLETENESS_END as ROUTING_COMPLETENESS_END,
+)
+from .place_and_route_completeness import (
+    parse_routing_completeness as parse_routing_completeness,
+)
+from .place_and_route_completeness import (
+    routing_completeness_lines as routing_completeness_lines,
+)
+from .place_and_route_detour import detour_congestion
+
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
 # at the same coordinates can still differ in type, source, or layer.
@@ -27,6 +51,8 @@ def detailed_route_lines(
     append yesterday's violations to today's report. Nonfinal metrics use
     OpenROAD's metrics-stage formatter so their counters cannot collide with
     the final pass's unqualified keys (including the entire iteration series).
+    The pre-repair antenna check names candidates for the upcoming repair and
+    attributes its net and pin counts to the detailed route it just measured.
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
     """
     suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
@@ -40,7 +66,18 @@ def detailed_route_lines(
         f"-or_seed {seed}"
     )
     if pass_index != final_pass:
-        lines.append("utl::pop_metrics_stage")
+        repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
+            index=pass_index + 1, count=final_pass
+        )
+        lines.extend(
+            [
+                f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
+                f'puts "{repair_pass}"',
+                "check_antennas -verbose",
+                f'puts "{_ANTENNA_CANDIDATES_END}"',
+                "utl::pop_metrics_stage",
+            ]
+        )
     return lines
 
 
@@ -120,18 +157,7 @@ def write_route_metrics(
         ) from exc
 
 
-# --------------------------------------------------------------------------- #
 # Routability / congestion block (issue #2994)
-# --------------------------------------------------------------------------- #
-
-#: Marker pair isolating :func:`routing_completeness_lines`' one summary line
-#: from the rest of the route stage's stdout, same convention as the module
-#: constants ``place_and_route.py`` uses for its own scraped blocks.
-ROUTING_COMPLETENESS_BEGIN = "===KLT_ROUTING_COMPLETENESS_BEGIN==="
-ROUTING_COMPLETENESS_END = "===KLT_ROUTING_COMPLETENESS_END==="
-_COMPLETENESS_RE = re.compile(
-    r"KLT_ROUTING_COMPLETENESS signal_nets=(\d+) unrouted=(\d+)"
-)
 
 # One row of `global_route -verbose`'s "[INFO GRT-0096] Final congestion
 # report:" table (verified live, OpenROAD 26Q3-1510-g6cb3f2b704):
@@ -154,53 +180,125 @@ _NOT_REPORTED = "the engine did not print this figure in the stage log"
 _NO_GCELL_USAGE = (
     "OpenROAD's global router reports usage per routing layer, not per GCell"
 )
-_NO_PARTIAL_ROUTE_CHECK = (
-    "OpenROAD exposes no per-net connectivity check; only nets with no routed "
-    "wire at all are counted"
+_NO_CONGESTION_REPORT = (
+    "no `global_route -congestion_report_file` report was produced or it held "
+    "no congestion violations"
 )
+_NO_PARTIAL_ROUTE_CHECK = "Final-stream pin connectivity has not been checked."
+
+# One violation record of `global_route -congestion_report_file` (captured
+# live from OpenROAD 26Q3-1510-g6cb3f2b704, fixture
+# tests/fixtures/place_and_route/gcd_global_route_congestion.rpt):
+#   violation type: Horizontal congestion
+#       srcs: net:_005_ net:_118_
+#       comment: capacity:3 usage:7 congestion:4
+#       bbox = (48.3000, 27.6000) - (55.2000, 34.5000) on Layer -
+# The layer is printed as ``-`` in that capture, so it is reported as null
+# rather than guessed.
+_CONG_RECORD_RE = re.compile(
+    r"violation type:\s*(?P<dir>\w+) congestion\s*\n"
+    r"(?:\s*srcs:(?P<srcs>[^\n]*)\n)?"
+    r"\s*comment:\s*capacity:(?P<cap>-?\d+)\s+usage:(?P<use>-?\d+)\s+"
+    r"congestion:(?P<cong>-?\d+)\s*\n"
+    r"\s*bbox\s*=\s*\((?P<x1>[-\d.]+),\s*(?P<y1>[-\d.]+)\)\s*-\s*"
+    r"\((?P<x2>[-\d.]+),\s*(?P<y2>[-\d.]+)\)\s+on Layer\s+(?P<layer>\S+)"
+)
+OVERFLOW_REGIONS_TOP_N = 20
 
 
-def routing_completeness_lines() -> list[str]:
-    """Tcl run after the final ``detailed_route``: count signal nets with two
-    or more terminals and how many of them carry no routed wire at all."""
-    return [
-        f'puts "{ROUTING_COMPLETENESS_BEGIN}"',
-        "set klt_block [ord::get_db_block]",
-        "set klt_total 0",
-        "set klt_unrouted 0",
-        "foreach klt_net [$klt_block getNets] {",
-        '  if {[$klt_net getSigType] ne "SIGNAL"} continue',
-        "  set klt_pins [expr {[llength [$klt_net getITerms]]"
-        " + [llength [$klt_net getBTerms]]}]",
-        "  if {$klt_pins < 2} continue",
-        "  incr klt_total",
-        '  if {[$klt_net getWire] eq "NULL"} { incr klt_unrouted }',
-        "}",
-        'puts "KLT_ROUTING_COMPLETENESS signal_nets=$klt_total unrouted=$klt_unrouted"',
-        f'puts "{ROUTING_COMPLETENESS_END}"',
-    ]
+def _attribute_region(
+    cx: float, cy: float, macro_boxes: list[dict[str, Any]]
+) -> dict[str, str] | None:
+    for box in macro_boxes:
+        x1, y1, x2, y2 = box["footprint"]
+        if x1 <= cx <= x2 and y1 <= cy <= y2:
+            return {"macro": box["instance"], "where": "inside_footprint"}
+    for box in macro_boxes:
+        x1, y1, x2, y2 = box["footprint"]
+        m = box["margin"]
+        if (
+            x1 - m["left"] <= cx <= x2 + m["right"]
+            and y1 - m["bottom"] <= cy <= y2 + m["top"]
+        ):
+            return {"macro": box["instance"], "where": "keepout_band"}
+    return None
 
 
-def parse_routing_completeness(stdout: str) -> dict[str, int] | None:
-    """``{"signal_net_count", "unrouted_net_count"}`` from the marker-delimited
-    block, or ``None`` when it is missing (never a defensive ``0``)."""
+def parse_congestion_report_records(
+    report_path: str,
+    macro_boxes: list[dict[str, Any]],
+) -> list[dict[str, Any]] | None:
+    """Every violation record of a ``-congestion_report_file``, with its
+    region attribution, in report order (issue #6949: the full population
+    both the worst-N ranking and the per-region aggregates derive from);
+    ``None`` when the file is absent/unreadable or holds no violation.
+
+    ``macro_boxes`` is ``[{instance, footprint=(x1,y1,x2,y2), margin}]``; a
+    region is attributed to the first macro whose footprint holds its GCell
+    centre (``inside_footprint``), else whose footprint + keep-out margin does
+    (``keepout_band``); otherwise ``macro`` is ``null``. ``nets`` (issue
+    #10002) lists every net the engine's ``srcs:`` line names on the record.
+    """
     try:
-        start = stdout.index(ROUTING_COMPLETENESS_BEGIN)
-        stop = stdout.index(ROUTING_COMPLETENESS_END, start)
-    except ValueError:
+        with open(report_path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
         return None
-    match = _COMPLETENESS_RE.search(stdout[start:stop])
-    if match is None:
+    regions: list[dict[str, Any]] = []
+    for m in _CONG_RECORD_RE.finditer(text):
+        x1, y1, x2, y2 = (float(m[k]) for k in ("x1", "y1", "x2", "y2"))
+        attribution = _attribute_region((x1 + x2) / 2, (y1 + y2) / 2, macro_boxes)
+        regions.append(
+            {
+                "direction": m["dir"].lower(),
+                "layer": None if m["layer"] == "-" else m["layer"],
+                "bbox_um": [x1, y1, x2, y2],
+                "capacity": int(m["cap"]),
+                "usage": int(m["use"]),
+                "overflow": int(m["cong"]),
+                "macro": attribution["macro"] if attribution else None,
+                "where": attribution["where"] if attribution else None,
+                # Issue #10002: every net whose route crosses this GCell
+                # edge, as the engine's `srcs:` line names it.
+                "nets": _report_nets(m["srcs"]),
+            }
+        )
+    if not regions:
         return None
-    return {
-        "signal_net_count": int(match.group(1)),
-        "unrouted_net_count": int(match.group(2)),
-    }
+    return regions
+
+
+def _report_nets(srcs: str | None) -> list[str]:
+    """Net names of a record's ``srcs:`` list with the ``net:`` prefix
+    dropped; a report that carries no such line yields ``[]``."""
+    return [name[4:] for name in (srcs or "").split() if name.startswith("net:")]
+
+
+def rank_overflow_regions(
+    records: list[dict[str, Any]], top_n: int = OVERFLOW_REGIONS_TOP_N
+) -> list[dict[str, Any]]:
+    """Worst overflow first, ties keep report order (stable sort)."""
+    return sorted(records, key=lambda r: -r["overflow"])[:top_n]
+
+
+def parse_congestion_report(
+    report_path: str,
+    macro_boxes: list[dict[str, Any]],
+    top_n: int = OVERFLOW_REGIONS_TOP_N,
+) -> list[dict[str, Any]] | None:
+    """Worst-``top_n`` overflow regions from a ``-congestion_report_file``;
+    ``None`` when the file is absent/unreadable or holds no violation."""
+    records = parse_congestion_report_records(report_path, macro_boxes)
+    if records is None:
+        return None
+    return rank_overflow_regions(records, top_n)
 
 
 def parse_global_route_congestion(stdout: str) -> dict[str, Any] | None:
-    """Parse the first ``GRT-0096`` congestion table (and ``GRT-0014`` routed
-    net count) from ``global_route -verbose`` output; ``None`` if absent."""
+    """Parse verified CUGR congestion or the first FastRoute GRT-0096 table."""
+    if "\nKLT_VERIFIED_GCELL_DETOUR\n" in stdout:
+        routed = _GRT_ROUTED_NETS_RE.search(stdout)
+        return detour_congestion(stdout, int(routed.group(1)) if routed else None)
     marker = stdout.find("Final congestion report:")
     if marker < 0:
         return None
@@ -293,13 +391,22 @@ def _iteration_series(metrics: dict[str, Any], prefix: str) -> list[int]:
 def build_congestion(
     *,
     global_route: dict[str, Any] | None,
-    completeness: dict[str, int] | None,
+    completeness: dict[str, Any] | None,
     placement: dict[str, Any],
     detailed: dict[str, Any],
+    overflow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the route-stage ``congestion`` block. Every field the engine
     could not produce is ``null`` and named, with its reason, in
-    ``null_reasons`` -- a missing value is never silently ``0``."""
+    ``null_reasons`` -- a missing value is never silently ``0``. ``overflow``
+    is the route stage's congestion-report digest
+    (:func:`place_and_route_route_overflow.grt_overflow`): the capped
+    worst-N ``overflow_regions`` list, the full-population
+    ``overflow_by_region`` aggregates and the ``blocked_gcell_segments``
+    diagnostic (issue #10002), all ``null`` (same reason) when no report was
+    produced. ``completeness.abutted_net_count``/``abutted_nets`` (issue
+    #10154) count the wireless nets whose terminals meet by pin contact and
+    are ``null`` when the engine reported no placed pin shapes."""
     reasons: dict[str, str] = {}
     gr_keys = (
         "total_overflow",
@@ -315,6 +422,15 @@ def build_congestion(
         gr[key] = None if global_route is None else global_route[key]
         if gr[key] is None:
             reasons[f"global_route.{key}"] = _NOT_REPORTED
+    gr["overflow_regions"] = overflow["overflow_regions"] if overflow else None
+    gr["overflow_by_region"] = overflow["overflow_by_region"] if overflow else None
+    gr["blocked_gcell_segments"] = (
+        overflow["blocked_gcell_segments"] if overflow else None
+    )
+    if overflow is None:
+        reasons["global_route.overflow_regions"] = _NO_CONGESTION_REPORT
+        reasons["global_route.overflow_by_region"] = _NO_CONGESTION_REPORT
+        reasons["global_route.blocked_gcell_segments"] = _NO_CONGESTION_REPORT
     gr["max_gcell_usage_pct"] = None
     reasons["global_route.max_gcell_usage_pct"] = _NO_GCELL_USAGE
 
@@ -338,11 +454,19 @@ def build_congestion(
         "unrouted_net_count": None
         if completeness is None
         else completeness["unrouted_net_count"],
+        "abutted_net_count": (completeness or {}).get("abutted_net_count"),
+        "abutted_nets": (completeness or {}).get("abutted_nets"),
         "partially_routed_net_count": None,
     }
     if completeness is None:
         reasons["completeness.signal_net_count"] = _NOT_REPORTED
         reasons["completeness.unrouted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_nets"] = _NOT_REPORTED
+    elif comp["abutted_net_count"] is None:
+        reason = completeness.get("abutment_reason") or _NO_PIN_SHAPES
+        reasons["completeness.abutted_net_count"] = reason
+        reasons["completeness.abutted_nets"] = reason
     reasons["completeness.partially_routed_net_count"] = _NO_PARTIAL_ROUTE_CHECK
 
     return {

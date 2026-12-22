@@ -27,24 +27,28 @@ Numerical choices that matter (the reason this is a module and not a recipe):
 * **No faked estimates.** Separable data, a single outcome, fewer than two
   stimulus levels, a non-increasing trend or non-convergence give ``None``
   estimates plus a ``status`` and ``reason``.
-* **Clopper-Pearson** intervals are implemented here rather than reusing
-  ``native/yield``'s: that crate exposes only whole-request JSON entry points
-  (``analyze_yield_json``) to Python, not the interval, and this verb must not
-  require the native extension. The two are cross-checked against the same
-  reference values in ``tests/test_probit.py``.
+* **The probit link is checked, not assumed.** ``goodness_of_fit`` carries
+  ``link_consistent``, and every corner also reports distribution-free
+  ``crossings``; both read the counts through exact Clopper-Pearson intervals
+  from :mod:`probit_empirical` (stdlib only, like the rest of this module; the
+  ``native/yield`` crate is not required).
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import os
 from collections.abc import Callable
 from statistics import NormalDist
 from typing import Any
 
-from ._jsonnum import is_finite_number
+from .probit_document import ThresholdError, grade_corners, load_document, record_number
+from .probit_empirical import (
+    Level,
+    clopper_pearson,
+    empirical_crossings,
+    resolvable_error_rate,
+)
 
 SCHEMA_VERSION = 1
 
@@ -61,13 +65,6 @@ STATUS_SEPARATED = "separated"
 STATUS_NON_INCREASING = "non_increasing"
 STATUS_NON_CONVERGENCE = "non_convergence"
 STATUS_NO_SAMPLES = "no_samples"
-
-
-class ThresholdError(Exception):
-    """Raised when ``klt yield-threshold`` cannot run: a bad/missing input
-    document or an invalid option. The CLI turns it into a clean stderr
-    message + exit code 1, never a traceback (``docs/json-contract.md``).
-    """
 
 
 # --------------------------------------------------------------------------- #
@@ -142,94 +139,9 @@ def chi2_sf(x: float, dof: int) -> float:
     return _gammainc_upper(dof / 2.0, max(x, 0.0) / 2.0)
 
 
-def _betainc(a: float, b: float, x: float) -> float:
-    """Regularised incomplete beta ``I_x(a, b)`` (continued fraction)."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    ln_front = (
-        math.lgamma(a + b)
-        - math.lgamma(a)
-        - math.lgamma(b)
-        + a * math.log(x)
-        + b * math.log1p(-x)
-    )
-    if x < (a + 1.0) / (a + b + 2.0):
-        return math.exp(ln_front) * _betacf(a, b, x) / a
-    return 1.0 - math.exp(ln_front) * _betacf(b, a, 1.0 - x) / b
-
-
-def _betacf(a: float, b: float, x: float) -> float:
-    tiny = 1e-300
-    qab, qap, qam = a + b, a + 1.0, a - 1.0
-    c = 1.0
-    d = 1.0 - qab * x / qap
-    if abs(d) < tiny:
-        d = tiny
-    d = 1.0 / d
-    h = d
-    for m in range(1, 2000):
-        m2 = 2 * m
-        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
-        d = 1.0 + aa * d
-        d = tiny if abs(d) < tiny else d
-        c = 1.0 + aa / c
-        c = tiny if abs(c) < tiny else c
-        d = 1.0 / d
-        h *= d * c
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
-        d = 1.0 + aa * d
-        d = tiny if abs(d) < tiny else d
-        c = 1.0 + aa / c
-        c = tiny if abs(c) < tiny else c
-        d = 1.0 / d
-        delta = d * c
-        h *= delta
-        if abs(delta - 1.0) < 1e-16:
-            break
-    return h
-
-
-def _beta_ppf(p: float, a: float, b: float) -> float:
-    """Quantile of Beta(a, b) by bisection (monotone, robust in the tails)."""
-    lo, hi = 0.0, 1.0
-    for _ in range(200):
-        mid = 0.5 * (lo + hi)
-        if mid <= lo or mid >= hi:
-            break
-        if _betainc(a, b, mid) < p:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
-def clopper_pearson(k: int, n: int, confidence: float) -> tuple[float, float]:
-    """Exact two-sided Clopper-Pearson interval for ``k`` successes in ``n``."""
-    alpha = 1.0 - confidence
-    low = 0.0 if k == 0 else _beta_ppf(alpha / 2.0, k, n - k + 1)
-    high = 1.0 if k == n else _beta_ppf(1.0 - alpha / 2.0, k + 1, n - k)
-    return low, high
-
-
-def resolvable_error_rate(n: int, confidence: float) -> float:
-    """The error rate ``n`` samples can resolve at ``confidence``.
-
-    The Clopper-Pearson upper bound on a rate after observing **zero** errors
-    in ``n`` samples, ``1 - ((1 - confidence) / 2) ** (1 / n)`` (about ``3/n``
-    at 95%: the "rule of three"). A target error rate below this cannot be
-    confirmed by ``n`` samples; a stimulus quoted for it is an extrapolation.
-    """
-    return 1.0 - ((1.0 - confidence) / 2.0) ** (1.0 / n)
-
-
 # --------------------------------------------------------------------------- #
 # Probit fit
 # --------------------------------------------------------------------------- #
-
-#: One stimulus level: ``(stimulus, n, high_count)``.
-Level = tuple[float, int, int]
 
 
 def group_levels(points: list[tuple[float, bool]]) -> list[Level]:
@@ -554,11 +466,18 @@ def fit_probit(
     return result
 
 
-def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, Any]:
+def goodness_of_fit(
+    levels: list[Level], mu: float, sigma: float, confidence: float = DEFAULT_CONFIDENCE
+) -> dict[str, Any]:
     """Pearson chi-square and deviance of the fit against the grouped counts.
 
     ``dof = levels - 2``. ``reliable`` is ``False`` when any expected count
     (either outcome) is below 5, where the chi-square reference is poor.
+    ``link_consistent`` is the verdict on the link itself: ``p_value >= 1 -
+    confidence``, so the response is a normal CDF in the stimulus at that
+    confidence. It is decided whatever ``reliable`` says (a tiny ``p_value``
+    rejects the link even where the reference is approximate) and is ``None``
+    whenever ``p_value`` is.
     """
     pearson = deviance = 0.0
     reliable = True
@@ -580,6 +499,7 @@ def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, A
         "deviance": max(deviance, 0.0),
         "dof": dof,
         "p_value": None,
+        "link_consistent": None,
         "reliable": reliable and dof > 0,
         "reason": None,
     }
@@ -587,6 +507,7 @@ def goodness_of_fit(levels: list[Level], mu: float, sigma: float) -> dict[str, A
         out["reason"] = "dof <= 0: need more than 2 stimulus levels to test the fit"
     else:
         out["p_value"] = chi2_sf(pearson, dof)
+        out["link_consistent"] = out["p_value"] >= 1.0 - confidence
         if not reliable:
             out["reason"] = (
                 "an expected count is below 5; the chi-square reference is approximate"
@@ -649,28 +570,6 @@ _DEFAULT_CORNER = "default"
 _EXCLUDED_STATUSES = {"errored": "errored", "inconclusive": "inconclusive"}
 
 
-def _load(path: str) -> tuple[Any, str]:
-    try:
-        with open(path, "rb") as handle:
-            raw = handle.read()
-    except OSError as exc:
-        raise ThresholdError(
-            f"cannot read records document {path!r}: {exc.strerror or exc}"
-        ) from exc
-    try:
-        return json.loads(raw), hashlib.sha256(raw).hexdigest()
-    except ValueError as exc:
-        raise ThresholdError(
-            f"records document {path!r} is not valid JSON: {exc}"
-        ) from exc
-
-
-def _number(value: Any, where: str) -> float:
-    if not is_finite_number(value):
-        raise ThresholdError(f"{where} must be a finite number, got {value!r}")
-    return float(value)
-
-
 def _outcome(
     record: dict[str, Any], where: str, threshold: float | None, outcome_when: str
 ) -> bool:
@@ -687,7 +586,7 @@ def _outcome(
                 f"{where} carries a `value` but no --threshold was given to "
                 "derive the outcome"
             )
-        value = _number(record["value"], f"{where}.value")
+        value = record_number(record["value"], f"{where}.value")
         return value > threshold if outcome_when == "above" else value < threshold
     raise ThresholdError(f"{where} needs an `outcome` or a `value`")
 
@@ -758,30 +657,32 @@ def fit_corner(
                 )
             excluded[_EXCLUDED_STATUSES[status]] += 1
             continue
-        stimulus = _number(record.get("stimulus"), f"{where}.stimulus")
+        stimulus = record_number(record.get("stimulus"), f"{where}.stimulus")
         points.append((stimulus, _outcome(record, where, threshold, outcome_when)))
 
     levels = group_levels(points)
     fit = fit_probit(levels, confidence)
     gof = None
     if fit["status"] == STATUS_OK:
-        gof = goodness_of_fit(levels, fit["mu"], fit["sigma"])
+        gof = goodness_of_fit(levels, fit["mu"], fit["sigma"], confidence)
+    level_entries = [
+        {
+            "stimulus": s,
+            "n": n,
+            "high": k,
+            "proportion": k / n,
+            "ci": list(clopper_pearson(k, n, confidence)),
+        }
+        for s, n, k in levels
+    ]
     entry: dict[str, Any] = {
         "name": name,
         "n_samples": len(points),
         "excluded": excluded,
-        "levels": [
-            {
-                "stimulus": s,
-                "n": n,
-                "high": k,
-                "proportion": k / n,
-                "ci": list(clopper_pearson(k, n, confidence)),
-            }
-            for s, n, k in levels
-        ],
+        "levels": level_entries,
         "fit": fit,
         "goodness_of_fit": gof,
+        "crossings": empirical_crossings(level_entries),
         "target": None,
     }
     if target_error_rate is not None and points:
@@ -812,7 +713,7 @@ def fit_document(
         )
     if outcome_when not in ("above", "below"):
         raise ThresholdError("--outcome-when must be 'above' or 'below'")
-    doc, digest = _load(path)
+    doc, digest = load_document(path)
     corners = [
         fit_corner(
             name,
@@ -824,7 +725,7 @@ def fit_document(
         )
         for name, records in _corner_records(doc).items()
     ]
-    return {
+    report = {
         "schema_version": SCHEMA_VERSION,
         "input": {"path": os.fspath(path), "content_hash": f"sha256:{digest}"},
         "confidence": confidence,
@@ -836,3 +737,6 @@ def fit_document(
         ),
         "corners": corners,
     }
+    if "limits" in doc:
+        report["status"] = grade_corners(corners, doc["limits"])
+    return report

@@ -35,30 +35,6 @@ SCRIPT="$HELPERS_DIR/check-stale-blocked.sh"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
-assert_contains() { # <haystack> <needle> <msg>
-    if [[ "$1" == *"$2"* ]]; then pass "$3"; else
-        fail "$3"
-        echo "    expected to contain: '$2'"
-        echo "    actual: $(printf '%s' "$1" | head -40)"
-    fi
-}
-
-assert_not_contains() { # <haystack> <needle> <msg>
-    if [[ "$1" != *"$2"* ]]; then pass "$3"; else
-        fail "$3"
-        echo "    expected NOT to contain: '$2'"
-        echo "    actual: $(printf '%s' "$1" | head -40)"
-    fi
-}
-
-assert_eq() { # <expected> <actual> <msg>
-    if [[ "$1" == "$2" ]]; then pass "$3"; else
-        fail "$3"
-        echo "    expected: '$1'"
-        echo "    actual:   '$2'"
-    fi
-}
-
 [[ -x "$SCRIPT" ]] || {
     echo -e "${RED}FATAL${NC}: $SCRIPT missing or not executable"
     exit 2
@@ -99,13 +75,17 @@ assert_contains "$SRC" "LOOM_SCRIPT_HELPER_MISSING_RC=0" \
 # through its repo-relative candidates, so the test would pass for the wrong
 # reason. The stub is copied into a throwaway tree with no build output, no
 # Cargo.toml and no `loom-daemon` on PATH — the only arrangement in which
-# nothing can answer.
+# nothing can answer. The project root resolves from LOOM_PROJECT_ROOT or the
+# cwd, never from the script's location (#16397), so the run pins
+# LOOM_PROJECT_ROOT to the throwaway tree AND runs with it as the cwd: copying
+# the script alone no longer isolates anything.
 ISOLATED="$WORKDIR/iso"
 mkdir -p "$ISOLATED/scripts/lib"
 cp "$SCRIPT" "$ISOLATED/scripts/"
-cp "$HELPERS_DIR/lib/locate-daemon-bin.sh" "$ISOLATED/scripts/lib/"
+cp "$HELPERS_DIR/lib/locate-daemon-bin.sh" "$HELPERS_DIR/lib/repo-root.sh" "$ISOLATED/scripts/lib/"
 rc=0
-out="$(env -u LOOM_DAEMON_SELF_BIN -u LOOM_DAEMON_BIN -u CARGO_TARGET_DIR \
+out="$(cd "$ISOLATED" && env -u LOOM_DAEMON_SELF_BIN -u LOOM_DAEMON_BIN -u CARGO_TARGET_DIR \
+       LOOM_PROJECT_ROOT="$ISOLATED" \
        LOOM_DAEMON_BIN_DIR="$ISOLATED/nowhere" \
        PATH=/usr/bin:/bin \
        "$ISOLATED/scripts/check-stale-blocked.sh" 2>&1)" || rc=$?
@@ -441,6 +421,37 @@ assert_contains "$LAST_STDERR" "STALE BLOCK" \
 assert_not_contains "$LAST_STDERR" "UNDOCUMENTED BLOCK" \
     "T1n: a comment-only reference counts as documented"
 
+# 1f. #17442: a `loom:epic-phase` child opens with `**Epic**: #47`, its parent
+# epic, which stays open until every phase closes. The parent is not a blocker:
+# the park record's #186 closed, and the report names #186 alone (iapyx#8's
+# live report read `5:CLOSED, 7:OPEN`).
+phase_child_body() {
+    printf '**Epic**: #47 — Conformance and differential infrastructure\n\nPart of epic #47. Phase 1, no blocking dependencies inside the epic.\n\n%s' "$1"
+}
+set_population '[{"number":187,"title":"[Epic #47] Conformance runner"}]'
+issue_fixture 187 "$(phase_child_body '<!-- loom:park Blocked by: #186 by=builder -->')"
+jq '. + {labels: ["loom:epic-phase"]}' "$STUB_DIR/issue-187.json" >"$STUB_DIR/issue-187.json.new"
+mv "$STUB_DIR/issue-187.json.new" "$STUB_DIR/issue-187.json"
+state_fixture issue 47 "OPEN"
+state_fixture issue 186 "CLOSED"
+run_check
+assert_contains "$LAST_STDERR" "STALE BLOCK" \
+    "T1o: a phase child whose park blocker closed is a stale block"
+assert_contains "$LAST_STDERR" "186:CLOSED" "T1p: the park record's blocker is named"
+assert_not_contains "$LAST_STDERR" "47:OPEN" \
+    "T1q: the open parent epic is not listed as a cited blocker (#17442)"
+
+# 1g. The same body WITHOUT `loom:epic-phase`: unchanged, the `**Epic**` link
+# still counts (#17442 AC 4).
+set_population '[{"number":187,"title":"An issue that names an epic"}]'
+issue_fixture 187 "$(phase_child_body '<!-- loom:park Blocked by: #186 by=builder -->')"
+state_fixture issue 47 "OPEN"
+state_fixture issue 186 "CLOSED"
+run_check
+assert_contains "$LAST_STDERR" "STALE BLOCK" "T1r: still stale without the phase label"
+assert_contains "$LAST_STDERR" "47:OPEN" \
+    "T1s: without loom:epic-phase the **Epic** link is still a cited reference"
+
 # --- Group 2: an undocumented block -----------------------------------------
 echo "Group 2: undocumented blocks"
 
@@ -516,6 +527,38 @@ assert_contains "$LAST_STDERR" "PROSE-ONLY PARK" \
     "T3j: a cited blocker with no park record is reported as prose-only"
 assert_not_contains "$LAST_STDERR" "STALE BLOCK" \
     "T3k: a prose-only park whose blocker is still open is not also stale"
+
+# #17442: an explicit open blocker beside the parent link still holds the
+# phase child. Nothing has cleared: reported as nothing, like any genuine
+# block, and not as undocumented either (#9 is still read).
+set_population '[{"number":188,"title":"[Epic #47] Waiting on an oracle"}]'
+issue_fixture 188 "$(phase_child_body '<!-- loom:park Blocked by: #9 by=curator at=2026-09-20T00:00:00Z -->')"
+jq '. + {labels: ["loom:epic-phase"]}' "$STUB_DIR/issue-188.json" >"$STUB_DIR/issue-188.json.new"
+mv "$STUB_DIR/issue-188.json.new" "$STUB_DIR/issue-188.json"
+state_fixture issue 9 "OPEN"
+run_check
+assert_not_contains "$LAST_STDERR" "STALE BLOCK" \
+    "T3l: an open explicit blocker beside the parent link is a genuine block"
+assert_not_contains "$LAST_STDERR" "UNDOCUMENTED BLOCK" \
+    "T3m: the explicit blocker is still read, so the park is documented"
+assert_not_contains "$LAST_STDERR" "WARNING" \
+    "T3n: nothing is written to stderr for a held phase child"
+
+# #17442: #186 closed but #9 still open. The partially resolved set is still
+# reported, and the open explicit blocker is still named — only the parent
+# link is gone from the line.
+set_population '[{"number":189,"title":"[Epic #47] Partially unblocked"}]'
+issue_fixture 189 "$(phase_child_body '<!-- loom:park Blocked by: #186 by=curator at=2026-09-20T00:00:00Z -->
+<!-- loom:park Blocked by: #9 by=curator at=2026-09-20T00:00:00Z -->')"
+jq '. + {labels: ["loom:epic-phase"]}' "$STUB_DIR/issue-189.json" >"$STUB_DIR/issue-189.json.new"
+mv "$STUB_DIR/issue-189.json.new" "$STUB_DIR/issue-189.json"
+state_fixture issue 186 "CLOSED"
+state_fixture issue 9 "OPEN"
+run_check
+assert_contains "$LAST_STDERR" "STALE BLOCK" "T3o: a partially cleared phase child is still reported"
+assert_contains "$LAST_STDERR" "9:OPEN" "T3p: the open explicit blocker is still named"
+assert_not_contains "$LAST_STDERR" "47:OPEN" \
+    "T3q: only the parent link is gone from the reported line (#17442)"
 
 # An empty population — the healthy repo.
 echo "Group 4: empty population and failed reads"

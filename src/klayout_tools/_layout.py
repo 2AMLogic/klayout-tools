@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._c_stdout import native_stdout_to_stderr, write_stream
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -46,17 +48,60 @@ def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
 
-    # Imported lazily so that `klt --version` and argument parsing do not pay
-    # the cost of loading the KLayout database module.
-    import klayout.db as kdb
+    import klayout.db as kdb  # lazy, so `klt --version`/argument parsing do not load it
 
     layout = kdb.Layout()
     try:
-        layout.read(path)
+        with native_stdout_to_stderr():
+            layout.read(path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         raise error_cls(f"could not read layout '{path}': {exc}") from exc
-
     return layout
+
+
+def validate_cells(
+    cells: list[str] | None, error_cls: type[Exception]
+) -> list[str] | None:
+    """Validate an explicit ``cells`` scope; return it de-duplicated (order
+    preserved) or ``None`` when no scope was requested.
+
+    Call it before :func:`load_layout`, so a malformed name wins over a layout
+    read error, then :func:`require_known_cells` once the layout is loaded.
+    Shared by ``ring_check.py`` and ``keepout_check.py`` (issue #8065); the
+    messages are the verbs' documented error text, kept verbatim.
+    """
+    if cells is None:
+        return None
+    if isinstance(cells, str) or not isinstance(cells, (list, tuple)):
+        raise error_cls("--cells must be a list of cell names")
+    if not cells:
+        raise error_cls("--cells is empty: at least one cell name required")
+    seen: list[str] = []
+    for name in cells:
+        if not isinstance(name, str) or not name.strip():
+            raise error_cls(
+                f"malformed cell name in --cells: {name!r} (must be a non-empty string)"
+            )
+        if name not in seen:
+            seen.append(name)
+    return seen
+
+
+def require_known_cells(
+    layout: kdb.Layout, selected: list[str] | None, error_cls: type[Exception]
+) -> None:
+    """Raise unless every name in ``selected`` is a cell of ``layout``.
+
+    The post-load half of :func:`validate_cells`: ``None`` (no scope) passes,
+    and every unknown name is listed, in input order.
+    """
+    if selected is None:
+        return
+    unknown = [name for name in selected if layout.cell(name) is None]
+    if unknown:
+        raise error_cls(
+            "unknown cell(s) in --cells: " + ", ".join(repr(n) for n in unknown)
+        )
 
 
 def select_top_cells(
@@ -165,6 +210,26 @@ def cells_in_hierarchy(layout: kdb.Layout, top_cell: kdb.Cell) -> list[kdb.Cell]
     return [top_cell] + [layout.cell(idx) for idx in top_cell.called_cells()]
 
 
+def cell_placement_weights(
+    layout: kdb.Layout, scope_cell_indices: set[int] | None = None
+) -> dict[int, int]:
+    """How many times each cell definition is placed: each ``Instance.size()`` (``na
+    * nb`` for an array) compounds the parent's weight down a chain and adds across
+    diamond paths, in ``each_cell_top_down()`` order (every parent first); a cell
+    still unweighted when visited is a root (1). ``scope_cell_indices`` limits the walk.
+    """
+    weights: dict[int, int] = {}
+    for cell_index in layout.each_cell_top_down():
+        if scope_cell_indices is not None and cell_index not in scope_cell_indices:
+            continue
+        weight = weights.setdefault(cell_index, 1)
+        for inst in layout.cell(cell_index).each_inst():
+            child = inst.cell_index
+            if scope_cell_indices is None or child in scope_cell_indices:
+                weights[child] = weights.get(child, 0) + weight * inst.size()
+    return weights
+
+
 def bbox_um_dict(box: kdb.Box, dbu: float) -> dict[str, float]:
     """Convert a ``kdb.Box`` to a JSON-serialisable ``left``/``bottom``/
     ``right``/``top``/``width``/``height`` dict, scaled from database units
@@ -215,6 +280,40 @@ def region(
     if layer_index is None:
         return kdb.Region()
     return kdb.Region(cell.begin_shapes_rec(layer_index))
+
+
+class ActiveIndex:
+    """Bbox-indexed copy of a whole-layout region (issue #2751).
+
+    ``(net_poly & whole_active).merged()`` visits every active polygon in the
+    chip once per candidate net -- candidates x active polygons, quadratic in
+    design size. Here the active polygons are loaded once into a scratch
+    cell, and :meth:`intersect` pulls only those whose bounding box touches
+    the net's own poly bbox through the shape tree's spatial query before
+    intersecting. Active polygons outside that window cannot intersect the
+    net's poly, so the result is geometrically identical to the whole-layout
+    boolean (same merged polygons, same area, same ``gates[]``).
+
+    Lives here, not in ``erc.py``, so ``erc_antenna_gf180mcu`` can share it
+    without importing back into ``erc`` (issue #6975).
+    """
+
+    def __init__(self, active_region: kdb.Region) -> None:
+        import klayout.db as kdb
+
+        self._kdb = kdb
+        self._layout = kdb.Layout()
+        self._cell = self._layout.create_cell("ACTIVE")
+        self._layer = self._layout.layer(0, 0)
+        self._cell.shapes(self._layer).insert(active_region)
+
+    def intersect(self, poly_region: kdb.Region) -> kdb.Region:
+        if poly_region.is_empty():
+            return poly_region
+        local = self._kdb.Region(
+            self._cell.begin_shapes_rec_touching(self._layer, poly_region.bbox())
+        )
+        return (poly_region & local).merged()
 
 
 def region_expr(
@@ -317,8 +416,54 @@ def clip_box(
     )
 
 
+def new_canonical_layout(dbu: float, pcell_values: dict[str, Any]) -> kdb.Layout:
+    """Return a fresh ``dbu``-scaled layout whose layer indices are allocated
+    in canonical ``(layer, datatype, name)`` order (issue #5499).
+
+    ``gen._pcell_library()`` is registered once per process and its layout
+    accumulates layer indices in *first-use* order across every PCell
+    produced in that process. ``Layout.add_pcell_variant`` mirrors the
+    library layout's layers into the fresh target layout in that same order,
+    and KLayout's stream writers emit each cell's elements in layer-index
+    order -- so without this, a ``mos_array`` request produced after a
+    ``bjt_array`` request wrote the same geometry in a different record order
+    than the same request produced first in a fresh process.
+
+    Pre-registering every ``kdb.LayerInfo`` the request carries, before any
+    PCell geometry lands in the layout, pins indices 0..N-1 to a sorted order
+    that depends only on the request -- so the layer table, and therefore the
+    written stream, is a function of the request alone. A param layer the
+    PCell does not end up drawing on costs an empty layer in the table and
+    zero bytes in the stream (GDS2 and OASIS both record geometry, not layer
+    declarations).
+    """
+    # Imported lazily, matching load_layout()'s lazy `klayout.db` import.
+    import klayout.db as kdb
+
+    layout = kdb.Layout()
+    layout.dbu = dbu
+
+    seen: set[tuple[int, int, str]] = set()
+    infos: list[kdb.LayerInfo] = []
+    for value in pcell_values.values():
+        if not isinstance(value, kdb.LayerInfo):
+            continue
+        key = (value.layer, value.datatype, value.name)
+        if key in seen:
+            continue
+        seen.add(key)
+        infos.append(value)
+
+    for info in sorted(infos, key=lambda i: (i.layer, i.datatype, i.name)):
+        layout.layer(info)
+
+    return layout
+
+
 def write_layout(layout: kdb.Layout, path: str, error_cls: type[Exception]) -> None:
-    """Write ``layout`` to ``path`` with deterministic (reproducible-build) output.
+    """Write ``layout`` to ``path`` in the format its extension names, reproducibly.
+
+    A name KLayout cannot resolve keeps the GDS2 default rather than raising (#9578).
 
     KLayout's zero-arg ``Layout.write(path)`` overload defaults to stamping
     the GDS2 ``BGNLIB``/``BGNSTR`` timestamp records with the current
@@ -328,15 +473,28 @@ def write_layout(layout: kdb.Layout, path: str, error_cls: type[Exception]) -> N
     those fields are written as zero -- the usual convention for generated
     GDSII, and a no-op for non-GDS2 output formats (e.g. OASIS).
 
+    It also sets ``write_context_info = False`` (issue #5499). KLayout
+    otherwise appends a ``$$$CONTEXT_INFO$$$`` structure naming the library
+    and PCell behind any proxy cell in ``layout`` (e.g. ``LIB=
+    klt_gen_reference`` / ``PCELL=mos_array`` for a ``klt gen`` block), and a
+    reader that has that library registered -- ``klt gen-compose`` reading a
+    ``klt gen`` block back in the same process, say -- re-links the cell to
+    the *live* library instead of using the geometry in the file. The
+    re-linked cell then re-inherits the library layout's process-global layer
+    order, which depends on what else ran earlier in that process, so the
+    composed stream stops being a function of its own inputs. klt writes
+    product streams, not editable PCell sources: nothing in this repo reads
+    PCell context back out of a klt-written stream, and every caller here
+    wants the geometry it just built, reproducibly.
+
     Raises ``error_cls`` (constructed with a single message string) if the
-    write fails (e.g. an unwritable path or unrecognised format).
-    """
-    # Imported lazily, matching load_layout()'s lazy `klayout.db` import.
-    import klayout.db as kdb
+    write fails (e.g. an unwritable path or unrecognised format)."""
+    import klayout.db as kdb  # lazy, matching load_layout()
 
     options = kdb.SaveLayoutOptions()
     options.gds2_write_timestamps = False
+    options.write_context_info = False
     try:
-        layout.write(path, options)
+        write_stream(layout, path, options)
     except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
         raise error_cls(f"could not write output '{path}': {exc}") from exc

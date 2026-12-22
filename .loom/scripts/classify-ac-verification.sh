@@ -71,15 +71,18 @@
 #                      this is the common case and must stay a no-op.
 #   11 SATISFIED     - out-of-band criteria found AND a current-SHA
 #                      `loom:ac-verified` marker is present. Champion closes.
-#   12 UNVERIFIED    - out-of-band criteria found and NO marker. Champion HOLDS
+#   12 UNVERIFIED    - out-of-band criteria found and NO marker. The daemon HOLDS
 #                      the close (reopening if GitHub already auto-closed) and
 #                      comments, quoting the criteria printed on stdout.
-#   13 STALE-MARKER  - out-of-band criteria found; a marker exists but its SHA is
-#                      not the PR's head. Same HOLD action as 12: the evidence
+#   13 STALE-MARKER  - out-of-band criteria found; the daemon HOLDS: the marker
+#                      exists but its SHA is not the PR's head. The evidence
 #                      describes a tree that is not the one being merged.
-#   1  ERROR         - usage / precondition failure. FAILS CLOSED: the caller must
-#                      treat this like 12 (hold and report), never like 0 --
-#                      "the classifier could not run" is not "the criteria are met".
+#   1  ERROR         - usage / precondition failure: NO VERDICT (not 12, not 0).
+#                      The classifier could not run, which says nothing about the
+#                      issue: the post-merge close check leaves it as found,
+#                      records a WARNING and retries on a later pass (#17154).
+#                      "Could not run" is not "the criteria are met", and a hold
+#                      needs a verdict.
 
 set -uo pipefail
 
@@ -97,9 +100,18 @@ show_help() {
 
 # ---- out-of-band phrase vocabulary (extracted by tests) ----
 #
-# Instruction-shaped fragments, matched case-insensitively as substrings of ONE
+# Instruction-shaped fragments, matched case-insensitively against ONE
 # acceptance-criterion item (the bullet plus its wrapped continuation lines,
-# joined and whitespace-normalized). Grouped by the three failure shapes #6883
+# joined and whitespace-normalized) with a LEADING word boundary: start of item
+# or any non-[a-z0-9] character -- the item is already lowercased, and no
+# phrase contains regex metacharacters. So "reproduction run" / "preproduction
+# run" do NOT match 'production run', while "production run" at item start,
+# "Production run:" and "(production run)" still do (#13900). `_` is a boundary
+# character, not an excluded one: a phrase in underscore emphasis (`_next
+# run_`) matches (#14004), and so does one after a snake_case identifier
+# (`nightly_live run` -- accepted edge, #14004). Deliberately NO
+# trailing boundary: a trailing boundary would stop `real pages` / `next runs`
+# matching, narrowing the vocabulary. Grouped by the three failure shapes #6883
 # names; the groups are documentation only -- matching iterates the array in
 # declared order so the reported phrase is deterministic for a criterion that
 # matches more than one.
@@ -143,13 +155,41 @@ OUT_OF_BAND_PHRASES=(
     'manually confirm'
 )
 
+# TWO whole-item exemptions from that vocabulary, both the `out-of-band: none`
+# DECLARATION: an item that states the absence of out-of-band checks and is
+# classified CI-checkable. Each is applied to the item's entire text -- after
+# bullet/checkbox stripping, case-folding and removing ` * _ emphasis
+# characters -- and each is anchored and whole-item on purpose: any additional
+# text in the same item, and any other phrasing of "none", still goes through
+# the vocabulary unchanged.
+#
+# - OUT_OF_BAND_NONE_RE (#16385): the declaration with its clause,
+#   `out-of-band: none; all criteria are ci-checkable` (optional `,`/`.`/`;`
+#   after `none`, optional trailing `.`). Without it the group-4 phrase
+#   `out-of-band` matched, and Champion held the close on a fully CI-verified
+#   issue (kicad-tools #10971).
+# - OUT_OF_BAND_NONE_BARE_RE (#16871): the declaration on its own,
+#   `out-of-band: none` (optional whitespace after the colon, one optional
+#   trailing `,`/`.`/`;`). The same statement without the clause matched
+#   `out-of-band`, and sixteen merged klayout-tools issues were held open and
+#   sent to `loom:operator` for a step nobody needed to perform
+#   (klayout-tools #9102).
+OUT_OF_BAND_NONE_RE='^out-of-band:[[:space:]]*none([,.;][[:space:]]*|[[:space:]]+)all[[:space:]]+criteria[[:space:]]+are[[:space:]]+ci-checkable\.?$'
+OUT_OF_BAND_NONE_BARE_RE='^out-of-band:[[:space:]]*none[,.;]?$'
+
 # Print the FIRST matching phrase for a criterion, or nothing. Case-insensitive;
-# iterates OUT_OF_BAND_PHRASES in declared order for determinism.
+# iterates OUT_OF_BAND_PHRASES in declared order for determinism. A whole-item
+# `out-of-band: none` declaration (OUT_OF_BAND_NONE_RE, OUT_OF_BAND_NONE_BARE_RE)
+# matches nothing.
 _ac_out_of_band_phrase_match() {
-    local item="$1" phrase lower_item
+    local item="$1" phrase lower_item norm
     lower_item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]')"
+    norm="$(printf '%s' "$lower_item" | tr -d '`*_')"
+    if [[ "$norm" =~ $OUT_OF_BAND_NONE_RE || "$norm" =~ $OUT_OF_BAND_NONE_BARE_RE ]]; then
+        return 1
+    fi
     for phrase in "${OUT_OF_BAND_PHRASES[@]}"; do
-        if printf '%s' "$lower_item" | grep -qF -- "$phrase"; then
+        if printf '%s' "$lower_item" | grep -qE -- "(^|[^a-z0-9])${phrase}"; then
             printf '%s' "$phrase"
             return 0
         fi

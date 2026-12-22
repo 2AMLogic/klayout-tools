@@ -1,15 +1,22 @@
 """``options.parameter_tolerance`` snap-and-recompare helpers for ``klt lvs``.
 
 Split out of ``lvs_mismatch.py`` (issue #4746) to keep that module under its
-per-file size ceiling. Pure move: the names are re-exported from
-``lvs_mismatch`` (and so from ``lvs``) unchanged. This module never imports
-``lvs_mismatch`` or ``lvs`` at module scope (deferred imports inside the
-functions that need them), so the import graph stays acyclic.
+per-file size ceiling. Functions that need ``lvs_mismatch`` or ``lvs`` import
+them locally to keep the import graph acyclic.
 """
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
+
+from ._jsonnum import is_number
+from .lvs_base import (
+    _MAX_PARAMETER_TOLERANCE,
+    _PARAM_DISPLAY_NAMES,
+    CATEGORY_DEVICE_PARAMETER_TOLERATED,
+    LvsError,
+)
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -34,14 +41,13 @@ def _parse_parameter_tolerance(options: dict[str, Any]) -> float | None:
     believes is in force but is not would be the worst possible failure mode
     for this particular option.
     """
-    from .lvs import _MAX_PARAMETER_TOLERANCE, LvsError
 
     if "parameter_tolerance" not in options:
         return None
     value = options["parameter_tolerance"]
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not is_number(value):
         raise LvsError(
             "options.parameter_tolerance must be a number (a relative "
             "tolerance expressed as a fraction, e.g. 0.001 for 0.1%); got "
@@ -129,8 +135,9 @@ def _tolerated_device_pair(
     on -- and an explicit tolerance should absorb that too, not just the
     differences this module happens to classify.
     """
-    from .lvs import _PARAM_DISPLAY_NAMES, _name_or_none
+    from .lvs import _name_or_none
     from .lvs_mismatch import _param_pair_is_comparable
+    from .lvs_resistor_bends import shared_parameter_definitions
 
     device_class = a.device_class()
     try:
@@ -144,7 +151,8 @@ def _tolerated_device_pair(
         return None
 
     records: list[_ToleratedParam] = []
-    for param in device_class.parameter_definitions():
+    # Issue #9428: index the other device only by parameters both classes declare.
+    for param in shared_parameter_definitions(device_class, b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if a_value == b_value:
@@ -189,6 +197,7 @@ def _collect_tolerance_snaps(
     logger: Any,
     tolerance: float,
     excluded_parameters: ExcludedParameters | None = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> list[_ToleratedParam]:
     """Every reference-side parameter one ``compare()`` pass showed to be
     within ``tolerance`` of its layout-side counterpart (issue #589).
@@ -205,11 +214,14 @@ def _collect_tolerance_snaps(
       Handling only the first would leave the very shape real extracted
       layouts hit (any body/well net not shorted to a rail) unable to reach
       ``"match"`` however wide the tolerance.
+
+    ``equivalent_classes`` (issue #9361) is forwarded to that second route,
+    so a class pair the request declared is recovered like a same-named one.
     """
     from .lvs_mismatch import _degraded_param_pair
 
     pairs: list[tuple[Any, Any]] = list(getattr(logger, "param_mismatches", ()) or ())
-    degraded = _degraded_param_pair(logger, excluded_parameters, exact_differences=True)
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
     if degraded is not None:
         pairs.append((degraded.layout_device, degraded.reference_device))
 
@@ -262,7 +274,6 @@ def _tolerance_disclosure(snap: _ToleratedParam, tolerance: float) -> dict[str, 
     what was actually compared -- the same "disclose, never silently absorb"
     discipline ``device.bulk_reconciled``/``device.body_unverified`` apply.
     """
-    from .lvs import CATEGORY_DEVICE_PARAMETER_TOLERATED
     from .lvs_mismatch import _mismatch
 
     return _mismatch(

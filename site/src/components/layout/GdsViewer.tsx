@@ -45,8 +45,10 @@ export interface GdsViewerProps {
   isOpen: boolean;
   /** Invoked on close (Escape key, backdrop click, or the Close button). */
   onClose: () => void;
-  /** Same-origin URL to the block's staged GDS file. */
-  fileUrl: string;
+  /** Same-origin URL to a block's staged GDS file (optional when `fileBuffer` is passed). */
+  fileUrl?: string;
+  /** Raw GDSII bytes read locally in the browser (zero upload). */
+  fileBuffer?: ArrayBuffer;
   /**
    * PDK family used to color layers the way KLayout would. Omitted when the
    * block's PDK family couldn't be inferred -- the renderer then falls back
@@ -59,17 +61,24 @@ export interface GdsViewerProps {
    * per-layer thumbnail captions on the page behind it.
    */
   layerNames?: Record<string, string>;
-  /** Block display name, used for the overlay's heading/aria-label. */
+  /** Block or file display name, used for the overlay's heading/aria-label. */
   displayName: string;
+  /** Optional provenance/privacy subtitle rendered beside the title. */
+  subtitle?: string;
+  /** Allow switching across all 5 open-PDK `.lyp` palettes in the toolbar. */
+  allowPdkSwitch?: boolean;
 }
 
 export function GdsViewer({
   isOpen,
   onClose,
   fileUrl,
+  fileBuffer,
   pdkFamily,
   layerNames,
   displayName,
+  subtitle,
+  allowPdkSwitch = false,
 }: GdsViewerProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -91,10 +100,13 @@ export function GdsViewer({
       onClick={onClose}
     >
       <div
-        className="flex items-center justify-between"
+        className="flex flex-wrap items-center justify-between gap-2"
         onClick={(event) => event.stopPropagation()}
       >
-        <p className="font-mono text-[0.9rem] text-fog">{displayName} — GDS viewer</p>
+        <div className="flex flex-wrap items-baseline gap-3">
+          <p className="font-mono text-[0.9rem] text-fog">{displayName} — GDS viewer</p>
+          {subtitle && <span className="font-mono text-[0.75rem] text-cyan">{subtitle}</span>}
+        </div>
         <button
           type="button"
           onClick={onClose}
@@ -114,9 +126,11 @@ export function GdsViewer({
         >
           <GdsCanvas
             fileUrl={fileUrl}
+            fileBuffer={fileBuffer}
             displayName={displayName}
             pdkFamily={pdkFamily}
             layerNames={layerNames}
+            allowPdkSwitch={allowPdkSwitch}
           />
         </Suspense>
       </div>

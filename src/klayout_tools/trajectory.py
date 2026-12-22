@@ -10,7 +10,11 @@ just plateau after the low-hanging fruit. This module owns the second half:
 a small, append-only JSONL log of per-evaluation records, a builder that
 turns one ``klt eval`` envelope (#387) into one record (:func:`record_from_eval`,
 issue #437), and a renderer that turns the log into the milestone table +
-objective-vs-turn plot a block repo's README embeds. See issue #388.
+objective-vs-turn plot a block repo's README embeds. See issue #388. The
+renderer itself lives in the pure-stdlib leaf
+:mod:`klayout_tools.trajectory_render` (issue #8561) and is re-exported
+here (:func:`render_markdown_table`, :func:`render_plot_svg`), so this
+module's public surface is unchanged.
 
 Pure library: the public functions return plain Python data (dicts / lists
 of JSON-serialisable primitives, or a rendered string) and never print.
@@ -49,7 +53,12 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any
+from collections.abc import Callable
+from typing import Any, NoReturn
+
+from ._jsonnum import is_int, is_number
+from .trajectory_render import render_markdown_table as render_markdown_table
+from .trajectory_render import render_plot_svg as render_plot_svg
 
 __all__ = [
     "TrajectoryError",
@@ -155,34 +164,55 @@ def _validate_record(record: dict[str, Any], source: str, lineno: int) -> None:
     """Validate one record's required fields, raising :class:`TrajectoryError`
     with a ``file:line`` prefix on the first problem found."""
 
-    def fail(msg: str) -> None:
+    def fail(msg: str) -> NoReturn:
         raise TrajectoryError(f"{source}:{lineno}: {msg}")
 
     turn = record.get("turn")
-    if not isinstance(turn, int) or isinstance(turn, bool):
+    if not is_int(turn):
         fail("'turn' is required and must be an integer")
 
     if not isinstance(record.get("candidate_ref"), str) or not record["candidate_ref"]:
         fail("'candidate_ref' is required and must be a non-empty string")
 
+    _validate_objective(record, fail)
+    _validate_gate_results(record, fail)
+
+    wall = record.get("wall_clock_s")
+    if wall is not None and (not is_number(wall)):
+        fail("'wall_clock_s', when present, must be a number")
+
+
+def _validate_objective(
+    record: dict[str, Any], fail: Callable[[str], NoReturn]
+) -> None:
+    """Validate ``record["objective"]`` -- ``{name, value, polarity}``, the
+    same shape a ``klt eval`` envelope's objective carries (#387) -- through
+    the owning record's ``fail``."""
     objective = record.get("objective")
     if not isinstance(objective, dict):
         fail("'objective' is required and must be an object")
-    name = objective.get("name")  # type: ignore[union-attr]
+    name = objective.get("name")
     if not isinstance(name, str) or not name:
         fail("'objective.name' is required and must be a non-empty string")
-    value = objective.get("value")  # type: ignore[union-attr]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    value = objective.get("value")
+    if not is_number(value):
         fail("'objective.value' is required and must be a number")
-    polarity = objective.get("polarity")  # type: ignore[union-attr]
+    polarity = objective.get("polarity")
     if polarity not in _POLARITIES:
         fail(f"'objective.polarity' is required and must be one of {list(_POLARITIES)}")
 
+
+def _validate_gate_results(
+    record: dict[str, Any], fail: Callable[[str], NoReturn]
+) -> None:
+    """Validate the optional ``record["gate_results"]`` -- when present, a
+    list of ``{"check": ..., "status": ...}`` summaries -- through the owning
+    record's ``fail``."""
     gate_results = record.get("gate_results")
     if gate_results is not None:
         if not isinstance(gate_results, list):
             fail("'gate_results', when present, must be a list")
-        for entry in gate_results:  # type: ignore[union-attr]
+        for entry in gate_results:
             if (
                 not isinstance(entry, dict)
                 or "check" not in entry
@@ -192,12 +222,6 @@ def _validate_record(record: dict[str, Any], source: str, lineno: int) -> None:
                     "each 'gate_results' entry must be an object with 'check' "
                     "and 'status' keys"
                 )
-
-    wall = record.get("wall_clock_s")
-    if wall is not None and (
-        isinstance(wall, bool) or not isinstance(wall, (int, float))
-    ):
-        fail("'wall_clock_s', when present, must be a number")
 
 
 # --------------------------------------------------------------------------- #
@@ -417,183 +441,6 @@ def detect_milestones(
         },
         "milestones": milestones,
     }
-
-
-# --------------------------------------------------------------------------- #
-# Rendering: markdown milestone table
-# --------------------------------------------------------------------------- #
-
-
-def _fmt_num(value: float) -> str:
-    """Format an objective value compactly: an integral float renders without a
-    trailing ``.0`` (``2010.0`` -> ``2010``), otherwise as-is."""
-    if isinstance(value, bool):  # defensive; bools are rejected upstream
-        return str(value)
-    if isinstance(value, int):
-        return str(value)
-    if value == int(value):
-        return str(int(value))
-    return repr(value)
-
-
-def _turn_range(prior_turn: int, turn: int) -> str:
-    """Render a milestone's turn span: a single turn when prior==this,
-    otherwise ``prior-this`` (mirroring the issue's ``35-48`` column)."""
-    return str(turn) if prior_turn == turn else f"{prior_turn}-{turn}"
-
-
-def render_markdown_table(summary: dict[str, Any]) -> str:
-    """Render the milestone table as GitHub Flavored Markdown.
-
-    Columns mirror the original issue's Context table: a turn range, the
-    objective's before -> after values, and the human-written description.
-    A log with a baseline but no milestones renders a one-line note instead
-    of an empty header-only table.
-    """
-    name = summary["objective_name"]
-    milestones = summary["milestones"]
-
-    header = f"### Optimization milestones ({name}, {summary['polarity']})"
-    if not milestones:
-        baseline = summary["baseline"]
-        return (
-            f"{header}\n\n"
-            f"No milestones: the objective never improved beyond the "
-            f"threshold ({_fmt_num(summary['threshold'])}) past the baseline "
-            f"of {_fmt_num(baseline['objective'])} at turn {baseline['turn']}."
-        )
-
-    lines = [
-        header,
-        "",
-        f"| turns | {name} | what changed |",
-        "| --- | --- | --- |",
-    ]
-    for ms in milestones:
-        turns = _turn_range(ms["prior_turn"], ms["turn"])
-        change = (
-            f"{_fmt_num(ms['objective_before'])} -> {_fmt_num(ms['objective_after'])}"
-        )
-        desc = str(ms["description"]).replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| {turns} | {change} | {desc} |")
-    return "\n".join(lines)
-
-
-# --------------------------------------------------------------------------- #
-# Rendering: objective-vs-turn plot (self-contained SVG, no dependency)
-# --------------------------------------------------------------------------- #
-
-_PLOT_WIDTH = 640
-_PLOT_HEIGHT = 360
-_MARGIN_LEFT = 64
-_MARGIN_RIGHT = 24
-_MARGIN_TOP = 40
-_MARGIN_BOTTOM = 48
-
-
-def _xml_escape(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
-
-
-def render_plot_svg(records: list[dict[str, Any]], summary: dict[str, Any]) -> str:
-    """Render an objective-vs-turn line plot as a self-contained SVG string.
-
-    Every record is a point on the objective curve; milestone turns are
-    marked with a filled dot so the table's rows line up visually with the
-    curve. Pure string-built SVG -- no plotting dependency, deterministic
-    output, safe to embed in a README via ``<img src="trajectory.svg">`` or by
-    committing the file. Works on any log read by :func:`read_log`, with or
-    without a live optimizer.
-    """
-    name = summary["objective_name"]
-    turns = [r["turn"] for r in records]
-    values = [float(r["objective"]["value"]) for r in records]
-    milestone_turns = {ms["turn"] for ms in summary["milestones"]}
-
-    t_min, t_max = min(turns), max(turns)
-    v_min, v_max = min(values), max(values)
-    t_span = (t_max - t_min) or 1
-    v_span = (v_max - v_min) or 1
-
-    plot_w = _PLOT_WIDTH - _MARGIN_LEFT - _MARGIN_RIGHT
-    plot_h = _PLOT_HEIGHT - _MARGIN_TOP - _MARGIN_BOTTOM
-
-    def px(turn: int) -> float:
-        return _MARGIN_LEFT + (turn - t_min) / t_span * plot_w
-
-    def py(value: float) -> float:
-        # SVG y grows downward; a higher objective value should sit higher on
-        # the canvas, so invert.
-        return _MARGIN_TOP + (v_max - value) / v_span * plot_h
-
-    points = [(px(t), py(v)) for t, v in zip(turns, values, strict=True)]
-    polyline = " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
-
-    parts: list[str] = []
-    parts.append(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{_PLOT_WIDTH}" '
-        f'height="{_PLOT_HEIGHT}" viewBox="0 0 {_PLOT_WIDTH} {_PLOT_HEIGHT}" '
-        'font-family="sans-serif">'
-    )
-    parts.append(
-        f'<rect width="{_PLOT_WIDTH}" height="{_PLOT_HEIGHT}" fill="#ffffff"/>'
-    )
-    # Title.
-    parts.append(
-        f'<text x="{_PLOT_WIDTH / 2:.0f}" y="24" text-anchor="middle" '
-        f'font-size="16" fill="#111827">{_xml_escape(name)} vs turn</text>'
-    )
-    # Axes.
-    axis_color = "#9ca3af"
-    x_axis_y = _MARGIN_TOP + plot_h
-    parts.append(
-        f'<line x1="{_MARGIN_LEFT}" y1="{_MARGIN_TOP}" x2="{_MARGIN_LEFT}" '
-        f'y2="{x_axis_y:.0f}" stroke="{axis_color}" stroke-width="1"/>'
-    )
-    parts.append(
-        f'<line x1="{_MARGIN_LEFT}" y1="{x_axis_y:.0f}" '
-        f'x2="{_MARGIN_LEFT + plot_w}" y2="{x_axis_y:.0f}" '
-        f'stroke="{axis_color}" stroke-width="1"/>'
-    )
-    # Axis end labels (min/max on each axis).
-    label_color = "#374151"
-    parts.append(
-        f'<text x="{_MARGIN_LEFT - 6}" y="{_MARGIN_TOP + 4:.0f}" '
-        f'text-anchor="end" font-size="11" fill="{label_color}">'
-        f"{_xml_escape(_fmt_num(v_max))}</text>"
-    )
-    parts.append(
-        f'<text x="{_MARGIN_LEFT - 6}" y="{x_axis_y:.0f}" '
-        f'text-anchor="end" font-size="11" fill="{label_color}">'
-        f"{_xml_escape(_fmt_num(v_min))}</text>"
-    )
-    parts.append(
-        f'<text x="{_MARGIN_LEFT}" y="{x_axis_y + 16:.0f}" '
-        f'text-anchor="middle" font-size="11" fill="{label_color}">'
-        f"turn {t_min}</text>"
-    )
-    parts.append(
-        f'<text x="{_MARGIN_LEFT + plot_w}" y="{x_axis_y + 16:.0f}" '
-        f'text-anchor="middle" font-size="11" fill="{label_color}">'
-        f"turn {t_max}</text>"
-    )
-    # Objective curve.
-    parts.append(
-        f'<polyline points="{polyline}" fill="none" stroke="#2563eb" stroke-width="2"/>'
-    )
-    # Points; milestones get a larger filled marker.
-    for (x, y), turn in zip(points, turns, strict=True):
-        if turn in milestone_turns:
-            parts.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4.5" fill="#dc2626"/>')
-        else:
-            parts.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2.5" fill="#2563eb"/>')
-    parts.append("</svg>")
-    return "".join(parts)
 
 
 # --------------------------------------------------------------------------- #

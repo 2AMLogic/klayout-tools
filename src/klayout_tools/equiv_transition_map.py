@@ -1,0 +1,237 @@
+"""The register map of the ``"yosys-sequential"`` engine's
+register-transition correspondence proof (issue #8185).
+
+:func:`plan` turns the Yosys JSON export of the two prepared modules into
+``(gold, gate, pairs)`` -- the total, one-to-one register correspondence the
+proof needs -- or into the reason the pair is unsupported. Two registers
+correspond when a *stable* public name aliases both Q nets: a name that is
+not private and has no auto-generated ``_<n>_`` hierarchy component, i.e. a
+name that comes from the design rather than from the mapper. Each pair must
+have the same flip-flop type and input ports and compatible ``init`` values,
+and the primary interfaces must be identical. The map is only a hint for the
+SAT proof: a wrong hint fails to prove, it cannot prove something false.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .equiv_transition_miter import FF_TYPE_RE, Plan, Register
+
+#: State this proof does not model, formal cells and identity cells, coarse
+#: and ``simplemap`` form alike: their presence makes the pair unsupported.
+_UNSUPPORTED_RE = re.compile(
+    r"^\$(?:dff|adff|sdff|aldff|dlatch|adlatch|sr|ff|mem|fsm|any|all|assert|"
+    r"assume|cover|live|fair|check|initstate|specify|tribuf|equiv|_DLATCH|"
+    r"_ADLATCH|_DLATCHSR|_SR_|_TBUF)"
+)
+
+#: An auto-generated hierarchy component, e.g. the ``_34_`` of
+#: ``xycontroller._34_.IQ``: an instance index the mapper assigns, which a
+#: different mapping renumbers.
+_AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
+
+
+def _stable_keys(module: dict[str, Any]) -> dict[int, set[tuple[str, int]]]:
+    """``{bit id: {(public stable name, bit index)}}`` for one module. A
+    private name, a name with whitespace, or one with an auto-generated
+    component identifies nothing across two netlists."""
+
+    keys: dict[int, set[tuple[str, int]]] = {}
+    for name, info in module["netnames"].items():
+        unstable = bool(info.get("hide_name")) or name.startswith("$")
+        if unstable or name.split() != [name]:
+            continue
+        if any(_AUTO_COMPONENT_RE.match(part) for part in name.split(".")):
+            continue
+        for index, bit in enumerate(info["bits"]):
+            if isinstance(bit, int):
+                keys.setdefault(bit, set()).add((name, index))
+    return keys
+
+
+def _ports_of(directions: dict[str, str], way: str) -> list[str]:
+    return [port for port, value in directions.items() if value == way]
+
+
+def _register(
+    cell: dict[str, Any], name: str, keys: dict[int, set[tuple[str, int]]]
+) -> Register | None:
+    """The flip-flop ``cell`` as a :class:`Register`, or ``None`` when its
+    ports are not one single-bit output ``Q`` and single-bit inputs."""
+
+    directions = cell.get("port_directions", {})
+    connections = cell["connections"]
+    if _ports_of(directions, "output") != ["Q"] or len(connections["Q"]) != 1:
+        return None
+    if set(directions.values()) - {"input", "output"}:
+        return None
+    inputs: dict[str, Any] = {}
+    for port in _ports_of(directions, "input"):
+        bits = connections.get(port)
+        if not isinstance(bits, list) or len(bits) != 1:
+            return None
+        inputs[port] = bits[0]
+    q = connections["Q"][0]
+    if isinstance(q, int):
+        return Register(name, cell["type"], q, inputs, frozenset(keys.get(q, ())))
+    return None
+
+
+def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
+    """Every flip-flop of ``module``, or the reason the module is outside
+    this proof's scope (any unsupported state, formal or identity cell, or a
+    flip-flop whose ports are not the expected single-bit shape)."""
+
+    keys = _stable_keys(module)
+    registers: list[Register] = []
+    for name, cell in module["cells"].items():
+        kind = cell["type"]
+        if kind == "$scopeinfo":
+            continue
+        if FF_TYPE_RE.match(kind):
+            register = _register(cell, name, keys)
+            if register is None:
+                return [], f"flip-flop {name!r} ({kind}) has an unexpected port shape"
+            registers.append(register)
+        elif _UNSUPPORTED_RE.match(kind):
+            return [], f"cell {name!r} of type {kind} is not modelled"
+    return registers, None
+
+
+def _grouped(
+    gold: list[Register], gate: list[Register]
+) -> dict[object, dict[str, list[int]]]:
+    """Union-find over ``("reg", "gold"|"gate", index)`` nodes joined through
+    every shared stable key: ``{root: {"gold": [...], "gate": [...]}}``.
+
+    The ``"reg"`` tag keeps a register node from ever equalling a
+    ``(net name, bit index)`` stable key in the shared ``parent`` dict;
+    untagged, a public net named ``gold`` or ``gate`` aliased a register
+    node and unioned unrelated registers (issue #8272)."""
+
+    parent: dict[object, object] = {}
+
+    def find(node: object) -> object:
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for side, registers in (("gold", gold), ("gate", gate)):
+        for index, register in enumerate(registers):
+            for key in register.keys:
+                parent[find(("reg", side, index))] = find(key)
+    groups: dict[object, dict[str, list[int]]] = {}
+    for side, registers in (("gold", gold), ("gate", gate)):
+        for index in range(len(registers)):
+            root = find(("reg", side, index))
+            groups.setdefault(root, {"gold": [], "gate": []})[side].append(index)
+    return groups
+
+
+def _map_registers(
+    gold: list[Register], gate: list[Register]
+) -> list[tuple[Register, Register, str]] | str:
+    """The total one-to-one correspondence as ``(gold, gate, label)``
+    triples, or the reason none exists."""
+
+    pairs: list[tuple[Register, Register, str]] = []
+    for members in _grouped(gold, gate).values():
+        left, right = members["gold"], members["gate"]
+        if not left or not right:
+            continue  # unmatched on one side: the completeness check below reports it
+        if len(left) != 1 or len(right) != 1:
+            return (
+                f"ambiguous register map: {len(left)} gold and {len(right)} "
+                "gate registers share a stable name"
+            )
+        shared = sorted(gold[left[0]].keys & gate[right[0]].keys)
+        pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
+    if len(pairs) != len(gold) or len(pairs) != len(gate):
+        nameless = sum(1 for register in gold + gate if not register.keys)
+        return (
+            f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
+            f"{len(gate)} gate registers are paired by a shared stable RTL "
+            f"name ({nameless} carry no stable name at all)"
+        )
+    pairs.sort(key=lambda pair: pair[2])
+    return pairs
+
+
+def _init_values(module: dict[str, Any], bit: int) -> set[str]:
+    """Every ``init`` attribute value recorded for ``bit`` on any of its
+    alias names."""
+
+    values: set[str] = set()
+    for info in module["netnames"].values():
+        init = info.get("attributes", {}).get("init")
+        if isinstance(init, str):
+            for index, member in enumerate(info["bits"]):
+                if member == bit and index < len(init):
+                    values.add(init[len(init) - 1 - index])
+    return values
+
+
+def _pair_problem(
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    label: str,
+    left: Register,
+    right: Register,
+) -> str | None:
+    """Why ``left``/``right`` cannot be paired: a different flip-flop type or
+    input-port set, or incompatible initial values."""
+
+    if left.type != right.type or set(left.inputs) != set(right.inputs):
+        return f"register {label} is {left.type} in gold but {right.type} in gate"
+    before, after = _init_values(gold, left.q), _init_values(gate, right.q)
+    if len(before) > 1 or len(after) > 1 or before != after:
+        return (
+            f"register {label} has initial value {sorted(before) or 'none'} in "
+            f"gold but {sorted(after) or 'none'} in gate"
+        )
+    return None
+
+
+def _ports_problem(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
+    """Why the primary interfaces cannot be shared and compared: any
+    difference in port names, directions or widths, or an ``inout``."""
+
+    ports, other = gold["ports"], gate["ports"]
+    if set(ports) != set(other):
+        return "gold and gate have different top-level port sets"
+    for name, info in ports.items():
+        mate = other[name]
+        if info["direction"] not in ("input", "output"):
+            return f"top-level port {name!r} is {info['direction']}"
+        if mate["direction"] != info["direction"] or len(mate["bits"]) != len(
+            info["bits"]
+        ):
+            return f"top-level port {name!r} differs between gold and gate"
+    return None
+
+
+def plan(document: dict[str, Any]) -> Plan | str:
+    """Validate the exported design and return ``(gold, gate, pairs)``, or
+    the reason the pair is unsupported."""
+
+    try:
+        gold, gate = document["modules"]["gold"], document["modules"]["gate"]
+        problem = _ports_problem(gold, gate)
+        left, problem_left = _registers(gold)
+        right, problem_right = _registers(gate)
+    except (KeyError, TypeError, AttributeError) as exc:
+        return f"the analysis export is not a Yosys design ({exc!r})"
+    problem = problem or problem_left or problem_right
+    if problem:
+        return problem
+    pairs = _map_registers(left, right)
+    if isinstance(pairs, str):
+        return pairs
+    for left_reg, right_reg, label in pairs:
+        problem = _pair_problem(gold, gate, label, left_reg, right_reg)
+        if problem:
+            return problem
+    return gold, gate, pairs

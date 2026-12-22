@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # test-spawn-codex-session-exec.sh — the session-exec invocation's shape
-# (issue #8518), split out of test-spawn-codex.sh (over the file-size ratchet
-# threshold; new assertions go in a sibling, per file-size-policy.md).
+# (issue #8518), split out of test-spawn-codex.sh.
 #
 # What #8518 fixed: `docker exec` inherits neither the caller's cwd nor its
 # environment, so the released invocation started Codex in the image's WORKDIR
@@ -18,6 +17,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SPAWN_CODEX="$(cd "$SCRIPT_DIR/.." && pwd)/spawn-codex.sh"
+
+# The suite's result must not depend on the caller's session (#15140, #15188).
+# A daemon-dispatched Builder exports LOOM_ROLE, LOOM_MODEL,
+# LOOM_CODEX_AUTH_MODE_CHECK and LOOM_RUNTIME (model-pin, auth-mode and
+# forwarded-variable cases read them); CI's runner has none of them. Scrub them
+# once here. Every case that needs one sets it on its own run_* / env line, and
+# the per-case `env -u` lists below stay as belt and braces. LOOM_DAEMON_BIN is
+# the caller's managed/probed daemon, never this suite's subject.
+# LOOM_PICK_JOURNAL is a dispatched caller's own step journal: the relay cases
+# below would drain — and remove — that real file, so each names its own
+# (#17083).
+unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN LOOM_PICK_JOURNAL
+
 # THIS checkout's build, up front, or nothing (#10662): the boundary below is
 # the real `loom-daemon session-exec posture`, and spawn-codex.sh execs it.
 # shellcheck source=lib/require-daemon-bin.sh
@@ -56,6 +68,20 @@ assert_not_contains() {
         echo -e "  ${RED}FAIL${NC}: $msg"
         echo "    Expected NOT to contain: '$needle'"
         echo "    Actual: '$haystack'"
+    fi
+}
+
+assert_eq() {
+    local want="$1" got="$2" msg="$3"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ "$got" == "$want" ]]; then
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+        echo -e "  ${GREEN}PASS${NC}: $msg"
+    else
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+        echo -e "  ${RED}FAIL${NC}: $msg"
+        echo "    Expected: '$want'"
+        echo "    Actual:   '$got'"
     fi
 }
 
@@ -109,6 +135,50 @@ assert_contains "--env LOOM_SWEEP_ID=sweep-1" "$line" "LOOM_SWEEP_ID is forwarde
 assert_contains "--env CARGO_PROFILE_DEV_DEBUG=line-tables-only" "$line" "the #11190 debuginfo cap is forwarded into the container"
 assert_not_contains "never-forward-me" "$line" \
     "an ambient provider credential in the host env is never forwarded"
+
+# The dispatcher's lease context crosses with its claim marker, so the session
+# reads the lease its dispatcher published as its own; and the commit identity
+# git resolves on the host crosses as GIT_AUTHOR_*/GIT_COMMITTER_* (the session
+# image has no global git config).
+IDENT_HOME="$TMPROOT/ident-home"
+mkdir -p "$IDENT_HOME"
+printf '[user]\n\tname = fleet-bot[bot]\n\temail = 1+fleet-bot[bot]@users.noreply.example.invalid\n' > "$IDENT_HOME/.gitconfig"
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$IDENT_HOME" GIT_CONFIG_NOSYSTEM=1 \
+    LOOM_SWEEP_CLAIM_OWNED=20 LOOM_SWEEP_LEASE_RENEW_DISPATCHED=20 LOOM_LEASE_HOST_ID=fleet-host-7 \
+    LOOM_LEASE_PUBLISH_HOSTNAME=1 \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains "--env LOOM_SWEEP_CLAIM_OWNED=20" "$line" "the claim marker is forwarded into the container"
+assert_contains "--env LOOM_SWEEP_LEASE_RENEW_DISPATCHED=20" "$line" "the dispatch's lease-renewal marker is forwarded with it"
+assert_contains "--env LOOM_LEASE_HOST_ID=fleet-host-7" "$line" "the dispatcher's lease host id is forwarded with it"
+assert_contains "--env LOOM_LEASE_PUBLISH_HOSTNAME=1" "$line" "the raw-publish opt-in travels with the lease host id (#13998): publish and compare must agree on the same form"
+assert_contains "--env GIT_AUTHOR_NAME=fleet-bot[bot]" "$line" "the host's git user.name is forwarded as the author name"
+assert_contains "--env GIT_COMMITTER_NAME=fleet-bot[bot]" "$line" "…and as the committer name"
+assert_contains "--env GIT_AUTHOR_EMAIL=1+fleet-bot[bot]@users.noreply.example.invalid" "$line" "the host's git user.email is forwarded as the author email"
+assert_contains "--env GIT_COMMITTER_EMAIL=1+fleet-bot[bot]@users.noreply.example.invalid" "$line" "…and as the committer email"
+
+# An identity already exported wins over the host config; with neither, none is invented.
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$IDENT_HOME" GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=explicit-author \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains "--env GIT_AUTHOR_NAME=explicit-author" "$line" "an exported GIT_AUTHOR_NAME wins over the host config"
+assert_contains "--env GIT_COMMITTER_NAME=fleet-bot[bot]" "$line" "…while the unset committer name still comes from it"
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$TMPROOT/no-ident-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains " -- codex exec " "$line" "a host with no git identity still dispatches"
+assert_not_contains "GIT_AUTHOR" "$line" "…and no identity is invented for the container"
+assert_not_contains "GIT_COMMITTER" "$line" "…for author or committer"
 
 # A non-adopted profile is untouched: bare-metal, no docker, no --workdir.
 GOOD="$TMPROOT/profiles/bare"
@@ -284,6 +354,159 @@ assert_contains "probe abandoned (trigger=probe-deadline" "$out" "a wedged docke
 assert_not_contains "LOOM_SESSION_REFUSAL" "$out" "…which is NOT announced as SESSION_DOWN: the container may be running"
 assert_contains "rc=78" "$out" "…and refuses with 78 as it always did"
 
+# --- #17083: the pick journal crosses the container boundary ------------------
+# A session container cannot reach the host's LOOM_PICK_JOURNAL file (no
+# session image mounts the host's temp directory; a private-clone seat holds
+# no host path at all), so every journal write made inside one — a Judge's
+# `forge verdict-labels --sha` — was lost and the step ended as the line-only
+# `judge_step_v1 / reviewed`: 0 of 4,014 Codex Judge verdicts reached
+# judge_v1 in the week to 2026-12-06. The transport gives the container its
+# own copy of the file and appends the copy to the host's once the run has
+# exited. The REAL `session-exec host` runs below against a `docker` that IS
+# the container.
+JOURNAL_DOCKER_DIR="$TMPROOT/journal-docker"
+JOURNAL_LOG="$TMPROOT/journal-docker.log"
+JOURNAL_ROOT="$TMPROOT/journal-container-root"
+JOURNAL_HOST_DIR="$TMPROOT/journal-host"
+mkdir -p "$JOURNAL_DOCKER_DIR" "$JOURNAL_ROOT" "$JOURNAL_HOST_DIR"
+cat > "$JOURNAL_DOCKER_DIR/docker" <<'JOURNALDOCKER'
+#!/usr/bin/env bash
+# A session container's double for the pick-journal relay (#17083). It answers
+# the inspect ($JOURNAL_MOUNTS_JSON), records every `--env` the execs carry
+# and every exec itself in $JOURNAL_LOG, and answers the worker with its own
+# acknowledgement — after journaling $JOURNAL_LINES into the copy it was
+# given, as an in-container `forge verdict-labels` would. The transport's two
+# relay execs run against the container's own root, $JOURNAL_ROOT, so its
+# /tmp is never the host's. With JOURNAL_FAIL=1 they fail like a wedged
+# engine's.
+[[ "${1:-}" == inspect ]] && { printf '[{"State":{"Running":true},"Mounts":%s}]\n' "$JOURNAL_MOUNTS_JSON"; exit 0; }
+[[ "${1:-}" == exec ]] || exit 125
+shift
+journal=""
+while [[ "${1:-}" == -* ]]; do
+    case "$1" in
+        -i) shift;;
+        --workdir) shift 2;;
+        --env)
+            if [[ "$2" == *=* ]]; then value="${2#*=}"; else value="${!2:-<unset>}"; fi
+            printf 'env %s=%s\n' "${2%%=*}" "$value" >> "$JOURNAL_LOG"
+            [[ "${2%%=*}" == LOOM_PICK_JOURNAL ]] && journal="$value"
+            shift 2;;
+        *) shift 2;;
+    esac
+done
+shift   # the container
+printf 'exec %s\n' "$*" >> "$JOURNAL_LOG"
+case "$*" in
+    "loom-daemon session-exec protocol") echo loom-session-exec-v1; exit 0;;
+    "/bin/mkdir -p /tmp/loom-pick-journal")
+        [[ "${JOURNAL_FAIL:-}" != 1 ]] || { echo "simulated engine failure" >&2; exit 125; }
+        mkdir -p "$JOURNAL_ROOT/tmp/loom-pick-journal"; exit $?;;
+    "/bin/sh -c "*" loom-pick-journal /tmp/loom-pick-journal/"*)
+        [[ "${JOURNAL_FAIL:-}" != 1 ]] || { echo "simulated engine failure" >&2; exit 125; }
+        exec /bin/sh -c "$3" "$4" "$JOURNAL_ROOT$5";;
+    "loom-daemon session-exec worker --id "*" -- true")
+        [[ "$journal" == /tmp/loom-pick-journal/* && -n "${JOURNAL_LINES:-}" ]] && printf '%s\n' "$JOURNAL_LINES" >> "$JOURNAL_ROOT$journal"
+        printf '\036loom-session-clean:%s\037' "$5" >&2
+        exit 0;;
+esac
+echo "unsupported exec: $*" >&2
+exit 125
+JOURNALDOCKER
+chmod +x "$JOURNAL_DOCKER_DIR/docker"
+
+# journal_host <mounts json> [session-exec host args...]: the real
+# `session-exec host` for a `true` run, against the container double; its
+# stderr, then "rc=".
+journal_host() {
+    local mounts="$1" err rc
+    shift
+    rc=0
+    err="$(PATH="$JOURNAL_DOCKER_DIR:$PATH" JOURNAL_LOG="$JOURNAL_LOG" JOURNAL_ROOT="$JOURNAL_ROOT" \
+        JOURNAL_LINES="${JOURNAL_LINES:-}" JOURNAL_MOUNTS_JSON="$mounts" \
+        "$LOOM_DAEMON_SELF_BIN" session-exec host --container loom-codex-session-acct \
+        --workdir "$WS" "$@" -- true 2>&1 >/dev/null)" || rc=$?
+    printf 'rc=%s\n%s\n' "$rc" "$err"
+}
+
+JOURNAL_LINE1='{"kind":"reviewed","at":"2026-12-06T21:00:00Z","number":17083,"head_sha":"aaa111"}'
+JOURNAL_LINE2='{"kind":"applied","at":"2026-12-06T21:00:01Z","number":17083,"is_pr":true,"action":"approved","by":"verdict-labels","head_sha":"aaa111"}'
+JOURNAL_HOST="$JOURNAL_HOST_DIR/step-judge-17083-1.jsonl"
+JOURNAL_COPY="/tmp/loom-pick-journal/step-judge-17083-1.jsonl"
+# The container binds the workspace at path parity (as `session start` does)
+# and nothing else; with JOURNAL_PARITY=1 it also binds the host's journal
+# directory at its own path.
+JOURNAL_MOUNTS_WS="[{\"Type\":\"bind\",\"Source\":\"$WS\",\"Destination\":\"$WS\",\"RW\":true}"
+journal_mounts() {
+    if [[ "${1:-}" == parity ]]; then
+        printf '%s,{"Type":"bind","Source":"%s","Destination":"%s","RW":true}]' \
+            "$JOURNAL_MOUNTS_WS" "$JOURNAL_HOST_DIR" "$JOURNAL_HOST_DIR"
+    else
+        printf '%s]' "$JOURNAL_MOUNTS_WS"
+    fi
+}
+journal_at() { awk '/^exec \/bin\/mkdir/{print "mkdir"} /^exec loom-daemon session-exec worker/{print "worker"} /^exec \/bin\/sh -c/{print "read-back"}' "$JOURNAL_LOG" | tr '\n' ' '; }
+
+# The Codex adapter's launch names the host's file explicitly.
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE1"$'\n'"$JOURNAL_LINE2"
+out="$(journal_host "$(journal_mounts)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a dispatch carrying a pick journal exits as the run did (#17083)"
+assert_eq "$JOURNAL_LINE1"$'\n'"$JOURNAL_LINE2" "$(cat "$JOURNAL_HOST" 2>/dev/null)" \
+    "the writes the session journaled inside the container are in the host's file, in order, once the dispatch returns (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_COPY" "$(cat "$JOURNAL_LOG")" \
+    "the session is pointed at the container's own copy of the journal, by the host file's name (#17083)"
+assert_not_contains "$JOURNAL_HOST" "$(cat "$JOURNAL_LOG")" \
+    "…and the host's path never reaches the container (#17083)"
+assert_eq "mkdir worker read-back " "$(journal_at)" \
+    "the copy's directory is created before the run, and the copy is read back after it (#17083)"
+assert_eq "" "$(ls "$JOURNAL_ROOT/tmp/loom-pick-journal" 2>/dev/null)" \
+    "the container's copy is dropped once read (#17083)"
+assert_not_contains "pick journal" "$out" "…with nothing to report on stderr (#17083)"
+
+# A launch that names no journal — no exporter, a run-job exec — is untouched.
+: > "$JOURNAL_LOG"
+JOURNAL_LINES=""
+out="$(journal_host "$(journal_mounts)")"
+assert_contains "rc=0" "$out" "a dispatch naming no pick journal dispatches as before (#17083)"
+assert_not_contains "mkdir" "$(cat "$JOURNAL_LOG")" "…with no relay exec before the run (#17083)"
+assert_not_contains "/bin/sh" "$(cat "$JOURNAL_LOG")" "…and no read-back after it (#17083)"
+assert_not_contains "LOOM_PICK_JOURNAL" "$(cat "$JOURNAL_LOG")" "…and no journal invented for the session (#17083)"
+
+# Only what the container cannot reach is relayed: bound at its own path
+# inside, the host's file is written directly, as before.
+: > "$JOURNAL_LOG"
+out="$(journal_host "$(journal_mounts parity)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a container that binds the host's journal directory dispatches as before (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_HOST" "$(cat "$JOURNAL_LOG")" \
+    "…and is left the host's path, which it can write itself (#17083)"
+assert_not_contains "mkdir" "$(cat "$JOURNAL_LOG")" "…with no relay exec (#17083)"
+
+# A seat forwards the journal by name: docker copies it from the `docker`
+# child's environment, where the transport sets the copy's path.
+rm -f "$JOURNAL_HOST"
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE2"
+out="$(LOOM_PICK_JOURNAL="$JOURNAL_HOST" journal_host "$(journal_mounts)" --env LOOM_PICK_JOURNAL)"
+assert_contains "rc=0" "$out" "a seat's by-name journal dispatches as the run did (#17083)"
+assert_contains "env LOOM_PICK_JOURNAL=$JOURNAL_COPY" "$(cat "$JOURNAL_LOG")" \
+    "a bare name resolves, inside the container, to the copy (#17083)"
+assert_eq "$JOURNAL_LINE2" "$(cat "$JOURNAL_HOST" 2>/dev/null)" \
+    "…and the seat's writes land in the host's file (#17083)"
+
+# A journal failure never changes what the caller prints or runs: a wedged
+# engine on both relay execs is named on stderr, and the run's exit stands.
+rm -f "$JOURNAL_HOST"
+: > "$JOURNAL_LOG"
+JOURNAL_LINES="$JOURNAL_LINE2"
+out="$(JOURNAL_FAIL=1 journal_host "$(journal_mounts)" --env "LOOM_PICK_JOURNAL=$JOURNAL_HOST")"
+assert_contains "rc=0" "$out" "a failed relay never changes the run's exit (#17083)"
+assert_contains "pick journal directory not created in loom-codex-session-acct (docker exec exited 125: simulated engine failure)" "$out" \
+    "…and a directory that could not be created is named, with docker's own line (#17083)"
+assert_contains "pick journal not relayed from loom-codex-session-acct (docker exec exited 125: simulated engine failure)" "$out" \
+    "…as is a copy that could not be read back (#17083)"
+assert_eq "" "$(cat "$JOURNAL_HOST" 2>/dev/null)" "…and nothing is invented for the host's file (#17083)"
+
 # Escape hatch: keep the requested Codex sandbox (needs a userns-capable profile).
 out="$(session_run "$(state true "$HOST_LABEL")" env LOOM_CODEX_CONTAINER_SANDBOX=codex bash "$SPAWN_CODEX" -p "hi" --dangerously-skip-permissions)"
 assert_contains "-s workspace-write" "$out" "LOOM_CODEX_CONTAINER_SANDBOX=codex keeps the requested sandbox"
@@ -311,9 +534,103 @@ assert_not_contains "GH_CONFIG_DIR" "$line" "a private-clone container keeps its
 OLD_DAEMON="$TMPROOT/old-daemon"
 printf '#!/usr/bin/env bash\necho "error: unrecognized subcommand '"'"'posture'"'"'" >&2; exit 2\n' > "$OLD_DAEMON"
 chmod +x "$OLD_DAEMON"
-out="$(session_run "$(state true "$HOST_LABEL")" env LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" bash "$SPAWN_CODEX" -p "hi")"
+
+# #15986: both session-exec hard-floor refusals name the floor, read back from
+# spawn-codex.sh's own `requires-daemon: session-exec >=` marker rather than a
+# second copy of the version, so the gate's version and the message's version
+# are the same string. The expected value is pulled independently of the
+# script's own sed (awk over the marker), so a bumped marker moves both. One
+# read serves both refusals and takes the FIRST marker, so both markers must
+# keep naming the same floor.
+SESSION_EXEC_FLOOR="$(awk '/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= /{print $5; exit}' "$SPAWN_CODEX")"
+assert_contains "floor-count=1" "floor-count=$(grep -E '^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= ' "$SPAWN_CODEX" | awk '{print $5}' | sort -u | wc -l | tr -d ' ')" \
+    "both session-exec markers name one floor, so the one read serves both refusals"
+
+# posture_refusal / protocol_refusal <spawn-codex.sh> -- run one hard-floor
+# refusal against a (variant) copy of spawn-codex.sh with the old daemon; each
+# prints the run's stderr then "rc=<code>".
+posture_refusal() { session_run "$(state true "$HOST_LABEL")" env LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" bash "$1" -p "hi"; }
+# The protocol probe sits past the LOOM_CODEX_NO_EXEC preview exit, so this one
+# runs for real; with no docker to verify posture against (`docker-unavailable`)
+# the protocol probe is the first daemon call on the session path.
+protocol_refusal() {
+    session_run "$(state true "$HOST_LABEL")" env -u LOOM_CODEX_NO_EXEC \
+        LOOM_CODEX_SESSION_DOCKER="$TMPROOT/no-such-docker" LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" \
+        bash "$1" -p "hi"
+}
+
+out="$(posture_refusal "$SPAWN_CODEX")"
 assert_contains "rc=78" "$out" "a daemon predating session-exec posture exits 78"
 assert_not_contains "would-exec:" "$out" "…and never dispatches with the sandbox off"
+assert_contains "has no 'session-exec posture'; session-exec requires loom-daemon >= $SESSION_EXEC_FLOOR — update Loom" "$out" \
+    "…and the refusal names the floor from this file's own marker, inside the existing wording (#15986)"
+
+out="$(protocol_refusal "$SPAWN_CODEX")"
+assert_contains "rc=78" "$out" "a daemon predating session-exec protocol exits 78"
+assert_not_contains "would-exec:" "$out" "…and nothing is dispatched"
+assert_contains "requires an updated loom-daemon (>= $SESSION_EXEC_FLOOR) with session-exec supervision; update Loom before retrying" "$out" \
+    "…and the refusal names the floor from the same marker, inside the existing wording (#15986)"
+
+# variant_scripts <name> <sed-script> [nolib] -- a sibling of the scripts dir
+# whose spawn-codex.sh is a copy with its markers rewritten; everything else is
+# symlinked, so the copy resolves the same libs as the original. `nolib` leaves
+# out the lib/ link, for a run without lib/locate-daemon-bin.sh.
+variant_scripts() {
+    local dir="$TMPROOT/$1" f
+    mkdir -p "$dir"
+    for f in "$SCRIPT_DIR"/../*; do
+        [[ "${f##*/}" != spawn-codex.sh ]] || continue
+        [[ "${3:-}" != nolib || "${f##*/}" != lib ]] || continue
+        ln -s "$f" "$dir/${f##*/}"
+    done
+    sed "$2" "$SPAWN_CODEX" > "$dir/spawn-codex.sh"
+}
+
+# The message tracks the marker with no other edit: a bumped marker moves it.
+variant_scripts bumped 's/^\([[:space:]]*#[[:space:]]*requires-daemon: session-exec >= \)[0-9][0-9.]*/\19.9.9/'
+out="$(posture_refusal "$TMPROOT/bumped/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: a bumped marker still exits 78"
+assert_contains "session-exec requires loom-daemon >= 9.9.9 — update Loom" "$out" "posture: …and the refusal moves with the marker"
+out="$(protocol_refusal "$TMPROOT/bumped/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: a bumped marker still exits 78"
+assert_contains "requires an updated loom-daemon (>= 9.9.9) with session-exec supervision" "$out" "protocol: …and the refusal moves with the marker"
+
+# ...and so does a marker reformatted with the whitespace the gate's grammar
+# accepts between its tokens — any run of spaces or tabs, not only single
+# spaces (#15995): the floor read is lib/locate-daemon-bin.sh's one marker
+# parser, so it cannot drift narrower than check-daemon-subcommand-versions.sh.
+variant_scripts spaced $'s/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= [0-9][0-9.]*/\t#\t requires-daemon:\t session-exec\t>=\t9.9.9/'
+out="$(posture_refusal "$TMPROOT/spaced/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: a tab/space-run marker still exits 78"
+assert_contains "session-exec requires loom-daemon >= 9.9.9 — update Loom" "$out" "posture: …and a marker the gate accepts still names its floor (#15995)"
+out="$(protocol_refusal "$TMPROOT/spaced/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: a tab/space-run marker still exits 78"
+assert_contains "requires an updated loom-daemon (>= 9.9.9) with session-exec supervision" "$out" "protocol: …and a marker the gate accepts still names its floor (#15995)"
+
+# An unreadable marker keeps the version-less wording and still refuses (78):
+# the read must never turn a refusal into a `set -e` abort.
+variant_scripts unmarked '/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= /d'
+out="$(posture_refusal "$TMPROOT/unmarked/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: an unreadable marker still exits 78"
+assert_contains "has no 'session-exec posture' — update Loom" "$out" "posture: …with the version-less wording"
+assert_not_contains "session-exec requires loom-daemon" "$out" "posture: …and names no floor"
+out="$(protocol_refusal "$TMPROOT/unmarked/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: an unreadable marker still exits 78"
+assert_contains "requires an updated loom-daemon with session-exec supervision; update Loom before retrying" "$out" "protocol: …with the version-less wording"
+assert_not_contains "loom-daemon (" "$out" "protocol: …and names no floor"
+
+# Without lib/locate-daemon-bin.sh — sourced only when it is present — there
+# is no marker parser to ask (#15995): both refusals keep the version-less
+# wording and still exit 78, rather than a `set -e` abort on the missing helper.
+variant_scripts nolib '' nolib
+out="$(posture_refusal "$TMPROOT/nolib/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: no lib/locate-daemon-bin.sh still exits 78"
+assert_contains "has no 'session-exec posture' — update Loom" "$out" "posture: …with the version-less wording when the lib is absent"
+assert_not_contains "command not found" "$out" "posture: …and never aborts on the missing helper"
+out="$(protocol_refusal "$TMPROOT/nolib/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: no lib/locate-daemon-bin.sh still exits 78"
+assert_contains "requires an updated loom-daemon with session-exec supervision; update Loom before retrying" "$out" "protocol: …with the version-less wording when the lib is absent"
+assert_not_contains "command not found" "$out" "protocol: …and never aborts on the missing helper"
 
 # Bare-metal dispatch is unchanged: the requested sandbox is forwarded as before.
 out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \

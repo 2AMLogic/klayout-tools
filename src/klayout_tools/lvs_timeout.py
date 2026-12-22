@@ -1,5 +1,5 @@
 """Deadline and heartbeat for the ``klayout`` engine's netlist compare
-(issue #4165).
+(issues #4165, #9163).
 
 ``NetlistComparer.compare()`` is one blocking native call: on a large flat
 design it can run for tens of minutes without output, indistinguishable from
@@ -12,6 +12,11 @@ contract):
   (never ``match``/``mismatch``).
 * a heartbeat line on stderr every :data:`HEARTBEAT_INTERVAL_S` while the
   compare phase runs.
+
+The budget is one per compare pass and covers the pass's
+``options.derive_net_anchors`` refinement too: that runs in-process before
+the guarded compare, so it observes the same deadline between its phases
+(:class:`CompareBudget`) and the compare gets what is left.
 
 The child only produces the boolean verdict: the compare logger holds native
 KLayout objects that cannot cross a process boundary, so when the child
@@ -30,8 +35,14 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._jsonnum import is_finite_number
+from .lvs_base import LvsError
+
 #: Seconds between stderr heartbeat lines.
 HEARTBEAT_INTERVAL_S = 30.0
+
+#: Maximum time to wait for a heartbeat still writing to stderr on context exit.
+_HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 
 #: Grace period between ``terminate()`` and ``kill()`` of a timed-out child.
 _TERMINATE_GRACE_S = 5.0
@@ -48,6 +59,74 @@ class CompareTimeout(Exception):
         self.elapsed_s = elapsed_s
 
 
+class CompareBudget:
+    """One compare pass's wall-clock budget under ``options.compare_timeout_s``
+    (issue #9163); unbounded when the option is not set.
+
+    A pass is the ``options.derive_net_anchors`` refinement, when it is on,
+    followed by the guarded compare, and both are paid from one budget whose
+    clock starts when the derivation starts. The refinement is plain Python
+    over the two in-memory circuits, so it is bounded in-process: it calls
+    :meth:`check` between its phases, and the compare that follows runs on
+    what is left (:meth:`guarded_compare`). The check is not preemptive -- a
+    phase that outlives the budget is left to finish and the next checkpoint
+    reports the expiry -- so a pass overruns by at most one phase.
+    """
+
+    def __init__(self, timeout_s: float | None) -> None:
+        self.timeout_s = timeout_s
+        self._started = time.monotonic() if timeout_s is not None else 0.0
+        self._derivation_s = 0.0
+        #: Set by the checkpoint that found the budget spent: what the pass's
+        #: compare reports instead of running.
+        self.spent: CompareTimeout | None = None
+
+    def check(self) -> None:
+        """Record elapsed derivation time and raise if it exhausted the budget.
+
+        The final check runs as derivation returns. Its elapsed time is all
+        that is deducted, even if other setup runs before the compare.
+        """
+        if self.timeout_s is None:
+            return
+        if self.spent is not None:
+            raise self.spent
+        self._derivation_s = time.monotonic() - self._started
+        if self._derivation_s >= self.timeout_s:
+            self.spent = CompareTimeout(self.timeout_s, self._derivation_s)
+            raise self.spent
+
+    def guarded_compare(
+        self,
+        comparer: Any,
+        layout_netlist: Any,
+        reference_netlist: Any,
+        context: Mapping[str, Any],
+    ) -> tuple[bool, CompareTimeout | None]:
+        """``lvs._guarded_compare`` on what is left of the budget.
+
+        The final derivation checkpoint sets the time deducted from the
+        compare's allowance. A timeout reports the original option and the
+        combined derivation and compare time. If derivation exhausted the
+        budget, return its recorded timeout immediately.
+        """
+        from .lvs import _guarded_compare
+
+        if self.spent is not None:
+            return False, self.spent
+        remaining = self.timeout_s
+        if remaining is not None:
+            remaining -= self._derivation_s
+        result, timeout = _guarded_compare(
+            comparer, layout_netlist, reference_netlist, remaining, context
+        )
+        if timeout is None or self.timeout_s is None:
+            return result, timeout
+        return result, CompareTimeout(
+            self.timeout_s, self._derivation_s + timeout.elapsed_s
+        )
+
+
 def parse_compare_timeout(options: Mapping[str, Any], engine: str) -> float | None:
     """Resolve ``options.compare_timeout_s``; ``None`` when omitted.
 
@@ -57,26 +136,14 @@ def parse_compare_timeout(options: Mapping[str, Any], engine: str) -> float | No
     if "compare_timeout_s" not in options or options["compare_timeout_s"] is None:
         return None
     value = options["compare_timeout_s"]
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not 0 < value < float("inf")
-    ):
-        raise _request_error(
-            "options.compare_timeout_s must be a positive number of seconds"
-        )
+    if not is_finite_number(value) or value <= 0:
+        raise LvsError("options.compare_timeout_s must be a positive number of seconds")
     if engine != "klayout":
-        raise _request_error(
+        raise LvsError(
             "options.compare_timeout_s is only supported for engine "
             "'klayout' -- use options.netgen_timeout_s for engine 'netgen'"
         )
     return float(value)
-
-
-def _request_error(message: str) -> Exception:
-    from .lvs import LvsError
-
-    return LvsError(message)
 
 
 def _describe(context: Mapping[str, Any]) -> str:
@@ -114,12 +181,13 @@ class heartbeat:
 
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
+        self._thread.join(timeout=_HEARTBEAT_JOIN_TIMEOUT_S)
 
 
 def _child(conn: Any, run: Callable[[], bool]) -> None:
     try:
         conn.send(("ok", run()))
-    except BaseException as exc:  # noqa: BLE001 - relayed to the parent
+    except BaseException as exc:  # - relayed to the parent
         conn.send(("error", f"{type(exc).__name__}: {exc}"))
     finally:
         conn.close()
@@ -140,7 +208,7 @@ def run_with_deadline(
     try:
         mp = multiprocessing.get_context("fork")
     except ValueError as exc:
-        raise _request_error(
+        raise LvsError(
             "options.compare_timeout_s needs the 'fork' start method, which "
             "this platform does not provide"
         ) from exc
@@ -161,12 +229,12 @@ def run_with_deadline(
                 try:
                     kind, payload = parent_conn.recv()
                 except EOFError:
-                    raise _request_error(
+                    raise LvsError(
                         "the netlist compare process exited without a result; "
                         "no LVS verdict was reached"
                     ) from None
                 if kind == "error":
-                    raise _request_error(
+                    raise LvsError(
                         "KLayout's netlist comparer failed internally "
                         f"({payload}); no LVS verdict was reached"
                     )

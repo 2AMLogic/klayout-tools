@@ -18,12 +18,12 @@
 //!
 //! Issue #816 (Phase 1a of the statistical/yield epic #710).
 
+use crate::analytic::{AnalyticCrossCheckReport, AnalyticCrossCheckRequest};
 use crate::contract::{
-    AnalyticCrossCheckReport, AnalyticCrossCheckRequest, Capability, ConvergedN, Distribution,
-    Estimate, Interval, Limits, MeasurementReport, MeasurementRequest, NegativeControlReport,
-    NegativeControlRequest, Normality, SampleSize, SamplingReport, SamplingRequest, SigmaTarget,
-    VarianceReducedSampleSize, YieldBlock, YieldRequest, YieldResponse, ABSOLUTE_MIN_SAMPLES,
-    SCHEMA_VERSION,
+    Capability, ConvergedN, Distribution, Estimate, Interval, Limits, MeasurementReport,
+    MeasurementRequest, NegativeControlReport, NegativeControlRequest, Normality, SampleSize,
+    SamplingReport, SamplingRequest, VarianceReducedSampleSize, YieldBlock, YieldRequest,
+    YieldResponse, ABSOLUTE_MIN_SAMPLES, SCHEMA_VERSION,
 };
 use crate::stats;
 
@@ -55,7 +55,7 @@ pub fn analyze(request: &YieldRequest) -> Result<YieldResponse, String> {
              produce the bare point estimate this tool refuses to emit"
         ));
     }
-    if request.measurements.is_empty() {
+    if request.measurements.is_empty() && request.operating_points.is_empty() {
         return Err("no measurements to analyze".to_string());
     }
 
@@ -65,23 +65,30 @@ pub fn analyze(request: &YieldRequest) -> Result<YieldResponse, String> {
         guard_no_bare_point_estimate(&report)?;
         reports.push(report);
     }
+    // Issue #9989: count entries are graded on their own counts.
+    let operating_points = crate::counts::analyze_operating_points(request)?;
 
-    let status = if reports.iter().any(|r| r.status == "fail") {
+    let has = |s: &str| {
+        reports.iter().any(|r| r.status == s) || operating_points.iter().any(|p| p.status == s)
+    };
+    let status = if has("fail") {
         "fail"
-    } else if reports.iter().any(|r| r.status == "insufficient_evidence") {
+    } else if has("insufficient_evidence") {
         "insufficient_evidence"
-    } else if reports.iter().any(|r| r.status == "pass") {
+    } else if has("pass") {
         "pass"
     } else {
         "reported"
     };
 
     let mut warnings = Vec::new();
-    if reports.iter().all(|r| {
-        r.limits.target_yield.is_none()
-            && r.limits.target_sigma.is_none()
-            && r.limits.min_converged_samples.is_none()
-    }) {
+    if operating_points.is_empty()
+        && reports.iter().all(|r| {
+            r.limits.target_yield.is_none()
+                && r.limits.target_sigma.is_none()
+                && r.limits.min_converged_samples.is_none()
+        })
+    {
         warnings.push(
             "no measurement declared a target_yield, so no yield claim was checked -- the \
              estimates below are reported, never failed"
@@ -90,7 +97,10 @@ pub fn analyze(request: &YieldRequest) -> Result<YieldResponse, String> {
     }
     // Issue #817: a campaign with no negative control at all is flagged --
     // "reported" would let a self-check-free campaign pass silently.
-    if reports.iter().all(|r| r.negative_control.is_none()) {
+    let points_uncontrolled = operating_points
+        .iter()
+        .all(|p| p.negative_control.is_none());
+    if reports.iter().all(|r| r.negative_control.is_none()) && points_uncontrolled {
         warnings.push(
             "no measurement declared a negative_control -- this campaign has no seeded, \
              known-bad variant demonstrating that the statistics above can actually detect a \
@@ -174,6 +184,7 @@ pub fn analyze(request: &YieldRequest) -> Result<YieldResponse, String> {
         status: status.to_string(),
         measurement_count: reports.len(),
         measurements: reports,
+        operating_points,
         warnings,
     })
 }
@@ -235,6 +246,7 @@ fn analyze_measurement(
     if let Some(sampling) = &m.sampling {
         validate_sampling(sampling, m.samples.len(), name)?;
     }
+    crate::sigma_target::validate(m)?;
 
     let n = m.samples.len();
     if n < min_samples {
@@ -570,10 +582,15 @@ fn analyze_measurement(
         ));
     }
     if m.source_corners.len() > 1 {
+        // Issue #9408: the old text called this pool a "worst-case envelope".
+        // It never was one -- pooling *averages* across corners, which is
+        // exactly how a corner failing on its own can hide behind it.
         warnings.push(format!(
             "measurement '{name}': samples were pooled across {} originating corners; each \
-             corner is its own population, so the pooled estimate is a worst-case envelope \
-             rather than a distribution anyone sampled",
+             corner is its own population, and pooling averages across them -- it can hide a \
+             corner that fails on its own and is not a bound on the worst one. Gate \
+             target_sigma on each corner's own draw with limits.target_sigma_scope \
+             \"per_corner\" (see docs/cli/yield.md#sigma-target-and-converged-n)",
             m.source_corners.len()
         ));
     }
@@ -612,43 +629,11 @@ fn analyze_measurement(
     });
 
     // ---- verdict --------------------------------------------------------- //
-    // Issue #2873: the optional sigma-multiple gate and converged-N check.
+    // Issue #2873: the optional sigma-multiple gate (per corner too, issue
+    // #9408) and the converged-N check.
     // Precedence: fail > insufficient_evidence > pass > reported.
-    let sigma_target = m.limits.target_sigma.map(|k| {
-        let sigma = capability.sigma_to_spec;
-        let lower = capability
-            .sigma_to_spec_confidence_interval
-            .as_ref()
-            .map(|i| i.low);
-        let importance = matches!(&m.sampling, Some(SamplingRequest::Importance { .. }));
-        let (met, reason) = if importance {
-            (None, Some("importance_sampled"))
-        } else {
-            match lower {
-                Some(l) => (Some(l >= k), None),
-                None => (None, Some("degenerate_fit")),
-            }
-        };
-        if let Some(r) = reason {
-            warnings.push(format!(
-                "measurement '{name}': target_sigma {k} could not be evaluated ({r}); the \
-                 measurement cannot pass on it"
-            ));
-        } else if met == Some(false) {
-            warnings.push(format!(
-                "measurement '{name}': sigma_to_spec lower bound {:.4} is below target_sigma {k}",
-                lower.unwrap_or(f64::NAN)
-            ));
-        }
-        SigmaTarget {
-            k,
-            sigma_to_spec: sigma,
-            lower_bound: lower,
-            gate: "lower_bound".to_string(),
-            met,
-            reason: reason.map(str::to_string),
-        }
-    });
+    let sigma_target =
+        crate::sigma_target::evaluate(m, &capability, confidence, min_samples, &mut warnings);
     let converged_n = m.limits.min_converged_samples.map(|min| {
         let n_requested = n_u + m.errored + m.failed_unmeasurable + m.censored + m.inconclusive;
         let sufficient = n_u >= min;
@@ -857,8 +842,15 @@ fn normal_estimate(mean: f64, stddev: f64, n: usize, limits: &Limits, confidence
 }
 
 /// Cp / Cpk / sigma-to-spec, with Bissell's normal-approximation interval
-/// for Cpk: `Cpk +/- z * sqrt(1/(9n) + Cpk^2 / (2(n-1)))`.
-fn capability(mean: f64, stddev: f64, n: usize, limits: &Limits, confidence: f64) -> Capability {
+/// for Cpk: `Cpk +/- z * sqrt(1/(9n) + Cpk^2 / (2(n-1)))`. Shared with the
+/// per-corner `target_sigma` gate (issue #9408), which fits it per corner.
+pub(crate) fn capability(
+    mean: f64,
+    stddev: f64,
+    n: usize,
+    limits: &Limits,
+    confidence: f64,
+) -> Capability {
     if stddev <= 0.0 {
         return Capability {
             cp: None,
@@ -939,7 +931,7 @@ const MAX_SEARCHED_N: u64 = 10_000_000;
 /// bound needs to reach the declared `target_yield`. Searched directly
 /// against the same exact interval the report publishes, rather than through
 /// a normal approximation, so the two can never disagree.
-fn sample_size_verdict(
+pub(crate) fn sample_size_verdict(
     passing: u64,
     n: u64,
     confidence: f64,
@@ -1601,10 +1593,12 @@ mod tests {
                 inconclusive: 0,
                 limits,
                 source_corners: vec![],
+                sample_corners: None,
                 negative_control: None,
                 analytic_cross_check: None,
                 sampling: None,
             }],
+            operating_points: vec![],
         }
     }
 
@@ -1615,25 +1609,9 @@ mod tests {
         limits: Limits,
         sampling: Option<SamplingRequest>,
     ) -> YieldRequest {
-        YieldRequest {
-            confidence: 0.95,
-            target_ci_halfwidth: DEFAULT_TARGET_CI_HALFWIDTH,
-            min_samples: None,
-            measurements: vec![MeasurementRequest {
-                name: "m".to_string(),
-                unit: None,
-                samples,
-                errored: 0,
-                failed_unmeasurable: 0,
-                censored: 0,
-                inconclusive: 0,
-                limits,
-                source_corners: vec![],
-                negative_control: None,
-                analytic_cross_check: None,
-                sampling,
-            }],
-        }
+        let mut req = request(samples, limits);
+        req.measurements[0].sampling = sampling;
+        req
     }
 
     /// The closed-form case issue #816's fourth acceptance criterion asks
@@ -2955,10 +2933,12 @@ mod tests {
                 inconclusive: 0,
                 limits,
                 source_corners: vec![],
+                sample_corners: None,
                 negative_control,
                 analytic_cross_check,
                 sampling: None,
             }],
+            operating_points: vec![],
         }
     }
 

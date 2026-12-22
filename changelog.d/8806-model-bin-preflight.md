@@ -1,0 +1,1 @@
+- The model-bin preflight now reads the netlist once, including when it falls back to the width check (#8806).

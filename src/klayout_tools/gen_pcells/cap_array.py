@@ -15,6 +15,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._cap_bank import (
+    cap_bank_pcell_geometry,
+    declare_cap_bank_params,
+    produce_cap_bank,
+)
+from ._common_params import DynamicPCellAttrs
+
 
 def _top_requires_layers(pcell: Any) -> list:
     """Layer params of every present ``cap_top_requires_<i>`` mask."""
@@ -103,9 +110,15 @@ def _produce_stack(
 
 
 def _produce_bank(pcell: Any, info: dict[str, Any], top_requires_layers: list) -> bool:
-    """Draw the shared-plate bank for ``stack=2`` / ``connect='parallel'``;
-    ``False`` (nothing drawn) for the independent per-unit layout."""
-    if pcell.stack == 2:
+    """Draw the bank for ``stack=2`` / ``connect='parallel'`` -- the
+    separate-plate bank (issue #8882) where the variant draws one, else the
+    shared-plate bank; ``False`` (nothing drawn) for the independent per-unit
+    layout."""
+    bank = info.get("bank")
+    if bank is not None:
+        produce_cap_bank(pcell, bank, top_requires_layers)
+        _clamp_top_via(pcell)
+    elif pcell.stack == 2:
         _produce_stack(pcell, info["stack"]["boxes_um"], top_requires_layers)
     elif pcell.connect == "parallel":
         _produce_parallel(pcell, info["parallel"]["boxes_um"], top_requires_layers)
@@ -125,12 +138,15 @@ def _declare_cap2_params(pcell: Any) -> None:
         ("cap2_top_via_layer", "Second-level top-plate via layer"),
         ("cap2_top_via_metal_layer", "Second-level landing-metal layer"),
     ):
-        pcell.param(name, pcell.TypeLayer, desc, default=kdb.LayerInfo(0, 0))
+        pcell.param(
+            name, pcell.TypeLayer, desc, default=kdb.LayerInfo(0, 0), hidden=True
+        )
     pcell.param(
         "cap2_present",
         pcell.TypeBoolean,
         "Whether the resolved PDK family has a verified second level",
         default=False,
+        hidden=True,
     )
     for name, desc in (
         ("cap2_via_side_um", "Second-level via side (um)"),
@@ -140,7 +156,7 @@ def _declare_cap2_params(pcell: Any) -> None:
             "Second-level landing-metal enclosure of its via (um)",
         ),
     ):
-        pcell.param(name, pcell.TypeDouble, desc, default=0.0)
+        pcell.param(name, pcell.TypeDouble, desc, default=0.0, hidden=True)
 
 
 def _stack_geometry(pcell: Any) -> dict[str, float] | None:
@@ -172,12 +188,29 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _insert_boxes,
     )
 
-    class _CapArrayPCell(kdb.PCellDeclarationHelper):
+    class _CapArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Unit MiM capacitor array: a row of ``num`` matched unit cells
         (see :func:`_cap_unit_layout`), each a top-plate-metal-over-
         bottom-plate-metal MiM stack with a top-plate via + local-metal
         landing pad -- the capacitor sibling of ``res_array`` (issue
         #1117)."""
+
+        cap_bottom_plate_layer: kdb.LayerInfo
+        cap_bottom_plate_margin_min_um: float
+        cap_min_spacing_um: float
+        cap_top_plate_layer: kdb.LayerInfo
+        cap_top_via_layer: kdb.LayerInfo
+        cap_top_via_metal_layer: kdb.LayerInfo
+        cap_top_via_metal_min_w_um: float
+        cap_top_via_metal_present: bool
+        cap_top_escape_clearance_min_um: float
+        cap_top_via_min_w_um: float
+        cap_top_via_present: bool
+        num: int
+        plate_h_um: float
+        plate_w_um: float
+        sites: list
+        spacing_um: float
 
         def __init__(self) -> None:
             super().__init__()
@@ -207,15 +240,14 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "connect",
                 p.TypeString,
                 "'independent' draws num separate capacitors; 'parallel' "
-                "draws one shared bottom plate with the top plates strapped "
-                "into a single two-terminal capacitor of num x C_unit",
+                "connects the units into one two-terminal capacitor of num x C_unit",
                 default="independent",
             )
             self.param(
                 "top_via_pitch_um",
                 p.TypeDouble,
                 "connect='parallel' only: pitch (um) of the top-plate via "
-                "grid over each unit (0 = twice the drawn via side)",
+                "grid over each unit (0 uses the PDK default)",
                 default=0.0,
             )
             self.param(
@@ -226,24 +258,36 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "outer plates strapped (ports C_OUTER/C_MID)",
                 default=1,
             )
+            self.param(
+                "sites",
+                self.TypeList,
+                "connect='parallel' on gf180mcuD only: [column, row] grid "
+                "positions of the units, one unit per site at the pitch unit + "
+                "spacing on each axis; [] places num units in a row",
+                default=[],
+            )
             _declare_cap2_params(self)
+            declare_cap_bank_params(self)
             self.param(
                 "cap_top_plate_layer",
                 self.TypeLayer,
                 "MiM top-plate drawing layer",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "cap_bottom_plate_layer",
                 self.TypeLayer,
                 "MiM bottom-plate drawing layer",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "cap_top_via_layer",
                 self.TypeLayer,
                 "Top-plate via drawing layer (only used when cap_top_via_present)",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "cap_top_via_present",
@@ -251,6 +295,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Whether cap_top_via_layer is a real, DRC-checked layer for "
                 "the resolved PDK",
                 default=False,
+                hidden=True,
             )
             self.param(
                 "cap_top_via_metal_layer",
@@ -258,6 +303,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Top-plate via landing-metal drawing layer (only used when "
                 "cap_top_via_metal_present)",
                 default=kdb.LayerInfo(0, 0),
+                hidden=True,
             )
             self.param(
                 "cap_top_via_metal_present",
@@ -265,6 +311,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Whether cap_top_via_metal_layer is a real, DRC-checked "
                 "layer for the resolved PDK",
                 default=False,
+                hidden=True,
             )
             self.param(
                 "cap_top_via_metal_min_w_um",
@@ -274,6 +321,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "family with no override, leaving the generic landing-pad "
                 "size unchanged",
                 default=0.0,
+                hidden=True,
             )
             self.param(
                 "cap_top_via_min_w_um",
@@ -282,6 +330,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "resolved PDK family (issue #1555) -- 0.0 leaves the generic "
                 "CONTACT_SIZE_UM cut unchanged",
                 default=0.0,
+                hidden=True,
             )
             self.param(
                 "cap_bottom_plate_margin_min_um",
@@ -290,6 +339,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "plate on the resolved PDK family (issue #1555) -- 0.0 "
                 "leaves the generic CAP_BOTTOM_PLATE_MARGIN_UM unchanged",
                 default=0.0,
+                hidden=True,
             )
             self.param(
                 "cap_min_spacing_um",
@@ -298,6 +348,17 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "the resolved PDK family (issue #1555) -- 0.0 draws exactly "
                 "the requested spacing_um",
                 default=0.0,
+                hidden=True,
+            )
+            self.param(
+                "cap_top_escape_clearance_min_um",
+                self.TypeDouble,
+                "Minimum distance (um) from the bottom plate's top edge to "
+                "the top-plate escape pad on the resolved PDK family (issue "
+                "#8914) -- 0.0 leaves the generic CAP_TOP_ESCAPE_CLEARANCE_UM "
+                "unchanged",
+                default=0.0,
+                hidden=True,
             )
             # One static slot per mask the *widest* family in
             # `_PDK_CAP_TOP_PLATE_REQUIRES` needs (issue #1555), mirroring
@@ -314,6 +375,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     "or MIM_L_MK) drawn over the top plate for device "
                     f"recognition (only used when cap_top_requires_{i}_present)",
                     default=kdb.LayerInfo(0, 0),
+                    hidden=True,
                 )
                 self.param(
                     f"cap_top_requires_{i}_present",
@@ -322,9 +384,10 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     "resolved PDK family's own MiM device class requires over "
                     "the top plate",
                     default=False,
+                    hidden=True,
                 )
             # Fixed drawn side of every cut on cap_top_via_layer (issue #2585) --
-            # harness-computed by `_cut_fixed_size_um` from the resolved PDK
+            # harness-computed by `cut_fixed_size_um` from the resolved PDK
             # family and layer. `0.0` (no upper size bound) leaves the cuts
             # exactly as laid out; see `gen._clamp_cut_boxes`.
             self.param(
@@ -334,6 +397,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "down to on the resolved PDK family -- 0.0 leaves the "
                 "generator's own cut size unchanged",
                 default=0.0,
+                hidden=True,
             )
 
         def display_text_impl(self) -> str:
@@ -357,12 +421,15 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 p.top_via_pitch_um,
                 p.stack,
                 _stack_geometry(p),
+                self.cap_top_escape_clearance_min_um,
+                p.sites,
+                cap_bank_pcell_geometry(p),
             )
             unit_boxes = info["unit"]["boxes_um"]
             # Every extra mask this family's own MiM device class requires
             # over the top plate (issue #1555) -- drawn exactly coincident
             # with the top plate, since `extract.py` intersects them with it
-            # (`_capacitor_plate_regions`) and any shortfall would narrow the
+            # (`capacitor_plate_regions`) and any shortfall would narrow the
             # recognised plate. Empty on sky130/sg13g2, whose curated decks
             # set no `top_plate_requires`; `CAP_MK`/`MIM_L_MK` on gf180mcu.
             top_requires_layers = _top_requires_layers(self)

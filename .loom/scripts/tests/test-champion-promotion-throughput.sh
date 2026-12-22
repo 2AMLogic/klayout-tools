@@ -7,11 +7,11 @@
 # THE FAILURE MODES THIS GUARDS AGAINST
 #
 #   pass order    champion.md ran promotion only "if no PRs remain". A repo
-#                 with a held PR queue never reached it (rjwalters/loom on
+#                 with a held PR queue never reached it (2AMLogic/loom on
 #                 2026-10-07: 30 of 38 `loom:pr` PRs held by loom:operator).
 #   self-pinning  The informational Backlog Balance Check once counted issues
 #                 that cannot free a slot (waiting proposals, held issues: 19
-#                 counted vs 2 promoted in rjwalters/loom).
+#                 counted vs 2 promoted in 2AMLogic/loom).
 #
 # WHAT THIS SUITE DOES
 #
@@ -48,19 +48,6 @@ AGENT_MD="$AGENT_DIR/loom-champion.md"
 THROUGHPUT_DOC="$DOCS_DIR/promotion-throughput.md"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
-
-assert_contains() {
-    if [[ "$1" == *"$2"* ]]; then pass "$3"; else fail "$3"; echo "    Expected to contain: '$2'"; echo "    Actual: '$1'"; fi
-}
-assert_not_contains() {
-    if [[ "$1" != *"$2"* ]]; then pass "$3"; else fail "$3"; echo "    Expected NOT to contain: '$2'"; fi
-}
-assert_doc_contains() {
-    if grep -qF -- "$2" "$1"; then pass "$3"; else fail "$3 (missing literal in $1: $2)"; fi
-}
-assert_doc_lacks() {
-    if grep -qF -- "$2" "$1"; then fail "$3 (found literal in $1: $2)"; else pass "$3"; fi
-}
 
 # Print one section, from a heading containing $2 up to the next heading of
 # the same or shallower level. Fenced code is skipped when looking for

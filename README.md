@@ -3,11 +3,46 @@
 [![CI](https://github.com/2AMLogic/klayout-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/2AMLogic/klayout-tools/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![PyPI](https://img.shields.io/pypi/v/klayout-tools)](https://pypi.org/project/klayout-tools/)
+[![Release](https://img.shields.io/github/v/release/2AMLogic/klayout-tools?label=release)](https://github.com/2AMLogic/klayout-tools/releases/latest)
+[![Site: klayout-tools.org](https://img.shields.io/badge/bench-klayout--tools.org-3ee0e8)](https://klayout-tools.org)
 [![Status: early alpha](https://img.shields.io/badge/status-early%20alpha-yellow.svg)](ROADMAP.md)
 
 **Tools for AI agents to work with IC layout.**
 
-🌐 **[klayout-tools.org](https://klayout-tools.org)** — project site.
+🌐 **[klayout-tools.org](https://klayout-tools.org)** — 12-Stage Agent Tapeout X-Ray, client-side `.gds` inspector (zero upload), live WASM `ngspice` playground, and Silicon Signoff Bench.
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/asap7-riscv-core/">
+        <img src="blocks/asap7-riscv-core/output/renders/overview.png" alt="asap7-riscv-core die render" width="200" /><br />
+        <code>asap7-riscv-core</code>
+      </a><br />
+      <sub>ASAP7 7 nm · 421,430 inst · RV32IMC</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/sky130-sigma-delta-adc/">
+        <img src="blocks/sky130-sigma-delta-adc/output/renders/overview.png" alt="sky130-sigma-delta-adc die render" width="200" /><br />
+        <code>sky130-sigma-delta-adc</code>
+      </a><br />
+      <sub>Sky130 · 67,284 inst · Mixed-signal ΔΣ</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/sg13g2-lc-pll/">
+        <img src="blocks/sg13g2-lc-pll/output/renders/overview.png" alt="sg13g2-lc-pll die render" width="200" /><br />
+        <code>sg13g2-lc-pll</code>
+      </a><br />
+      <sub>IHP SG13G2 SiGe · 62 layers · LC-PLL</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://klayout-tools.org/gf180-efuse-otp/">
+        <img src="blocks/gf180-efuse-otp/output/renders/overview.png" alt="gf180-efuse-otp die render" width="200" /><br />
+        <code>gf180-efuse-otp</code>
+      </a><br />
+      <sub>GF180MCU · 14,529 inst · 1,085 cells</sub>
+    </td>
+  </tr>
+</table>
 
 The [kicad-tools](https://github.com/rjwalters/kicad-tools) playbook, one
 layer down the stack: standalone Python tools that let AI agents (LLMs,
@@ -29,6 +64,18 @@ work itself is tracked in GitHub issues.
 
 Built in the open by [2AM Logic](https://2amlogic.com).
 
+## Open-PDK silicon showcase
+
+83 public canary block repositories across 5 open PDKs (59 with committed GDSII layouts, layer renders, and interactive browser GDS inspection on **[klayout-tools.org/#gallery](https://klayout-tools.org/#gallery)**):
+
+| Open PDK | Node / Technology | Public Blocks (with GDS) | Flagship Designs on `klayout-tools.org` | Peak Block Scale |
+| --- | --- | --- | --- | --- |
+| **ASAP7** | 7 nm predictive FinFET | 4 (3) | [`asap7-riscv-core`](https://klayout-tools.org/asap7-riscv-core/), [`asap7-ucie-phy`](https://klayout-tools.org/asap7-ucie-phy/) | 421,430 instances · 33 layers |
+| **SkyWater Sky130** | 130 nm CMOS | 27 (18) | [`sky130-sigma-delta-adc`](https://klayout-tools.org/sky130-sigma-delta-adc/), [`sky130-hyperram-ctrl`](https://klayout-tools.org/sky130-hyperram-ctrl/), [`sky130-bandgap`](https://klayout-tools.org/sky130-bandgap/) | 67,284 instances · 3D FEM + PVT |
+| **GlobalFoundries GF180MCU** | 180 nm CMOS / BCD | 31 (21) | [`gf180-efuse-otp`](https://klayout-tools.org/gf180-efuse-otp/), [`gf180-fpga`](https://klayout-tools.org/gf180-fpga/), [`gf180-bandgap`](https://klayout-tools.org/gf180-bandgap/) | 14,529 instances · 1,085 cells |
+| **IHP SG13G2** | 130 nm SiGe BiCMOS | 18 (14) | [`sg13g2-lc-pll`](https://klayout-tools.org/sg13g2-lc-pll/), [`sg13g2-vco`](https://klayout-tools.org/sg13g2-vco/), [`sg13g2-fpga`](https://klayout-tools.org/sg13g2-fpga/) | 62 layers · 3,761 instances |
+| **IHP SG13CMOS5L** | 130 nm 5-metal CMOS | 3 (3) | [`sg13cmos5l-protocol-emulator`](https://klayout-tools.org/sg13cmos5l-protocol-emulator/), [`sg13cmos5l-bandgap`](https://klayout-tools.org/sg13cmos5l-bandgap/) | 39,540 instances · 196 cells |
+
 ## Why agent-focused?
 
 Chip design tooling assumes a human at a GUI. `klayout-tools` provides what
@@ -46,8 +93,9 @@ an agent needs instead:
 
 ## Status
 
-Early alpha — [v0.5.0 is on PyPI](https://pypi.org/project/klayout-tools/)
-(44 verbs at release; see [`docs/cli/`](docs/cli/) for the set). The
+Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
+(the badge above always shows the current release); `main` has 73 verbs
+(see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
 See [ROADMAP.md](ROADMAP.md) for the build order and [CLAUDE.md](CLAUDE.md)
@@ -68,6 +116,28 @@ pip install klayout-tools
 `klt` is now on `PATH`. Either install provides the `klayout` **Python
 module** only — `klt drc --engine klayout` additionally needs a system KLayout
 application with `klayout` on `PATH` (<https://www.klayout.de/build.html>).
+Engine-version compatibility (supported/tested `klayout` versions, and what
+happens below the `klayout>=0.30` floor):
+[Engine version compatibility](docs/design/klayout-engine-version-pin.md#engine-version-compatibility).
+
+> **A `klayout-tools` pin pins klt only, not the KLayout engine.** The
+> dependency is a floor (`klayout>=0.30`), so the same `klayout-tools==X`
+> resolves a different `klayout` wheel as point releases ship, and a report's
+> `provenance.klayout_version` is not reproducible from the klt pin alone. To
+> pin the engine axis too, add uv's own override — it composes with
+> `--python` and with extras (`"klayout-tools[extra]==X"`):
+>
+> ```bash
+> uvx --from "klayout-tools==X" --with "klayout==Y" klt ...
+> ```
+>
+> Use the `klayout_version` a committed report recorded, or
+> `klt version --format json`'s `klayout_version_expected` for a build's
+> tested-against engine. `klt env-provenance check-engine report.json` then
+> checks a committed report's recorded engine against the environment that
+> would re-derive it. Details:
+> [Pinning the KLayout engine version](docs/cli/version.md#pinning-the-klayout-engine-version).
+
 For the latest development version, install from
 source instead:
 
@@ -78,18 +148,21 @@ uv tool install git+https://github.com/2AMLogic/klayout-tools
 > **`klt yield` (and its `yield-campaign`/`yield-sensitivity` siblings) need
 > the `yield` extra.** Both install commands above ship the pure-Python
 > package only — `klt yield`'s statistics run in a Rust extension
-> (`klt_yield_native`). **Today the supported route is a full repo checkout
-> plus a Rust toolchain**; see
+> (`klt_yield_native`). **Install with the extra**:
+> `pip install 'klayout-tools[yield]'` or
+> `uvx --from "klayout-tools[yield]" klt yield ...`. Platforms without a
+> prebuilt wheel need a repo checkout plus a Rust toolchain; see
 > [`docs/cli/yield.md#building-the-native-extension`](docs/cli/yield.md#building-the-native-extension).
 > `klt mom` and `klt synthesize --restructure-timing` have the same
 > from-source gap for their own Rust extensions; every other verb works
 > from the commands above alone.
 >
-> A prebuilt `klt-yield-native` wheel (Linux x86_64, macOS arm64) is planned
-> but **not yet on PyPI**, so `pip install 'klayout-tools[yield]'` does not
-> resolve for any release to date (0.6.0 and 0.7.0 included). It will only
-> resolve for klayout-tools releases published after the wheel is (issue
-> #2900, [`docs/releasing-native.md`](docs/releasing-native.md)).
+> As of 2026-11-06 the prebuilt `klt-yield-native` 0.1.0 wheel (Linux
+> x86_64, macOS arm64) is on PyPI, so `[yield]` resolves for klayout-tools
+> 0.9.1 and later. Linux aarch64, Windows and Intel macOS have no wheel and
+> build from source. Without the `[yield]` extra, `klt yield` fails with
+> "the klt_yield_native extension is not installed"
+> ([`docs/releasing-native.md`](docs/releasing-native.md)).
 
 ### Container image (`klt` + the analog sim toolchain)
 
@@ -110,14 +183,18 @@ for the version pins and the full contract.
 klt layers design.gds                    # enumerate layers, JSON out
 klt cells design.gds --top               # cell hierarchy
 klt drc design.gds --deck sky130        # run a DRC deck, structured results
+klt diff a.gds b.gds                     # same layout? order-insensitive compare for regenerate-and-compare gates (byte hashes drift across klt upgrades)
 klt precheck design.gds --grid-um 0.005  # off-grid/zero-area/naming hygiene checks
 klt ring-check design.gds --layers '[[22,0],[34,0]]'  # guard/tap ring is a closed annulus
 klt seam-check row.gds --tiling TILE --layer 68/20 --band 0,0,30,2  # abutting cells tile and the rail is continuous across seams
 klt keepout-check design.gds --forbidden '[[67,20]]' --margin 10 --cells SPIRAL  # nothing on the forbidden layers within a margin of a cell
+klt fill design.gds --pdk sky130 --layers '[[68,20]]' --boundary prBoundary --spacing 0.5 -o filled.gds  # density fill on the PDK fill layers (not a sign-off density check)
 klt array-check column.gds --cell BIT --pitch 2.72 --count 8  # unit-cell placements abut at the pitch; add --mirror-axis x --at 10 --layers '[[68,20]]' for layer-wise symmetry
 klt tap-distance design.gds --subject '65/20' --taps '65/44' --max-distance-um 15  # every diffusion point within a Euclidean distance of a tap
 klt components design.gds --conductors '[{"name":"m1","layer":[68,20]}]'  # connected components, no deck
 klt clip design.gds --cell SUBCELL -o subcell.gds  # write a bbox region or named cell's subtree out as its own stream
+klt cut design.gds -o cut.gds --remove-layer 68/20 --remove-box 10,0,11,5  # copy of a stream with selected shapes removed (a negative control)
+klt inspect macro.gds --cell MACRO --flattened --layer 68/20 --shapes  # list a stream's shapes, labels and instances record by record, with transforms
 klt stats design.gds --per-layer         # densities, bbox, polygon counts
 klt economy design.gds                   # utilization, whitespace map, bbox tightness, area-budget check
 klt pdk find --pdk sky130A               # locate an installed PDK, JSON out
@@ -145,6 +222,7 @@ klt arith-gen --width 16 --arch kogge-stone  # parallel-prefix adder RTL from a 
 klt place-and-route request.json         # netlist -> placed+routed DEF/GDS (OpenROAD), JSON out
 klt sta request.json                     # standalone timing/power analysis of an already-routed DEF (OpenSTA), no re-implementation
 klt characterize request.json            # standard cell(s) + one PVT corner + a slew x load grid -> NLDM Liberty (.lib) delay/transition/power/leakage model (ngspice)
+klt liberty check inv.lib --lef inv.lef  # validate a standalone Liberty (.lib) file, no PDK or OpenROAD; JSON out
 klt power routed.gds power.json          # routed power/ground nets -> resistive network + static IR-drop map
 klt erc routed.gds erc.json --pdk sky130 # per-gate connectivity model + antenna-ratio verdict + core ERC findings (floating gate, unconnected/shorted net, missing tie)
 klt functional-verification verify.json  # cocotb regression (Icarus/Verilator) -> pass/fail + coverage
@@ -167,13 +245,15 @@ klt deck path --deck asap7              # installed path of the ASAP7 DRC-DSL sc
 klt env-provenance emit                  # committable environment provenance: repo-relative paths, pseudonymous host id, no login
 klt env-provenance scan records/*.md     # flag home-directory absolute paths leaked into committed evidence records
 klt env-provenance lint-envelope r.json  # flag ANY absolute host path in a committed JSON envelope, by field
+klt env-provenance check-engine r.json   # does a committed report's recorded KLayout engine match the one this environment would use?
 klt version --format json                # which build is this: version, commit, release or not
 ```
 
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
-shares the `yield.md` / `yield-sensitivity.md` pages). PyPI 0.5.0 shipped
-with 44 verbs; the from-source install above tracks `main`, which may be
-ahead of the latest release.
+shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
+the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
+shows its version); `main` has 73 verbs, and the from-source install above
+tracks `main`, so it may be ahead of the release.
 
 ## Development
 
@@ -201,7 +281,7 @@ choose against your layout, and publishes a step summary + JSON/render
 artifacts, exactly like a local `klt` invocation:
 
 ```yaml
-- uses: 2AMLogic/klayout-tools@v0.2.0
+- uses: 2AMLogic/klayout-tools@v0.10.0
   with:
     layout: layout/my_block.gds
     verbs: drc,layout-metrics

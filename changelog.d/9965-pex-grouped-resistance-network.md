@@ -1,0 +1,1 @@
+- PEX can reduce a multi-terminal resistance graph onto parallel MOS card terminals and their promoted pin. The graph report counts graph-derived and legacy nets for each top and the combined netlist (#9965).

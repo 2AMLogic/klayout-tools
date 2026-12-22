@@ -19,10 +19,10 @@ Exit codes (see ``docs/cli/gen-compose.md`` for the full table):
 """
 
 import argparse
-import json
 import os
 
 from ..gen_compose import GenComposeError, compose
+from ._request_file import RequestFileError, load_request_file
 from .output import emit_error, emit_success
 
 #: Exit code for a partial-success run (blocks placed, some nets unrouted).
@@ -32,20 +32,9 @@ PARTIAL_SUCCESS_EXIT_CODE = 3
 def run(args: argparse.Namespace) -> int:
     request_dir = os.path.dirname(os.path.abspath(args.request))
     try:
-        with open(args.request, encoding="utf-8") as handle:
-            request = json.load(handle)
-    except OSError as exc:
-        return emit_error(
-            "gen-compose",
-            f"could not read request '{args.request}': {exc}",
-            args.format,
-        )
-    except json.JSONDecodeError as exc:
-        return emit_error(
-            "gen-compose",
-            f"request '{args.request}' is not valid JSON: {exc}",
-            args.format,
-        )
+        request = load_request_file(args.request)
+    except RequestFileError as exc:
+        return emit_error("gen-compose", str(exc), args.format)
 
     try:
         report = compose(request, request_dir=request_dir)
@@ -65,6 +54,56 @@ def run(args: argparse.Namespace) -> int:
     if report.get("unrouted_nets"):
         return PARTIAL_SUCCESS_EXIT_CODE
     return 0
+
+
+def _print_layer_suggestions(report: dict) -> None:
+    """routing.suggest_layers (#1962): the per-net layer-assignment search's
+    verdict -- what to copy into connectivity[].layer_role, or the closest
+    trial's partial mapping (#9071) and the nets it left open. Nothing prints
+    when the request did not opt in, keeping the text format unchanged for
+    every other request."""
+    suggestions = report.get("layer_suggestions")
+    if not suggestions:
+        return
+    print()
+    print("layer_suggestions:")
+    print(f"  status: {suggestions['status']}")
+    for net, role in (suggestions.get("assignments") or {}).items():
+        print(f"  suggested: {net} -> {role}")
+    closest = (suggestions.get("closest_trial") or {}).get("assignments") or {}
+    for net, role in closest.items():
+        print(f"  closest trial (partial): {net} -> {role}")
+    for net in suggestions.get("unresolved_nets") or []:
+        print(f"  unresolved in closest trial: {net}")
+    note = suggestions.get("note")
+    if note:
+        print(f"  note: {note}")
+
+
+def _print_well_taps(report: dict) -> None:
+    """connectivity[].well_taps (#8879): the well ties this run drew, the
+    ones it suggests for a net left open at a bare well pin, and the
+    requested ones with no legal site. Nothing prints when no routed
+    endpoint sat on the PDK's well layer."""
+    taps = report.get("well_taps")
+    if not taps:
+        return
+    print()
+    print("well_taps:")
+    for net, pins in (taps.get("applied") or {}).items():
+        for pin in pins:
+            print(f"  applied: {net} -> well tap at {pin['block']}.{pin['port']}")
+    for net, pins in (taps.get("suggested") or {}).items():
+        for pin in pins:
+            print(
+                f'  suggested: add {{"block": "{pin["block"]}", "port": '
+                f'"{pin["port"]}"}} to connectivity[].well_taps for net {net}'
+            )
+    for failed in taps.get("failed") or []:
+        print(
+            f"  not drawn: {failed['net']} -> {failed['block']}.{failed['port']}: "
+            f"{failed['reason']}"
+        )
 
 
 def _print_text(report: dict) -> None:
@@ -112,6 +151,9 @@ def _print_text(report: dict) -> None:
                 )
             else:
                 print(f"  {net['net']}  UNROUTED{leg_note}")
+
+    _print_layer_suggestions(report)
+    _print_well_taps(report)
 
     pins = report.get("pins") or []
     if pins:

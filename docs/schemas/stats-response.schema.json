@@ -2,14 +2,38 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://2amlogic.com/klayout-tools/schemas/stats-response.schema.json",
   "title": "klt stats --format json success response, version 1",
-  "description": "Success payload of `klt stats`. `layers` is null unless --per-layer was given. See docs/cli/stats.md.",
+  "description": "Success payload of `klt stats`. `layers` is null unless --per-layer was given. `geometry_digest` is null unless --geometry-digest was given, in which case it is the stream's decoded-geometry digest -- the value `klt signoff --attest 2 --hash-kind geometry` is graded against. See docs/cli/stats.md.",
   "type": "object",
   "required": ["schema_version", "file", "dbu_um", "top_cell", "bbox_um", "total", "layers"],
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
     "file": {"type": "string"},
+    "provenance": {
+      "description": "Producer versions and the SHA-256 of the complete input stream. Earlier version-1 reports may omit this block.",
+      "type": "object",
+      "required": ["klt_version", "klt_git_commit", "klt_reinstall_spec", "klayout_version", "input"],
+      "properties": {
+        "klt_version": {"type": "string"},
+        "klt_git_commit": {"type": ["string", "null"]},
+        "klt_reinstall_spec": {"type": ["string", "null"]},
+        "klayout_version": {"type": ["string", "null"]},
+        "input": {
+          "type": "object",
+          "required": ["role", "content_hash"],
+          "properties": {
+            "role": {"const": "layout"},
+            "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        }
+      }
+    },
     "dbu_um": {"type": "number"},
     "top_cell": {"type": ["string", "null"]},
+    "geometry_digest": {
+      "description": "sha256 digest of the stream's decoded geometry (timestamp- and record-order independent), or null when it cannot be computed. Exactly the value `klt signoff --attest 2 --regenerated-hash ... --hash-kind geometry` is graded against; NOT `klt diff`'s `canonical_hash`. Not in `required`: the field is additive at schema_version 1, so payloads captured before it was added still validate.",
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "bbox_um": {
       "type": "object",
       "required": ["left", "bottom", "right", "top", "width", "height"],

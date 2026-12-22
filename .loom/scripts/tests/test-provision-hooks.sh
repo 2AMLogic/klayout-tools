@@ -20,10 +20,25 @@
 #   - deprovision removes ONLY Loom-owned entries, preserving operator hooks
 #   - #8372: the uncommitted-work consumer canary stub is wired on BOTH Stop and
 #     SubagentStop in both install modes, deduped, deferred, and deprovisioned
-#   - #6544: project-level entries are quoted so a project path containing a
-#     space survives `sh -c` execution, and a pre-existing UNQUOTED entry
-#     self-heals to the quoted form on the next re-provision (not left as an
-#     already-provisioned no-op); the machine-level wrapper is unaffected
+#   - #6544: a project path containing a space survives `sh -c` execution —
+#     since #15741 because the entry is a launcher command that never embeds
+#     the path as text (it was a bare quoted path before), and the pre-#6544
+#     UNQUOTED path-as-text entry is rewritten on the next re-provision
+#   - #15741: project-level entries are the LAUNCHER form (`_phook_project_cmd`,
+#     the shape `.claude/settings.json` carries): they route their event and
+#     script through hook-wiring.sh and signal a broken install; the bare
+#     `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>` commands earlier writers left
+#     (quoted or not) are upgraded in place, custom commands are never touched,
+#     and a written entry runs its hook / reports a broken install as configured
+#   - #16394: the launcher's workspace gate admits a DANGLING `.loom/hooks`
+#     symlink (a linked install whose target is gone) to the broken-install
+#     path, so a PreToolUse guard denies naming the missing target instead of
+#     allowing silently; the prior launcher form is upgraded in place like the
+#     bare forms, and inline rung 3 passes LOOM_PROJECT_ROOT
+#   - #16817: the launcher reads a dangling `.loom/hooks` symlink's target with
+#     `readlink -n`, so it is reported byte for byte under macOS readlink(1)
+#     too (which appends no newline to a target already ending in one); the
+#     #16677 launcher form is upgraded in place like the earlier generations
 #
 # Sandboxed $HOME per case via mktemp -d, matching test-provision-skills.sh.
 #
@@ -42,11 +57,9 @@ PROVISION_LIB="$REPO_ROOT/scripts/install/provision-hooks.sh"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
+# Local assert_eq kept: takes (actual, expected, msg); shared assert_eq is (expected, actual, msg).
 assert_eq() {
     if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 (expected '$2', got '$1')"; fi
-}
-assert_contains() {
-    if [[ "$1" == *"$2"* ]]; then pass "$3"; else fail "$3 (missing substring: '$2')"; fi
 }
 
 if [[ ! -f "$PROVISION_LIB" ]]; then
@@ -339,6 +352,33 @@ count_project_entry() {
     ' "$file" 2>/dev/null
 }
 
+# Project-level commands that are NOT the launcher form (#15741): every
+# `.loom/hooks/<name>` entry must name hook-wiring.sh, the broken-install
+# signal, and `exec bash "$L" <its own event> <name>`. Prints them, one per
+# line, so an empty output means every entry conforms. A jq failure is not
+# hidden (#16414): it reaches stderr and becomes the non-zero exit status.
+unlaunched_commands() {
+    local file="$1"
+    jq -r '
+        (.hooks // {}) | to_entries[] | .key as $event
+        | .value[]? | .hooks[]? | .command // ""
+        | select(contains(".loom/hooks/")) | select(contains("defaults/hooks/") | not)
+        | [ ., ([ match("\\.loom/hooks/(?<n>[A-Za-z0-9._-]+\\.sh)"; "g") | .captures[0].string
+                 | select(. != "hook-wiring.sh") ][0] // "") ] as $pair
+        | select(($pair[0] | startswith("bash -c \u0027") and endswith("\u0027")
+                  and contains("hook-wiring.sh")
+                  and contains("BROKEN GUARD INSTALL")
+                  and contains("exec bash \"$L\" " + $event + " " + $pair[1])) | not)
+        | $pair[0]' "$file"
+}
+# Print the count; on a jq failure print no count and return non-zero, so an
+# `assert_eq "$(count_unlaunched f)" "0"` cannot pass vacuously (#16414).
+count_unlaunched() {
+    local out
+    out=$(unlaunched_commands "$1") || return 1
+    printf '%s\n' "$out" | grep -c .
+}
+
 # Build a "pre-Phase-6 transition repo" fixture: .loom/hooks/ copies present.
 make_transition_repo() {
     local root="$1"
@@ -373,16 +413,44 @@ assert_eq "$(count_project_entry "$S10" guard-background-subagents.sh)" "1" "gua
 assert_eq "$PROJECT_HOOKS_WIRED" "6" "PROJECT_HOOKS_WIRED reports all six copies (#4053 verifiable-globals contract)"
 assert_eq "$PROJECT_HOOKS_SETTINGS" "$S10" "PROJECT_HOOKS_SETTINGS points at the project settings file"
 assert_eq "$(jq -r '.permissions.allow[0]' "$S10")" "Bash(gh:*)" "existing project permissions preserved"
-# Every written command must be resolvable by Claude Code from the project root
-# AND be quoted (#6544) so a project path containing a space does not get
-# word-split by `sh` at hook-execution time.
-assert_eq "$(jq -r '[(.hooks // {}) | to_entries[] | .value[]? | .hooks[]? | .command | select(startswith("\"${CLAUDE_PROJECT_DIR}/.loom/hooks/") | not)] | length' "$S10")" "0" "all written commands use the quoted \${CLAUDE_PROJECT_DIR} prefix (#3277, #6544)"
-assert_eq "$(jq -r '[(.hooks // {}) | to_entries[] | .value[]? | .hooks[]? | .command | select(endswith("\"") | not)] | length' "$S10")" "0" "all written commands end on the closing quote (#6544)"
+# Every written command is the LAUNCHER form (#15741): it routes its own event
+# and script through hook-wiring.sh and signals a broken install. The bare
+# quoted path it replaces carried neither, and #6544's quoting is now moot —
+# the command never embeds the project path as text (Test 22 runs it from a
+# path with a space).
+assert_eq "$(count_unlaunched "$S10")" "0" "every written command routes its event and script through hook-wiring.sh and signals a broken install (#15741)"
+assert_eq "$(jq -r '[(.hooks // {}) | to_entries[] | .value[]? | .hooks[]? | .command | select(startswith("\"${CLAUDE_PROJECT_DIR}/.loom/hooks/"))] | length' "$S10")" "0" "no written command is the bare quoted path (#15741)"
+assert_eq "$(jq -r '[.hooks.PreToolUse[] | select(.matcher=="Bash") | .hooks[] | .command | select(contains(".loom/hooks/guard-destructive.sh"))][0]' "$S10")" \
+    "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "the written command is exactly _phook_project_cmd's output"
+assert_eq "$(jq -r '[.hooks.Stop[] | .hooks[] | .command | select(contains(".loom/hooks/guard-background-subagents.sh"))][0]' "$S10")" \
+    "$(_phook_project_cmd Stop guard-background-subagents.sh)" "a non-PreToolUse entry gets its own event's launcher command"
 # The referenced script must exist — a dangling entry is not coverage.
 for n in guard-destructive.sh guard-background-subagents.sh; do
     [[ -x "$R10/.loom/hooks/$n" ]] && pass "wired entry for $n points at an executable copy" \
         || fail "wired entry for $n points at a missing/non-executable copy"
 done
+
+# ── Test 10b (#16414): count_unlaunched's `0` above is earned, not vacuous ────
+# The helper's jq program once indexed the command STRING with `.[1]` where it
+# meant the enclosing pair, so one launcher-form entry aborted jq (rc=5); the
+# error was swallowed by `2>/dev/null` and every count read 0. Each case adds
+# ONE entry to a copy of the converged $S10: the launcher entries must be
+# recognised and only the added one listed.
+echo "Test 10b: count_unlaunched lists a non-launcher entry, stays 0 on a converged file, and fails on a jq error (#16414)"
+S10B_DIR=$(mktemp -d); S10B="$S10B_DIR/settings.json"; E10B="$S10B_DIR/stderr"
+HAND10B='bash .loom/hooks/other.sh'
+jq --arg c "$HAND10B" '.hooks.PreToolUse[0].hooks += [{type:"command",command:$c}]' "$S10" > "$S10B"
+assert_eq "$(count_unlaunched "$S10B")" "1" "a launcher entry plus one hand-written .loom/hooks/<name> entry counts 1, not 0 (#16414)"
+assert_eq "$(unlaunched_commands "$S10B")" "$HAND10B" "only the hand-written entry is listed; the converged launcher entries are not"
+jq --arg c "$(_phook_project_cmd UserPromptSubmit skill-router.sh)" '.hooks.Stop[0].hooks += [{type:"command",command:$c}]' "$S10" > "$S10B"
+assert_eq "$(count_unlaunched "$S10B")" "1" "a launcher command wired under an event other than the one it names is listed (its own event)"
+OUT10B=$(count_unlaunched "$S10" 2>"$E10B")
+assert_eq "$OUT10B|$(cat "$E10B")" "0|" "a fully converged file: count 0 with nothing on stderr (no jq error)"
+printf 'not json\n' > "$S10B"
+OUT10B=$(count_unlaunched "$S10B" 2>"$E10B"); RC10B=$?
+assert_eq "$OUT10B" "" "a jq failure prints no count, so an assert_eq against \"0\" fails instead of passing vacuously"
+[[ "$RC10B" -ne 0 ]] && pass "a jq failure exits non-zero (got $RC10B)" || fail "a jq failure must exit non-zero (got $RC10B)"
+[[ -s "$E10B" ]] && pass "the jq error reaches stderr, never a redirect" || fail "the jq error must reach stderr"
 
 # ── Test 11: idempotent — a second install must not duplicate entries ────────
 echo "Test 11: re-running is idempotent (no duplicate project-level entries)"
@@ -402,6 +470,7 @@ EOF
 ensure_project_hook_wiring "$R12" >/dev/null 2>&1
 assert_eq "$(count_project_entry "$R12/.claude/settings.json" guard-destructive.sh)" "1" "legacy bare-relative entry recognized (no duplicate added)"
 assert_eq "$(count_project_entry "$R12/.claude/settings.json" guard-loom-workflow.sh)" "1" "the missing sibling entry was still added"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$R12/.claude/settings.json")" '.loom/hooks/guard-destructive.sh' "the bare-relative entry is recognized but NOT rewritten — it is not a form Loom wrote (#15741)"
 
 # ── Test 13: post-Phase-6 (migrated, copy-free) repo -> no-op ────────────────
 echo "Test 13: a migrated repo with no .loom/hooks/ copies is left alone"
@@ -570,12 +639,14 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# #6544: project paths containing a space. `${CLAUDE_PROJECT_DIR}` is expanded
-# by Claude Code into a literal path string BEFORE the command reaches `sh` —
-# so an unquoted emitted command word-splits on any space in the project path.
+# Project paths containing a space (#6544). A project entry used to BE the
+# project path as text — `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>`, which `sh`
+# word-split on any space until #6544 quoted it. The launcher command (#15741)
+# never embeds the path: it resolves the root inside its own `bash -c` and
+# quotes every use of it.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# ── Test 22: fresh provision into a spaced path survives sh -c (#6544) ───────
+# ── Test 22: fresh provision into a spaced path survives execution (#6544) ──
 echo "Test 22: fresh provision into a project path containing a space survives sh -c execution (#6544)"
 R22_PARENT=$(mktemp -d)
 R22="$R22_PARENT/has a space"
@@ -585,16 +656,19 @@ printf '{}\n' > "$R22/.claude/settings.json"
 ensure_project_hook_wiring "$R22" >/dev/null 2>&1
 S22="$R22/.claude/settings.json"
 CMD22=$(jq -r '[(.hooks // {}) | to_entries[] | .value[]? | .hooks[]? | .command | select(contains("guard-destructive.sh"))][0]' "$S22")
-assert_eq "$CMD22" '"${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh"' "emitted command is quoted"
-# Simulate Claude Code's substitution: ${CLAUDE_PROJECT_DIR} is a literal text
-# replacement into the command string, not a shell-level expansion, so mimic
-# that here rather than exporting the env var and letting sh expand it.
-LITERAL22=${CMD22//\$\{CLAUDE_PROJECT_DIR\}/$R22}
-OUT22=$(sh -c "$LITERAL22" 2>&1); rc22=$?
-assert_eq "$rc22" "0" "quoted command survives sh -c execution against a spaced path"
-assert_eq "$OUT22" "" "no word-split error output from the quoted command"
-# Negative control: confirm the OLD unquoted form really did break on the same
-# path (pins the bug this fixes rather than assuming it).
+assert_eq "$CMD22" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "emitted command is the launcher form"
+# Run it the way Claude Code does: from inside the project, CLAUDE_PROJECT_DIR
+# exported. No ${CLAUDE_PROJECT_DIR} text substitution is simulated — the
+# command no longer carries the project path as text.
+OUT22=$(cd "$R22" && CLAUDE_PROJECT_DIR="$R22" sh -c "$CMD22" </dev/null 2>&1); rc22=$?
+assert_eq "$rc22" "0" "the command survives sh -c execution against a spaced path"
+assert_eq "$OUT22" "" "no word-split error output from the command"
+# ...and with no CLAUDE_PROJECT_DIR at all, run from the project's own cwd:
+# $PWD is the last resort of the command's root resolution.
+OUT22=$(cd "$R22" && env -u CLAUDE_PROJECT_DIR sh -c "$CMD22" </dev/null 2>&1); rc22=$?
+assert_eq "$rc22|$OUT22" "0|" "the command also runs from a spaced cwd with no CLAUDE_PROJECT_DIR"
+# Negative control: confirm the pre-#6544 UNQUOTED path-as-text form really did
+# break on the same path (pins that bug rather than assuming it).
 LEGACY22='${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh'
 LEGACY_LITERAL22=${LEGACY22//\$\{CLAUDE_PROJECT_DIR\}/$R22}
 sh -c "$LEGACY_LITERAL22" >/dev/null 2>&1
@@ -602,8 +676,8 @@ rc22_legacy=$?
 [[ "$rc22_legacy" != "0" ]] && pass "the pre-#6544 unquoted form fails on the same spaced path (regression pinned)" \
     || fail "expected the unquoted form to fail on a spaced path (word-split), it did not"
 
-# ── Test 23: a pre-existing UNQUOTED entry self-heals to quoted (#6544) ──────
-echo "Test 23: re-provisioning over a pre-existing UNQUOTED entry rewrites it to the quoted form (#6544)"
+# ── Test 23: a pre-existing UNQUOTED entry self-heals (#6544) ────────────────
+echo "Test 23: re-provisioning over a pre-existing UNQUOTED entry rewrites it to the launcher form (#6544, #15741)"
 R23=$(mktemp -d)
 make_transition_repo "$R23"
 cat > "$R23/.claude/settings.json" <<'EOF'
@@ -616,12 +690,12 @@ BEFORE_CMD23=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S23")
 assert_eq "$BEFORE_CMD23" '${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh' "precondition: the unquoted legacy entry is seeded verbatim"
 ensure_project_hook_wiring "$R23" >/dev/null 2>&1
 AFTER_CMD23=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S23")
-assert_eq "$AFTER_CMD23" '"${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh"' "the unquoted entry was rewritten to the quoted form (migration, not a no-op)"
+assert_eq "$AFTER_CMD23" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "the unquoted entry was rewritten to the launcher form (migration, not a no-op)"
 assert_eq "$(count_project_entry "$S23" guard-destructive.sh)" "1" "rewritten in place — still exactly one entry, not duplicated"
 assert_eq "$(count_project_entry "$S23" guard-loom-workflow.sh)" "1" "the missing sibling entry was also added in the same pass"
-# Idempotent: a second re-provision leaves the now-current quoted entry alone.
+# Idempotent: a second re-provision leaves the now-current launcher entry alone.
 ensure_project_hook_wiring "$R23" >/dev/null 2>&1
-assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S23")" '"${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh"' "already-quoted entry left unchanged by a second re-provision"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S23")" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "already-current entry left unchanged by a second re-provision"
 assert_eq "$(count_project_entry "$S23" guard-destructive.sh)" "1" "still exactly one entry after a second re-provision"
 
 # ── Test 24: the machine-level (user-scope) wrapper path is unaffected ───────
@@ -885,6 +959,543 @@ assert_eq "$(jq -S . "$S27")" "$(jq -S . "$H27/before.json")" "re-run: settings 
 jq '.env.LOOM_OPERATOR_PRESENCE = "0"' "$S27" > "$H27/optout.json" && mv "$H27/optout.json" "$S27"
 provision_operator_presence "$H27/.claude" >/dev/null 2>&1
 assert_eq "$(jq -r '.env.LOOM_OPERATOR_PRESENCE' "$S27")" "0" "env=0 opt-out kept"
+
+# ── Test 28 (#13959): the SessionStart entry is wired with a `timeout` ──────
+echo "Test 28: SessionStart gh-front-env.sh carries a 10 s timeout; other entries carry none; convergence leaves hand-written entries alone (#13959)"
+# The timeout of the Loom gh-front-env.sh entry (its command carries the
+# machine-level marker), or "none".
+GH_FRONT_TMO() {
+    jq -r '[.hooks.SessionStart[]? | .hooks[]?
+            | select((.command // "") | contains($m)) | .timeout // "none"] | join(",")' \
+        --arg m "defaults/hooks/gh-front-env.sh" "$1" 2>/dev/null
+}
+# 28a: fresh provision — the SessionStart entry has the timeout, a guard does not.
+H28=$(mktemp -d)
+provision_loom_hooks "$H28/.claude" >/dev/null 2>&1
+S28="$H28/.claude/settings.json"
+assert_eq "$(GH_FRONT_TMO "$S28")" "10" "gh-front-env.sh entry wired with timeout 10"
+assert_eq "$(jq -r '[.hooks.PreToolUse[]? | .hooks[]? | select((.command // "") | contains("defaults/hooks/guard-destructive.sh")) | .timeout // "none"] | join(",")' "$S28")" "none" "guard entry carries no timeout field"
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | select((.command // "") | contains("defaults/hooks/gh-front-env.sh")) | .timeout | type] | join(",")' "$S28")" "number" "timeout is a JSON number, not a string"
+# 28b: idempotent — a second provision keeps exactly one entry, byte-stable.
+cp "$S28" "$H28/before28.json"
+provision_loom_hooks "$H28/.claude" >/dev/null 2>&1
+assert_eq "$(GH_FRONT_TMO "$S28")" "10" "timeout still 10 after re-provision"
+assert_eq "$(jq -S . "$S28")" "$(jq -S . "$H28/before28.json")" "re-provision of a converged install is byte-stable"
+# 28c: a CURRENT-form wrapper seeded WITHOUT the timeout (a pre-#13959 install)
+# converges in place — timeout added, command untouched, no duplicate.
+H28C=$(mktemp -d); mkdir -p "$H28C/.claude"
+CMD28C="$(_phook_cmd gh-front-env.sh)"
+jq -n --arg cmd "$CMD28C" \
+    '{hooks:{SessionStart:[{matcher:"",hooks:[{type:"command",command:$cmd}]}]}}' \
+    > "$H28C/.claude/settings.json"
+provision_loom_hooks "$H28C/.claude" >/dev/null 2>&1
+assert_eq "$(count_marker "$H28C/.claude/settings.json" gh-front-env.sh)" "1" "pre-timeout install: still exactly one gh-front-env.sh entry (no duplicate)"
+assert_eq "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$H28C/.claude/settings.json")" "$CMD28C" "pre-timeout install: command untouched"
+assert_eq "$(jq -r '.hooks.SessionStart[0].hooks[0].timeout // "none"' "$H28C/.claude/settings.json")" "10" "pre-timeout install: timeout added in place"
+# 28d: a hand-written SessionStart entry sharing the marker never gains a timeout.
+H28D=$(mktemp -d); mkdir -p "$H28D/.claude"
+HAND28='.claude/hooks/my-own-front-env.sh --source defaults/hooks/gh-front-env.sh'
+jq -n --arg cmd "$HAND28" \
+    '{hooks:{SessionStart:[{matcher:"",hooks:[{type:"command",command:$cmd}]}]}}' \
+    > "$H28D/.claude/settings.json"
+provision_loom_hooks "$H28D/.claude" >/dev/null 2>&1
+assert_eq "$(jq -r '[.hooks.SessionStart[] | .hooks[] | select(.command == $h) | .timeout // "none"] | join(",")' --arg h "$HAND28" "$H28D/.claude/settings.json")" "none" "hand-written entry never gains a timeout"
+# 28e: project-level wiring — the written entry carries the timeout, and a
+# bare pre-#15741 Loom entry is upgraded to the launcher form AND converges in
+# place.
+R28=$(mktemp -d)
+mkdir -p "$R28/.loom/hooks" "$R28/.claude"
+touch "$R28/.loom/hooks/gh-front-env.sh"
+cat > "$R28/.claude/settings.json" <<'EOF'
+{ "hooks": { "SessionStart": [ { "matcher": "", "hooks": [
+  { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.loom/hooks/gh-front-env.sh\"" }
+] } ] } }
+EOF
+ensure_project_hook_wiring "$R28" >/dev/null 2>&1
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | select((.command // "") | contains(".loom/hooks/gh-front-env.sh")) | .timeout // "none"] | join(",")' "$R28/.claude/settings.json")" "10" "project-level gh-front-env.sh entry carries timeout 10"
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | select((.command // "") | contains(".loom/hooks/gh-front-env.sh"))] | length' "$R28/.claude/settings.json")" "1" "project-level: converged in place, no duplicate"
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | select((.command // "") | contains(".loom/hooks/gh-front-env.sh")) | .command][0]' "$R28/.claude/settings.json")" \
+    "$(_phook_project_cmd SessionStart gh-front-env.sh)" "project-level: the bare entry was upgraded to the launcher form in the same pass"
+# 28f: a LAUNCHER-form entry that lost its timeout converges back, command untouched.
+jq --arg cmd "$(_phook_project_cmd SessionStart gh-front-env.sh)" \
+    '.hooks.SessionStart[0].hooks = [{type:"command", command:$cmd}]' "$R28/.claude/settings.json" > "$R28/s28f.json" \
+    && mv "$R28/s28f.json" "$R28/.claude/settings.json"
+ensure_project_hook_wiring "$R28" >/dev/null 2>&1
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | .timeout // "none"] | join(",")' "$R28/.claude/settings.json")" "10" "a launcher-form entry seeded without its timeout converges to 10"
+assert_eq "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$R28/.claude/settings.json")" "$(_phook_project_cmd SessionStart gh-front-env.sh)" "the converged entry's command is untouched"
+# 28g: a hand-written PROJECT entry naming the same script is not Loom's: never
+# rewritten, never given a timeout, never duplicated.
+jq --arg cmd 'bash "${CLAUDE_PROJECT_DIR}/.loom/hooks/gh-front-env.sh"' \
+    '.hooks.SessionStart[0].hooks = [{type:"command", command:$cmd}]' "$R28/.claude/settings.json" > "$R28/s28g.json" \
+    && mv "$R28/s28g.json" "$R28/.claude/settings.json"
+ensure_project_hook_wiring "$R28" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$R28/.claude/settings.json")" 'bash "${CLAUDE_PROJECT_DIR}/.loom/hooks/gh-front-env.sh"' "hand-written project entry: command untouched"
+assert_eq "$(jq -r '[.hooks.SessionStart[0].hooks[] | .timeout // "none"] | join(",")' "$R28/.claude/settings.json")" "none" "hand-written project entry: no timeout added"
+assert_eq "$(jq -r '.hooks.SessionStart[0].hooks | length' "$R28/.claude/settings.json")" "1" "hand-written project entry: no duplicate appended beside it"
+
+# ── Test 29 (#15741): bare Loom commands upgrade in place; custom ones survive ─
+echo "Test 29: the bare \${CLAUDE_PROJECT_DIR} commands an earlier Loom writer left are upgraded in place to the launcher form; custom commands, order and unrelated settings survive (#15741)"
+R29=$(mktemp -d)
+make_transition_repo "$R29"
+cat > "$R29/.claude/settings.json" <<'EOF'
+{ "permissions": { "allow": ["Bash(x:*)"] },
+  "env": { "KEEP": "1" },
+  "hooks": {
+    "UserPromptSubmit": [ { "matcher": "", "hooks": [
+      { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.claude/hooks/mine.sh\"" },
+      { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.loom/hooks/skill-router.sh\"" }
+    ] } ],
+    "PreToolUse": [ { "matcher": "Bash", "hooks": [
+      { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-destructive.sh\"" },
+      { "type": "command", "command": "bash \"${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-loom-workflow.sh\"" }
+    ] } ],
+    "Stop": [ { "matcher": "", "hooks": [
+      { "type": "command", "command": "${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-background-subagents.sh" }
+    ] } ]
+  } }
+EOF
+S29="$R29/.claude/settings.json"
+ensure_project_hook_wiring "$R29" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$S29")" '"${CLAUDE_PROJECT_DIR}/.claude/hooks/mine.sh"' "the operator's own entry is kept, in place (still first)"
+assert_eq "$(jq -r '.hooks.UserPromptSubmit[0].hooks[1].command' "$S29")" "$(_phook_project_cmd UserPromptSubmit skill-router.sh)" "a quoted bare Loom entry is upgraded in place to the launcher form"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S29")" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "the upgrade carries the entry's own event (PreToolUse guard keeps its deny)"
+assert_eq "$(jq -r '.hooks.Stop[0].hooks[0].command' "$S29")" "$(_phook_project_cmd Stop guard-background-subagents.sh)" "an UNQUOTED bare Loom entry is upgraded in place too"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[1].command' "$S29")" 'bash "${CLAUDE_PROJECT_DIR}/.loom/hooks/guard-loom-workflow.sh"' "a custom command that merely names a Loom hook is never rewritten"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh skill-router.sh methodology-inject.sh guard-background-subagents.sh; do
+    assert_eq "$(count_project_entry "$S29" "$n")" "1" "exactly one project entry for $n after the upgrade pass"
+done
+assert_eq "$(jq -r '.hooks.UserPromptSubmit[0].hooks | length' "$S29")" "3" "the still-missing sibling (methodology-inject.sh) was appended after the surviving entries, in the same pass"
+assert_eq "$(jq -r '.hooks | keys_unsorted | join(",")' "$S29")" "UserPromptSubmit,PreToolUse,Stop" "event order preserved"
+assert_eq "$(jq -r '.permissions.allow[0]' "$S29")" "Bash(x:*)" "project permissions preserved by the upgrade"
+assert_eq "$(jq -r '.env.KEEP' "$S29")" "1" "unrelated settings preserved by the upgrade"
+cp "$S29" "$R29/before29.json"
+ensure_project_hook_wiring "$R29" >/dev/null 2>&1
+cmp -s "$S29" "$R29/before29.json" && pass "a second pass is byte-stable (no duplicate, no rewrite)" \
+    || fail "a second pass changed the settings file"
+
+# ── Test 30 (#15741): a WRITTEN entry runs its hook, and reports a broken install ──
+echo "Test 30: a written project entry runs its hook from a spaced path and reports a broken install without blocking the event (#15741)"
+P30_PARENT=$(mktemp -d); R30="$P30_PARENT/has a space"
+make_transition_repo "$R30"
+# Hooks that prove they ran (they replace the fixture's silent stub where one
+# exists): the launcher, a PreToolUse guard, and three table hooks the
+# transition fixture does not carry.
+cp "$REPO_ROOT/defaults/hooks/hook-wiring.sh" "$R30/.loom/hooks/hook-wiring.sh"
+for n in guard-destructive.sh skill-router.sh guard-uncommitted-work.sh roll-pause.sh gh-front-env.sh; do
+    cat > "$R30/.loom/hooks/$n" <<'HOOK'
+#!/usr/bin/env bash
+printf 'RAN:%s STDIN:%s\n' "$(basename "$0")" "$(cat)"
+HOOK
+    chmod +x "$R30/.loom/hooks/$n"
+done
+printf '{}\n' > "$R30/.claude/settings.json"
+ensure_project_hook_wiring "$R30" >/dev/null 2>&1
+S30="$R30/.claude/settings.json"
+assert_eq "$(count_unlaunched "$S30")" "0" "fixture: every written entry is the launcher form"
+assert_eq "$(jq -r '[.hooks.SessionStart[]? | .hooks[]? | .timeout // "none"] | join(",")' "$S30")" "10" "the written SessionStart gh-front-env.sh entry carries its 10 s timeout"
+O30="$P30_PARENT/out"; E30="$P30_PARENT/err"
+E30_HOME="$P30_PARENT/empty/home"; E30_LOOM="$P30_PARENT/empty/loom"
+mkdir -p "$E30_HOME" "$E30_LOOM"
+PAYLOAD30='{"hook_event_name":"x","payload":1}'
+field30() { printf '%s' "$1" | cut -d'|' -f"$2"; }
+# run_entry <event> <name> [VAR=VALUE...] -> "<exit>|<stdout>|<stderr>": runs the
+# WRITTEN entry the way Claude Code does — from inside the project, with
+# CLAUDE_PROJECT_DIR exported and the hook payload on stdin.
+run_entry() {
+    local event="$1" name="$2" cmd rc=0; shift 2
+    cmd="$(jq -r --arg e "$event" --arg n ".loom/hooks/$name" \
+        '[.hooks[$e][]? | .hooks[]? | .command | select(contains($n)) | select(contains("defaults/hooks/") | not)][0]' "$S30")"
+    [[ -n "$cmd" ]] || { printf 'NOENTRY||'; return 0; }
+    ( cd "$R30" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$E30_HOME" LOOM_HOME="$E30_LOOM" \
+        CLAUDE_PROJECT_DIR="$R30" "$@" bash -c "$cmd" ) <<<"$PAYLOAD30" >"$O30" 2>"$E30" || rc=$?
+    printf '%s|%s|%s' "$rc" "$(cat "$O30")" "$(cat "$E30")"
+}
+# 30a: launcher present -> each event's written entry runs its hook from a
+# spaced path, stdin passed through untouched.
+for row in "UserPromptSubmit skill-router.sh" "Stop guard-uncommitted-work.sh" "SubagentStop guard-uncommitted-work.sh" \
+           "SessionStart gh-front-env.sh" "PreToolUse roll-pause.sh" "PreToolUse guard-destructive.sh"; do
+    read -r ev30 name30 <<<"$row"
+    R30OUT="$(run_entry "$ev30" "$name30")"
+    assert_eq "$(field30 "$R30OUT" 1)" "0" "$ev30 $name30: exits 0"
+    assert_contains "$(field30 "$R30OUT" 2)" "RAN:$name30 STDIN:$PAYLOAD30" "$ev30 $name30: the written entry runs the installed hook, stdin passed through"
+    assert_eq "$(field30 "$R30OUT" 3)" "" "$ev30 $name30: silent on stderr when everything is installed"
+done
+# 30b: launcher NOT yet resynced -> the inline fallback runs the copy; a copy
+# that lost its +x bit still runs (zero lost coverage).
+rm -f "$R30/.loom/hooks/hook-wiring.sh"
+R30OUT="$(run_entry UserPromptSubmit skill-router.sh)"
+assert_contains "$(field30 "$R30OUT" 2)" "RAN:skill-router.sh" "no launcher: the inline fallback exec's the copy"
+chmod -x "$R30/.loom/hooks/skill-router.sh"
+R30OUT="$(run_entry UserPromptSubmit skill-router.sh)"
+assert_eq "$(field30 "$R30OUT" 1)|$(field30 "$R30OUT" 2)" "0|RAN:skill-router.sh STDIN:$PAYLOAD30" "no launcher, copy not executable: the inline fallback runs it via bash"
+chmod +x "$R30/.loom/hooks/skill-router.sh"
+# 30c: launcher and hook both gone -> a NON-PreToolUse event reports the broken
+# install on stderr and lets the event finish (no stdout, exit 0).
+rm -f "$R30/.loom/hooks/skill-router.sh" "$R30/.loom/hooks/guard-uncommitted-work.sh" "$R30/.loom/hooks/gh-front-env.sh"
+for row in "UserPromptSubmit skill-router.sh" "Stop guard-uncommitted-work.sh" "SessionStart gh-front-env.sh"; do
+    read -r ev30 name30 <<<"$row"
+    R30OUT="$(run_entry "$ev30" "$name30")"
+    assert_eq "$(field30 "$R30OUT" 1)|$(field30 "$R30OUT" 2)" "0|" "$ev30 $name30: broken install still allows the event (exit 0, nothing on stdout)"
+    assert_contains "$(field30 "$R30OUT" 3)" "BROKEN GUARD INSTALL" "$ev30 $name30: broken install is reported on stderr"
+    assert_contains "$(field30 "$R30OUT" 3)" "$name30" "$ev30 $name30: the report names the missing hook"
+done
+# 30d: a PreToolUse GUARD with nothing anywhere denies (exit 0 + a decision
+# document); the fail-open roll-pause entry does not; the escape hatch downgrades.
+rm -f "$R30/.loom/hooks/guard-destructive.sh" "$R30/.loom/hooks/roll-pause.sh"
+R30OUT="$(run_entry PreToolUse guard-destructive.sh)"
+assert_eq "$(field30 "$R30OUT" 1)" "0" "PreToolUse guard, nothing installed: a deny is a decision, never a non-zero exit"
+assert_contains "$(field30 "$R30OUT" 2)" '"permissionDecision":"deny"' "PreToolUse guard, nothing installed: the inline fallback DENIES"
+if printf '%s' "$(field30 "$R30OUT" 2)" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse"' >/dev/null 2>&1; then
+    pass "PreToolUse guard, nothing installed: the deny document is valid JSON tagged PreToolUse"
+else
+    fail "PreToolUse guard, nothing installed: the deny document is valid JSON tagged PreToolUse ($(field30 "$R30OUT" 2))"
+fi
+assert_contains "$(field30 "$R30OUT" 3)" "BROKEN GUARD INSTALL" "PreToolUse guard, nothing installed: reported on stderr as well"
+R30OUT="$(run_entry PreToolUse roll-pause.sh)"
+assert_eq "$(field30 "$R30OUT" 1)|$(field30 "$R30OUT" 2)" "0|" "PreToolUse roll-pause, nothing installed: no deny (it is not a guard)"
+assert_contains "$(field30 "$R30OUT" 3)" "BROKEN GUARD INSTALL" "PreToolUse roll-pause, nothing installed: still reported on stderr"
+R30OUT="$(run_entry PreToolUse guard-destructive.sh LOOM_GUARD_WIRING_FAILOPEN=1)"
+assert_eq "$(field30 "$R30OUT" 1)|$(field30 "$R30OUT" 2)" "0|" "LOOM_GUARD_WIRING_FAILOPEN=1: the deny is downgraded to an allow"
+assert_contains "$(field30 "$R30OUT" 3)" "BROKEN GUARD INSTALL" "LOOM_GUARD_WIRING_FAILOPEN=1: never silent"
+# 30e: not a Loom workspace -> the same command text allows silently.
+mkdir -p "$P30_PARENT/plain"
+R30OUT="$( cd "$P30_PARENT/plain" && env -u LOOM_PROJECT_ROOT HOME="$E30_HOME" LOOM_HOME="$E30_LOOM" \
+    CLAUDE_PROJECT_DIR="$P30_PARENT/plain" bash -c "$(_phook_project_cmd PreToolUse guard-destructive.sh)" </dev/null 2>&1 )"
+assert_eq "0|$R30OUT" "0|" "a non-Loom repo: the command allows silently, even for a PreToolUse guard"
+
+# ── Test 31 (#16394): a prior-generation launcher is upgraded in place ──────
+echo "Test 31: the launcher command the pre-#16394 writer left is upgraded in place to the current form; a one-byte edit of it is the operator's (#16394)"
+R31=$(mktemp -d)
+make_transition_repo "$R31"
+cat > "$R31/.claude/settings.json" <<EOF
+{ "permissions": { "allow": ["Bash(x:*)"] },
+  "hooks": {
+    "PreToolUse": [ { "matcher": "Bash", "hooks": [
+      { "type": "command", "command": $(_phook_prior_project_cmd PreToolUse guard-destructive.sh | jq -R .) },
+      { "type": "command", "command": "bash .loom/hooks/guard-loom-workflow.sh" }
+    ] } ],
+    "Stop": [ { "matcher": "", "hooks": [
+      { "type": "command", "command": $(_phook_prior_project_cmd Stop guard-background-subagents.sh | jq -R .) }
+    ] } ]
+  } }
+EOF
+S31="$R31/.claude/settings.json"
+ensure_project_hook_wiring "$R31" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S31")" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "the prior launcher is rewritten in place to the current launcher form"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[1].command' "$S31")" 'bash .loom/hooks/guard-loom-workflow.sh' "a custom command beside it is never rewritten"
+assert_eq "$(jq -r '.hooks.Stop[0].hooks[0].command' "$S31")" "$(_phook_project_cmd Stop guard-background-subagents.sh)" "a non-PreToolUse prior launcher is upgraded too, carrying its own event"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks | length' "$S31")" "2" "no duplicate appended beside the upgraded entry"
+assert_eq "$(jq -r '[.hooks.PreToolUse[] | select(.matcher=="Edit|Write") | .hooks[] | .command] | length' "$S31")" "1" "the still-missing sibling (Edit|Write) was added under its own matcher, in the same pass"
+assert_eq "$(jq -r '.permissions.allow[0]' "$S31")" "Bash(x:*)" "project permissions preserved by the upgrade"
+cp "$S31" "$R31/before31.json"
+ensure_project_hook_wiring "$R31" >/dev/null 2>&1
+cmp -s "$S31" "$R31/before31.json" && pass "a second pass is byte-stable (no duplicate, no rewrite)" \
+    || fail "a second pass changed the settings file"
+# A launcher edited by one byte is not Loom's any more: still recognized as
+# wiring the hook (nothing appended), but never rewritten.
+EDITED31="$(_phook_prior_project_cmd PreToolUse guard-destructive.sh)"
+EDITED31="bash -c ' ${EDITED31#bash -c \'}"
+R31B=$(mktemp -d)
+make_transition_repo "$R31B"
+jq -n --arg c "$EDITED31" '{hooks:{PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$c}]}]}}' > "$R31B/.claude/settings.json"
+ensure_project_hook_wiring "$R31B" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$R31B/.claude/settings.json")" "$EDITED31" "a prior launcher edited by one byte is left exactly as the operator wrote it"
+assert_eq "$(count_project_entry "$R31B/.claude/settings.json" guard-destructive.sh)" "1" "...and still counts as wiring the hook (no duplicate appended)"
+
+# ── Test 32 (#16394): a dangling .loom/hooks symlink is a broken install ────
+echo "Test 32: a written entry denies — naming the missing target — when .loom/hooks is a dangling symlink; the prior-form entry allowed it silently; no .loom/hooks entry at all stays silent (#16394)"
+R32_PARENT=$(mktemp -d); R32="$R32_PARENT/consumer"
+make_transition_repo "$R32"
+# Prior-form entries for every hook the fixture carries, under the table's
+# own matchers (as the earlier writer left them): the upgrade pass must also
+# be what closes the fail-open gate on an already-wired install.
+row_of() { # <name> -> "<event> <matcher>" from the table
+    local i
+    for i in "${!_PHOOK_NAMES[@]}"; do [[ "${_PHOOK_NAMES[$i]}" == "$1" ]] && printf '%s %s' "${_PHOOK_TYPES[$i]}" "${_PHOOK_MATCHERS[$i]}" && return 0; done
+    return 1
+}
+printf '{}\n' > "$R32/.claude/settings.json"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh skill-router.sh methodology-inject.sh guard-background-subagents.sh; do
+    read -r e32 m32 <<<"$(row_of "$n")"
+    jq --arg e "$e32" --arg m "$m32" --arg c "$(_phook_prior_project_cmd "$e32" "$n")" '
+        .hooks[$e] = ((.hooks[$e] // [])
+            + (if any(.hooks[$e] // []; .matcher == $m) then [] else [{matcher:$m, hooks:[]}] end)
+            | map(if .matcher == $m then .hooks += [{type:"command", command:$c}] else . end))' \
+        "$R32/.claude/settings.json" > "$R32/.claude/settings.json.tmp" && mv "$R32/.claude/settings.json.tmp" "$R32/.claude/settings.json"
+done
+ensure_project_hook_wiring "$R32" >/dev/null 2>&1
+S32="$R32/.claude/settings.json"
+assert_eq "$PROJECT_HOOKS_WIRED" "6" "the upgrade pass reports every copy as wired"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh skill-router.sh methodology-inject.sh guard-background-subagents.sh; do
+    read -r e32 m32 <<<"$(row_of "$n")"
+    assert_eq "$(jq -r --arg e "$e32" --arg m "$m32" --arg n ".loom/hooks/$n" \
+        '[.hooks[$e][]? | select(.matcher == $m) | .hooks[]? | .command | select(contains($n))] | join("\n")' "$S32")" \
+        "$(_phook_project_cmd "$e32" "$n")" "fixture: the $n entry was upgraded in place to the current launcher form (one entry, no duplicate)"
+done
+# Now break the install the way a missing link root does: `.loom/hooks` points
+# at a host install that is not there. The target carries a space, a quote and
+# a backslash to exercise the inline JSON escaping.
+rm -rf "$R32/.loom/hooks"
+LINK_ROOT32="$R32_PARENT/missing link root"
+TARGET32="$LINK_ROOT32/loom/versions/0.20.68 \"canary\"\\hooks"
+ln -s "$TARGET32" "$R32/.loom/hooks"
+O32="$R32_PARENT/out"; E32="$R32_PARENT/err"
+HOME32="$R32_PARENT/empty/home"; LOOM32="$R32_PARENT/empty/loom"
+mkdir -p "$HOME32" "$LOOM32"
+PAYLOAD32='{"hook_event_name":"x","payload":1}'
+# run32 <event> <name> [VAR=VALUE...] -> "<exit>|<stdout>|<stderr>": the WRITTEN
+# entry, run the way Claude Code does, from inside the project.
+run32() {
+    local event="$1" name="$2" cmd rc=0; shift 2
+    cmd="$(jq -r --arg e "$event" --arg n ".loom/hooks/$name" \
+        '[.hooks[$e][]? | .hooks[]? | .command | select(contains($n)) | select(contains("defaults/hooks/") | not)][0]' "$S32")"
+    [[ -n "$cmd" ]] || { printf 'NOENTRY||'; return 0; }
+    ( cd "$R32" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME32" LOOM_HOME="$LOOM32" \
+        CLAUDE_PROJECT_DIR="$R32" "$@" bash -c "$cmd" ) <<<"$PAYLOAD32" >"$O32" 2>"$E32" || rc=$?
+    printf '%s|%s|%s' "$rc" "$(cat "$O32")" "$(cat "$E32")"
+}
+for row in "PreToolUse guard-destructive.sh" "PreToolUse guard-loom-workflow.sh" "PreToolUse guard-worktree-paths.sh"; do
+    read -r ev32 name32 <<<"$row"
+    R32OUT="$(run32 "$ev32" "$name32")"
+    assert_eq "$(field30 "$R32OUT" 1)" "0" "$name32, dangling link: a deny is a decision, never a non-zero exit"
+    assert_contains "$(field30 "$R32OUT" 2)" '"permissionDecision":"deny"' "$name32, dangling link: the entry DENIES instead of allowing silently"
+    if REASON32="$(printf '%s' "$(field30 "$R32OUT" 2)" | jq -r '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null)" \
+        && [[ "$REASON32" == *"DANGLING SYMLINK whose target is missing: $TARGET32"* ]]; then
+        pass "$name32, dangling link: the deny is valid JSON naming the missing target verbatim"
+    else
+        fail "$name32, dangling link: the deny is valid JSON naming the missing target verbatim ($(field30 "$R32OUT" 2))"
+    fi
+    assert_contains "$(field30 "$R32OUT" 3)" "$TARGET32" "$name32, dangling link: reported on stderr, naming the missing target"
+done
+# The prior-form entries would have allowed all three silently: pin that
+# difference, so the upgrade pass above is provably load-bearing.
+R32OUT="$( cd "$R32" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME32" LOOM_HOME="$LOOM32" \
+    CLAUDE_PROJECT_DIR="$R32" bash -c "$(_phook_prior_project_cmd PreToolUse guard-destructive.sh)" </dev/null 2>&1 )"
+assert_eq "0|$R32OUT" "0|" "the prior-form entry allowed the same broken install silently (the gap #16394 closes)"
+# The escape hatch still allows, never silently; nothing is written under the
+# link root.
+R32OUT="$(run32 PreToolUse guard-destructive.sh LOOM_GUARD_WIRING_FAILOPEN=1)"
+assert_eq "$(field30 "$R32OUT" 1)|$(field30 "$R32OUT" 2)" "0|" "LOOM_GUARD_WIRING_FAILOPEN=1: the deny is downgraded to an allow"
+assert_contains "$(field30 "$R32OUT" 3)" "$TARGET32" "LOOM_GUARD_WIRING_FAILOPEN=1: never silent"
+R32OUT="$(run32 UserPromptSubmit skill-router.sh)"
+assert_eq "$(field30 "$R32OUT" 1)|$(field30 "$R32OUT" 2)" "0|" "a non-PreToolUse event, dangling link: reported, and the event still finishes"
+assert_contains "$(field30 "$R32OUT" 3)" "DANGLING SYMLINK" "a non-PreToolUse event, dangling link: the report names the dangling link"
+[[ -e "$LINK_ROOT32" ]] && fail "nothing is written under the link root" || pass "nothing is written under the link root"
+# No .loom/hooks entry at all (copy-free repo, or one that never installed
+# Loom): not this failure — the same command text allows silently.
+mkdir -p "$R32_PARENT/copyfree/.loom" "$R32_PARENT/copyfree/.claude"
+( cd "$R32_PARENT/copyfree" && git init -q )
+for row in "PreToolUse guard-destructive.sh" "PreToolUse roll-pause.sh" "Stop guard-uncommitted-work.sh"; do
+    read -r ev32 name32 <<<"$row"
+    R32OUT="$( cd "$R32_PARENT/copyfree" && env -u LOOM_PROJECT_ROOT HOME="$HOME32" LOOM_HOME="$LOOM32" \
+        CLAUDE_PROJECT_DIR="$R32_PARENT/copyfree" bash -c "$(_phook_project_cmd "$ev32" "$name32")" </dev/null 2>&1 )"
+    assert_eq "0|$R32OUT" "0|" "a repo with no .loom/hooks entry at all, $ev32 $name32: the command allows silently"
+done
+
+# ── Test 33 (#16677): control characters in dangling symlink target & #16394 upgrade ──
+echo "Test 33: installer-generated PreToolUse commands encode control characters in JSON decisions and upgrade #16394 entries in place (#16677)"
+R33_PARENT=$(mktemp -d); R33="$R33_PARENT/consumer"
+make_transition_repo "$R33"
+printf '{}\n' > "$R33/.claude/settings.json"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+    read -r e33 m33 <<<"$(row_of "$n")"
+    jq --arg e "$e33" --arg m "$m33" --arg c "$(_phook_prior_project_cmd_16394 "$e33" "$n")" '
+        .hooks[$e] = ((.hooks[$e] // [])
+            + (if any((.hooks[$e] // [])[]; .matcher == $m) then [] else [{matcher:$m, hooks:[]}] end)
+            | map(if .matcher == $m then .hooks += [{type:"command", command:$c}] else . end))' \
+        "$R33/.claude/settings.json" > "$R33/.claude/settings.json.tmp" && mv "$R33/.claude/settings.json.tmp" "$R33/.claude/settings.json"
+done
+S33="$R33/.claude/settings.json"
+assert_eq "$(jq -r '[.hooks.PreToolUse[]?.hooks[]?.command] | length' "$S33")" "3" "Test 33 precondition: all 3 #16394 entries seeded before upgrade"
+ensure_project_hook_wiring "$R33" >/dev/null 2>&1
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+    read -r e33 m33 <<<"$(row_of "$n")"
+    assert_eq "$(jq -r --arg e "$e33" --arg m "$m33" --arg n ".loom/hooks/$n" \
+        '[.hooks[$e][]? | select(.matcher == $m) | .hooks[]? | .command | select(contains($n))] | join("\n")' "$S33")" \
+        "$(_phook_project_cmd "$e33" "$n")" "Test 33: $n upgraded in place from #16394 form (no duplicate)"
+done
+rm -rf "$R33/.loom/hooks"
+TARGET33=$'/nonexistent/loom/ctrl\nline\ttab\rcr\x08bs\x0cff\x01soh\x1besc\x1fus"q\\s\n'
+ln -s "$TARGET33" "$R33/.loom/hooks"
+HOME33="$R33_PARENT/empty/home"; LOOM33="$R33_PARENT/empty/loom"
+mkdir -p "$HOME33" "$LOOM33"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+    CMD33="$(jq -r --arg n ".loom/hooks/$n" \
+        '[.hooks.PreToolUse[]? | .hooks[]? | .command | select(contains($n)) | select(contains("defaults/hooks/") | not)][0]' "$S33")"
+    OUT33="$( cd "$R33" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME33" LOOM_HOME="$LOOM33" \
+        CLAUDE_PROJECT_DIR="$R33" bash -c "$CMD33" </dev/null 2>"$R33_PARENT/err" )"
+    RC33=$?
+    assert_eq "$RC33" "0" "Test 33: $n with control-char target exits 0"
+    REASON33="$(printf '%s' "$OUT33" | jq -j '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null; printf .)"
+    REASON33="${REASON33%.}"
+    if printf '%s' "$OUT33" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 \
+        && [[ "$REASON33" == *"DANGLING SYMLINK whose target is missing: $TARGET33"* ]]; then
+        pass "Test 33: $n emits valid JSON preserving control-char target verbatim"
+    else
+        fail "Test 33: $n emits valid JSON preserving control-char target verbatim ($OUT33)"
+    fi
+done
+# The #16679-era launcher (anchored, unhardened escaping) upgrades in place too.
+R33_P2="$R33_PARENT/prior16679"
+make_transition_repo "$R33_P2"
+jq -n --arg g "$(_phook_prior_16679_project_cmd PreToolUse guard-destructive.sh)" \
+    '{hooks:{PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$g}]}]}}' > "$R33_P2/.claude/settings.json"
+ensure_project_hook_wiring "$R33_P2" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$R33_P2/.claude/settings.json")" \
+    "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "Test 33: the #16679 launcher entry upgrades in place to the hardened form"
+rm -rf "$R33_PARENT"
+
+# ── Test 34 (#16679): project hook commands anchor Git lookup to CLAUDE_PROJECT_DIR ──
+echo "Test 34: project hook commands anchor to CLAUDE_PROJECT_DIR across unrelated repos, subdirectories, and linked worktrees, preserve unset/missing-launcher fallbacks, and upgrade #16394 entries (#16679)"
+R33_PARENT=$(mktemp -d)
+R33_BASE="$(cd "$R33_PARENT" && pwd -P)"
+R33_PROJ="$R33_BASE/project"
+R33_OTHER="$R33_BASE/other"
+R33_LINKED="$R33_BASE/linked"
+R33_SUB="$R33_PROJ/a/b"
+mkdir -p "$R33_PROJ/.loom/hooks" "$R33_PROJ/.claude" "$R33_OTHER/.loom/hooks" "$R33_SUB"
+for n in "${_PHOOK_NAMES[@]}"; do
+    cat > "$R33_PROJ/.loom/hooks/$n" <<'HOOK'
+#!/usr/bin/env bash
+printf 'INLINE-PROJ:%s:%s\n' "$(basename "$0")" "$LOOM_PROJECT_ROOT"
+HOOK
+    chmod +x "$R33_PROJ/.loom/hooks/$n"
+done
+cat > "$R33_PROJ/.loom/hooks/hook-wiring.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'PROJECT:%s:%s:%s\n' "$1" "$2" "$LOOM_PROJECT_ROOT"
+STUB
+chmod +x "$R33_PROJ/.loom/hooks/hook-wiring.sh"
+cat > "$R33_OTHER/.loom/hooks/hook-wiring.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'DECOY:%s:%s:%s\n' "$1" "$2" "$LOOM_PROJECT_ROOT"
+STUB
+chmod +x "$R33_OTHER/.loom/hooks/hook-wiring.sh"
+( cd "$R33_PROJ" && git init -q && git -c user.name=t -c user.email=t@e add -A && git -c user.name=t -c user.email=t@e commit -q -m init && git worktree add -q -b wt "$R33_LINKED" )
+( cd "$R33_OTHER" && git init -q && git -c user.name=t -c user.email=t@e add -A && git -c user.name=t -c user.email=t@e commit -q -m init )
+printf '{}\n' > "$R33_PROJ/.claude/settings.json"
+ensure_project_hook_wiring "$R33_PROJ" >/dev/null 2>&1
+S33="$R33_PROJ/.claude/settings.json"
+assert_eq "$PROJECT_HOOKS_WIRED" "${#_PHOOK_NAMES[@]}" "all 13 table hooks wired for anchor test"
+HOME33="$R33_BASE/empty-home"; LOOM33="$R33_BASE/empty-loom"
+mkdir -p "$HOME33" "$LOOM33"
+# Verify all 13 generated entries select PROJECT's launcher (never DECOY's).
+ANCHOR_FAILS=0
+for i in "${!_PHOOK_NAMES[@]}"; do
+    ev33="${_PHOOK_TYPES[$i]}"
+    name33="${_PHOOK_NAMES[$i]}"
+    cmd33="$(jq -r --arg e "$ev33" --arg n ".loom/hooks/$name33" \
+        '[.hooks[$e][]? | .hooks[]? | .command | select(contains($n)) | select(contains("defaults/hooks/") | not)][0]' "$S33")"
+    exp33="PROJECT:${ev33}:${name33}:${R33_PROJ}"
+    # (a) cwd drifted to unrelated repo; CLAUDE_PROJECT_DIR = project
+    out33="$( cd "$R33_OTHER" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME33" LOOM_HOME="$LOOM33" CLAUDE_PROJECT_DIR="$R33_PROJ" bash -c "$cmd33" </dev/null 2>&1 )"
+    [[ "$out33" == "$exp33" ]] || { fail "$ev33/$name33 other cwd: expected [$exp33], got [$out33]"; ANCHOR_FAILS=$((ANCHOR_FAILS + 1)); }
+    # (b) cwd in project subdir; CLAUDE_PROJECT_DIR = project
+    out33="$( cd "$R33_SUB" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME33" LOOM_HOME="$LOOM33" CLAUDE_PROJECT_DIR="$R33_PROJ" bash -c "$cmd33" </dev/null 2>&1 )"
+    [[ "$out33" == "$exp33" ]] || { fail "$ev33/$name33 subdir cwd: expected [$exp33], got [$out33]"; ANCHOR_FAILS=$((ANCHOR_FAILS + 1)); }
+    # (c) CLAUDE_PROJECT_DIR = linked worktree; cwd drifted to unrelated repo
+    out33="$( cd "$R33_OTHER" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME33" LOOM_HOME="$LOOM33" CLAUDE_PROJECT_DIR="$R33_LINKED" bash -c "$cmd33" </dev/null 2>&1 )"
+    [[ "$out33" == "$exp33" ]] || { fail "$ev33/$name33 linked worktree: expected [$exp33], got [$out33]"; ANCHOR_FAILS=$((ANCHOR_FAILS + 1)); }
+    # (d) CLAUDE_PROJECT_DIR unset -> cwd fallback from linked worktree
+    out33="$( cd "$R33_LINKED" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN -u CLAUDE_PROJECT_DIR HOME="$HOME33" LOOM_HOME="$LOOM33" bash -c "$cmd33" </dev/null 2>&1 )"
+    [[ "$out33" == "$exp33" ]] || { fail "$ev33/$name33 unset fallback: expected [$exp33], got [$out33]"; ANCHOR_FAILS=$((ANCHOR_FAILS + 1)); }
+done
+[[ "$ANCHOR_FAILS" -eq 0 ]] && pass "all 13 written commands anchor to CLAUDE_PROJECT_DIR across unrelated repo, subdir, linked worktree, and unset cwd fallback"
+# Missing launcher in project (decoy still has one): inline fallback runs project's copy.
+rm -f "$R33_PROJ/.loom/hooks/hook-wiring.sh"
+CMD33_G="$(jq -r '[.hooks.PreToolUse[]? | .hooks[]? | .command | select(contains(".loom/hooks/guard-destructive.sh"))][0]' "$S33")"
+OUT33_INLINE="$( cd "$R33_OTHER" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME33" LOOM_HOME="$LOOM33" CLAUDE_PROJECT_DIR="$R33_LINKED" bash -c "$CMD33_G" </dev/null 2>&1 )"
+assert_eq "$OUT33_INLINE" "INLINE-PROJ:guard-destructive.sh:$R33_PROJ" "missing launcher: inline fallback runs project hook from linked-worktree anchor even when cwd is decoy repo"
+# #16394..#16679 prior launcher upgrades in place; one-byte edit stays untouched.
+R33_UPG="$R33_BASE/upgrade"
+make_transition_repo "$R33_UPG"
+jq -n \
+    --arg g "$(_phook_prior_project_cmd_16394 PreToolUse guard-destructive.sh)" \
+    --arg s "$(_phook_prior_project_cmd_16394 Stop guard-background-subagents.sh)" \
+    '{hooks:{PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$g}]}],Stop:[{matcher:"",hooks:[{type:"command",command:$s}]}]}}' \
+    > "$R33_UPG/.claude/settings.json"
+ensure_project_hook_wiring "$R33_UPG" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$R33_UPG/.claude/settings.json")" \
+    "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "#16394 launcher entry upgrades in place to CLAUDE_PROJECT_DIR-anchored form"
+assert_eq "$(jq -r '.hooks.Stop[0].hooks[0].command' "$R33_UPG/.claude/settings.json")" \
+    "$(_phook_project_cmd Stop guard-background-subagents.sh)" "#16394 non-PreToolUse launcher upgrades in place"
+EDITED33="$(_phook_prior_project_cmd_16394 PreToolUse guard-destructive.sh)"
+EDITED33="bash -c ' ${EDITED33#bash -c \'}"
+R33_ED="$R33_BASE/edited"
+make_transition_repo "$R33_ED"
+jq -n --arg c "$EDITED33" '{hooks:{PreToolUse:[{matcher:"Bash",hooks:[{type:"command",command:$c}]}]}}' > "$R33_ED/.claude/settings.json"
+ensure_project_hook_wiring "$R33_ED" >/dev/null 2>&1
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$R33_ED/.claude/settings.json")" \
+    "$EDITED33" "a one-byte edit of the #16394 launcher is left untouched"
+rm -rf "$R33_PARENT"
+
+# ── Test 35 (#16817): readlink -n in the launcher; #16677 entries upgrade in place ──
+echo "Test 35: installer-generated commands report a dangling link's target byte for byte under macOS readlink(1), which appends no newline to a target already ending in one; the #16677 launcher entries upgrade in place (#16817)"
+# shellcheck source=defaults/scripts/tests/lib/macos-readlink.sh
+source "$REPO_ROOT/defaults/scripts/tests/lib/macos-readlink.sh"
+R35_PARENT=$(mktemp -d); R35="$R35_PARENT/consumer"
+make_transition_repo "$R35"
+MACOS_READLINK="$R35_PARENT/macos-readlink.bash"
+macos_readlink_env "$MACOS_READLINK"
+printf '{}\n' > "$R35/.claude/settings.json"
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+    read -r e35 m35 <<<"$(row_of "$n")"
+    jq --arg e "$e35" --arg m "$m35" --arg c "$(_phook_prior_16677_project_cmd "$e35" "$n")" '
+        .hooks[$e] = ((.hooks[$e] // [])
+            + (if any((.hooks[$e] // [])[]; .matcher == $m) then [] else [{matcher:$m, hooks:[]}] end)
+            | map(if .matcher == $m then .hooks += [{type:"command", command:$c}] else . end))' \
+        "$R35/.claude/settings.json" > "$R35/.claude/settings.json.tmp" && mv "$R35/.claude/settings.json.tmp" "$R35/.claude/settings.json"
+done
+S35="$R35/.claude/settings.json"
+assert_eq "$(jq -r '[.hooks.PreToolUse[]?.hooks[]?.command] | length' "$S35")" "3" "Test 35 precondition: all 3 #16677 entries seeded before upgrade"
+ensure_project_hook_wiring "$R35" >/dev/null 2>&1
+for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+    read -r e35 m35 <<<"$(row_of "$n")"
+    assert_eq "$(jq -r --arg e "$e35" --arg m "$m35" --arg n ".loom/hooks/$n" \
+        '[.hooks[$e][]? | select(.matcher == $m) | .hooks[]? | .command | select(contains($n))] | join("\n")' "$S35")" \
+        "$(_phook_project_cmd "$e35" "$n")" "Test 35: $n upgraded in place from the #16677 form (no duplicate)"
+done
+rm -rf "$R35/.loom/hooks"
+TARGET35=$'/nonexistent/loom/ctrl\nline\ttab\rcr\x08bs\x0cff\x01soh\x1besc\x1fus"q\\s\n'
+ln -s "$TARGET35" "$R35/.loom/hooks"
+HOME35="$R35_PARENT/empty/home"; LOOM35="$R35_PARENT/empty/loom"
+mkdir -p "$HOME35" "$LOOM35"
+# run35 <command> [VAR=VALUE...] -> the reason in the deny document the command prints
+run35() {
+    local cmd="$1" out reason; shift
+    out="$( cd "$R35" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME35" LOOM_HOME="$LOOM35" \
+        CLAUDE_PROJECT_DIR="$R35" "$@" bash -c "$cmd" </dev/null 2>/dev/null )" || out=""
+    reason="$(printf '%s' "$out" | jq -j '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null; printf .)"
+    printf '%s' "${reason%.}"
+}
+# The shim is live and the upgrade is load-bearing: the #16677 launcher — a
+# plain `readlink`, then a strip of "the tool's" newline — loses the target's
+# last byte under macOS readlink(1), which is the defect #16817 closes.
+prior35="$(_phook_prior_16677_project_cmd PreToolUse guard-destructive.sh)"
+assert_eq "$(env BASH_ENV="$MACOS_READLINK" bash -c 'declare -F readlink')" "readlink" \
+    "Test 35 control: every non-interactive bash sources the macOS readlink shim"
+assert_contains "$(run35 "$prior35" BASH_ENV="$MACOS_READLINK")" "missing: ${TARGET35%$'\n'} -- restore" \
+    "Test 35 control: under macOS readlink the #16677 launcher drops the target's last byte (the defect #16817 closes)"
+for mode in host macOS; do
+    shim=()
+    [[ "$mode" == macOS ]] && shim=(BASH_ENV="$MACOS_READLINK")
+    for n in guard-destructive.sh guard-loom-workflow.sh guard-worktree-paths.sh; do
+        CMD35="$(jq -r --arg n ".loom/hooks/$n" \
+            '[.hooks.PreToolUse[]? | .hooks[]? | .command | select(contains($n)) | select(contains("defaults/hooks/") | not)][0]' "$S35")"
+        OUT35="$( cd "$R35" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$HOME35" LOOM_HOME="$LOOM35" \
+            CLAUDE_PROJECT_DIR="$R35" ${shim[@]+"${shim[@]}"} bash -c "$CMD35" </dev/null 2>"$R35_PARENT/err" )"
+        REASON35="$(printf '%s' "$OUT35" | jq -j '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null; printf .)"
+        REASON35="${REASON35%.}"
+        if printf '%s' "$OUT35" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 \
+            && [[ "$REASON35" == *"DANGLING SYMLINK whose target is missing: $TARGET35"* ]] \
+            && [[ "$(cat "$R35_PARENT/err")" == *"missing: $TARGET35"* ]]; then
+            pass "Test 35: $n emits valid JSON preserving control-char target verbatim ($mode readlink)"
+        else
+            fail "Test 35: $n emits valid JSON preserving control-char target verbatim ($mode readlink) ($OUT35)"
+        fi
+    done
+done
+rm -rf "$R35_PARENT"
 
 echo ""
 echo "======================================"

@@ -4,7 +4,7 @@ Report bounding box, drawn area, density, and polygon/vertex counts of a
 GDSII or OASIS layout stream, in total and optionally per layer.
 
 ```
-klt stats <file> [--per-layer] [--top <cell>] [--density-window <um>]
+klt stats <file> [--per-layer] [--geometry-digest] [--top <cell>] [--density-window <um>]
           [--window-layer L/D ...] [--format text|json]
 ```
 
@@ -13,6 +13,10 @@ klt stats <file> [--per-layer] [--top <cell>] [--density-window <um>]
 - `--per-layer` — also report the same statistics broken down per layer.
   Without this flag, only the `total` figures are computed (`layers` is
   `null`).
+- `--geometry-digest` — also compute `geometry_digest` (a sha256 of the
+  stream's decoded geometry). Off by default: it re-reads and walks the whole
+  layout (~2.5x the runtime of the rest of the report on large flat layouts),
+  so the field is `null` unless this flag is given.
 - `--top` — top cell to report on when the stream has more than one
   (required in that case; optional otherwise), matching `klt extract --top`.
   When given, **both** `bbox_um` and every area/polygon/vertex count
@@ -34,8 +38,7 @@ The command runs fully headless via KLayout's batch database API
 
 ## Determinism
 
-The numbers this command reports are meant to be asserted against in test
-fixtures, so **the same input always produces the same output**:
+For a given input and set of flags, the layout measurements are deterministic.
 
 - Area and vertex counts are accumulated in database units as exact Python
   `int` arithmetic, then converted to micrometres with a single final
@@ -57,8 +60,21 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 {
   "schema_version": 1,
   "file": "design.gds",
+  "provenance": {
+    "klt_version": "0.10.1.dev23+g624babdba2ec.dirty",
+    "klt_git_commit": "624babdba2ec7b9a5291cdcc529a584738e256c0",
+    "klt_reinstall_spec": null,
+    "klayout_version": "0.30.13",
+    "pdk": null,
+    "deck": null,
+    "input": {
+      "role": "layout",
+      "content_hash": "sha256:e1de3947668da26cc3c58742e548b76b72591f116ed94e5bf8a0a8a3ff743259"
+    }
+  },
   "dbu_um": 0.001,
   "top_cell": "TOP",
+  "geometry_digest": "sha256:d3d5d5e8d70eec7829f978842083218f06e2e00aa0f2dc93045cab78a56a55f7",
   "bbox_um": {
     "left": 0.0,
     "bottom": 0.0,
@@ -123,8 +139,10 @@ With `--per-layer`, `layers` is a list instead of `null`:
 | ---------------- | ----------------------- | ----------------------------------------------------------------------------- |
 | `schema_version` | integer                 | Version of this command's JSON shape (starts at `1`; per-command).          |
 | `file`           | string                  | The input path exactly as provided on the command line.                     |
+| `provenance`     | object                  | Identifies the input bytes, the `klt` build, and the KLayout Python module version. Earlier version-1 reports may omit this block. See the [shared provenance contract](../json-contract.md#shared-provenance-block). |
 | `dbu_um`         | number (float)          | Database unit in micrometres (e.g. `0.001` = 1 nm).                         |
 | `top_cell`       | string \| null          | Name of the layout's single top cell, or `null` if the layout has no cells. |
+| `geometry_digest`| string \| null          | `"sha256:<64 hex>"` digest of the stream's **decoded geometry** when `--geometry-digest` is given; `null` otherwise, or if it cannot be computed. See "Geometry digest" below. |
 | `bbox_um`        | object                  | The top cell's bounding box (hierarchy-inclusive), in micrometres. See below. |
 | `total`          | object                  | Aggregate area/density/polygon/vertex figures across all layers. See below. |
 | `layers`         | array\<object\> \| null | Per-layer breakdown; `null` unless `--per-layer` was given.                 |
@@ -228,6 +246,66 @@ All zero if the layout has no cells.
   applies to `klt drc`, `klt extract`, `klt layers`, and this command),
   matching `klt layers`.
 
+## Geometry digest
+
+`geometry_digest` is a `"sha256:<64 lowercase hex>"` digest of the stream's
+**decoded geometry**: the database unit, every cell sorted by name, and within
+each cell every shape (keyed by layer/datatype) and every child-cell instance,
+each rendered canonically and then sorted. Container metadata that says nothing
+about the geometry is **never** read — the GDS/OASIS write timestamp, record
+order within a cell, cell-table indices, and the stream format itself.
+
+Every successful JSON report records the SHA-256 of the entire GDSII or
+OASIS file in `provenance.input.content_hash`, with or without
+`--geometry-digest`. Compare it with `sha256sum <file>` after adding the
+`sha256:` prefix. Changing only a GDS write timestamp changes this byte hash.
+The requested `geometry_digest` stays the same for that pair and changes when
+the decoded geometry changes. See the [stream-stability contract](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions).
+
+Default text output reads the layout once, directly from the supplied path.
+JSON output and `--geometry-digest` use a private copy so the measurements
+and requested hashes describe the same bytes. These modes accept regular
+files and FIFOs and require temporary space for one copy of the input stream.
+If a publisher switches a symlink to another layout and then rolls it back,
+all three values still describe the captured bytes. The report's `file` field
+keeps the path you supplied. If the path is missing or refers to a different
+file at the end of the read, the command exits `1` with a
+`layout changed while it was being read` error. For regular files, the same
+check covers size, modification time and change time. With a pipe, as in
+`cat box.gds | klt stats /dev/stdin --format json`, stats reads through EOF
+once and computes the report from the captured bytes.
+
+The digest covers the **whole stream** and is never scoped by `--top`, unlike
+the area/density/count figures. Two runs over the same file with different
+`--top` values report the same `geometry_digest`. It is `null` unless
+`--geometry-digest` is given (or the digest cannot be computed). This is also
+the value [`klt gen-compose`](gen-compose.md) records per composed block as
+`blocks[].source_digest` for the same stream — run this command on a composed
+input to recompute and re-verify it (a raw-byte `sha256sum` never matches).
+
+### Producing a signoff regeneration hash (issue #5551)
+
+This is the value
+[`klt signoff --attest 2 --hash-kind geometry`](signoff.md) is graded against,
+and `klt stats` is its supported producer. Run it on the **regenerated**
+stream:
+
+```bash
+# CI regenerates the layout into a scratch dir, then attests the committed one.
+python gen.py -o /tmp/scratch/top.gds
+klt signoff --attest 2 --input layout/top.gds -o evidence/item2.json \
+    --generator "python gen.py -o layout/top.gds" \
+    --hash-kind geometry \
+    --regenerated-hash "$(klt stats --geometry-digest --format json /tmp/scratch/top.gds \
+                          | jq -r .geometry_digest)"
+```
+
+> **`klt diff`'s `canonical_hash` is a different digest.** It is also
+> geometry-level and also normalizes away timestamps, but it is a separate
+> implementation with a separate value (and no `sha256:` prefix). Substituting
+> it into `--regenerated-hash --hash-kind geometry` grades `stale_artifact` —
+> see [`docs/cli/diff.md`](diff.md).
+
 ## Windowed density
 
 With `--density-window <um>`, `density_windows` is:
@@ -271,10 +349,11 @@ table when `--per-layer` is given. It is intended for human eyes and its
 exact layout is **not** part of the contract — parse the JSON instead.
 
 ```
-$ klt stats design.gds --per-layer
+$ klt stats design.gds --per-layer --geometry-digest
 file: design.gds
 dbu_um: 0.001
 top_cell: TOP
+geometry_digest: sha256:d3d5d5e8d70eec7829f978842083218f06e2e00aa0f2dc93045cab78a56a55f7
 bbox_um: (0.0, 0.0) - (3.0, 3.0)  3.0 x 3.0
 area_um2: 2.125
 density: 0.2361111111111111
@@ -294,7 +373,7 @@ A layer whose `annotation` field is `true` renders as `yes` in the table.
 | Exit code | Meaning                                                              |
 | --------- | ------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                 |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, or the layout has more than one top cell and `--top` was not given. |
+| `1`       | The input is missing, unreadable, or has an unrecognised layout format. JSON and geometry-digest reports also fail if the input is an unsupported file type, cannot be copied to temporary storage, or changes during the read. Other errors include an absent `--top` cell and a multi-top layout that needs `--top`. |
 | `2`       | Usage error (missing argument, bad `--format` value) — from argparse.|
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

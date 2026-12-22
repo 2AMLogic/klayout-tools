@@ -1,0 +1,266 @@
+"""`klt sta` electrical_checks: min_pulse_width / min_period (issue #5241).
+
+Split out of ``test_post_route_sta.py`` to keep that file under its size ceiling.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import post_route_sta
+from klayout_tools import post_route_sta_electrical as electrical
+from klayout_tools.post_route_sta import run_sta
+from test_post_route_sta import _LIVE_ONLY, _write_request
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+_ELECTRICAL_FIXTURE = Path(__file__).parent / "fixtures" / "sta_electrical_checks"
+
+
+_PULSE_REPORT = """\
+                                       Required     Actual
+Pin                                       Width      Width      Slack
+---------------------------------------------------------------------
+ff1/CLK (low)                           0.08338    0.00782   -0.07557 (VIOLATED)
+ff2/CLK (high)                          0.05872    0.03645   -0.02227 (VIOLATED)
+KLT_ELECTRICAL_NET ff1/CLK clk
+KLT_ELECTRICAL_OK
+"""
+
+
+def _slack_block(begin, end, body):
+    return "\n".join([begin, body, end])
+
+
+def test_parse_electrical_slack_check_violating_issue_5241():
+    """Row format captured from OpenROAD 26Q3 `report_check_types
+    -min_pulse_width -violators` (see the fixture README)."""
+    result = electrical._parse_electrical_slack_check(
+        _slack_block(
+            electrical._MIN_PULSE_BEGIN,
+            electrical._MIN_PULSE_END,
+            _PULSE_REPORT,
+        ),
+        electrical._MIN_PULSE_BEGIN,
+        electrical._MIN_PULSE_END,
+    )
+
+    assert result == {
+        "coverage": "checked",
+        "limit_source": "liberty",
+        "unit": "ns",
+        "violation_count": 2,
+        "worst_slack_ns": -0.07557,
+        "worst_pin": "ff1/CLK",
+    }
+
+
+def test_parse_electrical_slack_check_clean_unsupported_not_run_issue_5241():
+    begin, end = electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END
+    clean = electrical._parse_electrical_slack_check(
+        _slack_block(begin, end, "\nKLT_ELECTRICAL_OK\n"), begin, end
+    )
+    assert clean["coverage"] == "checked"
+    assert clean["violation_count"] == 0
+    assert clean["worst_slack_ns"] is None
+
+    unsupported = electrical._parse_electrical_slack_check(
+        _slack_block(begin, end, "KLT_ELECTRICAL_UNSUPPORTED"), begin, end
+    )
+    assert unsupported["coverage"] == "unsupported"
+    assert unsupported["violation_count"] is None
+    assert unsupported["worst_slack_ns"] is None
+
+    not_run = electrical._parse_electrical_slack_check("nothing", begin, end)
+    assert not_run["coverage"] == "not_run"
+    assert not_run["violation_count"] is None
+    assert not_run["worst_slack_ns"] is None
+
+
+def test_parse_electrical_slack_check_unparseable_row_is_unsupported():
+    begin, end = electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END
+    result = electrical._parse_electrical_slack_check(
+        _slack_block(begin, end, "weird row format (VIOLATED)\nKLT_ELECTRICAL_OK"),
+        begin,
+        end,
+    )
+    assert result["coverage"] == "unsupported"
+    assert result["violation_count"] is None
+
+
+def test_electrical_checks_block_has_slack_classes_issue_5241():
+    block = post_route_sta._electrical_checks_block("", False)
+    for key in ("min_pulse_width", "min_period"):
+        assert block[key]["coverage"] == "not_run"
+        assert block[key]["worst_slack_ns"] is None
+
+
+@_LIVE_ONLY
+def test_live_engine_min_pulse_width_issue_5241(tmp_path):
+    """Engine integration (issue #5241): a 2 ns clock meets every liberty
+    min-pulse-width limit (checked, zero); a 0.05 ns clock violates them
+    (negative worst slack). sky130 declares no min_period, so that class is
+    a checked zero in both."""
+
+    def run(period_ns):
+        request = json.loads((_ELECTRICAL_FIXTURE / "request.json").read_text())
+        request["def"] = str(_ELECTRICAL_FIXTURE / request["def"])
+        request["spef"] = str(_ELECTRICAL_FIXTURE / request["spef"])
+        request["constraints"]["clock_period_ns"] = period_ns
+        return run_sta(
+            _write_request(tmp_path / "request.json", request),
+            pdk_variant="sky130A",
+        )["electrical_checks"]
+
+    clean = run(2.0)
+    assert clean["min_pulse_width"]["coverage"] == "checked"
+    assert clean["min_pulse_width"]["violation_count"] == 0
+    assert clean["min_pulse_width"]["worst_slack_ns"] is None
+
+    fast = run(0.05)
+    assert fast["min_pulse_width"]["coverage"] == "checked"
+    assert fast["min_pulse_width"]["violation_count"] >= 1
+    assert fast["min_pulse_width"]["worst_slack_ns"] < 0
+    assert fast["min_pulse_width"]["worst_pin"].endswith("/CLK")
+    assert fast["min_period"]["coverage"] == "checked"
+    assert fast["min_period"]["violation_count"] == 0
+
+
+@pytest.mark.parametrize("marker", ["(violated)", "(Violated)"])
+@pytest.mark.parametrize("check", ["min_pulse_width", "min_period"])
+@pytest.mark.parametrize("malformed", [None, "alone", "mixed"])
+def test_case_variant_slack_rows_preserve_coverage(check, marker, malformed):
+    """A marked but unreadable row makes only its own class unsupported."""
+    pulse = "ff1/CLK (low) 0.08338 0.00782 -0.07557"
+    period = "ff2/CLK 0.151 0.100 -0.051"
+    bodies = {
+        "min_pulse_width": f"{pulse} (VIOLATED)",
+        "min_period": f"{period} (VIOLATED)",
+    }
+    row = pulse if check == "min_pulse_width" else period
+    if malformed == "alone":
+        rows = ["unrecognized columns"]
+    elif malformed == "mixed":
+        rows = [row, "unrecognized columns"]
+    else:
+        rows = [row]
+    bodies[check] = "\n".join(f"{text} {marker}" for text in rows)
+    stdout = "\n".join(
+        _slack_block(
+            begin,
+            end,
+            f"{bodies[key]}\nKLT_ELECTRICAL_NET example {marker}\nKLT_ELECTRICAL_OK",
+        )
+        for key, begin, end in (
+            ("min_pulse_width", electrical._MIN_PULSE_BEGIN, electrical._MIN_PULSE_END),
+            ("min_period", electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END),
+        )
+    )
+    block = post_route_sta._electrical_checks_block(stdout, False)
+    for key, pin, slack in (
+        ("min_pulse_width", "ff1/CLK", -0.07557),
+        ("min_period", "ff2/CLK", -0.051),
+    ):
+        result = block[key]
+        if key == check and malformed:
+            assert (
+                result["coverage"],
+                result["violation_count"],
+                result["worst_pin"],
+                result["worst_slack_ns"],
+            ) == ("unsupported", None, None, None)
+        else:
+            assert (
+                result["coverage"],
+                result["violation_count"],
+                result["worst_pin"],
+                result["worst_slack_ns"],
+            ) == ("checked", 1, pin, slack)
+
+
+_SLACK_CLASSES = [
+    ("min_pulse_width", electrical._MIN_PULSE_BEGIN, electrical._MIN_PULSE_END),
+    ("min_period", electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END),
+]
+_SLACK_DIAGNOSTIC_KEYS = {
+    "readable_violation_count",
+    "unparsed_row_count",
+    "unparsed_sample",
+}
+_SLACK_CLEAN = [
+    "ff1/CLK (low) 0.08338 0.00782 -0.07557 (VIOLATED)",
+    "ff2/CLK (high) 0.05872 0.03645 -0.02227 (VIOLATED)",
+]
+#: Corrupted the way issue #9589's max-slew rows were: a spliced tail, a
+#: duplicated fragment, a malformed number (matches the row pattern but is not
+#: a float, which used to raise ``ValueError`` from the parser), and a value
+#: that overflows to infinity.
+_SLACK_BAD = [
+    "ff3/CLK (low) 0.08338 0.00782 -0.07557 (VIOLATED) (VIOLATED)",
+    "ff4/CLK 0.08338 0.00782 -0.07557 (VIOLATED)D)",
+    "ff5/CLK 0.08338 0.00782 -0..07557 (VIOLATED)",
+    "ff6/CLK 0.08338 0..00782 -0.07557 (VIOLATED)",
+    "ff7/CLK 0.08338 0.00782 -1e999 (VIOLATED)",
+]
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_unparsed_rows_stay_unsupported_with_diagnostics_issue_9589(
+    key, begin, end
+):
+    body = "\n".join(
+        [_SLACK_CLEAN[0], *_SLACK_BAD, _SLACK_CLEAN[1], "KLT_ELECTRICAL_OK"]
+    )
+    result = post_route_sta._electrical_checks_block(
+        _slack_block(begin, end, body), has_spef=True
+    )[key]
+    assert result == {
+        "coverage": "unsupported",
+        "limit_source": "liberty",
+        "unit": "ns",
+        "violation_count": None,
+        "worst_slack_ns": None,
+        "worst_pin": None,
+        "readable_violation_count": 2,
+        "unparsed_row_count": 5,
+        "unparsed_sample": _SLACK_BAD,
+    }
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_unparsed_sample_is_bounded_issue_9589(key, begin, end):
+    bad = [f"ff{i}/CLK garbled {i} (VIOLATED)" for i in range(9)]
+    bad[0] = "x" * 1000 + " (VIOLATED)"
+    body = "\n".join([*bad, "KLT_ELECTRICAL_OK"])
+    result = post_route_sta._electrical_checks_block(
+        _slack_block(begin, end, body), has_spef=False
+    )[key]
+    assert result["readable_violation_count"] == 0  # every row unreadable
+    assert result["unparsed_row_count"] == 9
+    assert len(result["unparsed_sample"]) == electrical._UNPARSED_SAMPLE_ROWS == 5
+    assert result["unparsed_sample"][1:] == bad[1:5]
+    assert len(result["unparsed_sample"][0]) == electrical._UNPARSED_ROW_CHARS
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_slack_diagnostics_absent_unless_rows_were_unreadable_issue_9589(
+    key, begin, end
+):
+    cases = {
+        "checked_zero": ("checked", "KLT_ELECTRICAL_OK"),
+        "checked_rows": ("checked", "\n".join([*_SLACK_CLEAN, "KLT_ELECTRICAL_OK"])),
+        "catch_fired": ("unsupported", "KLT_ELECTRICAL_UNSUPPORTED"),
+        "no_sentinel": ("unsupported", _SLACK_CLEAN[0]),
+    }
+    for name, (coverage, body) in cases.items():
+        result = post_route_sta._electrical_checks_block(
+            _slack_block(begin, end, body), has_spef=False
+        )[key]
+        assert result["coverage"] == coverage, name
+        assert not (_SLACK_DIAGNOSTIC_KEYS & set(result)), name
+    not_run = post_route_sta._electrical_checks_block("", False)[key]
+    assert not_run["coverage"] == "not_run"
+    assert not (_SLACK_DIAGNOSTIC_KEYS & set(not_run))

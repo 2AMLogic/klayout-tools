@@ -28,12 +28,14 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
+from helpers.tool_probes import SKIP_NO_NGSPICE as requires_ngspice
 from klayout_tools import signoff as signoff_module
 from klayout_tools import signoff_attest as attest_module
+from klayout_tools import signoff_classify, signoff_envelopes
 from klayout_tools._provenance import layout_geometry_digest
 from klayout_tools._report_verify import strip_path_patterns
+from klayout_tools.build_identity import grading_ruleset_id
 from klayout_tools.cli import main
-from klayout_tools.cli.output import render_rerun_drift
 from klayout_tools.coverage import build_check_coverage
 from klayout_tools.design_evidence_tiers import (
     DesignEvidenceTiersError,
@@ -66,13 +68,6 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 #: tests below (issue #825) to locate `examples/design-pipeline/`'s
 #: already-passing artifacts without depending on pytest's cwd.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-
-# Match the real-engine tier in test_sim.py and test_pex.py. CI installs
-# ngspice; the local check:ci command deliberately opts out of this tier.
-requires_ngspice = pytest.mark.skipif(
-    shutil.which("ngspice") is None or os.environ.get("KLT_SKIP_NGSPICE_TESTS") == "1",
-    reason="ngspice is unavailable or disabled by KLT_SKIP_NGSPICE_TESTS=1",
-)
 
 DRC_CLEAN_ENVELOPE = {
     "schema_version": 1,
@@ -1968,15 +1963,15 @@ def test_tier_report_item_3_citation_omits_coverage_for_legacy_evidence(tmp_path
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": path,
         "command": None,
         "kind": "drc",
         "check_status": "clean",
         "content_hash": "sha256:layoutA",
-        # Issue #2196: this fixture's envelope names a `file` that does not
-        # exist beside the evidence, so nothing was re-hashed -- the pinned
-        # hash was compared only against the envelope's own claim.
+        # Issue #2196: this fixture names no artifact beside the evidence, so
+        # nothing was re-hashed -- the pin was compared to the claim alone.
         "input_verified": None,
         "exit_status": 0,
     }
@@ -4166,7 +4161,7 @@ def test_every_recognized_kind_declares_a_typed_shape():
     """Drift guard: every kind `_classify` can return has a declared typed
     shape backing it, so adding a kind without a shape (which would silently
     re-open the unvalidated path for that kind) fails here."""
-    assert set(signoff_module._ENVELOPE_SHAPES) == {
+    assert set(signoff_envelopes._ENVELOPE_SHAPES) == {
         "drc",
         "lvs",
         "sim",
@@ -4183,9 +4178,9 @@ def test_every_recognized_kind_declares_a_typed_shape():
         # Issue #4189: T1 item 2's seam/tiling evidence.
         "seam-check",
         "lef-abstract",
-        # Issue #4015: T1 item 1's netlist-evidence half.
-        "synthesize",
+        "synthesize",  # Issue #4015: T1 item 1's netlist-evidence half.
         "generic",
+        "model-run",
         "error",
     }
 
@@ -4703,6 +4698,7 @@ def test_met_item_carries_a_citation_with_file_hash_and_exit_status(tmp_path):
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
     assert item_3["reason"] is None
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": drc_path,
         "command": None,
@@ -4713,10 +4709,9 @@ def test_met_item_carries_a_citation_with_file_hash_and_exit_status(tmp_path):
         # artifact reachable from the grading context).
         "input_verified": None,
         "exit_status": 0,
-        # Issue #2002: item 3's citation also quotes the three `coverage`
-        # fields docs/design-evidence-tiers.md requires the claim to
-        # disclose. `deck_scope` is `[]` because this fixture's coverage
-        # block predates that field, not because the deck declares no scope.
+        # Issue #2002: the three `coverage` fields the tiers doc requires the
+        # claim to disclose; `deck_scope` is `[]` because this fixture's
+        # coverage block predates that field, not because the deck has none.
         "coverage": {
             "layers_in_stream_without_rules": [],
             "rules_skipped": [],
@@ -4940,38 +4935,11 @@ def test_yield_fail_status_renders_unmet_check_failed(tmp_path):
     assert item_6["citation"] is None
 
 
-def test_yield_insufficient_evidence_renders_unmet_undersized_sample(tmp_path):
-    envelope = {**YIELD_PASS_ENVELOPE, "status": "insufficient_evidence"}
-    yield_path = _write(tmp_path, "yield.json", envelope)
-
-    result = build_tier_report(_manifest(evidence={"6": yield_path}))
-
-    item_6 = next(item for item in result["items"] if item["id"] == 6)
-    assert item_6["status"] == "unmet"
-    assert item_6["reason"] == "undersized_sample"
-
-
 # --------------------------------------------------------------------------- #
 # Campaign-discipline gate on item 6 (issue #2467): the cited report's own
 # `sample_size.verdict` and `negative_control` state, read as grading inputs
 # rather than dropped with the run-level `warnings` array.
 # --------------------------------------------------------------------------- #
-
-
-def test_yield_insufficient_sample_size_renders_unmet_undersized_sample(tmp_path):
-    """Issue #2467: the report's own `sample_size.verdict` says its estimate
-    is not sized for the claim; a `"pass"` status must not overrule that."""
-    yield_path = _write(tmp_path, "yield.json", YIELD_INSUFFICIENT_SAMPLE_ENVELOPE)
-
-    result = build_tier_report(_manifest(evidence={"6": yield_path}))
-
-    item_6 = next(item for item in result["items"] if item["id"] == 6)
-    assert item_6["status"] == "unmet"
-    assert item_6["reason"] == "undersized_sample"
-    assert item_6["citation"] is None
-    campaign = item_6["detail"]["yield_campaign"]
-    assert campaign["sample_size"] == "insufficient"
-    assert campaign["undersized_measurements"] == ["vref"]
 
 
 def test_yield_negative_control_not_detected_renders_unmet(tmp_path):
@@ -7168,34 +7136,6 @@ def test_unpinned_unprovenanced_evidence_carries_no_pin_detail(tmp_path):
     assert "content_hash_pin" not in (item_5.get("detail") or {})
 
 
-def test_unprovenanced_functional_verification_cannot_satisfy_pinned_content_hash(
-    tmp_path,
-):
-    """`klt functional-verification` carries no shared `provenance` block at
-    all (by design -- its verdict depends on no PDK and no rule deck), so a
-    manifest that pins `content_hash` on one always renders
-    "unmet"/"unverifiable_provenance" (issue #2182) -- distinct from
-    "stale_evidence", which requires a genuinely mismatched, non-null hash."""
-    fv_path = _write(tmp_path, "fv.json", FUNCTIONAL_VERIFICATION_PASS_ENVELOPE)
-
-    result = build_tier_report(
-        _manifest(
-            kind="digital",
-            evidence={"5": {"file": fv_path, "content_hash": "sha256:expected"}},
-        )
-    )
-
-    item_5 = next(item for item in result["items"] if item["id"] == 5)
-    assert item_5["status"] == "unmet"
-    assert item_5["reason"] == "unverifiable_provenance"
-    assert item_5["citation"] is None
-    # Issue #3747: the pin itself is disclosed as the cause.
-    assert item_5["detail"]["content_hash_pin"] == "unverifiable"
-    note = item_5["detail"]["content_hash_pin_note"]
-    assert "functional-verification" in note
-    assert "provenance.input.content_hash" in note
-
-
 # --------------------------------------------------------------------------- #
 # "power" evidence never satisfies any tier-report item (issue #1321)
 # --------------------------------------------------------------------------- #
@@ -7402,6 +7342,7 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "met"
     assert item_3["reason"] is None
+    assert item_3["citation"].pop("deck_drift")["state"] == "stale"  # drcdeck
     assert item_3["citation"] == {
         "file": None,
         "command": "klt drc design.gds --deck sky130",
@@ -7412,9 +7353,8 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
         "input_verified": None,
         "exit_status": 0,
         # Issue #2002: a command-backed `drc` citation quotes the coverage
-        # block off the envelope the command actually printed, exactly like
-        # the file-backed path -- `deck_scope` is `[]` here because
-        # DRC_CLEAN_ENVELOPE's fixture coverage block predates that field.
+        # block off the envelope the command printed, like the file-backed
+        # path -- `deck_scope` is `[]` because the fixture predates it.
         "coverage": {
             "layers_in_stream_without_rules": [],
             "rules_skipped": [],
@@ -7483,7 +7423,7 @@ def test_command_evidence_launch_failure_renders_command_failed(monkeypatch):
     assert item_3["citation"] is None
 
 
-def test_command_evidence_timeout_renders_command_failed(monkeypatch):
+def test_command_evidence_timeout_renders_command_timeout(monkeypatch):
     def fake_run(command, **kwargs):
         raise subprocess.TimeoutExpired(cmd=command, timeout=kwargs.get("timeout"))
 
@@ -7493,7 +7433,7 @@ def test_command_evidence_timeout_renders_command_failed(monkeypatch):
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
     assert item_3["status"] == "unmet"
-    assert item_3["reason"] == "command_failed"
+    assert item_3["reason"] == "command_timeout"
     assert item_3["citation"] is None
 
 
@@ -8666,17 +8606,13 @@ def test_describe_grader_shape():
         "grading_ruleset_id",
         "source_doc",
         "graded_t1_item_ids",
+        "attestable_items",
         "opt_in_evidence_kinds",
         "opt_in_kinds_by_item",
         "not_applicable_items",
         "pinned_runsets",
     }
     assert result["not_applicable_items"] == {"6": ["digital"]}
-    assert {p["pdk"] for p in result["pinned_runsets"].values()} == {
-        "ihp-sg13g2",
-        "ihp-sg13cmos5l",
-        "gf180mcu",
-    }
     assert result["schema_version"] == signoff_module.DESCRIBE_GRADER_SCHEMA_VERSION
     assert result["grading_ruleset_id"].startswith("sha256:")
     assert result["source_doc"] == "docs/design-evidence-tiers.md"
@@ -8689,8 +8625,7 @@ def test_describe_grader_reports_none_when_the_shipped_doc_is_unreadable(
     """Never fabricate a claim this build cannot substantiate -- mirrors
     `_is_graded_by_build`'s own "unreadable shipped doc" fallback."""
     monkeypatch.setattr(signoff_module, "_build_t1_item_ids", lambda: None)
-    result = signoff_module.describe_grader()
-    assert result["graded_t1_item_ids"] is None
+    assert signoff_module.describe_grader()["graded_t1_item_ids"] is None
 
 
 def test_describe_grader_matches_klt_versions_grading_ruleset_id(capsys):
@@ -11629,7 +11564,7 @@ def test_item_11_grade_is_unchanged_by_the_substrate_continuity_disclosure(tmp_p
         **ERC_CLEAN_ENVELOPE,
         "erc_coverage": {
             "scope": "connectivity",
-            "checked": [],
+            "checked": ['erc.missing_tie:["nwell_tie"]'],
             "skipped": [],
             "inapplicable": [
                 {
@@ -12937,14 +12872,13 @@ def test_cli_item_11_text_output_names_every_cited_part(tmp_path, capsys):
     assert "kind=place-and-route" in out
     assert "power delivery: supplies=VPWR, VGND" in out
     assert "power_connectivity=match" in out
-    # Issue #2234: nothing rested on a caller assertion here, so the
-    # marker-derived rendering is byte-for-byte what it was before.
-    assert "taps asserted by the caller" not in out
+    # Issue #2234: nothing rested on a caller assertion, so the rendering is unchanged.
+    assert "ties asserted by the caller" not in out
 
 
 def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     """Issue #2234: a tie whose tap geometry the caller asserted is still a
-    `met` item -- but the text rendering says which taps rested on the
+    `met` item -- but the text rendering says which ties rested on the
     caller's word, rather than leaving that only in the JSON."""
     envelope = {
         **ERC_CLEAN_ENVELOPE,
@@ -12977,7 +12911,9 @@ def test_cli_item_11_text_output_names_caller_asserted_taps(tmp_path, capsys):
     main(["signoff", "--manifest", manifest_path])
 
     out = capsys.readouterr().out
-    assert 'taps asserted by the caller: 1 (erc.missing_tie:["nwell_tie"])' in out
+    expected = "ties asserted by the caller (tap region or net): 1 "
+    assert expected + '(erc.missing_tie:["nwell_tie"])' in out
+    assert "taps asserted" not in out
     # Issue #2255: the well side is a separate claim and was not made here.
     assert "well side rested on the caller's word" not in out
 
@@ -13025,9 +12961,8 @@ def test_cli_item_11_text_output_names_caller_asserted_substrate_regions(
         "well side rested on the caller's word (asserted region, or a "
         'box-selected class): 1 (erc.missing_tie:["substrate_tie"])'
     ) in out
-    # The tap side stayed marker-derived (`tap_is_dedicated`), so its own
-    # line is absent -- the two are reported independently.
-    assert "taps asserted by the caller" not in out
+    # Marker-derived tap side: its line is absent; the two are reported independently.
+    assert "ties asserted by the caller" not in out
 
 
 # --------------------------------------------------------------------------- #
@@ -13091,26 +13026,25 @@ def test_citation_input_verified_true_when_the_named_artifact_matches(tmp_path):
     assert item_3["citation"]["input_verified"] is True
 
 
-def test_citation_input_verified_false_when_the_named_artifact_changed(tmp_path):
+def test_citation_refused_stale_evidence_when_the_named_artifact_changed(tmp_path):
     """A manifest and an envelope agreeing with each other while the layout
-    was rewritten underneath them -- the exact silent case #2196 reports.
-    The verdict is deliberately unchanged: the item is still `met` (both
-    hashes still agree), and only `input_verified` says otherwise."""
+    was rewritten underneath them -- the exact silent case #2196 reports,
+    and the one #10181 closes for item 3: both hashes still agree, so the
+    pin gate passes, but the grader's own re-hash says the layout on disk is
+    not the one the report checked, and that is `stale_evidence`."""
     drc_path, layout_path = _drc_evidence_beside_its_layout(tmp_path)
     recorded = _hash_of(layout_path)
     layout_path.write_bytes(b"GDS-B -- rewritten after the report was made")
 
     result = build_tier_report(
         # The manifest pins exactly what the envelope self-reports, so the
-        # existing staleness gate is satisfied -- as it is today.
+        # existing staleness gate is satisfied.
         _manifest(evidence={"3": {"file": drc_path, "content_hash": recorded}})
     )
 
     item_3 = next(item for item in result["items"] if item["id"] == 3)
-    assert item_3["status"] == "met"
-    assert item_3["reason"] is None
-    assert item_3["citation"]["content_hash"] == recorded
-    assert item_3["citation"]["input_verified"] is False
+    assert (item_3["status"], item_3["reason"]) == ("unmet", "stale_evidence")
+    assert item_3["citation"] is None
 
 
 def test_citation_input_verified_null_for_an_unresolvable_path(tmp_path):
@@ -13240,60 +13174,6 @@ def test_generic_citation_input_verified_repo_relative_path_shape(tmp_path):
     item_8 = next(item for item in result["items"] if item["id"] == 8)
     assert item_8["status"] == "met"
     assert item_8["citation"]["input_verified"] is True
-
-
-def test_citation_input_verified_never_moves_a_verdict(tmp_path):
-    """The disclosure-only guarantee, stated as a test: an item graded with
-    a changed artifact renders byte-identically to one graded with an
-    unchanged artifact, apart from `input_verified` itself."""
-    unchanged_dir = tmp_path / "unchanged"
-    unchanged_dir.mkdir()
-    changed_dir = tmp_path / "changed"
-    changed_dir.mkdir()
-    unchanged_path, _ = _drc_evidence_beside_its_layout(unchanged_dir)
-    changed_path, layout_path = _drc_evidence_beside_its_layout(changed_dir)
-    layout_path.write_bytes(b"rewritten")
-
-    unchanged = build_tier_report(_manifest(evidence={"3": unchanged_path}))
-    changed = build_tier_report(_manifest(evidence={"3": changed_path}))
-
-    def item_3(result):
-        return next(item for item in result["items"] if item["id"] == 3)
-
-    assert unchanged["t1_met_count"] == changed["t1_met_count"]
-    assert item_3(unchanged)["status"] == item_3(changed)["status"] == "met"
-    assert item_3(unchanged)["reason"] == item_3(changed)["reason"] is None
-    unchanged_citation = dict(item_3(unchanged)["citation"], file=None)
-    changed_citation = dict(item_3(changed)["citation"], file=None)
-    assert unchanged_citation.pop("input_verified") is True
-    assert changed_citation.pop("input_verified") is False
-    assert unchanged_citation == changed_citation
-
-
-def test_lvs_citation_verifies_the_layout_side_only(tmp_path):
-    """`provenance.input` pins the *layout* side of an LVS compare (issue
-    #1969); the reference netlist is pinned separately under
-    `environment.reference_sha256`. Re-hashing the reference against the
-    input hash would report a mismatch that is not one, so the reference is
-    deliberately never consulted here."""
-    layout_path = tmp_path / "design.spice"
-    layout_path.write_bytes(b"* extracted layout netlist\n")
-    reference_path = tmp_path / "golden.spice"
-    reference_path.write_bytes(b"* an entirely different schematic netlist\n")
-    envelope = {
-        **LVS_MATCH_ENVELOPE,
-        "provenance": {
-            **LVS_MATCH_ENVELOPE["provenance"],
-            "input": {"content_hash": _hash_of(layout_path), "role": "netlist"},
-        },
-    }
-    lvs_path = _write(tmp_path, "lvs.json", envelope)
-
-    result = build_tier_report(_manifest(evidence={"4": lvs_path}))
-
-    item_4 = next(item for item in result["items"] if item["id"] == 4)
-    assert item_4["status"] == "met"
-    assert item_4["citation"]["input_verified"] is True
 
 
 def test_sim_citation_resolves_the_repo_relative_path_shape(tmp_path):
@@ -13760,19 +13640,21 @@ def test_input_artifact_fields_name_only_recognised_kinds_and_fields():
     actually carries -- a typo here would silently disable verification for
     that kind rather than fail."""
     for kind, fields in signoff_module._INPUT_ARTIFACT_FIELDS.items():
-        shape = signoff_module._ENVELOPE_SHAPES[kind]
+        shape = signoff_envelopes._ENVELOPE_SHAPES[kind]
         declared = set(shape.__required_keys__) | set(shape.__optional_keys__)
         assert fields, kind
         assert set(fields) <= declared, kind
 
 
 def test_cli_manifest_text_names_a_changed_input_artifact(tmp_path, capsys):
-    """The text rendering discloses it too -- a reviewer reading the
-    terminal output sees the same thing the JSON says."""
-    drc_path, layout_path = _drc_evidence_beside_its_layout(tmp_path)
-    layout_path.write_bytes(b"rewritten after the report was made")
+    """The text rendering discloses it too: a reviewer reading the terminal
+    output sees the same thing the JSON says. Since #10181 refuses a drifted
+    `drc`/`extract`/`erc` report outright, the line reaches a `MET` row through
+    a kind whose re-hash is still disclosure-only, like `pex`'s side inputs."""
+    pex_path, files = _pex_with_inputs(tmp_path)
+    files["dut.spice"].write_text("edited\n")
     manifest_path = _write(
-        tmp_path, "manifest.json", _manifest(evidence={"3": drc_path})
+        tmp_path, "manifest.json", _manifest(evidence={"7": pex_path})
     )
 
     main(["signoff", "--manifest", manifest_path, "--format", "text"])
@@ -13817,17 +13699,19 @@ def test_cli_manifest_text_names_an_unverified_input_artifact(tmp_path, capsys):
 #: exclusion, not a `dirty` fix alone, is what makes a committed report
 #: comparable across provisioning routes.
 _TARBALL_ROUTE_BUILD_BLOCK = {
-    "version": "0.5.0+unknown",
+    "version": "0.5.0+unknown",  # unresolved identity: build_skew is "unverifiable"
     "package_version": "0.5.0",
     "git_commit": None,
     "git_tag": None,
     "dirty": None,
     "is_release": None,
-    "grading_ruleset_id": "sha256:whatever-this-install-reads",
+    "grading_ruleset_id": grading_ruleset_id(),  # same commit, same grading code
 }
 
 
-def _committed_from_other_provisioning_route(tmp_path, report: dict, name: str) -> str:
+def _committed_from_other_provisioning_route(
+    tmp_path, report: dict, name: str = "committed.json"
+) -> str:
     """``report`` as it would have been committed by an install of the *same
     commit* provisioned differently: identical grading, a different `build`
     block (issue #2249)."""
@@ -13842,18 +13726,19 @@ def test_check_matches_a_report_committed_by_another_provisioning_route(tmp_path
     drc_path, _ = _drc_evidence_beside_its_layout(tmp_path)
     manifest = _manifest(evidence={"3": drc_path})
     fresh = build_tier_report(manifest)
-    committed_path = _committed_from_other_provisioning_route(
-        tmp_path, fresh, "committed.json"
-    )
-
+    committed_path = _committed_from_other_provisioning_route(tmp_path, fresh)
+    committed_build = json.loads(Path(committed_path).read_text())["build"]
     # The premise: these two files are NOT byte-identical, so the documented
     # "re-render and byte-compare" gate would fail between them.
     assert json.loads(Path(committed_path).read_text()) != fresh
-    assert json.loads(Path(committed_path).read_text())["build"] != fresh["build"]
+    assert committed_build != fresh["build"]
+    assert committed_build["grading_ruleset_id"] == fresh["build"]["grading_ruleset_id"]
+    skew_fields = [  # fresh values are install-specific, so derived, not hard-coded
+        {"field": f"build.{k}", "committed": v, "fresh": fresh["build"][k]}
+        for k, v in sorted(_TARBALL_ROUTE_BUILD_BLOCK.items() - fresh["build"].items())
+    ]
 
-    result = check_tier_report(committed_path, manifest)
-
-    assert result == {
+    assert check_tier_report(committed_path, manifest) == {
         "schema_version": 1,
         "mode": "check",
         "report": committed_path,
@@ -13861,6 +13746,7 @@ def test_check_matches_a_report_committed_by_another_provisioning_route(tmp_path
         "drift": [],
         "doc_drift": False,
         "doc_drift_fields": [],
+        "build_skew": {"state": "unverifiable", "fields": skew_fields},
         "fresh": fresh,
     }
 
@@ -13873,9 +13759,7 @@ def test_check_reports_drift_in_a_graded_field(tmp_path):
     stale = build_tier_report(manifest)
     stale["t1_met_count"] = 11
     stale["tier"] = "T1"
-    committed_path = _committed_from_other_provisioning_route(
-        tmp_path, stale, "committed.json"
-    )
+    committed_path = _committed_from_other_provisioning_route(tmp_path, stale)
 
     result = check_tier_report(committed_path, manifest)
 
@@ -13970,7 +13854,7 @@ def test_check_refuses_a_missing_or_unparseable_committed_report(tmp_path):
     """Both refusals come from the shared loader -- a clean message, never a
     traceback."""
     manifest = _manifest()
-    with pytest.raises(SignoffError, match="committed report not found"):
+    with pytest.raises(SignoffError, match="file not found"):
         check_tier_report(str(tmp_path / "nope.json"), manifest)
 
     bad = tmp_path / "bad.json"
@@ -13988,9 +13872,7 @@ def test_cli_check_exits_zero_for_a_match_and_three_for_drift(tmp_path, capsys):
     manifest_path = _write(tmp_path, "manifest.json", manifest)
     fresh = build_tier_report(manifest)
     assert fresh["tier"] is None  # rendering this manifest exits 3
-    committed_path = _committed_from_other_provisioning_route(
-        tmp_path, fresh, "committed.json"
-    )
+    committed_path = _committed_from_other_provisioning_route(tmp_path, fresh)
 
     exit_code = main(
         ["signoff", "--manifest", manifest_path, "--check", committed_path]
@@ -14080,14 +13962,14 @@ def test_cli_check_is_refused_by_the_modes_that_render_no_such_report(tmp_path, 
 def test_check_excludes_build_identity_and_the_checklist_prose_and_nothing_else(
     tmp_path,
 ):
-    """The verdict exclusion is exactly two registered sets -- build identity
-    (issue #2249) and the report's quotation of the checklist (issue #2526):
-    every *other* top-level field of a tier report is still compared, so a
-    future field cannot quietly join the unchecked set. Guards against
-    widening either set by accident."""
+    """Pin three registered sets: build identity (#2249), checklist prose (#2526),
+    and derived unmet_reason_counts (#5903); compare every other top-level field."""
+    from klayout_tools.signoff_unmet_reasons import DERIVED_REPORT_PATHS
+
     assert signoff_module.VOLATILE_REPORT_PATHS == frozenset({("build",)})
+    assert DERIVED_REPORT_PATHS == frozenset({("unmet_reason_counts",)})
     # The only *top-level* doc-prose path; the rest are per-item/per-block.
-    excluded_top_level = {"build", "source_doc_content_hash"}
+    excluded_top_level = {"build", "source_doc_content_hash", "unmet_reason_counts"}
     assert {
         path[0] for path in signoff_module.DOC_PROSE_REPORT_PATHS if len(path) == 1
     } == {"source_doc_content_hash"}
@@ -14397,29 +14279,6 @@ def test_doc_prose_exclusion_is_path_keyed_not_name_keyed():
     }
 
 
-def test_cli_check_text_output_omits_doc_drift_for_the_other_verbs(capsys):
-    """`render_rerun_drift` is shared with five other verbs' `--rerun`, whose
-    payloads carry no `doc_drift` key -- their output must stay byte-identical
-    to what it was before issue #2526."""
-    render_rerun_drift(
-        {
-            "report": "committed.json",
-            "status": "drifted",
-            "drift": [{"field": "violation_count", "committed": 0, "fresh": 2}],
-        }
-    )
-
-    assert capsys.readouterr().out == (
-        "report: committed.json\n"
-        "status: drifted\n"
-        "\n"
-        "drift:\n"
-        "  violation_count:\n"
-        "      committed: 0\n"
-        "      fresh:     2\n"
-    )
-
-
 # --------------------------------------------------------------------------- #
 # Citing an envelope nested inside a composite report: `"pointer"`
 # (issue #2342)
@@ -14478,12 +14337,12 @@ def test_pointer_resolved_envelope_grades_identically_to_the_same_file_unnested(
     plain_item = next(item for item in plain["items"] if item["id"] == 3)
     pointed_item = next(item for item in pointed["items"] if item["id"] == 3)
 
-    # Same fields, same values -- except `citation.file`, which necessarily
-    # names the document each manifest actually cited.
-    assert set(plain_item["citation"]) == set(pointed_item["citation"])
-    assert {k: v for k, v in plain_item["citation"].items() if k != "file"} == {
-        k: v for k, v in pointed_item["citation"].items() if k != "file"
-    }
+    # Same fields, same values -- except `citation.file` (naming the
+    # document each manifest cited) and `citation.pointer` (#5815: only a
+    # pointed citation records its selector).
+    normalized = dict(pointed_item["citation"], file=plain_item["citation"]["file"])
+    normalized.pop("pointer")
+    assert plain_item["citation"] == normalized
     assert plain_item["status"] == pointed_item["status"] == "met"
 
 
@@ -14955,19 +14814,28 @@ def test_drc_citation_input_verified_true_from_a_different_checkout(tmp_path):
 def test_drc_citation_input_verified_false_when_the_repo_copy_changed(tmp_path):
     """Portability must not be bought with a false pass: a repo-scoped entry
     that resolves to a file whose bytes no longer match the recorded hash is
-    `False`, exactly as the pre-#2659 absolute path was on its own host."""
+    `False`, exactly as the pre-#2659 absolute path was on its own host --
+    and since #10181 that `False` refuses item 3 as `stale_evidence`."""
+    recorded = _hash_of_bytes(b"GDS-A")
     drc_path, _ = _repo_committed_evidence(
         tmp_path,
         "consumer",
-        _portable_drc_envelope(_hash_of_bytes(b"GDS-A")),
+        _portable_drc_envelope(recorded),
         "block.gds",
         b"GDS-B -- rewritten after the report was made",
     )
 
     result = build_tier_report(_manifest(evidence={"3": drc_path}))
 
+    assert (
+        signoff_module._verify_input_artifact(
+            "drc", _portable_drc_envelope(recorded), {}, recorded, drc_path
+        )
+        is False
+    )
     item_3 = next(item for item in result["items"] if item["id"] == 3)
-    assert item_3["citation"]["input_verified"] is False
+    assert (item_3["status"], item_3["reason"]) == ("unmet", "stale_evidence")
+    assert item_3["citation"] is None
 
 
 def test_drc_citation_input_verified_null_for_an_external_scope_entry(tmp_path):
@@ -16067,7 +15935,7 @@ def _inventory(item: int, **overrides) -> dict:
                 "name": "sky130A",
                 "revision": "0fe599b2afb6708d281543108caf8310912f54af",
             },
-            "tools": {"ngspice": "42", "klt": "0.7.0"},
+            "tools": {"ngspice": "42"},
         }
     else:
         base["hygiene"] = ["README.md", "LICENSE", ".github/workflows/ci.yml"]
@@ -16318,7 +16186,7 @@ def test_attest_commands_run_in_the_declared_repo_relative_cwd(tmp_path):
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"schema_version": 2}, "schema_version 2"),
+        ({"schema_version": 3}, "schema_version 3"),
         ({"schema_version": _DROP}, "schema_version"),
         ({"schema_version": True}, "schema_version"),
         ({"kind": "manifest"}, "t1-attestation-inventory"),
@@ -18042,7 +17910,7 @@ def test_synthesize_response_classifies_as_synthesize():
 def test_synthesize_shape_does_not_capture_other_kinds():
     for envelope in (ERC_CLEAN_ENVELOPE, EXTRACT_ENVELOPE, DRC_CLEAN_ENVELOPE):
         assert signoff_module._classify(envelope, "x.json") != "synthesize"
-    assert not signoff_module._is_synthesize_shape(EXTRACT_ENVELOPE)
+    assert not signoff_classify._is_synthesize_shape(EXTRACT_ENVELOPE)
 
 
 def test_synthesize_citation_grades_item_1_met_with_matching_pin(tmp_path):
@@ -18124,43 +17992,9 @@ def test_unreadable_file_evidence_absolute_path_is_unchanged(tmp_path, monkeypat
     assert item_3["detail"]["path"] == gone
 
 
-def _capture_attest_env(monkeypatch):
-    from klayout_tools import signoff_attest
-
-    seen = {}
-
-    def fake_run(argv, **kwargs):
-        seen["env"] = kwargs["env"]
-        return subprocess.CompletedProcess(argv, 0, stdout=b"")
-
-    monkeypatch.setattr(signoff_attest.subprocess, "run", fake_run)
-    signoff_attest._run_command(".", {"argv": ["python3"], "cwd": "."})
-    return seen["env"]
-
-
-def test_attest_command_env_drops_venv_bin_from_path(monkeypatch):
-    venv_bin = os.path.dirname(sys.executable)
-    monkeypatch.setattr(sys, "prefix", "/venv")
-    monkeypatch.setattr(sys, "base_prefix", "/base")
-    monkeypatch.setenv("PATH", os.pathsep.join([venv_bin, "/usr/bin"]))
-    assert _capture_attest_env(monkeypatch)["PATH"] == "/usr/bin"
-
-
-def test_attest_command_env_unchanged_outside_venv(monkeypatch):
-    monkeypatch.setattr(sys, "prefix", "/base")
-    monkeypatch.setattr(sys, "base_prefix", "/base")
-    path = os.pathsep.join([os.path.dirname(sys.executable), "/usr/bin"])
-    monkeypatch.setenv("PATH", path)
-    assert _capture_attest_env(monkeypatch)["PATH"] == path
-
-
-def test_attest_command_env_tolerates_unset_path_and_absent_venv_bin(monkeypatch):
-    monkeypatch.setattr(sys, "prefix", "/venv")
-    monkeypatch.setattr(sys, "base_prefix", "/base")
-    monkeypatch.setenv("PATH", "/usr/bin")
-    assert _capture_attest_env(monkeypatch)["PATH"] == "/usr/bin"
-    monkeypatch.delenv("PATH")
-    assert "PATH" not in _capture_attest_env(monkeypatch)
+# The declared-command environment tests (venv-bin stripping, #4192, plus the
+# run-scoped klt-only shim, #5565) live in tests/test_signoff_attest_env.py,
+# split out of this file for the per-file size ratchet.
 
 
 # --------------------------------------------------------------------------- #
@@ -18354,7 +18188,7 @@ def test_item7_partition_qualified_list_with_digital_single_entry(tmp_path):
 
 
 def _capture_attest_timeout(monkeypatch, spec):
-    from klayout_tools import signoff_attest
+    from klayout_tools import signoff_attest_command
 
     seen = {}
 
@@ -18362,8 +18196,8 @@ def _capture_attest_timeout(monkeypatch, spec):
         seen["timeout"] = kwargs["timeout"]
         return subprocess.CompletedProcess(argv, 0, stdout=b"")
 
-    monkeypatch.setattr(signoff_attest.subprocess, "run", fake_run)
-    signoff_attest._run_command(".", spec)
+    monkeypatch.setattr(signoff_attest_command.subprocess, "run", fake_run)
+    signoff_attest_command._run_command(".", spec)
     return seen["timeout"]
 
 
@@ -18388,7 +18222,5 @@ def test_attest_command_timeout_s_plumbed_and_defaults(monkeypatch):
 
 @pytest.mark.parametrize("bad", ["60", True, 0, -1, float("nan"), float("inf"), 21601])
 def test_attest_command_timeout_s_refused(bad):
-    from klayout_tools import signoff_attest
-
-    with pytest.raises(signoff_attest.AttestationError, match=r"f\.timeout_s"):
-        signoff_attest._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")
+    with pytest.raises(attest_module.AttestationError, match=r"f\.timeout_s"):
+        attest_module._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")

@@ -132,6 +132,7 @@ def read_verilog_line(
     path: object,
     defines: dict[str, str | None] | None = None,
     parameters: dict[str, int | str] | None = None,
+    include_dirs: tuple[str, ...] = (),
 ) -> str:
     """The Yosys ``read_verilog`` line for RTL source ``path`` (issue #3797).
 
@@ -147,6 +148,13 @@ def read_verilog_line(
     is read with ``-defer``, so modules stay unelaborated until ``hierarchy``
     and ``chparam`` can reach a sub-module's parameter before anything (e.g.
     ``$readmemh``) evaluates it. Top-level-only overrides are unchanged.
+
+    ``include_dirs`` (issue #10226) adds one ``-I<dir>`` each: extra search
+    directories for `` `include `` files. Yosys searches the directory of
+    the file it is reading before any ``-I`` directory (verified live on
+    0.67), so these can only resolve an include the source's own directory
+    could not -- which is exactly the case of a copy staged elsewhere, as
+    ``klt synthesize --order-sensitivity`` writes.
     """
     text = str(path)
     flags = "-sv " if text.lower().endswith((".sv", ".svh")) else ""
@@ -155,4 +163,5 @@ def read_verilog_line(
     for name in sorted(defines or {}):
         value = (defines or {})[name]
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
+    flags += "".join(f"-I{directory} " for directory in include_dirs)
     return f"read_verilog {flags}{text}"

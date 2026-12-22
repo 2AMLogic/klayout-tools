@@ -68,10 +68,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_transfer
+from . import sim_measurement_kind, sim_transfer
+from ._jsonnum import is_finite_number
 from .sim_errors import SimError
+from .sim_forms import normalize_selector as _normalize_voltage
+from .sim_forms import other_forms, validate_exclusive_form
 from .sim_passes import PassResult
-from .sim_transfer_meas import normalize_selector as _normalize_voltage
 
 #: Every accepted ``tian.metric`` token.
 METRICS = (
@@ -117,18 +119,6 @@ _ALLOWED_KEYS = frozenset(
 _SERIES_KEYS = frozenset({"load_node", "source"})
 
 _CURRENT_RE = re.compile(r"^[iI]\(([^\s\x00-\x1f\x7f,()]+)\)$")
-
-#: Every other measurement form an entry must not also declare.
-_OTHER_FORMS = (
-    "spice",
-    "expr",
-    "crossings",
-    "cycle_mean",
-    "energy",
-    "stress",
-    "noise",
-    "transfer",
-)
 
 
 def is_tian(spec: dict[str, Any]) -> bool:
@@ -192,38 +182,27 @@ def _tuple_key(spec: dict[str, Any]) -> _Key:
 def validate_form_exclusive(spec: dict[str, Any]) -> bool:
     """For an entry declaring ``tian``: refuse any other form beside it and
     validate the body. Returns ``True`` when the entry is a tian entry."""
-    if not is_tian(spec):
-        return False
-    name = spec.get("name")
-    if name is None:
-        raise SimError("each request.measurements[] entry requires 'name'")
-    others = [form for form in _OTHER_FORMS if spec.get(form) is not None]
-    if others:
-        raise SimError(
-            f"measurement '{name}' declares 'tian' together with "
-            f"'{others[0]}': they are alternative forms of a measurement -- "
-            "declare exactly one (use a separate measurements[] entry for "
-            "the other)"
-        )
-    validate_tian_spec(name, spec["tian"])
-    return True
+    return validate_exclusive_form(
+        spec,
+        "tian",
+        other_forms("tian"),
+        lambda name, spec: validate_tian_spec(name, spec["tian"]),
+    )
 
 
 def validate_tian_spec(name: Any, body: Any) -> None:
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'tian' must be an object, e.g. "
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="tian",
+        allowed_keys=_ALLOWED_KEYS,
+        example=(
             '{"voltage_pass": "inj_v", "current_pass": "inj_i", '
             '"tv": "v(fv)", "ti": "i(vfi)", "metric": "phase_margin_deg"}, or '
             '"series_injection": {"load_node": "b", "source": "vinj"} in '
             "place of tv/ti"
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown tian key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+        ),
+    )
     for key in ("voltage_pass", "current_pass"):
         value = body.get(key)
         if not isinstance(value, str) or not value:
@@ -257,12 +236,7 @@ def _validate_from(name: Any, body: dict[str, Any]) -> None:
             "alternative ways to choose the start: declare one"
         )
     value = body[given[0]]
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value <= 0
-    ):
+    if not is_finite_number(value) or value <= 0:
         raise SimError(
             f"measurement '{name}': tian.{given[0]} must be a finite number "
             f"> 0 (got {value!r})"
@@ -328,15 +302,9 @@ def validate_tian_context(
                     f"is not an analysis.passes name (declared: "
                     f"{sorted(p['name'] for p in passes)})"
                 )
-    seen: set[str] = set()
-    for spec in measurements_spec:
-        key = str(spec.get("name")).lower()
-        if key in seen:
-            raise SimError(
-                f"duplicate measurement name '{spec.get('name')}': names must "
-                "be unique when measurements[] declares a tian entry"
-            )
-        seen.add(key)
+    sim_measurement_kind.require_unique_measurement_names(
+        measurements_spec, form="a tian entry"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -397,27 +365,37 @@ def _check_grid(pass_name: str, freqs: list[float]) -> _Failure | None:
     return None
 
 
-def _tian_ratio(tv: list[complex], ti: list[complex]) -> list[complex] | _Failure:
-    """``(Tv*Ti - 1) / (Tv + Ti + 2)`` per sample, or the first failure."""
+def _compute_ratio(
+    first: list[complex], second: list[complex], *, series: bool
+) -> list[complex] | _Failure:
+    """Compute T from series-injection phasors or the supplied Tv/Ti ratios."""
+    if series:
+        xs = [-v for v in first]
+        ys = [i + 1 for i in second]
+        input_label, denominator_label = "v(load)/i(source)", "x + y"
+    else:
+        xs, ys = first, second
+        input_label, denominator_label = "Tv/Ti", "Tv + Ti + 2"
     bad = [
         i
-        for i, (a, b) in enumerate(zip(tv, ti, strict=True))
+        for i, (a, b) in enumerate(zip(xs, ys, strict=True))
         if not (math.isfinite(abs(a)) and math.isfinite(abs(b)))
     ]
     if bad:
         return _Failure(
             "tian_invalid_samples",
-            f"Tv/Ti has {len(bad)} non-finite sample(s), first at index {bad[0]}",
+            f"{input_label} has {len(bad)} non-finite sample(s), first at "
+            f"index {bad[0]}",
         )
     ratio: list[complex] = []
     singular: list[int] = []
-    for i, (a, b) in enumerate(zip(tv, ti, strict=True)):
-        denominator = a + b + 2
-        scale = abs(a) + abs(b) + 2
+    for i, (a, b) in enumerate(zip(xs, ys, strict=True)):
+        denominator = a + b if series else a + b + 2
+        scale = abs(a) + abs(b) + (0 if series else 2)
         if abs(denominator) <= SINGULAR_RELATIVE_TOLERANCE * scale:
             singular.append(i)
             continue
-        value = (a * b - 1) / denominator
+        value = 1 / denominator - 1 if series else (a * b - 1) / denominator
         if not math.isfinite(abs(value)):
             return _Failure(
                 "tian_invalid_samples", f"T is non-finite at sample index {i}"
@@ -426,48 +404,8 @@ def _tian_ratio(tv: list[complex], ti: list[complex]) -> list[complex] | _Failur
     if singular:
         return _Failure(
             "tian_singular_denominator",
-            f"Tv + Ti + 2 is singular at {len(singular)} sample(s), first at "
+            f"{denominator_label} is singular at {len(singular)} sample(s), first at "
             f"index {singular[0]}",
-        )
-    return ratio
-
-
-def _series_ratio(
-    v_load: list[complex], i_source: list[complex]
-) -> list[complex] | _Failure:
-    """``1 / (x + y) - 1`` per sample with ``x = -v(load)`` and
-    ``y = i(source) + 1``, or the first failure."""
-    xs = [-v for v in v_load]
-    ys = [i + 1 for i in i_source]
-    bad = [
-        k
-        for k, (x, y) in enumerate(zip(xs, ys, strict=True))
-        if not (math.isfinite(abs(x)) and math.isfinite(abs(y)))
-    ]
-    if bad:
-        return _Failure(
-            "tian_invalid_samples",
-            f"v(load)/i(source) has {len(bad)} non-finite sample(s), first at "
-            f"index {bad[0]}",
-        )
-    ratio: list[complex] = []
-    singular: list[int] = []
-    for k, (x, y) in enumerate(zip(xs, ys, strict=True)):
-        total = x + y
-        if abs(total) <= SINGULAR_RELATIVE_TOLERANCE * (abs(x) + abs(y)):
-            singular.append(k)
-            continue
-        value = 1 / total - 1
-        if not math.isfinite(abs(value)):
-            return _Failure(
-                "tian_invalid_samples", f"T is non-finite at sample index {k}"
-            )
-        ratio.append(value)
-    if singular:
-        return _Failure(
-            "tian_singular_denominator",
-            f"x + y is singular at {len(singular)} sample(s), first at index "
-            f"{singular[0]}",
         )
     return ratio
 
@@ -495,7 +433,7 @@ def tian_vector(
             f"{current_pass!r} ({len(i[0])} points) do not share an identical "
             "frequency grid (never resampled)",
         )
-    ratio = _series_ratio(v[1], i[1]) if form == "series" else _tian_ratio(v[1], i[1])
+    ratio = _compute_ratio(v[1], i[1], series=form == "series")
     if isinstance(ratio, _Failure):
         return ratio
     return v[0], ratio
@@ -516,10 +454,8 @@ def _outcome_for(spec: dict[str, Any], reduced: _Reduced | _Failure) -> TianOutc
         )
     metric = spec["tian"]["metric"]
     reason: str | None
-    if metric == "max_gain_above_crossover_db":
-        value, reason = sim_transfer.max_gain_above_crossover_db(
-            reduced.freqs, reduced.metrics
-        )
+    if metric in ("max_gain_above_crossover_db", "rising_unity_crossing_hz"):
+        value, reason = getattr(sim_transfer, metric)(reduced.freqs, reduced.metrics)
     elif metric == "peak_above_crossover_db":
         value, reason = sim_transfer.peak_above_crossover_db(
             reduced.freqs,
@@ -527,18 +463,12 @@ def _outcome_for(spec: dict[str, Any], reduced: _Reduced | _Failure) -> TianOutc
             from_ratio=spec["tian"].get("from_ratio"),
             from_hz=spec["tian"].get("from_hz"),
         )
-    elif metric == "rising_unity_crossing_hz":
-        value, reason = sim_transfer.rising_unity_crossing_hz(
-            reduced.freqs, reduced.metrics
-        )
     elif metric == "low_frequency_gain_db":
         value, reason = sim_transfer.low_frequency_gain_db(reduced.metrics)
-    elif metric == "phase_crossover_hz":
-        value = reduced.metrics.phase_crossover_hz
-        reason = reduced.metrics.reasons.get("gain_margin_db", "unavailable")
     else:
         value = getattr(reduced.metrics, metric)
-        reason = reduced.metrics.reasons.get(metric, "unavailable")
+        reason_key = "gain_margin_db" if metric == "phase_crossover_hz" else metric
+        reason = reduced.metrics.reasons.get(reason_key, "unavailable")
     if value is None:
         return TianOutcome(
             code="tian_metric_unavailable",

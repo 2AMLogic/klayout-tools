@@ -1,10 +1,10 @@
 {
-  "version": "0.25.1",
-  "commit": "4a8c9b9",
-  "tag": "v0.25.1",
+  "version": "0.29.29",
+  "commit": "da5daf6",
+  "tag": "v0.29.29",
   "layout_version": 2,
   "dev": false,
   "filtered": false,
   "guardHookInstalled": false,
-  "commands": ["all","audit","branches","browser","decide","deps","docs","followups","gitignore","handoff","help","host-optimize","links","optimize-ci","org-policy","orphans","readme","release","remote","reset","scrub","sudo","tidy","update-tools"]
+  "commands": ["all","audit","branches","browser","decide","deps","docs","followups","gitignore","handoff","help","host-optimize","links","optimize-ci","org-policy","orphans","readme","release","reset","scrub","sudo","tidy","update-tools"]
 }

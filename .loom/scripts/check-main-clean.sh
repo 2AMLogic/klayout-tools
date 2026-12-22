@@ -36,6 +36,7 @@
 #   ./.loom/scripts/check-main-clean.sh --snapshot FILE  # record main's porcelain state to FILE, exit 0
 #   ./.loom/scripts/check-main-clean.sh --baseline FILE  # check main, ignoring dirt recorded in FILE
 #   ./.loom/scripts/check-main-clean.sh --baseline FILE --quarantine [--label TEXT] [--log FILE]
+#   ./.loom/scripts/check-main-clean.sh --quarantine --allow-no-baseline  # no baseline: stash ALL dirt
 #                                                        # ...and atomically stash any new dirt away
 #   ./.loom/scripts/check-main-clean.sh --list-quarantined [--json]
 #                                                        # report outstanding quarantine stashes
@@ -100,10 +101,16 @@
 #   - Exit 4 (not 3) on a SUCCESSFUL quarantine: main is provably back at the
 #     baseline, so the caller can log and continue rather than hard-blocking. If
 #     the quarantine could not be completed, the exit stays 3 (hard-block).
-#   - `--quarantine` is intended with `--baseline`. It is accepted without one,
-#     in which case ALL non-Loom-owned dirt in main is quarantined (still a
-#     rescue ref, but with no notion of "pre-existing" to protect). It is a
-#     usage error with `--snapshot`.
+#   - `--quarantine` requires a usable `--baseline FILE` (#13535). With no
+#     baseline, or a missing/unreadable one, it REFUSES: nothing is stashed, the
+#     candidate paths are listed, a `"result":"refused_no_baseline"` log line is
+#     written, and it exits 3. Without a baseline there is no notion of
+#     "pre-existing", so stashing everything would move operator-owned untracked
+#     files. `--allow-no-baseline` opts back in to quarantining ALL non-Loom-owned
+#     dirt; it can sweep up operator-owned untracked files, so it is only for
+#     paths provably written by this session — a Builder takes a pre-work
+#     snapshot instead (builder.md § "Pre-Work Validation"), so it has a
+#     baseline. It is a usage error with `--snapshot`.
 #   - Immediately before the `git stash push`, the offending path set is
 #     RE-DERIVED from a fresh `git status` (#5185). The first snapshot is taken
 #     earlier in the run, and on a busy host the dirt it describes can be
@@ -224,6 +231,49 @@ LOOM_OWNED_PREFIXES=(
     # so filtering it cannot mask contamination. Independent of the .gitignore
     # fix, which only reaches a consumer repo after a resync.
     ".loom-local/"
+    # Operator stop requests (#15545). `signal.sh stop` writes
+    # `.loom/signals/stop-<name>`; the daemon only tests it exists
+    # (`check_stop_signals` in agent_session/spawn.rs). It is operator-written,
+    # so it is not in DAEMON_RUNTIME_PATTERNS, but in a consumer repo whose
+    # managed .gitignore block predates the `.loom/signals/` rule it surfaces as
+    # `?? .loom/signals/`: exit 3 naming the operator's stop as builder
+    # contamination, and `--quarantine` stashes it, silently consuming the stop
+    # request. The trailing slash matches the directory git reports and any
+    # child path, and not a lookalike such as `.loom/signals-old/`.
+    ".loom/signals/"
+    # Daemon-written token-pool runtime files (#15479): the per-repo health
+    # cache and its sibling lock (#5014), and the ranking the refresh tick
+    # rewrites every cycle (#14584). The daemon writes them into every
+    # workspace now, while their ignore rules only reach a consumer repo's
+    # managed block after a resync — until then each is `?? <path>`: exit 3
+    # naming the daemon's own file as builder contamination, and eligible for
+    # `--quarantine`. Same two-defence reasoning as `.loom-local/` above
+    # (#8075). The lock is an empty `mkdir` directory, which `git status` never
+    # reports; it is listed so the three travel together. Machine-checked
+    # against DAEMON_RUNTIME_PATTERNS in loom-daemon/src/init/post_init.rs: a
+    # daemon-written path added there must be added here too.
+    ".loom/account-health.json"
+    ".loom/account-health.lock"
+    ".loom/account-ranking.codex"
+    # The other two daemon-written entries of the audit (#15488), both
+    # directories: `.loom/claims/` (`loom-daemon claim` writes
+    # `issue-<N>.lock/claim.json`) and `.loom/metrics/` (`validate-phase`'s
+    # recovery path writes `recovery-events.json`). Same stale-block hazard
+    # as the three above; listed with their trailing `/` so the subtree
+    # match in is_loom_owned covers every file either writer produces.
+    ".loom/claims/"
+    ".loom/metrics/"
+    # Codex quota-release ledger (#17110): the token pool writes
+    # `.loom/codex-quota-releases.json` under the workspace when neither the
+    # shared accounts root nor the home directory resolves. In a consumer repo
+    # whose managed .gitignore block predates its rule it is `?? <path>`:
+    # exit 3 naming the daemon's ledger as builder contamination, and
+    # `--quarantine` stashed it — the evidence that a plan-exhaustion hold was
+    # already released, so released holds were applied again with no signal.
+    # An exact path: a sibling such as `.loom/codex-quota-releases-old.json`
+    # stays visible as dirt. Machine-checked against DAEMON_RUNTIME_PATTERNS
+    # in loom-daemon/src/init/post_init.rs, like the entries above.
+    ".loom/codex-quota-releases.json"
 )
 
 # ---- Loom-owned stash producers (#5185) ----------------------------------
@@ -264,6 +314,19 @@ is_loom_owned() {
             [[ "$path" == "$prefix" ]] && return 0
         fi
     done
+    # Stale role-run marker (#16140): `.loom/.<role>-<N>-started`, found as a
+    # two-day-old `.loom/.judge-43-started` that no script in this repo
+    # writes. In a consumer repo whose managed .gitignore block predates the
+    # `.loom/.*-*-started` rule it is `?? .loom/.judge-43-started`: exit 3
+    # for every role on the host, and `--quarantine` stashed it. The array is
+    # exact-or-trailing-slash only, so the class is matched by glob here. A
+    # `case` `*` spans `/` where gitignore's does not: the marker is a file
+    # directly under .loom/, and the second test keeps a nested
+    # `.loom/.dir/judge-43-started` visible as dirt, exactly as the ignore
+    # rule leaves it.
+    case "$path" in
+        .loom/.*-*-started) [[ "$path" != .loom/*/* ]] && return 0 ;;
+    esac
     return 1
 }
 
@@ -336,6 +399,7 @@ json_escape() {
 MODE="plain"
 MODE_FILE=""
 QUARANTINE=0
+ALLOW_NO_BASELINE=0
 LIST_QUARANTINED=0
 LIST_JSON=0
 QUARANTINE_LABEL="${LOOM_QUARANTINE_LABEL:-}"
@@ -370,6 +434,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --quarantine)
             QUARANTINE=1
+            shift
+            ;;
+        --allow-no-baseline)
+            ALLOW_NO_BASELINE=1
             shift
             ;;
         --list-quarantined)
@@ -753,6 +821,33 @@ collect_offending_paths() {
     done <<< "$effective_status"
 }
 
+# Fail closed (#13535): without a usable baseline nothing distinguishes leaked
+# files from operator-owned pre-existing ones, so refuse unless opted in.
+if [[ -n "$effective_status" && "$QUARANTINE" -eq 1 && "$ALLOW_NO_BASELINE" -ne 1 ]] \
+    && { [[ "$MODE" != "baseline" ]] || [[ ! -r "$MODE_FILE" ]]; }; then
+    ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
+    # Side-effect-free candidate list (collect_offending_paths unstages deletions).
+    candidate_paths=()
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        candidate_paths+=("$(unquote_path "${line:3}")")
+    done <<< "$effective_status"
+    paths_json=""
+    for p in "${candidate_paths[@]}"; do
+        paths_json+="${paths_json:+,}\"$(json_escape "$p")\""
+    done
+    emit_quarantine_log "{\"event\":\"main-clean.quarantine\",\"ts\":\"$ts\",\"result\":\"refused_no_baseline\",\"label\":\"$(json_escape "$QUARANTINE_LABEL")\",\"main\":\"$(json_escape "$main_root")\",\"reason\":\"no usable --baseline; refusing to stash everything\",\"paths\":[$paths_json],\"count\":${#candidate_paths[@]}}"
+    echo "check-main-clean.sh: REFUSING --quarantine: no usable --baseline (missing, unreadable, or not given)." >&2
+    echo "       Without a baseline, operator-owned untracked files cannot be told apart from leaked ones." >&2
+    echo "       Nothing was stashed. Candidate path(s) in $main_root:" >&2
+    for p in "${candidate_paths[@]}"; do
+        echo "         $p" >&2
+    done
+    echo "       Re-run with --allow-no-baseline only if every path here is provably your own write from this session." >&2
+    echo "       Otherwise leave the paths in place and report them: a file you cannot account for may be one its owner still needs where it is (#17110)." >&2
+    exit "$EXIT_MAIN_DIRTY"
+fi
+
 if [[ -n "$effective_status" && "$QUARANTINE" -eq 1 ]]; then
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
     stash_msg="loom-quarantine: $QUARANTINE_LABEL"
@@ -932,6 +1027,12 @@ if [[ -n "$effective_status" && "$QUARANTINE" -eq 1 ]]; then
     echo "       Rescue ref:    stash@{0} = $stash_sha  (\"$stash_msg\")" >&2
     echo "       Nothing was discarded — recover the diff with:" >&2
     echo "         git -C \"$main_root\" stash show -p $stash_sha" >&2
+    echo "       Stashed path(s):" >&2
+    for p in "${OFFENDING_PATHS[@]}"; do
+        echo "         $p" >&2
+    done
+    echo "       Restore them with:" >&2
+    echo "         git -C \"$main_root\" stash pop $stash_sha   # or: stash apply $stash_sha" >&2
     echo "       This entry stays outstanding until someone reconciles it; it is listed by" >&2
     echo "       './.loom/scripts/check-main-clean.sh --list-quarantined' and by 'loom status'." >&2
     exit "$EXIT_QUARANTINED"

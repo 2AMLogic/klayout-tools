@@ -31,6 +31,8 @@
 #   ./.loom/scripts/tests/test-app-permission-fallback.sh
 
 set -euo pipefail
+# shellcheck source=lib/write-scope-fixture.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/write-scope-fixture.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPERS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -66,6 +68,7 @@ app_perm_negatives=(
     "secondary_rate_limit:You have exceeded a secondary rate limit. Please retry your request again later."
     "auth_401:HTTP 401: Bad credentials"
     "not_found:HTTP 404: Not Found"
+    "graphql_repo_mismatch:GRAPHQL: COULD NOT RESOLVE TO A REPOSITORY WITH THE NAME 'X/Y'. (repository)"
     "plain_403:HTTP 403: Must have admin rights to Repository."
     "validation:HTTP 422: Validation Failed"
 )
@@ -161,6 +164,10 @@ git -C "$FAKE_REPO" init -q
 git -C "$FAKE_REPO" remote add origin "https://github.com/owner/repo.git"
 git -C "$FAKE_REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 git -C "$FAKE_REPO" checkout -q -B feature/issue-6074
+# #9548: every write here is vetted through the write scope first. The fake
+# repo is registered as owner/repo (origin, .loom/, push reported to the
+# permission probe), so the real decision admits it.
+write_scope_register "$FAKE_REPO" owner/repo
 
 _run_ladder() {
     local gh_mode="$1" mint_mode="$2"

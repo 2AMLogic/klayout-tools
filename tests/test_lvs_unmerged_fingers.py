@@ -85,3 +85,80 @@ def test_flavour_warning_absent_when_option_selects_reference_class(tmp_path):
         tmp_path, layout, ref, deck="gf180mcu", deck_options={"poly_res": "3k"}
     )
     assert _cats(report, "device.flavour_mismatch") == []
+
+
+def test_finfet_unmerged_fingers_never_suggest_combine_devices():
+    import klayout.db as kdb
+
+    from klayout_tools.lvs_unmerged_fingers import _group_unmerged_fingers
+
+    for finfet in (False, True):
+        nl = kdb.Netlist()
+        cls = kdb.DeviceClassMOS3Transistor()
+        cls.name = "nfet"
+        if finfet:
+            cls.add_parameter(kdb.DeviceParameterDefinition("NFIN", "fins", 0.0))
+        nl.add(cls)
+        top = kdb.Circuit()
+        top.name = "top"
+        nl.add(top)
+        nets = {n: top.create_net(n) for n in "dgs"}
+        devs = []
+        for name, w in (("M0", 10.0), ("M1", 10.0), ("R", 20.0)):
+            dev = top.create_device(cls, name)
+            dev.set_parameter("W", w)
+            dev.set_parameter("L", 0.5)
+            for t, n in (("S", "s"), ("G", "g"), ("D", "d")):
+                dev.connect_terminal(t, nets[n])
+            devs.append(dev)
+        unmatched = [(devs[0], None), (devs[1], None), (None, devs[2])]
+        [entry] = _group_unmerged_fingers(unmatched, []).entries
+        if finfet:
+            assert "combine_devices" not in entry["description"]
+            assert entry["details"]["suggested_option"] is None
+        else:
+            assert "combine_devices" in entry["description"]
+            assert entry["details"]["suggested_option"] == "options.combine_devices"
+
+
+def test_reference_class_name_differing_only_in_case_is_grouped():
+    import klayout.db as kdb
+
+    from klayout_tools.lvs_mismatch import _make_compare_logger
+    from klayout_tools.lvs_unmerged_fingers import _group_unmerged_fingers
+
+    def netlist(class_name, widths):
+        nl = kdb.Netlist()
+        top = kdb.Circuit()
+        top.name = "top"
+        nl.add(top)
+        nets = {n: top.create_net(n) for n in "dgsb"}
+        cls = kdb.DeviceClassMOS4Transistor()
+        cls.name = class_name
+        nl.add(cls)
+        for i, w in enumerate(widths):
+            dev = top.create_device(cls, f"M{i}")
+            dev.set_parameter("W", w)
+            dev.set_parameter("L", 0.5)
+            for t, n in (("S", "s"), ("G", "g"), ("D", "d"), ("B", "b")):
+                dev.connect_terminal(t, nets[n])
+        return nl
+
+    layout = netlist("nfet", [20.0, 20.0])
+    reference = netlist("NFET", [40.0])
+    logger = _make_compare_logger(layout.top_circuit(), reference.top_circuit())
+    comparer = kdb.NetlistComparer(logger)
+    comparer.same_circuits(layout.top_circuit(), reference.top_circuit())
+    assert not comparer.compare(layout, reference, logger)
+    one_sided = [(a, b) for a, b in logger.device_mismatches if a is None or b is None]
+    assert len(one_sided) == 3
+    result = _group_unmerged_fingers(one_sided, list(logger.param_mismatches))
+    [entry] = result.entries
+    assert entry["severity"] == "error"
+    assert entry["device"] == {"layout": "M0", "reference": "M0", "class": "nfet"}
+    assert entry["details"]["fingers"] == ["M0", "M1"]
+    assert entry["details"]["finger_count"] == 2
+    assert entry["details"]["summed_w_um"] == 40.0
+    assert entry["details"]["reference_w_um"] == 40.0
+    assert "combine_devices" in entry["description"]
+    assert len(result.consumed) == 3

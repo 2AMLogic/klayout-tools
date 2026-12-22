@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Judge Reference
 
 Detailed reference material for the Judge role, split out of `judge.md` (the largest
@@ -114,7 +117,7 @@ When nothing ran, say so on the Strategy line (`none (CI is the gate)`).
 
 ### Merge-Base Run for a `TDD: yes` Claim
 
-`judge.md` → "Test-First (TDD) Claim Verification": a `TDD: yes — <path>` claim must be *falsified*, not path-matched — the test must **fail on the merge-base tree**. Build it with `git archive` (no checkout/stash/worktree — safe while the PR branch is checked out elsewhere), add the PR's test file, and run it.
+[Test-First (TDD) Claim Verification](judge-evaluation.md#test-first-tdd-claim-verification): a `TDD: yes — <path>` claim must be *falsified*, not path-matched — the test must **fail on the merge-base tree**. Build it with `git archive` (no checkout/stash/worktree — safe while the PR branch is checked out elsewhere), add the PR's test file, and run it.
 
 ```bash
 # tdd_merge_base_run <base-ref> <test-path> <run command...>   (#8265)
@@ -157,38 +160,15 @@ The run command is the Step 3 scoped one narrowed to that path (`run-tests.sh <p
 | No test framework detected | Note absence in evaluation; check if project has tests at all |
 | PR touches shared utilities | Scoped tools may miss downstream tests — note the risk; suspected missed coverage alone does not block approval |
 
-**Key principle**: Scoped execution is an optimization, not a replacement for CI — the full suite still runs there (step 8 verifies CI status); this just gives the Judge faster local feedback. Duration/confidence comparison: `.loom/docs/judge-reference-rationale.md`.
+**Key principle**: Scoped execution is an optimization, not a replacement for CI — the full suite still runs there (step 2b verifies CI status); this just gives the Judge faster local feedback. Duration/confidence comparison: `.loom/docs/judge-reference-rationale.md`.
 
 ---
 
 ## Spec Reconciliation (linked-issue requirements at review time)
 
-`judge.md` step 4: the verdict must name the issue requirements it was reviewed against, so a body rewrite or operator comment that landed after the Builder's claim cannot slip through on the PR's own description (2AMLogic/2am, 2026-10-08). Pipe the **trusted** listing for each `Closes`/`Fixes`/`Resolves`/`Part of`/`Contributes to` reference through the helper below and paste its output lines into the verdict body.
+`judge.md` step 4: the verdict must name the issue requirements it was reviewed against, so a body rewrite or operator comment that landed after the Builder's claim cannot slip through on the PR's own description (2AMLogic/2am, 2026-10-08). Pipe the **trusted** listing for each `Closes`/`Fixes`/`Resolves`/`Part of`/`Contributes to` reference through the helper and paste its output lines into the verdict body.
 
-```bash
-# spec_reconcile [prior-spec-line]   (#10862)
-# stdin: `loom-daemon forge trusted-comments --fetch <N> --with-body` (REST listing;
-# the issue itself is the one item without `issue_url`, and survives only if trusted).
-# Prints `spec=<16 hex of whitespace-normalized body> comments=<id>@<updated_at>,...`
-# then a `baseline:` line. Pass a `spec=... comments=...` line from an earlier
-# verdict to compare; with none, it says so rather than reconstructing a diff.
-spec_reconcile() {
-    local prior="${1:-}" listing body ids cur
-    listing=$(cat)
-    body=$(printf '%s' "$listing" | jq -r '[.[] | select(has("issue_url") | not)][0].body // "<untrusted-or-absent>"' |
-        tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
-    ids=$(printf '%s' "$listing" | jq -r '[.[] | select(has("issue_url")) | "\(.id)@\(.updated_at)"] | sort | join(",")')
-    cur="spec=$(printf '%s' "$body" | sha256sum | cut -c1-16) comments=$ids"
-    echo "$cur"
-    if [ -z "$prior" ]; then
-        echo "baseline: none - no earlier spec baseline available; reviewed against current requirements"
-    elif [ "$prior" = "$cur" ]; then
-        echo "baseline: unchanged since $prior"
-    else
-        echo "baseline: CHANGED since [$prior] - reconcile the differences with the PR scope before approving"
-    fi
-}
-```
+The `spec_reconcile` function is defined once, in [`judge-evaluation.md` § "Spec Reconciliation"](judge-evaluation.md#spec-reconciliation) (core step 4 links it). Do not copy it here.
 
 **Reading the result.** `baseline: CHANGED` is a prompt to read the current requirements and name every material difference from the PR's scope, resolved or not; formatting-only edits do not change `spec=` (whitespace is normalized) and need no restart. `baseline: none` is a stated limitation, never a licence to claim a historical diff. A `Part of #N` PR is judged against the part it declares, and that partial scope is recorded as intentional. A changed comment counts as a new revision (`updated_at`). The helper is additive: exact-head CI, `check-review-feedback.sh` and the merge-script gates still apply.
 
@@ -204,8 +184,176 @@ On approval, comment it on the linked issue under `<!-- loom:rollout-check-pendi
 
 ---
 
-## Terminal Probe Protocol
+## Conflict-only re-evaluation
 
-When you receive a probe command, respond with: `AGENT:Judge:<brief-task>` — e.g. `AGENT:Judge:evaluating-PR-123`.
+Check trusted PR comments for Doctor’s marker using the command below. If no trusted marker is present, use full evaluation.
 
-**The full probe protocol** (format, per-role examples, task-description conventions, and rationale) **lives in [`probe-protocol.md`](probe-protocol.md).**
+```bash
+loom-daemon forge trusted-comments --fetch <PR_NUMBER> | jq -e 'any(.[]; .body | contains("<!-- loom:conflict-only -->"))'
+```
+
+**1. Verify the diff is truly conflict-resolution-only:**
+
+```bash
+# Compare the new commit(s) against the previous evaluation point
+# Look for ONLY these types of changes:
+# - Merge conflict markers resolved
+# - Package lock regeneration
+# - Import reordering
+# - Whitespace normalization
+# - An ID-only renumber (see below), when Doctor's comment has an
+#   `ID renumber: <OLD_ID> -> <NEW_ID> in <path>` line
+gh pr diff <PR_NUMBER>
+```
+
+**Verifying an ID-only renumber:** compare the PR's own diff (`gh pr diff`, i.e. against the current base) with the diff you reviewed before the resolution; it must differ only in the `<OLD_ID>` -> `<NEW_ID>` token and its same-file references in the PR's own added lines, and touch only `<path>`. `<NEW_ID>` must be the next free ID on `main`. Do **not** diff head-to-head (`git diff <old>..<new>`): in merge mode the new head is a merge commit carrying every change `main` accumulated since `<old>`, so a head-to-head diff reports `main`'s drift as extra files and hunks and the fast-track is unreachable. A changed row cell, a row moved out of the table, a second file, or a citation of `<OLD_ID>` in another file or the PR body is a red flag: run the full evaluation.
+
+**2. Check for unexpected changes:**
+
+Red flags that should trigger a full evaluation instead:
+- New logic or functionality
+- Modified test assertions
+- Changed function signatures
+- New error handling
+- Documentation updates beyond conflict resolution
+- A claimed ID renumber whose PR diff (`gh pr diff`, as in the verification above — never a head-to-head diff) changes any row content, touches a second file, or leaves the old ID cited elsewhere
+
+**3. Verify CI passes — and reconcile formal reviews/inline threads:**
+
+```bash
+loom-daemon forge wait-checks <PR_NUMBER> --timeout 20 --settle-red   # apply the Judge CI status rules
+gh pr view <PR_NUMBER> --json mergeStateStatus --jq '.mergeStateStatus'
+# A conflict-only re-push does not resolve anyone's outstanding review (#7647).
+./.loom/scripts/check-review-feedback.sh --number <PR_NUMBER> --head-sha "$REVIEW_HEAD_SHA"
+```
+
+
+When the diff qualifies, CI is green (or the no-checks evidence rule has been satisfied), and formal reviews are reconciled, use the [normal approval command](judge.md#label-workflow), including stale-read inputs. Explain which changes you checked and include `<!-- loom:fast-track-evaluation -->` in the verdict. If you discover unexpected changes, post a comment identifying them with `<!-- loom:fast-track-escalated -->` and continue with full evaluation.
+
+## Live Verification and the Circular-Fixture Smell
+
+**Scope — read this first. Two independent triggers; either one puts a PR in
+scope.**
+
+**Trigger (A) — the diff drives live behavior.** A diff that drives a real
+browser, scrapes a remote page, or parses DOM/HTML the project does not itself
+produce (Puppeteer/Playwright/CDP drivers, `fetch` + HTML parsers,
+catalogue/listing scrapers, selector-based row readers). It does **not** apply to
+ordinary UI work, to a PR that merely renders markup the repo owns, or to
+anything else.
+
+**Trigger (B) — the PR's linked issue describes a silent omission (#6883).**
+Regardless of what the diff touches, this subsection also applies when the issue
+the PR closes reports an "X was silently dropped / missed / not observed"
+failure. Read the linked issue (`gh pr view <number> --json
+closingIssuesReferences`, then `gh issue view <N> --json body`) and treat it as
+this shape when its body contains one of these instruction-shaped fragments,
+case-insensitively — the same "fragments, not bare words" discipline the
+operator-gate scan uses (`sweep-scheduling-signals.md` → "Operator-gate advisory scan", an operator-command reference not projected into `.loom/roles/`):
+
+`silently dropped`, `silently missed`, `silently skipped`, `silently discarded`,
+`silently ignored`, `silently filtered`, `failed silently`, `fails silently`,
+`nothing errored`, `no error was raised`, `never appeared`, `was not observed`,
+`went unnoticed`, `failure is invisible`, `invisible failure`.
+
+(Deliberately not the bare words `silent`, `dropped`, `missed`, or `invisible` —
+each is ordinary engineering prose on its own.)
+
+**If NEITHER trigger fires**, the normal non-blocking posture above is
+unchanged — do not invoke this subsection.
+
+**The rule.** For an in-scope PR, "manually tested in browser" (or any
+equivalent unverified assertion of live behavior) is **not sufficient on its
+own** for approval. Approval requires the PR to demonstrate **one** of:
+
+- **(a) A live-response fixture parsed by the real page parser.** The fixture
+  is captured from an actual live response, and the **page-parsing side of any
+  merge/join is produced by running the real page-parsing function**
+  (`readFilmRow`-style — the same function that runs in production) over that
+  captured response. It must not be synthesized by hand, or derived from the
+  same saved payload that produced the expected/data side of the merge.
+- **(b) A recorded live run** performed by whoever holds the shared resource /
+  mutex (the debug browser, the session, the rate-limited endpoint), with the
+  run's output pasted into the PR or a link to it attached. A claim that a
+  live run happened, with no output and no link, does not satisfy this.
+
+**Reading (a) under trigger (B).** For a PR in scope only via its linked issue's
+failure shape, "the real page parser" generalizes to *the real production code
+path that consumes the external source* — the parser, filter, or mapper that
+actually runs — over a **captured real response** from that source. The invariant
+is identical to trigger (A)'s: the source-side data in the fixture must have come
+from the source, not from the author.
+
+**Named review smell: "circular fixture."** A test whose external-source data
+never actually comes from the external source. It has two forms, and **both are
+blocking**:
+
+- **The merge/join form** (trigger A's original shape). Both sides of a merge,
+  join, or comparison built from **one** saved payload — so the parser is only
+  ever checked against data that already agrees with it, and never meets the
+  page's own output. It proves the two halves of the test agree; it proves
+  nothing about whether the code reads the real page.
+- **The fabricated-payload form** (#6883, reachable under either trigger). The
+  fixture's external-source side is **hand-synthesized or invented** — written to
+  match what the author believes the source returns — rather than captured from a
+  real response, in a case where capturing one was available. It asserts on the
+  data we *wished* the source carried. This is the form that shipped the #6883
+  incident: the suite was green, the source did not carry that shape, and the
+  item kept being dropped.
+
+**Cite it by name ("circular fixture") in your evaluation comment** so the smell
+stays greppable across reviews, and say which form you found.
+
+**Trigger (A)'s posture is unchanged by (B).** A browser-driving / scraper /
+DOM-parsing PR is in scope exactly as it was before #6883 — same evidence
+requirement (a)/(b), same blocking treatment of a circular fixture — whether or
+not its linked issue happens to use silent-omission phrasing. Trigger (B) only
+**adds** an entry path; it removes nothing.
+
+**Verify it, or block on it — do not file it as a non-blocking follow-up**
+(the same imperative the [Performance section](judge-evaluation.md#performance) applies to N-bound build code). A
+"worth a live check later" note in a Judge review is exactly how a PR ships
+three separate live defects at once.
+
+**What to do when the evidence is absent.** Request changes and name which of
+(a) or (b) you need. If the Builder states live verification was impossible in
+their environment (see `builder.md` → "Live Verification You Cannot Perform"),
+that disclosure is the honest, expected path — but it does **not** convert an
+unverified live-behavior acceptance criterion into a met one. Either hold the
+PR for the resource holder's recorded run, or, if the operator elects to land
+it before live verification, require that a live-verification tracking issue
+is filed and linked from the PR body before you approve, and say plainly in
+your verdict that the live behavior is unverified.
+
+**When live verification WAS performed, record it as evidence (#6883).** If you
+executed evidence form (b) yourself, or read a recorded live run that satisfies
+the linked issue's out-of-band acceptance criterion, post a comment saying what
+was run and what was observed, ending with
+
+```
+<!-- loom:ac-verified sha=$VERDICT_SHA -->
+```
+
+This is a **distinct marker from `loom:verdict-sha`** and answers a different
+question — not "which tree does this verdict describe" but "was the out-of-band
+step actually performed, and against which tree". Champion reads it in Step 4 and
+will otherwise hold the issue open after merge rather than let it close silently
+(`champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria Gate"). It may be
+posted on the PR or on the issue; it may sit in the same comment as a verdict or
+in its own. **Only stamp it for a step you personally performed or personally
+read the output of** — a marker stamped on someone's unevidenced assertion
+restores exactly the silent close it exists to prevent.
+
+## Stale-Read Gate (#12614)
+
+**Capture first.** Before reading the PR or issue, capture `REVIEW_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)` (UTC, RFC 3339), and for every linked issue `N`, including partial references, the hash of the body you read: `ISSUE_HASH_N=$(printf %s "$(gh api repos/<owner>/<repo>/issues/N --jq .body)" | sha256sum | cut -d' ' -f1)` (a hash that keeps jq's trailing newline is accepted too, as is the raw body's own hash with or without that newline).
+
+After completing the Verdict-Time CAS Recheck, use the command for your decision. Pass the review-start time and one body hash per linked issue for an approval. Build `ISSUE_BODY_ARGS=()` from the issue bodies you actually read. For each closing or partial reference (`Part of #N` or `Contributes to #N`), append `ISSUE_BODY_ARGS+=(--issue-body-sha "$N=$HASH")`. With no linked issues, leave the array empty. The body file contains your findings and the evidence for this head.
+
+**Every comment you post before the verdict carries a Loom marker, or you post none (#13222).** In an in-session sweep every role comments as the operator's one GitHub account, so an unmarked claim or progress note ("Evaluating this PR…") reads to the Stale-Read Gate as a trusted human comment newer than `REVIEW_STARTED` and refuses your own approval. End any such note with an HTML-comment marker the gate ignores (e.g. `<!-- loom:judge-note -->`); prefer posting nothing, since the PR lease and `loom:reviewing` already record the claim.
+
+A review is a statement about the spec as you read it. If the operator comments on the PR or the linked issue, or rewrites the issue body, while you review, your approval is against a stale read (PR #12512 / #12509: approved the old design after the operator said it was rescoped). So capture `REVIEW_STARTED` (UTC, RFC 3339) before reading the PR or issue, and the sha256 of each linked issue body as you read it, and give both to every `approved` call: `--review-started "$REVIEW_STARTED" --issue-body-sha "N=$HASH"`. `verdict-gate` then refuses (exit 7, nothing posted, naming the comment or issue) when a trusted human comment on the PR or a linked issue is newer than `REVIEW_STARTED`, or a body no longer hashes to what you reviewed. Bot and Loom-marker comments never trigger it; `changes-requested` is never refused by it. The gate takes the real start from the dispatch epoch in `$LOOM_SWEEP_ID` (or the PR's judge lease) and uses your `--review-started` only if it is *earlier*, so a late value cannot hide anything; it also refuses when a human edited a linked issue's body after the start (named in the refusal), and follows `Part of` / `Contributes to` links as well as `Closes`. Remedy: read what changed and re-review against the **current** spec. Because the start is the dispatch time, **a retry in this same dispatch is refused again** (a fresh `REVIEW_STARTED` cannot move it later): if the PR still meets the current spec, end without a verdict, releasing with `--skip-reason gate-refused:stale-read` (`gate-refused:verdict-gate` for any other exit 7; `gate-refused:lease` for exit 10, a refused Judge-lease check), so the no-verdict backstop sees a gate refusal and holds the PR only briefly (#13135) — the next Judge dispatch starts after the change and approves; if it no longer does, post `changes-requested`. Only a manual run with no dispatch epoch and no lease can retry with a fresh `REVIEW_STARTED`. An approval with no resolvable start (no dispatch epoch, no lease, no flag) is refused, so still pass `--review-started` on a manual run. Your own notes and comments stamped with `sweep=$LOOM_SWEEP_ID` never trigger it (stamp notes from `claim-staleness.sh marker`, which now prints a `<!-- loom:claim-activity sweep=… -->` marker even after `loom:reviewing` is stripped, #13134). For a same-account comment that is spec-neutral (an operator ruling that changes nothing you reviewed), re-read it, re-confirm each linked issue body hash is unchanged, then retry in the same dispatch with `--acknowledged-comment <id>` (the id the refusal names; repeatable). It excuses only the listed comment ids, never a body edit, a hash mismatch or any other comment.
+
+### `post-verdict.sh` label writes and exit codes (#10581)
+
+**`post-verdict.sh` applies the verdict label itself (#10581)** and verifies it: approve leaves `loom:pr` and strips `loom:changes-requested`, `loom:ci-failure`, `loom:reviewing`, `loom:review-requested`; changes-requested leaves `loom:changes-requested` and strips `loom:pr`, `loom:reviewing`, `loom:review-requested`. Leave the verified workflow transition with the writer. Add only companions (`loom:ci-failure`, `loom:merge-conflict`) yourself. The label is the PRIMARY deliverable — the sweep validates labels, not comments — so **exit 8** (comment posted, labels did not hold) means follow the writer’s recovery instructions. **Exit 7**, no approval stands: a human commented or the issue was rescoped since `REVIEW_STARTED` (Stale-Read Gate: re-review, do not just re-run), `loom:ci-failure` is on the PR, another verdict at this same head is changes-requested (do not approve over it without a new push; `--overrules-prior "<why each point no longer blocks>"` only when you verified every point), the PR state was unreadable, or a concurrent changes-requested from another host won (labels flipped). A same-head repeat within 10 minutes is deduped: stand down — unless the earlier approval records a different runtime than yours, which makes yours the independent second review a protected merge needs (#16709): it posts. The script appends your runtime and session to every verdict (`<!-- loom:verdict-runtime runtime=… session=… -->`); never type that line in the body (exit 2). `loom-daemon forge verdict-proof <pr>` reads the pair back, counting only approvals a daemon Judge dispatch record binds. **Exit 10** (#13055), approvals only: `lease pr check` shows you do not hold a live Judge lease on the PR (your reclaim was refused, you were displaced, or the state was unreadable). Stand down: do not retry, release the lease (`lease pr release`), post nothing; a `changes-requested` verdict is never gated. A binary without `lease pr` (exit 2) warns and proceeds.

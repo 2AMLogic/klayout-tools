@@ -87,7 +87,11 @@ pins exactly this shape so the example cannot rot.
   `provenance.input.content_hash`. Re-run DRC against a *different* layout
   revision and the pin no longer matches, so the item renders `unmet`
   (`stale_evidence`) instead of quietly claiming a pass against the wrong
-  layout. Pin it whenever you can.
+  layout. Pin it whenever you can. The pin is the hash of the *input* the
+  evidence was produced from (for an attested item, the input-set digest in
+  `provenance.input.content_hash`), never the sha256 of the evidence envelope
+  file itself; a `stale_evidence` item's `detail.hint` and
+  `detail.compared_against` say which.
 - **Item 4 does not pin one**, deliberately — but not because it *can't*.
   `klt lvs` used to populate no `provenance.input` block at all, and this
   file used to say a pinned hash there could only ever render `unmet`. That
@@ -174,6 +178,11 @@ is a schematic-looking sketch (one `diff.drawing` region crossed by two
 genuine, clean run against the built-in `sky130` deck, not a manufacturable
 current mirror. `layout.spice` is likewise hand-written, standing in for
 `klt extract` output.
+
+In `lvs.json`, the `net_correspondence` rows for `VIN`, `VOUT`, and
+`VSS` name `CURRENT_MIRROR` as both the `layout_circuit` and the
+`reference_circuit`. Both inputs are SPICE netlists, so they supply no
+geometry and the `layout_anchor` and `reference_anchor` fields are `null`.
 
 That is the same trade `examples/drc/` and `examples/size/` make. A worked
 example only needs to exercise the contract shape — here, the manifest

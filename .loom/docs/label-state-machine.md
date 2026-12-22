@@ -8,7 +8,7 @@ was the exception: "the engine has stopped and a human is the only way
 forward." Champion's merge-risk hold expressed that state as an HTML comment
 marker (`<!-- champion:merge-risk-hold -->`) buried inside a PR comment —
 invisible to `gh pr list`, the dashboard, or any label-filtered query. See
-[#5502](https://github.com/rjwalters/loom/issues/5502) for the incident that
+[#5502](https://github.com/2AMLogic/loom/issues/5502) for the incident that
 prompted this (four Judge-approved PRs sat held-but-invisible for up to 126
 hours).
 
@@ -47,8 +47,8 @@ Loom has three hold labels, each with one meaning:
 
 | Label | Meaning | Release |
 |---|---|---|
-| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) swaps `loom:blocked` for `loom:curated` on an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label); it never adds `loom:issue`. The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
-| `loom:operator` | A human must act or decide. The body says which: a ```` ```decision ```` block is a ruling ([`operator-decision.md`](operator-decision.md)); otherwise the comment names the step; a `Blocked by #N` line says the human action waits on something named | A human removes it. Nothing else does |
+| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) swaps `loom:blocked` for `loom:curated` on an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label); it never adds `loom:issue`, and on a split tracker whose children are all closed it also removes the one already there (#17222, "Split tracker" below). The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
+| `loom:operator` | A human must act or decide. The body says which: a ```` ```decision ```` block is a ruling ([`operator-decision.md`](operator-decision.md)); otherwise the comment names the step; a `Blocked by #N` line says the human action waits on something named | A human removes it. Nothing else does, with one exception: the daemon's own per-head hold (#15967, a `<!-- loom:no-change-hold … -->` comment), which it also lifts itself on a new head, a change in the head's CI state or `lease pr backstop-clear` ([`lease-record.md`](lease-record.md) § "The per-head bound") |
 | `loom:frozen` | Not now; don't touch (#11743). No agent or daemon path reads it as work, comments on it or relabels it | A human removes it |
 
 Every hold is a park, on issues and pull requests alike: dispatch step 2.7
@@ -62,6 +62,12 @@ refuses it before its first write
 ([`targeted-role-invocation.md`](targeted-role-invocation.md)), and an
 explicit user instruction does not override it. Only a human removes it. The
 automation's own waits use `loom:blocked`, which the automation re-evaluates.
+The one hold the automation both applies and releases is the daemon's
+per-head bound (#15967): when a PR's no-change review passes at one head
+reach `rework.noChangePassesPerHead`, `lease pr release` holds it for the
+operator, and the step tick lifts that hold — and only that one, by its own
+`<!-- loom:no-change-hold … -->` record — on a new head or a change in the
+head's CI state, for exactly one more look.
 
 ### How the old labels map
 
@@ -101,6 +107,20 @@ structurally cannot.
 | Waiting on something automation will resolve: an issue, a PR, infrastructure | `loom:blocked` with a park record (`loom-daemon park-record apply`, [`park-record.md`](park-record.md)), or at least a literal `Blocked by #N` / `Depends on #N` / `Requires #N` line in the same comment (the phrasings `detect-dependency-cycle.sh` and `warn-operator-gated.sh` parse; a backtick-quoted reference does not count) |
 | Cross-repo or time-gated leftover (a sweep standing down, not a human ask) | File the child in the other repo and `loom-daemon park-record apply <N> --blocked-by OWNER/REPO#N --by <role> --remove-label loom:building`; the park releases when the child closes. For a time-gated wait, park on the tracking issue or PR whose closing is the signal; with none, file a same-repo tracking issue. If the fleet identity cannot see the other repo (404 on filing), use the capability row below, not `loom:operator`. A reason-only `--reason "wait until <date>: ..."` park is the last resort: **no date release exists today**, so it sits until a human or a fingerprint change moves it, and the reason must say so. Never `loom:operator` just to stop re-dispatch |
 | Waiting on a capability a fleet host may hold (host or admin access, a credential profile) | `loom:blocked` with a reason-only park record and a `<!-- loom:capability=<name> -->` marker naming it, plus a linked capability-request issue: the capability lane (below) proposes it on a host that holds it |
+
+**An operator comment that gives direction is input, not a hold (#17032).** A
+trusted operator comment that says what should happen, a scope note or a
+chosen approach, is requirement input for the role holding the item, the same
+as a review finding: reconcile it, do what fits the item, and say in the
+hand-off what you did with it and what you left. It routes to a human only
+when it asks a question or offers alternatives, when two operator directions
+conflict, or when it says to pause, hold or wait. Direction that widens an
+item beyond what its issue asked is not settled by parking the item: name it
+in the hand-off and file or link a follow-up issue for it, unless the
+direction says it belongs in this item. On 2026-12-06 a direction-only scope
+note beside actionable findings parked a chip repo's spec PR under
+`loom:operator` for nine hours, until the operator answered a question they
+had not asked.
 
 **`loom:operator` needs a stated reason class.** Only these classes qualify:
 physical (bench, hardware, or an install on an operator machine);
@@ -174,7 +194,9 @@ filing it in the wrong repo or drop it silently.
 
 > `loom:operator`: the engine will not work this item further; a human is the
 > only transition out. No exception: since #11861 Champion's own PR holds are
-> `loom:blocked`, which Champion re-evaluates.
+> `loom:blocked`, which Champion re-evaluates. The daemon's per-head hold
+> (#15967) is the one `loom:operator` the engine releases itself, and only on
+> a new head or a CI state change at the same head — never on time.
 
 ## Priority labels are not holds (#11103)
 
@@ -219,6 +241,8 @@ the migration table in `priority-model.md`.
 | Champion (issue close) | Holds a merged PR's linked **issue** open because one of its acceptance criteria needs out-of-band verification and no `loom:ac-verified` marker attests it | `loom:operator` (#6883) — `champion-pr-merge.md`, Step 4; per-repo off switch `champion.outOfBandAcGate=false` (#12703, first use: 2AMLogic/loom-ui) |
 | Champion (promotion) | A proposal's only recurring finding is an open dependency | `loom:blocked` + one park record per blocker (#11860, #11861) — Step 4 `park-record apply --blocked-by` |
 | Curator / Builder / Doctor / Judge | Encounters work that needs a ruling or a human's hands | `loom:operator` (#11795) — "Routing to a human" above |
+| Daemon (the per-head bound, #15967) | A PR's no-change review passes at one head (Judge without a verdict, Doctor without a change) reach `rework.noChangePassesPerHead`; `lease pr release` / `reap` writes the evidence comment and the label | `loom:operator` — `lease-record.md` § "The per-head bound"; lifted by a new head, a CI state change, `backstop-clear` or a human |
+| Daemon (the repo-level breaker, #15971) | ≥ `rework.reviewLaneParkHolds` open PRs of a repo whose `main` reads red carry the per-head bound's hold for one cause (an equal `ci=` token); the step gather files one issue per cause, marked `<!-- loom:review-lane-parked ci=<token> -->`, and parks the repo's Judge and Doctor steps | `loom:operator` on one repo-level issue — `hyperparameters.md` § "The repo-level breaker"; closed by the daemon when the cause stops tripping, or by a human to draw the lane again for that token |
 | Human | Applies the label directly to any issue or PR | Always available |
 
 ## Champion's PR holds (#11861)
@@ -289,6 +313,79 @@ A released hold drops out of the Held-PR Census count but is listed on its
 `Released holds, not yet merged` line until it merges (#11416), and it becomes
 visible to Doctor's Priority-1 `CONFLICTING` queue again.
 
+### The operator's one-cycle Doctor grant (#17447)
+
+A human operator can authorize one scoped Doctor pass at the current head of
+a PR parked by the sweep's Doctor-cycle cap or the multi-reviewer thrash bound.
+On a Champion-held PR, the Capped-PR Recovery Pass can also route the cap to
+the operator inbox with `loom:operator`.
+
+- **Authority.** Only an **operator** may grant: a human account with
+  authority over the repository (`comment_trust::TrustPolicy::is_operator`,
+  #14399 — `OWNER`/`MEMBER`/`COLLABORATOR`, or the fleet admin roster). An
+  outsider's marker is prose; a trusted automation identity's — a fleet
+  App's, the daemon's own — is trusted prose and still **not** a grant.
+- **Syntax.** One PR comment whose first line is the marker and whose rest
+  is the scope:
+
+  ```text
+  <!-- loom:doctor-cycle-grant head=<sha> -->
+  Fix only the ee key's finding on the bias relay; leave the digital block alone.
+  ```
+
+  `<sha>` is the PR's current head (`gh pr view <N> --json headRefOid`), in full
+  (40 hex characters). The scope can contain up to 4,000 characters. An empty scope is Doctor's ordinary scope for the PR's
+  outstanding findings.
+- **Scope.** The scope travels to the Doctor session in its prompt
+  (`/loom:doctor <N> --cycle-grant`, `doctor.md` → "Operator cycle grant")
+  and nowhere else: it narrows the pass, it never widens a gate. Fixing
+  something outside it waits for the ordinary flow.
+- **Eligibility.** The PR must have `loom:changes-requested` and `loom:blocked`
+  at a trusted cap on a GitHub repository with exclusive PR leases. A sweep
+  park with `by=sweep` and reason `doctor cycle exhausted` or `doctor cap`
+  qualifies with or without a Champion hold. Independent parks, frozen labels
+  and linked-issue holds keep their authority.
+- **Consumption.** With the Doctor lease held, the dispatcher checks the current
+  grant ID, operator, scope, head, PR and linked-issue holds. Removing inbox
+  routing requires a live label application attributable to the recovery record.
+  The dispatcher posts a receipt naming the grant comment and its original head
+  before spawning the wrapper and holds that reservation through preflight.
+  A confirmed launch refusal records cancellation under the lease. If routing
+  restoration fails, the next gather completes it before retrying the grant.
+  The initial receipt remains recoverable until its dispatcher acknowledges
+  the forge comment ID. A lost response can be settled under the next Doctor
+  lease. A managed worker reports a confirmed pre-launch refusal through its
+  host even if the Docker client already started.
+  Once the CLI starts, the receipt spends the grant across ticks, hosts and
+  restarts. An unverified launch keeps its reservation.
+- **After the pass.** Doctor supplies its grant ID to `forge doctor-handback`.
+  The command records the verified head as `result=<sha>` on the dispatch's
+  receipt before routing it for review. Repeating handback at that head is
+  idempotent. A completed receipt still identifies that head if the operator
+  deletes the original grant. Judge and eligible ratification keys review it under
+  their ordinary rules. A later unrelated push cannot use this receipt.
+- **Expiration.** A grant expires unconsumed when the PR's head is no longer
+  the granted head (a push, including one unrelated to the pass, or a pass
+  the cap did not need) or when a newer grant stands; the cap and the hold
+  stay as they were, and nothing is written. A grant is never consulted on
+  a PR the cap no longer stops.
+- **Return to the park.** A blocking review of the head the pass produced
+  excludes Doctor on that same tick, including when writing the cap record fails.
+  An eligible EE rejection retains the blocked ratification park as Champion
+  moves the PR from approval to changes requested.
+  The thrash bound posts its own record for a streak it
+  completes, and for any other close the step gather posts the cap record
+  (`Parked: the granted Doctor cycle ended in a blocking review`). The
+  operator routing the consumption took off goes back on, once (the record
+  then reads `routing=restored`, so a human's later removal is never
+  undone). A trusted `doctor-no-fix` completion at the granted head also
+  restores the inbox once. Another pass needs a fresh grant. Champion checks
+  this cycle before applying its forward-progress exception, including on a
+  sweep-capped PR that never carried a Champion hold or an inbox label.
+
+Each lifecycle transition is one span (`telemetry-schema.md`:
+`doctor_grant.issued`, `doctor_grant.consumed`, `doctor_grant.expired`).
+
 ### The stale-PR route out of `loom:pr` (#5802, #6720, #6852)
 
 Champion's stale-PR policy swaps `loom:pr` → `loom:changes-requested` on a PR
@@ -310,6 +407,15 @@ usual. Judge's queue and review gate serve `loom:review-requested` +
 `loom:blocked` the same way (`judge_may_review`); both verdicts leave the label
 on, the re-approval restores `loom:pr` + `loom:blocked` (the janitor exception)
 and the precheck re-judges the hold. The push is release signal (c).
+
+A reason-only park record in the PR body that is **newer than the hold's own
+record** supersedes the hold for Doctor (#17037): an operator's `by=human`
+park ("parked until after …") is the current hold, the way a newer
+reason-only park outranks resolved blockers
+([`park-record.md`](park-record.md)). The step dispatcher passes the PR
+`blocked`, and Doctor's queue and the role runner's Doctor gate leave it
+alone, until a person lifts that park. The hold's record alone — a verified
+hold with a Doctor cycle available — keeps its round trip.
 
 A held PR whose Doctor cycle is capped (`doctor_cycle_capped`, a trusted
 `<!-- loom:doctor-cycle-cap -->` comment the sweep writes) leaves automation's
@@ -340,7 +446,8 @@ Champion's content criteria say nothing about who wrote the issue. So before any
 `check-promotion-landed.sh --apply` backstop) it asks
 `loom-daemon forge promotion-author --number N`, which judges the issue **author**
 with the same predicate as [`comment-trust.md`](comment-trust.md) (repo insider, a
-fleet App, this daemon, `forge.trustedCommenters`, the fleet admin roster), with
+fleet App, this daemon, `forge.trustedCommenters`, the fleet admin roster, the fleet trusted Apps list
+`apps` in `fleet/admins.json`, #13545), with
 no second trust table. Only `TRUSTED` promotes. An `UNTRUSTED` author, or an
 `UNKNOWN` one (the issue could not be read), leaves the issue at `loom:curated`
 with one comment (keyed on its `<!-- loom:promotion-author-gate rev=… trust=… -->`
@@ -360,7 +467,39 @@ comments and markers stay untrusted everywhere (`forge trusted-comments`, verdic
 hold markers, PRs and non-tracker issues).
 
 Adoption is a trusted maintainer applying `loom:issue` by hand, or re-filing the
-issue; an automated Champion verdict alone is not adoption. Trusted authors see no
+issue; an automated Champion verdict alone is not adoption. **An adoption persists
+(#13578) as the body was adopted:** for an `UNTRUSTED` author, `promotion-author`
+also reads the issue timeline and returns `TRUSTED` (detail on stderr) while a
+maintainer's adoption stands, so landed-route re-curation does not re-arm the gate.
+
+- **Who can adopt** (operator ruling 20261116-r15 q48). Only a human account (the
+  forge reports its type as `User`) that is allow-listed (`forge.trustedCommenters`
+  or the fleet admin roster) or has write access or better on the repository
+  (`admin`, `maintain` or `write` from the collaborator-permission lookup; timeline
+  actors carry no association). A `loom:issue` applied by an App or bot is never an
+  adoption, the fleet's own included, whatever the trust policy says about that
+  actor's comments. Nor is one applied by a human without write access, the author
+  included.
+- **What ends it: the label is withdrawn.** An `unlabeled loom:issue` event after
+  the latest adoption ends it, unless it is a move of the state machine: the *same
+  actor* also applied `loom:building` (a Builder claim) or `loom:triage` (the
+  landed-route or a rescope) within 30 seconds of the removal, and that actor is
+  trusted (a fleet identity or a maintainer). A bare removal, a removal whose
+  successor label came from another actor, and a removal paired with any other
+  label (`loom:blocked`, `loom:curated`, ...) are withdrawals, whoever makes them.
+  `merge-pr.sh` stripping `loom:issue` from an issue its merge closes is therefore a
+  withdrawal too: a closed issue that is reopened is adopted again by hand.
+- **What ends it: the body changes** (operator ruling r7-q6). Adoption covers the
+  body as adopted. The timeline carries no body edits, so the edit history (GraphQL
+  `userContentEdits`, `editedAt` and `editor`) is compared with the latest adoption,
+  and an edit at or after it by an editor outside the trust policy returns
+  `UNTRUSTED`. An edit by a trusted actor does not.
+- **What restores it.** A later `loom:issue` applied by a maintainer. Nothing else.
+- **Fail closed.** An unreadable timeline or edit history, a repository that cannot
+  be resolved to a real `owner/name`, a removal whose time cannot be read, or an
+  edit whose time or editor cannot be read keeps `UNTRUSTED`.
+
+Trusted authors see no
 change. This is admission control for external submissions, not protection against
 a compromised trusted agent, and it adds no signed decisions or keys.
 
@@ -376,6 +515,17 @@ a compromised trusted agent, and it adds no signed decisions or keys.
   leaves every pattern, and respect a human's hand-removal at the held diff.
 - **Queues** — `pr-queue --role champion` keeps `loom:pr` + `loom:blocked`
   (and no other park); Judge's and Doctor's queues drop every park.
+- **Base conflicts after a foreign park clears (#14810)** — Guide applies
+  `loom:changes-requested` and `loom:merge-conflict`, confirms those labels and
+  the current conflict and exact blocked-label episode, then removes
+  `loom:review-requested` and `loom:blocked`. Doctor takes the PR in its
+  existing conflict lane. Named blockers must all be terminal. A dated
+  role-authored reason-only park (`judge`/`doctor`/`curator`/`guide`,
+  non-transient, non-`ci-gate`, no capability marker or decision block) routes
+  to Doctor directly when the PR has a confirmed base conflict; a mergeable
+  reason-only PR stays parked. Human-, Champion-, and sweep-authored parks,
+  explicit holds, Loom stack bases, unverified state, and disabled conflict
+  routing retain the park. See [Guide's PR unblock sweep](park-record.md#the-unblock-sweeps-pr-side-functions).
 - **The stale-verdict machinery** (`verdict-staleness-guard.sh`,
   `reconcile_pr_verdicts`) reports a moved head as stale but does not clear a
   verdict on a PR carrying any hold (`loom:blocked`, `loom:operator`,
@@ -442,7 +592,7 @@ gh issue list --state open --label loom:operator --json number --jq 'length'
 gh pr list --state open --label loom:operator --json number --jq 'length'
 ```
 
-**2. The merge-risk hold digest — [#6877](https://github.com/rjwalters/loom/issues/6877).**
+**2. The merge-risk hold digest — [#6877](https://github.com/2AMLogic/loom/issues/6877).**
 Champion's Held-PR Census (#6720 / #6851 / #7020) overwrites this issue's body
 every pass with one row per held PR — PR number, the hold's own reason, the
 `mergeable` status, how long a conflict has been rotting, and (#8552) the PR's
@@ -471,7 +621,7 @@ pairing is deliberate:
 **3. `loom-daemon serve`'s dashboard.** Surfacing these counts in
 `loom-daemon health` and as an operator-held bucket on `GET /api/pipeline` is
 tracked separately in
-[#8091](https://github.com/rjwalters/loom/issues/8091) — note that `health`
+[#8091](https://github.com/2AMLogic/loom/issues/8091) — note that `health`
 rolls `overall` up over *every* section, so a new section there interacts with
 the #4761 exit-code contract.
 
@@ -499,9 +649,45 @@ that is meant to stay open with no finite deliverable. It must be a line by
 itself outside any code fence; a quoted or inline mention does not count.
 Champion's Priority 2 discovery skips it and `champion-issue-promo.md` treats it
 as `ALREADY_ROUTED`, so no rejection is counted and it never reaches the N=2
-escalation; Curator leaves it as found. Remove the marker to restore normal
-evaluation. It does not suppress a human-filed `loom:operator` decision.
+escalation; Curator leaves it as found; the step classifier never draws it
+(#13244); Builder's finding-work queries filter it out and `forge check-claim`
+refuses it with the never-overridable `TRACKER` token (#16137), so a tracker
+that has picked up `loom:issue` costs no Builder session either way. Remove the
+marker to restore normal evaluation. It does not suppress a human-filed
+`loom:operator` decision.
 `loom:needs-capability` waits need no marker: the registry `hold` set covers them.
+
+The daemon's own restore writers do not re-arm `loom:issue` on a tracker
+(#16162): the claim release, the quarantine release, the no-op hold lift, the
+claim reconciliation's reclaim and the startup quarantine reconciliation each
+lift their own label and skip the re-add, logging one line that names the
+writer (site, issue, repo) and says it is NOT re-adding `loom:issue`. A body
+those writers could not read fails open to the re-add. Not covered:
+`check-promotion-landed.sh` `--apply`, `curation-complete`'s `points:N`, and
+any `gh api` write by a role or a human.
+
+### Split tracker (`forge parent split-state`, #13635)
+
+A parent that was decomposed into children carries no code of its own once
+they have closed: the children carry it. Builder refuses it (`builder.md` →
+"Split-parent refusal"), and the prompt paths that would return it to
+`loom:issue` — Guide's and Champion's unblock branches, the sweep's own claim
+release — first ask `loom-daemon forge parent split-state --parent N` and, on
+`SPLIT_ALL_CLOSED`, leave `loom:issue` off. The tracker re-enters
+intake/curation, where Curator closes it as already covered. A parent revised
+after the split carries `<!-- loom:split-rescoped -->` alone on a line and is
+buildable again (#15242).
+
+The daemon's own writers ask the same question (#17222). The Builder claim
+release (`restore_label_to_ready`) removes the stale `loom:building` and does
+not re-arm `loom:issue` on a finished tracker, and `notify-cleared-blockers`'
+unpark also drops the `loom:issue` the tracker still carries. Each logs one
+line naming the writer, and a child list or parent body that could not be
+read fails open to the write. Not covered: the other restore writers (the
+quarantine release, the no-op hold lift, the claim reconciliation's reclaim),
+the Champion-promote step's release and the broker's own unpark on the fleet
+route, which still restore `loom:issue` — and the step draw still spends a
+Builder session on the refusal.
 
 ### Capability marker (`<!-- loom:capability=<name> -->`, #6885/#6892)
 
@@ -719,6 +905,13 @@ hold); factual findings get one Curator disposition round first.
 `loom:triage` (`labels migrate` also strips `loom:curated`). Contract and
 bound: [`promotion-throughput.md`](promotion-throughput.md).
 
+**Awaiting-revision parks (#10936)**: a `loom:blocked` issue parked only as
+"awaiting (Architect) revision" / "awaiting a design epic", with no named
+blocker, is converted by Guide onto this same revise path (`loom:triage`, park
+record removed, a `champion:revise:body-<HASH>` ask). No new label. A park that
+names a blocker, or carries `loom:operator` / `loom:frozen` / `loom:building` /
+`loom:curating` / a permanent-block marker, is left alone.
+
 ## Fact-based de-escalation of a Champion `proposal-escalated` hold (#7650, retired by #11861)
 
 Curator used to remove `loom:operator` from Champion's escalation once it had
@@ -812,6 +1005,20 @@ A CI-only gate must not add `loom:blocked`; if one is unavoidable, park with
 `loom-daemon park-record apply --issue <PR> --reason ci-gate --by judge` so the
 pass can tell it from a real hold.
 
+**A CI-only verdict is never re-anchored across a head move (#13822).** The
+head-move re-anchor carve-out (`verdict_invalidation`, #9124/#9416) carries a
+verdict forward when the new head is the same *change*; it skips a CI-only
+`changes-requested` entirely, because that verdict records no review and its one
+requested change is the head move itself. Such a PR takes the ordinary
+stale-verdict clear instead: `loom:changes-requested` + `loom:ci-failure` off,
+`loom:review-requested` on. Without that skip the rejection was copied onto the
+very head that fixed it, in a comment carrying no `<!-- loom:ci-gate-only -->`
+marker — so this pass skipped the PR as `VerdictNotCiOnly`, `forge
+doctor-handback` read the re-anchored same-head marker as a *fresh* rejection and
+withdrew its own `loom:review-requested`, and the PR sat on
+`loom:changes-requested` alone with green CI and no Judge ever queued (PR #13593).
+A verdict carrying a real review still re-anchors.
+
 ## Follow-up work
 
 - Derive `loom:blocked-unnamed` from "blocked without a park record" instead
@@ -820,7 +1027,7 @@ pass can tell it from a real hold.
 
 ## Label registry: the source of truth (#10013)
 
-> **Step dispatch (#11894, live since #11909).** `stale_after_minutes` (live since #11898, see below) is the claim liveness of the five claim labels; a `queued` item state marks a PR in GitHub's merge queue, never drawn for a merge step; and a dead step's claim is restored to its own role's ready stage. See [`docs/design/work-finder-step-dispatch.md`](https://github.com/rjwalters/loom/blob/main/docs/design/work-finder-step-dispatch.md) §12.
+> **Step dispatch (#11894, live since #11909).** `stale_after_minutes` (live since #11898, see below) is the claim liveness of the five claim labels; a `queued` item state marks a PR in GitHub's merge queue, never drawn for a merge step; and a dead step's claim is restored to its own role's ready stage. See [`docs/design/work-finder-step-dispatch.md`](https://github.com/2AMLogic/loom/blob/main/docs/design/work-finder-step-dispatch.md) §12.
 
 `defaults/labels.json` is the single source of truth for label semantics: each
 label's name, description, color, `kind`, `applied_by`/`removed_by`, and the
@@ -905,10 +1112,12 @@ that applied it. A human can also remove `loom:blocked` by hand; the next no-op 
 a fresh streak.
 
 **Holds applied before #12024** sit on `loom:operator` with the notice above.
-The daemon no longer lifts them (it never removes `loom:operator`); move them
-with `loom-daemon labels migrate --holds` (dry run, then `--apply`), which
-swaps `loom:operator` for the park record and `loom:blocked`; a daemon then
-adopts and releases them as above. See
+The daemon no longer lifts them: it removes `loom:operator` only for its own
+per-head PR hold (#15967, [`lease-record.md`](lease-record.md) § "The
+per-head bound"), never for an issue hold or a hold another caller applied;
+move them with `loom-daemon labels migrate --holds` (dry run, then `--apply`),
+which swaps `loom:operator` for the park record and `loom:blocked`; a daemon
+then adopts and releases them as above. See
 [Migrating the holds a role applied](#migrating-the-holds-a-role-applied-11861).
 
 ## Partial-increment remainder hold (#9264)

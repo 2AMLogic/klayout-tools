@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # test-resync-installed-stamp.sh - install-metadata.json re-stamping in
-# resync-installed.sh's restamp_metadata() (#9174, #9613, #10717)
+# resync-installed.sh's restamp_metadata() (#9174, #9613, #10717, #14222, #16127)
 #
-# Split out of test-resync-installed.sh (frozen by the file-size ratchet,
-# .loom/docs/file-size-policy.md) rather than grown in place.
+# Split out of test-resync-installed.sh rather than grown in place.
 #
 # Covers the two ways the stamp was wrong:
 #   (1) #9174 -- loom_commit was written with `git rev-parse --short HEAD`.
@@ -41,6 +40,15 @@ trap cleanup EXIT
 
 export GIT_AUTHOR_NAME="test" GIT_AUTHOR_EMAIL="test@example.com"
 export GIT_COMMITTER_NAME="test" GIT_COMMITTER_EMAIL="test@example.com"
+
+# #14222: the resync now asks `gh api repos/<o>/<r>` for the canonical repo name.
+# Every run in this file must stay offline, so a stub `gh` that always fails
+# (the fail-open path) shadows any real one; group 14 swaps in answering stubs.
+STUB_BIN="$WORKDIR/stub-bin"
+mkdir -p "$STUB_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/gh"
+chmod +x "$STUB_BIN/gh"
+export PATH="$STUB_BIN:$PATH"
 
 # read_field <metadata-file> <field>
 read_field() {
@@ -380,7 +388,15 @@ fi
 
 echo ""
 echo "Test group 13: normalize_source_remote canonical forms (#11680)"
-eval "$(sed -n '/^normalize_source_remote() {/,/^}/p' "$SCRIPT")"
+# The normalizers live in lib/source-remote.sh, shared with the install-time
+# stamp (#16118); the resync sources that same file.
+# shellcheck source=lib/source-remote.sh
+source "$HELPERS_DIR/lib/source-remote.sh"
+if declare -F normalize_source_remote >/dev/null 2>&1 && declare -F canonicalize_source_remote >/dev/null 2>&1; then
+    pass "(#16118) lib/source-remote.sh defines both remote normalizers"
+else
+    fail "(#16118) lib/source-remote.sh is missing a normalizer"
+fi
 while IFS='|' read -r IN WANT; do
     GOT="$(normalize_source_remote "$IN")"
     if [[ "$GOT" == "$WANT" ]]; then
@@ -389,12 +405,12 @@ while IFS='|' read -r IN WANT; do
         fail "(#11680) '$IN' -> '$GOT' (want '$WANT')"
     fi
 done <<'EOF'
-git@github.com:rjwalters/loom.git|https://github.com/rjwalters/loom.git
-git@github.com:rjwalters/loom|https://github.com/rjwalters/loom.git
-ssh://git@github.com/rjwalters/loom.git|https://github.com/rjwalters/loom.git
+git@github.com:2AMLogic/loom.git|https://github.com/2AMLogic/loom.git
+git@github.com:2AMLogic/loom|https://github.com/2AMLogic/loom.git
+ssh://git@github.com/2AMLogic/loom.git|https://github.com/2AMLogic/loom.git
 ssh://git@gitea.example:2222/o/r|https://gitea.example/o/r.git
-https://github.com/rjwalters/loom.git|https://github.com/rjwalters/loom.git
-https://github.com/rjwalters/loom|https://github.com/rjwalters/loom.git
+https://github.com/2AMLogic/loom.git|https://github.com/2AMLogic/loom.git
+https://github.com/2AMLogic/loom|https://github.com/2AMLogic/loom.git
 https://x-access-token:SECRET@github.com/o/r.git|https://github.com/o/r.git
 /Users/someone/GitHub/loom|/Users/someone/GitHub/loom
 file:///srv/loom.git|file:///srv/loom.git
@@ -403,6 +419,420 @@ if [[ -z "$(normalize_source_remote "")" ]]; then
     pass "(#11680) an empty remote stays empty"
 else
     fail "(#11680) an empty remote was rewritten"
+fi
+
+echo ""
+echo "Test group 14: loom_source_remote follows a transferred repo's canonical name (#14222)"
+# make_gh_stub <dir> <stdout> <exit>: a `gh` that records its argv and answers.
+make_gh_stub() {
+    mkdir -p "$1"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s/gh.calls"\n[ -n "%s" ] && echo "%s"\nexit %s\n' \
+        "$1" "$2" "$2" "$3" > "$1/gh"
+    chmod +x "$1/gh"
+}
+# run_remote_case <name> <origin> <gh-stdout> <gh-exit> [force-portable]:
+# sets OUT14, REMOTE14, CALLS14, SRC14 (the source clone the hint must name).
+run_remote_case() {
+    local name="$1" origin="$2" ghout="$3" ghrc="$4" portable="${5:-0}"
+    local c src bin="$WORKDIR/gh-$1"
+    rm -rf "$bin"
+    make_gh_stub "$bin" "$ghout" "$ghrc"
+    if [[ "$portable" == 1 ]]; then
+        # Make an accidental direct timeout call fail even on a host that has it.
+        printf '#!/bin/bash\nexit 127\n' > "$bin/timeout"
+        chmod +x "$bin/timeout"
+    fi
+    c="$(make_consumer_fixture "$name" yes yes)"
+    src="$WORKDIR/$name-src"
+    SRC14="$src"
+    git -C "$src" remote add origin "$origin"
+    OUT14="$(cd "$c" && PATH="$bin:$PATH" LOOM_FORCE_PORTABLE_TIMEOUT="$portable" bash "$SCRIPT" 2>&1)"
+    REMOTE14="$(read_field "$c/.loom/install-metadata.json" loom_source_remote)"
+    CALLS14="$(cat "$bin/gh.calls" 2>/dev/null || true)"
+}
+
+run_remote_case remote-moved "git@github.com:OldOrg/loom.git" "NewOrg/loom" 0
+if [[ "$REMOTE14" == "https://github.com/NewOrg/loom.git" ]]; then
+    pass "(#14222) a redirected remote is stamped with the canonical URL"
+else
+    fail "(#14222) redirected remote stamped '$REMOTE14'"
+fi
+if [[ "$CALLS14" == "api repos/OldOrg/loom --jq .full_name" ]]; then
+    pass "(#14222) the real resync makes exactly one canonical remote lookup"
+else
+    fail "(#14222) unexpected gh calls: $CALLS14"
+fi
+if [[ "$(grep -c 'origin remote is stale' <<<"$OUT14")" == 1 ]]; then
+    pass "(#14222) exactly one stale-remote warning is printed"
+else
+    fail "(#14222) expected one stale-remote warning; out=$OUT14"
+fi
+# The hint must be a command that works when pasted: `git -C <clone> remote
+# set-url ...`, with the clone the resync actually resolved (#16118 moved the
+# function into lib/source-remote.sh and made the clone path a parameter).
+if grep -qF "update the clone with: git -C \"$SRC14\" remote set-url origin https://github.com/NewOrg/loom.git" <<<"$OUT14"; then
+    pass "(#14222) the stale-remote warning's fix-it hint names the resolved clone"
+else
+    fail "(#14222) stale-remote hint does not name \"$SRC14\"; out=$OUT14"
+fi
+
+# Keep the synchronized surface and valid stamp from the real-write control,
+# but restore the previously recorded URL while the source origin still redirects.
+META14="$WORKDIR/remote-moved/.loom/install-metadata.json"
+STALE14="$WORKDIR/remote-moved-stale-metadata.json"
+BIN14="$WORKDIR/gh-remote-moved"
+sed 's|https://github.com/NewOrg/loom.git|https://github.com/OldOrg/loom.git|' "$META14" > "$STALE14"
+cp "$STALE14" "$META14"
+: > "$BIN14/gh.calls"
+OUT14_NOOP="$(cd "$WORKDIR/remote-moved" && PATH="$BIN14:$PATH" bash "$SCRIPT" 2>&1)"
+RC14_NOOP=$?
+if [[ "$RC14_NOOP" == 0 ]] && grep -qF 'nothing to re-stamp (#11680)' <<<"$OUT14_NOOP"; then
+    pass "(#14712) the stale URL fixture takes the no-op stamp path"
+else
+    fail "(#14712) expected a no-op resync (rc=$RC14_NOOP); out=$OUT14_NOOP"
+fi
+if cmp -s "$STALE14" "$META14"; then
+    pass "(#14712) a no-op leaves the stale stamp byte-identical"
+else
+    fail "(#14712) a no-op rewrote install-metadata.json"
+fi
+if [[ ! -s "$BIN14/gh.calls" ]]; then
+    pass "(#14712) a no-op skips the canonical remote lookup"
+else
+    fail "(#14712) a no-op called gh: $(cat "$BIN14/gh.calls")"
+fi
+if ! grep -qE 'origin remote is stale|Stamping the canonical URL' <<<"$OUT14_NOOP"; then
+    pass "(#14712) a no-op does not claim to stamp the canonical remote"
+else
+    fail "(#14712) a no-op claimed to stamp the canonical remote"
+fi
+
+run_remote_case remote-portable "https://github.com/OldOrg/loom.git" "NewOrg/loom" 0 1
+if [[ "$REMOTE14" == "https://github.com/NewOrg/loom.git" ]] \
+    && [[ "$CALLS14" == "api repos/OldOrg/loom --jq .full_name" ]]; then
+    pass "(#14258) portable timeout path calls gh and stamps the canonical URL"
+else
+    fail "(#14258) portable lookup: remote='$REMOTE14' calls='$CALLS14'"
+fi
+
+run_remote_case remote-portable-gh-err "https://github.com/OldOrg/loom.git" "NewOrg/loom" 1 1
+if [[ "$REMOTE14" == "https://github.com/OldOrg/loom.git" ]] \
+    && [[ "$CALLS14" == "api repos/OldOrg/loom --jq .full_name" ]] \
+    && ! grep -q 'origin remote is stale' <<<"$OUT14"; then
+    pass "(#14258) failed portable lookup keeps the origin without a warning"
+else
+    fail "(#14258) failed portable lookup: remote='$REMOTE14' calls='$CALLS14' out=$OUT14"
+fi
+
+run_remote_case remote-same "https://github.com/o/r.git" "o/r" 0
+if [[ "$REMOTE14" == "https://github.com/o/r.git" ]] && ! grep -q 'stale' <<<"$OUT14"; then
+    pass "(#14222) an unredirected remote is stamped unchanged, with no warning"
+else
+    fail "(#14222) unredirected: remote='$REMOTE14' out=$OUT14"
+fi
+
+run_remote_case remote-case "https://github.com/Foo/Bar.git" "foo/bar" 0
+if [[ "$REMOTE14" == "https://github.com/Foo/Bar.git" ]] && ! grep -q 'stale' <<<"$OUT14"; then
+    pass "(#14222) a case-only difference is not treated as a transfer"
+else
+    fail "(#14222) case-only: remote='$REMOTE14' out=$OUT14"
+fi
+
+run_remote_case remote-gh-err "https://github.com/o/r.git" "NewOrg/r" 1
+if [[ "$REMOTE14" == "https://github.com/o/r.git" ]] && ! grep -q 'stale' <<<"$OUT14"; then
+    pass "(#14222) gh exiting non-zero falls back to the normalized origin"
+else
+    fail "(#14222) gh error: remote='$REMOTE14' out=$OUT14"
+fi
+
+run_remote_case remote-gh-junk "https://github.com/o/r.git" "not a slug" 0
+if [[ "$REMOTE14" == "https://github.com/o/r.git" ]] && ! grep -q 'stale' <<<"$OUT14"; then
+    pass "(#14222) an unparseable gh answer is ignored"
+else
+    fail "(#14222) gh junk: remote='$REMOTE14' out=$OUT14"
+fi
+
+run_remote_case remote-local "/srv/some/local/path" "NewOrg/r" 0
+if [[ "$REMOTE14" == "/srv/some/local/path" && -z "$CALLS14" ]]; then
+    pass "(#14222) a local-path origin is untouched and never queries gh"
+else
+    fail "(#14222) local path: remote='$REMOTE14' calls='$CALLS14'"
+fi
+
+run_remote_case remote-other-host "git@gitea.example:o/r.git" "NewOrg/r" 0
+if [[ "$REMOTE14" == "https://gitea.example/o/r.git" && -z "$CALLS14" ]]; then
+    pass "(#14222) a non-GitHub host keeps today's behaviour and never queries gh"
+else
+    fail "(#14222) non-GitHub: remote='$REMOTE14' calls='$CALLS14'"
+fi
+
+# gh absent from PATH: build a PATH holding only the tools the script needs.
+NOGH_BIN="$WORKDIR/nogh-bin"
+mkdir -p "$NOGH_BIN"
+for t in bash git sed awk cat date dirname basename mktemp rm cp mv mkdir chmod ln ls find sort tr head tail cut grep wc cksum readlink env uname python3 jq timeout diff cmp touch tee xargs sha256sum shasum md5sum id hostname stat printf; do
+    p="$(command -v "$t" 2>/dev/null || true)"
+    [[ -n "$p" && "$p" == /* ]] && ln -sf "$p" "$NOGH_BIN/$t"
+done
+C14N="$(make_consumer_fixture remote-no-gh yes yes)"
+git -C "$WORKDIR/remote-no-gh-src" remote add origin "https://github.com/o/r.git"
+OUT14N="$(cd "$C14N" && PATH="$NOGH_BIN" "$NOGH_BIN/bash" "$SCRIPT" 2>&1)"
+if [[ "$(read_field "$C14N/.loom/install-metadata.json" loom_source_remote)" == "https://github.com/o/r.git" ]] \
+   && ! grep -q 'stale' <<<"$OUT14N"; then
+    pass "(#14222) gh absent from PATH: normalized origin stamped, no warning"
+else
+    fail "(#14222) gh absent: remote=$(read_field "$C14N/.loom/install-metadata.json" loom_source_remote) out=$OUT14N"
+fi
+
+# --- bash 3.2 static guard (operator round 2026-11-19, #7749) -----------------
+# canonicalize_source_remote lower-cases with tr because ${var,,} is a bash-4+
+# case modifier: under stock macOS /bin/bash 3.2 (#7749) it is a `bad
+# substitution` that aborts the helper and leaves loom_source_remote EMPTY even
+# when the remote is unchanged (reproduced by the operator). bash 3.2 is not
+# assumed present in CI, so — like the watchdog's #7508 bash-3.2 lexer scans —
+# this asserts the structural properties statically: no bash-4+ case modifier
+# anywhere in the script, and the canonical-vs-slug comparison really does go
+# through tr (so it cannot pass vacuously). Comment lines are stripped so the
+# scan matches executed code, not prose that names the hazard. The scans cover
+# the script AND lib/source-remote.sh, where canonicalize_source_remote has
+# lived since #16118 -- a guard that only looked at the script would silently
+# stop protecting the function it was written for.
+SOURCE_REMOTE_LIB="$HELPERS_DIR/lib/source-remote.sh"
+if grep -v '^[[:space:]]*#' "$SCRIPT" "$SOURCE_REMOTE_LIB" | grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)\}'; then
+    fail "(#14222) bash-3.2 guard: resync-installed.sh or lib/source-remote.sh uses a bash-4+ case-modifier expansion: $(grep -v '^[[:space:]]*#' "$SCRIPT" "$SOURCE_REMOTE_LIB" | grep -nE '\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)\}' | head -1)"
+else
+    pass "(#14222) bash-3.2 guard: no \${var,,}/\${var^^} case modifier anywhere in resync-installed.sh or lib/source-remote.sh"
+fi
+if [[ "$(grep -cF "tr '[:upper:]' '[:lower:]'" "$SOURCE_REMOTE_LIB")" -ge 2 ]]; then
+    pass "(#14222) bash-3.2 guard: canonicalize_source_remote lower-cases both sides via tr"
+else
+    fail "(#14222) bash-3.2 guard: expected >=2 tr '[:upper:]' '[:lower:]' lower-casings in lib/source-remote.sh, found $(grep -cF "tr '[:upper:]' '[:lower:]'" "$SOURCE_REMOTE_LIB")"
+fi
+
+# --- bash 3.2 sweep over EVERY defaults/scripts shell file (#16146, #16287) ----
+# The #14222 guard above scans resync-installed.sh only; the three live `${var,,}`
+# #16146 fixed sat in two OTHER scripts. case_modifier_hits <file> prints live
+# bash-4+ case-modifier lines (`${var,,}`, `${var^^}`, `${var,,pat}`, `${var^^pat}`,
+# `${var,}`, `${var^}`, including array-subscript forms) with their original line
+# numbers: comment lines (first non-blank char `#`) are dropped and an escaped `\$`
+# is literal text, so prose and PASS messages that only NAME the hazard are not
+# hits. The controls are built with printf so this file never carries a live
+# modifier itself.
+echo ""
+echo "Test group: no bash-4+ case-modifier expansion in any defaults/scripts/**/*.sh (#16146, #16287)"
+case_modifier_hits() {
+    grep -nE '(^|[^\\])\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^|,|\^)[^}]*\}' "$1" | grep -vE '^[0-9]+:[[:space:]]*#'
+}
+CTL_DIR="$WORKDIR/case-modifier-controls"
+mkdir -p "$CTL_DIR"
+{
+    printf 'x="${OUT%s}"\n' ',,'
+    printf 'y="${MAP[k]%s}"\n' '^^'
+    printf 'a="${OUT%s[AEIOU]}"\n' ',,'
+    printf 'b="${MAP[k]%s[aeiou]}"\n' '^^'
+    printf 'c="${role%s}"\n' ','
+    printf 'd="${role%s}"\n' '^'
+} > "$CTL_DIR/live.sh"
+{
+    printf '# prose: ${var%s} is bash 4+\n' ',,'
+    printf 'echo "escaped: \\${var%s}"\n' ',,'
+    printf 'echo "escaped: \\${var%s}"\n' '^'
+    printf '%s\n' 'echo "${x:-a,b}"' 'echo "${x%,}"' 'echo "${x#a,}"' 'echo "${x/,/ }"'
+} > "$CTL_DIR/literal.sh"
+CTL_LIVE_HITS="$(case_modifier_hits "$CTL_DIR/live.sh" | wc -l | tr -d ' ')"
+CTL_LITERAL_HITS="$(case_modifier_hits "$CTL_DIR/literal.sh" | tr '\n' ';')"
+if [[ "$CTL_LIVE_HITS" == 6 && -z "$CTL_LITERAL_HITS" ]]; then
+    pass "(#16146, #16287) sweep self-check: live \${var,,}/\${var^^}/\${var,,pat}/\${var^^pat}/\${var,}/\${var^} are hits; comments, escaped \$, and look-alikes are not"
+else
+    fail "(#16146, #16287) sweep self-check: live hits=$CTL_LIVE_HITS (want 6), non-modifier/literal hits='$CTL_LITERAL_HITS' (want none)"
+fi
+SWEEP_ROOT="$(cd "$HELPERS_DIR" && pwd -P)"
+SWEEP_SCANNED=0
+SWEEP_NAMES=" "
+SWEEP_HITS=""
+while IFS= read -r -d '' f; do
+    SWEEP_SCANNED=$((SWEEP_SCANNED + 1))
+    SWEEP_NAMES+="$(basename "$f") "
+    hits="$(case_modifier_hits "$f" | head -5 | tr '\n' ';')"
+    [[ -n "$hits" ]] && SWEEP_HITS+="${f#"$SWEEP_ROOT"/}: $hits "
+done < <(find "$SWEEP_ROOT" -type f -name '*.sh' -print0)
+if [[ "$SWEEP_SCANNED" -gt 0 && "$SWEEP_NAMES" == *" test-resync-installed-stamp.sh "* ]]; then
+    pass "(#16146) sweep enumerated $SWEEP_SCANNED shell files under defaults/scripts (tests/ included)"
+else
+    fail "(#16146) sweep enumerated $SWEEP_SCANNED shell files under defaults/scripts; expected this test file among them"
+fi
+if [[ -z "$SWEEP_HITS" ]]; then
+    pass "(#16146, #16287) bash-3.2 sweep: no live bash-4+ case modifier in any defaults/scripts/**/*.sh"
+else
+    fail "(#16146, #16287) bash-3.2 sweep: bash-4+ case-modifier expansions remain: $SWEEP_HITS"
+fi
+
+echo ""
+echo "Test group 15: no-answer forge lookup preserves tracked loom_source_remote on owner-only diff (#16127)"
+# run_tracked_remote_case <name> <tracked|__ABSENT__> <origin> <gh-stdout> <gh-exit>:
+# sets OUT15, REMOTE15, RC15, META15.
+run_tracked_remote_case() {
+    local name="$1" tracked="$2" origin="$3" ghout="$4" ghrc="$5"
+    local c src bin="$WORKDIR/gh15-$1"
+    rm -rf "$bin"
+    make_gh_stub "$bin" "$ghout" "$ghrc"
+    c="$(make_consumer_fixture "$name" yes yes)"
+    src="$WORKDIR/$name-src"
+    META15="$c/.loom/install-metadata.json"
+    if [[ "$tracked" != "__ABSENT__" ]]; then
+        printf '{\n  "loom_version": "0.19.100",\n  "loom_commit": "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee",\n  "install_date": "2020-01-01",\n  "loom_source_remote": "%s",\n  "installed_files": []\n}\n' \
+            "$tracked" > "$META15"
+        commit_all "$c" "chore: record tracked loom_source_remote"
+    fi
+    git -C "$src" remote add origin "$origin"
+    OUT15="$(cd "$c" && PATH="$bin:$PATH" bash "$SCRIPT" 2>&1)"
+    RC15=$?
+    REMOTE15="$(read_field "$META15" loom_source_remote)"
+}
+
+run_tracked_remote_case noans-owner-only "https://github.com/new/r.git" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/new/r.git" ]] \
+    && ! grep -q 'origin remote is stale' <<<"$OUT15"; then
+    pass "(#16127) gh failing preserves tracked loom_source_remote on owner-only diff"
+else
+    fail "(#16127) gh failing owner-only diff: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-junk "https://github.com/new/r.git" "https://github.com/old/r.git" "not a slug" 0
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/new/r.git" ]] \
+    && ! grep -q 'origin remote is stale' <<<"$OUT15"; then
+    pass "(#16127) unparseable gh answer preserves tracked loom_source_remote on owner-only diff"
+else
+    fail "(#16127) unparseable gh answer owner-only diff: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+C15N="$(make_consumer_fixture noans-no-gh yes yes)"
+printf '{\n  "loom_version": "0.19.100",\n  "loom_commit": "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee",\n  "install_date": "2020-01-01",\n  "loom_source_remote": "https://github.com/new/r.git",\n  "installed_files": []\n}\n' \
+    > "$C15N/.loom/install-metadata.json"
+commit_all "$C15N" "chore: record tracked loom_source_remote"
+git -C "$WORKDIR/noans-no-gh-src" remote add origin "https://github.com/old/r.git"
+OUT15N="$(cd "$C15N" && PATH="$NOGH_BIN" "$NOGH_BIN/bash" "$SCRIPT" 2>&1)"
+RC15N=$?
+REMOTE15N="$(read_field "$C15N/.loom/install-metadata.json" loom_source_remote)"
+if [[ "$RC15N" -eq 0 && "$REMOTE15N" == "https://github.com/new/r.git" ]] \
+    && ! grep -q 'origin remote is stale' <<<"$OUT15N"; then
+    pass "(#16127) gh absent from PATH preserves tracked loom_source_remote on owner-only diff"
+else
+    fail "(#16127) gh absent owner-only diff: rc=$RC15N remote='$REMOTE15N' out=$OUT15N"
+fi
+
+run_tracked_remote_case confirmed-redirect "https://github.com/old/r.git" "https://github.com/old/r.git" "new/r" 0
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/new/r.git" ]] \
+    && grep -q 'origin remote is stale' <<<"$OUT15"; then
+    pass "(#16127) confirmed canonical answer still rewrites loom_source_remote and warns"
+else
+    fail "(#16127) confirmed canonical redirect: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case confirmed-same "https://github.com/new/r.git" "https://github.com/old/r.git" "old/r" 0
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/old/r.git" ]] \
+    && ! grep -q 'origin remote is stale' <<<"$OUT15"; then
+    pass "(#16127) confirmed origin answer (fork repoint) overwrites tracked owner without warning"
+else
+    fail "(#16127) confirmed origin answer: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-diff-repo "https://github.com/new/other-repo.git" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/old/r.git" ]]; then
+    pass "(#16127) no-answer with different tracked repo name takes clone origin"
+else
+    fail "(#16127) no-answer diff repo: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-diff-host "https://gitea.example/new/r.git" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/old/r.git" ]]; then
+    pass "(#16127) no-answer with different tracked host takes clone origin"
+else
+    fail "(#16127) no-answer diff host: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-empty "" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/old/r.git" ]]; then
+    pass "(#16127) no-answer with empty tracked value takes clone origin"
+else
+    fail "(#16127) no-answer empty tracked: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-absent "__ABSENT__" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/old/r.git" ]]; then
+    pass "(#16127) no-answer with absent tracked value takes clone origin"
+else
+    fail "(#16127) no-answer absent tracked: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-ssh-case "https://github.com/NewOrg/R.git" "git@github.com:old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/NewOrg/R.git" ]]; then
+    pass "(#16127) ssh origin normalized first; uppercase tracked owner and case-insensitive repo preserved"
+else
+    fail "(#16127) ssh + uppercase tracked: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case non-github-host "https://gitea.example/new/r.git" "git@gitea.example:old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://gitea.example/old/r.git" ]]; then
+    pass "(#16127) non-github origin stays on rc 0 path and stamps clone origin"
+else
+    fail "(#16127) non-github host: rc=$RC15 remote='$REMOTE15' out=$OUT15"
+fi
+
+run_tracked_remote_case noans-userinfo "https://x-access-token:SECRET@github.com/new/r.git" "https://github.com/old/r.git" "" 1
+if [[ "$RC15" -eq 0 && "$REMOTE15" == "https://github.com/new/r.git" ]] \
+    && ! grep -q 'SECRET' "$META15"; then
+    pass "(#16127) tracked value with embedded userinfo has userinfo dropped before stamping"
+else
+    fail "(#16127) tracked userinfo: rc=$RC15 remote='$REMOTE15' meta=$(cat "$META15")"
+fi
+
+# --- #14434: a blocked run records held_back + exits 3; a clean run clears it -
+echo ""
+echo "Test group: held_back is recorded when a file is blocked, cleared by a clean run (#14434)"
+REPO_HB="$(make_dogfood_fixture repo-held-back)"
+# Land a direct local fix on the installed copy (not a resync commit) while
+# defaults/ still has the old content, so the local-divergence guard blocks it.
+printf 'A\nLOCAL-FIX-LINE\n' > "$REPO_HB/.loom/hooks/guard.sh"
+git -C "$REPO_HB" add .loom/hooks/guard.sh >/dev/null 2>&1
+git -C "$REPO_HB" commit -qm "fix(guard): direct local hotfix" >/dev/null 2>&1
+META_HB="$REPO_HB/.loom/install-metadata.json"
+(cd "$REPO_HB" && bash "$SCRIPT" >/dev/null 2>&1)
+RC_HB=$?
+if [[ $RC_HB -eq 3 ]]; then
+    pass "(#14434) a run that held a file back exits 3, distinct from 1 (errors)"
+else
+    fail "(#14434) held-back run expected exit 3 (got $RC_HB)"
+fi
+if [[ "$(read_field "$META_HB" loom_version)" == "9.9.9" ]]; then
+    pass "(#14434) the stamp still advances on a blocked run (lineage rung relies on it)"
+else
+    fail "(#14434) loom_version did not advance on a blocked run: $(read_field "$META_HB" loom_version)"
+fi
+if grep -q '"held_back"' "$META_HB" && grep -q 'hooks/guard.sh' "$META_HB"; then
+    pass "(#14434) install-metadata.json records the held-back path under held_back"
+else
+    fail "(#14434) held_back missing or incomplete: $(cat "$META_HB")"
+fi
+(cd "$REPO_HB" && bash "$SCRIPT" --force >/dev/null 2>&1)
+RC_HB=$?
+if [[ $RC_HB -eq 0 ]]; then
+    pass "(#14434) a following --force run exits 0"
+else
+    fail "(#14434) a following --force run expected exit 0 (got $RC_HB)"
+fi
+if ! grep -q '"held_back"' "$META_HB"; then
+    pass "(#14434) the --force run clears held_back"
+else
+    fail "(#14434) held_back survived a clean run: $(cat "$META_HB")"
+fi
+
+# --dry-run still exits 2 and a clean run never writes the key.
+REPO_HB2="$(make_dogfood_fixture repo-held-back-clean)"
+(cd "$REPO_HB2" && bash "$SCRIPT" >/dev/null 2>&1)
+if [[ $? -eq 0 ]] && ! grep -q '"held_back"' "$REPO_HB2/.loom/install-metadata.json"; then
+    pass "(#14434) a clean run exits 0 and writes no held_back key"
+else
+    fail "(#14434) a clean run wrote held_back or did not exit 0"
 fi
 
 # --- summary -----------------------------------------------------------------

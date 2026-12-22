@@ -1,0 +1,428 @@
+"""Resolve per-PDK routing roles, width and landing-pad floors (#5426).
+
+The router and composition API re-export these lookups.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from functools import lru_cache
+from typing import Any
+
+from . import pdk_top_metal_floors as _top_metal_floors
+from ._jsonnum import is_int
+from .decks import (
+    ExtractionDeck,
+    UnknownDeckError,
+    get_deck,
+    get_extraction_deck,
+    get_nominal_dbu,
+)
+from .gen import PDK_ROLE_LAYERS, GenError, pdk_family
+from .gen_compose_base import (
+    _VIA_DROP_SIZE_UM,
+    _VIA_LANDING_SIZE_UM,
+    GenComposeError,
+    LayerRuleError,
+)
+from .gen_plain_rules import min_rule_um_for_layer
+
+
+def resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
+    """Resolve a role using the generator's own PDK layer map.
+
+    Unknown variants, unsupported roles and roles without a layer are errors.
+    """
+    try:
+        family = pdk_family(variant)
+    except GenError as exc:
+        raise GenComposeError(str(exc)) from exc
+
+    family_roles = PDK_ROLE_LAYERS[family]
+    if layer_role not in family_roles:
+        available = ", ".join(sorted(family_roles))
+        raise GenComposeError(
+            f"routing.layer_role '{layer_role}' is not a known layer role for "
+            f"PDK family '{family}' -- available: {available}"
+        )
+    pair = family_roles[layer_role]
+    if pair is None:
+        raise GenComposeError(
+            f"routing.layer_role '{layer_role}' has no layer in PDK family "
+            f"'{family}''s curated deck -- cannot route on it"
+        )
+    return pair
+
+
+def _variant_planes(
+    deck: ExtractionDeck, variant: str | None
+) -> tuple[tuple[int, int], ...]:
+    # The GF180 family deck describes C/D; A and B have fewer routing metals.
+    limit = {"gf180mcuA": 3, "gf180mcuB": 4}.get(variant or "")
+    return deck.metals[:limit]
+
+
+def routing_planes_above(
+    deck: ExtractionDeck | None, primary: tuple[int, int] | None, variant: str | None
+) -> tuple[tuple[int, int], ...]:
+    """Available routing planes above primary, in the variant's stack order."""
+    if deck is None or primary is None or primary not in deck.metals:
+        return ()
+    return _variant_planes(deck, variant)[deck.metals.index(primary) + 1 :]
+
+
+def alternative_routing_roles(variant: str, primary_role: str) -> tuple[str, ...]:
+    """List named metal planes above then below primary, or bottom-up if off-stack."""
+    primary = resolve_route_layer(variant, primary_role)
+    family = pdk_family(variant)
+    planes = _variant_planes(get_extraction_deck(family), variant)
+    if primary in planes:
+        index = planes.index(primary)
+        planes = planes[index + 1 :] + tuple(reversed(planes[:index]))
+    roles = PDK_ROLE_LAYERS[family]
+    metal_names = [role for role in roles if re.fullmatch(r"metal\d*", role)]
+    by_plane: dict[tuple[int, int], str] = {}
+    # A device role may be the only name ordinary compose exposes for a plane.
+    for role in (*metal_names, "top_metal", *roles):
+        layer = roles.get(role)
+        if layer is not None:
+            by_plane.setdefault(layer, role)
+    return tuple(by_plane[plane] for plane in planes if plane in by_plane)
+
+
+# Native GF180 metaltop.rb selects the 9K/11K MT.1 and MT.2a rules on
+# these physical planes (see the table's own docstring). Variant A uses a
+# separate 30K rule table.
+def _is_gf180_9k_11k_top(variant: str | None, layer: tuple[int, int] | None) -> bool:
+    return (variant, layer) in _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM
+
+
+@lru_cache(maxsize=256)
+def _route_spacing_rule(
+    variant: str, layer: tuple[int, int] | None
+) -> tuple[float, str] | None:
+    if layer is not None and _is_gf180_9k_11k_top(variant, layer):
+        return (
+            _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM[(variant, layer)],
+            _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
+        )
+    return min_rule_um_for_layer(variant, layer, "space")
+
+
+def min_width_um_for_layer(
+    variant: str, layer: tuple[int, int] | None
+) -> tuple[float, str] | None:
+    return min_rule_um_for_layer(variant, layer, "width")
+
+
+def _min_area_um2_for_layer(
+    variant: str, layer: tuple[int, int] | None
+) -> tuple[float, str] | None:
+    """Resolve the tightest applicable minimum-*area* DRC rule for ``layer``
+    from the resolved PDK family's own curated deck -- the *same*
+    ``ExtractionDeck``/``DrcRule`` set ``klt drc`` judges composed geometry
+    with, never a private, hard-coded threshold (issue #2072).
+
+    Mirrors :func:`min_width_um_for_layer` above, generalised to ``"area"``
+    rules -- used by :func:`_landing_pad_floor_um` below to floor a
+    via-drop's landing-pad square against whichever metal level it actually
+    lands on. Returns ``(threshold_um2, rule_id)`` for the *largest*
+    matching plain ``"area"`` rule on ``layer`` (``other_layer`` and
+    ``derived_layer`` both unset -- this deliberately excludes a layer's
+    ``*.holes_area.*`` sibling rule, which checks the area of an *interior
+    void* of the merged region, not the polygon itself, and would never be
+    satisfied merely by drawing a bigger solid square), or ``None`` when
+    ``layer`` is ``None``, the layer has no such rule in the resolved deck,
+    or the PDK family/deck cannot be resolved at all -- an unresolvable
+    family degrades this check to a no-op, exactly like
+    :func:`min_width_um_for_layer` does.
+    """
+    if layer is None:
+        return None
+    try:
+        family = pdk_family(variant)
+        deck_rules = get_deck(family)
+        nominal_dbu_um = get_nominal_dbu(family)
+    except (GenError, UnknownDeckError):
+        return None
+    best: tuple[float, str] | None = None
+    for rule in deck_rules:
+        if (
+            rule.check == "area"
+            and rule.layer == layer
+            and rule.other_layer is None
+            and rule.derived_layer is None
+            and rule.area_min_dbu2 is not None
+        ):
+            threshold_um2 = rule.area_min_dbu2 * (nominal_dbu_um**2)
+            if best is None or threshold_um2 > best[0]:
+                best = (threshold_um2, rule.id)
+    return best
+
+
+def _min_enclosing_margin_um_for_layer(
+    variant: str,
+    layer: tuple[int, int] | None,
+    other_layer: tuple[int, int] | None,
+) -> tuple[float, str] | None:
+    """Tightest plain enclosure rule for the ordered metal/via layer pair.
+
+    Like the width/area lookups above, convert the resolved family's deck
+    threshold from its nominal dbu to um, and return ``None`` for a missing
+    rule or unresolvable family/deck. Derived-region rules do not describe
+    a plain landing-pad square and are deliberately excluded.
+    """
+    if layer is None or other_layer is None:
+        return None
+    try:
+        family = pdk_family(variant)
+        deck_rules = get_deck(family)
+        nominal_dbu_um = get_nominal_dbu(family)
+    except (GenError, UnknownDeckError):
+        return None
+    candidates = (
+        (rule.threshold_dbu * nominal_dbu_um, rule.id)
+        for rule in deck_rules
+        if rule.check == "enclosing"
+        and rule.layer == layer
+        and rule.other_layer == other_layer
+        and rule.derived_layer is None
+    )
+    return max(candidates, key=lambda entry: entry[0], default=None)
+
+
+def _top_metal_width_floor_um(
+    variant: str, layer: tuple[int, int] | None
+) -> float | None:
+    """The variant-keyed native top-metal width floor (um) on ``layer``,
+    or ``None`` when the variant has none or ``layer`` is not that
+    family's own ``top_metal`` role layer (#6612).
+
+    The single lookup the pad-size resolver composes as a ``max``: the
+    drawing-path floor :func:`_landing_pad_floor_um` (whose result
+    :func:`resolve_landing_pad_sizes` actually draws) -- one table, so the
+    pad ``compose()`` draws can never disagree with it.
+    The exact-variant dict lookup gates the (unraisable-for-these-
+    variants) family resolution, so an unknown variant still degrades to
+    ``None``, never raises.
+    """
+    width_floor_um = _top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_UM.get(variant)
+    if width_floor_um is None:
+        return None
+    if layer != PDK_ROLE_LAYERS[pdk_family(variant)]["top_metal"]:
+        return None
+    return width_floor_um
+
+
+def _top_metal_area_floor_side_um(
+    variant: str, layer: tuple[int, int] | None
+) -> float | None:
+    """The variant-keyed native top-metal area floor expressed as the
+    square side (um) it requires on ``layer``, or ``None`` when the
+    variant has none or ``layer`` is not that family's own ``top_metal``
+    role layer (#6645).
+
+    Same exact-variant dict + top-metal role check as
+    :func:`_top_metal_width_floor_um` above -- the native ``MT.4``
+    minimum *area* expressed as the side of the smallest square that
+    clears it (``sqrt``), so the pad-size resolver can compose it as a
+    plain ``max`` beside every other floor.
+    """
+    area_floor_um2 = _top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_UM2.get(variant)
+    if area_floor_um2 is None:
+        return None
+    if layer != PDK_ROLE_LAYERS[pdk_family(variant)]["top_metal"]:
+        return None
+    return math.sqrt(area_floor_um2)
+
+
+def _min_enclosing_adjacent_margin_um_for_layer(
+    variant: str,
+    layer: tuple[int, int] | None,
+    other_layer: tuple[int, int] | None,
+) -> tuple[float, str] | None:
+    """Tightest two-adjacent-edges enclosure rule for the layer pair.
+
+    Same shape as :func:`_min_enclosing_margin_um_for_layer` over the
+    ``"enclosing_adjacent"`` check family (sky130's ``via.5a``/``m2.5``
+    rules, #3316): the threshold a *centered* square pad must leave on
+    every side -- a centered square's four margins are equal, so the rule
+    fires (two adjacent edges both under it) unless the margin clears the
+    threshold outright. Used by :func:`_intermediate_landing_pad_floor_um`
+    (issue #6058) to floor a minimal-ladder intermediate pad and by
+    :func:`.gen_compose_ladder_floors._port_landing_pad_floor_um` (issue
+    #9526) to floor the mode's port-layer terminal pad; the route-layer
+    terminal pad never shrinks below the fixed baseline, so it never
+    needs it.
+    """
+    if layer is None or other_layer is None:
+        return None
+    try:
+        family = pdk_family(variant)
+        deck_rules = get_deck(family)
+        nominal_dbu_um = get_nominal_dbu(family)
+    except (GenError, UnknownDeckError):
+        return None
+    candidates = (
+        (rule.threshold_dbu * nominal_dbu_um, rule.id)
+        for rule in deck_rules
+        if rule.check == "enclosing_adjacent"
+        and rule.layer == layer
+        and rule.other_layer == other_layer
+        and rule.derived_layer is None
+    )
+    return max(candidates, key=lambda entry: entry[0], default=None)
+
+
+def _landing_pad_floor_um(
+    variant: str,
+    pad_layer: tuple[int, int],
+    via_layer: tuple[int, int],
+    via_side_um: float,
+) -> tuple[float, list[tuple[str, float]]]:
+    """The deck floor one ``(landing, via)`` landing-pad pair must clear.
+
+    Returns ``(floor_side_um, floors)``: ``floor_side_um`` is the smallest
+    pad side the resolved deck's own rules permit on this pair -- the larger
+    of the pad layer's minimum-area side (issue #2072) and via side plus
+    twice the pair's minimum enclosing-margin (issue #2074), additionally
+    raised on a 5LM gf180mcu variant's own top metal by the native-runset
+    ``MT.1`` width floor of issue #6612 and ``MT.4`` area floor of issue
+    #6645 (variant-keyed because the curated deck cannot express either) --
+    and ``floors`` is one ``(rule_id, required_side_um)`` entry per rule
+    that shapes it, so a rejection can name the binding rule rather than a
+    bare threshold. Both are empty when
+    the layer carries no such rule (or the family/deck cannot be resolved):
+    anything the caller asks for is then legal.
+
+    Issue #5803: this is the floor ``routing.landing_pad_size_um``'s
+    override is validated against -- a pad the deck forbids is an
+    application error naming the rule, not a silently grown one. The #6612
+    width floor participates in that validation: an override below
+    0.44um on gf180mcuC/D Metal5 is rejected naming ``MT.1``, exactly as
+    a below-deck-floor override on any other layer is. So does the #6645
+    area floor: an override below 0.75um on the same pair is rejected
+    naming ``MT.4`` -- the larger floor, and therefore the binding rule
+    an override there actually violates.
+    """
+    floor_side = 0.0
+    floors: list[tuple[str, float]] = []
+    area_floor = _min_area_um2_for_layer(variant, pad_layer)
+    if area_floor is not None:
+        needed = math.sqrt(area_floor[0])
+        floors.append((area_floor[1], needed))
+        floor_side = max(floor_side, needed)
+    enclosure = _min_enclosing_margin_um_for_layer(variant, pad_layer, via_layer)
+    if enclosure is not None:
+        needed = via_side_um + 2 * enclosure[0]
+        floors.append((enclosure[1], needed))
+        floor_side = max(floor_side, needed)
+    width_floor = _top_metal_width_floor_um(variant, pad_layer)
+    if width_floor is not None:
+        floors.append(
+            (_top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID, width_floor)
+        )
+        floor_side = max(floor_side, width_floor)
+    area_side = _top_metal_area_floor_side_um(variant, pad_layer)
+    if area_side is not None:
+        floors.append(
+            (_top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID, area_side)
+        )
+        floor_side = max(floor_side, area_side)
+    return floor_side, floors
+
+
+def _landing_pad_side_um_for_pair(
+    variant: str,
+    pad_layer: tuple[int, int],
+    via_layer: tuple[int, int],
+    via_side: float,
+    override_um: float | None = None,
+) -> float:
+    """Drawn side of one landing pad, before via-array growth."""
+    floor_side, floors = _landing_pad_floor_um(variant, pad_layer, via_layer, via_side)
+    if override_um is None:
+        return max(_VIA_LANDING_SIZE_UM, floor_side)
+    if override_um < floor_side - 1e-9:
+        rule_id, needed = max(floors, key=lambda f: f[1])
+        source = (
+            "native runset"
+            if rule_id
+            in (
+                _top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID,
+                _top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID,
+            )
+            else "resolved PDK deck"
+        )
+        raise LayerRuleError(
+            f"request.routing.landing_pad_size_um ({override_um:.4g}um) "
+            f"is below the {source} floor for layer {pad_layer} over "
+            f"via layer {via_layer}. '{rule_id}' requires "
+            f">= {needed:.4g}um. "
+            f"Please request at least {floor_side:.4g}um or omit "
+            "routing.landing_pad_size_um to keep the default pads"
+        )
+    return override_um
+
+
+def resolve_landing_pad_sizes(
+    routed_geometry: list[dict[str, Any]],
+    variant: str,
+    via_drop_size_um: dict[tuple[int, int], float],
+    override_um: float | None = None,
+) -> dict[tuple[tuple[int, int], tuple[int, int]], float]:
+    """Landing-pad sides keyed by ``(landing_layer, via_layer)`` (#2074).
+
+    Each side of each hop independently clears the fixed baseline, its
+    metal's area floor (#2072), the actual via side plus twice that
+    pair's enclosure margin, and -- on a 5LM gf180mcu variant's own top
+    metal -- the native ``MT.1`` width floor (#6612) and ``MT.4`` area
+    floor (#6645). Include the via in
+    the key: the same metal can enclose different cuts with different
+    margins on adjacent hops. Missing enclosure rules leave the
+    baseline/area floor unchanged.
+
+    ``override_um`` (issue #5803) is ``routing.landing_pad_size_um``: a
+    caller-set pad side replacing the fixed baseline. A pair whose deck
+    floor exceeds it is an application error naming the binding rule --
+    silently growing the pad back would defeat the override's whole purpose
+    (reconciling a generator's terminal pitch with the pad footprint),
+    exactly the #1548 silently-dropped-intent failure mode. A pair with no
+    shaping rule draws at exactly the override; the default (``None``) is
+    byte-for-byte the pre-#5803 resolution.
+
+    Resolve once per distinct pair for drawing. Route conflict checks use
+    the same floors and round the pad onto the output grid.
+    """
+    landing_pad_size_um: dict[tuple[tuple[int, int], tuple[int, int]], float] = {}
+    for route in routed_geometry:
+        for drop in route.get("via_drops", []):
+            via_layer = drop["via_layer"]
+            for pad_layer in drop.get("landing_layers", ()):
+                pair = (pad_layer, via_layer)
+                if pair in landing_pad_size_um:
+                    continue
+                via_side = via_drop_size_um.get(via_layer, _VIA_DROP_SIZE_UM)
+                landing_pad_size_um[pair] = _landing_pad_side_um_for_pair(
+                    variant, pad_layer, via_layer, via_side, override_um
+                )
+    return landing_pad_size_um
+
+
+def _port_own_layer(port: dict[str, Any]) -> tuple[int, int] | None:
+    """The ``(layer, datatype)`` a port's own reported ``layer{layer,
+    datatype}`` geometry names, or ``None`` when it is missing/malformed.
+
+    Distinct from :func:`_port_has_geometry` (which also requires
+    ``x_um``/``y_um``) -- callers of this helper already know the port has a
+    usable position and only need its physical layer, e.g. to decide whether
+    a via-drop is needed (issue #454, see :func:`_resolve_via_drop_layer`).
+    """
+    layer = port.get("layer")
+    if not isinstance(layer, dict):
+        return None
+    layer_num, datatype = layer.get("layer"), layer.get("datatype")
+    if is_int(layer_num) and is_int(datatype):
+        return (layer_num, datatype)
+    return None

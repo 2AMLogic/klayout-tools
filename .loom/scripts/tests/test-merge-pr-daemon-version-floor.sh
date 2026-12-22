@@ -291,41 +291,39 @@ echo "Testing the merge-pr floor covers every fail-closed sub-subcommand (#8967)
 # `git show <mainline commit that first carried it>:VERSION` + 1:
 #   classify-response  97609b86f (#9228, squash)          0.19.455 -> 0.19.456
 #   partial-conflict   2ab7630c5 (merge of #9246)          0.19.463 -> 0.19.464
-#   checks-failure     397f06feb (merge of #9272)          0.19.464 -> 0.19.465
 # (ci-result 0.19.763 and stale-checks 0.19.221 were fail-closed rows until
-# #12063 slice 1 deleted both gates, which LOWERED the floor to checks-failure.)
+# #12063 slice 1 deleted both gates, and checks-failure 0.19.465 until slice 2 deleted
+# the wait that called it, which LOWERED the floor to partial-conflict.)
+# required-checks (#10688) is `open`: a binary without the verb warns and leaves branch protection as
+# the guard. Its forge-read failures DO refuse, but only a binary that has the verb can report one.
 # tree-checks (#10026) is `open` BY CONSTRUCTION: _check_tree_checks only calls it when .loom/config.json
 # declares merge.treeChecks (opt-in), so no repo that has not opted in is gated on a daemon carrying it; an
 # opted-in repo on an older binary is refused (fail closed) and told to roll the host.
-# required-checks (#10688) is `open`: a binary without the verb warns and leaves branch protection as
-# the guard. Its forge-read failures DO refuse, but only a binary that has the verb can report one.
 MERGE_PR_VERB_TABLE="verdict-contradiction closed 0.19.172
 required-checks open -
 tree-checks open -
 loom-pr-guard closed 0.19.375
 classify-response closed 0.19.456
 partial-conflict closed 0.19.464
-checks-failure closed 0.19.465
-head-sync-retry open -
 hold-state open -
-zero-checks-settle open -
-check-runs-streak open -
-check-runs-rollup open -
 stacked-children open -
 retarget-children open -
 version-policy open -
+post-merge-bookkeeping open -
 partial-reset open -
 partial-comment open -
 loom-pr-override-comment open -
 closed-building open -
 worktree-contains open -
-retries-used open -
 pr-state open -
-poll-wait open -
+merge-exec open -
 merge-route open -
-revalidate-head open -
 workflow-scope open -
-post-merge-cleanup open -"
+post-merge-cleanup open -
+release-hold open -"
+# post-merge-bookkeeping (#15714) is `open`: it runs only on a host with no
+# live daemon, after the merge, and a binary without the verb changes no
+# issue and names the manual remedy.
 
 # Shared comparison, so the controls below exercise the SAME logic the real
 # assertion does rather than a paraphrase of it. `sort -V` over a here-string
@@ -360,7 +358,7 @@ CALLED_VERBS="$(grep -oE '(loom-daemon\}" |base=\()merge-pr [a-z][a-z0-9-]*' "$M
 # If the invocation idiom is ever refactored, the scan above could come back
 # empty and every assertion below would vacuously pass. Pin the three verbs
 # that are fail-closed TODAY so that refactor fails loudly instead.
-for _known in verdict-contradiction loom-pr-guard classify-response partial-conflict checks-failure; do
+for _known in verdict-contradiction loom-pr-guard classify-response partial-conflict; do
     assert_contains "$CALLED_VERBS" "$_known" \
       "the invocation scan still finds 'merge-pr $_known' in merge-pr.sh"
 done
@@ -447,9 +445,160 @@ while read -r _hint_verb; do
 done <<<"$(sed -n 's/^# daemon-verb-hint: merge-pr \([a-z][a-z0-9-]*\) >= .*/\1/p' "$FUNCS_FILE")"
 
 echo ""
+echo "Testing the hint when the daemon is NEWER than the installed scripts (#13548)…"
+
+# A consumer whose installed scripts predate the host binary: a verb they call
+# may have been deleted, so "roll/rebuild the daemon" cannot work. The hint must
+# name resync-installed.sh instead. Equal/older/unreadable keep the roll hint.
+mkdir -p "$WORKDIR/consumer/.loom"
+_fake_daemon() { # <name> <version-line>
+    cat >"$WORKDIR/$1" <<FAKE
+#!/usr/bin/env bash
+[[ "\${1:-}" == "--version" ]] && { echo "$2"; exit 0; }
+exit 2
+FAKE
+    chmod +x "$WORKDIR/$1"
+}
+_fake_daemon newer-loom-daemon "loom-daemon 0.19.1261 (commit abc1234, built 2026-11-04T00:00:00Z)"
+_fake_daemon equal-loom-daemon "loom-daemon 0.19.498 (commit abc1234)"
+printf '{"loom_version":"0.19.498"}\n' >"$WORKDIR/consumer/.loom/install-metadata.json"
+
+HINT_NEWER="$(REPO_ROOT="$WORKDIR/consumer" SCRIPT_DIR="$HELPERS_DIR" _mp_daemon_roll_hint merge-pr "$WORKDIR/newer-loom-daemon")"
+assert_contains "$HINT_NEWER" "resync-installed.sh" "newer daemon: hint names resync-installed.sh"
+assert_contains "$HINT_NEWER" "stale relative to the daemon" "newer daemon: hint says installed scripts are stale"
+assert_not_contains "$HINT_NEWER" "loom-daemon-update.sh --fetch" "newer daemon: no roll-the-daemon remedy"
+assert_not_contains "$HINT_NEWER" "cargo build" "newer daemon: no build-the-daemon remedy"
+
+HINT_OLDER="$(REPO_ROOT="$WORKDIR/consumer" SCRIPT_DIR="$HELPERS_DIR" _mp_daemon_roll_hint merge-pr "$WORKDIR/stale-loom-daemon")"
+assert_contains "$HINT_OLDER" "cli/loom-daemon-update.sh --fetch" "older daemon: existing roll hint unchanged"
+assert_not_contains "$HINT_OLDER" "resync-installed.sh" "older daemon: no resync hint"
+
+HINT_EQUAL="$(REPO_ROOT="$WORKDIR/consumer" SCRIPT_DIR="$HELPERS_DIR" _mp_daemon_roll_hint merge-pr "$WORKDIR/equal-loom-daemon")"
+assert_contains "$HINT_EQUAL" "cli/loom-daemon-update.sh --fetch" "equal versions: existing roll hint unchanged"
+
+HINT_NOMETA="$(REPO_ROOT="$WORKDIR/nonexistent" SCRIPT_DIR="$HELPERS_DIR" _mp_daemon_roll_hint merge-pr "$WORKDIR/newer-loom-daemon")"
+assert_contains "$HINT_NOMETA" "cli/loom-daemon-update.sh --fetch" "missing install-metadata.json: existing roll hint unchanged"
+printf 'not json' >"$WORKDIR/consumer/.loom/install-metadata.json"
+HINT_BADMETA="$(REPO_ROOT="$WORKDIR/consumer" SCRIPT_DIR="$HELPERS_DIR" _mp_daemon_roll_hint merge-pr "$WORKDIR/newer-loom-daemon")"
+assert_contains "$HINT_BADMETA" "cli/loom-daemon-update.sh --fetch" "unparseable install-metadata.json: existing roll hint unchanged"
+
+HINT_NEWER_SE="$(set -euo pipefail; REPO_ROOT="$WORKDIR/consumer" SCRIPT_DIR="$HELPERS_DIR"; printf '{"loom_version":"0.19.498"}' >"$WORKDIR/consumer/.loom/install-metadata.json"; _mp_daemon_roll_hint merge-pr "$WORKDIR/newer-loom-daemon")"
+assert_contains "$HINT_NEWER_SE" "resync-installed.sh" "newer-daemon hint survives set -euo pipefail"
+
+assert_contains "$(grep -F 'loom-pr-guard' "$MERGE_PR_SRC" | grep -F 'exited $rc without a recognized verdict')" "_mp_daemon_roll_hint" \
+  "loom-pr-guard's could-not-run message uses the shared hint helper"
+
+echo ""
 echo "Testing the merge.reverifyStaleChecks floor warning is gone (#12063 slice 1)…"
 assert_eq "0" "$(grep -c '_mp_warn_reverify_floor\|_MP_REVERIFY_FLOOR' "$MERGE_PR_SRC")" \
   "merge-pr.sh no longer carries the re-verify floor warning (the feature it guarded is deleted)"
+
+echo ""
+echo "Testing the post-merge reconciliation advisory…"
+_obs_fn="$(awk '/^_warn_if_daemon_lacks_merge_observation\(\) \{/{c=1} c{print} c&&/^}/{exit}' "$MERGE_PR_SRC")"
+assert_contains "$_obs_fn" "0.20.29" "the advisory names the overlap-release floor it checks"
+_obs_run() { # <version-line> [forge]
+    local bin="$WORKDIR/obs-daemon"
+    printf '#!/usr/bin/env bash\n[[ "$1" == "--version" ]] && echo "%s" && exit 0\nexit 2\n' "$1" >"$bin"; chmod +x "$bin"
+    # shellcheck disable=SC2034  # globals are read by the eval'd function
+    ( warning() { echo "WARN: $*"; }
+      info() { echo "INFO: $*"; }
+      eval "$_obs_fn"
+      FORGE_TYPE="${2:-github}" PR_NUMBER=7 REPO_NWO=o/r PR_BRANCH=feature/issue-7 SCRIPT_DIR=.loom/scripts LOOM_DAEMON_BIN="$bin"
+      _warn_if_daemon_lacks_merge_observation ) 2>&1
+}
+
+for _version in "0.20.20" "unparseable" "0.20.29" "0.21.0" "0.20.100"; do
+    _obs_out="$(_obs_run "loom-daemon $_version")"; _rc=$?
+    assert_eq "0" "$_rc" "$_version -> advisory returns success"
+    assert_eq "${_obs_out%%$'\n'*}" "$_obs_out" "$_version -> one line"
+    assert_contains "$_obs_out" "reconciliation tick" "$_version -> follow-up is asynchronous"
+    assert_contains "$_obs_out" "running loom-daemon watching this workspace" "$_version -> names the required daemon"
+    assert_contains "$_obs_out" "reconciliation enabled" "$_version -> names the required setting"
+    assert_contains "$_obs_out" "another host" "$_version -> allows a remote daemon"
+    case "$_version" in
+        0.20.20)
+            assert_contains "$_obs_out" "WARN: loom-daemon $_version predates the merge-observation pass" "old version warns"
+            assert_contains "$_obs_out" "loom-daemon-update.sh --fetch" "old version names the roll command"
+            assert_contains "$_obs_out" "reconcile-stack.sh <child-pr> feature/issue-7" "old version names the manual stack remedy"
+            ;;
+        unparseable) assert_contains "$_obs_out" "WARN: Could not read" "unreadable version warns" ;;
+        *) assert_contains "$_obs_out" "INFO: " "$_version -> informational advisory" ;;
+    esac
+done
+
+_obs_out="$(_obs_run "loom-daemon 0.20.20" gitea)"; _rc=$?
+assert_eq "0" "$_rc" "non-GitHub merge returns success"
+assert_eq "" "$_obs_out" "non-GitHub merge skips the advisory"
+assert_eq "0" "$(grep -c '^# requires-daemon: merge-pr .*merge-observation' "$MERGE_PR_SRC")" \
+  "the observation pass does not raise the fail-closed requires-daemon floor"
+
+echo ""
+echo "Testing the default cleanup gate is forge-aware (#14905)…"
+
+# Extract the REAL gate block from merge-pr.sh and run it with stubs.
+GATE_FILE="$WORKDIR/cleanup-gate.sh"
+awk '
+  /^if \[\[ "\$\{FORGE_TYPE:-github\}" != "github" \|\|/ { on = 1 }
+  on { print }
+  on && /^fi$/ { exit }
+' "$MERGE_PR_SRC" >"$GATE_FILE"
+assert_contains "$(cat "$GATE_FILE")" "_post_merge_cleanup" "the cleanup gate block was extracted from merge-pr.sh"
+
+# The sourced gate block consumes FORGE_TYPE / WORKTREE_PATH_OVERRIDE /
+# REMOVE_IGNORED / CLEANUP_WORKTREE / DAEMON_FOLLOWS_UP; shellcheck cannot
+# follow the dynamic `source "$GATE_FILE"` and sees dead assignments. A
+# directive placed before the function covers its whole body. The opt-outs
+# ($4 / $5, defaulting to merge-pr.sh's own defaults) are always assigned, so
+# an ambient value can never stand in for a flag a case did not pass.
+# $6 is DAEMON_FOLLOWS_UP (default true: a daemon is live), which
+# _post_merge_follow_up sets at the confirmed-merge choke point.
+# shellcheck disable=SC2034
+_gate_run() { # <FORGE_TYPE|-> <WORKTREE_PATH_OVERRIDE> <REMOVE_IGNORED> [CLEANUP_WORKTREE] [CLEANUP_PRIMARY_CHECKOUT] [DAEMON_FOLLOWS_UP]
+    (
+        if [[ "$1" == "-" ]]; then unset FORGE_TYPE; else FORGE_TYPE="$1"; fi
+        WORKTREE_PATH_OVERRIDE="$2"; REMOVE_IGNORED="$3"
+        CLEANUP_WORKTREE="${4:-true}"; CLEANUP_PRIMARY_CHECKOUT="${5:-true}"
+        DAEMON_FOLLOWS_UP="${6:-true}"
+        _post_merge_cleanup() { echo "INLINE-CLEANUP"; }
+        info() { echo "DAEMON-HANDLED"; }
+        # shellcheck disable=SC1090
+        source "$GATE_FILE"
+    )
+}
+assert_eq "INLINE-CLEANUP" "$(_gate_run gitea "" false)" "gitea: default cleanup stays inline (no daemon pass on that forge)"
+assert_eq "DAEMON-HANDLED" "$(_gate_run github "" false)" "github: default cleanup is left to the daemon pass"
+assert_eq "DAEMON-HANDLED" "$(_gate_run - "" false)" "unset FORGE_TYPE defaults to github"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github /tmp/x false)" "github: explicit --worktree-path still cleans inline"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" true)" "github: --remove-ignored still cleans inline"
+
+# #15258: the two opt-outs on the DEFAULT GitHub path pin CURRENT behaviour, so
+# that a later change to either arm is deliberate rather than accidental. On
+# that path WITH a daemon live the gate block reads only CLEANUP_WORKTREE and
+# never reaches _post_merge_cleanup, so neither opt-out is honoured: the
+# daemon's merge-observation pass owns cleanup (#14905) and has no channel for
+# them. --no-cleanup-worktree: CLEANUP_WORKTREE=false makes the elif false too,
+# so the gate is silent -- neither arm runs.
+assert_eq "" "$(_gate_run github "" false false true)" \
+  "github: --no-cleanup-worktree alone reaches neither arm (pins current behaviour, #15258)"
+# --no-cleanup-primary: CLEANUP_WORKTREE is still true, so the daemon-handled
+# advisory still fires; the primary opt-out itself changes nothing.
+assert_eq "DAEMON-HANDLED" "$(_gate_run github "" false true false)" \
+  "github: --no-cleanup-primary alone still prints the daemon-handled advisory (pins current behaviour, #15258)"
+
+# #15714: with no live loom-daemon on the host nothing observes the merge, so
+# the same gate runs the cleanup inline, and the two opt-outs the daemon's
+# pass cannot see are honoured again on that path (by _post_merge_cleanup).
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false - - false)" \
+  "github, no daemon: default cleanup runs inline (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false false true false)" \
+  "github, no daemon: --no-cleanup-worktree still reaches _post_merge_cleanup, which honours it (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run github "" false true false false)" \
+  "github, no daemon: --no-cleanup-primary still reaches _post_merge_cleanup, which honours it (#15714)"
+assert_eq "INLINE-CLEANUP" "$(_gate_run gitea "" false - - true)" \
+  "gitea with a daemon live: nothing changes (the merge-observation pass is GitHub-only)"
+assert_contains "$(cat "$GATE_FILE")" 'DAEMON_FOLLOWS_UP' \
+  "the cleanup gate reads the decision _post_merge_follow_up recorded (#15714)"
 
 echo ""
 echo "Testing the CI gate agrees merge-pr.sh's dependencies are declared…"

@@ -10,6 +10,7 @@ klt pdk find        [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk list        [--pdk-root <dir>] [--format text|json]
 klt pdk env         [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk check       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
 klt pdk cells       [--pdk <variant>] [--pdk-root <dir>] [--supply <volts>] [--format text|json]
 klt pdk macros      [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
 klt pdk decks       [--pdk <variant>] [--pdk-root <dir>] [--format text|json]
@@ -31,6 +32,10 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   part of its device library as unresolvable symlinks (e.g. a standalone
   `ihp-sg13cmos5l` clone missing the sibling `ihp-sg13g2` checkout its own
   xschem symbols symlink into).
+- `asap7-models` — fetch the pinned ASAP7 RVT/TT Verilog cell models into the
+  klt cache, SHA-256-check every file, and print a root usable as
+  `request.pdk.root` for gate-level `klt functional-verification` (issue
+  #8772).
 - `cells` — per standard-cell digital library, its device flavor(s) and the
   nominal supply its `.lib` timing views are characterised at.
 - `macros` — per hard-macro IP library (`libs.ref` entries named
@@ -52,12 +57,14 @@ klt pdk stackup     [--pdk <variant>] [--pdk-root <dir>] [--corner <name>] [--th
   does not carry and an external E&M/field solver requires.
 
 The command is fully headless and safe to run in CI. Every subcommand except
-`pcell-check` is pure filesystem probing (it does not load the KLayout
-database module at all); `pcell-check` is the one exception — it does load
-`klayout.db` and imports the resolved variant's own Python PyCell packages,
-the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do, in order
-to answer "does this actually import here" rather than merely inspecting
-paths on disk.
+`pcell-check` and `asap7-models` is pure filesystem probing (it does not load
+the KLayout database module at all); `pcell-check` is the one exception that
+loads `klayout.db` and imports the resolved variant's own Python PyCell
+packages, the same way `klt gen --list-pdk-pcells`/`--pdk-pcell` already do,
+in order to answer "does this actually import here" rather than merely
+inspecting paths on disk. `asap7-models` is the one subcommand that may use
+the network, and only when a pinned model is missing from the cache or no
+longer matches its digest; a cache that verifies is returned offline.
 
 ## Scope
 
@@ -194,7 +201,17 @@ tarball's pax global header (`git archive` writes it) and record it in a
 `commit`: a 40-hex string, or `null` when no valid record exists (older
 installs, tarballs without the header, other install kinds) — never guessed.
 `version` is unchanged. The fleet-bundle `.pdk-store.json` is written outside
-this repo (2AMLogic/2am); recording a commit there is out of scope here.
+this repo (2AMLogic/2am) -- read, never written, here (issue #5318): when
+`SOURCES`, `.fetched-version` and git give nothing, `version` falls back to
+`store:<version>` from that file's string `version`. Both placements are
+accepted (issue #5624): at the variant root (`<root>/<variant>/.pdk-store.json`,
+where the fleet's provisioner writes it) and one level above the real
+(symlink-resolved) variant dir (issue #5318's documented placement); the
+nearest one wins, and a present-but-unusable stamp is never skipped in favour
+of a farther one. It carries no commit; recording one is out of scope here.
+What else it records — the bundle digest and what synced the tree — is
+reported separately as `install` (see "Install provenance" under `klt pdk
+find`, issue #8007).
 
 ## PDK layouts: what resolves and what doesn't
 
@@ -238,23 +255,86 @@ directory itself, or a named subdirectory of it). When present it wins over
   `lib/<cell_library>__<corner>.lib` convention; unmapped libraries keep the
   convention. With several mapped corners, pass the corner explicitly.
 - `liberty.<cell_library>.<corner>` may also be a **list** of `.lib` files (a
-  library split into cell-group files whose headers match apart from the
-  `library (<name>)` name and comments). klt merges them
-  into one content-addressed `.lib` under `$KLT_CACHE_DIR` (default
-  `~/.cache/klt/liberty-merged`, never inside the PDK tree) and hands that single
-  path to Yosys/OpenROAD/OpenSTA. Top-level `lu_table_template` and
-  `power_lut_template` groups are unioned by name (same name with different
-  content is an error). Any other header difference (units, operating
-  conditions) or a duplicate cell name is an error; the merged header is the
-  first file's plus any templates it lacks; a one-element list equals the
-  string form.
+  library split into cell-group files). klt compares their headers field by
+  field: the `library (<name>)` name, lexical comments, and the free-text
+  `date`, `revision` and `comment` attributes are ignored; every other header
+  field must match exactly, and a difference (units, operating conditions,
+  `default_max_transition`, ...) is an error naming the conflicting field
+  and both files' values. Repeated top-level groups with the same name and
+  arguments must match in body and occurrence count, in any declaration
+  order. One exception (issue #6940): when each file
+  declares exactly one `operating_conditions` group selected by its own
+  `default_operating_conditions` and the group bodies agree, the group's
+  name alone may differ between files — the merged header keeps the first
+  listed file's spelling and default, so the input order picks the emitted
+  name. A condition *content* difference, a default pointing at another
+  name, more than one group per file, or retained cell text referencing the
+  discarded name still refuses the merge. Every differing field between the
+  first file and the offending one is reported in the same error (up to 10, then a count of
+  the rest), long group values are shown around their first difference, and
+  a group rename outside the exception above (`operating_conditions (typ)` vs
+  `operating_conditions (slow)`) is reported once as the same group under a
+  different name.
+  A differing `default_max_transition` is refused
+  with an explanation: an output pin without its own `max_transition` is
+  limited by its source library's default. The error names a cell and output
+  that inherit that limit when it finds one. To use the files together,
+  supply a single plain `.lib` that preserves each output's original
+  effective limit and set `liberty.<cell_library>.<corner>` to its
+  root-relative path (a prepared cell group can carry an explicit pin
+  `max_transition` wherever changing the shared header would otherwise
+  change that output's limit). Matching files are merged into one
+  content-addressed `.lib` under `$KLT_CACHE_DIR` (default
+  `~/.cache/klt/liberty-merged`, never inside the PDK tree), and klt hands
+  that single path to Yosys/OpenROAD/OpenSTA. A containerized
+  `openroad`/OpenSTA can only read that path if its wrapper mounts the cache
+  root (`$KLT_CACHE_DIR` itself when set, else
+  `${XDG_CACHE_HOME:-$HOME/.cache}/klt`) — the wrapper
+  `scripts/install-openroad-docker.sh` writes does (issue #5626); see
+  [`place-and-route.md`](place-and-route.md) § "Installing OpenROAD".
+  The merged header keeps the first file's definitions and adds any
+  top-level `lu_table_template` or `power_lut_template` names it lacks.
+  Same-name templates may differ in their direct numeric `index_N` values
+  when every table using that template supplies its own values for every
+  template axis. In that case the first definition is kept, including when
+  the template is unused. Different template kinds, variables, axis names,
+  or other content prevent the merge.
+  An error such as `template 't' differs across members and a table in
+  'b.lib' inherits index_2` names the file and the missing local axis.
+  Use consistent template definitions or provide the intended grid on each
+  referencing table.
+  An optional library-level voltage group is unioned by name, not compared
+  (issue #7809): when some files declare `input_voltage (NAME) { ... }` or
+  `output_voltage (NAME) { ... }` and the others declare no group of that kind
+  at all, the merged header carries the group once with its original body
+  (appended after the first file's header when the first file lacks it) and
+  the files without it are not compared against it. This is the shape of a
+  split release where a later re-released cell group dropped the two default
+  `default_VDD_VSS_input` / `default_VDD_VSS_output` groups. The two kinds are
+  decided independently. Files that each declare the kind are still compared
+  like any other header field, so a same-named group with a different body, a
+  group under a different name, or a missing sibling group refuses and names
+  the differing field. A file without the group whose cells reference its name
+  (`input_voltage : NAME;` or `output_voltage : NAME;`) also refuses, naming
+  the file and group, because the union would make that reference resolve.
+  Every other missing header field (`nom_voltage`, `default_max_transition`,
+  ...) still refuses. A duplicate cell name is also an error.
+  A one-element list equals the string form. The place-and-route timing sweep uses these corner keys in
+  descriptor order. Each list contributes one merged deck and a single report
+  entry. Select keys with `pdk.sweep_corners`, or pass `[]` to skip the sweep.
 - `views` (optional) maps `cell_library` → `{"cell_lef": path, "tech_lef":
-  {"min"|"nom"|"max": path}, "gds": path}` (every key optional) for trees that
-  do not use the open_pdks `lef/`, `techlef/`, `gds/` naming. `klt
-  place-and-route` consults it before the convention; unmapped libraries/keys
-  keep the convention. A requested interconnect corner missing from a mapped
-  `tech_lef` is an error naming the mapped corners (no fallback to `nom`).
-  CDL/SPICE views are not covered.
+  {"min"|"nom"|"max": path}, "gds": path, "verilog": [path, ...]}` (every key
+  optional) for trees that do not use the open_pdks `lef/`, `techlef/`,
+  `gds/`, `verilog/` naming. `klt place-and-route` consults the LEF/GDS keys
+  before the convention; `klt functional-verification`'s `request.pdk`
+  consults `verilog` (issue #7695): a **non-empty list** of behavioural-model
+  files, prepended to the simulation sources **verbatim, in the declared
+  order** — list a file before the files that depend on it. Unmapped
+  libraries/keys keep the convention. A requested interconnect corner missing
+  from a mapped `tech_lef` is an error naming the mapped corners (no fallback
+  to `nom`). A `verilog` value that is not a list, is empty, or names a
+  missing, absolute or root-escaping path is an error naming the file and
+  field. CDL/SPICE views are not covered.
 - Every path must be relative and stay under the root (`..`/absolute paths are
   rejected; symlinks the checkout ships are followed). A malformed descriptor,
   an escaping path, or a mapped `.lib` that does not exist is a
@@ -264,6 +344,56 @@ directory itself, or a named subdirectory of it). When present it wins over
 ship Liberty only as `.7z`; extract it in the pinned flow (or a fetch script)
 and point the descriptor at the plain `.lib`. When the mapped file is missing but
 a sibling `.7z` exists, the error says so.
+
+#### Assembling an ASAP7 root
+
+From a klayout-tools checkout, initialize the two data submodules in an
+[ASAP7 checkout](https://github.com/The-OpenROAD-Project/asap7).
+Install 7-Zip (`7zz` or `7z` on PATH) for the upstream Liberty archives.
+
+```sh
+git -C "$ASAP7" submodule update --init asap7sc7p5t_28 asap7_pdk_r1p7
+uv run python scripts/assemble-asap7-pdk-root.py --asap7 "$ASAP7" -o "$ROOT"
+uv run klt pdk find --pdk asap7 --pdk-root "$ROOT" --format json
+```
+
+Choose a new output directory. The script publishes it after checking every
+requested Liberty group and physical view. Its default selection is RVT at TT.
+For several threshold voltages and corners, append `--vt RVT LVT --corner TT SS`.
+The other supported selections are `SLVT`, `SRAM` and the fast corner `FF`.
+For each selected flavour, use the library key `asap7sc7p5t_rvt`,
+`asap7sc7p5t_lvt`, `asap7sc7p5t_slvt` or `asap7sc7p5t_sram` and the uppercase
+corner key in requests. Pass the same root to synthesis, place-and-route and STA.
+
+For gate-level simulation alone, `klt pdk asap7-models` needs no checkout:
+it fetches the five pinned RVT/TT Verilog models, checks them against the
+SHA-256 values klt ships, and prints a root with the same
+`views.asap7sc7p5t_rvt.verilog` layout this script writes (see
+[`klt pdk asap7-models`](#klt-pdk-asap7-models)).
+
+Under `libs/<library>/`, `lef/`, `techlef/`, `gds/` and `lib/` hold regular
+files. `klayout/tech/asap7.map` is the upstream APR layer map.
+`klt-pdk-sources.json` records the superproject and two submodule commits,
+SHA-256 digests of every consumed input (including the compressed archives),
+every published view and the descriptor. It records working-tree bytes, so a
+local edit remains distinguishable at the same checkout commit.
+
+The upstream SIMPLE files have a 4000 ps default maximum transition while
+the other cell groups specify 320 ps. The assembler writes an explicit
+4000 ps limit on each SIMPLE signal pin that inherited it, then sets the
+shared library default to 320 ps. Existing pin limits and timing tables are
+preserved. The sidecar counts newly explicit limits. The shared Liberty
+merger checks the remaining headers, cell names and timing-table templates.
+
+At ASAP7 commit `d24f8b857ff74cf5b21ab18a7e1b11a3954c449b`, the
+RVT SIMPLE file labelled FF declares the TT operating conditions. Selecting
+RVT/FF there produces a header mismatch and leaves the output unpublished.
+When a checkout includes the corrected `250407` RVT SIMPLE FF file, the
+assembler aligns its operating-condition name and adds the reference
+library's unused input/output voltage declarations. The corrected file and SEQ
+reuse template names for different timing tables, so its templates and their
+references receive unique names. Table contents, pin data and operating
+conditions are preserved. The sidecar records each name change.
 
 See [`../guides/pdk-family-port-checklist.md`](../guides/pdk-family-port-checklist.md)
 for the SG13G2→CMOS5L differences (metal stack, capacitors, devices,
@@ -436,6 +566,8 @@ Resolves one install/variant.
   "variant": "sky130A",
   "version": "open_pdks 0fe599b; sky130 41c0908",
   "commit": null,
+  "install": null,
+  "store_layout": "flat",
   "resolved_via": "PDK_ROOT environment variable",
   "assets": {
     "ngspice": "/usr/share/pdk/sky130A/libs.tech/ngspice",
@@ -461,12 +593,14 @@ Resolves one install/variant.
 | `version` | string \| null | Version stamp from `SOURCES`, or `null`. |
 | `commit` | string \| null | Additive (issue #3786): 40-hex upstream commit from `.fetched-commit` (written by `scripts/fetch-*.sh`), or `null`. |
 | `resolved_via` | string | Which resolution step matched (see table above). |
-| `layout` | string | Additive (issue #3782): the tree shape that matched — `open_pdks`, `asap7`, or `descriptor` (a `klt-pdk.json` was present). |
+| `layout` | string | Additive (issue #3782): the tree shape that matched — `open_pdks`, `asap7`, or `descriptor` (a `klt-pdk.json` was present). This is the *asset* layout; where the tree was placed is `store_layout`. |
+| `install` | object \| null | Additive (issue #8007): what the nearest `.pdk-store.json` records about the install — `{sha256, version, via, synced}` — or `null` when there is no usable marker evidence. See "Install provenance" below. |
+| `store_layout` | string \| null | Additive (issue #8007): the layout the tree was found in — `manager_family`, `legacy_manager` or `flat` — or `null` when it cannot be established. See "Install provenance" below. |
 | `assets` | object | Tool area → absolute directory. |
 | `broken_symlinks` | array | Dangling symlinks found under any resolved `assets` directory (issue #1406). `[]` when the install is clean. |
 | `has_pcell_library` | boolean | The variant ships at least one Python package under `libs.tech/klayout/python/` (issue #1535) — the PDK's own KLayout PCell library. See below. |
 | `pcell_shim` | string | Additive (issue #4236): `present`, `missing` or `not_required` — whether the vendored compat shim a shipped PyCell package imports (ihp-sg13g2's `pycell4klayout-api`) is on disk. `missing` means the package exists but cannot load. See below. |
-| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order. `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
+| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory itself, issues #10153 and #10161). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
 | `alternative_variants` | array | Additive (issue #3814): sorted names of the *other* variants in the chosen root when no variant was selected (no `--pdk`, no `$PDK`) and the first variant was taken as the default. `[]` when a variant was pinned or the root holds only one. See below. |
 | `compatibility` | object | Additive (issue #2759): whether the install's version identity matches the one a klt technology package declares. See "Package compatibility" below. |
 
@@ -553,6 +687,52 @@ emitted, one stderr line names both revisions, and the verb exits `6`. If
 `check` also finds dangling symlinks, the lower code `4` wins. Without the
 flag nothing changes.
 
+A third identity namespace serves object-store installs (issue #5624). An
+install provisioned from a bundle carries no `SOURCES`; its identity is the
+string `version` (an upstream commit SHA) of the nearest `.pdk-store.json` --
+accepted at the variant root or one level above the real variant dir, nearest
+wins (see "Version stamp (`version`)" above). The installed identity is
+resolved in this order: `SOURCES`, then `.fetched-version`, then the store
+stamp, so an install carrying a real `SOURCES` stamp behaves exactly as
+before. A bare hex pin against a store install names the store's commit (both
+are SHAs), so it resolves into the store namespace and matches by the same
+7+ hex prefix rule — `--expect-version <sha>` works on precisely the installs
+a fleet provisions. An explicit `open_pdks <sha>` stamp against a store
+install stays `unknown` (different namespaces, by design), and a store
+install against a lambdapdk `.fetched-version` string is compared exactly in
+the store namespace.
+
+### Asserting a bundle (`--expect-bundle-sha256`, issue #5624)
+
+`check` (not `find`) additionally accepts a content-integrity pin:
+
+```bash
+klt pdk check --pdk sky130A --expect-bundle-sha256 64-hex-digest || exit 1
+```
+
+The nearest `.pdk-store.json` records the provisioned bundle’s SHA-256 digest
+in its `sha256` field. The field must contain exactly 64 ASCII hexadecimal
+digits. Comparison with the supplied pin is case-sensitive. With the flag,
+JSON output includes a `bundle_expectation` object with the same fields as
+`version_expectation`, and text output includes a `bundle_expectation:` line.
+A match exits `0`. A mismatch or an absent, unreadable, or malformed digest
+exits `6`, with one stderr line per failed expectation. An unusable recorded
+digest yields `status: "unknown"` and `installed: null`. Both expectation
+flags may be given together. Dangling symlinks take precedence with exit `4`.
+
+**Limitation — the stamp is trusted, the tree is not rehashed.** This
+compares the install's *recorded* bundle hash, so it detects "provisioned
+from a bundle other than the one my pin names" — the mis-bundling failure
+this issue was filed over. It cannot detect in-place edits to already-
+unpacked files: an unpacked tree cannot be hashed back to its tar bytes
+reproducibly, so recorded-stamp comparison is the honest ceiling for a local
+check. It also cannot detect upstream relative symlinks that were
+*materialized* into regular files during bundling — that would need to know
+which paths upstream holds as symlinks at the declared revision, which no
+local signal provides. A faithful bundle and a symlink-materialized one are
+different bundles with different hashes, so pinning the hash of the bundle
+you verified is what makes this leg bite.
+
 ### Several installs of one variant (`ambiguous_roots`, issue #2564)
 
 A host that has followed the tooling's own migration ordinarily carries
@@ -580,9 +760,22 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 - A second install counts only when it holds the **resolved variant's own
   name**. A sibling `sky130B` next to the chosen `sky130A` is an unrelated
   PDK, not a competing build.
-- Candidate paths are de-duplicated: a `$PDK_ROOT` naming the very store
-  directory the search would have reached anyway is one install found twice,
-  not two conflicting ones.
+- Installs are identified by **their variant directory itself** (its device and
+  inode, `os.stat`), never by a path string. A `$PDK_ROOT` naming the very
+  store directory the search would have reached anyway is one install found
+  twice, not two conflicting ones — and so is a `$PDK_ROOT` naming the
+  symlink-resolved directory a PDK manager's `<root>/<variant>` link points
+  at (`<root>/<family>/versions/<rev>`), the spelling a client that resolves
+  symlinks before pinning passes
+  ([#10153](https://github.com/2AMLogic/klayout-tools/issues/10153)), or one
+  that differs from a search root only in letter case on a case-insensitive
+  filesystem such as macOS's default, where the two spellings are the same
+  directory
+  ([#10161](https://github.com/2AMLogic/klayout-tools/issues/10161)). A
+  genuinely separate install is still reported — once, under the first root
+  that reaches it, even when later roots alias it or its version stamp equals
+  the chosen install's. A copied tree is separate: identity is the
+  directory's own inode, never its contents.
 - **The remedy is to pin the root** — `--pdk-root` (or a request-level
   `models.pdk_root` for [`klt sim`](sim.md)), which disables the search
   entirely and is therefore always unambiguous. `$PDK_ROOT` narrows the
@@ -591,9 +784,20 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 
 Callers that surface this to a human render it via
 `klayout_tools.pdk.ambiguity_warning(report)` — a pure formatter returning a
-one-line warning (naming the absolute root read, every root skipped, and the
-remedy) or `None` when unambiguous. `klt sim` prints it to stderr; see
-[`sim.md`](sim.md)'s "Model library resolution".
+one-line warning (naming the root read, every root skipped, and the remedy) or
+`None` when unambiguous. A root under the user's home directory is shown as
+`~` — the form the `resolved_via` labels already use — so the line never
+names the user who ran it; a root elsewhere stays absolute
+([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)). `klt sim`
+prints it to stderr; see [`sim.md`](sim.md)'s "Model library resolution".
+
+The trailing remedy sentence defaults to `pdk.AMBIGUITY_REMEDY` ("pin the root
+explicitly (--pdk-root, or a request's models.pdk_root)…"). A caller whose
+backend refuses those pins passes its own with the keyword-only
+`remedy=` argument
+([#5449](https://github.com/2AMLogic/klayout-tools/issues/5449)); the
+chosen/skipped-root half of the line is identical either way. `klt sim
+--backend batch` is the only caller that does so today.
 
 ### Silent default among several variants (`alternative_variants`, issue #3814)
 
@@ -612,6 +816,54 @@ prints a one-line warning to stderr (rendered by
 is non-empty; the exit code stays `0`. The remedy is to set `$PDK` or pass
 `--pdk`.
 
+### Install provenance (`install`, `store_layout`, issue #8007)
+
+Two additive fields on `klt pdk find` — and on `provenance.pdk`, see
+[`docs/json-contract.md`](../json-contract.md) — say what placed a resolved
+tree and where it sits. Both are read from the tree, never inferred: `~/.ciel`
+is a search root, not evidence that a version manager ran there, and a tool
+found on `PATH` says nothing about what placed a tree.
+
+- `install` is what the nearest `.pdk-store.json` records:
+  `{sha256, version, via, synced}`. The marker is looked for at the variant
+  root first and then one level above the real (symlink-resolved) variant
+  directory, and only the nearer one is read: a present-but-unusable marker is
+  not skipped in favour of a farther one. `sha256` is the recorded bundle
+  digest (exactly 64 hex digits, case preserved) and `version` the marker's
+  own version string; the top-level `version` is unchanged and a present
+  `SOURCES` file still supplies it. A fact the marker does not carry as a
+  non-empty string is `null`. `install` itself is `null` when there is no
+  usable evidence — no marker, or one that is unreadable, oversized,
+  malformed, not an object, or names none of the four — so an install without
+  a marker reports its placing tool as unknown rather than implying one.
+- `store_layout` is the layout the tree was found in. It follows an enabled
+  symlink and measures the resolved tree from the first of the conventional
+  stores (`~/.ciel`, `~/.volare`) and the searched root that holds it in a
+  version-manager shape:
+
+  | Value | Shape |
+  | ----- | ----- |
+  | `manager_family` | `<root>/<manager>/<family>/versions/<commit>/<variant>` |
+  | `legacy_manager` | `<root>/<family>/versions/<commit>/<variant>` |
+  | `flat` | no version-manager shape: the root itself, a real `root/<variant>` directory, or a link to a plain directory |
+
+  A store is asked before the searched root because that is where a manager's
+  layout is defined: `$PDK_ROOT` often holds only the enabled links, or sits
+  inside the store. If the tree sits in a `versions/<commit>/` directory and
+  neither root identifies the manager layout, the value is `null`. This can
+  happen when the search starts at a custom store's revision directory.
+
+`resolved_via` (JSON) / `source` (`provenance.pdk`) stays the search step and
+`layout` the asset layout; neither changes. Text output prints a
+`store_layout:` line and an `install:` block after `resolved_via:` —
+`install: none (no usable .pdk-store.json: placing tool unknown)` without
+evidence — with `null` facts and an unknown layout shown as `-`.
+
+For `klt sim --backend batch` the worker reports its own evidence in
+`environment.remote.worker_environment.pdk` (see
+[`sim.md`](sim.md) "Worker-observed environment"), so two hosts at one
+revision can show their respective recorded bundles.
+
 ### PCell libraries (`has_pcell_library`, issue #1535)
 
 `has_pcell_library` is `true` when the resolved variant ships at least one
@@ -625,7 +877,7 @@ gf180mcuD, which ships no `python/` at all, is `false`.
 It reports only that a *package is present on disk*, never that it can be
 imported here — a PDK's PyCell package routinely needs a third-party module
 klt has no dependency on (sky130A's `cells` needs `gdsfactory`; ihp-sg13g2's
-chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell)
+chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell)
 to find out which packages actually load and what cells/parameters they
 expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 
@@ -811,6 +1063,166 @@ $ echo $?
 `--format json` emits the exact same payload `find` does (`check` adds no new
 fields — it only changes the exit-code contract). A clean install prints
 `broken_symlinks: none` in text form and exits `0`.
+
+## `klt pdk osdi`
+
+Verify the ngspice OSDI libraries declared by the resolved install's
+`libs.tech/ngspice/.spiceinit`. The verifier reads its static `osdi` and
+`pre_osdi` lines in declaration order. It resolves `$PDK_ROOT/$PDK` against
+the variant selected by `klt pdk find`, including a flat install. It hashes
+each declared file, so a deleted model remains visible. A PDK without OSDI
+requirements returns an empty set. An SG13G2 install needs a readable setup
+with declarations.
+
+```sh
+klt pdk osdi --pdk ihp-sg13g2 --format json
+klt pdk osdi --pdk ihp-sg13g2 --expect sim/osdi-pins.json --load-probe --format json
+```
+
+The following fields describe the host running this command:
+
+| Field | Meaning |
+|---|---|
+| `identity.variant` | Resolved PDK variant. |
+| `identity.models[]` | One row per declared library with `name`, portable `path` and `scope`, `present`, and the SHA-256 hex digest of its bytes. External files have `path: null`; missing files have `present: false` and `sha256: null`. |
+| `expectation` | With `--expect`, differences in `missing_from_pins`, `extra_pins`, and `digest_mismatches`. All three arrays are empty on a match. Otherwise this field is null when no pins were requested. |
+| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256`, and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
+
+Digest-only verification works without ngspice. The optional probe starts
+ngspice with `-n -b` in a fresh directory and home. It compares each
+one-model `pre_osdi` and `devhelp` run against a no-model baseline.
+A zero simulator exit with a loader error or no newly registered device
+fails verification.
+
+**Migrate a chip preflight.** Keep `build-osdi.sh` as the explicit build
+recipe. Once the chip's pinned KLT includes this command, replace its
+`build-osdi.sh --check` invocation with the second command above and
+capture the resulting `identity` block. A prebuilt install needs no build
+manifest. To create a pin file, review a trusted installation's digests and
+export the complete basename-to-digest map:
+
+```sh
+klt pdk osdi --pdk ihp-sg13g2 --format json > approved-models.json
+jq '.identity.models | map({(.name): .sha256}) | add // {}' approved-models.json > sim/osdi-pins.json
+```
+
+Compare pins for the target platform since compiled model bytes can differ.
+A successful check exits 0. Failures exit nonzero and place a JSON error on
+stderr. `osdi_model_missing` retains the incomplete identity,
+`osdi_pin_mismatch` includes the differing names, and `osdi_load_failed`
+includes per-model probe results. `osdi_setup_unreadable`,
+`osdi_model_unreadable`, and `osdi_invalid_expectation` identify unreadable
+declarations, unreadable model bytes and malformed pins respectively.
+For evidence from the host that actually ran a simulation, see
+[simulation OSDI provenance](sim.md#local-osdi-preflight-and-runner-evidence).
+
+## `klt pdk asap7-models`
+
+Fetch the pinned ASAP7 RVT/TT behavioural Verilog cell models and print a
+descriptor root for gate-level simulation (issue #8772). The five models
+(`AO`, `INVBUF`, `OA`, `SEQ`, `SIMPLE`) are downloaded from the standard-cell
+repository revision klt pins, every file is checked against the SHA-256 klt
+ships for it, and a root is published only when all five match.
+
+```sh
+klt pdk asap7-models [--cache-dir <dir>] [--from <url>] [--format text|json]
+```
+
+The root lands under the klt cache root — `$KLT_CACHE_DIR` when set, else
+`${XDG_CACHE_HOME:-~/.cache}/klt` — at
+`pdk-models/asap7sc7p5t_rvt-tt-<standard-cell commit[:12]>`:
+
+```
+<root>/
+  klt-pdk.json             # views.asap7sc7p5t_rvt.verilog, in compile order
+  klt-pdk-sources.json     # pinned revisions, input and output digests
+  libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_{AO,INVBUF,OA,SEQ,SIMPLE}_RVT_TT_*.v
+```
+
+That is the `views.asap7sc7p5t_rvt.verilog` layout and order
+[the ASAP7 assembler](#assembling-an-asap7-root) publishes, without its
+Liberty and physical views: this root is the simulation models only. Unlike
+the assembler, which records whatever bytes an initialized checkout holds,
+this command checks the bytes against a pin. `klt functional-verification`
+consumes the root through the unchanged
+[`request.pdk` descriptor route](functional-verification.md#gate-level-cell-models-requestpdk):
+
+```json
+{"variant": "asap7", "root": "<root>", "cell_library": "asap7sc7p5t_rvt"}
+```
+
+```json
+{
+  "schema_version": 1,
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "variant": "asap7",
+  "cell_library": "asap7sc7p5t_rvt",
+  "revision": "f970bd3c3292b79ae4d022a3ec80533534614066",
+  "asap7_commit": "d24f8b857ff74cf5b21ab18a7e1b11a3954c449b",
+  "cached": 4,
+  "fetched": 1,
+  "models": [
+    {
+      "path": "libs/asap7sc7p5t_rvt/verilog/asap7sc7p5t_AO_RVT_TT_201020.v",
+      "sha256": "fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515",
+      "status": "cached"
+    },
+    "… four more rows …"
+  ],
+  "pdk": {
+    "variant": "asap7",
+    "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+    "cell_library": "asap7sc7p5t_rvt"
+  }
+}
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `root` | string | Absolute path of the published root — the `request.pdk.root` value. |
+| `variant` | string | The descriptor's `variant`: `asap7`. |
+| `cell_library` | string | The one library the descriptor maps: `asap7sc7p5t_rvt`. |
+| `revision` | string | The pinned standard-cell repository commit the models are fetched from. |
+| `asap7_commit` | string | The ASAP7 superproject commit that selects `revision` — where the pin was derived from, not something this command checks. |
+| `cached` | integer | Models taken from the existing root because their bytes still matched. |
+| `fetched` | integer | Models downloaded this run and matched. |
+| `models` | array | The five models in compile order. `path` is root-relative, exactly as `klt-pdk.json` lists it; `sha256` is the pin the bytes were checked against; `status` is `cached` or `fetched`. |
+| `pdk` | object | The `request.pdk` block to paste into a request: `{variant, root, cell_library}`. |
+
+**Bytes are checked on acquisition and on every reuse.** Each run re-hashes
+the five cached models, the descriptor (`klt-pdk.json`), and the provenance
+sidecar (`klt-pdk-sources.json`). When several processes share an empty
+cache, one process downloads and publishes the models. The others reuse that root.
+The command fetches any missing or changed model again and stages the
+complete set beside the root. It publishes the root after every file
+matches its pin. A verified root can be reused offline. If a model cannot
+be restored, the command exits `1` and names the file in `error.file`.
+
+| `error.code` | Meaning |
+| --- | --- |
+| `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
+| `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
+| `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |
+
+`--from` fetches `<url>/<model file>` from a mirror, or from a local
+`file://` directory holding the `Verilog/` files, instead of the pinned
+upstream. The expected digests never change with it: a mirror serving other
+bytes is rejected exactly as a corrupted cache is. `--cache-dir` publishes
+somewhere other than the klt cache root. Both are exposed for tests and
+air-gapped mirrors; a consumer needs neither.
+
+The pins — the five names, their digests, and the revisions they were taken
+at — live in `src/klayout_tools/pdk_asap7_models.py` and ship inside the
+installed package, so a consumer's recorded klt version identifies the pin:
+
+| File under `Verilog/`, in compile order | SHA-256 |
+| --- | --- |
+| `asap7sc7p5t_AO_RVT_TT_201020.v` | `fdaceb42503410b3d329b54443c4957bc4a6cafb2f84743c53a10c2055e87515` |
+| `asap7sc7p5t_INVBUF_RVT_TT_201020.v` | `8804a647af1e2161c13fffcaef9ec50786494534872ec50adaae593967a3b459` |
+| `asap7sc7p5t_OA_RVT_TT_201020.v` | `d98d028cdc47061912c4dffe12af420b65d3ce3f89f728c5a03d9819967b77b4` |
+| `asap7sc7p5t_SEQ_RVT_TT_220101.v` | `6e63ff4b5587097a76bf395c6f2383035368d5c8d95dbf551ba324d3a9537fde` |
+| `asap7sc7p5t_SIMPLE_RVT_TT_201020.v` | `849946d9b648ef58f39a97027de5e7f24051f6ef4fded598dec861e3257ea4b6` |
 
 ## `klt pdk cells`
 
@@ -1098,12 +1510,18 @@ library's) to extract from the way `klt pdk cells` extracts from
 ## `klt pdk decks`
 
 Lists the KLayout DRC deck files a variant ships under
-`libs.tech/klayout/drc/` (or the flat-install `tech/drc/`) and the `-rd`
-globals each one consumes. `klt drc --engine klayout --pdk <variant>` runs
-exactly one of them (`is_default`); the siblings (for sky130A,
-`sky130A_mr.drc`, the "maximal rules" runset) are otherwise invisible, and a
-sibling passed via `--deck-file` without the globals it gates on silently
-runs zero rules (`coverage_unknown`, issue #1302).
+`libs.tech/klayout/drc/` (or the flat-install `tech/drc/`), and the LVS
+runsets under `libs.tech/klayout/lvs/` (or `tech/lvs/`), with the `-rd`
+globals each one consumes. `is_default` marks the DRC deck
+`klt drc --engine klayout --pdk <variant>` runs for a zero-option run (no
+`--deck-var`); the siblings (for sky130A, `sky130A_mr.drc`, the "maximal
+rules" runset) are otherwise invisible. One opt-in selects one for an
+individual run: `klt drc --deck-var feol=true` on sky130A runs
+`sky130A_mr.drc` with `beol`/`offgrid` defaulted on (issue #9294, see
+[`drc.md`](drc.md#pinning-the-klayout-application)). `is_default` stays on
+`sky130A.lydrc` for that run, because it names the zero-option deck, not the
+deck every run uses. A sibling passed via `--deck-file` without the globals it
+gates on silently runs zero rules (`coverage_unknown`, issue #1302).
 
 ```
 $ klt pdk decks --pdk sky130A
@@ -1137,21 +1555,40 @@ sky130A_mr.drc   drc             beol, feol, floating_met, offgrid, seal*, sram_
 }
 ```
 
-- `kind` — `lydrc` (`*.lydrc`), `drc` (`*.drc`), or `helper` (`*.rb.drc`,
+- `kind` — `lydrc` (`*.lydrc`), `drc` (`*.drc`), `helper` (`*.rb.drc`,
   Ruby helper scripts that merely carry the `.drc` extension; listed but not
-  scanned, `globals: []`). Other files in the directory (e.g. Python drivers)
-  are not listed.
+  scanned, `globals: []`), or `lvs` (`*.lvs`, the directly-runnable LVS
+  runset). Other files in the directories (Python drivers, `*.lylvs`
+  wrappers, `rule_decks/` fragments) are not listed.
+- **LVS entries.** `decks[]` lists the DRC entries first, then one `kind:
+  "lvs"` entry per runset; `is_default` on an LVS entry marks the runset
+  `klt lvs --engine klayout-runset --pdk <variant>` runs, and is independent of
+  the DRC `is_default` (a variant can have an LVS default and no DRC one).
+  Exactly one entry carries it: it is the path the resolver returns, so an
+  alias symlink to that runset is listed but not flagged. A
+  caller that only wants DRC decks must filter on `kind`. `schema_version`
+  stays `1`: no existing field changed, and `kind` gained one member. LVS
+  globals are verdict-affecting (an unset `simplify`/`combine`/
+  `implicit_connect` yields a well-formed but wrong `mismatch`), so read the
+  defaults. The variables `klt lvs --engine klayout-runset` sets itself
+  (`input`, `schematic`, `report`, `top`, `topcell`) are not listed.
 - `globals` — name-sorted. `$input`, `$report` (supplied by `klt`) and
   `$top_cell` (read under `if $input`) are never listed, nor are Ruby's own
   globals. A global assigned under `if not defined? $x`, `... unless defined?
-  $x` or `||=` is `required_by_caller: false` with its literal `default`;
-  any other `$name` mentioned outside a comment is `required_by_caller: true`.
-  Literal `require`/`load` includes are followed.
+  $x` or `||=` is `required_by_caller: false` with its literal `default`; any
+  other `$name` mentioned outside a comment is `required_by_caller: true`.
+  **LVS entries only** also detect a global read through a deck-level
+  `<helper>?($x)` / `<helper>?($x, default: V)` call (default `false` / `V`;
+  a receiver-qualified call such as `File.exist?($f)` is not a helper) or as
+  `CONST = $x || '<literal>'`, matched on the code before any trailing `#`
+  comment. DRC entries keep reporting those globals as required. Literal
+  `require`/`load` includes are followed.
 - **This is a heuristic line scan, not a Ruby parser.** A missing entry is not
   proof a deck ignores a variable, and a defaulted global (e.g. `feol`
   defaulting to `"false"`) can still silently disable whole rule groups —
   read the defaults, not just the `required_by_caller` flag.
-- A variant with no `drc/` directory is a successful empty `decks` list.
+- A variant with neither a `drc/` nor an `lvs/` directory is a successful empty
+  `decks` list.
   Library: `klayout_tools.pdk.drc_decks(variant, root)`.
 
 ## `klt pdk corners`
@@ -1169,6 +1606,7 @@ directly, for every corner the resolved variant ships at once.
 ```
 $ klt pdk corners --pdk gf180mcuD
 pdk: gf180mcuD
+status: ok
 model_lib: /usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice
 
 corner    complete  families
@@ -1185,6 +1623,7 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
   "schema_version": 1,
   "pdk": "gf180mcuD",
   "root": "/usr/share/pdk",
+  "status": "ok",
   "resolved_via": "curated family-prefix grouping (mos/bjt/diode/resistor/mim_cap/mos_cap) + live scan of sm141064.ngspice",
   "model_lib": "/usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice",
   "corner_names": ["typical", "ff", "ss", "fs", "sf"],
@@ -1195,8 +1634,8 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
         { "family": "mos", "section": "ss", "skew": "skewed",
           "devices": [
             { "flavour": "03v3", "section": "ss", "skew": "skewed" },
-            { "flavour": "06v0", "section": "ss", "skew": "typical" },
-            { "flavour": "06v0_nvt", "section": "ss", "skew": "typical" }
+            { "flavour": "06v0", "section": "ss", "skew": "param" },
+            { "flavour": "06v0_nvt", "section": "ss", "skew": "param" }
           ] },
         { "family": "bjt", "section": "bjt_ss", "skew": "param" },
         { "family": "diode", "section": "diode_ss", "skew": "param" },
@@ -1229,25 +1668,45 @@ sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`). |
 | `pdk` | string | Resolved variant name (same resolution as `find`/`cells`/`macros`). |
 | `root` | string | Absolute install root. |
-| `resolved_via` | string | How the corner/family grouping was obtained — see "Design choice" below. Always explains an empty `corners` list too (unsupported PDK family, no `ngspice` asset, or the expected model deck filename is missing). |
-| `model_lib` | string \| null | Absolute path to the golden model deck the corners were scanned from, or `null` when nothing resolved. |
+| `status` | `"ok"` \| `"unsupported"` \| `"no_model_deck"` | Which kind of answer this is — see "[`status`: telling the empty answers apart](#status-telling-the-empty-answers-apart)" below. Additive (issue #10180); the exit status is `0` for all three. |
+| `resolved_via` | string | How the corner/family grouping was obtained — see "Design choice" below. Always explains an empty `corners` list too, in prose (unsupported PDK family, no `ngspice` asset, or the expected model deck filename is missing); `status` is the machine-readable form. |
+| `model_lib` | string \| null | Absolute path to the golden model deck the corners were scanned from. `null` when nothing resolved, and for `ihp-sg13g2`, which keeps one deck per device family — each section entry names its own (`corners[].sections[].model_lib`). |
 | `corner_names` | array of string | The available top-level corner names, in the order they were scanned. |
 | `corners` | array | One entry per corner (see below). |
 | `corners[].corner` | string | The corner name. |
-| `corners[].sections` | array of `{family, section, skew}` | One entry per curated device family for this PDK — see "Which families are curated" below. Deliberately kept structurally consistent with `docs/design/pdk-device-corner-metadata-spike.md` section 2.2's proposed `{family, section}` shape; `skew` is an additive field. |
-| `corners[].sections[].family` | string | The curated device-family token (`mos`, `bjt`, `diode`, `resistor`, `mim_cap`, `mos_cap` for gf180mcu; `mos`, `resistor_cap` for sky130 — see below). |
-| `corners[].sections[].section` | string \| null | The section name this family actually resolves to for this corner, or `null` when the PDK ships no section for this family at this corner at all (unlisted). |
-| `corners[].sections[].skew` | `"typical"` \| `"skewed"` \| `"param"` \| null | `"skewed"` — the section differs from the family's typical section by which underlying model it includes. `"param"` — the section includes the *same* underlying model as typical, but overrides it with different `.param` values. `"typical"` — the section is the typical section itself, or (at a non-typical corner) resolves right back to an unchanged copy of it. `null` alongside `section: null`. |
+| `corners[].sections` | array of `{family, section, skew}` | One entry per curated device family for this PDK — see "Which families are curated" below. Deliberately kept structurally consistent with `docs/design/pdk-device-corner-metadata-spike.md` section 2.2's proposed `{family, section}` shape; `skew` is an additive field, and so is `model_lib` on `ihp-sg13g2`. |
+| `corners[].sections[].family` | string | The curated device-family token (`mos`, `bjt`, `diode`, `resistor`, `mim_cap`, `mos_cap` for gf180mcu; `mos`, `resistor_cap` for sky130; `mos_lv`, `mos_hv`, `resistor`, `mim_cap`, `bjt`, `diode` for sg13g2 — see below). |
+| `corners[].sections[].section` | string \| null | The section name this family actually resolves to for this corner, or `null` when the PDK ships no section for this family at this corner at all (unlisted) — on sg13g2, when the family's own deck does not declare this corner's name, so selecting it binds nothing for the family. |
+| `corners[].sections[].skew` | `"typical"` \| `"skewed"` \| `"param"` \| null | `"skewed"` — the section differs from the family's typical section by which underlying model it includes. `"param"` — the section includes the *same* underlying model as typical, but overrides it with different `.param` values. `"typical"` — the section is the typical section itself, or (at a non-typical corner) resolves right back to an unchanged copy of it. `null` alongside `section: null`; on sg13g2 also for a named section whose deck has no typical section to compare it with. |
+| `corners[].sections[].model_lib` | string \| null | **`ihp-sg13g2` only** (issue #10180). Absolute path to the installed corner deck this family's sections are read from — the file to name in `.lib '<model_lib>' <section>`. Present on every entry, including one with `section: null` (the deck to pick this family's section from); `null` when the install lacks that family's deck. Absent for gf180mcu and sky130, whose single deck is the top-level `model_lib`. |
 | `corners[].family_count` | integer | `len(sections)`. |
-| `corners[].complete` | boolean | **The acceptance-critical field.** `false` when, at a non-typical corner, one or more families are either unlisted (`section: null`) or present but never actually moved off typical (`skew: "typical"`) — both are the same silent-typical bug, one by omission and one by an unmoved section. `true` at the typical corner requires only that every family have a section (every family reporting `"typical"` there is correct, not a gap). |
+| `corners[].complete` | boolean | **The acceptance-critical field.** `false` when, at a non-typical corner, one or more families are either unlisted (`section: null`) or present but never actually moved off typical (`skew: "typical"`) — both are the same silent-typical bug, one by omission and one by an unmoved section. A section that could not be classified (`skew: null`) has not been shown to move, so it is `false` too. `true` at the typical corner requires only that every family have a section (every family reporting `"typical"` there is correct, not a gap). |
+
+### `status`: telling the empty answers apart
+
+An empty `corners` list exits `0` whatever the reason, so a caller that
+checks only the exit status cannot tell "this PDK declares no corners" from
+"this command cannot answer for this PDK" (issue #10180). `status` says
+which, and is present on every report:
+
+| `status` | Meaning | `corners` |
+| -------- | ------- | --------- |
+| `"ok"` | The PDK family has a supported grouping and its installed model deck was scanned. | What the deck declares. `[]` only when the deck declares no corner section at all — a real answer about the install. |
+| `"unsupported"` | The variant resolved, but its PDK family has no supported corner grouping (see "Which families are curated"). | Always `[]`, and **not** an answer about the PDK: read its model libraries directly. |
+| `"no_model_deck"` | The family is supported, but the install has no `ngspice` asset directory or none of the expected model decks, so there was nothing to scan. | Always `[]`; the install is incomplete for simulation. |
+
+`resolved_via` gives the same reason in prose (which family, which deck
+filename was expected, and where).
 
 ### Which families are curated
 
-`klt pdk corners` recognises two PDK families by variant-name prefix
-(`sky130A` → `sky130`, `gf180mcuC` → `gf180mcu`) and returns an **empty**
-`corners`/`corner_names` result (not an error — `resolved_via` explains why)
-for anything else, or for a recognised family whose variant ships no
-`ngspice` asset directory or no golden model deck at the expected filename:
+`klt pdk corners` recognises three PDK families by variant name
+(`sky130A` → `sky130`, `gf180mcuC` → `gf180mcu`, `ihp-sg13g2` → `sg13g2`)
+and returns an **empty** `corners`/`corner_names` result (not an error —
+`status` says which kind and `resolved_via` explains why) for anything else
+(`status: "unsupported"`), or for a recognised family whose variant ships no
+`ngspice` asset directory or no model deck at the expected filename
+(`status: "no_model_deck"`):
 
 - **gf180mcu** (`sm141064.ngspice`) — six families, matching
   `docs/design/pdk-device-corner-metadata-spike.md` section 2.1's
@@ -1267,6 +1726,72 @@ for anything else, or for a recognised family whose variant ships no
   cross-product (`sf_ll`, ...), mismatch (`*_mm`), and Monte-Carlo (`mc`)
   variants — a block using neither the `corners/` nor `r+c/` include
   convention (`mc`) reports both families as `section: null`.
+- **sg13g2** (`ihp-sg13g2`; `libs.tech/ngspice/models/corner*.lib`) — six
+  families, each with a corner deck of its own: `mos_lv` (`cornerMOSlv.lib`),
+  `mos_hv` (`cornerMOShv.lib`, which also carries the HV varicap),
+  `resistor` (`cornerRES.lib`), `mim_cap` (`cornerCAP.lib`), `bjt`
+  (`cornerHBT.lib`) and `diode` (`cornerDIO.lib`). See the next section for
+  how a corner reads when the decks are separate.
+
+### One corner deck per device family (`ihp-sg13g2`)
+
+sky130 and gf180mcu put every family's sections in one deck. IHP-Open-PDK's
+SG13G2 does not: a section name only means something together with the deck
+it is read from. Both MOS decks declare `mos_ss`; `cornerRES.lib` declares
+`res_bcs`/`res_wcs` and no `mos_*` section at all. So here a **corner is one
+section name**, and `corner_names` lists every distinct name the installed
+decks declare, in deck order — family-specific names such as `res_bcs`
+included. Each corner's `sections` list shows which families that name binds
+and which it leaves unselected:
+
+```json
+{
+  "corner": "mos_ss",
+  "sections": [
+    { "family": "mos_lv", "section": "mos_ss", "skew": "param",
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerMOSlv.lib" },
+    { "family": "mos_hv", "section": "mos_ss", "skew": "param",
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerMOShv.lib" },
+    { "family": "resistor", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerRES.lib" },
+    { "family": "mim_cap", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerCAP.lib" },
+    { "family": "bjt", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerHBT.lib" },
+    { "family": "diode", "section": null, "skew": null,
+      "model_lib": "/pdks/ihp-sg13g2/libs.tech/ngspice/models/cornerDIO.lib" }
+  ],
+  "family_count": 6,
+  "complete": false
+}
+```
+
+Reading it:
+
+- **Bound, moved off typical** — `mos_lv` and `mos_hv` (`skew: "param"`).
+  The two are selected separately, one `.lib '<model_lib>' mos_ss` each.
+- **Bound to the typical model** — `skew: "typical"`: what `mos_lv` and
+  `mos_hv` report at `mos_tt`, and what a non-typical name reports if its
+  section restates the typical one.
+- **No section selected** — `section: null`: `mos_ss` supplies no resistor,
+  capacitor, HBT or diode binding. `model_lib` still names the deck to pick
+  that family's section from (`res_typ`, `res_bcs`, `res_wcs`, ...).
+
+On IHP-Open-PDK v0.3.0 no section name is declared by all six decks, so every
+corner reports `complete: false`, the typical ones included: a full process
+corner is always composed from one section per deck, and `complete` says no
+single name does it for you. Which `res_*`/`cap_*`/`hbt_*` section belongs
+with `mos_ss` is a design decision the decks do not state, so `klt pdk
+corners` does not pair them.
+
+`<section>_mismatch` and `<section>_stat` are model variants of a corner
+(per-instance mismatch, global process statistics), not other corners. Each
+is compared with the same variant of the family's typical section —
+`mos_ss_mismatch` with `mos_tt_mismatch` — so `mos_tt_mismatch` reports
+`"typical"` rather than `"skewed"` for having swapped in the mismatch model.
+The typical section per family (`mos_tt`, `res_typ`, `cap_typ`, `hbt_typ`,
+`dio_tt`), the deck filenames and those two suffixes are the curated part,
+checked against v0.3.0; every other name is read from the install.
 
 ### Design choice: curated grouping + live scan (issue #538)
 
@@ -1276,7 +1801,8 @@ convention a shipped file does not state as data, and recommends owning that
 grouping in a curated, per-release table rather than guessing it from a
 naming pattern at call time. `klt pdk corners` follows that recommendation
 for the grouping — see `_GF180MCU_FAMILY_PREFIXES` /
-`_SKY130_INCLUDE_FAMILIES` in `src/klayout_tools/pdk.py` — but does not
+`_SKY130_INCLUDE_FAMILIES` in `src/klayout_tools/pdk.py` and `_FAMILY_DECKS`
+in `src/klayout_tools/pdk_corners_sg13g2.py` — but does not
 go as far as the spike's full "hand-curated, version-pinned table" for the
 *skew classification*: whether a given, curated-grouping-resolved section
 actually differs from its family's typical section is derived by comparing
@@ -1290,22 +1816,57 @@ itself against a release (the spike's own open question) is not built here.
 
 Family-level skew is classified **per curated family**: a family reported
 `"skewed"` means *some* of its devices moved off the typical section for that
-corner — not that *every* device did. gf180mcu's own deck, for example, leaves
-its `nfet_06v0`/`pfet_06v0` MOSFET flavors bound to the same `_t`-suffixed
-(typical) model inside every corner while its `nfet_03v3`/`pfet_03v3` flavors
-do skew, both inside the single curated `mos` family.
+corner — not that *every* device did. gf180mcu's own deck, for example, keeps
+its `nfet_06v0`/`pfet_06v0` flavors' *include tokens* pointing at the same
+`_t`-suffixed (typical-named) sub-library inside every corner's section while
+its `nfet_03v3`/`pfet_03v3` flavors switch to `_s`/`_f`-suffixed sub-libraries,
+both inside the single curated `mos` family. The tokens alone, however, do not
+decide what a flavour's model actually receives: each corner section also
+overrides `.param` values those `_t` sub-libraries **consume**, so a flavour
+whose tokens are unchanged can still be process-skewed (measured on the real
+gf180mcuD deck, 2026-11-15: 20 of each section's 22 `.param` values differ
+from `typical`'s, and the `06v0`/`06v0_nvt` sub-libraries consume them —
+issue #5663).
 
 To resolve that finer question, gf180mcu's `mos` section entries carry an
 additive `devices` list (issue #3794) — one `{flavour, section, skew}` per
 device flavour (`03v3`, `06v0`, `06v0_nvt`, …, derived from the section's
-`.lib '<file>' <model>_<flavour>_<suffix>` include tokens), each classified
-against that flavour's own typical-corner include set (`"skewed"`/`"typical"`;
-`section`/`skew` are `null` for a flavour the typical corner has but the
-section does not). For gf180mcuD, `ff`/`ss`/`fs`/`sf` report `03v3` as
-`"skewed"` and `06v0`/`06v0_nvt` as `"typical"`. Family-level `skew` and
-`complete` keep their meaning; other families and sky130 carry no `devices`.
-`klt sim` surfaces the unmoved flavours as
-[`environment.corner_coverage`](sim.md#environmentcorner_coverage-issue-3794).
+`.lib '<file>' <model>_<flavour>_<suffix>` include tokens; tokens without a
+separable flavour — gf180mcuD's `fets_mm` mismatch lib, its `noise_corner`
+noise lib — are *not* device flavours and are not listed, issue #5663), each
+classified against that flavour's own typical-corner evidence:
+
+- `"skewed"` — the flavour's include tokens differ from its typical corner's
+  (token evidence always wins);
+- `"param"` — with identical tokens, a visible use of a differing parameter
+  in any referenced sub-library establishes skew. The scanner matches both
+  the include file and the named section to the deck it read. If some bodies
+  remain unresolved and none of the visible bodies consumes a differing
+  parameter, a matching parameter prefix (such as `nfet_06v0_vth0` for
+  `06v0`) also establishes skew.
+- `"typical"` — identical tokens and either no differing parameters or a
+  complete set of referenced bodies that consume none of those parameters.
+- `"unknown"` — parameters differ and the available bodies and parameter
+  prefixes leave the flavour undecided. Ambiguous parameter assignments
+  also give this result. `klt sim` lists these devices under
+  `environment.corner_coverage.unknown_devices`.
+- `null` — the typical corner ships the flavour but the section does not.
+
+For gf180mcuD, `ff`/`ss`/`fs`/`sf` report `03v3` as `"skewed"` and
+`06v0`/`06v0_nvt` as `"param"`. Family-level `skew` and `complete` keep their
+meaning; other families and sky130 carry no `devices`. `klt sim` surfaces the
+unmoved flavours as
+[`environment.corner_coverage`](sim.md#environmentcorner_coverage-issue-3794-unknown_devices-issue-5663).
+
+**Schema note (issue #5663):** `devices[].skew` grows from
+`"typical" | "skewed" | null` to also report `"param"` and `"unknown"`, and
+`"typical"` narrows: the same deck now yields `"param"` where it wrongly
+yielded `"typical"` (the old answer was factually wrong about the deck — the
+sub-libraries provably consume the differing `.param` values). Per
+`docs/json-contract.md`'s pre-1.0 caveat this is a bug fix plus an additive
+value with **no `schema_version` bump** — the field's documented purpose
+("which device flavours each corner actually skews") is unchanged — but a
+consumer pinning on `"typical"` will see different output for the same PDK.
 
 ## `klt pdk em-limits`
 
@@ -1431,7 +1992,10 @@ surface. Instead, `em-limits` scans every `libs_ref` entry that ships a
 `techlef/` subdirectory at all, independent of naming convention. A library
 with no `techlef/` directory (primitive-device, I/O-pad, hard-macro IP
 libraries — verified against real sky130/gf180mcu installs) is naturally
-excluded: it has no tech LEF to parse.
+excluded: it has no tech LEF to parse. (`klt pdk stackup` alone also reads the
+corner-invariant `lef/*_tech.lef` that IHP-Open-PDK stages instead of a
+`techlef/` directory, issue #10062; this command deliberately does not, so an
+IHP install still reports an empty `sources` here.)
 
 ### Design choice: live-parsed, not a curated table
 
@@ -1509,7 +2073,7 @@ unavailable:
 ```
 
 This is the exact JSON shape `klt gen --list-pdk-pcells` emits (see
-[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells---pdk-pcell))
+[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell))
 — `pcell-check` is a thin `klt pdk` alias onto the same library function
 (`list_pdk_pcells`), not a second implementation. `pcell_lib_dir` is `null`
 with both `libraries`/`unavailable` empty, and exit `0`, for a PDK shipping
@@ -1608,6 +2172,16 @@ substrate: substrate (silicon), top at z = 0 um, bottom at z = -725 um, epsilon_
 The stack is emitted top-down in text (the way a cross-section is drawn) and
 **bottom-up (ascending z) in JSON**, which is the contract.
 
+IHP's epi-on-bulk wafer is the one layered substrate, so its text output adds
+one line per `substrate_layers` element after the homogeneous summary:
+
+```
+$ klt pdk stackup --pdk ihp-sg13g2 | grep substrate
+substrate: substrate (silicon), top at z = 0 um, bottom at z = -753.75 um, epsilon_r = 11.9, resistivity = 50 ohm*cm
+  substrate layer bulk (silicon): z = -753.75 .. -3.75 um, epsilon_r = 11.9, resistivity = 50 ohm*cm
+  substrate layer epi (silicon): z = -3.75 .. 0 um, epsilon_r = 11.9, resistivity = 20 ohm*cm
+```
+
 ### Curated vs. derived: why this is not a pure live parse
 
 `klt pdk em-limits` (above) is a pure live parse and deliberately owns no
@@ -1623,14 +2197,15 @@ per-unit-area/edge coefficients, which a field solver cannot consume as an
 | Field | Source |
 | --- | --- |
 | `conductors[].lef_thickness_um` | **Derived live** from the install's tech LEFs (`THICKNESS`) at the selected `--corner`. |
-| `conductors[].sheet_resistance_ohm_per_sq` | **Derived live** (`RESISTANCE RPERSQ`, routing layers). Corner-dependent — sky130's `met1` is 0.105/0.125/0.145 Ω/□ at min/nom/max. |
-| `conductors[].via_resistance_ohm` | **Derived live** (`RESISTANCE`, cut layers — ohms per cut, the only resistance a via layer states). |
-| `conductors[].conductivity_S_per_m` | **Derived**, `1 / (R_s · thickness)` against the *emitted* thickness, so a solver meshing the emitted geometry recovers the PDK's own `RESISTANCE RPERSQ` exactly. |
+| `conductors[].sheet_resistance_ohm_per_sq` | **Derived live** (`RESISTANCE RPERSQ`, routing layers). Corner-dependent — sky130's `met1` is 0.105/0.125/0.145 Ω/□ at min/nom/max. Where the tech LEF declares none, the family's **curated** published figure instead (`resistance_source: "curated"`, issue #10062). |
+| `conductors[].via_resistance_ohm` | **Derived live** (`RESISTANCE`, cut layers — ohms per cut, the only resistance a via layer states), else **curated** on the same terms. |
+| `conductors[].conductivity_S_per_m` | **Derived**, `1 / (R_s · thickness)` against the *emitted* thickness, from whichever sheet resistance was reported, so a solver meshing the emitted geometry recovers it exactly. |
 | `conductors[].z0_um`, `curated_thickness_um`, `gds_layer` | **Curated** — no tech LEF states an elevation. |
-| `dielectrics[]`, `substrate` | **Curated** — no tech LEF states a dielectric at all. |
+| `dielectrics[]`, `substrate`, `substrate_layers` | **Curated** — no tech LEF states a dielectric or a substrate at all. |
 
-Every curated value is transcribed from a file the open PDK itself ships, and
-`curated_source.references` names those files in the output. For sky130 they
+Every curated value is transcribed from a file the open PDK itself ships (or,
+for the predictive ASAP7, from its authors' published papers), and
+`curated_source.references` names those sources in the output. For sky130 they
 are open_pdks' own `libs.tech/magic/sky130A.tech` (its `height <types> <z0>
 <thickness>` stanza — the elevation table magic uses for 3D extraction — and
 its `defaultareacap` coefficients), `libs.tech/klayout/tech/xsect/sky130.xs`
@@ -1638,43 +2213,175 @@ its `defaultareacap` coefficients), `libs.tech/klayout/tech/xsect/sky130.xs`
 `libs.tech/klayout/tech/sky130A.map` (GDS layer/datatype). Nothing is NDA'd
 and nothing is guessed; the per-entry provenance, including the arithmetic
 corroborating ε_r = 3.9 against the same install's own area-capacitance
-coefficients, is documented on `_SKY130_STACKUP` in
-`src/klayout_tools/pdk_stackup.py` and re-derived in
-`tests/test_pdk_stackup.py`. Where no open source states a value — the
-passivation nitride's ε_r, every dielectric's loss tangent — the field is
-`null`, never a guess.
+coefficients, is documented on the `_SKY130_STACKUP` table in
+`src/klayout_tools/pdk_stackup_sky130.py` and re-derived in
+`tests/test_pdk_stackup.py` (each family's table lives in its own data-only
+module next to that arithmetic: `pdk_stackup_sky130.py`, `pdk_stackup_gf180mcu.py`,
+`pdk_stackup_ihp.py` and `pdk_stackup_asap7.py`).
+Where no open source states a value — sky130's passivation nitride ε_r, every
+dielectric's loss tangent, asap7's substrate doping — the field is `null`,
+never a guess.
 
 **An uncurated variant is an explicit error, not a partial stack** (exit
 `1`): a stackup missing its z axis is not a usable field-solver input, so
-`klt pdk stackup --pdk ihp-sg13g2` fails with a message naming which families
-*are* curated rather than emitting the electrical half alone. Curated today:
-`gf180mcu` (issue #1616) and `sky130` (each matched by variant prefix, so a
-future `sky130C`/`gf180mcuE` is covered without a code change).
+`klt pdk stackup --pdk ihp130` (lambdapdk's `ihp130` — a different IHP
+process) fails with a message naming which families *are* curated rather than
+emitting the electrical half alone. Curated today (issue #10062 added the last
+three): `gf180mcu` (issue #1616), `sky130`, `asap7`, `sg13g2` and `sg13cmos5l`,
+each matched by variant prefix, so a future `sky130C`/`gf180mcuE` is covered
+without a code change. The IHP tables list both their install-directory
+spelling (`ihp-sg13g2`) and the bare family name the decks use (`sg13g2`),
+since neither is a prefix of the other.
 
-gf180mcu's curated table (`_GF180MCU_STACKUP`) is a different stack shape,
-not a renumbered copy of sky130's: it has **no local-interconnect layer** (no
-`li1`/`mcon` equivalent — `met1` is the first conductor) and five metal
-levels of uniform 0.55 µm (`met5` at 1.0025 µm) rather than sky130's
-thin/thick split. It also ships no KLayout XSection script analogous to
-sky130's `xsect/sky130.xs`, so its dielectric slab boundaries are induced
-purely from `libs.tech/magic/<variant>.tech`'s `height` stanza contiguity,
-and its film *material* names (`silicon dioxide` throughout) are a generic
+gf180mcu's curated table is a different stack shape, not a renumbered copy of
+sky130's: it has **no local-interconnect layer** (no `li1`/`mcon` equivalent —
+`met1` is the first conductor) and uniform 0.55 µm lower metal levels rather
+than sky130's thin/thick split (the five-metal variants' `met5` is 1.0025 µm).
+It also ships no KLayout XSection script analogous to sky130's
+`xsect/sky130.xs`, so its dielectric slab boundaries are induced purely from
+`libs.tech/magic/<variant>.tech`'s `height` stanza contiguity, and its film
+*material* names (`silicon dioxide` throughout) are a generic
 BEOL-interlayer-dielectric assumption rather than a name transcribed from a
 gf180mcu-specific published source — the per-entry provenance note on
 `_GF180MCU_STACKUP` says so explicitly. Its curated ε_r is **4.0**, not
-sky130's 3.9 — corroborated the same way, against this install's own
+sky130's 3.9 — corroborated the same way, against each variant's own
 `libs.tech/magic/<variant>.tech` `defaultareacap` coefficients (the first,
 unconditioned "Nominal capacitances" `variants ()` block) — because gf180mcu
-is a different, older process node with a different BEOL, not because 3.9
-was assumed to transfer.
+is a different, older process node with a different BEOL, not because 3.9 was
+assumed to transfer.
+
+**IHP `sg13g2` / `sg13cmos5l`** (issue #10062) are transcribed from one
+pinned upstream, IHP-Open-PDK `v.0.4.0` (`266cbed6`, Apache-2.0), and every
+number is stated there more than once: the process specifications' "Layer
+Thickness Values" tables give the elevations (`TILD0` 640 nm, `TMET1` 420 nm,
+`TILD1`–`TILD4` 540 nm, `TMET2`–`TMET5` 490 nm, `TILDTM1` 850 nm, `TTM1`
+2 µm, `TILTM2` 2.8 µm, `TTM2` 3 µm, `TPASS1` 1.5 µm oxide + `TPASS2` 0.4 µm
+SiN), IHP's own KLayout XSection script `xsect/sg13g2_for_EM.xs` and its
+openEMS/Palace solver stackups repeat the same z axis, and the ITF files
+(`libs.tech/parasitics/itf/<process>_typ.itf`) carry the ε_r (4.1 on every
+oxide, 6.6 on the nitride passivation), the sheet and per-via resistances, and
+dielectric thicknesses that equal each embedded conductor plus the gap above
+it — the arithmetic that shows they describe one stack. `sg13cmos5l` is the
+CMOS-only variant: the same levels up to `Metal4`, then `TopVia1` straight to
+`TopMetal1` (no `Metal5`, `Via4`, `TopVia2` or `TopMetal2`). Conductors keep
+the tech LEF's own spelling (`Metal1` … `TopMetal2`), the first conductor is
+`Metal1` (no contact level), and unlike sky130 the passivation's ε_r is
+published (6.6, not `null`). IHP is also the first family whose wafer is
+layered: see "`substrate_layers`" below.
+
+**ASAP7** (issue #10062) is a *predictive* PDK whose BEOL is stated by its
+authors' papers rather than an install file: the MEJ paper shipped in
+`asap7_pdk_r1p7` gives the 2:1 metal aspect ratio and the Table 1 widths
+(M1–M3 18 nm, M4–M5 24 nm, M6–M7 32 nm, M8–M9 40 nm, so 36 / 48 / 64 / 80 nm
+thick), ISQED 2017 Table II the 1.1× isolator heights, the low-k ILD
+ε_r = 2.9 and the sheet/via resistances (1.20 / 0.77 / 0.50 / 0.36 Ω/□;
+17.2 / 11.8 / 8.2 / 6.3 Ω, the latter corroborated exactly by OpenROAD's
+`setRC.tcl`), and the PDK layer map the GDS layers. Its 1× tech LEF is pure
+geometry, so **every** reported asap7 number is curated and each conductor's
+`resistance_source` is `curated`. Where no open source states a quantity it is
+`null`, never a guess: the substrate doping (`resistivity_ohm_cm`), the wafer
+thickness (`z0_um`) and the PMD/MOL height under M1 — which is why asap7's
+`z = 0` is the *bottom of M1*, the lowest published interface, not the silicon
+surface. `V9` and `Pad` are not emitted (no published width for either), and
+the top slab stops at M9's top (no published passivation over it).
+
+### `substrate_layers`: a layered wafer, additively (issue #10062)
+
+`substrate` is unchanged and stays the single homogeneous block every existing
+reader consumes. `substrate_layers` is the additive bottom-to-top view of the
+same wafer, one element per physical layer, with the same field set as
+`substrate`: for a uniform bulk (sky130, gf180mcu, asap7) it is exactly
+`[substrate]`; for IHP it is two contiguous elements sharing a boundary at
+z = −3.75 µm — `bulk` (−753.75 … −3.75 µm, 50 Ω·cm) and `epi` (−3.75 … 0 µm,
+20 Ω·cm), each with ε_r = 11.9, exactly as IHP's process specification draws
+the wafer and as its openEMS/Palace stackups model it (`Substrate`
+Conductivity 2.0 S/m, `EPI` 5.0 S/m, `EPI` dielectric 3.75 µm). The legacy
+IHP `substrate` carries the **bulk** figure (IHP's own "Substrate Resistivity
+RSBLK", target 50 Ω·cm) over the whole interval, because a consumer that must
+treat the wafer as one homogeneous half-space — `klt extract`'s
+spreading-resistance estimate — is dominated by the bulk for every current
+path longer than the epi is thick; the epi's 20 Ω·cm exists only in
+`substrate_layers`. A layered solver consumes `substrate_layers` directly
+(that is the `klt mom` work tracked in #10058); nothing that reads `substrate`
+has to change.
+
+### Variant resolution: a family is not one stack
+
+The curated geometry is keyed by the **resolved variant**, not only by its
+family, because same-family variants do not share a BEOL (issue #10063):
+
+| Variant | Curated geometry | Source (open_pdks `f6eeac7`) |
+| --- | --- | --- |
+| `sky130A` | `via` (via1) 0.27 µm, `met2`–`met5` at 2.0061–5.3711 µm | `sky130A.tech` `height` stanza, lines 5051–5069 |
+| `sky130B` | ReRAM `via` (via1) **0.565 µm**; `met2`–`met5` and `via2`–`via4` lifted **+0.295 µm** (`met5` at 5.6661, passivation top at 7.5261) | `sky130B.tech` `height` stanza, lines 5078–5096 |
+| `gf180mcuA` | **3** metals (`met1`–`met3`); top slab `ild4` ends at 4.08 µm | `gf180mcuA.tech`, lines 3030–3034 |
+| `gf180mcuB` | **4** metals (`met1`–`met4`); top slab `ild5` ends at 5.23 µm | `gf180mcuB.tech`, lines 3118–3124 |
+| `gf180mcuC` | 5 metals, `met5` 1.0025 µm | `gf180mcuC.tech`, lines 3279–3287 |
+| `gf180mcuD` | 5 metals, `met5` 1.0025 µm (same stanza as C) | `gf180mcuD.tech`, lines 3279–3287 |
+
+IHP's `sg13g2` and `sg13cmos5l` tables also resolve their exact
+`ihp-sg13g2` and `ihp-sg13cmos5l` install names, and ASAP7 resolves
+`asap7` directly.
+
+`sky130A` and `gf180mcuD` are each their **family's default table**. Any
+other same-family name resolves to it, with a `warnings` entry saying so
+(`no curated table for variant '…': reporting the … family default
+geometry, transcribed from …; its metal inventory and elevations may not
+match this variant`). That covers:
+
+- **An install with the exact bare name** — a directory literally named
+  `sky130` or `gf180mcu` (the legacy layout). It keeps the `sky130A` /
+  `gf180mcuD` coordinates byte-for-byte and reads its own tech LEFs.
+- **A future same-family suffix** — `sky130C`, `gf180mcuE` — which is
+  reported with the family default and the warning above rather than an
+  error. Treat such a report as default geometry until a variant table is
+  curated for it.
+
+A bare `sky130` / `gf180mcu` **selector is an install name, not an alias**.
+`--pdk sky130` requires an install whose resolved name is exactly `sky130`;
+against a root holding only suffixed variants (`sky130A`, `sky130B`, …) it
+is the ordinary `PdkNotFoundError` (exit `1`), including when the root holds
+only the default variant — it is never guessed into `sky130A`/`gf180mcuD`.
+
+**Which variant is resolved** is `klt pdk find`'s rule, unchanged:
+
+1. an explicit `--pdk <variant>` beats `$PDK`;
+2. otherwise `$PDK`, when set;
+3. otherwise the first variant in sorted order at the first matching root
+   (`gf180mcuA` beside `gf180mcuB`–`D`; `sky130A` beside `sky130B`).
+
+`--pdk-root` pins the root and is then the **only** root searched (`$PDK_ROOT`
+and the store search are ignored), but it does not choose the variant. The
+curated geometry and the live tech-LEF overlay always come from the **same**
+resolved variant — a root holding all four gf180mcu variants with no selector
+reports `gf180mcuA`'s three metals and `gf180mcuA`'s own LEFs, never the
+family's five-metal table.
+
+```
+$ klt pdk stackup --pdk sky130B   # vs. sky130A, above
+pdk: sky130B (sky130)
+…
+met5   conductor  72/20  5.6661  6.9261   1.26  curated     0.0285  2.785e+07
+via4   via        71/44  5.1611  5.6661  0.505  curated   0.38/cut          -
+…
+met2   conductor  69/20  2.3011  2.6611   0.36  curated      0.125  2.222e+07
+via    via        68/44  1.7361  2.3011  0.565  curated   4.5/cut          -
+met1   conductor  68/20  1.3761  1.7361   0.36  curated      0.125  2.222e+07
+```
+
+sky130B's via1 *resistance* is not part of the shift: `via_resistance_ohm`
+is live-derived, and a real sky130B install states `RESISTANCE 4.50` in its
+`nom` tech LEFs (as sky130A does) and `9.00` in separate
+`*__rram__nom.tlef` files — `--corner rram__nom` reports the doubled value.
 
 ### `--corner` and `--thickness`
 
 `--corner` (default `nom`) selects which parasitic corner's tech LEFs the
 live-derived fields are read from; `available_corners` reports every corner
 the install actually ships. A corner no tech LEF provides is **not** an error
-— the curated geometry is still emitted, the derived fields are `null`, and a
-warning names the available corners.
+— the curated geometry is still emitted, the electrical fields use the
+curated resistance where available (otherwise `null`), and a warning
+names the available corners.
 
 `--thickness` selects which of two published film thicknesses drives the
 emitted geometry (`thickness_um`, and therefore `z1_um`). open_pdks states
@@ -1693,6 +2400,29 @@ Both readings are always reported (`curated_thickness_um` /
 is always listed in `warnings`. A layer no tech LEF declares a `THICKNESS`
 for (every cut layer) falls back to its curated value per-layer rather than
 emitting a null-thickness slab.
+
+The same two modes apply to every variant, and the spread is largest on a
+gf180mcu **top metal**, where the magic elevation table and the tech LEF
+disagree far more than sky130's ~10 nm:
+
+| Variant | Top metal | `curated_thickness_um` (magic) | `lef_thickness_um` (GF tech LEF) |
+| --- | --- | --- | --- |
+| `gf180mcuA` | `met3` | 0.55 | 3.035 |
+| `gf180mcuB` | `met4` | 0.55 | 1.19 |
+| `gf180mcuC` | `met5` | 1.0025 | 0.99 |
+| `gf180mcuD` | `met5` | 1.0025 | 1.19 |
+
+The default `curated` mode keeps each variant's stack gap-free and reports
+the LEF figure beside it with the usual `differs from the curated stack
+thickness` warning. `tech-lef` mode drives the top metal's `z1_um` from the
+LEF instead, so on `gf180mcuA` the top of the stack is no longer flush with
+the curated top slab — the documented `not flush` consequence, which is why
+`curated` remains the default. A real install ships several cell libraries'
+tech LEFs, and they can disagree with each other too (the OSU libraries
+state 0.54 for `gf180mcuA`'s `Metal3` where the GF libraries state 3.035);
+the existing cross-library rule applies: the more resistive (thinner)
+reading is reported, `agrees.thickness_um` is `false`, and a warning names
+the field.
 
 ### JSON schema
 
@@ -1726,6 +2456,18 @@ emitting a null-thickness slab.
     "loss_tangent": null,
     "source": "permittivity: relative permittivity of crystalline silicon at 300 K …"
   },
+  "substrate_layers": [
+    {
+      "name": "substrate",
+      "material": "silicon",
+      "z0_um": -725.0,
+      "z1_um": 0.0,
+      "resistivity_ohm_cm": 10.0,
+      "permittivity": 11.9,
+      "loss_tangent": null,
+      "source": "permittivity: relative permittivity of crystalline silicon at 300 K …"
+    }
+  ],
   "conductors": [
     {
       "name": "met1",
@@ -1741,6 +2483,7 @@ emitting a null-thickness slab.
       "lef_thickness_um": 0.35,
       "sheet_resistance_ohm_per_sq": 0.125,
       "via_resistance_ohm": null,
+      "resistance_source": "tech-lef",
       "conductivity_S_per_m": 22222222.22,
       "agrees": {
         "thickness_um": true,
@@ -1768,42 +2511,56 @@ emitting a null-thickness slab.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | integer | `1`. Versioned per command (see [`docs/json-contract.md`](../json-contract.md)). |
-| `pdk`, `root` | string | The resolved variant and install root, exactly as `klt pdk find` reports them. |
-| `family` | string | The curated family this variant matched (`"sky130"`). |
+| `pdk`, `root` | string | The resolved variant and install root, exactly as `klt pdk find` reports them. The curated geometry and the live LEF overlay both come from this one resolved variant. |
+| `family` | string | The curated family this variant matched (`"sky130"`). Family-level only: the geometry itself is per variant (see "Variant resolution" above). |
 | `corner` | string | The parasitic corner requested via `--corner`. |
 | `thickness_source` | string | The `--thickness` mode requested (`"curated"` \| `"tech-lef"`). Per-layer effective source is `conductors[].thickness_source`. |
 | `available_corners` | array of string | Every corner suffix found across the install's tech LEFs, sorted. |
-| `curated_source` | object | `{description, references}` — the published, open sources the curated fields were transcribed from. |
+| `curated_source` | object | `{description, references}` — the published, open sources the curated fields were transcribed from, for the resolved variant (or for the family default when the variant has no table of its own — `warnings` says which). |
 | `sources` | array of object | `{cell_library, corner, tech_lef}` per tech LEF actually parsed (same shape as `em-limits`). Empty when the install ships none. |
-| `substrate` | object | `{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`. `z1_um` is the elevation origin (`0.0`). `z0_um` is the nominal *physical* wafer thickness (negative, below the origin; SEMI M1 200 mm, -725 um). It is **not** an effective depth for spreading-resistance calculations: treat it as an upper bound and choose an effective depth yourself — an open modeling question the `source` string documents explicitly rather than resolving (issue #2560). |
-| `substrate.resistivity_ohm_cm` | float | Bulk resistivity in Ω·cm. No open sky130/gf180mcu source publishes a doping/resistivity figure, so this is a labeled textbook-typical value for a lightly-doped p-type CMOS substrate (for sky130, the lightly-doped p-epi layer, not the heavily-doped P+ handle wafer that makes up most of the `z0_um` depth), not a process-specific measurement — see `source` for the full caveat (issue #2560). |
+| `substrate` | object | `{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`. Unchanged since issue #2560 and still the block every existing reader consumes. `z1_um` is the elevation origin (`0.0`). `z0_um` is the nominal *physical* wafer thickness (negative, below the origin; SEMI M1 200 mm, -725 um for sky130/gf180mcu; IHP's own published 750 um bulk + 3.75 um epi = -753.75; `null` for asap7, which publishes none). It is **not** an effective depth for spreading-resistance calculations: treat it as an upper bound and choose an effective depth yourself — an open modeling question the `source` string documents explicitly rather than resolving (issue #2560). For asap7 the origin is the *bottom of M1*, not the silicon surface: the PMD/MOL height between them is unpublished, and the `source` says so. |
+| `substrate.resistivity_ohm_cm` | float \| null | Bulk resistivity in Ω·cm. No open sky130/gf180mcu source publishes a doping/resistivity figure, so for them this is a labeled textbook-typical value for a lightly-doped p-type CMOS substrate (for sky130, the lightly-doped p-epi layer, not the heavily-doped P+ handle wafer that makes up most of the `z0_um` depth), not a process-specific measurement — see `source` for the full caveat (issue #2560). For IHP it is the published bulk figure, 50 (`RSBLK` target); the 20 Ω·cm epi is reported only in `substrate_layers`. For asap7 it is `null`: no open source states a doping, and no typical value is substituted. |
+| `substrate_layers` | array of object | **Additive** (issue #10062): the same wafer bottom-to-top, one element per physical layer, each with exactly the `substrate` field set (`{name, material, z0_um, z1_um, resistivity_ohm_cm, permittivity, loss_tangent, source}`). Always present: `[substrate]` for a uniform bulk (sky130, gf180mcu, asap7); two contiguous elements for IHP — `bulk` (-753.75 … -3.75 um, 50 Ω·cm) and `epi` (-3.75 … 0 um, 20 Ω·cm), ε_r 11.9 — sharing their boundary at the bulk–epi interface and together spanning exactly the `substrate` interval. It is PDK report data for the layered `klt mom` substrate solver tracked in #10058 ([`mom.md`](mom.md#deriving-a-stackup-from-an-installed-pdk)); the MVP solver does not read it yet. |
 | `conductors` | array of object | Every conductor/via level, **ascending z**. |
 | `conductors[].kind` | string | `"conductor"` (routing metal) or `"via"` (cut layer). |
 | `conductors[].gds_layer` | string \| null | `"<layer>/<datatype>"` — the GDS layer this level's shapes live on, so the entry can be turned straight into a [`klt mom`](mom.md#spec-file) `stackup[]` entry. |
 | `conductors[].z0_um`, `z1_um`, `thickness_um` | float | The emitted geometry. `z1_um == z0_um + thickness_um` always. |
 | `conductors[].thickness_source` | string | Which reading `thickness_um` used for **this** layer (`"curated"` \| `"tech-lef"`). |
 | `conductors[].curated_thickness_um`, `lef_thickness_um` | float \| null | The two published readings. `lef_thickness_um` is `null` when no tech LEF at the selected corner declares one (always the case for cut layers). |
-| `conductors[].sheet_resistance_ohm_per_sq` | float \| null | Live-derived `RESISTANCE RPERSQ`. `null` on cut layers and when no tech LEF was read. |
-| `conductors[].via_resistance_ohm` | float \| null | Live-derived per-cut `RESISTANCE`. `null` on routing layers. |
-| `conductors[].conductivity_S_per_m` | float \| null | `1 / (R_s · thickness_um · 1e-6)`. `null` whenever `sheet_resistance_ohm_per_sq` is. Spelled the same way [`klt mom`](mom.md#spec-file)'s `conductivity_S_per_m` is, deliberately. |
+| `conductors[].sheet_resistance_ohm_per_sq` | float \| null | Live-derived `RESISTANCE RPERSQ` when the tech LEF declares it; otherwise the curated published figure where the family's table states one (IHP's ITF, asap7's ISQED Table II — issue #10062). `null` on cut layers and where neither source states one (sky130/gf180mcu without a tech LEF). `resistance_source` says which. |
+| `conductors[].via_resistance_ohm` | float \| null | Live-derived per-cut `RESISTANCE`, else the curated published per-via figure on the same terms. `null` on routing layers and where neither source states one. |
+| `conductors[].resistance_source` | string \| null | **Additive** (issue #10062): `"tech-lef"` when the install's tech LEF declared the resistance (it always wins when it does); `"curated"` when it did not and the curated table reports the upstream PDK's own published figure instead — every asap7 conductor, since its 1× tech LEF is pure geometry — with a warning naming each reported value; `null` when neither states one. |
+| `conductors[].conductivity_S_per_m` | float \| null | `1 / (R_s · thickness_um · 1e-6)`, from whichever `sheet_resistance_ohm_per_sq` was reported. `null` whenever `sheet_resistance_ohm_per_sq` is. Spelled the same way [`klt mom`](mom.md#spec-file)'s `conductivity_S_per_m` is, deliberately. |
 | `conductors[].agrees` | object | `{thickness_um, sheet_resistance_ohm_per_sq, via_resistance_ohm}`, each `true`/`false`/`null` — whether every tech LEF at this corner that declared the field agreed. `null` means no source declared it. On a disagreement the **more resistive** reading is reported (min thickness, max resistance) and a warning is emitted, so a disagreement never silently flatters the electrical model. |
-| `dielectrics` | array of object | A contiguous z partition from the substrate surface to the top of the passivation, **ascending z**. Conductors are *embedded in* these slabs — the slab states what fills the space laterally between wires on that level, not only between levels. |
+| `dielectrics` | array of object | A contiguous z partition from the table's elevation origin to the top of the stack, **ascending z**. Conductors are *embedded in* these slabs — the slab states what fills the space laterally between wires on that level, not only between levels. |
 | `dielectrics[].permittivity` | float \| null | Relative permittivity (ε_r). `null` where no open PDK source states one. |
-| `dielectrics[].loss_tangent` | float \| null | Always `null` today: no sky130 loss tangent is published in any open, non-NDA source. |
+| `dielectrics[].loss_tangent` | float \| null | Always `null` today: no curated family's open sources publish a dielectric loss tangent (the `DielectricLossTangent="0"` of IHP's solver stackups is the solver's lossless-material default, not a characterization). |
 | `dielectrics[].note` | string \| null | A caveat about this slab's model where one applies (e.g. sky130's passivation is deposited conformally over the top metal, so treating the whole level as one uniform slab is an approximation). |
-| `warnings` | array of string | Non-fatal findings: curated/tech-LEF thickness disagreement, cross-library disagreement, no tech LEF found, requested corner not shipped. Never affects the exit code. |
+| `warnings` | array of string | Non-fatal findings: family-default fallback (the resolved variant has no table of its own), curated/tech-LEF thickness disagreement, cross-library disagreement, curated resistance used, no tech LEF found, requested corner not shipped. Never affects the exit code. |
 
 ### Scope: BEOL only
 
 The emitted stack covers the **BEOL** — local interconnect (`li1`) through
 the top metal (`met5`) — plus the pre-metal dielectric and passivation, over
-a substrate reference plane at `z = 0`. FEOL conductors (poly and below) are
+a substrate reference plane at `z = 0`, for a sky130 variant; a gf180mcu
+variant's stack runs from `met1` to *its own* top metal (`met3` on
+`gf180mcuA`, `met4` on `gf180mcuB`, `met5` on `gf180mcuC`/`D`) and ends at
+that metal's top. FEOL conductors (poly and below) are
 deliberately excluded: open_pdks' `height` stanza states its FEOL entries in
 an origin that is not consistent with its own BEOL entries, so transcribing
 them into one coordinate system would emit a stack that is *wrong* rather
 than merely incomplete. sky130's redistribution layer (magic `mrdl`) is
 likewise omitted — it appears in neither the tech LEFs nor `sky130A.map`, so
 neither its electrical model nor its GDS layer could be stated.
+
+IHP's tables start at `Metal1` the same way gf180mcu's do (the `Cont`,
+`GatPoly` and `Activ` levels are FEOL and are not emitted; the MIM capacitor
+inside the `TopVia1` level is below what one slab per level can resolve), and
+their `z = 0` is the silicon surface, the origin of IHP's own EM cross-sections.
+asap7's `z = 0` is the exception to "a substrate reference plane at `z = 0`":
+it is the bottom of M1, because no open ASAP7 source states the PMD/MOL height
+between the silicon surface and M1. Its elevations are therefore exact relative
+to one another and unquantified relative to the true surface.
 
 ## Library API
 
@@ -1861,8 +2618,8 @@ except PdkPCellError as exc:
 ```
 
 `stackup`'s library function is likewise its own module — it is `stackup`, in
-`klayout_tools.pdk_stackup`, alongside the curated per-family cross-section
-table it reads (see "Curated vs. derived" above):
+`klayout_tools.pdk_stackup`, alongside the curated per-variant cross-section
+tables it reads (see "Curated vs. derived" and "Variant resolution" above):
 
 ```python
 from klayout_tools.pdk_stackup import PdkStackupError, stackup, supported_families
@@ -1870,14 +2627,21 @@ from klayout_tools.pdk_stackup import PdkStackupError, stackup, supported_famili
 # same dict `klt pdk stackup` emits
 report = stackup(variant="sky130A", corner="nom")  # PdkNotFoundError if no install
 report = stackup(variant="sky130A", thickness="tech-lef")  # install's own THICKNESS
+report = stackup(variant="sky130B")  # that variant's own geometry + its own LEFs
+report = stackup()  # $PDK, else the first sorted variant at the first matching root
 
 try:
-    stackup(variant="ihp-sg13g2")
+    stackup(variant="ihp130")
 except PdkStackupError as exc:
-    ...  # "no curated stackup for PDK variant 'ihp-sg13g2' … Curated families: gf180mcu, sky130"
+    ...  # "no curated stackup for PDK variant 'ihp130' … Curated families: asap7, gf180mcu, sg13cmos5l, sg13g2, sky130"
 
-supported_families()  # ["gf180mcu", "sky130"]
+supported_families()  # ["asap7", "gf180mcu", "sg13cmos5l", "sg13g2", "sky130"]
 ```
+
+`stackup(variant, root)` resolves the install exactly as `find_pdk(variant,
+root)` does — an explicit `variant` beats `$PDK`, `root` pins the only root
+searched — so a bare `variant="sky130"` needs an install named exactly that
+and raises `PdkNotFoundError` otherwise; it is never an alias for `sky130A`.
 
 `PdkStackupError` is deliberately distinct from `PdkNotFoundError`: "there is
 no PDK here" and "there is a PDK here, but this repo has not curated its
@@ -1902,24 +2666,80 @@ behavior) for hard-macro IP libraries. `list_corners(variant=None,
 root=None)` also follows the same shape and raises `PdkNotFoundError` when no
 PDK install resolves at all — but an *unsupported* PDK family, or a
 recognised one missing its `ngspice` asset or golden model deck, returns an
-empty `corners`/`corner_names` result rather than raising (see "Which
-families are curated" above). `em_limits(variant=None, root=None)` also
+empty `corners`/`corner_names` result rather than raising, with `status`
+naming which (see "`status`: telling the empty answers apart" above).
+`em_limits(variant=None, root=None)` also
 follows the same shape and raises `PdkNotFoundError` when no PDK install
 resolves at all — a variant shipping no `libs_ref` asset, or one whose
 libraries ship no `techlef/` directory at all, returns an empty
 `sources`/`layers`/`disagreements` result rather than raising.
 
+### Stream vs. tech-LEF dbu resolution (`resolve_output_dbu` vs. `resolve_pdk_dbu`, issue #5721)
+
+Two further library functions answer the database-unit question, and they are
+deliberately **two** functions, because a PDK can legitimately carry two
+different dbu answers:
+
+```python
+from klayout_tools.pdk import resolve_pdk_dbu
+from klayout_tools.pdk_output_dbu import required_stream_dbu, resolve_output_dbu
+
+info = find_pdk(variant="gf180mcuA")
+
+resolve_pdk_dbu(info)  # 0.0005 -- the tech LEF's DATABASE MICRONS 2000 truth
+resolve_output_dbu(info)  # 0.001  -- the dbu a *stream for* this PDK must be at
+required_stream_dbu(info)  # 0.001 for gf180mcu; None when the family declares none
+```
+
+- **`resolve_pdk_dbu(pdk_info)`** is the tech LEF's `DATABASE MICRONS` truth
+  — the finest value declared across the family-wide `libs.ref/*/techlef/`
+  set, or `None` (never an exception) when nothing readable declares one. It
+  is what a DEF *reader* must be configured with: a DEF's coordinates for
+  gf180mcu are in 1/2000 µm units, and re-interpreting them at another dbu
+  moves geometry. `klt place-and-route`'s DEF→GDS merge uses it, unchanged
+  by #5721.
+- **`resolve_output_dbu(pdk_info)`** is "what dbu a GDS/OASIS stream *for*
+  this PDK must be written at": the family's entry in
+  `_REQUIRED_STREAM_DBU_UM` when it declares one — **gf180mcu, the only
+  entry today: `0.001`**, because the family's native DRC runset enforces an
+  exact-equality `DBU` rule (`rule_decks/geom.rb`:
+  `extent.output('DBU', ...) if dbu != 0.001`) that rejects a 0.0005 stream
+  whole-cell — falling through to `resolve_pdk_dbu` for every family with no
+  declared requirement, and returning `None` exactly where `resolve_pdk_dbu`
+  would. `klt gen` writes at it (see
+  [`gen.md`](gen.md)'s "Output database unit (dbu)"), where the fall-through
+  reproduces the pre-#5721 stream byte-for-byte.
+- **`required_stream_dbu(pdk_info)`** is that answer's narrower half: only a
+  *declared* requirement, `None` with no fall-through. `klt gen-compose`
+  resolves its composed-dbu target with it, because compose's own fallback
+  when no requirement is declared is the *finest block's* dbu (issue #1514)
+  — falling through to the tech LEF there would silently replace that
+  refinement target for every family whose install ships a readable tech
+  LEF (see [`gen-compose.md`](gen-compose.md)'s "Reconciling mismatched
+  `dbu`s").
+
+Why the two disagree on gf180mcu and both are still kept: the tech LEF's
+`DATABASE MICRONS 2000` is LEF headroom nothing in the install uses (every
+GDS the gf180mcu install itself ships is at 0.001, and so is the runset's own
+rule), while its DEFs really are authored in 1/2000 µm units. Collapsing the
+answers into one function — e.g. reusing the curated deck's
+`get_nominal_dbu` — would make the next PDK's requirement unexpressible
+(that helper means "the dbu klt's deck transcribed thresholds against", and
+it raises for families whose packaged deck legitimately wants a finer dbu,
+e.g. asap7). Keep writing streams at `resolve_output_dbu` and reading DEFs
+at `resolve_pdk_dbu`.
+
 ## Exit codes and errors
 
 | Exit code | Meaning |
 | --------- | ------- |
-| `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0`; `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
-| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above). Actionable error on stderr; stdout empty. |
-| `2` | Usage error (bad `--format`, or `klt pdk` with no subcommand) — from argparse. |
+| `0` | Success — payload (or `export` lines) on stdout. `list` with no installs is still `0`; `macros`/`cells`/`em-limits` with no matching library is still `0`; `corners` with an unsupported PDK family or no resolvable model deck is still `0` (its `status` field says which); `cells` with `--supply` matching at least one library is `0`; `check` on a resolved install with no dangling symlinks is `0`; `pcell-check` on a variant shipping no PyCell library, or whose PyCell packages all imported cleanly, is `0`; `stackup` on a curated family is `0` even when the install ships no tech LEF to derive the electrical fields from (curated geometry plus a warning). |
+| `1` | `find`/`env`/`check`/`cells`/`macros`/`corners`/`em-limits`/`pcell-check`/`stackup` resolved no PDK install — **or** `stackup` resolved one whose family has no curated cross-section table (see "`klt pdk stackup`" above) — **or** `asap7-models` could not publish a root whose every model matches its pin (a model could not be fetched, or the fetched bytes are not the pinned model; see "`klt pdk asap7-models`" above). Actionable error on stderr; stdout empty. |
+| `2` | Usage error (bad `--format`, `klt pdk` with no subcommand, or `asap7-models --from` with a URL base that is not `https://`, `http://` or `file://`) — from argparse, or the same code for the `--from` check. |
 | `3` | `cells --supply <volts>` ran fine, but no library is compatible with the stated supply (see "Compatibility verdict" above). |
 | `4` | `check` resolved an install, but one or more of its asset directories contain a dangling symlink (see "Dangling symlinks" above). |
 | `5` | `pcell-check` resolved an install, but one or more of its KLayout PyCell packages could not be imported here (see "`klt pdk pcell-check`" above). |
-| `6` | `find`/`check --expect-version` ran fine, but the installed PDK identity is a `mismatch` or `unknown` against the supplied value (see "Asserting a pin"). `check`'s `4` takes precedence. |
+| `6` | `find`/`check --expect-version` or `check --expect-bundle-sha256` ran fine, but the installed PDK identity (or the recorded bundle sha256) is a `mismatch` or `unknown` against the supplied value (see "Asserting a pin" / "Asserting a bundle"). `check`'s `4` takes precedence. |
 
 On a `find`/`env` failure the error names the search order tried and points at
 a concrete way to install a PDK, so a downstream tool never crashes deep in a
@@ -1959,6 +2779,17 @@ $ klt pdk find --pdk sky130A --format json | jq -r '.assets.ngspice'
 $ eval "$(klt pdk env --pdk sky130A)"
 $ echo "$PDK_ROOT $PDK"
 /usr/share/pdk sky130A
+
+# Pin the ASAP7 RVT/TT Verilog cell models for a gate-level run: fetch,
+# SHA-256-check and print the root that request.pdk.root takes
+$ klt pdk asap7-models | head -n 1
+root: /home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292
+$ klt pdk asap7-models --format json | jq -r .pdk
+{
+  "variant": "asap7",
+  "root": "/home/u/.cache/klt/pdk-models/asap7sc7p5t_rvt-tt-f970bd3c3292",
+  "cell_library": "asap7sc7p5t_rvt"
+}
 
 # Gate a block's decision record: does a 1.8V core-logic supply have a
 # matching standard-cell library on this PDK? (non-zero exit if not)

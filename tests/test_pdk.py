@@ -3,8 +3,8 @@
 Every test runs against **fabricated** open_pdks-layout installs created under
 ``tmp_path`` — CI never downloads a real PDK. The environment is scrubbed and
 the module's search-space constants are pointed away from the host by default
-(the ``_isolate`` autouse fixture) so results are hermetic regardless of what
-is installed on the machine running the suite.
+(the ``pdk_isolation_with_home`` fixture) so results are hermetic regardless
+of what is installed on the machine running the suite.
 """
 
 import json
@@ -12,168 +12,30 @@ from pathlib import Path
 
 import pytest
 
+from helpers.pdk_corner_decks import (
+    GF180MCU_FIXTURE_DECK,
+    SG13G2_FIXTURE_DECKS,
+    SKY130_FIXTURE_DECK,
+    bound_skews,
+    sg13g2_corner_report,
+    write_sg13g2_corner_decks,
+)
+from helpers.pdk_install_fixtures import (
+    make_cell_library as _make_cell_library,
+)
+from helpers.pdk_install_fixtures import (
+    make_ihp_stdcell_library as _make_ihp_stdcell_library,
+)
+from helpers.pdk_install_fixtures import (
+    make_install as _make_install,
+)
+from helpers.pdk_install_fixtures import (
+    pdk_isolation_with_home as pdk_isolation_with_home,
+)
 from klayout_tools import pdk, pdk_cells
 from klayout_tools.cli import main
 
-
-def _make_install(root, variant, *, sources=None, assets=("ngspice",)):
-    """Fabricate an open_pdks-layout variant under ``root``.
-
-    Creates ``root/<variant>/libs.tech`` (the layout probe) plus a ``libs.tech``
-    subdir per requested asset (or ``libs.ref`` for ``libs_ref``), and an
-    optional ``SOURCES`` version stamp. Returns the variant directory.
-    """
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    for asset in assets:
-        if asset == "libs_ref":
-            (variant_dir / "libs.ref").mkdir(parents=True, exist_ok=True)
-        else:
-            (variant_dir / "libs.tech" / asset).mkdir(parents=True, exist_ok=True)
-    if sources is not None:
-        (variant_dir / "SOURCES").write_text(sources, encoding="utf-8")
-    return variant_dir
-
-
-def _make_cell_library(
-    variant_dir,
-    name,
-    *,
-    devices=("nfet_01v8", "pfet_01v8_hvt"),
-    family="sky130",
-    corners=(("tt_025C_1v80", 1.0, 25.0, 1.8),),
-    with_spice=True,
-    with_lib=True,
-    bare_device_names=False,
-    prefixed_operating_conditions=False,
-):
-    """Fabricate a `libs.ref/<name>` entry with `spice/`/`lib/` views.
-
-    ``devices`` are nfet/pfet flavor suffixes embedded in one synthetic SPICE
-    instance line each, matching real ``X<n> ... <model> w=... l=...``
-    instance lines. By default (``bare_device_names=False``) the model is
-    prefixed ``<family>_fd_pr__`` -- sky130's shape (`sky130_fd_pr__nfet_01v8`).
-    ``bare_device_names=True`` omits the prefix entirely -- gf180mcu's shape
-    (`nfet_06v0`), see issue #537. ``corners`` is an iterable of
-    ``(corner_name, nom_process, nom_temperature, nom_voltage)`` tuples, one
-    `.lib` file per entry. ``with_spice``/``with_lib`` let a test omit either
-    view to exercise the missing-view fallback.
-
-    ``prefixed_operating_conditions=True`` writes the `.lib` file's
-    `default_operating_conditions` attribute as `f"{name}__{corner_name}"`
-    instead of the bare ``corner_name`` -- gf180mcu_fd_sc_mcu9t5v0's real
-    shape (issue #820), where the vendor's own Liberty attribute already
-    carries the `<cell_library>__` prefix that sky130's files omit. The
-    on-disk filename is unaffected (still `<name>__<corner_name>.lib`).
-    """
-    lib_dir = variant_dir / "libs.ref" / name
-    if with_spice:
-        spice_dir = lib_dir / "spice"
-        spice_dir.mkdir(parents=True)
-        if bare_device_names:
-            lines = [
-                f"X{i} a b c d {device} w=1u l=1u" for i, device in enumerate(devices)
-            ]
-        else:
-            lines = [
-                f"X{i} a b c d {family}_fd_pr__{device} w=1u l=1u"
-                for i, device in enumerate(devices)
-            ]
-        (spice_dir / f"{name}.spice").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8"
-        )
-    if with_lib:
-        lib_views_dir = lib_dir / "lib"
-        lib_views_dir.mkdir(parents=True)
-        for corner_name, process, temperature, voltage in corners:
-            operating_conditions = (
-                f"{name}__{corner_name}"
-                if prefixed_operating_conditions
-                else corner_name
-            )
-            content = (
-                f'    default_operating_conditions : "{operating_conditions}";\n'
-                f"    nom_process : {process};\n"
-                f"    nom_temperature : {temperature};\n"
-                f"    nom_voltage : {voltage};\n"
-            )
-            (lib_views_dir / f"{name}__{corner_name}.lib").write_text(
-                content, encoding="utf-8"
-            )
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    return lib_dir
-
-
-def _make_ihp_stdcell_library(
-    variant_dir,
-    name="sg13g2_stdcell",
-    *,
-    devices=("nfet",),
-    corners=(("typ_1p20V_25C", 1.0, 25.0, 1.2),),
-    with_spice=True,
-    with_lib=True,
-    with_lef=True,
-    tech_lef_filename="sg13g2_tech.lef",
-):
-    """Fabricate a `libs.ref/<name>` entry mirroring IHP-Open-PDK's real
-    `sg13g2_stdcell` shape (issue #1790, verified live against a real
-    fetched v0.3.0 install):
-
-    - Single-underscore `lib/` naming (`f"{name}_{corner}.lib"`), with
-      `default_operating_conditions` written as the full stem too -- IHP's
-      own `.lib` files embed the library name in that attribute, unlike
-      sky130's bare form.
-    - A `lef/` directory with **no** `techlef/` subdirectory at all -- just
-      the merged cell LEF (`f"{name}.lef"`) alongside a single,
-      corner-invariant tech LEF named after the *process*, not the library
-      (``tech_lef_filename``, default `sg13g2_tech.lef`, matching IHP's real
-      mismatch between the tech LEF's filename and `cell_library`'s name).
-    """
-    lib_dir = variant_dir / "libs.ref" / name
-    if with_spice:
-        spice_dir = lib_dir / "spice"
-        spice_dir.mkdir(parents=True)
-        lines = [f"X{i} a b c d {device} w=1u l=1u" for i, device in enumerate(devices)]
-        (spice_dir / f"{name}.spice").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8"
-        )
-    if with_lib:
-        lib_views_dir = lib_dir / "lib"
-        lib_views_dir.mkdir(parents=True, exist_ok=True)
-        for corner_name, process, temperature, voltage in corners:
-            operating_conditions = f"{name}_{corner_name}"
-            content = (
-                f'    default_operating_conditions : "{operating_conditions}";\n'
-                f"    nom_process : {process};\n"
-                f"    nom_temperature : {temperature};\n"
-                f"    nom_voltage : {voltage};\n"
-            )
-            (lib_views_dir / f"{name}_{corner_name}.lib").write_text(
-                content, encoding="utf-8"
-            )
-    if with_lef:
-        lef_dir = lib_dir / "lef"
-        lef_dir.mkdir(parents=True, exist_ok=True)
-        (lef_dir / f"{name}.lef").write_text("# merged cell lef\n")
-        (lef_dir / tech_lef_filename).write_text("# tech lef\n")
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    return lib_dir
-
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
-    """Scrub PDK env vars, redirect HOME, and empty the host search space.
-
-    Individual tests opt back into stores/prefixes by setting the module
-    constants (or ``$PDK_ROOT``) to controlled ``tmp_path`` locations.
-    """
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "SHARED_ROOTS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation_with_home")
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +215,8 @@ def test_find_same_root_reached_twice_is_not_ambiguity(tmp_path, monkeypatch):
     assert report["ambiguous_roots"] == []
 
 
-def test_ambiguity_warning_names_chosen_and_skipped_roots():
+def test_ambiguity_warning_names_chosen_and_skipped_roots(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/u")  # the roots' home: shown as `~` (#8975)
     warning = pdk.ambiguity_warning(
         {
             "root": "/home/u/.ciel",
@@ -364,11 +227,10 @@ def test_ambiguity_warning_names_chosen_and_skipped_roots():
             ],
         }
     )
-
     assert warning is not None
     assert warning.startswith("klt: warning: 2 installs provide PDK variant")
-    assert "read /home/u/.ciel" in warning
-    assert "skipped /home/u/.volare (search root: ~/.volare)" in warning
+    assert "read ~/.ciel" in warning
+    assert "skipped ~/.volare (search root: ~/.volare)" in warning
     # Names the remedy, not just the hazard.
     assert "--pdk-root" in warning
 
@@ -2013,152 +1875,6 @@ def test_cli_macros_no_install_error_envelope(tmp_path, capsys):
 # list_corners (`klt pdk corners`) -- issue #538
 # --------------------------------------------------------------------------- #
 
-#: A minimal gf180mcu-shaped ngspice deck exercising every skew path this
-#: command classifies, modeled on the real shape verified against a
-#: gf180mcuD volare install (2026-08-05, see the issue's own worked
-#: example): `mos` skews via a different named model per corner (`skewed`);
-#: `bjt`/`diode`/`mimcap` skew via `.param` overrides on an unchanged shared
-#: model (`param`); `res_ff`/`res_ss` deliberately restate the *same*
-#: `rsh=60` value `res_typical` uses -- a family present at a non-typical
-#: corner that never actually moved, the specific "leaves a family at
-#: typical" bug this command exists to catch (`complete: False` at `ff`/
-#: `ss`). `fs`/`sf` define only the `mos` family (matching the real deck),
-#: leaving every other family unlisted at those corners.
-_GF180MCU_FIXTURE_DECK = """\
-.LIB typical
- .lib 'sm141064.ngspice' nfet_03v3_t
-.ENDL
-*
-.LIB ff
- .lib 'sm141064.ngspice' nfet_03v3_f
-.ENDL
-*
-.LIB ss
- .lib 'sm141064.ngspice' nfet_03v3_s
-.ENDL
-*
-.LIB fs
- .lib 'sm141064.ngspice' nfet_03v3_fs
-.ENDL
-*
-.LIB sf
- .lib 'sm141064.ngspice' nfet_03v3_sf
-.ENDL
-*
-.LIB bjt_typical
-.param
-+isa=1
-.lib 'sm141064.ngspice' bjt_mc
-.ENDL
-*
-.LIB bjt_ff
-.param
-+isa=1.2
-.lib 'sm141064.ngspice' bjt_mc
-.ENDL
-*
-.LIB bjt_ss
-.param
-+isa=0.8
-.lib 'sm141064.ngspice' bjt_mc
-.ENDL
-*
-.LIB diode_typical
-.param jsa=1
-.lib 'sm141064.ngspice' dio
-.ENDL
-*
-.LIB diode_ff
-.param jsa=1.15
-.lib 'sm141064.ngspice' dio
-.ENDL
-*
-.LIB diode_ss
-.param jsa=0.85
-.lib 'sm141064.ngspice' dio
-.ENDL
-*
-.LIB res_typical
-.param rsh=60
-.lib 'sm141064.ngspice' res
-.ENDL
-*
-.lib res_ff
-.param rsh=60
-.lib 'sm141064.ngspice' res
-.ENDL
-*
-.LIB res_ss
-.param rsh=60
-.lib 'sm141064.ngspice' res
-.ENDL
-*
-.LIB mimcap_typical
-.param mim_corner=1
-.lib 'sm141064_mim.ngspice' cap_mim_new
-.ENDL
-*
-.LIB mimcap_ff
-.param mim_corner=0.9
-.lib 'sm141064_mim.ngspice' cap_mim_new
-.ENDL
-*
-.LIB mimcap_ss
-.param mim_corner=1.1
-.lib 'sm141064_mim.ngspice' cap_mim_new
-.ENDL
-*
-.lib moscap_typical
-.param cap_corner=1
-.lib 'sm141064.ngspice' moscap
-.ENDL
-*
-.lib moscap_ff
-.param cap_corner=0.9
-.lib 'sm141064.ngspice' moscap
-.ENDL
-*
-.lib moscap_ss
-.param cap_corner=1.1
-.lib 'sm141064.ngspice' moscap
-.ENDL
-"""
-
-#: A minimal sky130-shaped ngspice deck reproducing the real, live-verified
-#: finding (2026-08-05, sky130A via volare) that sky130's own `.lib <corner>`
-#: sections leave one of the two axes at typical depending on which corner
-#: family they actually vary: `ss` (a MOSFET process corner) skews `mos` but
-#: leaves `resistor_cap` bound to the exact same `r+c/res_typical...` include
-#: (and identical `mc_mm_switch` boilerplate param) as `tt` -- the silent-
-#: typical bug, caught here as `complete: False`. `ll` is the mirror case
-#: (skews `resistor_cap`, leaves `mos` at typical). `mc` has neither a
-#: `corners/` nor an `r+c/` include at all (a Monte-Carlo switch corner, not
-#: a process corner), so both families report ``section: null``.
-_SKY130_FIXTURE_DECK = """\
-.lib tt
-.param mc_mm_switch=0
-.include "corners/tt.spice"
-.include "r+c/res_typical__cap_typical.spice"
-.endl tt
-
-.lib ss
-.param mc_mm_switch=0
-.include "corners/ss.spice"
-.include "r+c/res_typical__cap_typical.spice"
-.endl ss
-
-.lib ll
-.param mc_mm_switch=0
-.include "corners/tt.spice"
-.include "r+c/res_low__cap_low.spice"
-.endl ll
-
-.lib mc
-.param mc_pr_switch=1
-.include "parameters/montecarlo.spice"
-.endl mc
-"""
-
 
 def _make_corner_deck(variant_dir, filename, content):
     """Write ``content`` as ``libs.tech/ngspice/<filename>`` under
@@ -2172,12 +1888,13 @@ def _make_corner_deck(variant_dir, filename, content):
 def test_corners_gf180mcu_classifies_skewed_param_typical_and_incomplete(tmp_path):
     root = tmp_path / "install"
     variant_dir = _make_install(root, "gf180mcuD", assets=("ngspice",))
-    _make_corner_deck(variant_dir, "sm141064.ngspice", _GF180MCU_FIXTURE_DECK)
+    _make_corner_deck(variant_dir, "sm141064.ngspice", GF180MCU_FIXTURE_DECK)
 
     report = pdk.list_corners(root=str(root), variant="gf180mcuD")
 
     assert report["schema_version"] == 1
     assert report["pdk"] == "gf180mcuD"
+    assert report["status"] == "ok"
     assert report["model_lib"] == str(
         variant_dir / "libs.tech" / "ngspice" / "sm141064.ngspice"
     )
@@ -2218,7 +1935,7 @@ def test_corners_gf180mcu_boilerplate_param_not_misclassified_as_skew(tmp_path):
     """A `.param` line present but with an unchanged value from the family's
     typical section must classify as ``"typical"``, not ``"param"`` -- a
     naive "any `.param` line present" check would misclassify this (see
-    :func:`klayout_tools.pdk._param_lines`'s docstring)."""
+    :func:`klayout_tools.pdk_corner_skew._param_lines`'s docstring)."""
     deck = """\
 .LIB typical
 .param rsh_nplus_u_m=60
@@ -2256,7 +1973,7 @@ def test_corners_sky130_leaves_family_at_typical(tmp_path):
     exact same typical R/C include -- and `ll` is the mirror case."""
     root = tmp_path / "install"
     variant_dir = _make_install(root, "sky130A", assets=("ngspice",))
-    _make_corner_deck(variant_dir, "sky130.lib.spice", _SKY130_FIXTURE_DECK)
+    _make_corner_deck(variant_dir, "sky130.lib.spice", SKY130_FIXTURE_DECK)
 
     report = pdk.list_corners(root=str(root), variant="sky130A")
 
@@ -2299,25 +2016,27 @@ def test_corners_unrecognised_pdk_family_is_empty_not_error(tmp_path):
     assert report["corners"] == []
     assert report["corner_names"] == []
     assert report["model_lib"] is None
+    assert report["status"] == "unsupported"
     assert "no curated corner-family grouping" in report["resolved_via"]
 
 
 def test_corners_known_family_without_a_corner_scanner_is_empty_not_error(tmp_path):
-    # `ihp-sg13g2` classifies to the *known* family `sg13g2` (issue #2026:
-    # `_corner_pdk_family` now delegates classification and only decides
-    # support), but `klt pdk corners` has no curated corner grouping or model
-    # deck for it -- a declared narrowing of the authoritative family set, so
-    # the answer is an explanatory empty result, not an error and not a
-    # mis-attributed sky130/gf180mcu scan.
-    root = tmp_path / "ihp-sg13g2"
-    _make_flat_install(root, assets=("ngspice",))
+    # `ihp-sg13cmos5l` classifies to the *known* family `sg13cmos5l` (issue
+    # #2026: `_corner_pdk_family` delegates classification and only decides
+    # support), but `klt pdk corners` has no curated corner grouping for it
+    # -- a declared narrowing of the authoritative family set, so the answer
+    # is an explanatory empty result marked `unsupported` (issue #10180), not
+    # an error and not a mis-attributed scan of a sibling family's decks.
+    root = tmp_path / "ihp-sg13cmos5l"
+    write_sg13g2_corner_decks(_make_flat_install(root, assets=("ngspice",)))
 
     report = pdk.list_corners(root=str(root))
 
     assert report["corners"] == []
     assert report["model_lib"] is None
+    assert report["status"] == "unsupported"
     assert "no curated corner-family grouping" in report["resolved_via"]
-    assert "gf180mcu, sky130" in report["resolved_via"]
+    assert "gf180mcu, sg13g2, sky130" in report["resolved_via"]
 
 
 def test_corners_no_ngspice_asset_is_empty_not_error(tmp_path):
@@ -2328,6 +2047,7 @@ def test_corners_no_ngspice_asset_is_empty_not_error(tmp_path):
 
     assert report["corners"] == []
     assert report["model_lib"] is None
+    assert report["status"] == "no_model_deck"
     assert "ships no 'ngspice' asset directory" in report["resolved_via"]
 
 
@@ -2339,8 +2059,108 @@ def test_corners_missing_model_deck_file_is_empty_not_error(tmp_path):
 
     assert report["corners"] == []
     assert report["model_lib"] is None
+    assert report["status"] == "no_model_deck"
     assert "sm141064.ngspice" in report["resolved_via"]
     assert "not found" in report["resolved_via"]
+
+
+def test_corners_supported_scan_with_no_sections_is_ok_and_empty(tmp_path):
+    # The other empty answer (issue #10180): the grouping is supported and the
+    # installed deck was read, it just declares no corner section. `status`
+    # is what tells this apart from `unsupported` and `no_model_deck` above.
+    variant_dir = _make_install(tmp_path, "sky130A", assets=("ngspice",))
+    _make_corner_deck(variant_dir, "sky130.lib.spice", "* no sections\n")
+    sg13g2_dir = _make_install(tmp_path, "ihp-sg13g2", assets=("ngspice",))
+    write_sg13g2_corner_decks(sg13g2_dir, {"cornerRES.lib": "* no sections\n"})
+
+    for variant in ("sky130A", "ihp-sg13g2"):
+        report = pdk.list_corners(root=str(tmp_path), variant=variant)
+        assert (report["status"], report["corners"]) == ("ok", [])
+
+
+def test_corners_sg13g2_without_any_family_deck_is_no_model_deck(tmp_path):
+    _make_install(tmp_path, "ihp-sg13g2", assets=("ngspice",))
+
+    report = pdk.list_corners(root=str(tmp_path), variant="ihp-sg13g2")
+
+    assert (report["status"], report["corners"]) == ("no_model_deck", [])
+    assert "cornerMOSlv.lib" in report["resolved_via"]
+
+
+def test_corners_sg13g2_binds_a_shared_section_name_per_mos_deck(tmp_path):
+    report, by_corner, models = sg13g2_corner_report(tmp_path)
+
+    assert report["status"] == "ok"
+    assert report["model_lib"] is None  # one deck per family, named per section
+    # Corner names are read from the installed decks, family-specific ones too.
+    assert report["corner_names"][:3] == ["mos_tt", "mos_tt_mismatch", "mos_ss"]
+    assert {"res_bcs", "cap_wcs", "hbt_wcs", "dio_ss"} <= set(report["corner_names"])
+
+    # Both MOS decks declare `mos_ss`; each binding names its own deck.
+    mos_ss = by_corner["mos_ss"]
+    assert [(s["family"], s["section"], s["skew"]) for s in mos_ss["sections"]] == [
+        ("mos_lv", "mos_ss", "param"),
+        ("mos_hv", "mos_ss", "param"),
+        ("resistor", None, None),
+        ("mim_cap", None, None),
+        ("bjt", None, None),
+        ("diode", None, None),
+    ]
+    # An unselected family still names the deck its section would come from.
+    assert [s["model_lib"] for s in mos_ss["sections"]] == [
+        str(models / name) for name in SG13G2_FIXTURE_DECKS
+    ]
+    assert (mos_ss["family_count"], mos_ss["complete"]) == (6, False)
+
+
+def test_corners_sg13g2_distinguishes_moved_typical_and_unselected(tmp_path):
+    _, by_corner, _ = sg13g2_corner_report(tmp_path)
+
+    both_mos = {"mos_lv": "typical", "mos_hv": "typical"}
+    assert bound_skews(by_corner["mos_tt"]) == both_mos
+    # The mismatch variant of typical is still the typical process point, and
+    # a skewed variant is compared with it rather than with plain `mos_tt`.
+    assert bound_skews(by_corner["mos_tt_mismatch"]) == {"mos_lv": "typical"}
+    assert bound_skews(by_corner["mos_ss_mismatch"]) == {"mos_lv": "param"}
+    assert bound_skews(by_corner["res_bcs"]) == {"resistor": "param"}
+    assert bound_skews(by_corner["cap_wcs"]) == {"mim_cap": "skewed"}
+    # `dio_ff` restates `dio_tt` (other quoting and spacing, same content).
+    assert bound_skews(by_corner["dio_ff"]) == {"diode": "typical"}
+    # No name here is declared by every deck, so no corner is complete --
+    # the typical ones included: their other families have nothing selected.
+    assert not any(corner["complete"] for corner in by_corner.values())
+
+
+def test_corners_sg13g2_complete_needs_every_family_to_move(tmp_path):
+    slow = ".LIB slow\n.param slow = 2\n.ENDL slow\n"
+    decks = {name: deck + slow for name, deck in SG13G2_FIXTURE_DECKS.items()}
+    _, by_corner, _ = sg13g2_corner_report(tmp_path / "moved", decks)
+    assert set(bound_skews(by_corner["slow"]).values()) == {"skewed"}
+    assert by_corner["slow"]["complete"] is True
+
+    # One family restating its typical section under that name: silent typical.
+    decks["cornerRES.lib"] = SG13G2_FIXTURE_DECKS["cornerRES.lib"] + (
+        ".LIB slow\n.param rsh_rhigh = 1360\n.include resistors_mod.lib\n.ENDL slow\n"
+    )
+    _, by_corner, _ = sg13g2_corner_report(tmp_path / "unmoved", decks)
+    assert bound_skews(by_corner["slow"])["resistor"] == "typical"
+    assert by_corner["slow"]["complete"] is False
+
+
+def test_corners_sg13g2_reports_a_missing_or_baseless_family_deck(tmp_path):
+    slow = ".LIB slow\n.param slow = 2\n.ENDL slow\n"
+    decks = {name: deck + slow for name, deck in SG13G2_FIXTURE_DECKS.items()}
+    del decks["cornerDIO.lib"]
+    decks["cornerHBT.lib"] = slow  # no `hbt_typ` section to compare with
+    report, by_corner, _ = sg13g2_corner_report(tmp_path, decks)
+
+    assert report["status"] == "ok"
+    assert "not installed: cornerDIO.lib" in report["resolved_via"]
+    sections = {s["family"]: s for s in by_corner["slow"]["sections"]}
+    assert (sections["diode"]["section"], sections["diode"]["model_lib"]) == (None,) * 2
+    # Named, but never classified -- and so never counted as moved.
+    assert (sections["bjt"]["section"], sections["bjt"]["skew"]) == ("slow", None)
+    assert by_corner["slow"]["complete"] is False
 
 
 def test_corners_no_install_raises(tmp_path):
@@ -2351,7 +2171,7 @@ def test_corners_no_install_raises(tmp_path):
 def test_cli_corners_json_on_stdout(tmp_path, capsys):
     root = tmp_path / "install"
     variant_dir = _make_install(root, "gf180mcuD", assets=("ngspice",))
-    _make_corner_deck(variant_dir, "sm141064.ngspice", _GF180MCU_FIXTURE_DECK)
+    _make_corner_deck(variant_dir, "sm141064.ngspice", GF180MCU_FIXTURE_DECK)
 
     exit_code = main(["pdk", "corners", "--pdk-root", str(root), "--format", "json"])
 
@@ -2360,13 +2180,14 @@ def test_cli_corners_json_on_stdout(tmp_path, capsys):
     assert captured.err == ""
     payload = json.loads(captured.out)
     assert payload["pdk"] == "gf180mcuD"
+    assert payload["status"] == "ok"
     assert payload["corner_names"] == ["typical", "ff", "ss", "fs", "sf"]
 
 
 def test_cli_corners_text_table(tmp_path, capsys):
     root = tmp_path / "install"
     variant_dir = _make_install(root, "sky130A", assets=("ngspice",))
-    _make_corner_deck(variant_dir, "sky130.lib.spice", _SKY130_FIXTURE_DECK)
+    _make_corner_deck(variant_dir, "sky130.lib.spice", SKY130_FIXTURE_DECK)
 
     exit_code = main(["pdk", "corners", "--pdk-root", str(root)])
 
@@ -2385,7 +2206,39 @@ def test_cli_corners_empty_result_text(tmp_path, capsys):
 
     assert exit_code == 0
     out = capsys.readouterr().out
+    assert "status: unsupported" in out
     assert "no corners resolved" in out
+
+
+def test_cli_corners_sg13g2_json_and_text(tmp_path, capsys):
+    _, _, models = sg13g2_corner_report(tmp_path)
+    args = ["pdk", "corners", "--pdk-root", str(tmp_path), "--pdk", "ihp-sg13g2"]
+
+    assert main([*args, "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    mos_ss = next(c for c in payload["corners"] if c["corner"] == "mos_ss")
+    assert mos_ss["sections"][1]["model_lib"] == str(models / "cornerMOShv.lib")
+
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert f"model_lib[mos_hv]: {models / 'cornerMOShv.lib'}" in out
+    assert "mos_lv=param mos_hv=param resistor=-" in out
+
+
+def test_cli_corners_empty_results_exit_zero_with_distinct_status(tmp_path, capsys):
+    _make_install(tmp_path, "foobarA", assets=("ngspice",))
+    sg13g2_dir = _make_install(tmp_path, "ihp-sg13g2", assets=("ngspice",))
+    write_sg13g2_corner_decks(sg13g2_dir, {"cornerRES.lib": "* no sections\n"})
+
+    statuses = {}
+    for variant in ("foobarA", "ihp-sg13g2"):
+        args = ["pdk", "corners", "--pdk-root", str(tmp_path), "--pdk", variant]
+        assert main([*args, "--format", "json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["corners"] == []
+        statuses[variant] = payload["status"]
+    assert statuses == {"foobarA": "unsupported", "ihp-sg13g2": "ok"}
 
 
 def test_cli_corners_no_install_error_envelope(tmp_path, capsys):
@@ -3297,7 +3150,7 @@ def test_corners_gf180mcu_reports_per_flavour_devices(tmp_path):
 def test_corners_sky130_has_no_devices(tmp_path):
     root = tmp_path / "install"
     variant_dir = _make_install(root, "sky130A", assets=("ngspice",))
-    _make_corner_deck(variant_dir, "sky130.lib.spice", _SKY130_FIXTURE_DECK)
+    _make_corner_deck(variant_dir, "sky130.lib.spice", SKY130_FIXTURE_DECK)
 
     report = pdk.list_corners(root=str(root), variant="sky130A")
     assert all("devices" not in s for c in report["corners"] for s in c["sections"])

@@ -67,6 +67,23 @@ _loom_root_unreadable() {
     [[ -d "$1" ]] && ! command ls "$1" >/dev/null 2>&1
 }
 
+# _loom_root_unusable <target> — true if worktrees could not be created at
+# <target> on this host (#13639): the dir exists but is not writable, or it does
+# not exist and its nearest existing ancestor is not a writable directory (e.g.
+# a committed `/Volumes/Stripe` on a Linux worker: `/Volumes` is absent and `/`
+# is not writable). Side-effect free — never mkdirs. A nonexistent leaf under a
+# writable ancestor is usable (callers `mkdir -p` it).
+_loom_root_unusable() {
+    local p="$1" parent
+    while [[ ! -e "$p" ]]; do
+        parent="$(dirname "$p")"
+        [[ "$parent" == "$p" ]] && return 0
+        p="$parent"
+    done
+    [[ -d "$p" && -w "$p" && -x "$p" ]] && return 1
+    return 0
+}
+
 # loom_worktree_root <repo_root>
 #
 # Echoes the absolute worktree base directory. `repo_root` must be an absolute
@@ -83,6 +100,11 @@ loom_worktree_root() {
                 echo "$repo_root/.loom/worktrees"
                 return 0
             fi
+            if _loom_root_unusable "$env_target"; then
+                echo "loom_worktree_root: LOOM_WORKTREE_ROOT target is missing or not writable on this host: '$env_target'; falling back to default" >&2
+                echo "$repo_root/.loom/worktrees"
+                return 0
+            fi
             echo "$env_target"
             return 0
         fi
@@ -93,14 +115,24 @@ loom_worktree_root() {
 
     # 2. Config key override — worktree.root, resolved through the config
     #    tier chain (legacy .loom/config.json, .loom-project/project.json,
-    #    .loom-local/local.json, private defaults).
-    local cfg_root
-    cfg_root=$(loom_config_get "$repo_root" "worktree.root" "")
+    #    .loom-local/local.json, private defaults). Fail closed (#15588): check
+    #    the getter's status explicitly (`set -e` is cleared inside `$(...)`),
+    #    returning a lookup failure immediately with empty stdout.
+    local cfg_root cfg_rc=0
+    cfg_root=$(loom_config_get "$repo_root" "worktree.root" "") || cfg_rc=$?
+    if [[ $cfg_rc -ne 0 ]]; then
+        return "$cfg_rc"
+    fi
     if [[ -n "$cfg_root" ]]; then
         if [[ "$cfg_root" == /* ]]; then
             local cfg_target="${cfg_root%/}/$(basename "$repo_root")"
             if _loom_root_unreadable "$cfg_target"; then
                 echo "loom_worktree_root: worktree.root target exists but is unreadable (readdir failed, e.g. macOS TCC removable-volumes denial): '$cfg_target'; falling back to default" >&2
+                echo "$repo_root/.loom/worktrees"
+                return 0
+            fi
+            if _loom_root_unusable "$cfg_target"; then
+                echo "loom_worktree_root: worktree.root target is missing or not writable on this host: '$cfg_target'; falling back to default" >&2
                 echo "$repo_root/.loom/worktrees"
                 return 0
             fi

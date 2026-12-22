@@ -51,7 +51,7 @@ custom SPICE *parser*; it is the wrong direction for "read an existing block
 netlist, drive a layout from it," and reading it as a candidate for this
 gap (the original issue text's item 1 implicitly did) was the Curator's
 correction. The parser this gap actually needs already exists, one layer
-away: `src/klayout_tools/lvs.py`'s `_read_reference_netlist`
+away: `src/klayout_tools/lvs.py`'s `read_reference_netlist`
 (lvs.py:595-...) constructs a `kdb.Netlist()` and reads SPICE text into it
 via `kdb.NetlistSpiceReader()` (lvs.py:583-586, and again at lvs.py:683-684
 for the reference side) — **SPICE text → device/connectivity graph**, the
@@ -66,7 +66,7 @@ parse call) shows the shape of the graph a plan-driven generator would walk:
 
 - `netlist.each_circuit()` — one `kdb.Circuit` per `.subckt`/top-level
   circuit (a hierarchical netlist parses into a hierarchy of circuits, not
-  a single flat list — `lvs.py`'s `_select_circuit` (lvs.py:698) already
+  a single flat list — `lvs.py`'s `select_circuit` (lvs.py:698) already
   picks the top circuit by name or by "the only one with no callers").
 - `circuit.each_device()` — every device instance in that circuit, each a
   `kdb.Device` carrying `device.device_class()` (a typed class object, e.g.
@@ -100,7 +100,7 @@ device — they emit a *subcircuit call* (`XM1 d g s b nfet_03v3 L=0.5u
 W=1u ...`), because sky130/gf180mcu ship their primitive MOS as a `.subckt`.
 Handed to `NetlistSpiceReader` as-is, each such `X` card reads as an
 instance of an *undefined* subcircuit and the graph degrades. `lvs.py`'s
-`_read_reference_netlist` already anticipates exactly this
+`read_reference_netlist` already anticipates exactly this
 (`form="subckt-call"`, lvs.py:614-618) and delegates the text-level rewrite
 to `netlist_normalize.py`
 (`normalize_reference_netlist`/`detect_subckt_call_devices`), which resolves
@@ -235,7 +235,7 @@ polygon.
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema` | string | Contract identifier and major version. Bumped on any breaking change. |
-| `netlist.path`/`top`/`form`/`deck` | string | The **same** shape `klt lvs`'s reference-side request already accepts (`docs/cli/lvs.md`, `lvs.py`'s `_read_reference_netlist`) — a plan resolves its netlist through the identical ingestion path, never a private parse. |
+| `netlist.path`/`top`/`form`/`deck` | string | The **same** shape `klt lvs`'s reference-side request already accepts (`docs/cli/lvs.md`, `lvs.py`'s `read_reference_netlist`) — a plan resolves its netlist through the identical ingestion path, never a private parse. |
 | `pdk.variant`/`pdk.root` | string \| null | The exact fields `klt pdk find`/`klt gen`/`klt gen compose` already accept — one resolver, no exception for plans. |
 | `device_groups[]` | array\<object\> | One entry per matched/placed unit. See below. |
 | `device_groups[].id` | string | Caller-chosen label, addressed elsewhere in `rows`/`abutment` — mirrors `klt gen compose`'s `blocks[].id`. |
@@ -467,7 +467,7 @@ order:
    carried-parameter set to resistor/capacitor/bipolar devices (mirroring
    #341's device-class work on the write side, §1), and add a new, thin
    adapter (a new module, e.g. `netlist_digest.py`) that walks a parsed
-   `kdb.Netlist` (via `lvs.py`'s existing `_read_reference_netlist`/
+   `kdb.Netlist` (via `lvs.py`'s existing `read_reference_netlist`/
    `form=`/`deck=` path — reused, not reimplemented) into a plain,
    JSON-serializable device/net digest (§1's proposed shape). Independently
    testable and mergeable with no plan contract yet — it is useful on its

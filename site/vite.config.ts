@@ -35,15 +35,21 @@ function devSsrPlugin(): Plugin {
           const layouts = mod.getLayouts();
 
           const slug = url.replace(/^\/+|\/+$/g, "");
+          const footer = mod.getFooterProps();
           let data;
-          let meta: { title: string; description?: string };
+          let meta: {
+            title: string;
+            description?: string;
+            canonicalUrl?: string;
+            ogImage?: string;
+          };
           if (slug === "") {
-            data = { page: "index", layouts, footer: mod.getFooterProps() };
+            data = { page: "index", layouts, footer };
             meta = mod.INDEX_META;
           } else {
             const layout = layouts.find((l: { slug: string }) => l.slug === slug);
             if (!layout) return next();
-            data = { page: "detail", layout };
+            data = { page: "detail", layout, footer };
             meta = mod.detailMeta(layout);
           }
 

@@ -272,8 +272,9 @@ exploration) starves the daemon.
   as `gh --paginate` does. GraphQL cursor pagination is never walked and
   stays `pu`. The walk changes how reads that gate decisions are fetched,
   so validate it on one host before enabling it more widely: with the
-  switch on, compare each site's `gh` spawn count (the `invoke github`
-  spans per operation) and each bucket's `x-ratelimit-used` delta over the
+  switch on, compare each site's `gh` spawn count (from `forge calls --by
+  caller`, not the `invoke github` spans: clean successful reads are sampled
+  ~1 in 10 since #16167, and a page walk is all reads) and each bucket's `x-ratelimit-used` delta over the
   same window against what `forge calls --by caller|bucket` charged. With
   the walk on, every page's `x-ratelimit-*` reading also feeds the bucket
   book (`forge_bucket_book::observe`). A walk never passes a partial
@@ -495,7 +496,11 @@ Every host is configured the same way. There is no per-host pinning:
   `github-app-token.sh`, so with it set credential delivery, agent writes and
   `merge-pr.sh` use that one App for every owner, while `forge token` (lease
   posting) ignores the env and follows `writers[]`. `forge identities` warns
-  when both are present.
+  when both are present. `forge may-write --repo acme/x` agrees with
+  `forge token --repo acme/x` (#13929): the probe mints the listed owner's
+  writer credential the same way before answering, so a writer-covered owner
+  reads as writable when the mint works, and a failed mint is refused with
+  the mint failure named (never a guess).
 
   Each withdrawal is exported as a `forge.reader.withdrawn` span
   ([`telemetry-schema.md`](telemetry-schema.md)), and `loom-daemon status`
@@ -561,6 +566,11 @@ silently, so it would send the key to GitHub instead.
   "keyRefs": {
     "example-org": "ssm:///github-proxy/profiles/relay-host-example-org/key",
     "other-org":   "ssm:///github-proxy/profiles/relay-host-other-org/key"
+  },
+  "git": {
+    "keyRefs": {
+      "example-org": "ssm:///github-proxy/profiles/loom-fleet-git-example-org/key"
+    }
   }
 } }
 ```
@@ -588,6 +598,23 @@ silently, so it would send the key to GitHub instead.
   default credential chain. A failed read logs the exit code and the CLI's first stderr line. `file:<path>` must be an
   owner-only file outside every checkout. An owner with no ref keeps
   today's routing.
+- **`git.keyRefs`** (`git.key_refs` accepted too, #14935): owner → where
+  that owner's **Git-read** key is read, for private-seat preparation
+  clones and fetches through the relay's git transport. This is a
+  *separate* key from `keyRefs`: the relay serves `git-upload-pack` only to
+  a Git-enabled read profile — a routed `read` profile on the Worker with a
+  `repos` list naming the repositories — while every relay API profile
+  (`mode: relay`, no `repos`) has no Git access, and the Worker refuses
+  `git-receive-pack` for every profile, so pushes always stay on the direct
+  owner-authorized path. Rollout is therefore: a manifest profile edit on
+  the relay (`{profile, backend, permission: "read", repos: [...]}` with
+  its own key), then the external key reference here. With an entry for
+  the repository's owner, the daemon hands each `prepare` exec the relay's
+  `/<owner>/<repo>.git` URL and the key's Bearer header (never in argv,
+  repository configuration or logs); the Git processes carry no
+  installation token, and a refused profile, repository or key is an
+  actionable refusal, never a silent switch to a direct fetch. An owner
+  with no entry — or no `git` block at all — keeps today's direct Git path.
 
 The daemon re-reads this block every minute. When it is set and `gh` is new
 enough, it publishes `.loom/gh-config-gateway/<owner>/` and rewrites it
@@ -647,9 +674,35 @@ the writer), `direct` (writes and unclassified calls) or `none` (shed).
 The writer's read share is `route = direct_read` on the writer's `account`
 over all reads. A rise means a classifier gap, not an outage.
 
-Discovery listings can also skip GitHub, and the gateway, entirely: with a
-state mirror configured (`forge.mirror`), the work finder
-reads fresh listings from it and fall back to the paths above. See
+**`direct_read` from a read that is gateway-first.** A `direct_read` row
+does not mean the read is exempt or was never offered the gateway.
+`pr_planning` (the open-PR list, `pulls/{n}` mergeability, comment and CI
+reads of the role queues) and `stage_occupancy` (one issue listing per stage
+label) are both offered the gateway first, and neither is exempt (#15103).
+Their `direct_read` rows are a fallback, and the daemon log says which kind:
+
+- **Withdrawn.** The gateway was withdrawn when the read was routed, so a
+  reader App served it. The daemon log has `forge_identity: reader app
+  gateway withdrawn from <owner> <scope> for <n>s` or `forge_gateway: the
+  gateway did not answer (<caller>)` at the start of the window. A
+  withdrawal is not scoped to the caller that caused it: one caller's
+  refused request takes the gateway away from every read of that owner
+  until the window ends (#15134).
+- **Rerun.** The gateway's own attempt faulted: a `route=gateway` row with
+  `o=error` just before, then the read on a reader.
+- **No profile.** The process adopted none (a CLI run without
+  `LOOM_GH_GATEWAY_DIR`), the owner has no `keyRefs` entry, or the repo is
+  unresolved and the writer is the only credential.
+
+Correlate the rows with those log lines before reading a `direct_read` share
+as a classifier gap. On one gateway host on 2026-11-23, 99.98% of these two
+callers' `direct_read` rows fell inside a logged withdrawal window; outside
+one, all but one row per caller were `gateway` (#15134).
+
+Discovery listings can also skip GitHub and the gateway entirely. With a state
+mirror configured (`forge.mirror`) and `forge.mirror.discovery = "worklist"`,
+the step tick reads one worklist from it and falls back to the paths above
+for a repo it could not answer. See
 [`forge-events.md`](forge-events.md#the-state-mirror-forgemirror-discovery-reads-and-the-change-stream).
 
 ### The cached-permission window: `403 … not accessible by integration` (#6074)
@@ -715,58 +768,6 @@ rather than failing with "no uncommitted or unpushed changes" — so a 403 that
 lands between `git push` and PR creation costs one retry, not a full rebuild.
 If you find a `feature/issue-N` branch with no PR, re-run
 `./.loom/scripts/create-pr.sh` from it; do not rebuild.
-
-### Wrong-repo `GH_CONFIG_DIR`: `HTTP 404` / "could not resolve to a Repository" (2am#446)
-
-A **different** failure from the cached-permission window above: the
-credential isn't missing a scope, it's scoped to an entirely different
-repository. Observed live 2026-08-21 (a daemon-dispatched sweep on
-`loom-worker-2`): the dispatch environment's `GH_CONFIG_DIR` pointed at a
-different owner's flat `<workspace>/.loom/gh-config/` (a daemon workspace's
-own credential, minted for a different org), so every `gh` call against the
-target repo failed outright with one of:
-
-```
-GraphQL: Could not resolve to a Repository with the name '<owner>/<repo>'. (repository)
-gh: Not Found (HTTP 404)
-```
-
-`forge_gh_perm_safe`'s #6074 ladder above never fires for this signature — its
-classifier only matches the "not accessible by integration" wording, so rung 1
-(ambient) just fails outright. `sweep-lease-renew.sh`'s renewal loop failing
-on every cycle as a direct result was the incident's original symptom.
-
-`forge_gh_repo_safe` (also in `.loom/scripts/lib/forge-helpers.sh`) adds one
-more rung **on top of** — not instead of — the #6074 ladder: it tries
-`forge_gh_perm_safe` first (so a permission-scope 403 still recovers exactly
-as before), and only on a confirmed `is_repo_mismatch_error` signature
-escalates further:
-
-| Rung | Credential | Why |
-|---|---|---|
-| 1–3 | `forge_gh_perm_safe`'s own ladder (table above), tried first | an app-permission 403 recovers here, unrelated to this rung |
-| 4 | the **owner-partitioned** credential directory, `<daemon_workspace>/.loom/gh-config-by-owner/<owner>/` (owner parsed from `git remote get-url origin`, zero API calls) | a GitHub-App daemon workspace already maintains this directory *alongside* its flat `gh-config/` — see "Delivery mechanism (#4458)" above and FLEET.md's "Private-repo clones over ssh" contract — so the correctly scoped credential is usually already on disk right next to the wrong one that got exported |
-| 5 | `env -u GH_CONFIG_DIR` (drop it entirely) | when rung 4's directory doesn't exist, or also fails |
-
-Rung 4's directory is **derived from the current (wrong) `GH_CONFIG_DIR`
-itself** — no `hosts.yml` lookup, no hardcoded `loom` — by recognizing the
-flat `<X>/.loom/gh-config` shape and substituting
-`gh-config-by-owner/<owner>` for its final segment
-(`LOOM_GH_CONFIG_BY_OWNER_ROOT` overrides this for testing). The whole rung is
-**skipped** when `GH_CONFIG_DIR` was never set to begin with — there is
-nothing to escalate away from, and `env -u GH_CONFIG_DIR` would just replay
-rung 1 verbatim, the same "don't replay an identical attempt" rule rung 3 of
-the #6074 ladder already applies to itself.
-
-`is_repo_mismatch_error` is intentionally loose on the REST side (a plain
-`HTTP 404` on a genuinely missing issue/PR on a *correctly* scoped repo also
-matches) — safe here because `forge_gh_repo_safe` only ever retries the SAME
-call under a different credential and returns the last attempt's real error
-on failure, so an over-firing match costs one extra local `gh` call, never a
-wrong result.
-
-Wired call sites: none today. Its one caller, the tier-2.5 issue-body fetch,
-was deleted with tier-2.5 routing (#11665).
 
 ### Long-running sweep children and credential snapshots (#4458)
 
@@ -915,6 +916,12 @@ issues with `./.loom/scripts/create-issue.sh`, never a bare `gh issue create`.
 Full recipe, the atomic create+label requirement, the scripted
 `forge_gh_create_issue_rl_safe` equivalent, and why `loom-daemon forge issue
 create` is NOT a fallback: [`gh-issue-create-rest-fallback.md`](gh-issue-create-rest-fallback.md).
+
+**Exception (#13978): a foreign public repo the App is not installed on.** There
+`create-issue.sh` and `forge create-issue` are refused (`NOT_IN_INSTALLATION`, the
+#9548 guard, unchanged) and a raw `gh issue create -R <repo>` is the sanctioned
+interim route; do not park the report for an operator. When and how:
+[`gh-issue-create-rest-fallback.md`](gh-issue-create-rest-fallback.md#foreign-public-repo-not_in_installation---raw-gh-issue-create--r-interim-13978).
 
 ### The duplicate backstop, and what makes it refuse (exit 3)
 

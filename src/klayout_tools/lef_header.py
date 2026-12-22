@@ -47,6 +47,7 @@ import at all -- this module has no KLayout dependency.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Iterator
 from typing import Any
 
 #: Strip everything from a ``#`` to end of line -- LEF's only comment form.
@@ -74,6 +75,9 @@ _PIN_RE = re.compile(
     r"^[ \t]*PIN[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*END[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
+
+# The default LEF BUSBITCHARS spelling, used by netlist-facing consumers.
+_BUS_PIN_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
 
 _MANUFACTURING_GRID_RE = re.compile(r"\bMANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
 _DATABASE_MICRONS_RE = re.compile(r"\bDATABASE\s+MICRONS\s+(\d+)\s*;")
@@ -127,7 +131,9 @@ _USE_RE = re.compile(r"\bUSE\s+(\S+)\s*;")
 #: exactly that boolean, not the geometry itself (which it never touches --
 #: ``klayout.db`` already owns geometry parsing, per this module's "wrap the
 #: proven engine" scope cut).
-_PORT_PRESENT_RE = re.compile(r"^[ \t]*PORT\b", re.MULTILINE)
+# A PORT can share a line with the preceding pin attribute's semicolon.
+_PORT_OPEN = r"(?:^|(?<=;))[ \t]*PORT\b"
+_PORT_PRESENT_RE = re.compile(_PORT_OPEN, re.MULTILINE)
 
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
 #: a *bare* ``END`` (no name) and never nests another ``PORT``, so a
@@ -135,7 +141,7 @@ _PORT_PRESENT_RE = re.compile(r"^[ \t]*PORT\b", re.MULTILINE)
 #: applied to a ``PIN`` body already carved out by :data:`_PIN_RE`, so the
 #: pin's own ``END <name>`` line is never in range.
 _PORT_BLOCK_RE = re.compile(
-    r"^[ \t]*PORT[ \t]*$\n(.*?)^[ \t]*END[ \t]*$", re.MULTILINE | re.DOTALL
+    _PORT_OPEN + r"\s(.*?)^[ \t]*END[ \t]*$", re.MULTILINE | re.DOTALL
 )
 
 #: One ``KEYWORD <args> ;`` statement inside a ``PORT`` body. LEF geometry
@@ -144,6 +150,21 @@ _PORT_BLOCK_RE = re.compile(
 #: enough to associate each geometry statement with the ``LAYER`` currently
 #: in effect.
 _PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
+
+
+def lef_bus_pin(name: str) -> tuple[str, int] | None:
+    """Return the base name and numeric index of a LEF bus bit."""
+    if match := _BUS_PIN_RE.fullmatch(name):
+        return match["base"], int(match["index"])
+    return None
+
+
+def lef_bus_bounds(indices: Collection[int]) -> tuple[int, int] | None:
+    """Return high and low bounds for a nonempty, contiguous set of indices."""
+    if not indices:
+        return None
+    high, low = max(indices), min(indices)
+    return (high, low) if len(indices) == high - low + 1 else None
 
 
 def _strip_comments(text: str) -> str:
@@ -271,7 +292,7 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     }
 
 
-def parse_lef_header(text: str) -> dict[str, Any]:
+def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     """Parse the declarative header attributes out of raw LEF ``text``.
 
     Returns::
@@ -305,7 +326,8 @@ def parse_lef_header(text: str) -> dict[str, Any]:
     ``SITE``/``LAYER`` blocks (the common case -- a merged cell LEF or a
     macro abstract does not redeclare the tech stack) returns
     ``"sites": []``/``"layers": []``. Every list is sorted by ``name`` for
-    deterministic output.
+    deterministic output. Pass ``sort_layers=False`` to keep layers in physical
+    declaration order.
 
     A field that a block does not declare is ``None`` (or ``[]`` for
     ``symmetry``/``pins``) -- never guessed, matching this repo's existing
@@ -333,7 +355,8 @@ def parse_lef_header(text: str) -> dict[str, Any]:
             macros.append(_parse_macro(name, body))
 
     sites.sort(key=lambda site: site["name"])
-    layers.sort(key=lambda layer: layer["name"])
+    if sort_layers:
+        layers.sort(key=lambda layer: layer["name"])
     macros.sort(key=lambda macro: macro["name"])
 
     return {
@@ -345,58 +368,61 @@ def parse_lef_header(text: str) -> dict[str, Any]:
     }
 
 
-def _port_boxes(body: str) -> list[dict[str, Any]]:
-    """The ``[{"layer": str, "bbox_um": [x0, y0, x1, y1]}, ...]`` list for one
-    ``PORT`` body, one entry per ``RECT``/``POLYGON`` statement, in source
-    order.
-
-    A statement seen before any ``LAYER`` statement (malformed LEF) is
-    skipped rather than attributed to a guessed layer, and a statement whose
-    coordinates do not parse as floats is skipped too -- this is a
-    best-effort reader, matching :func:`parse_lef_header`'s own
-    never-raise-on-malformed-input contract.
-    """
-    boxes: list[dict[str, Any]] = []
+def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
+    """Yield one box per PORT shape, or None for an unclassified shape."""
     layer: str | None = None
     for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
         key = keyword.upper()
         args = raw_args.split()
         if key == "LAYER":
             layer = args[0] if args else None
+        elif key not in ("CLASS", "WIDTH"):
+            bbox = _shape_bbox(key, args)
+            yield {"layer": layer, "bbox_um": bbox} if layer and bbox else None
+
+
+def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
+    if key not in ("RECT", "POLYGON"):
+        return None
+    # A mask index labels the shape and is never a vertex coordinate.
+    if args and args[0].upper() == "MASK":
+        args = args[2:]
+    coords: list[float] = []
+    for token in args:
+        try:
+            coords.append(float(token))
+        except ValueError:
             continue
-        if layer is None or key not in ("RECT", "POLYGON"):
-            # PATH/VIA statements (and any LEF58 extension) are deliberately
-            # out of scope -- see the module docstring's scope note.
-            continue
-        # `MASK <n>` / `ITERATE ...` modifiers may precede the coordinates;
-        # keeping only the tokens that parse as numbers drops them without
-        # this reader needing a LEF grammar.
-        coords: list[float] = []
-        for token in args:
-            try:
-                coords.append(float(token))
-            except ValueError:
-                continue
-        if key == "RECT":
-            if len(coords) < 4:
-                continue
-            x0, y0, x1, y1 = coords[:4]
-        else:  # POLYGON -- reduced to its bounding box, see the module docstring
-            if len(coords) < 6 or len(coords) % 2:
-                continue
-            xs = coords[0::2]
-            ys = coords[1::2]
-            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
-        boxes.append(
-            {
-                "layer": layer,
-                "bbox_um": [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)],
-            }
-        )
+    if key == "RECT" and len(coords) >= 4:
+        x0, y0, x1, y1 = coords[:4]
+        return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    if key == "POLYGON" and len(coords) >= 6 and len(coords) % 2 == 0:
+        xs, ys = coords[0::2], coords[1::2]
+        return [min(xs), min(ys), max(xs), max(ys)]
+    return None
+
+
+def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
+    port_bodies = _PORT_BLOCK_RE.findall(pin_body)
+    if require_complete:
+        # Count possible openings independently of the supported block layout.
+        # For example, consecutive ports may share a line as `END PORT`.
+        tokens = pin_body.upper().replace(";", " ").split()
+        if len(port_bodies) != tokens.count("PORT"):
+            return []
+    boxes = []
+    for port_body in port_bodies:
+        for box in _port_boxes(port_body):
+            if box is not None:
+                boxes.append(box)
+            elif require_complete:
+                return []
     return boxes
 
 
-def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+def parse_lef_macro_pin_ports(
+    text: str, *, require_complete: bool = False
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """Parse every macro pin's ``PORT`` bounding boxes out of raw LEF ``text``
     (issue #620).
 
@@ -412,6 +438,9 @@ def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, A
     declared" -- the same distinction ``klt lef-abstract``'s
     ``unroutable_pins[]`` draws.
 
+    With ``require_complete=True``, a single unclassified shape in any PORT
+    makes the whole pin map to ``[]``. By default the known boxes are retained.
+
     Complements :func:`parse_lef_header` rather than extending it: that
     function's returned shape is a published contract several verbs already
     consume, so the geometry lives behind its own entry point. Never raises
@@ -422,13 +451,10 @@ def parse_lef_macro_pin_ports(text: str) -> dict[str, dict[str, list[dict[str, A
     for kind, name, body in _BLOCK_RE.findall(clean):
         if kind != "MACRO":
             continue
-        pins: dict[str, list[dict[str, Any]]] = {}
-        for pin_name, pin_body in _PIN_RE.findall(body):
-            boxes: list[dict[str, Any]] = []
-            for port_body in _PORT_BLOCK_RE.findall(pin_body):
-                boxes.extend(_port_boxes(port_body))
-            pins[pin_name] = boxes
-        macros[name] = pins
+        macros[name] = {
+            pin_name: _pin_boxes(pin_body, require_complete)
+            for pin_name, pin_body in _PIN_RE.findall(body)
+        }
     return macros
 
 
@@ -442,7 +468,7 @@ def read_lef_macro_pin_ports(path: str) -> dict[str, dict[str, list[dict[str, An
         return parse_lef_macro_pin_ports(handle.read())
 
 
-def read_lef_header(path: str) -> dict[str, Any]:
+def read_lef_header(path: str, *, sort_layers: bool = True) -> dict[str, Any]:
     """:func:`parse_lef_header` for the LEF file at ``path``.
 
     Raises :class:`OSError` (unchanged) if the file cannot be read -- callers
@@ -452,7 +478,7 @@ def read_lef_header(path: str) -> dict[str, Any]:
     type).
     """
     with open(path, encoding="utf-8", errors="replace") as handle:
-        return parse_lef_header(handle.read())
+        return parse_lef_header(handle.read(), sort_layers=sort_layers)
 
 
 __all__ = [

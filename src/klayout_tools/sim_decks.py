@@ -62,21 +62,19 @@ or image selection) raises before any upload, SSH push, or fleet launch --
 the same "refuse before anything billable" discipline the corner backends
 apply.
 
-Dependency surface mirrors ``sim_remote.py``/``sim_batch.py``: ``sim.py``
-imports this module's entry point, while this module's need for
-``sim.SimError`` (and the couple of other ``sim`` helpers it reuses) is
-imported *inside* the functions that use them, so there is no load-time
-cycle. Tests patch ``RemoteLauncher`` and the ``remote_transport``/
-``sim_batch`` call sites by this module's namespace, the same way
-``tests/test_sim.py`` patches ``sim.RemoteLauncher``.
+``sim.py`` imports this module's entry point; submitting a batch job lives
+in :mod:`sim_decks_batch`, and polling, collecting and grading one in
+:mod:`sim_decks_collect`, both imported lazily.
+The shared ``SimError`` comes from ``sim_errors``. Functions import the
+remaining ``sim`` helpers when called. Tests patch ``RemoteLauncher`` and
+the ``remote_transport``/``sim_batch`` call sites by this module's
+namespace, the same way ``tests/test_sim.py`` patches ``sim.RemoteLauncher``.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -87,13 +85,30 @@ from typing import Any
 
 from . import (
     _provenance,
+    ngspice_build,
     remote_transport,
     sim_batch,
-    sim_batch_async,
-    sim_remote,
+    sim_deck_expand,
+    sim_decks_launch,
+    sim_decks_staging,
+    sim_memory_cap,
     sim_staging,
+    sim_xspice_bridge,
 )
-from .remote_launcher import ASSUMED_THREADS_PER_CORNER, RemoteLauncher
+from ._jsonnum import is_int, is_number
+from .remote_launcher import RemoteLauncher
+from .sim_errors import SimError, ensure_outdir, request_options
+from .sim_remote_common import (
+    build_remote_environment,
+    build_remote_launcher,
+    require_remote_config,
+    wait_for_remote_ssh,
+)
+from .sim_spiceinit import (
+    add_deck_init_hints,
+    validate_ngspice_init,
+    write_deck_spiceinit,
+)
 
 #: Top-level request field that marks a deck-list request.
 DECKS_FIELD = "decks"
@@ -203,16 +218,12 @@ def _resolve_local_path(ref: str, *, request_dir: str, where: str) -> str:
 
 
 def _validated_timeout(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise _deck_error(f"{where} must be a positive number of seconds")
-    if value <= 0:
+    if not is_number(value) or value <= 0:
         raise _deck_error(f"{where} must be a positive number of seconds")
     return float(value)
 
 
 def _deck_error(message: str):
-    from .sim import SimError
-
     return SimError(message)
 
 
@@ -245,7 +256,7 @@ def plan_deck_units(
     Raises ``sim.SimError`` naming the offending ``request.decks[i]`` field
     for every rejection.
     """
-    from .sim import DEFAULT_TIMEOUT_S
+    from .sim import DEFAULT_TIMEOUT_S, _validate_threads_per_worker
 
     decks = request.get(DECKS_FIELD)
     if not isinstance(decks, list) or not decks:
@@ -265,15 +276,21 @@ def plan_deck_units(
             "-- one off-host job runs the whole deck list across its own "
             "worker pool (options.max_workers)"
         )
-    options = request.get("options") or {}
-    if not isinstance(options, dict):
-        raise _deck_error("request.options must be a JSON object")
+    options = request_options(request)  # issue #7720
     default_timeout = DEFAULT_TIMEOUT_S
     if options.get("timeout_s") is not None:
         default_timeout = _validated_timeout(
             options.get("timeout_s"), "request.options.timeout_s"
         )
-
+    # Issue #5738: the deck path honours options.ngspice_init exactly as the
+    # corner path does. Validate it here -- plan_deck_units is the check
+    # every backend (and the off-host worker's own run) funnels through, so
+    # a malformed value is a named error before any unit runs or anything
+    # is uploaded, never a silently dropped option.
+    ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
+    # Issue #9908: the thread pin is the corner path's, validated the same
+    # way and by name in the check every backend funnels through.
+    _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
     seen_ids: set[str] = set()
     units: list[dict[str, Any]] = []
@@ -299,6 +316,9 @@ def plan_deck_units(
                 allow_worker_form=allow_worker_form,
             )
         )
+    if ngspice_init_lines:
+        sim_decks_launch.refuse_staged_spiceinit(units)
+    sim_xspice_bridge.validate_deck_units(units)
     return units
 
 
@@ -333,7 +353,6 @@ def _plan_one_unit(
         timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
-
     if _is_worker_form(entry.get("deck")):
         if not allow_worker_form:
             raise _deck_error(
@@ -560,8 +579,6 @@ def _scan_deck_closure(
     ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
     file/byte caps.
     """
-    from .sim import SimError
-
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
     seen: set[tuple[str, str]] = set()
@@ -582,7 +599,7 @@ def _scan_deck_closure(
             )
         text = raw.decode("utf-8", errors="replace")
         for index, line in enumerate(text.splitlines(), start=1):
-            directive_target = _closure_directive_target(
+            directive_target = sim_deck_expand.closure_directive_target(
                 line, where=f"{where} line {index}"
             )
             if directive_target is None:
@@ -617,51 +634,12 @@ def _scan_deck_closure(
                 occupied, rel_dest, resolved, where=f"{where} line {index}"
             )
             includes.append({"staged": resolved, "name": rel_dest})
-            queue.append((resolved, rel_dest))
+            if directive != "`pre_osdi`":  # a binary library holds no directives
+                queue.append((resolved, rel_dest))
     return includes, host_resolved
 
 
-def _closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None:
-    """The file a deck line references, as ``(directive, target)``, or
-    ``None`` for a line that names no file.
-
-    ``.include``/``.inc`` always name one. ``.lib`` is two-faced (the same
-    split ``sim_staging._Stager._parse_lib`` makes, #2668): one token is a
-    section *definition* (``.lib tt`` ... ``.endl``) and names no file; two
-    tokens are a file-bearing ``.lib <file> <section>`` reference -- the
-    model-reference form PDK corner selection uses -- whose file must be
-    staged, left to the executing host, or rejected exactly like an include
-    target. Any other ``.lib`` shape is rejected by name rather than
-    guessed at, so it cannot slip past the pre-launch check."""
-    from .sim import SimError
-
-    match = sim_staging._INCLUDE_RE.match(line)
-    if match is not None:
-        return "`.include`", sim_staging._unquote(match.group("target"))
-    lib_match = sim_staging._LIB_RE.match(line)
-    if lib_match is None:
-        return None
-    try:
-        tokens = shlex.split(lib_match.group("rest"))
-    except ValueError as exc:
-        tokens = []
-        problem = str(exc)
-    else:
-        problem = f"{len(tokens)} argument(s)"
-    if len(tokens) == 1:
-        return None
-    if len(tokens) == 2:
-        return "`.lib`", tokens[0]
-    raise SimError(
-        f"{where}: unsupported `.lib` directive form ({problem}) -- deck-list "
-        "requests understand `.lib <section>` definitions and "
-        "`.lib <file> <section>` references only"
-    )
-
-
 def _read_closure_file(path: str, *, where: str) -> bytes:
-    from .sim import SimError
-
     try:
         with open(path, "rb") as handle:
             return handle.read()
@@ -685,8 +663,6 @@ def _classify_include_target(
     PDK-rooted). Anything that would need the deck rewritten -- an absolute
     local path, a ``..``-climbing relative, a file that resolves nowhere --
     raises ``SimError`` naming the directive site."""
-    from .sim import SimError
-
     if not target or "$" in target:
         return None, target
     expanded = os.path.expanduser(target)
@@ -697,8 +673,9 @@ def _classify_include_target(
         raise SimError(
             f"{where}: absolute {directive} target {target!r} cannot be "
             "staged without modifying the deck -- reference the file by a "
-            "path relative to the deck, or move it under the PDK root so "
-            "the executing host resolves it"
+            "path relative to the deck, or, for a file in the runner's PDK, "
+            "write it as `$PDK_ROOT/<relative path>` (the executing host "
+            "expands it; the deck bytes are shipped unchanged)"
         )
     resolved = os.path.normpath(
         os.path.join(os.path.dirname(os.path.abspath(origin_path)), expanded)
@@ -731,23 +708,6 @@ def _classify_include_target(
 # --------------------------------------------------------------------------- #
 
 
-def _alloc_staged_name(used: set[str], tag: str, kind: str, base: str) -> str:
-    """A collision-free flat staged name: sanitized basename, prefixed with
-    the unit's index and role so two units can never collide (only unit
-    ``u<i>``'s own files share its prefix, and ``kind``+counter separates
-    those). The staged name is internal -- the deck runner copies each file
-    to its declared in-unit destination before the engine runs -- so only
-    transport safety matters here, never what the engine sees."""
-    base = sim_staging._UNSAFE_NAME_CHARS.sub("_", base) or "file"
-    candidate = f"{tag}-{kind}-{base}"
-    counter = 1
-    while candidate in used:
-        candidate = f"{tag}-{kind}-{counter}-{base}"
-        counter += 1
-    used.add(candidate)
-    return candidate
-
-
 def stage_deck_job(
     request: dict[str, Any], *, request_dir: str
 ) -> tuple[list[sim_staging.StagedFile], dict[str, Any]]:
@@ -764,55 +724,52 @@ def stage_deck_job(
     ``{"staged": <flat name>, "name": <unit-relative destination>}`` for
     every deck, input, and staged include, plus the ``host_resolved``
     targets left verbatim for provenance.
+
+    Naming and content dedup are
+    :class:`sim_decks_staging.DeckStager`'s: files whose bytes are
+    identical ship once, under one shared name every unit that needs them
+    references (issue #5539), which neither :func:`_copy_unit_files` (it
+    copies, never moves) nor :func:`_unit_input_key` (it hashes by
+    unit-relative ``name``) can notice.
     """
     units = plan_deck_units(request, request_dir=request_dir, allow_worker_form=False)
-    used: set[str] = {remote_transport.REMOTE_REQUEST_FILENAME}
-    files: list[sim_staging.StagedFile] = []
+    stager = sim_decks_staging.DeckStager(
+        reserved=[remote_transport.REMOTE_REQUEST_FILENAME]
+    )
+    stage = stager.stage
     worker_units: list[dict[str, Any]] = []
     for index, unit in enumerate(units):
         tag = f"u{index}"
-        deck_staged = _alloc_staged_name(
-            used, tag, "deck", os.path.basename(unit["deck"]["staged"])
+        deck_staged = stage(
+            unit["deck"]["staged"],
+            tag=tag,
+            kind="deck",
+            label=f"deck {unit['id']}",
         )
-        files.append(
-            sim_staging.StagedFile(
-                staged_name=deck_staged,
-                label=f"deck {unit['id']}",
-                local_path=unit["deck"]["staged"],
-            )
-        )
-        staged_inputs = []
-        for input_index, item in enumerate(unit["inputs"]):
-            staged = _alloc_staged_name(
-                used,
-                tag,
-                f"in{input_index}",
-                os.path.basename(item["staged"]),
-            )
-            files.append(
-                sim_staging.StagedFile(
-                    staged_name=staged,
+        staged_inputs = [
+            {
+                "staged": stage(
+                    item["staged"],
+                    tag=tag,
+                    kind=f"in{input_index}",
                     label=f"input {item['name']} of {unit['id']}",
-                    local_path=item["staged"],
-                )
-            )
-            staged_inputs.append({"staged": staged, "name": item["name"]})
-        staged_includes = []
-        for include_index, item in enumerate(unit["includes"]):
-            staged = _alloc_staged_name(
-                used,
-                tag,
-                f"inc{include_index}",
-                os.path.basename(item["staged"]),
-            )
-            files.append(
-                sim_staging.StagedFile(
-                    staged_name=staged,
+                ),
+                "name": item["name"],
+            }
+            for input_index, item in enumerate(unit["inputs"])
+        ]
+        staged_includes = [
+            {
+                "staged": stage(
+                    item["staged"],
+                    tag=tag,
+                    kind=f"inc{include_index}",
                     label=f"include {item['name']} of {unit['id']}",
-                    local_path=item["staged"],
-                )
-            )
-            staged_includes.append({"staged": staged, "name": item["name"]})
+                ),
+                "name": item["name"],
+            }
+            for include_index, item in enumerate(unit["includes"])
+        ]
         worker_units.append(
             {
                 "id": unit["id"],
@@ -825,11 +782,7 @@ def stage_deck_job(
             }
         )
     options = request.get("options") or {}
-    worker_options = {
-        key: options[key]
-        for key in ("timeout_s", "max_workers", "ngspice_binary")
-        if options.get(key) is not None
-    }
+    worker_options = sim_decks_staging.worker_options(options)
     worker_request = {
         "backend": "local-parallel",
         "engine": "ngspice",
@@ -837,7 +790,7 @@ def stage_deck_job(
         DECKS_FIELD: worker_units,
         "options": worker_options,
     }
-    return files, worker_request
+    return stager.files, worker_request
 
 
 # --------------------------------------------------------------------------- #
@@ -868,6 +821,7 @@ def run_deck_unit(
     unit_dir: str,
     staging_root: str,
     ngspice_binary: str,
+    ngspice_init: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run one deck unit in isolation and return its evidence-first result.
 
@@ -876,28 +830,49 @@ def run_deck_unit(
     in, and ``ngspice -b <deck>`` runs with ``unit_dir`` as ``cwd`` --
     exactly the invocation a local ``ngspice -b`` in the caller's own
     harness would be, so its stdout/stderr bytes are comparable evidence.
+    ``ngspice_init`` (issue #5738, the already-validated init lines -- see
+    ``sim_spiceinit.validate_ngspice_init``) is what klt generates for the
+    unit: ``options.ngspice_init``, preceded by the thread pin when one is in
+    effect (issue #9908). It is materialized as ``unit_dir/.spiceinit``
+    after the unit's files are copied in and before the engine spawns, so
+    ``cwd=unit_dir`` makes ngspice read it; a ``.spiceinit`` the unit staged
+    itself follows the generated lines
+    (:func:`sim_spiceinit.write_deck_spiceinit`).
     Streams are captured as raw bytes and written unmodified; a timeout
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
     for anything the *engine* did -- only evidence, statuses, and
-    diagnostics.
+    diagnostics. Raises ``SimError`` if the unit directory cannot be created.
     """
-    from .sim import _extract_engine_version, _probe_engine_version
+    from .sim import _probe_engine_version
 
     shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir, exist_ok=True)
+    ensure_outdir(unit_dir)
     for relative in unit.get("outputs", ()):
         parent = os.path.dirname(os.path.join(unit_dir, relative))
         if parent:
             os.makedirs(parent, exist_ok=True)
     _copy_unit_files(unit, unit_dir=unit_dir, staging_root=staging_root)
+    # Issue #5738: materialize the generated init in the unit's own
+    # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
+    # exactly this file before touching the deck. Only called with lines
+    # set: the directory was just recreated (no stale file can exist), and
+    # a caller-staged '.spiceinit' input -- the documented pre-#5738
+    # workaround -- is the one file klt leaves in place when it writes its
+    # own (issue #9908).
+    if ngspice_init:
+        write_deck_spiceinit(unit_dir, ngspice_init)
     input_key = _unit_input_key(unit, staging_root=staging_root)
 
     deck_name = unit["deck"]["name"]
     diagnostics: list[dict[str, str]] = []
     started = time.monotonic()
     spawn = _spawn_engine(
-        [ngspice_binary, "-b", deck_name],
+        [
+            ngspice_binary,
+            "-b",
+            sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir),
+        ],
         unit_dir=unit_dir,
         timeout_s=unit["timeout_s"],
         diagnostics=diagnostics,
@@ -915,7 +890,7 @@ def run_deck_unit(
     # `ngspice -b <deck>` prints no version banner, so the stdout extraction
     # finds nothing; ask the binary itself (issue #4543). A unit whose engine
     # never spawned has no engine to attribute and keeps `null`.
-    engine_version = _extract_engine_version(
+    engine_version = ngspice_build.engine_version(
         spawn.stdout.decode("utf-8", errors="replace")
     )
     if engine_version is None and spawn.exit_code is not None:
@@ -1044,107 +1019,20 @@ def _load_complete_unit(
     unit: dict[str, Any], *, unit_dir: str, key: dict[str, Any]
 ) -> dict[str, Any] | None:
     """The recorded result of a unit that is verifiably complete for ``key``,
-    else ``None`` ("not complete -- run it"). Complete means the record
-    parses, is this version, matches the key, recorded ``pass``, and every
-    declared output and both streams still exist (outputs with their
-    recorded hash). Anything missing, partial, unparseable or mismatched is
-    simply "not complete": nothing is deleted here and nothing raises."""
-    try:
-        with open(
-            os.path.join(unit_dir, UNIT_RECORD_FILENAME), encoding="utf-8"
-        ) as handle:
-            record = json.load(handle)
-        result = record["result"]
-        if (
-            record["record_version"] != UNIT_RECORD_VERSION
-            or result["id"] != unit["id"]
-            or result["status"] != "pass"
-            or result["missing_outputs"]
-            or not _keys_match(record["key"], key)
-        ):
-            return None
-        recorded_hashes = record["output_sha256"]
-        if sorted(recorded_hashes) != sorted(result["outputs"]) or sorted(
-            result["outputs"]
-        ) != sorted(unit.get("outputs", ())):
-            return None
-        for relative, digest in recorded_hashes.items():
-            if _provenance.sha256_file(os.path.join(unit_dir, relative)) != digest:
-                return None
-        for stream in (DECK_STDOUT_FILENAME, DECK_STDERR_FILENAME):
-            if not os.path.isfile(os.path.join(unit_dir, stream)):
-                return None
-        return {**result, "resumed": True}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
+    else ``None`` ("not complete -- run it"): its record verifies as
+    :func:`sim_decks_recovery.verified_unit_record` requires (``pass`` only, so
+    every declared output is present) and matches ``key``; nothing raises."""
+    from . import sim_decks_recovery
 
-
-def _find_resumable(
-    units: list[dict[str, Any]],
-    *,
-    staging_root: str,
-    outdir: str,
-    engine_version: str | None,
-) -> dict[int, dict[str, Any]]:
-    """Index -> recorded result for every unit already complete under
-    ``outdir``."""
-    resumed: dict[int, dict[str, Any]] = {}
-    for index, unit in enumerate(units):
-        key = {
-            **_unit_input_key(unit, staging_root=staging_root),
-            "engine_version": engine_version,
-        }
-        done = _load_complete_unit(
-            unit, unit_dir=os.path.join(outdir, unit["id"]), key=key
-        )
-        if done is not None:
-            resumed[index] = done
-    return resumed
-
-
-def _apply_resume(
-    report: dict[str, Any],
-    units: list[dict[str, Any]],
-    resumed: dict[int, dict[str, Any]],
-) -> dict[str, Any]:
-    """Fold skipped units into a report that covers only the units that ran:
-    request-order ``units`` (``resumed: false`` on the ones that ran),
-    recomputed counts, and the additive ``environment.resume`` block."""
-    ran = {item["id"]: item for item in report["units"]}
-    merged = []
-    for index, unit in enumerate(units):
-        if index in resumed:
-            merged.append(resumed[index])
-        elif unit["id"] in ran:
-            merged.append({**ran[unit["id"]], "resumed": False})
-    report["units"] = merged
-    _recount(report)
-    environment = report.setdefault("environment", {})
-    if not environment.get("engine_version"):
-        environment["engine_version"] = next(
-            (item["engine_version"] for item in merged if item["engine_version"]),
-            None,
-        )
-    environment["resume"] = {
-        "resumed_units": len(resumed),
-        "resumed_ids": [units[index]["id"] for index in sorted(resumed)],
-    }
-    return report
-
-
-def _recount(report: dict[str, Any]) -> None:
-    filled = report["units"]
-    errored = sum(1 for item in filled if item["status"] == "error")
-    timed_out = sum(1 for item in filled if item["status"] == "timeout")
-    report.update(
-        {
-            "status": "error" if (errored or timed_out) else "pass",
-            "unit_count": len(filled),
-            "passed": sum(1 for item in filled if item["status"] == "pass"),
-            "errored": errored,
-            "timed_out": timed_out,
-        }
+    record = sim_decks_recovery.verified_unit_record(
+        unit, unit_dir=unit_dir, statuses=("pass",)
     )
+    if record is None:
+        return None
+    result = record["result"]
+    if result["missing_outputs"] or not _keys_match(record["key"], key):
+        return None
+    return {**result, "resumed": True}
 
 
 class _EngineSpawn:
@@ -1248,10 +1136,10 @@ _ENGINE_FAILURE_TAIL_CHARS = 1500
 
 def _engine_failure_diagnostics(spawn: _EngineSpawn) -> list[dict[str, str]]:
     """Evidence for a non-zero engine exit (issue #4603): the ngspice
-    deck-abort diagnostics ``_classify_diagnostics`` finds in the captured
+    deck-abort diagnostics ``classify_diagnostics`` finds in the captured
     streams, else a bounded tail of stderr (then stdout) so the cause is
     never only in ``stderr.bin``. Evidence only -- grading is unchanged."""
-    from .sim import _NGSPICE_FATAL_CODES, _classify_diagnostics
+    from .sim import _NGSPICE_FATAL_CODES, classify_diagnostics
 
     def decode(payload: bytes) -> str:
         return payload[:_ENGINE_FAILURE_HEAD_BYTES].decode("utf-8", errors="replace")
@@ -1260,7 +1148,7 @@ def _engine_failure_diagnostics(spawn: _EngineSpawn) -> list[dict[str, str]]:
     combined = f"{stderr_text}\n{stdout_text}"
     fatal = [
         d
-        for d in _classify_diagnostics(combined)
+        for d in classify_diagnostics(combined)
         if d.get("code") in _NGSPICE_FATAL_CODES
     ]
     if fatal:
@@ -1316,28 +1204,9 @@ def _build_deck_report(
             filled.append(result)
             continue
         filled.append(
-            {
-                "id": unit["id"],
-                "status": "error",
-                "exit_code": None,
-                "timed_out": False,
-                "duration_s": None,
-                "engine_version": None,
-                "deck": unit["deck"]["name"],
-                "deck_sha256": None,
-                "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
-                "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
-                "outputs": [],
-                "missing_outputs": list(unit.get("outputs", ())),
-                "host_resolved": list(unit.get("host_resolved", ())),
-                "diagnostics": [
-                    {
-                        "severity": "error",
-                        "code": "unknown",
-                        "message": "unit never ran -- see diagnostics above",
-                    }
-                ],
-            }
+            _failed_deck_unit(
+                unit, "unknown", "unit never ran -- see diagnostics above"
+            )
         )
     errored = sum(1 for item in filled if item["status"] == "error")
     timed_out = sum(1 for item in filled if item["status"] == "timeout")
@@ -1367,7 +1236,7 @@ def _build_deck_report(
             "engine": "ngspice",
             "engine_version": engine_version,
             "ngspice_binary": ngspice_binary,
-            "klt_version": _provenance._klt_version(),
+            "klt_version": _provenance.klt_version(),
             "max_workers": max_workers,
         },
     }
@@ -1381,13 +1250,15 @@ def _run_decks_local(
     ngspice_binary: str,
     max_workers: int,
     backend: str,
+    ngspice_init: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Run every unit locally -- serially for ``backend="local"`` (one unit
     at a time, results strictly in request order) or across a bounded
     thread pool for ``local-parallel`` (still reported in request order;
     each unit's fresh directory is its isolation, so pool width changes
-    nothing about the evidence)."""
-    os.makedirs(outdir, exist_ok=True)
+    nothing about the evidence). ``ngspice_init`` (issue #5738) is
+    materialized per unit by :func:`run_deck_unit`."""
+    ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
@@ -1396,6 +1267,7 @@ def _run_decks_local(
                 unit_dir=os.path.join(outdir, unit["id"]),
                 staging_root=staging_root,
                 ngspice_binary=ngspice_binary,
+                ngspice_init=ngspice_init,
             )
     else:
         with ThreadPoolExecutor(max_workers=min(max_workers, len(units))) as pool:
@@ -1406,6 +1278,7 @@ def _run_decks_local(
                     unit_dir=os.path.join(outdir, unit["id"]),
                     staging_root=staging_root,
                     ngspice_binary=ngspice_binary,
+                    ngspice_init=ngspice_init,
                 ): index
                 for index, unit in enumerate(units)
             }
@@ -1424,31 +1297,6 @@ def _run_decks_local(
 # --------------------------------------------------------------------------- #
 # Remote (EC2) dispatch
 # --------------------------------------------------------------------------- #
-
-
-def _require_remote_config(request: dict[str, Any]) -> tuple[Any, str]:
-    """The two ``remote``-backend requirements the corner path enforces
-    (``models.pdk`` selects the baked AMI; ``remote.ssh_key_path`` pairs
-    with ``remote.key_name``) -- same messages, so a deck request missing
-    them fails exactly like a corner request would."""
-    from .sim import SimError
-
-    remote_spec = request.get("remote") or {}
-    pdk = (request.get("models") or {}).get("pdk")
-    if not pdk:
-        raise SimError(
-            "backend 'remote' requires request.models.pdk (selects which "
-            "baked-AMI PDK to provision -- see "
-            "remote_launcher.SUPPORTED_PDKS and docs/cli/sim.md)"
-        )
-    ssh_key_path = remote_spec.get("ssh_key_path")
-    if not ssh_key_path:
-        raise SimError(
-            "backend 'remote' requires request.remote.ssh_key_path (local "
-            "private key matching request.remote.key_name, used to SSH/SCP "
-            "into the provisioned instance)"
-        )
-    return pdk, ssh_key_path
 
 
 def _install_unit_trees(
@@ -1470,7 +1318,7 @@ def _install_unit_trees(
             continue
         source = os.path.join(source_root, unit["id"])
         if os.path.isdir(source):
-            os.makedirs(outdir, exist_ok=True)
+            ensure_outdir(outdir)
             shutil.copytree(source, target)
 
 
@@ -1500,35 +1348,24 @@ def _run_decks_remote(
     *,
     outdir: str,
 ) -> dict[str, Any]:
-    """Provision one EC2 instance, push the deck closure plus the worker
-    request, run ``klt sim request.json --backend local-parallel --format
-    json`` there (the worker lands back in :func:`run_deck_request`), pull
-    the unit trees back, and return the worker's report with ``outdir``
-    repointed at the local collection directory. Teardown is guaranteed by
-    ``RemoteLauncher``'s context-manager contract, exactly as for corners.
-    """
+    """Provision one EC2 instance, push the deck closure plus the worker request, run
+    ``klt sim request.json --backend local-parallel --format json`` there (the worker
+    lands back in :func:`run_deck_request`), pull the unit trees back, and return the
+    worker's report with ``outdir`` repointed at the local collection directory.
+    Teardown is guaranteed by ``RemoteLauncher``'s context-manager contract, exactly
+    as for corners."""
     from .remote_launcher import RemoteLaunchError
-    from .sim import SimError
 
-    remote_spec = request.get("remote") or {}
-    pdk, ssh_key_path = _require_remote_config(request)
-    ssh_user = remote_spec.get("ssh_user") or remote_transport.DEFAULT_SSH_USER
+    remote_spec, pdk, ssh_key_path, ssh_user = require_remote_config(request)
     units = worker_request[DECKS_FIELD]
 
     job_id = f"klt-sim-decks-{uuid.uuid4().hex[:12]}"
-    launcher = RemoteLauncher(
-        region=remote_spec.get("region"),
+    launcher = build_remote_launcher(
+        RemoteLauncher,
         pdk=pdk,
-        corner_count=len(units),
+        unit_count=len(units),
         job_id=job_id,
-        spot=remote_spec.get("spot", True),
-        max_hourly_cost_usd=remote_spec.get("max_hourly_cost_usd"),
-        launcher_cidr=remote_spec.get("launcher_cidr"),
-        launcher_cidrs=remote_spec.get("launcher_cidrs"),
-        security_group_id=remote_spec.get("security_group_id"),
-        key_name=remote_spec.get("key_name"),
-        subnet_id=remote_spec.get("subnet_id"),
-        manifest_path=remote_spec.get("ami_manifest"),
+        remote_spec=remote_spec,
     )
     job = remote_transport.JobDescription(
         label="klt sim decks",
@@ -1567,15 +1404,11 @@ def _run_decks_remote(
         with launcher:
             info = launcher.provision()
             public_ip = launcher.get_public_ip()
-            remote_transport.wait_for_ssh(
+            wait_for_remote_ssh(
                 public_ip,
-                user=ssh_user,
-                identity_file=ssh_key_path,
-                timeout_s=remote_spec.get(
-                    "ssh_ready_timeout_s",
-                    sim_remote._REMOTE_SSH_READY_TIMEOUT_S,
-                ),
-                poll_interval_s=sim_remote._REMOTE_SSH_POLL_INTERVAL_S,
+                ssh_user=ssh_user,
+                ssh_key_path=ssh_key_path,
+                remote_spec=remote_spec,
             )
             spin_up_s = round(time.monotonic() - started, 3)
             remote_job_dir = remote_transport.job_dir(ssh_user, launcher.job_id)
@@ -1599,7 +1432,7 @@ def _run_decks_remote(
             except remote_transport.RemoteTransportError as exc:
                 # Recover what the box already wrote *before* the launcher's
                 # teardown destroys it -- the remote analogue of batch's
-                # `_recover_failed_deck_job`.
+                # `sim_decks_collect.recover_failed`.
                 report = _recover_failed_remote_deck_job(
                     exc, worker_request, job=job, transport=transport, outdir=outdir
                 )
@@ -1617,17 +1450,7 @@ def _run_decks_remote(
 
     report["outdir"] = os.path.abspath(outdir)
     report["backend"] = "remote"
-    remote_environment = {
-        "provider": info["provider"],
-        "region": info["region"],
-        "instance_type": info["instance_type"],
-        "instance_id": info["instance_id"],
-        "spot": info["spot"],
-        "estimated_hourly_cost_usd": info["estimated_hourly_cost_usd"],
-        "ami_id": info["ami_id"],
-        "pdk_snapshot": info["pdk_snapshot"],
-        "spin_up_s": spin_up_s,
-    }
+    remote_environment = build_remote_environment(info, spin_up_s=spin_up_s)
     report.setdefault("environment", {})["remote"] = remote_environment
     return report
 
@@ -1640,22 +1463,20 @@ def _recover_failed_remote_deck_job(
     transport: dict[str, Any],
     outdir: str,
 ) -> dict[str, Any]:
-    """Best-effort evidence recovery after the remote job's SSH run failed
-    (a dropped connection, an unaccepted exit): one ``pull_artifacts`` of
-    the unit trees the worker already wrote, then a synthesized
-    ``remote_job_failed`` report naming the transport error on every unit.
-    Streams and declared outputs that made it back are reported where they
-    landed under ``outdir`` (paths are unit-relative, as always); each
-    unit directory is replaced, never merged into, so "recovered" names
-    only what this pull actually returned. Never raises -- a recovery
-    problem is recorded on the units while the transport failure stays
-    authoritative."""
+    """Best-effort evidence recovery after the remote job's SSH run failed (a dropped
+    connection, an unaccepted exit): one ``pull_artifacts`` of the unit trees the worker
+    already wrote, then a synthesized ``remote_job_failed`` report naming the transport
+    error on every unit. Streams and declared outputs that made it back are reported
+    where they landed under ``outdir`` (paths are unit-relative, as always); each unit
+    directory is replaced, never merged into, so "recovered" names only what this pull
+    actually returned. Never raises -- a recovery problem is recorded on the units while
+    the transport failure stays authoritative."""
     message = f"remote job failed: {error}"
     try:
         _pull_unit_trees(
             worker_request[DECKS_FIELD], job=job, transport=transport, outdir=outdir
         )
-    except (remote_transport.RemoteTransportError, OSError) as pull_exc:
+    except (remote_transport.RemoteTransportError, OSError, SimError) as pull_exc:
         message += f" [artifact recovery failed: {pull_exc}]"
     report = _synthesized_deck_report(
         worker_request,
@@ -1691,18 +1512,24 @@ def _recover_failed_remote_deck_job(
 # --------------------------------------------------------------------------- #
 
 
-def _deck_batch_command(version_check: str) -> str:
+def _deck_batch_command(
+    version_check: str, worker_request: dict[str, Any], model_names: list[str]
+) -> str:
     """The batch job command for a deck-list request: the same preflight +
     ``klt sim --backend local-parallel`` invocation the corner job builds,
     with ``--outdir`` pointed into ``$EDA_OUTPUT_DIR`` **unconditionally**
     (unit streams are the result, not an opt-in artifact) and the report
     redirected to ``report.json`` (stdout is not a clean channel back --
-    see ``sim_batch._build_batch_job_spec``)."""
+    see ``sim_batch._build_batch_job_spec``). Includes the #5328 capture and
+    the registry feature gate the corner job carries (issue #9032); a request
+    using none builds the command it built before."""
     return (
         sim_batch._job_stderr_capture_prefix()
-        + sim_batch._runner_preflight_script(
-            _provenance._klt_version(),
+        + sim_batch.runner_preflight_script(
+            _provenance.klt_version(),
             enforce=version_check == "enforce",
+            capture=sim_batch._worker_capture_command(worker_request, model_names),
+            required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
@@ -1710,20 +1537,6 @@ def _deck_batch_command(version_check: str) -> str:
         f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
         f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
     )
-
-
-def _read_deck_report(local_dir: str) -> dict[str, Any]:
-    """Read a collected ``report.json`` and require it to be a deck-list
-    report (a corner report in this slot would mean the runner ran
-    something else entirely -- refuse rather than misreport)."""
-    report = sim_batch.read_collected_report(local_dir)
-    if report.get("mode") != DECK_MODE or not isinstance(report.get("units"), list):
-        raise sim_batch.BatchError(
-            f"collected {sim_batch.BATCH_REPORT_FILENAME} is not a deck-list "
-            "report -- is the fleet runner's klt new enough to know "
-            "deck-list requests?"
-        )
-    return report
 
 
 def _failed_deck_unit(unit: dict[str, Any], code: str, message: str) -> dict[str, Any]:
@@ -1785,301 +1598,11 @@ def _synthesized_deck_report(
         "environment": {
             "engine": "ngspice",
             "engine_version": None,
-            "klt_version": _provenance._klt_version(),
+            "klt_version": _provenance.klt_version(),
             "max_workers": None,
             "remote": environment,
         },
     }
-
-
-def _recover_failed_deck_job(
-    config: sim_batch.BatchConfig,
-    job_id: str,
-    worker_request: dict[str, Any],
-    status: dict[str, Any],
-    *,
-    outdir: str,
-    runner: remote_transport.CommandRunner | None,
-) -> dict[str, Any]:
-    """Bounded, collection-only recovery after a terminal job failure: one
-    outputs download; a complete deck report in it wins (evidence beats the
-    state label) and its unit trees replace ``outdir/<id>/``; otherwise the
-    job's klt error envelope (report.json or the stderr tee) is attached to
-    every unit's diagnostic and every unit directory in ``outdir`` is
-    cleared (no previous run's files may pose as this job's evidence).
-    Never resubmits and never raises -- a collection problem is recorded on
-    the units while the primary job failure stays authoritative. The caller
-    fills in the report's ``outdir``; ``environment.remote`` carries the
-    runner identity read from the collected outputs."""
-    units = worker_request[DECKS_FIELD]
-    state = str(status.get("state") or "")
-    code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
-    detail = str(status.get("detail") or "").strip()
-    base_message = f"batch job {job_id} finished {state!r}" + (
-        f" ({detail})" if detail else ""
-    )
-    runner_error: dict[str, Any] | None = None
-    note: str | None = None
-    environment: dict[str, Any] = {
-        **sim_batch._batch_environment(config, job_id, status),
-        **sim_batch._read_runner_identity(None),
-    }
-    try:
-        with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            sim_batch.collect_outputs(config, job_id, collected, runner=runner)
-            environment = {
-                **sim_batch._batch_environment(config, job_id, status),
-                **sim_batch._read_runner_identity(collected),
-            }
-            try:
-                report = _read_deck_report(collected)
-            except sim_batch.BatchError:
-                # Not a deck report: the preflight (or klt itself) writes
-                # its klt error envelope to report.json, so classify that
-                # before falling back to the stderr tee.
-                try:
-                    kind, runner_error = sim_batch._classify_collected_report(
-                        sim_batch.read_collected_report(collected)
-                    )
-                except sim_batch.BatchError:
-                    kind = "unusable"
-                if kind != "error":
-                    runner_error = None
-            else:
-                _install_unit_trees(
-                    units,
-                    outdir=outdir,
-                    source_root=os.path.join(
-                        collected, sim_batch.BATCH_ARTIFACTS_DIRNAME
-                    ),
-                )
-                report.setdefault("environment", {})["remote"] = environment
-                return report
-            if runner_error is None:
-                runner_error, note = sim_batch._read_stderr_envelope(collected)
-    except (sim_batch.BatchError, OSError) as exc:
-        note = str(exc)
-    _install_unit_trees(units, outdir=outdir, source_root=None)
-    message = base_message
-    if runner_error is not None:
-        message += f": the job's klt reported: {runner_error['message']}"
-        if "missing required field: netlist" in str(runner_error["message"]):
-            message += (
-                " -- a deck-list request read as a corner request: the fleet "
-                "runner's klt predates decks[] support (rebuild the runner image)"
-            )
-    elif note:
-        message += (
-            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
-        )
-    return _synthesized_deck_report(
-        worker_request,
-        code=code,
-        message=message,
-        outdir="",
-        environment=environment,
-        runner_code=(runner_error or {}).get("code"),
-    )
-
-
-def _prepare_decks_batch(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec]:
-    """Resolve the batch config and build the one job spec for a deck list,
-    before any S3 write. Job timeout is the fully-serial worst case (every
-    unit's own timeout, one after another) plus slack; the fleet's own
-    ``$EDA_JOB_CONCURRENCY`` sizing still makes a real run far faster."""
-    units = worker_request[DECKS_FIELD]
-    serial_worst_s = sum(unit["timeout_s"] for unit in units)
-    config = sim_batch._resolve_batch_config(
-        request, corner_count=1, timeout_s=serial_worst_s
-    )
-    sim_batch._assess_deck_support(request, config)
-    spec = sim_batch.BatchJobSpec(
-        cmd=_deck_batch_command(config.runner_version_check),
-        tool=sim_batch._batch_job_tool_label(worker_request),
-        pdk_variant=(request.get("models") or {}).get("pdk"),
-        pdk_root=(request.get("models") or {}).get("pdk_root"),
-        cores_per_job=ASSUMED_THREADS_PER_CORNER,
-        timeout_seconds=int(math.ceil(serial_worst_s)) + 120,
-        inputs=(
-            *(
-                sim_batch.BatchJobInput(
-                    name=item.staged_name,
-                    label=item.label,
-                    local_path=item.local_path,
-                )
-                for item in files
-            ),
-            sim_batch.BatchJobInput(
-                name=remote_transport.REMOTE_REQUEST_FILENAME,
-                label="request",
-                content=json.dumps(worker_request),
-            ),
-        ),
-    )
-    return config, spec
-
-
-def _collect_decks_batch(
-    config: sim_batch.BatchConfig,
-    job_id: str,
-    worker_request: dict[str, Any],
-    *,
-    outdir: str,
-) -> dict[str, Any]:
-    """Poll ``job_id`` to a terminal state and collect its deck report --
-    the second half of a blocking batch run, and the whole of ``--attach``.
-    Raises :class:`~klayout_tools.sim_batch.BatchError` on a transport
-    failure; a failed or timed-out job returns a report instead."""
-    units = worker_request[DECKS_FIELD]
-    try:
-        status = sim_batch.poll_status(config, job_id)
-    except sim_batch.BatchPollTimeout as exc:
-        _install_unit_trees(units, outdir=outdir, source_root=None)
-        return _synthesized_deck_report(
-            worker_request,
-            code=(
-                "batch_job_interrupted"
-                if isinstance(exc, sim_batch.BatchJobInterrupted)
-                else "batch_poll_timeout"
-            ),
-            message=str(exc),
-            outdir=outdir,
-            environment={
-                "provider": "aws-batch-fleet",
-                "job_id": job_id,
-                "region": config.region,
-                "state": exc.last_state,
-                **(
-                    {"interrupted_s": round(exc.interrupted_s, 1)}
-                    if isinstance(exc, sim_batch.BatchJobInterrupted)
-                    else {}
-                ),
-            },
-        )
-    environment = {
-        **sim_batch._batch_environment(config, job_id, status),
-        **sim_batch._read_runner_identity(None),
-    }
-    if status.get("state") != "done" and (
-        sim_batch._status_exit_code(status)
-        not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
-    ):
-        recovered = _recover_failed_deck_job(
-            config, job_id, worker_request, status, outdir=outdir, runner=None
-        )
-        recovered["outdir"] = os.path.abspath(outdir)
-        return recovered
-    with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-        sim_batch.collect_outputs(config, job_id, collected)
-        report = _read_deck_report(collected)
-        environment = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_runner_identity(collected),
-        }
-        _install_unit_trees(
-            units,
-            outdir=outdir,
-            source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
-        )
-    report["outdir"] = os.path.abspath(outdir)
-    report["backend"] = "batch"
-    report.setdefault("environment", {})["remote"] = environment
-    return report
-
-
-def _run_decks_batch(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-    *,
-    outdir: str,
-) -> dict[str, Any]:
-    """Submit the deck list to 2am's EDA batch fleet as one job and collect
-    its report -- the batch analog of :func:`_run_decks_remote`, reusing
-    the batch transport primitives (submit/launch/poll/collect and the
-    runner-identity preflight) exactly as the corner backend does."""
-    from .sim import SimError
-
-    config, spec = _prepare_decks_batch(request, files, worker_request)
-    job_id = sim_batch.new_job_id()
-    try:
-        sim_batch.submit_job(config, job_id, spec)
-        sim_batch.launch_job(config, job_id)
-        return _collect_decks_batch(config, job_id, worker_request, outdir=outdir)
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-
-
-def _submit_decks_batch_only(
-    request: dict[str, Any],
-    files: list[sim_staging.StagedFile],
-    worker_request: dict[str, Any],
-    *,
-    artifacts_dir: str | None,
-) -> dict[str, Any]:
-    """``--submit-only`` for a deck list (issue #3958): upload and launch the
-    one deck job and return its identity without polling or collecting.
-    ``job_ceiling`` is ``None`` -- the deck path does not assess one."""
-    from .sim import SimError
-
-    try:
-        config, spec = _prepare_decks_batch(request, files, worker_request)
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return sim_batch_async.launch_prepared_job(
-        request=request,
-        config=config,
-        spec=spec,
-        unit_count=len(worker_request[DECKS_FIELD]),
-        job_ceiling=None,
-        artifacts_dir=artifacts_dir,
-    )
-
-
-def _attach_decks_batch(
-    request: dict[str, Any],
-    worker_request: dict[str, Any],
-    job_id: str,
-    *,
-    outdir: str,
-) -> dict[str, Any]:
-    """``--attach <job_id>`` for a deck list (issue #3958): stage, upload and
-    launch nothing; confirm the job exists, then poll and collect it exactly
-    as a blocking run would. The request must be the one the job was
-    submitted from -- it names the unit directories installed under
-    ``outdir``; a collected report whose units differ is refused."""
-    from .sim import SimError
-
-    units = worker_request[DECKS_FIELD]
-    serial_worst_s = sum(unit["timeout_s"] for unit in units)
-    try:
-        config = sim_batch._resolve_batch_config(
-            request, corner_count=1, timeout_s=serial_worst_s
-        )
-        if not sim_batch.job_exists(config, job_id):
-            raise sim_batch.BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
-            )
-        report = _collect_decks_batch(config, job_id, worker_request, outdir=outdir)
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    expected = [unit["id"] for unit in units]
-    actual = [unit.get("id") for unit in report["units"]]
-    if actual != expected:
-        raise SimError(
-            f"batch job {job_id!r} ran decks {actual} but this request "
-            f"declares {expected}: --attach needs the request the job was "
-            "submitted from",
-            code="attach_request_mismatch",
-        )
-    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -2088,42 +1611,10 @@ def _attach_decks_batch(
 
 
 def resolve_deck_outdir(artifacts_dir: str | None, request_dir: str) -> str:
-    """The directory a deck run writes its unit trees under: the explicit
-    ``artifacts_dir``, else ``<request_dir>/.klt/sim``. Shared by
-    :func:`run_deck_request` and ``sim.run_sim``'s output-directory
-    ownership (#3168) so the locked root can never drift from the written one."""
-    return artifacts_dir or os.path.join(request_dir, ".klt", "sim")
-
-
-def _resolve_resumed(
-    units: list[dict[str, Any]],
-    *,
-    backend: str,
-    request_dir: str,
-    outdir: str,
-    ngspice_binary: str,
-) -> dict[int, dict[str, Any]]:
-    """The ``--resume`` lookup of :func:`run_deck_request`: unit index ->
-    completion record for every unit that can be skipped."""
-    from .sim import SimError, _probe_engine_version
-
-    if backend == "remote":
-        raise SimError(
-            "options.resume is not yet supported for backend 'remote' -- "
-            "use resume with backend 'local', 'local-parallel' or 'batch'"
-        )
-    return _find_resumable(
-        units,
-        staging_root=request_dir,
-        outdir=outdir,
-        # The fleet's engine cannot be probed before submit; its units
-        # are matched on everything else (see docs/cli/sim.md).
-        engine_version=(
-            None
-            if backend == "batch"
-            else _probe_engine_version("ngspice", ngspice_binary)
-        ),
-    )
+    """Resolve the output root shared by deck writes and directory locking."""
+    if artifacts_dir is not None:
+        return os.path.abspath(artifacts_dir)
+    return os.path.join(request_dir, ".klt", "sim")
 
 
 def _deck_dry_run_report(
@@ -2133,22 +1624,24 @@ def _deck_dry_run_report(
     request_dir: str,
     backend: str,
 ) -> dict[str, Any]:
-    """``--dry-run`` for a deck list (issue #4543): the staging and batch
-    config checks a real off-host run makes before anything billable, then
-    a report of the planned units. Nothing is spawned, submitted or
-    written. ``plan_deck_units`` (already run by the caller) covers deck,
-    input and include existence on every backend."""
-    from .sim import SCHEMA_VERSION, SimError
+    """Report planned deck units after the off-host staging and batch preflight,
+    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
+    from . import sim_decks_batch
+    from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
+    prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                _prepare_decks_batch(request, staged, worker_request)
+                config, *_rest = sim_decks_batch._prepare_decks_batch(
+                    request, staged, worker_request, dry_run=True
+                )
+                prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "mode": DECK_MODE,
         "dry_run": True,
@@ -2169,6 +1662,7 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
+    return report | prelaunch_fields
 
 
 def _run_decks_batch_pending(
@@ -2179,9 +1673,12 @@ def _run_decks_batch_pending(
     backend: str,
     outdir: str,
     ngspice_binary: str,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Submit only the ``pending`` units as one batch job (an empty report
-    when a resume left nothing to run)."""
+    when a resume left nothing to run), or as one job per slice when the
+    split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
+    launch's report (issue #9944)."""
     if not pending:
         return _build_deck_report(
             units=[],
@@ -2198,8 +1695,26 @@ def _run_decks_batch_pending(
             entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
         ],
     }
+    from . import sim_decks_batch, sim_decks_resume, sim_decks_split
+
+    slices = sim_decks_split.plan_slices(pending_request, pending)
+    if len(slices) > 1 or sim_decks_resume.retry_shards():
+        return sim_decks_split.run_split(
+            request,
+            pending_request,
+            slices,
+            request_dir=request_dir,
+            outdir=outdir,
+            capacity_wait_flag=capacity_wait_flag,
+        )
     files, worker_request = stage_deck_job(pending_request, request_dir=request_dir)
-    return _run_decks_batch(pending_request, files, worker_request, outdir=outdir)
+    return sim_decks_batch._run_decks_batch(
+        pending_request,
+        files,
+        worker_request,
+        outdir=outdir,
+        capacity_wait_flag=capacity_wait_flag,
+    )
 
 
 def _run_decks_offhost(
@@ -2216,23 +1731,38 @@ def _run_decks_offhost(
     resume: bool,
     submit_only: bool,
     attach_job_id: str | None,
+    collect_partial: bool = False,
+    capacity_wait_flag: float | None = None,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
 
-    # Validate the whole staged closure before anything billable: an
-    # unstageable include or missing file is a submit-time SimError,
-    # never a launched job that cannot run.
-    files, worker_request = stage_deck_job(request, request_dir=request_dir)
     if backend == "remote":
+        files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
     elif submit_only:
-        return _submit_decks_batch_only(
-            request, files, worker_request, artifacts_dir=artifacts_dir
+        from . import sim_decks_split_submit
+
+        return sim_decks_split_submit.submit(
+            request,
+            units,
+            request_dir,
+            outdir=outdir,
+            artifacts_dir=artifacts_dir,
+            report_out=report_out,
         )
     elif attach_job_id is not None:
-        report = _attach_decks_batch(
-            request, worker_request, attach_job_id, outdir=outdir
+        from . import sim_decks_split
+
+        _, worker_request = stage_deck_job(request, request_dir=request_dir)
+        report = sim_decks_split.attach(
+            request,
+            worker_request,
+            attach_job_id,
+            request_dir=request_dir,
+            outdir=outdir,
+            collect_partial=collect_partial,
         )
     else:
         report = _run_decks_batch_pending(
@@ -2242,14 +1772,13 @@ def _run_decks_offhost(
             backend=backend,
             outdir=outdir,
             ngspice_binary=ngspice_binary,
+            capacity_wait_flag=capacity_wait_flag,
         )
     if resume:
-        _apply_resume(report, units, resumed)
-    apply_engine_host(
-        report.setdefault("environment", {}),
-        backend=backend,
-        client_ngspice_binary=ngspice_binary,
-    )
+        from . import sim_decks_resume
+
+        sim_decks_resume._apply_resume(report, units, resumed)
+    apply_engine_host(report.setdefault("environment", {}), backend=backend)
     return report
 
 
@@ -2264,37 +1793,33 @@ def run_deck_request(
     submit_only: bool = False,
     attach_job_id: str | None = None,
     dry_run: bool = False,
+    collect_partial: bool = False,
+    capacity_wait_flag: float | None = None,
+    report_out: str | None = None,
 ) -> dict[str, Any]:
-    """Run a validated-in-shape deck-list request on ``backend`` and return
-    the deck-list report (the dict ``klt sim`` emits through the shared
-    JSON envelope). Called by ``sim.run_sim`` when the request carries
-    ``decks``; the caller-facing flags the corner machinery owns
-    (``--hosts``, ``--budget-s``, ``--plot``,
-    ``--fail-fast-probe``, ``--fail-on-diagnostic``) are rejected by
-    ``run_sim`` before reaching here.
+    """Run a deck list and return the report emitted by ``klt sim``.
+    The dispatcher rejects corner-only flags. Off-host executors receive
+    the CLI worker override in the staged request options.
 
-    ``artifacts_dir`` is where every unit's directory (streams and declared
-    outputs) is written -- there is no keep_artifacts switch, because the
-    streams *are* the result. It defaults to a ``.klt/sim/`` directory next
-    to the request file, the same convention as the corner backend.
+    The dispatcher folds ``--wait-for-capacity`` into ``batch.capacity_wait_s``
+    (#3564); ``capacity_wait_flag`` preserves its flag provenance (#9944).
+
+    Every unit writes its streams and declared outputs under ``artifacts_dir``,
+    which defaults to ``.klt/sim/`` next to the request file. A run on
+    ``local``/``local-parallel`` pins ngspice's thread count and records its
+    launch configuration (:mod:`sim_decks_launch`, issue #9908).
 
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
     the unit's current key and still verifies on disk, and reports it with
     ``resumed: true``; the rest run as usual.
 
-    ``submit_only`` / ``attach_job_id`` (issue #3958; ``batch`` only -- the
-    caller refuses every other combination) split the one deck job at the
-    launch/poll seam: submit-only returns the ``status: "submitted"``
-    payload of :func:`sim_batch_async.launch_prepared_job`; attach collects
-    an already-submitted job's report.
+    Batch ``submit_only`` returns a receipt for later ``attach_job_id``
+    collection (#3958, #9978). ``report_out`` is the caller's receipt path,
+    checked against the actual map by :mod:`sim_decks_split_submit`.
     """
-    from .sim import (
-        SimError,
-        _resolve_max_workers,
-        _resolve_ngspice_binary,
-        apply_engine_host,
-    )
+    from . import sim_decks_resume
+    from .sim import _resolve_ngspice_binary, apply_engine_host
 
     if resume and (submit_only or attach_job_id is not None):
         raise SimError(
@@ -2302,19 +1827,26 @@ def run_deck_request(
             "--attach for a deck-list request -- the submitted job is one "
             "unit of work that is collected whole"
         )
-    if max_workers is not None and (
-        not isinstance(max_workers, int)
-        or isinstance(max_workers, bool)
-        or max_workers < 1
-    ):
+    options = request_options(request)
+    if max_workers is not None:
+        # The off-host worker receives only the staged JSON, including CLI overrides.
+        options = {**options, "max_workers": max_workers}
+        request = {**request, "options": options}
+    max_workers = options.get("max_workers")
+    if max_workers is not None and (not is_int(max_workers) or max_workers < 1):
         raise SimError("options.max_workers must be a positive integer")
+    # Issue #8373: refused before any upload or launch, on every backend.
+    sim_memory_cap.validate_mem_per_worker_mb(options.get("mem_per_worker_mb"))
     units = plan_deck_units(
         request,
         request_dir=request_dir,
         allow_worker_form=backend not in ("remote", "batch"),
     )
-    options = request.get("options") or {}
     ngspice_binary = _resolve_ngspice_binary(options, request_dir)
+    # Issue #5738: plan_deck_units already rejected a malformed value; this
+    # re-read of the (now known-good) option is what threads the lines into
+    # the local runner, so each unit's directory gets its .spiceinit.
+    ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
     outdir = resolve_deck_outdir(artifacts_dir, request_dir)
 
     if dry_run:
@@ -2322,21 +1854,19 @@ def run_deck_request(
             request, units, request_dir=request_dir, backend=backend
         )
 
-    resumed = (
-        _resolve_resumed(
-            units,
-            backend=backend,
-            request_dir=request_dir,
-            outdir=outdir,
-            ngspice_binary=ngspice_binary,
-        )
-        if resume
-        else {}
+    resumed = sim_decks_resume.resolve_resumed(
+        request,
+        units,
+        resume=resume,
+        backend=backend,
+        request_dir=request_dir,
+        outdir=outdir,
+        ngspice_binary=ngspice_binary,
     )
     pending = [unit for index, unit in enumerate(units) if index not in resumed]
 
     if backend == "remote" or backend == "batch":
-        return _run_decks_offhost(
+        report = _run_decks_offhost(
             request,
             units,
             pending,
@@ -2349,12 +1879,18 @@ def run_deck_request(
             resume=resume,
             submit_only=submit_only,
             attach_job_id=attach_job_id,
+            collect_partial=collect_partial,
+            capacity_wait_flag=capacity_wait_flag,
+            report_out=report_out,
         )
 
-    if backend == "local":
-        workers = 1
-    else:
-        workers = _resolve_max_workers(max_workers)
+        return add_deck_init_hints(report, ngspice_init_lines)
+
+    # Issue #8373: the memory cap, applied where the deck pool is built.
+    workers, pool_env = sim_memory_cap.resolve_deck_pool(backend, max_workers, options)
+    launch = sim_decks_launch.resolve(  # issue #9908: pinned where the units run
+        options.get("threads_per_worker"), workers, len(pending), ngspice_init_lines
+    )
     report = _run_decks_local(
         pending,
         staging_root=request_dir,
@@ -2362,10 +1898,12 @@ def run_deck_request(
         ngspice_binary=ngspice_binary,
         max_workers=workers,
         backend=backend,
+        ngspice_init=launch.init,
     )
+    report["environment"].update(pool_env)
+    if pending:
+        report["environment"].update(launch.environment)
     if resume:
-        _apply_resume(report, units, resumed)
-    apply_engine_host(
-        report["environment"], backend=backend, client_ngspice_binary=None
-    )
-    return report
+        sim_decks_resume._apply_resume(report, units, resumed)
+    apply_engine_host(report["environment"], backend=backend)
+    return add_deck_init_hints(report, ngspice_init_lines)

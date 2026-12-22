@@ -10,25 +10,32 @@
 #
 # Options:
 #   --no-cleanup-worktree  Skip local worktree AND local branch cleanup after
-#                          merge
+#                          merge. It has no effect on the default GitHub path
+#                          (no --worktree-path, no --remove-ignored) WHILE a
+#                          loom-daemon that watches this workspace is running:
+#                          the daemon's merge-observation pass owns cleanup
+#                          there (#14905) and cannot see this flag. With no
+#                          such daemon the script cleans up inline and the
+#                          flag applies (#15714). On a non-GitHub forge, or
+#                          alongside --worktree-path or --remove-ignored, it
+#                          skips only this script's own inline cleanup; on
+#                          GitHub the daemon's pass can still clean up when it
+#                          observes the merge.
+#                          LOOM_PRESERVE_WORKTREE=1 in the daemon's environment
+#                          makes that merge-observation pass skip cleanup (the
+#                          periodic reapers have their own settings).
 #   --cleanup-worktree     (no-op, worktree cleanup is now the default)
 #   --worktree-path <dir>  Explicit worktree path to clean up (bypasses
 #                          .loom-managed sentinel guard — caller asserts
 #                          responsibility). Also deletes the matching local
 #                          branch via `git branch -d` (refuses on unmerged
 #                          commits — Git's own safety check).
+#   --remove-ignored       With --worktree-path: also remove the worktree when it
+#                          holds gitignored files that are not regenerable build
+#                          artifacts (#13599). Without it such a worktree is kept.
 #   --dry-run              Show what would happen without merging
-#   --auto                 Wait for this head's checks to settle, then merge in
-#                          THIS process (immediately if they are already
-#                          settled). It never arms the forge's own server-side
-#                          auto-merge queue (#8410): that queue is gated only by
-#                          the branch ruleset's REQUIRED checks and re-reads
-#                          nothing, so a merge armed at queue time ignored both
-#                          a later loom:pr revocation and every non-required
-#                          test suite. Bounded by LOOM_AUTO_MERGE_TIMEOUT
-#                          (default 600s; raise it on a slow-CI repo); exits
-#                          non-zero on timeout or a failed required check,
-#                          which Champion's next pass retries.
+#   --auto                 No-op (#12063 slice 2): merge-pr no longer waits for checks;
+#                          GitHub's required checks gate the merge call itself.
 #   --allow-stacked-children
 #                          Bypass the pre-merge merge-ordering guard's hard-block
 #                          path. That guard's DEFAULT behavior, when the parent
@@ -45,12 +52,54 @@
 #   --allow-red-required <context>
 #                          Repeatable. Merge over a red REQUIRED status-check
 #                          context, for exactly the named context(s). Without
-#                          it a plain (non --auto) merge refuses (exit 1) when
-#                          any required context concluded red, and holds (exit
-#                          5) when one is missing or pending — even with a
-#                          token that could bypass branch protection. Warns and,
-#                          on a real merge, posts a PR audit comment, like
+#                          it a merge refuses (exit 1) when any required
+#                          context concluded red, and holds (exit 5) when one
+#                          is missing or pending — even with a token that
+#                          could bypass branch protection. Warns and, on a
+#                          real merge, posts a PR audit comment, like
 #                          --allow-unapproved. See #10688.
+#   --allow-missing-required <context>
+#                          Repeatable. Merge over a missing (`not reported`)
+#                          or pending REQUIRED status-check context, for
+#                          exactly the named context(s) — e.g. during a GitHub
+#                          Actions outage when required workflows never start.
+#                          Does NOT override red/failing contexts (use
+#                          --allow-red-required for those); any other missing
+#                          or pending context still holds (exit 5). Warns and,
+#                          on a real merge, posts a PR audit comment. Attended
+#                          operator escape hatch only (never used by
+#                          unattended Champion). See #17273.
+#   --release-hold         Release Champion's human-merge hold (loom:pr +
+#                          loom:blocked) and merge, as the operator it waits
+#                          for (#13517). Refuses unless the head is both
+#                          Champion's hold-state head and the Judge-approved
+#                          head, or was reached from them only by merging the
+#                          base branch — what `gh pr update-branch` does
+#                          (#16907). That is proven from git objects and the
+#                          forge, never a marker: any other commit, a rebase,
+#                          a hand-resolved merge, or an ancestry that cannot
+#                          be read refuses. Posts an audit comment naming the
+#                          operator;
+#                          --dry-run reports without writing. The release is
+#                          written only after the required-context gate passes:
+#                          exit 5 there leaves the hold in place (#14101).
+#                          Also refuses (exit 1, #16144) when the newest
+#                          successful REQUIRED check at the head completed
+#                          before the base branch's tip commit: a held PR's
+#                          green checks can predate a checker, baseline or pin
+#                          that landed on main since, and two consumer mains
+#                          went red that way on 2026-11-30. The refusal names
+#                          the check and the tip and prints the refresh command
+#                          (`gh pr update-branch <N>`, or re-run CI); it never
+#                          refreshes, waits or retries — the one narrow
+#                          exception to #12063, on this path only. Skipped when
+#                          a merge queue gates the base (it re-tests the merged
+#                          result), and fail-closed on an unreadable forge.
+#   --allow-stale-checks   With --release-hold only (#16144): release past the
+#                          stale-check refusal above, for a release the
+#                          operator has judged safe; the audit comment records
+#                          that it was used. An error without --release-hold —
+#                          the normal merge flow gains no such guard (#12063).
 #   --allow-unapproved     Bypass the pre-merge loom:pr review-signal guard,
 #                          which otherwise hard-blocks merging a PR whose
 #                          current head carries no loom:pr label (no
@@ -69,6 +118,21 @@
 #                          deletes the merged branch automatically instead of
 #                          just printing manual instructions. Pass this to
 #                          always print the manual instructions instead.
+#                          Like --no-cleanup-worktree it has no effect on the
+#                          default GitHub path (no --worktree-path, no
+#                          --remove-ignored) while a loom-daemon that watches
+#                          this workspace is running: the daemon's
+#                          merge-observation pass owns primary-checkout cleanup
+#                          there (#14905) and cannot see the flag. With no such
+#                          daemon the script cleans up inline and the flag
+#                          applies (#15714). On a
+#                          non-GitHub forge, or alongside --worktree-path or
+#                          --remove-ignored, it skips only this script's own
+#                          inline cleanup; on GitHub the daemon's pass can
+#                          still clean up when it observes the merge.
+#                          LOOM_PRESERVE_WORKTREE=1 in the daemon's environment
+#                          makes that merge-observation pass skip cleanup (the
+#                          periodic reapers have their own settings).
 #   --cleanup-primary      (no-op, primary-checkout cleanup is the default)
 #   --expected-head <sha>  Fail-closed head pin (#11859): refuse (exit 8) unless
 #                          the PR's head is exactly this full SHA, checked on
@@ -86,12 +150,31 @@
 # By default, the local worktree AND the local branch it held are cleaned up
 # after a successful merge (#4100). Pass --no-cleanup-worktree to skip both
 # (e.g., when other terminals may have their CWD inside the worktree, or the
-# branch has unpushed commits you want to keep).
+# branch has unpushed commits you want to keep) wherever this script runs the
+# cleanup itself: a non-GitHub forge, --worktree-path / --remove-ignored, or
+# a GitHub checkout that no running loom-daemon watches (#15714). On the
+# default GitHub path with such a daemon the flag has no effect (see "Cleanup
+# ownership" below).
 #
 # Cleanup is restricted to Loom-managed worktrees (those containing the
 # .loom-managed sentinel written by worktree.sh). Worktrees lacking the
 # sentinel are treated as user-owned and never removed. Set
-# LOOM_PRESERVE_WORKTREE=1 to disable cleanup unconditionally for a session.
+# LOOM_PRESERVE_WORKTREE=1 in the script's environment to skip its inline cleanup.
+#
+# Cleanup ownership on GitHub (#14905): while a loom-daemon that watches this
+# workspace is running, and unless --worktree-path or --remove-ignored is
+# passed, this script runs no cleanup itself. The daemon's merge-observation
+# pass removes the worktree, deletes its local branch and auto-cleans the
+# primary checkout on its own later tick, under the same safety gates. It
+# cannot see --no-cleanup-worktree or --no-cleanup-primary, so both flags have
+# no effect there, and neither does a LOOM_PRESERVE_WORKTREE=1 set only for
+# this script: the pass reads that variable from the daemon's own
+# environment, which is that pass's one opt-out. It does not control the
+# periodic worktree and primary-checkout reapers, which have their own enable
+# settings and eligibility checks and can still reap an eligible merged
+# worktree after its grace period. With no such daemon the script runs the
+# cleanup itself, and both flags and a LOOM_PRESERVE_WORKTREE=1 in its own
+# environment apply (#15714).
 #
 # Local branch deletion (#4100): every cleanup path — the default
 # .loom/worktrees/issue-N convention, a discovered Loom-managed worktree at a
@@ -115,7 +198,12 @@
 # cached), the script checks out the default branch there and force-deletes
 # the branch automatically. A dirty tree, a stash entry, a tip mismatch, or
 # --no-cleanup-primary all fall back to printing the manual two-step
-# instructions unchanged.
+# instructions unchanged. On the default GitHub path (no --worktree-path, no
+# --remove-ignored) --no-cleanup-primary has no effect only while a
+# loom-daemon that watches this workspace is running: there the daemon's
+# merge-observation pass owns primary-checkout cleanup (#14905) and cannot
+# see the flag (see "Cleanup ownership" above). With no such daemon the
+# script cleans up inline and the flag applies (#15714).
 #
 # Override: pass --worktree-path <dir> to opt into removing a non-Loom
 # worktree (the sentinel guard is bypassed only when this flag is supplied).
@@ -134,9 +222,11 @@
 #       detection trap" in the doc above for why ancestry can't verify this.
 #   4 = retired (#12063 slice 1): the #8248 freshness guard and its #8508
 #       re-date remedy are gone; never emitted.
-#   5 = --auto's settle-wait (LOOM_AUTO_MERGE_TIMEOUT, default 600s) expired
-#       (#8896); or held: a required context is missing/pending on a plain
-#       merge (#10688).
+#   5 = held: a required context is missing or pending on this head (#10688),
+#       or the forge refused the merge call because a required status check is
+#       pending or red (#12063 slice 2). On a strict base, merge-exec may
+#       update a BEHIND head once before this hold so CI runs on the new head
+#       (#17231). The shell fallback leaves the branch update to its owner.
 #   7 = held by a sequencing order (#11330): the PR carries loom:pr +
 #       loom:sequenced and no other blocker. Prints `LOOM-SEQUENCED-HOLD
 #       pr=<N> after=<M>`; the predecessor landing clears it (#9378). Re-queue
@@ -188,8 +278,8 @@ _check_expected_head() { [[ -z "$EXPECTED_HEAD_SHA" || "$1" == "$EXPECTED_HEAD_S
 #
 # This replaces three separate `grep` matchers in three separate `if` blocks
 # whose relative ORDER was the entire safety property: a head-mismatch reaching
-# the base-modified arm answers a moved head with forge_update_branch and another
-# merge attempt. Nothing asserted that order except an `awk` scan over THIS
+# the base-modified arm answers a moved head with a sleep and another merge
+# attempt. Nothing asserted that order except an `awk` scan over THIS
 # FILE's source text looking for which `grep` appeared first. It is now one
 # ordered `match` in loom-daemon/src/merge_pr/response.rs, pinned by a
 # differential against the frozen retired ladder
@@ -211,58 +301,9 @@ _check_expected_head() { [[ -z "$EXPECTED_HEAD_SHA" || "$1" == "$EXPECTED_HEAD_S
 # checked to change no answer rather than assumed equivalent.
 _classify_merge_response() { local _k; _k="$(printf '%s' "$1" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr classify-response 2>/dev/null)" || _k=""; [[ "$_k" == "LOOM-MERGE-RESPONSE "* ]] || return 3; printf '%s' "${_k#LOOM-MERGE-RESPONSE }"; }
 
-# #8164: record that THIS script pushed to the head branch, via
-# forge_update_branch() ("Base branch was modified" retry). Deliberately does
-# NOT re-read or adopt the new head SHA — that adoption used to be blind (no
-# parent inspection, no containment check), which meant a session pushing a
-# commit on top of ours mid-sync (the exact #5579 scenario) got squashed into
-# the merge with no refusal and no trace once the squash discarded ancestry.
-# Leaving $MERGE_PRECONDITION_SHA untouched means the next merge attempt gets
-# its own 409 "Head branch was modified", which routes through
-# _head_moved_or_resync() below exactly like the residual-timing-window case —
-# so EVERY head-SHA adoption on this path goes through the same structural
-# attribution check, not just the asynchronous-push one. One extra round trip
-# buys uniform attribution instead of two different safety levels for the same
-# claim ("this new head is our own sync").
-# Written as one dense line, like the guards above.
-_refresh_precondition_sha() { _HEAD_SELF_SYNCED=true; return 0; }
 # _mr_say KEY -- the KEY<TAB>text line of the current `merge-pr merge-route`
 # answer ($_MR), or a generic line when the route was synthesized without one.
 _mr_say() { local l="${_MR#*$'\n'"$1"$'\t'}"; [[ "$l" != "$_MR" ]] || l="PR #$PR_NUMBER: merge retry, step $1 (no wording: 'merge-pr merge-route' unavailable)"; printf '%s' "${l%%$'\n'*}"; }
-
-# #8164: a head-SHA mismatch is retried ONCE when — and only when — this run's
-# own base-sync caused it. Returns 0 when the caller should re-attempt the
-# merge against the refreshed $MERGE_PRECONDITION_SHA; otherwise never
-# returns, exiting 3 through error_head_moved() exactly as before.
-#
-# The decision is `loom-daemon merge-pr head-sync-retry` (Rust,
-# loom-daemon/src/merge_pr/head_sync.rs — slice 4 of the merge-pr port #8191),
-# which authorizes a retry only when the new head is a two-parent merge whose
-# FIRST parent is the head we were about to merge and whose SECOND parent is
-# already contained in the base branch. Under that shape the new head's
-# content is (approved head ∪ base) and nothing else — the same tree the merge
-# would have produced. Attribution is structural, never the commit message:
-# a message is attacker-supplied text, parent SHAs are not. Any other shape
-# (a rebase-style update, a commit pushed on top, a merge of some other
-# branch) stays the #5579 hard stop.
-#
-# Under --expected-head (#11859) the retry is declined: the check reads
-# parents, not the tree, and a pinned caller re-evaluates instead. The verb
-# still classifies the move, so a retry it would allow is refused here naming
-# the pin (#11902), never as a spent budget.
-#
-# Fails safe by construction: only exit 0 PLUS the sentinel retries, so a
-# missing/old/substituted binary, a forge read failure, or any silent failure
-# lands on the pre-#8164 behaviour — exit 3, re-queue — which is why this
-# guard needs no new helper-missing exit code. It can only add merges that
-# would otherwise have been re-queued; it can never remove a refusal.
-_head_moved_or_resync() {
-  local _CURRENT_HEAD_SHA="" _CHR_JSON _HMR_OUT _HMR_RC=0 _HMR_FLAGS=(); _CHR_JSON="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || echo '{}')"; _CURRENT_HEAD_SHA="$(echo "$_CHR_JSON" | jq -r '.head.sha // empty' 2>/dev/null || echo '')"; unset _CHR_JSON
-  [[ "${_HEAD_SELF_SYNCED:-}" == "true" ]] && _HMR_FLAGS+=(--self-synced); [[ "${_HEAD_RESYNC_USED:-}" == "true" || "${MERGE_ATTEMPT:-1}" -ge "${MAX_MERGE_RETRIES:-3}" ]] && _HMR_FLAGS+=(--retry-used); [[ "${2:-}" == "exit-code" ]] && _HMR_FLAGS+=(--mismatch-confirmed)
-  _HMR_OUT="$(printf '%s' "$1" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr head-sync-retry --pr "$PR_NUMBER" --repo "$REPO_NWO" --precondition-sha "$MERGE_PRECONDITION_SHA" "${_HMR_FLAGS[@]+"${_HMR_FLAGS[@]}"}" 2>/dev/null)" || _HMR_RC=$?
-  if [[ $_HMR_RC -eq 0 && "$_HMR_OUT" == "LOOM-HEAD-SELF-SYNC-RETRY "* ]]; then if [[ -n "${EXPECTED_HEAD_SHA:-}" ]]; then _HMR_OUT="PR #$PR_NUMBER: the head moved by this run's own base-sync, but the --expected-head pin forbids the #8164 retry: the new head ${_HMR_OUT##* } was never evaluated, so re-evaluate it (#11902)"; else _HEAD_RESYNC_USED=true; MERGE_PRECONDITION_SHA="${_HMR_OUT##* }"; info "PR #$PR_NUMBER: head-SHA mismatch attributed to this run's own base-sync; retrying once against ${MERGE_PRECONDITION_SHA:0:8} (#8164)"; return 0; fi; fi
-  [[ -n "$_HMR_OUT" ]] && warning "$_HMR_OUT"; error_head_moved "PR #$PR_NUMBER: $1" "$MERGE_PRECONDITION_SHA" "$_CURRENT_HEAD_SHA"
-}
 
 # Early help check — runs before any git/forge initialization so --help works
 # in any directory and without forge authentication. The text (option list,
@@ -345,6 +386,17 @@ DEFAULT_BRANCH_NAME=""
 # shellcheck source=lib/default-branch.sh
 source "$SCRIPT_DIR/lib/default-branch.sh"
 DEFAULT_BRANCH_NAME="$(cd "$REPO_ROOT" && loom_default_branch 2>/dev/null || true)"
+# "Is a loom-daemon running, and does it visit this checkout?" (#15714): the
+# shared pid-file probe
+# run-ci-suites.sh and nextest-daemon-guard.sh already use (#6386, #6420).
+# Sourced GUARDED, unlike the two libs above: a partially resynced .loom/
+# that lacks it must not stop a merge, and its one consumer
+# (_daemon_follows_up, below) reads "no lib" as "no daemon" — the direction
+# that runs the post-merge work inline rather than skipping it.
+if [[ -f "$SCRIPT_DIR/lib/live-daemon-guard.sh" ]]; then
+  # shellcheck source=lib/live-daemon-guard.sh
+  source "$SCRIPT_DIR/lib/live-daemon-guard.sh"
+fi
 forge_detect
 
 # Use gh-cached for read-only queries to reduce API calls (see issue #1609)
@@ -376,14 +428,16 @@ PR_NUMBER=""; CLEANUP_WORKTREE=true
 # CLEANUP_PRIMARY_CHECKOUT (#5015): gates the automatic primary-checkout
 # branch cleanup performed by `merge-pr post-merge-cleanup`. Defaults on
 # (mirrors CLEANUP_WORKTREE's default); --no-cleanup-primary opts out.
-CLEANUP_PRIMARY_CHECKOUT=true; DRY_RUN=false; AUTO_MERGE=false; WORKTREE_PATH_OVERRIDE=""; ALLOW_STACKED_CHILDREN=false
+CLEANUP_PRIMARY_CHECKOUT=true; DRY_RUN=false; WORKTREE_PATH_OVERRIDE=""; REMOVE_IGNORED=false; ALLOW_STACKED_CHILDREN=false
 # ALLOW_UNAPPROVED (#7419): bypasses the loom:pr review-signal guard
 # (_check_loom_pr_label below). Off by default — a missing loom:pr label
 # hard-blocks the merge unless the operator explicitly opts in here.
 # ALLOW_RED_TREE (#10026): bypasses _check_tree_checks. ALLOW_RED_REQUIRED (#10688): contexts
-# _check_required_checks may merge over red. MERGE_METHOD_REQUESTED (#8845): explicit
+# _check_required_checks may merge over red. ALLOW_MISSING_REQUIRED (#17273): contexts
+# _check_required_checks may merge over missing/pending (never red). MERGE_METHOD_REQUESTED (#8845): explicit
 # --merge-method override, resolved against REPO_MERGE_METHOD once parsing is done.
-ALLOW_UNAPPROVED=false; ALLOW_RED_TREE=false; ALLOW_RED_REQUIRED=(); MERGE_METHOD_REQUESTED=""; EXPECTED_HEAD_SHA=""
+# ALLOW_STALE_CHECKS (#16144): --release-hold only; skips its stale-check guard.
+RELEASE_HOLD=false; ALLOW_STALE_CHECKS=false; ALLOW_UNAPPROVED=false; ALLOW_RED_TREE=false; ALLOW_RED_REQUIRED=(); ALLOW_MISSING_REQUIRED=(); MERGE_METHOD_REQUESTED=""; EXPECTED_HEAD_SHA=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -394,12 +448,16 @@ while [[ $# -gt 0 ]]; do
     # The two --worktree-path arms are joined onto one line each.
     --worktree-path) [[ $# -lt 2 ]] && error "--worktree-path requires a value"; WORKTREE_PATH_OVERRIDE="$2"; shift 2 ;;
     --worktree-path=*) WORKTREE_PATH_OVERRIDE="${1#--worktree-path=}"; [[ -z "$WORKTREE_PATH_OVERRIDE" ]] && error "--worktree-path= requires a value"; shift ;;
+    --remove-ignored) REMOVE_IGNORED=true; shift ;;
     --dry-run) DRY_RUN=true; shift ;;
-    --auto) AUTO_MERGE=true; shift ;;
+    --auto) warning "--auto is a no-op (#12063 slice 2): merge-pr no longer waits for checks"; shift ;;
     --allow-stacked-children) ALLOW_STACKED_CHILDREN=true; shift ;;
     --allow-unapproved) ALLOW_UNAPPROVED=true; shift ;;
+    --release-hold) RELEASE_HOLD=true; shift ;;
+    --allow-stale-checks) ALLOW_STALE_CHECKS=true; shift ;;
     --allow-red-tree) ALLOW_RED_TREE=true; shift ;;
     --allow-red-required) [[ $# -lt 2 || -z "$2" ]] && error "--allow-red-required requires a context name"; ALLOW_RED_REQUIRED+=("$2"); shift 2 ;;
+    --allow-missing-required) [[ $# -lt 2 || -z "$2" ]] && error "--allow-missing-required requires a context name"; ALLOW_MISSING_REQUIRED+=("$2"); shift 2 ;;
     # #8845's --merge-method arm; the `*)` positional arm below is flattened
     # onto one line, as --worktree-path is above. Validation here is vocabulary-only (mirrors PR_NUMBER's own
     # ^[0-9]+$ check below); which methods the REPO actually allows is decided
@@ -410,8 +468,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -z "$PR_NUMBER" ]] && error "Usage: merge-pr.sh <pr-number> [--no-cleanup-worktree] [--no-cleanup-primary] [--worktree-path <dir>] [--dry-run] [--auto] [--allow-stacked-children] [--allow-unapproved] [--allow-red-tree] [--allow-red-required <context>]... [--merge-method squash|merge|rebase] [--expected-head <sha>]"
+[[ -z "$PR_NUMBER" ]] && error "Usage: merge-pr.sh <pr-number> [--no-cleanup-worktree] [--no-cleanup-primary] [--worktree-path <dir>] [--remove-ignored] [--dry-run] [--auto] [--allow-stacked-children] [--allow-unapproved] [--allow-red-tree] [--allow-red-required <context>]... [--allow-missing-required <context>]... [--release-hold] [--allow-stale-checks] [--merge-method squash|merge|rebase] [--expected-head <sha>]"
 [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || error "PR number must be numeric: $PR_NUMBER"
+# #16144: the stale-check override exists only for --release-hold. On its own it is an error, not a silent no-op: the normal merge flow has no such guard to override (#12063), and a flag accepted-and-ignored would tell an operator a guard ran.
+[[ "$ALLOW_STALE_CHECKS" != "true" || "$RELEASE_HOLD" == "true" ]] || error "--allow-stale-checks is valid only together with --release-hold (#16144): the normal merge flow has no stale-check guard to override (#12063). Nothing was done."
 
 # #8845: an explicit --merge-method overrides REPO_MERGE_METHOD's auto-detect
 # above, but only after loom-daemon VALIDATES it against the repo's actually
@@ -472,11 +532,8 @@ fi
 _PRF_ERR="$(mktemp)"
 PR_JSON=$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>"$_PRF_ERR") || error "Could not fetch PR #$PR_NUMBER -- $(forge_fetch_error_cause "$(cat "$_PRF_ERR"; rm -f "$_PRF_ERR")" "$PR_JSON")"; rm -f "$_PRF_ERR"; unset _PRF_ERR
 
-# Combined onto two lines (net code-line offset for the #8112 guard added
-# below — file-size-policy.md's "remove at least as much as you added"; a
-# verbatim, behavior-preserving chain, not a reformat of anything else).
 PR_STATE=$(echo "$PR_JSON" | jq -r '.state'); PR_MERGED=$(echo "$PR_JSON" | jq -r '.merged'); PR_BRANCH=$(echo "$PR_JSON" | jq -r '.head.ref')
-PR_TITLE=$(echo "$PR_JSON" | jq -r '.title'); PR_MERGEABLE=$(echo "$PR_JSON" | jq -r '.mergeable')
+PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
 # Head SHA (#4100): the safety criterion for local-branch deletion. A local
 # branch whose tip equals this SHA carries no commits absent from the merged
 # PR, so it is safe to force-delete even though it will never satisfy
@@ -487,8 +544,8 @@ PR_HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha // empty')
 # extra API call is needed beyond the fetch above.
 PR_LABELS=$(echo "$PR_JSON" | jq -r '.labels[]?.name // empty' 2>/dev/null || true)
 # #9106: $PR_BRANCH is `.head.ref` — chosen by whoever opened the PR. Everything
-# downstream (the _recheck_mergeable_before_refusal fetch, branch_landed,
-# update-ref refs/loom/parent/<branch>, the local `git branch -D`) puts it in a
+# downstream (branch_landed, update-ref refs/loom/parent/<branch>, the local
+# `git branch -D`) puts it in a
 # git argv, so it is validated ONCE here and the merge is denied outright if it
 # is not a safe ref operand. The reason names the offending ref, so the refusal
 # is greppable in the run log.
@@ -510,7 +567,7 @@ _check_expected_head "$PR_HEAD_SHA"
 #
 # Runs BEFORE both the auto-merge and synchronous-merge paths (that is why it is
 # invoked here, above the "Merging PR" line — not next to item 1's POST-merge
-# _auto_reconcile_stacked_children at the bottom of the merge flow).
+# stacked reconcile that the daemon now runs after the merge, #14905).
 #
 # The decision is `loom-daemon merge-pr stacked-children` (Rust,
 # loom-daemon/src/merge_pr/stacked_children.rs — #8191 slice): discover open
@@ -523,14 +580,8 @@ _check_expected_head "$PR_HEAD_SHA"
 # the tip could not be pinned at all. --allow-stacked-children skips past that
 # block; --dry-run reports the would-be outcome and writes no ref.
 #
-# It emits `CHILDREN`/`PIN-WRITTEN`/`WARNING`/`BLOCK<TAB>line` records, replayed
-# below through this script's own warning/error so the operator-visible text is
-# unchanged from before the port. `CHILDREN` carries the pre-merge snapshot the
-# post-merge reconcile prefers (#8010 item 2); `PIN-WRITTEN` fires only where a
-# ref was actually written, which is what the item-3 re-pin must gate on (a
-# bypass finds children without pinning). The two globals are plain (non-local)
-# assignments so they survive this function returning, and are read as
-# `${VAR:-}` everywhere else so a standalone invocation still behaves as before.
+# Replay WARNING and BLOCK records for the operator. Only PIN-WRITTEN permits
+# a later re-pin. The daemon discovers children again after merge (#14905).
 #
 # Exit 1 WITH a BLOCK record refuses; any other non-zero is a guard FAULT and
 # warns-and-proceeds. Unlike every gate below this one, that is fail-OPEN, and
@@ -551,17 +602,15 @@ _check_no_open_stacked_children() {
   # Only GitHub can have Loom-style stacked children; the parent-branch shape
   # gate is the Rust side's (it returns before any forge call).
   [[ "$FORGE_TYPE" == "github" ]] || return 0
-  local out rc=0 level text children_json="" warn="" blk="" flags=()
+  local out rc=0 level text warn="" blk="" flags=()
   [[ "${DRY_RUN:-false}" != "true" ]] || flags+=(--dry-run)
   [[ "${ALLOW_STACKED_CHILDREN:-false}" != "true" ]] || flags+=(--allow-stacked-children)
   out="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr stacked-children --repo "$REPO_NWO" --repo-root "$REPO_ROOT" --branch "$PR_BRANCH" --head-sha "$PR_HEAD_SHA" --pr "$PR_NUMBER" ${flags[@]+"${flags[@]}"})" || rc=$?
   while IFS=$'\t' read -r level text; do case "$level" in
-    CHILDREN) children_json="$text" ;;
     PIN-WRITTEN) STACKED_CHILDREN_PIN_WRITTEN=true ;;
     WARNING) warn+="${warn:+$'\n'}$text" ;;
     BLOCK) blk+="${blk:+$'\n'}$text" ;;
   esac; done <<< "$out"
-  [[ -z "$children_json" ]] || STACKED_CHILDREN_JSON="$children_json"
   [[ -z "$warn" ]] || warning "$warn"
   [[ $rc -ne 1 || -z "$blk" ]] || error "$blk"
   [[ $rc -eq 0 ]] || warning "The merge-ordering guard (#3747 item 2) did not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr stacked-children' exited $rc (a loom-daemon predating #8191's slice has no such verb). Proceeding, because this guard establishes a postcondition for the POST-merge stacked reconcile rather than judging this tree: a skip costs at most one manual './.loom/scripts/reconcile-stack.sh <child-pr> $PR_BRANCH' against tip $PR_HEAD_SHA, never a wrong merge. Restore it by rolling this host: ${SCRIPT_DIR:-.loom/scripts}/cli/loom-daemon-update.sh --fetch. $(! declare -F _mp_daemon_roll_hint >/dev/null || _mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)")"
@@ -759,7 +808,7 @@ _check_loom_pr_label() {
     fi
     return 0
   fi
-  [[ $rc -eq 1 && "$msg" == "Merge blocked:"* ]] || msg="Merge blocked: PR #$PR_NUMBER's loom:pr review-signal guard (#7419) could not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr loom-pr-guard' exited $rc without a recognized verdict. A guard that cannot run refuses the merge rather than passing it: a caller cannot tell 'reviewed' from 'never checked', so only a positive signal is accepted. Build or install loom-daemon (cargo build --release -p loom-daemon, or re-run the Loom installer), then re-run this merge."
+  [[ $rc -eq 1 && "$msg" == "Merge blocked:"* ]] || msg="Merge blocked: PR #$PR_NUMBER's loom:pr review-signal guard (#7419) could not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr loom-pr-guard' exited $rc without a recognized verdict. A guard that cannot run refuses the merge rather than passing it: a caller cannot tell 'reviewed' from 'never checked', so only a positive signal is accepted. $(_mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)")"
   if [[ "$DRY_RUN" == "true" ]]; then
     warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $msg"
     return 0
@@ -767,6 +816,25 @@ _check_loom_pr_label() {
   error "$msg"
 }
 
+#
+# _mp_daemon_roll_hint <subcommand> [resolved-bin] [verb] -- the concrete,
+# host-local remediation for "your loom-daemon is too old for <subcommand>":
+# the declared floor, what the resolved binary actually reports, the
+# artifact-first roll command for THIS host, and the two fallbacks when no
+# artifact carries the floor yet. [verb] is the sub-subcommand that actually
+# failed: when it has a `daemon-verb-hint:` above, the message names
+# '<subcommand> <verb>' and that verb's own version; otherwise the family
+# floor.
+#
+# Both reads carry `|| true` deliberately. merge-pr.sh runs under `set -euo
+# pipefail`, and a bare `x="$(cmd)"` assignment adopts cmd's status — so an
+# unreadable ${BASH_SOURCE[0]} or a `--version` that exits non-zero would abort
+# THIS function partway, and the caller (an `error "… $(…)"` argument) would
+# print a refusal with the remediation silently truncated off the end. A
+# best-effort diagnostic must never be able to degrade the message it is
+# decorating. (The `if` over a `[[ … ]] && { … }` is for the same reason stated
+# defensively; bash exempts AND-lists from `set -e`, so that one is style.)
+_mp_daemon_roll_hint() { local sub="${1:-}" bin="${2:-}" verb="${3:-}" min="" have=""; [[ -z "$verb" ]] || min="$(sed -n "/^# daemon-verb-hint: ${sub} ${verb} >= /{s|^# daemon-verb-hint: ${sub} ${verb} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; if [[ -n "$min" ]]; then sub="$sub $verb"; else min="$(sed -n "/^# requires-daemon: ${sub} >= /{s|^# requires-daemon: ${sub} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; fi; if [[ -n "$bin" && -x "$bin" ]]; then have="$("$bin" --version 2>/dev/null || true)"; have="${have%%$'\n'*}"; fi; local hv iv; hv="$(sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9.]*\).*/\1/p;q' <<<"$have" 2>/dev/null || true)"; iv="$(jq -r '.loom_version // empty' "${REPO_ROOT:-.}/.loom/install-metadata.json" 2>/dev/null || true)"; if [[ -n "$hv" && -n "$iv" && "$hv" != "$iv" && "$(printf '%s\n%s\n' "$hv" "$iv" | sort -V | tail -n 1)" == "$hv" ]]; then printf "REMEDIATION: the resolved loom-daemon (%s) is NEWER than the installed Loom surfaces (%s), so these installed scripts are stale relative to the daemon — a verb they call may have been removed. Rolling or rebuilding loom-daemon will NOT help. Refresh the installed scripts: %s/resync-installed.sh, then re-run this merge." "$hv" "$iv" "${SCRIPT_DIR:-.loom/scripts}"; return 0; fi; printf "REMEDIATION: this script requires loom-daemon >= %s for '%s'%s. Roll THIS host, artifact-first: %s/cli/loom-daemon-update.sh --fetch — it resolves the newest published release >= the installed version, verifies its checksum (and signature when present), provisions it and restarts the daemon under its supervisor; then re-run this merge. If no release artifact carries %s yet (releases are cut at fleet-rollable boundaries, not on every VERSION bump — see .loom/docs/release-cadence.md), either build it yourself — cargo build --release -p loom-daemon — and export LOOM_DAEMON_BIN=<repo>/target/release/loom-daemon, or pin LOOM_DAEMON_BIN to an existing build that already has '%s'. Confirm before re-running: %s --version && %s %s --help" "${min:-<undeclared>}" "$sub" "${have:+ (the resolved binary reports: $have)}" "${SCRIPT_DIR:-.loom/scripts}" "${min:-that version}" "$sub" "${bin:-loom-daemon}" "${bin:-loom-daemon}" "$sub"; }
 # Invoke the guard before either merge path attempts the actual merge API
 # call — same reasoning as the two guards above.
 _check_loom_pr_label
@@ -776,7 +844,7 @@ _check_loom_pr_label
 #
 # _mp_refs()'s own `error` exit cannot do this. Every consumer calls it inside
 # `$(...)` inside _check_partial_increment_close_conflict /
-# _reset_partial_increment_labels, and both of those are invoked as `... ||
+# the (now daemon-side) partial-reset, and the guard is invoked as `... ||
 # true`. Bash suppresses `set -e` in that context, so the exit only kills the
 # subshell: the caller receives an EMPTY string and reads it as "no references
 # found" — the reading that closes an unfinished issue or reopens a correctly
@@ -831,7 +899,7 @@ _check_loom_pr_label
 # build-stampede guard (#8252). The refusal named neither the version nor the
 # roll command. That is what these markers and the hint below fix.
 #
-# requires-daemon: merge-pr >= 0.19.465   the NEWEST fail-closed verb in this family, not the oldest (#8967): checks-failure (#8191 slice, merged in #9272); the other fail-closed verbs are partial-conflict >= 0.19.464 (#9246), classify-response >= 0.19.456 (#9228), loom-pr-guard >= 0.19.375 (#7419/#8926) and verdict-contradiction >= 0.19.172 (#8112/#8124). #12063 slice 1 LOWERED it from 0.19.763 by deleting ci-result (#10444) and stale-checks (#8248): removing a verb never makes an older binary refuse. One marker covers the whole `merge-pr` family, so it MUST name the highest of them — a host that satisfied an older floor but not the newest fail-closed verb had every merge refused while the hint quoted a floor it already met. Fail-open verbs (required-checks — a binary without it warns and leaves branch protection as the guard (#10688); tree-checks — opt-in, called only when merge.treeChecks is declared, then refusing on an older binary (#10026); head-sync-retry, hold-state, delete-branch, zero-checks-settle, check-runs-streak, check-runs-rollup, stacked-children, retarget-children — any non-0 exit keeps the merged parent's remote branch rather than deleting it (#9372), revalidate-head — falls back to the retired jq predicate (#8191 slice), pr-state — no verdict falls back to the retired PR_MERGED/PR_STATE predicate (#8191 slice), version-policy, partial-reset, partial-comment, loom-pr-override-comment, closed-building, issue-close-gate, dirty-guard, worktree-preserve, worktree-contains, cleanup-paths — partial-comment and loom-pr-override-comment each render a POST-merge audit comment and skip the note rather than posting an empty one; the last four decline only the post-merge worktree removal, never the merge; worktree-preserve preserves the worktree when the verb is missing, worktree-contains declines --worktree-path's override cleanup and keeps that path when it is missing, and cleanup-paths leaves the cleanup targets unnamed so nothing is removed; post-merge-cleanup (#8191 orchestrator slice 1) folds all of those into one in-process verb and fails the same way: a binary lacking it, or exiting without its DONE terminator, removes no worktree and deletes no local branch and warns, because the merge itself already succeeded) deliberately do NOT raise it; the fail-direction table in tests/test-merge-pr-daemon-version-floor.sh enforces both halves.
+# requires-daemon: merge-pr >= 0.19.464   the NEWEST fail-closed verb in this family, not the oldest (#8967): partial-conflict (#9246); the other fail-closed verbs are classify-response >= 0.19.456 (#9228), loom-pr-guard >= 0.19.375 (#7419/#8926) and verdict-contradiction >= 0.19.172 (#8112/#8124). #12063 slice 1 LOWERED it from 0.19.763 by deleting ci-result (#10444) and stale-checks (#8248), and slice 2 from 0.19.465 by deleting checks-failure: removing a verb never makes an older binary refuse. One marker covers the whole `merge-pr` family, so it MUST name the highest of them — a host that satisfied an older floor but not the newest fail-closed verb had every merge refused while the hint quoted a floor it already met. Fail-open verbs (required-checks — a binary without it warns and leaves branch protection as the guard (#10688); tree-checks — opt-in, called only when merge.treeChecks is declared, then refusing on an older binary (#10026); hold-state, delete-branch, stacked-children, retarget-children — any non-0 exit keeps the merged parent's remote branch rather than deleting it (#9372), pr-state — no verdict falls back to the retired PR_MERGED/PR_STATE predicate (#8191 slice), merge-exec — an unavailable verb on the read-only capability probe falls back to the retired shell merge loop during rollout (#8191 orchestrator slice), version-policy, post-merge-bookkeeping (the attended no-daemon one-shot, #15714: a binary without the verb changes no issue and warns), partial-reset, partial-comment, loom-pr-override-comment, closed-building, issue-close-gate, dirty-guard, worktree-preserve, worktree-contains, cleanup-paths — partial-comment and loom-pr-override-comment each render a POST-merge audit comment and skip the note rather than posting an empty one; the last four decline only the post-merge worktree removal, never the merge; worktree-preserve preserves the worktree when the verb is missing, worktree-contains declines --worktree-path's override cleanup and keeps that path when it is missing, and cleanup-paths leaves the cleanup targets unnamed so nothing is removed; post-merge-cleanup (#8191 orchestrator slice 1) folds all of those into one in-process verb and fails the same way: a binary lacking it, or exiting without its DONE terminator, removes no worktree and deletes no local branch and warns, because the merge itself already succeeded) deliberately do NOT raise it; the fail-direction table in tests/test-merge-pr-daemon-version-floor.sh enforces both halves.
 # requires-daemon: merge-pr-refs >= 0.19.170   closing-reference analysis (#8191, landed in #8199)
 # requires-daemon: forge optional   --merge-method validation (#8845); command -v probes first, and any non-0/1 exit (older daemon lacking the subcommand, or a Gitea decline) falls back to the unvalidated request with a warning
 # The `merge-pr >=` floor above covers the whole subcommand group, including
@@ -849,7 +917,6 @@ _check_loom_pr_label
 # _mp_daemon_roll_hint's `${sub} >= ` lookup resolving to the merge-gate version,
 # which is the one a refused MERGE should name.
 # requires-daemon: notify-cleared-blockers optional   #9102 — the post-merge close-triggered loom:blocked re-check; a daemon lacking the verb exits non-zero, `_notify_cleared_blockers` prints one warning and the merge proceeds. A delayed notice, never a failed merge: the next sweep's `check-stale-blocked` pre-wave pass reports the same stale block.
-# requires-daemon: record-rework optional   #9444 — the two in-sweep rework markers this script emits (a `rebase` when it syncs a base that moved, a `merge_conflict` when it refuses a PR that genuinely conflicts). Both calls are `>/dev/null 2>&1 || true`: a daemon lacking the verb records nothing and the merge is byte-for-byte unaffected. Pure telemetry — the cost of a missing marker is one under-reported environmental rework in `sweep.outcome`'s `rework_events`, never a merge that did or did not happen.
 #
 # Per-verb landing versions for FAIL-OPEN verbs (#9377, via #11167). MESSAGE
 # TEXT ONLY, never gating: check-daemon-subcommand-versions.sh does not read
@@ -861,27 +928,16 @@ _check_loom_pr_label
 # version is `git show <landing commit>:VERSION` + 1. An unannotated verb falls
 # back to the family floor, which is exactly the pre-#9377 message.
 # daemon-verb-hint: merge-pr-refs loom-issue-trailer-warnings >= 0.19.512   d8fafb19a (merge of #9501, #9465), first released in v0.19.512
-#
-# _mp_daemon_roll_hint <subcommand> [resolved-bin] [verb] -- the concrete,
-# host-local remediation for "your loom-daemon is too old for <subcommand>":
-# the declared floor, what the resolved binary actually reports, the
-# artifact-first roll command for THIS host, and the two fallbacks when no
-# artifact carries the floor yet. [verb] is the sub-subcommand that actually
-# failed: when it has a `daemon-verb-hint:` above, the message names
-# '<subcommand> <verb>' and that verb's own version; otherwise the family
-# floor. Written as a one-liner because merge-pr.sh is frozen by the
-# file-size ratchet (scripts/check-file-size-budget.sh) and may not grow.
-#
-# Both reads carry `|| true` deliberately. merge-pr.sh runs under `set -euo
-# pipefail`, and a bare `x="$(cmd)"` assignment adopts cmd's status — so an
-# unreadable ${BASH_SOURCE[0]} or a `--version` that exits non-zero would abort
-# THIS function partway, and the caller (an `error "… $(…)"` argument) would
-# print a refusal with the remediation silently truncated off the end. A
-# best-effort diagnostic must never be able to degrade the message it is
-# decorating. (The `if` over a `[[ … ]] && { … }` is for the same reason stated
-# defensively; bash exempts AND-lists from `set -e`, so that one is style.)
-_mp_daemon_roll_hint() { local sub="${1:-}" bin="${2:-}" verb="${3:-}" min="" have=""; [[ -z "$verb" ]] || min="$(sed -n "/^# daemon-verb-hint: ${sub} ${verb} >= /{s|^# daemon-verb-hint: ${sub} ${verb} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; if [[ -n "$min" ]]; then sub="$sub $verb"; else min="$(sed -n "/^# requires-daemon: ${sub} >= /{s|^# requires-daemon: ${sub} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; fi; if [[ -n "$bin" && -x "$bin" ]]; then have="$("$bin" --version 2>/dev/null || true)"; have="${have%%$'\n'*}"; fi; printf "REMEDIATION: this script requires loom-daemon >= %s for '%s'%s. Roll THIS host, artifact-first: %s/cli/loom-daemon-update.sh --fetch — it resolves the newest published release >= the installed version, verifies its checksum (and signature when present), provisions it and restarts the daemon under its supervisor; then re-run this merge. If no release artifact carries %s yet (releases are cut at fleet-rollable boundaries, not on every VERSION bump — see .loom/docs/release-cadence.md), either build it yourself — cargo build --release -p loom-daemon — and export LOOM_DAEMON_BIN=<repo>/target/release/loom-daemon, or pin LOOM_DAEMON_BIN to an existing build that already has '%s'. Confirm before re-running: %s --version && %s %s --help" "${min:-<undeclared>}" "$sub" "${have:+ (the resolved binary reports: $have)}" "${SCRIPT_DIR:-.loom/scripts}" "${min:-that version}" "$sub" "${bin:-loom-daemon}" "${bin:-loom-daemon}" "$sub"; }
 _check_verdict_label_contradiction() { local msg rc=0; msg="$(printf '%s\n' "$PR_LABELS" | LOOM_SEQUENCED_HOLD_REPO="${REPO_NWO:-}" "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr verdict-contradiction --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" 2>/dev/null)" || rc=$?; [[ $rc -eq 0 && "$msg" == "LOOM-VERDICT-CLEAN" ]] && return 0; if [[ $rc -eq 7 && "$msg" == "LOOM-SEQUENCED-HOLD "* ]]; then [[ "$DRY_RUN" != "true" ]] || { warning "[dry-run] Would HOLD merge of PR #$PR_NUMBER (exit 7): $msg"; return 0; }; echo "${msg%%$'\n'*}"; warning "${msg#*$'\n'}" >&2; warning "Exiting 7: held by a sequencing order (#11330); nothing was written. Re-queue — never a failure comment." >&2; exit 7; fi; [[ $rc -eq 1 && "$msg" == "Merge blocked:"* ]] || msg="Merge blocked: PR #$PR_NUMBER's verdict-label contradiction guard (#8112) could not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr verdict-contradiction' exited $rc without the LOOM-VERDICT-CLEAN signal. A guard that cannot run refuses the merge rather than passing it: a caller cannot tell 'found nothing' from 'never ran', so only a positive clean signal is accepted. $(_mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)")"; if [[ "$DRY_RUN" == "true" ]]; then warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $msg"; return 0; fi; error "$msg"; }
+# #13517: --release-hold. `loom-daemon merge-pr release-hold` decides (labels, trusted hold-state + verdict markers, head); this only does the forge IO. Fails closed: any non-OK answer refuses and writes nothing.
+# #16907: a head that differs from a marker's is not refused outright. The verb proves, from the git objects in the clone it runs in (this script's cwd) and from the forge, that only the base branch was merged in between — the shape `gh pr update-branch` leaves — and carries the record across. Anything else, or an ancestry it cannot read, refuses as before.
+# #14101: the forge WRITES (audit comment, loom:blocked removal) are deferred to _apply_champion_hold_release, called right after _check_required_checks passes: that gate can exit 5 (required context not yet reported, e.g. loom/merge-authorization in a merge-queue repo), and a hold stripped before it leaves the PR half-done (hold gone, nothing merged). The in-memory $PR_LABELS strip stays here so the guards in between see the released shape.
+_HOLD_RELEASE_PENDING=false; _HOLD_RELEASE_OP=""; _HOLD_RELEASE_COMMENT=""
+# #16144: the verb also runs the stale-check guard over --repo/--base-ref (its own forge reads); --allow-stale-checks is passed through and the verb records the override in the audit body. Read ${ALLOW_STALE_CHECKS:-false}: a harness that sources this function alone (test-merge-pr-required-checks.sh) never sources the init line.
+_release_champion_hold() { [[ "$RELEASE_HOLD" == "true" ]] || return 0; local op out rc=0 cm base_ref sg=(); op="$(gh api user --jq '.login // empty' 2>/dev/null)" || op=""; cm="$(_trusted_pr_comments "$REPO_NWO" "$PR_NUMBER")"; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"; [[ "${ALLOW_STALE_CHECKS:-false}" != "true" ]] || sg=(--allow-stale-checks); out="$(printf '%s\n' "$cm" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr release-hold --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --operator "$op" --labels "$PR_LABELS" --repo "$REPO_NWO" --base-ref "${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" ${sg[@]+"${sg[@]}"} 2>/dev/null)" || rc=$?; if [[ $rc -ne 0 || "${out%%$'\n'*}" != "LOOM-HOLD-RELEASE-OK" ]]; then [[ $rc -eq 1 && "$out" == "Merge blocked:"* ]] || out="Merge blocked: --release-hold refused for PR #$PR_NUMBER: '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr release-hold' exited $rc without the LOOM-HOLD-RELEASE-OK signal (a loom-daemon predating #13517 has no such verb, or predating #16144 its --repo/--base-ref). Nothing was written. $(_mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)" release-hold)"; if [[ "$DRY_RUN" == "true" ]]; then warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $out"; return 0; fi; error "$out"; fi; [[ "${ALLOW_STALE_CHECKS:-false}" != "true" ]] || warning "--allow-stale-checks: PR #$PR_NUMBER is being released WITHOUT the stale-check guard (#16144); the audit comment records the override."; if [[ "$DRY_RUN" == "true" ]]; then warning "[dry-run] Would release the Champion hold on PR #$PR_NUMBER as @$op (comment + remove loom:blocked), then merge"; else _HOLD_RELEASE_PENDING=true; _HOLD_RELEASE_OP="$op"; _HOLD_RELEASE_COMMENT="${out#*$'\n'}"; fi; PR_LABELS="$(printf '%s\n' "$PR_LABELS" | grep -vx 'loom:blocked' || true)"; }
+_release_champion_hold
+# #14101: the deferred forge writes of _release_champion_hold; a no-op unless it decided to release (never in --dry-run).
+_apply_champion_hold_release() { [[ "$_HOLD_RELEASE_PENDING" == "true" ]] || return 0; forge_gh_comment_rl_safe "$REPO_NWO" "$PR_NUMBER" "$_HOLD_RELEASE_COMMENT" 1 || error "--release-hold: could not post the audit comment on PR #$PR_NUMBER; loom:blocked was NOT removed."; forge_gh_remove_label_rl_safe "$REPO_NWO" "$PR_NUMBER" "loom:blocked" || error "--release-hold: audit comment posted but could not remove loom:blocked from PR #$PR_NUMBER; remove it and re-run."; success "Released Champion hold on PR #$PR_NUMBER as @$_HOLD_RELEASE_OP"; _HOLD_RELEASE_PENDING=false; }
 _check_verdict_label_contradiction
 
 # The #8248 required-check freshness guard, its #8508 re-date remedy (exit 4),
@@ -897,9 +953,12 @@ _check_tree_checks
 # where branch protection is the only other guard and a bypass-capable (admin) token walks through it.
 # Logic: `loom-daemon merge-pr required-checks` (merge_pr/checks_failure/required.rs); GitHub-only like
 # the forge read. Red -> exit 1 unless every red context is named by --allow-red-required (the daemon
-# posts the audit comment); missing/pending -> HOLD exit 5; unreadable forge -> exit 1. FAIL-OPEN on a
-# daemon predating the verb (warns; branch protection stays the guard), so no requires-daemon floor raise.
-_check_required_checks() { [[ "$FORGE_TYPE" == "github" ]] || return 0; local msg rc=0 a f=() base_ref; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"; for a in ${ALLOW_RED_REQUIRED[@]+"${ALLOW_RED_REQUIRED[@]}"}; do f+=(--allow-red-required "$a"); done; [[ "$DRY_RUN" != "true" ]] || f+=(--dry-run); msg="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr required-checks --pr "$PR_NUMBER" --repo "$REPO_NWO" --head-sha "${MERGE_PRECONDITION_SHA:-$PR_HEAD_SHA}" --base-ref "${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" ${f[@]+"${f[@]}"})" || rc=$?; case "$rc:$msg" in "0:LOOM-REQUIRED-CHECKS-CLEAN") return 0 ;; "0:LOOM-REQUIRED-CHECKS-BYPASSED "*) warning "${msg#LOOM-REQUIRED-CHECKS-BYPASSED }"; return 0 ;; "3:LOOM-REQUIRED-CHECKS-HOLD "*) msg="Merge held: PR #$PR_NUMBER — ${msg#LOOM-REQUIRED-CHECKS-HOLD }"; [[ "$DRY_RUN" != "true" ]] || { warning "[dry-run] Would HOLD merge of PR #$PR_NUMBER (exit 5): $msg"; return 0; }; warning "$msg" >&2; warning "Exiting 5: not merged this pass (#10688). Re-attempt on a later pass." >&2; exit 5 ;; "1:Merge blocked:"*) ;; "2:LOOM-REQUIRED-CHECKS-UNREADABLE "*) msg="Merge blocked: PR #$PR_NUMBER's required-context conclusion gate (#10688) could not read the forge: ${msg#LOOM-REQUIRED-CHECKS-UNREADABLE }. An unreadable gate is not permission to merge; re-run once the forge API is healthy." ;; *) warning "Required-context conclusion gate (#10688) did not run ('merge-pr required-checks' exited $rc${msg:+: $msg}); proceeding with branch protection as the only check. Roll loom-daemon to a build carrying 'merge-pr required-checks' to restore it."; return 0 ;; esac; [[ "$DRY_RUN" != "true" ]] || { warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $msg"; return 0; }; error "$msg"; }
+# posts the audit comment); missing/pending -> HOLD exit 5 unless every missing/pending context is named
+# by --allow-missing-required (#17273, also audited, never overrides red); unreadable forge -> exit 1.
+# FAIL-OPEN on a daemon predating the verb when --allow-missing-required is unused (warns; branch
+# protection stays the guard, no requires-daemon floor raise), and FAIL-CLOSED when --allow-missing-required
+# IS passed to an older daemon that rejects the flag (never skip the gate + audit comment).
+_check_required_checks() { [[ "$FORGE_TYPE" == "github" ]] || return 0; local msg rc=0 a f=() has_am=0 base_ref; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"; for a in ${ALLOW_RED_REQUIRED[@]+"${ALLOW_RED_REQUIRED[@]}"}; do f+=(--allow-red-required "$a"); done; for a in ${ALLOW_MISSING_REQUIRED[@]+"${ALLOW_MISSING_REQUIRED[@]}"}; do f+=(--allow-missing-required "$a"); has_am=1; done; [[ "$DRY_RUN" != "true" ]] || f+=(--dry-run); msg="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr required-checks --pr "$PR_NUMBER" --repo "$REPO_NWO" --head-sha "${MERGE_PRECONDITION_SHA:-$PR_HEAD_SHA}" --base-ref "${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" ${f[@]+"${f[@]}"})" || rc=$?; case "$rc:$msg" in "0:LOOM-REQUIRED-CHECKS-CLEAN") return 0 ;; "0:LOOM-REQUIRED-CHECKS-BYPASSED "*) warning "${msg#LOOM-REQUIRED-CHECKS-BYPASSED }"; return 0 ;; "3:LOOM-REQUIRED-CHECKS-HOLD "*) msg="Merge held: PR #$PR_NUMBER — ${msg#LOOM-REQUIRED-CHECKS-HOLD }"; [[ "$DRY_RUN" != "true" ]] || { warning "[dry-run] Would HOLD merge of PR #$PR_NUMBER (exit 5): $msg"; return 0; }; warning "$msg" >&2; warning "Exiting 5: not merged this pass (#10688). Re-attempt on a later pass." >&2; [[ "${RELEASE_HOLD:-}" != "true" ]] || warning "--release-hold: the Champion hold on PR #$PR_NUMBER was NOT released (loom:blocked left in place, no audit comment). The hold stands, so nothing merges on its own: clear it with a 'clear the hold — <why>' comment or apply loom:auto-merge-ok, then re-run --release-hold once the required context reports." >&2; exit 5 ;; "1:Merge blocked:"*) ;; "2:LOOM-REQUIRED-CHECKS-UNREADABLE "*) msg="Merge blocked: PR #$PR_NUMBER's required-context conclusion gate (#10688) could not read the forge: ${msg#LOOM-REQUIRED-CHECKS-UNREADABLE }. An unreadable gate is not permission to merge; re-run once the forge API is healthy." ;; *) if [[ $has_am -eq 1 ]]; then msg="Merge blocked: PR #$PR_NUMBER passed --allow-missing-required, but '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr required-checks' did not recognize it (exit $rc${msg:+: $msg}). Refusing rather than skipping the gate and audit comment (#17273); roll loom-daemon to a build carrying --allow-missing-required."; else warning "Required-context conclusion gate (#10688) did not run ('merge-pr required-checks' exited $rc${msg:+: $msg}); proceeding with branch protection as the only check. Roll loom-daemon to a build carrying 'merge-pr required-checks' to restore it."; return 0; fi ;; esac; [[ "$DRY_RUN" != "true" ]] || { warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $msg"; return 0; }; error "$msg"; }
 
 # ---------------------------------------------------------------------------
 # Partial-increment closing-keyword conflict detection (#4569, extended by
@@ -941,7 +1000,12 @@ _check_required_checks() { [[ "$FORGE_TYPE" == "github" ]] || return 0; local ms
 # rewriting the PR body at merge time was rejected — mutating a body the Judge
 # already reviewed is a worse failure mode than a seconds-long close/reopen.
 #
-# Two globals are published for the post-merge pass, both space-separated:
+# Two globals are published by the guard below. The daemon's post-merge pass
+# cannot read script globals and re-derives both facts from the issue's close
+# events plus the PR's closing references (#14905: merge_observation.rs,
+# `closed_by_merge`); on a host with no live daemon the inline one-shot
+# (`_post_merge_follow_up`, #15714) consumes them from here, as the shell
+# always did. The guard itself still BLOCKS/warns pre-merge. Their meaning:
 #   PARTIAL_OPEN_BEFORE_MERGE - partial-increment refs that were OPEN right
 #       before the merge (so "closed afterwards" is attributable to this merge).
 #   PARTIAL_CONFLICT_ISSUES   - the subset that ALSO carries a closing reference
@@ -949,6 +1013,8 @@ _check_required_checks() { [[ "$FORGE_TYPE" == "github" ]] || return 0; local ms
 #       declared intent. Only these are auto-reopened; that keeps a deliberate
 #       human close inside the merge window (which carries no closing reference)
 #       from being reverted.
+# Kept deliberately (#14905): this is the pre-merge evidence the guard's own
+# suite asserts through.
 PARTIAL_OPEN_BEFORE_MERGE=""; PARTIAL_CONFLICT_ISSUES=""
 
 # Closing-reference / partial-increment analysis, ported to Rust (#8191).
@@ -1174,47 +1240,16 @@ info "Branch: $PR_BRANCH"
 # The three post-merge issue passes -- the partial-increment reset (#3667, with
 # the #4569 premature-auto-close revert), the closed-issue `loom:building` /
 # `loom:issue` strip (#6199, #11517) and the branch-derived issue close (#12615)
-# -- are `loom-daemon merge-pr post-merge-bookkeeping --step <pass>` (Rust,
-# loom-daemon/src/merge_pr/post_merge_bookkeeping.rs -- #8191 slice 2). The verb
-# reads each issue fresh (uncached `gh api`), decides, and performs the writes
-# through THIS library's forge_gh_*_rl_safe helpers (--forge-helpers), so the
-# write-scope vet, the permission ladder and the GraphQL-exhaustion REST
-# fallback stay in one place. This wrapper only supplies the facts the verb asks
-# for (`LOOM-NEED close-targets`: forge_pr_close_targets also serves Gitea) and
-# replays its `LEVEL<TAB>message` records. The order the call sites keep is
-# load-bearing: reset (so a reopened issue is no longer closed), branch close
-# (so the strip sees the issue it closed), then strip.
-#
-# Every pass is best-effort and never fails the merge. A verb that did not run
-# (missing or older loom-daemon: no `LOOM-POST-MERGE-BOOKKEEPING DONE`
-# terminator) changes NO issue and names the manual remedy; silence is never
-# read as "nothing to do".
-_post_merge_bookkeeping() {
-  [[ "$FORGE_TYPE" == "github" ]] || return 0
-  local step="$1" bin="${LOOM_DAEMON_BIN:-loom-daemon}" body out="" rc=0 level text
-  local args=(merge-pr post-merge-bookkeeping --step "$step" --repo "$REPO_NWO" --pr "$PR_NUMBER" --branch "${PR_BRANCH:-}" --conflicted "${PARTIAL_CONFLICT_ISSUES:-}" --open-before-merge "${PARTIAL_OPEN_BEFORE_MERGE:-}" --forge-helpers "$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh")
-  body="$(echo "$PR_JSON" | jq -r '.body // ""')"
-  for _ in 1 2; do
-    rc=0; out="$(printf '%s' "$body" | "$bin" "${args[@]}")" || rc=$?
-    [[ $rc -eq 3 && "$out" == "LOOM-NEED close-targets" ]] || break
-    args+=(--close-targets "$(forge_pr_close_targets "$PR_NUMBER" "$GH" 2>/dev/null || true)")
-  done
-  [[ $rc -ne 0 || "${out##*$'\n'}" == "LOOM-POST-MERGE-BOOKKEEPING DONE" ]] || rc=4
-  if [[ $rc -ne 0 ]]; then
-    warning "Post-merge issue bookkeeping ($step) for PR #$PR_NUMBER did not run — '$bin merge-pr post-merge-bookkeeping' exited $rc without finishing (no LOOM-POST-MERGE-BOOKKEEPING DONE terminator; a loom-daemon predating #8191's bookkeeping slice has no such verb). Advisory only — the merge already happened and no issue was touched; do by hand what applies: partial-increment issue still loom:building -> gh issue edit <N> --repo $REPO_NWO --remove-label loom:building --add-label loom:issue; issue closed by this merge still labelled -> gh issue edit <N> --repo $REPO_NWO --remove-label loom:building --remove-label loom:issue. $(! declare -F _mp_daemon_roll_hint >/dev/null || _mp_daemon_roll_hint merge-pr "$(command -v "$bin" 2>/dev/null || true)")"
-    return 0
-  fi
-  while IFS=$'\t' read -r level text; do
-    case "$level" in
-      INFO) info "$text" ;;
-      WARNING) warning "$text" ;;
-      SUCCESS) success "$text" ;;
-    esac
-  done <<<"$out"
-}
-_reset_partial_increment_labels() { _post_merge_bookkeeping partial-reset; }
-_close_branch_derived_issue() { _post_merge_bookkeeping branch-close; }
-_strip_closed_issue_building_labels() { _post_merge_bookkeeping strip; }
+# -- belong to the daemon's merge-observation pass (`loom-daemon`,
+# claim_reconciliation/pass_loop/merge_observation.rs), which runs them, plus
+# Champion's out-of-band AC gate, in the same load-bearing order (reset, close
+# check, branch close, strip) for ANY observed merge, from a record pinned
+# under .loom/state/merge-bookkeeping/ (#14905, cutover of #14900/#14902). It
+# needs a RUNNING daemon watching this workspace: with none running that
+# visits it
+# nothing observes the merge, so `_post_merge_follow_up` below runs the three
+# passes inline (#15714). A daemon older than v0.20.29 has no such pass:
+# `_warn_if_daemon_lacks_merge_observation` says so after the merge.
 
 # ---------------------------------------------------------------------------
 # Close-triggered `loom:blocked` re-check (#9102; item 2 of #8927's deferred
@@ -1228,97 +1263,125 @@ _strip_closed_issue_building_labels() { _post_merge_bookkeeping strip; }
 # and GitHub-only, like every step in this section.
 _notify_cleared_blockers() { [[ "$FORGE_TYPE" == "github" ]] || return 0; "${LOOM_DAEMON_BIN:-loom-daemon}" notify-cleared-blockers --pr "$PR_NUMBER" --repo "$REPO_NWO" --repo-root "${REPO_ROOT:-.}" --quiet || warning "Close-triggered loom:blocked re-check (#9102) did not run; the next sweep's check-stale-blocked pass still covers it."; }
 
+# After a GitHub merge, explain when the daemon handles follow-up (#14905,
+# #15259). The resolved binary's version determines the message level. The
+# daemon watching this workspace may use a different binary or run elsewhere.
+# This advisory is independent of the fail-closed pre-merge version floor.
+_warn_if_daemon_lacks_merge_observation() {
+  [[ "${FORGE_TYPE:-github}" == "github" ]] || return 0
+  local min="0.20.29" bin="${LOOM_DAEMON_BIN:-loom-daemon}" have=""
+  local prerequisite="Post-merge follow-up runs on a reconciliation tick of a running loom-daemon watching this workspace with reconciliation enabled. That daemon may be on another host."
+  have="$("$bin" --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p;q' || true)"
+  if [[ -z "$have" ]]; then
+    warning "Could not read '$bin --version' to verify support for the merge-observation pass (loom-daemon >= $min). $prerequisite If bookkeeping, stacked-child restack or worktree cleanup looks missing, check the version of the daemon watching this workspace."
+  elif [[ "$(printf '%s\n%s\n' "$min" "$have" | sort -V | head -n 1)" != "$min" ]]; then
+    warning "loom-daemon $have predates the merge-observation pass (>= $min). PR #$PR_NUMBER merged. $prerequisite If follow-up is missing, do by hand what applies — partial increment still loom:building: gh issue edit <N> --repo $REPO_NWO --remove-label loom:building --add-label loom:issue; closed issue still labelled: --remove-label loom:building --remove-label loom:issue; stacked child: ./.loom/scripts/reconcile-stack.sh <child-pr> $PR_BRANCH; worktree: ${SCRIPT_DIR:-.loom/scripts}/worktree.sh remove <issue> or loom-clean. Fix: roll this host — ${SCRIPT_DIR:-.loom/scripts}/cli/loom-daemon-update.sh --fetch"
+  else
+    info "$prerequisite"
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------------------
-# Automated stacked-PR reconciliation on parent merge (#3747, stacked-PR v2,
-# item 1 of the v2 epic — the remaining five items stay deferred).
+# Attended merges: the follow-up nobody else will run (#15714).
 #
-# When a stacked PARENT PR (branch feature/issue-<N>) squash-merges, any CHILD
-# PRs based on the parent branch still carry the parent's now-squashed pre-merge
-# commits. reconcile-stack.sh performs the git surgery — `git rebase --onto
-# <default> <parent-branch> <child-branch>`, `push --force-with-lease`, retarget
-# the child PR base to the default branch — that strips them. v1 (#3729) shipped
-# reconcile-stack.sh as a STANDALONE, operator-invoked script and deliberately
-# left merge-pr.sh untouched. This v2 slice fires it AUTOMATICALLY here — a
-# best-effort, GitHub-only step gated so it never races a live Builder that still
-# holds the child branch checked out.
+# The merge-observation pass exists only inside a RUNNING loom-daemon that
+# visits this workspace on its reconciliation tick, and the label-state-machine
+# doc also supports hand-run roles with no daemon. There #14905 left a gap:
+# this script merged, said the follow-up was the daemon's, and a `Part of #N`
+# issue stayed `loom:building` with no Builder and nothing re-queuing it.
 #
-# Discovery is via a LIVE forge query (`gh pr list --base <parent>`), NOT the
-# ephemeral loom-daemon SweepRegistry: terminal registry entries are
-# garbage-collected ~1h after transition and the registry only exists at all when
-# loom-daemon is running, but this function may run from Champion's cron or an
-# interactive /loom:sweep merge with no daemon present (see
-# .loom/docs/daemon-reference.md → "Stacked-PR dependency").
+# `_daemon_follows_up` answers "will that pass do this merge's follow-up?"
+# from three cheap LOCAL facts. Not `loom-daemon health`: on a loaded host it
+# does not answer for tens of seconds, and its exit 1 means both "degraded"
+# and "could not determine".
 #
-# Safe/unsafe split per child, gated on the child ISSUE's loom:building label
-# (fresh, uncached `gh api` read, mirroring post-merge-bookkeeping's freshness
-# discipline):
-#   - Safe   (child issue NOT loom:building): no live claim on the child, so
-#            invoke reconcile-stack.sh directly.
-#   - Unsafe (child issue still loom:building): a live Builder likely has the
-#            child branch checked out in its own worktree; an out-of-band rebase
-#            + force-with-lease would corrupt its in-progress work. Skip the
-#            auto-rebase and post a comment noting reconciliation is deferred
-#            until the Builder finishes (a later parent-merge-triggered pass, or
-#            a manual reconcile-stack.sh run, picks it up).
+#   1. lib/live-daemon-guard.sh verifies that a pid file names a running,
+#      non-zombie loom-daemon dispatcher invoked without a subcommand;
+#   2. the pass's own kill switch (LOOM_STALE_CLAIM_RECONCILE, read by
+#      `reconciliation_enabled`) is not off in the environment this session
+#      inherited;
+#   3. that daemon visits THIS checkout: a pid file inside it is its own
+#      (repo-mode) daemon, and a machine-level daemon visits the roots in
+#      `loom-daemon workspace list`'s registry, on every tick.
 #
-# Idempotent by construction: once a child's base is retargeted away from the
-# parent branch, `gh pr list --base <parent>` returns zero rows, so re-runs are
-# no-ops and nothing double-fires.
-#
-# Every step is best-effort and must NEVER change merge-pr.sh's exit code — the
-# parent merge already happened. Runs BEFORE branch deletion so the parent
-# branch ref still resolves as reconcile-stack.sh's rebase <upstream> argument.
+# Anything unknown -- no pid file, a stale or unreadable one, no lib, a
+# missing or EMPTY registry (the daemon then falls back to its own cwd, which
+# no other process can see) -- means NO, and NO runs the work here. That is
+# the fail-closed direction for this question: a pass run twice is harmless
+# (each pass re-reads the issue and skips what is already done --
+# `partial_reset::plan` emits no Swap for an issue that is not loom:building,
+# `closed_building::plan` answers Skip(NotBuilding), and the branch close
+# needs the issue open), a pass run never is the bug. A daemon on ANOTHER host
+# is invisible to the probe, so its tick replays these passes later: that is
+# the double run above, and it converges.
+_daemon_follows_up() {
+  [[ "${FORGE_TYPE:-github}" == "github" ]] || return 1
+  declare -F live_daemon_pidfiles_present >/dev/null || return 1
+  local reconcile line
+  reconcile="$(printf '%s' "${LOOM_STALE_CLAIM_RECONCILE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$reconcile" in 0|false|no|off) return 1 ;; esac
+  while IFS= read -r line; do
+    [[ "$line" == *"ALIVE)"* ]] || continue
+    _daemon_watches_this_workspace "${line%% (pid *}" && return 0
+  done < <(live_daemon_pidfiles_present 2>/dev/null || true)
+  return 1
+}
 
-# The two decisions here are `loom-daemon merge-pr reconcile-plan` and
-# `merge-pr reconcile-child` (Rust, loom-daemon/src/merge_pr/reconcile.rs —
-# #8191 slice). The plan owns the parent-branch gate, the children-rollup parse
-# and each child's derived issue number; the child verb owns safe/unsafe and the
-# deferral comment's byte-frozen text. Everything with an EFFECT stays here: the
-# live `gh pr list` discovery (never the daemon registry), the uncached `gh api`
-# label read, the reconcile-stack.sh invocation and the #4856 comment post.
-#
-# Why these: the retired shell wrote the `feature/issue-<N>` predicate out TWICE
-# — once as the parent gate, once as the child derivation, 90 lines apart against
-# two different variables — and reached the force-push-authorising answer through
-# three stacked `|| echo '{}'` / `|| true` layers that each turn a failed lookup
-# into the empty string, which `grep -qx` then reports as "no claim". That is the
-# one wrong answer in this file that rebases a branch a Builder still has checked
-# out. The port keeps the same disposition (force-with-lease is the remaining
-# protection) but makes it a decided one, and it is now impossible to match
-# `loom:building-paused` by widening a `grep`.
-#
-# Fail direction: OPEN, like the pre-merge sibling `merge-pr stacked-children`.
-# A missing or older daemon prints no sentinel, and the seam then WARNS and skips
-# auto-reconciliation for this pass — exactly the disposition the pre-existing
-# "reconcile-stack.sh not found" skip already has. This runs after the merge has
-# already happened and cannot make a merge wrong, so it must not be able to stop
-# one; the cost of a skip is the one manual reconcile-stack.sh invocation every
-# message on both routes already prints. That is why it raises no
-# `requires-daemon: merge-pr` floor. Silence is never a route: `reconcile` (the
-# force-pushing one) is reachable only through a positive sentinel.
+# _daemon_watches_this_workspace <pid-file> -- 0 when the live daemon recorded
+# in <pid-file> visits THIS checkout ($REPO_ROOT, compared canonical form to
+# canonical form, as the registry stores its roots).
+_daemon_watches_this_workspace() {
+  local pidfile="$1" mine="" home_dir="" registry="" roots="" root=""
+  mine="$(cd "$REPO_ROOT" 2>/dev/null && pwd -P)" || return 1
+  case "$pidfile" in
+    */.loom/.daemon.pid)
+      home_dir="$(cd "${pidfile%/.loom/.daemon.pid}" 2>/dev/null && pwd -P)" || home_dir=""
+      [[ -n "$home_dir" && "$home_dir" == "$mine" ]] && return 0
+      ;;
+  esac
+  registry="${LOOM_WORKSPACES_PATH:-${HOME:-}/.loom/workspaces.json}"
+  [[ -f "$registry" ]] || return 1
+  roots="$(jq -r '.workspaces[]?.root // empty' "$registry" 2>/dev/null)" || return 1
+  while IFS= read -r root; do
+    [[ -n "$root" ]] || continue
+    [[ "$root" == "$mine" ]] && return 0
+    [[ "$(cd "$root" 2>/dev/null && pwd -P || true)" == "$mine" ]] && return 0
+  done <<<"$roots"
+  return 1
+}
 
-# The roll-this-host remediation both skip paths below append. Guarded with
-# `declare -F` exactly as the other fail-open seams (#3747 item 2, #7827,
-# partial-reset, closed-building) are: `_mp_daemon_roll_hint` is defined ~700
-# lines above, OUTSIDE the span test-merge-pr-auto-reconcile.sh extracts and
-# sources, so an unguarded call would put `command not found` into the one
-# message whose whole job is to tell an operator what to do next.
+# The three post-merge issue passes -- the partial-increment reset (#3667,
+# with the #4569 premature-auto-close revert), the branch-derived issue close
+# (#12615) and the closed-issue `loom:building` / `loom:issue` strip (#6199,
+# #11517) -- through `loom-daemon merge-pr post-merge-bookkeeping --step
+# <pass>`: the same passes, in the daemon's order, that its merge-observation
+# tick replays. The verb reads each issue fresh, decides, and writes through
+# THIS library's forge_gh_*_rl_safe helpers (--forge-helpers), so the
+# write-scope vet, the permission ladder and the GraphQL-exhaustion REST
+# fallback stay in one place; the wrapper supplies what the verb asks for
+# (`LOOM-NEED close-targets`: forge_pr_close_targets also serves Gitea) and
+# replays its `LEVEL<TAB>message` records. The order the call sites keep is
+# load-bearing: reset (so a reopened issue is no longer closed), branch close
+# (so the strip sees the issue it closed), then strip.
 #
-# One line, like `_mp_daemon_roll_hint` itself: this file is over the file-size
-# ratchet's threshold, so it may shrink but not grow (.loom/docs/file-size-policy.md).
-_mp_reconcile_roll_hint() { declare -F _mp_daemon_roll_hint >/dev/null || return 0; _mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" 2>/dev/null || true)"; }
-
-# The whole pass (plan, per-child route, deferral comment or reconcile-stack.sh)
-# is `loom-daemon merge-pr stacked-reconcile` (#8191 slice 3). This wrapper only
-# replays its `LEVEL<TAB>message` records; best-effort, returns 0 unconditionally.
-# No `LOOM-STACKED-RECONCILE DONE` terminator means the verb did not run: nothing
-# was rebased or commented, and the manual command is named.
-_auto_reconcile_stacked_children() {
+# Every pass is best-effort and never fails the merge. A verb that did not run
+# (missing or older loom-daemon: no `LOOM-POST-MERGE-BOOKKEEPING DONE`
+# terminator) changes NO issue and names the manual remedy; silence is never
+# read as "nothing to do".
+_post_merge_bookkeeping() {
   [[ "$FORGE_TYPE" == "github" ]] || return 0
-  local bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" out="" rc=0 level text
-  out="$(printf '%s' "${STACKED_CHILDREN_JSON:-}" | "$bin" merge-pr stacked-reconcile --repo "$REPO_NWO" --parent-branch "$PR_BRANCH" --script-dir "$SCRIPT_DIR" --forge-helpers "$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh" --roll-hint "$(_mp_reconcile_roll_hint)")" || rc=$?
-  if [[ $rc -ne 0 || "${out##*$'\n'}" != "LOOM-STACKED-RECONCILE DONE" ]]; then
-    warning "Stacked reconcile: skipping auto-reconciliation for '$PR_BRANCH' — '$bin merge-pr stacked-reconcile' exited $rc without finishing (no LOOM-STACKED-RECONCILE DONE terminator). The parent merge is unaffected; reconcile any stacked child by hand: ./.loom/scripts/reconcile-stack.sh <child-pr> $PR_BRANCH $(_mp_reconcile_roll_hint)"
+  local step="$1" bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" body out="" rc=0 level text
+  local base=(merge-pr post-merge-bookkeeping --step "$step" --repo "$REPO_NWO" --pr "$PR_NUMBER" --branch "${PR_BRANCH:-}" --conflicted "${PARTIAL_CONFLICT_ISSUES:-}" --open-before-merge "${PARTIAL_OPEN_BEFORE_MERGE:-}" --forge-helpers "$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh")
+  body="$(echo "$PR_JSON" | jq -r '.body // ""')"
+  for _ in 1 2; do
+    rc=0; out="$(printf '%s' "$body" | "$bin" "${base[@]}")" || rc=$?
+    [[ $rc -eq 3 && "$out" == "LOOM-NEED close-targets" ]] || break
+    base+=(--close-targets "$(forge_pr_close_targets "$PR_NUMBER" "$GH" 2>/dev/null || true)")
+  done
+  [[ $rc -ne 0 || "${out##*$'\n'}" == "LOOM-POST-MERGE-BOOKKEEPING DONE" ]] || rc=4
+  if [[ $rc -ne 0 ]]; then
+    warning "Post-merge issue bookkeeping ($step) for PR #$PR_NUMBER did not run — '$bin merge-pr post-merge-bookkeeping' exited $rc without finishing (no LOOM-POST-MERGE-BOOKKEEPING DONE terminator; a loom-daemon predating #8191's bookkeeping slice has no such verb). The merge itself already succeeded and no issue was touched; do by hand what applies — partial-increment issue still loom:building: gh issue edit <N> --repo $REPO_NWO --remove-label loom:building --add-label loom:issue; issue this merge closed still labelled: gh issue edit <N> --repo $REPO_NWO --remove-label loom:building --remove-label loom:issue; feature/issue-N still open with no closing keyword: gh issue close <N> --repo $REPO_NWO. $(! declare -F _mp_daemon_roll_hint >/dev/null || _mp_daemon_roll_hint merge-pr "$(command -v "$bin" 2>/dev/null || true)")"
     return 0
   fi
   while IFS=$'\t' read -r level text; do
@@ -1328,335 +1391,49 @@ _auto_reconcile_stacked_children() {
       SUCCESS) success "$text" ;;
     esac
   done <<<"$out"
-  return 0
 }
 
-# ---------------------------------------------------------------------------
-# Stale-cached-mergeable recheck before refusal (#6104).
-#
-# GitHub's REST `.mergeable` field is computed asynchronously and invalidated
-# on every push to the base branch. On a repo with continuous automated
-# merges it can read a stale `false` shortly after a base-branch push even
-# though the branch would merge cleanly against current main. The gate at
-# the synchronous-merge callsite previously trusted the first `.mergeable`
-# read and refused immediately, asserting a conflict that did not actually
-# exist.
-#
-# This function, called only once `.mergeable` has already read `false`:
-#   1. Re-queries PR state via the UNCACHED recheck path
-#      (forge_get_pr_nocache) after a short backoff, up to `retries` times.
-#      Uses the uncached path deliberately — $GH may be wrapped by
-#      `gh-cached` (see merge-pr.sh's $GH setup), and re-reading through that
-#      cache would keep returning the same stale value, defeating the
-#      backoff entirely (mirrors the existing _NRC_RECHECK_JSON pattern).
-#   2. If still `false` after all retries, corroborates with a local
-#      `git merge-tree` check against the freshly fetched base ref — this is
-#      what lets the caller distinguish "the forge's cached state is
-#      stale/unknown" from "this branch genuinely conflicts" (a real
-#      conflict will also fail `git merge-tree`).
-#
-# Usage:
-#   _recheck_mergeable_before_refusal NWO PR_NUMBER GH_CMD BASE_REF HEAD_REF REPO_ROOT [RETRIES] [DELAY]
-#
-# Echoes exactly one "<action>:<reason>" line on stdout, always returns 0 (the
-# decision is conveyed via stdout, not exit status, so callers under
-# `set -e` can safely capture it with `$(...)`):
-#   merge:<reason>            - proceed with the merge (recheck succeeded, or
-#                                merge-tree independently confirms clean).
-#   refuse-conflict:<reason>  - refuse; local git merge-tree independently
-#                                confirms a real conflict.
-#   refuse-stale:<reason>     - refuse; the forge's cached state never
-#                                resolved to true, and local corroboration was
-#                                unavailable (missing refs, fetch failure) —
-#                                NOT a confirmed conflict, just unresolved.
-#
-# The whole loop — backoff, the uncached re-reads, the #9106 ref vet, fetch,
-# merge-tree and the terminal classification — is `loom-daemon merge-pr
-# mergeable-recheck-run` (Rust, loom-daemon/src/merge_pr/mergeable_recheck_run.rs
-# — #8191 slice); the reason strings are byte-frozen in mergeable_recheck.rs
-# and held by a differential test. This wrapper only locates the binary. A
-# daemon that cannot answer is a POSITIVE refuse-stale, never a silent pass: an
-# unanswered corroboration must not read as "confirmed clean". Every value is
-# passed as --flag=value: a forge-controlled ref starting with '--' would
-# otherwise be parsed as a flag instead of reaching the verb's own ref vet.
-_recheck_mergeable_before_refusal() {
-  local nwo="$1" pr_number="$2" gh_cmd="$3" base_ref="$4" head_ref="$5" repo_root="$6" retries="${7:-3}" delay="${8:-3}" _MPR_BIN _MPR_OUT _MPR_RC=0
-  _MPR_BIN="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-$(command -v loom-daemon 2>/dev/null || printf '%s' "$HOME/.local/bin/loom-daemon")}}"
-  _MPR_OUT="$("$_MPR_BIN" merge-pr mergeable-recheck-run --repo="$nwo" --pr="$pr_number" --gh-cmd="$gh_cmd" --base-ref="$base_ref" --head-ref="$head_ref" --repo-root="$repo_root" --retries="$retries" --delay="$delay" --forge-helpers="$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh" 2>/dev/null)" || _MPR_RC=$?
-  if [[ "$_MPR_RC" -eq 0 ]] && [[ "$_MPR_OUT" == merge:* || "$_MPR_OUT" == refuse-stale:* || "$_MPR_OUT" == refuse-conflict:* ]]; then echo "${_MPR_OUT%%$'\n'*}"; return 0; fi
-  echo "refuse-stale:mergeability corroboration could not be classified — 'merge-pr mergeable-recheck-run' exited $_MPR_RC without a recognized action (missing or older binary). Refusing rather than treating an unanswered corroboration as clean; build or install loom-daemon (cargo build --release -p loom-daemon, or re-run the Loom installer), then re-run this merge."
-  return 0
-}
-
-# ---------------------------------------------------------------------------
-# `--auto`'s whole implementation: settle this head's checks, then merge HERE
-# (#3820, generalised to every `--auto` invocation by #8410).
-#
-# It polls the head-SHA check-runs (bounded by LOOM_AUTO_MERGE_TIMEOUT) until
-# they settle, then returns 0 so the caller merges synchronously. "Settled"
-# means: nothing queued/in_progress, and nothing failing except checks that are
-# NOT in the base branch's required-context set. An already-settled head costs
-# exactly one check-runs read and returns immediately, so the CLEAN case is not
-# slowed down by the wait existing.
-#
-# #8410 — why this is now the ONLY `--auto` path, and the forge's own
-# server-side auto-merge queue is never armed:
-#
-#   Arming that queue (enablePullRequestAutoMerge) hands the merge decision to
-#   the forge, which re-reads NOTHING afterwards except the branch ruleset's
-#   REQUIRED status checks. Two things this script enforces stop being enforced
-#   the moment it is armed:
-#     1. Label state. A later `loom:verdict-stale` revocation (loom:pr ->
-#        loom:review-requested) or a Judge `loom:reviewing` claim cannot disarm
-#        a queued merge.
-#     2. The non-required suites. On this repo every required context is a
-#        structural gate; the test suites (Rust Unit Tests, Shell Test Suites,
-#        Installer Integration Tests, Native Port Suites, Rust OTLP) are NOT
-#        required, so the server was free to merge while they were still
-#        running.
-#   Both fired live on PR #8220 (2026-09-20): armed at 07:08 on a head that was
-#   force-pushed at 07:12, `loom:pr` revoked at 07:13, Judge re-claimed it at
-#   07:18, merged by the queue at 07:21 with five suites still pending.
-#
-#   The UNSTABLE case never had this problem — the forge REFUSES to arm when a
-#   required check is mid-flight, so the script already fell back to this
-#   function (#3486/#3664). The BLOCKED case (no required check has started
-#   yet) is the one where arming succeeds, and it is exactly the case where
-#   waiting matters most. Rather than keep two paths whose safety differs by
-#   which checks happen to be running at the instant of the call, `--auto` now
-#   always takes this one (ci-principles rule 4, one mechanism per behaviour).
-#   The cost, accepted deliberately: the invoking process must stay alive for
-#   up to LOOM_AUTO_MERGE_TIMEOUT, and a slower CI than that budget makes the
-#   run exit non-zero instead of queueing — Champion's next pass retries and
-#   merges immediately once the checks are done.
-#
-# Contract:
-#   - returns 0  → safe to proceed to the synchronous-merge path (caller flips
-#                  AUTO_MERGE=false). Also returned if the PR merged concurrently
-#                  while waiting (the synchronous path's own race-detection then
-#                  no-ops cleanly).
-#   - calls error() (exit 1) → a required status check failed, or the wait timed
-#                  out. A normal recoverable failure Champion's cron retries.
-# Requires LOOM_AUTO_MERGE_POLL_INTERVAL / LOOM_AUTO_MERGE_TIMEOUT set.
-# LOOM_ZERO_CHECKS_SETTLE_POLLS / LOOM_ZERO_CHECKS_SETTLE_INTERVAL (#9091) are
-# read and validated by `loom-daemon merge-pr zero-checks-settle`, not here.
-_wait_for_checks_then_sync_merge() {
-  # The unfetchable/pending arms' deadline-or-wait decision: `loom-daemon merge-pr poll-wait` (#8191 slice).
-  # Returns 5 on timeout, 0 to wait; callers sleep OUTSIDE the `|| exit 5` (errexit is off in that context, so a failed sleep would exit 5, not 1). A verb that cannot run keeps the deadline compare here (only the wording degrades). SELF_BIN-first (#8134), like the per-poll check-runs-rollup.
-  _mp_poll_wait() { local now o a l m; now="$(date +%s)"; o="$(printf '%s\n' "${2:-}" | "${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" merge-pr poll-wait --kind "$1" --pr "$PR_NUMBER" --now "$now" --deadline "$deadline" --timeout "$LOOM_AUTO_MERGE_TIMEOUT" --interval "$LOOM_AUTO_MERGE_POLL_INTERVAL" --rc "${3:-0}" 2>/dev/null)" || o=""; [[ "$o" == "LOOM-POLL-WAIT "* ]] || o="LOOM-POLL-WAIT $([[ "$now" -ge "$deadline" ]] && echo TIMEOUT || echo WAIT) warning PR #$PR_NUMBER: 'merge-pr poll-wait' unavailable (missing/older loom-daemon), polling on the deadline alone (check-runs ${1}, rc=${3:-0})"; read -r _ a l m <<<"$o"; if [[ "$a" == TIMEOUT ]]; then warning "$m"; return 5; fi; if [[ "$l" == info ]]; then info "$m"; else warning "$m"; fi; }
-  local head_sha base_ref
-  # Poll the SHA this run will actually MERGE, not the one the initial
-  # (gh-cached) $PR_JSON fetch reported: $MERGE_PRECONDITION_SHA is the live,
-  # uncached read taken immediately above, and the merge API call is gated on
-  # it. Waiting on a different SHA than the one being merged would settle the
-  # wrong tree's checks — the whole point of #8410. Falls back to $PR_JSON's
-  # head when the live read failed (the two are equal in the common case).
-  head_sha="${MERGE_PRECONDITION_SHA:-}"
-  [[ -n "$head_sha" ]] || head_sha="$(echo "$PR_JSON" | jq -r '.head.sha // empty')"
-  base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"
-
-  # Without the head SHA we cannot reason about checks — proceed to the
-  # synchronous merge, which will itself reject if a required check blocks it.
-  if [[ -z "$head_sha" ]]; then
-    info "PR #$PR_NUMBER: head SHA unavailable; proceeding directly to synchronous merge"
+# The post-merge follow-up, once, at the confirmed-merge choke point. Also
+# sets DAEMON_FOLLOWS_UP for the cleanup gate at the bottom of this script:
+# the default GitHub worktree cleanup is the daemon's too, and with no daemon
+# it is this script's again (--no-cleanup-worktree included). Best-effort,
+# like every step past a confirmed merge: the call site is `|| true`, so no
+# failure in here can give a merge that succeeded a non-zero exit.
+_post_merge_follow_up() {
+  if _daemon_follows_up; then
+    DAEMON_FOLLOWS_UP=true
+    _warn_if_daemon_lacks_merge_observation
     return 0
   fi
-
-  # zero_row_* / _zcs_* are #9091's zero-row settle state; see that branch at
-  # the bottom of the loop. Declared here (rather than beside it) so the
-  # zero-row poll count and the cached required-context token survive across
-  # loop iterations for the lifetime of this call.
-  local deadline observed_checks zero_row_polls=0 zero_row_required=unknown _zcs _zcs_action _zcs_sleep _zcs_msg
-  deadline=$(( $(date +%s) + LOOM_AUTO_MERGE_TIMEOUT ))
-  # #6169: whether we have ever seen a nonzero check-runs total_count for this
-  # head SHA. A check-runs rollup with zero rows is ambiguous on its own — it
-  # can mean "this repo genuinely has no CI configured" (safe to declare
-  # settled) OR "the forge API returned an empty/degraded response for this
-  # poll" (e.g. an intermittent TLS failure -- NOT safe to trust). Requiring
-  # at least one observed nonzero total_count (or the full bounded wait
-  # elapsing) before trusting a zero-row read as genuine settlement closes
-  # the false-settle trap without changing behavior for the common case.
-  observed_checks=false
-
-  # Consecutive-iteration counter (#6389) for the persistent-404 detection
-  # below. Declared outside the loop so it survives across iterations for
-  # the lifetime of this function call; reset to 0 whenever an iteration's
-  # fetch result is anything other than a confirmed 404 (success, or a
-  # non-404 failure).
-  local not_found_streak=0
-
-  while true; do
-    # A concurrent merger may have completed the PR while we waited.
-    local recheck_json
-    recheck_json="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || echo '{}')"
-    if [[ "$(echo "$recheck_json" | jq -r '.merged // false')" == "true" ]]; then
-      warning "PR #$PR_NUMBER merged by another process while waiting for checks"
-      return 0
-    fi
-
-    # Fetch the check-runs rollup for the head SHA. Retry once to absorb a
-    # blip. A persistent fetch failure is then classified in two ways
-    # (#6389): if BOTH attempts this iteration came back as a confirmed HTTP
-    # 404 ($FORGE_CHECK_RUNS_RC_NOT_FOUND — see forge_get_check_runs), and
-    # that keeps happening for LOOM_CHECK_RUNS_404_STREAK consecutive
-    # iterations (spaced a full poll interval apart), the check-runs API is
-    # treated as persistently unavailable for this repo (e.g. GitHub Actions
-    # disabled) and we short-circuit straight to the synchronous merge
-    # instead of polling to LOOM_AUTO_MERGE_TIMEOUT. Any other failure shape
-    # (a single 404, a 5xx, a network blip) resets the streak and keeps
-    # today's treat-as-still-pending bounded-poll behavior (#3678 discipline).
-    local attempt1_rc=0 attempt2_rc=0 fetch_rc runs_raw
-    runs_raw="$(forge_get_check_runs "$REPO_NWO" "$head_sha" 2>/dev/null)" || attempt1_rc=$?
-    if [[ "$attempt1_rc" -ne 0 ]]; then
-      runs_raw="$(forge_get_check_runs "$REPO_NWO" "$head_sha" 2>/dev/null)" || attempt2_rc=$?
-    fi
-    fetch_rc="$attempt1_rc"
-    [[ "$attempt1_rc" -ne 0 ]] && fetch_rc="$attempt2_rc"
-
-    if [[ "$fetch_rc" -ne 0 ]]; then
-      # The confirmed-404-streak classification, ported to Rust (#6389, #8191
-      # slice): `loom-daemon merge-pr check-runs-streak` is a pure function of
-      # both attempts' return codes and the running streak — see
-      # loom-daemon/src/merge_pr/check_runs_streak.rs. Always exits 0 with one
-      # `LOOM-CHECK-RUNS-STREAK <PROCEED|PENDING> <streak>` line; anything
-      # else (missing/older binary) degrades to PENDING with the streak reset
-      # to 0 — the pre-#6389 behaviour, so a guard fault can only cost time
-      # via the ordinary LOOM_AUTO_MERGE_TIMEOUT ceiling below, never
-      # misclassify a transient blip as the persistent condition that skips
-      # waiting altogether.
-      local _crs_out _crs_sentinel _crs_verdict _crs_streak
-      _crs_out="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr check-runs-streak --attempt1-rc "$attempt1_rc" --attempt2-rc "$attempt2_rc" --streak "$not_found_streak" --threshold "$LOOM_CHECK_RUNS_404_STREAK" --not-found-rc "$FORGE_CHECK_RUNS_RC_NOT_FOUND" 2>/dev/null)" || _crs_out=""
-      read -r _crs_sentinel _crs_verdict _crs_streak <<< "$_crs_out"
-      if [[ "$_crs_sentinel" != "LOOM-CHECK-RUNS-STREAK" ]]; then
-        warning "The persistent-404 streak classification (#6389, #8191 slice) did not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr check-runs-streak' printed no recognized decision (a loom-daemon predating this slice has no such verb). Treating this iteration as still-pending with the streak reset — a guard fault here can only cost time, never skip the wait. $(! declare -F _mp_daemon_roll_hint >/dev/null || _mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)")"
-        _crs_verdict="PENDING"; _crs_streak=0
-      fi
-      not_found_streak="${_crs_streak:-0}"
-      if [[ "$_crs_verdict" == "PROCEED" ]]; then
-        info "PR #$PR_NUMBER: check-runs API unavailable for this repo (no checks configured); proceeding to synchronous merge"
-        return 0
-      fi
-      # A SHORT read (#8895) is not a fetch failure: the rollup arrived, it was
-      # just a subset of the commit's check-runs (the forge's own total_count
-      # said so). forge_get_check_runs withholds it rather than let a subset
-      # look like settlement, and this loop's existing nonzero handling —
-      # re-poll, then hard-fail at the deadline — is exactly the fail-closed
-      # outcome wanted. Name it explicitly so the narration is not the
-      # misleading "could not fetch" (the helper's own stderr detail is
-      # suppressed at the callsite above). Guarded one-liner rather than an
-      # `if` block: `set -e` exempts AND-lists (see the note above
-      # _wait_for_checks_then_sync_merge's reads), and this is the same idiom
-      # the two `fetch_rc`/`observed_checks` assignments in this loop use.
-      [[ "$fetch_rc" -eq "${FORGE_CHECK_RUNS_RC_TRUNCATED:-45}" ]] && warning "PR #$PR_NUMBER: check-runs read was TRUNCATED (fewer rows than the forge's own total_count); refusing to classify a partial set, continuing to poll"
-      # Wait-or-timeout (exit 5, #8896) is `_mp_poll_wait` (#8191 slice).
-      _mp_poll_wait unfetchable "" "$fetch_rc" || exit 5
-      sleep "$LOOM_AUTO_MERGE_POLL_INTERVAL"
-      continue
-    fi
-    not_found_streak=0
-
-    # Failing (terminal non-success) and pending (not yet completed) check
-    # names, and total_count: `loom-daemon merge-pr check-runs-rollup` (Rust,
-    # loom-daemon/src/merge_pr/check_runs_rollup.rs — #8191 slice), four
-    # NUL-terminated fields, sentinel LAST. It replaced three `jq … || true`
-    # filters that read an UNREADABLE payload as "nothing failing, nothing
-    # pending" — the shape this loop settles on. Fail direction: no sentinel
-    # (older/missing binary, or a payload outside forge_get_check_runs'
-    # contract) is read as STILL PENDING, so a fault costs time up to the
-    # deadline (exit 5, re-queue), never an unsettled merge. SELF_BIN first
-    # (#8134), like _mp_refs/_mp_worktree/mergeable-recheck.
-    local failing="" pending="" total_count=0 _crr="" _crr_bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}"
-    { IFS= read -r -d '' failing; IFS= read -r -d '' pending; IFS= read -r -d '' total_count; IFS= read -r -d '' _crr; } < <(printf '%s' "$runs_raw" | "$_crr_bin" merge-pr check-runs-rollup 2>/dev/null) || true
-    [[ "$_crr" == "LOOM-CHECK-RUNS-ROLLUP" ]] || { warning "PR #$PR_NUMBER: 'merge-pr check-runs-rollup' did not classify this poll's check-runs (missing/older loom-daemon, or a payload outside the forge contract); treating it as still pending. $(! declare -F _mp_daemon_roll_hint >/dev/null || _mp_daemon_roll_hint merge-pr "$(command -v "$_crr_bin" 2>/dev/null || true)")"; failing=""; pending="(unclassified check-runs rollup)"; total_count=0; }
-    [[ "$total_count" -gt 0 ]] && observed_checks=true
-
-    if [[ -n "$failing" ]]; then
-      # A check failed — classify against branch protection. A required failing
-      # check can never merge on this SHA; refuse now. A lookup failure fails
-      # closed (refuse), mirroring the UNSTABLE fallback.
-      # Stderr is NOT redirected here: #8872's plan-gate relaxation warns
-      # there, and a silent fail-open is exactly what that warning exists to
-      # prevent.
-      local required lookup_rc=0
-      required="$(forge_get_required_status_check_contexts "$REPO_NWO" "$base_ref" "$GH")" || lookup_rc=$?
-      if [[ "$lookup_rc" -ne 0 ]]; then
-        error "Failed to resolve required status checks for $base_ref (rc=$lookup_rc); refusing to merge PR #$PR_NUMBER with failing check(s) that cannot be classified as required or informational (fails closed)"
-      fi
-      # The overlap/proceed-or-continue decision itself is `loom-daemon
-      # merge-pr checks-failure` (Rust, loom-daemon/src/merge_pr/
-      # checks_failure.rs — #8191 slice): given the failing/required/pending
-      # check-name sets already fetched above (the forge reads stay here —
-      # $required's lookup covers Gitea too), whether a required check is among the failing ones (refuse), only
-      # informational ones are and nothing is pending (proceed), or
-      # informational failures coexist with a still-pending check (fall
-      # through to the pending wait below, unchanged). A guard fault (missing
-      # binary, older install, malformed output) refuses the merge, same as
-      # every other guard in this file: a caller cannot tell "only
-      # informational checks failing" from "never classified".
-      local _cf_out _cf_rc=0
-      _cf_out="$(printf '%s\0%s\0%s\0' "$failing" "$required" "$pending" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr checks-failure --pr "$PR_NUMBER" 2>/dev/null)" || _cf_rc=$?
-      # Only informational (non-required) checks failing and nothing pending →
-      # a synchronous merge is safe (matches the UNSTABLE #3486 fallback).
-      # Informational failures with other checks still running (PENDING) fall
-      # through to the pending wait below, exactly as before.
-      case "$_cf_rc:$_cf_out" in
-        1:LOOM-CHECK-FAILURE-REQUIRED$'\t'*) error "Cannot merge PR #$PR_NUMBER: a required status check has failed (${_cf_out#*$'\t'}). Fix the check and re-run the merge." ;;
-        0:LOOM-CHECK-FAILURE-PROCEED) info "PR #$PR_NUMBER: only informational (non-required) check(s) failing ($(printf '%s' "$failing" | sort -u | tr '\n' ' ')— not in the ruleset's required contexts, so they do not block); proceeding to synchronous merge"; return 0 ;;
-        0:LOOM-CHECK-FAILURE-PENDING) ;;
-        *) error "Merge blocked: PR #$PR_NUMBER's failing-check classification (#8191 slice) could not run — '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr checks-failure' exited $_cf_rc without a recognized LOOM-CHECK-FAILURE-* sentinel. A guard that cannot run refuses the merge rather than passing it. $(_mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)")" ;;
-      esac
-    fi
-
-    if [[ -n "$pending" ]]; then
-      _mp_poll_wait pending "$pending" || exit 5
-      sleep "$LOOM_AUTO_MERGE_POLL_INTERVAL"
-      continue
-    fi
-
-    # Nothing failing, nothing pending -- but a zero-row rollup we have never
-    # seen non-empty is ambiguous (#6169: could be a transient forge read, not
-    # genuine settlement), so it is never trusted on a single read.
-    #
-    # The decision — settle now, keep waiting (and for how long), or report the
-    # whole wait spent — is `loom-daemon merge-pr zero-checks-settle` (Rust,
-    # loom-daemon/src/merge_pr/zero_checks.rs, #9091). It holds #6169's rule,
-    # #9091's narrowing of it (bounded only when the base branch requires NO
-    # status-check contexts, so nothing that can gate this merge may still be
-    # registering), the LOOM_ZERO_CHECKS_SETTLE_* knobs and their floors, and
-    # the two-source required-context lookup it shares with `required-checks`.
-    # $zero_row_required is that lookup's answer, echoed back on field 3
-    # of every decision line and replayed on the next poll, which is what makes
-    # it happen ONCE per wait rather than once per poll.
-    #
-    # No requires-daemon floor -- same choice `loom-pr-guard` makes above. Output that does not begin with a LOOM-ZERO-CHECKS-* sentinel
-    # (missing binary, older binary, clap usage error, silence) falls back to
-    # #6169's full deadline-bounded wait: the status quo ante this narrows, so
-    # a fault can only cost time, never skip a gate. It can NOT degrade into
-    # settling on one empty read, which is #6169 itself.
-    if [[ "$total_count" -eq 0 ]] && [[ "$observed_checks" != "true" ]]; then
-      zero_row_polls=$(( zero_row_polls + 1 ))
-      _zcs="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr zero-checks-settle --pr "$PR_NUMBER" --repo "$REPO_NWO" --base-ref "$base_ref" --polls "$zero_row_polls" --required-state "$zero_row_required" --poll-interval "$LOOM_AUTO_MERGE_POLL_INTERVAL" --timeout "$LOOM_AUTO_MERGE_TIMEOUT" --now "$(date +%s)" --deadline "$deadline" 2>/dev/null | head -1)" || true
-      [[ "$_zcs" == LOOM-ZERO-CHECKS-* ]] || _zcs="LOOM-ZERO-CHECKS-$([[ "$(date +%s)" -ge "$deadline" ]] && echo TIMEOUT || echo WAIT) $LOOM_AUTO_MERGE_POLL_INTERVAL lookup-failed PR #$PR_NUMBER: check-runs rollup is empty (zero rows) and 'loom-daemon merge-pr zero-checks-settle' returned no verdict (missing or older binary), so #9091's bounded settle is unavailable; falling back to #6169's full ${LOOM_AUTO_MERGE_TIMEOUT}s wait before trusting it"
-      read -r _zcs_action _zcs_sleep zero_row_required _zcs_msg <<<"$_zcs"
-      if [[ "$_zcs_action" == "LOOM-ZERO-CHECKS-WAIT" ]]; then info "$_zcs_msg"; sleep "$_zcs_sleep"; continue; fi
-      [[ "$_zcs_action" == "LOOM-ZERO-CHECKS-TIMEOUT" ]] && warning "$_zcs_msg" || info "$_zcs_msg"
-    fi
-
-    # Nothing failing (or only informational), nothing pending → effectively
-    # CLEAN. Proceed to the synchronous merge.
-    info "PR #$PR_NUMBER: checks settled; proceeding to synchronous merge"
-    return 0
-  done
+  DAEMON_FOLLOWS_UP=false
+  [[ "${FORGE_TYPE:-github}" == "github" ]] || return 0
+  info "No running loom-daemon watches this workspace, so its merge-observation pass will not do this merge's follow-up: running the post-merge issue bookkeeping here (#15714)."
+  _post_merge_bookkeeping partial-reset || true
+  _post_merge_bookkeeping branch-close || true
+  _post_merge_bookkeeping strip || true
+  if [[ "${STACKED_CHILDREN_PIN_WRITTEN:-}" == "true" ]]; then
+    warning "Stacked children of '$PR_BRANCH' were not restacked: that is the daemon's merge-observation pass (#14905) and no running loom-daemon watches this workspace. Reconcile each child by hand: ./.loom/scripts/reconcile-stack.sh <child-pr> $PR_BRANCH"
+  else
+    info "Stacked-child restack is the daemon's too (#14905) and did not run here; if '$PR_BRANCH' has a stacked child, reconcile it by hand: ./.loom/scripts/reconcile-stack.sh <child-pr> $PR_BRANCH"
+  fi
+  return 0
 }
+
+# ---------------------------------------------------------------------------
+# Post-merge stacked-child reconciliation is NOT done here (#14905, cutover of
+# #14900/#14903). `loom-daemon`'s merge-observation tick (claim_reconciliation/merged_stack.rs, on by default)
+# rebases/retargets the children of any observed merged parent, whoever merged it.
+# With no daemon visiting this workspace it does not run at all; `_post_merge_follow_up`
+# names the manual command there.
+# What stays in this script is the PRE-merge evidence that tick relies on: the
+# merge-ordering guard above pins refs/loom/parent/<branch> (re-pinned before the
+# merge call below), and the `retarget-children` pre-delete guard further down
+# still runs before any remote ref is deleted.
 
 # Handle auto-merge mode
 #
-# `--auto` no longer means "hand the merge to the forge's queue" (#8410) — it
-# means "wait for this head's checks to settle, re-validate, then merge here".
-# The two steps live below the head-SHA precondition read, in
-# `_revalidate_merge_guards` and the `if [[ "$AUTO_MERGE" == "true" ]]` block.
-# This line is also the landmark several merge-pr test suites anchor their
-# source-span extractions on; keep it.
+# Landmark that several merge-pr test suites anchor their source-span extractions on; keep it.
+# `--auto` is a no-op since #12063 slice 2: there is no settle-wait, only the one merge call below.
 
 # Freshest possible head-SHA read for the merge's optimistic-concurrency
 # precondition (#5579). $PR_HEAD_SHA (set above from the initial $PR_JSON
@@ -1674,7 +1451,8 @@ _MPS_JSON="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || 
 _MPS_FRESH_SHA="$(echo "$_MPS_JSON" | jq -r '.head.sha // empty' 2>/dev/null || echo '')"
 # #11859: under --expected-head the fresh read must equal the caller's SHA, and the caller's SHA is what the forge merge call is gated on.
 [[ -n "$_MPS_FRESH_SHA" ]] && MERGE_PRECONDITION_SHA="$_MPS_FRESH_SHA"; _check_expected_head "$MERGE_PRECONDITION_SHA"; MERGE_PRECONDITION_SHA="${EXPECTED_HEAD_SHA:-$MERGE_PRECONDITION_SHA}"
-unset _MPS_JSON _MPS_FRESH_SHA; [[ "$AUTO_MERGE" == "true" ]] || _check_required_checks
+unset _MPS_JSON _MPS_FRESH_SHA; _check_required_checks
+_apply_champion_hold_release  # #14101: release writes only once the required-context gate passed
 
 # Re-pin refs/loom/parent/<branch> to the SHA actually being merged (#8010
 # item 3), when the merge-ordering guard above pinned one. That guard pinned
@@ -1691,135 +1469,13 @@ unset _MPS_JSON _MPS_FRESH_SHA; [[ "$AUTO_MERGE" == "true" ]] || _check_required
 # wrong commit range. Gated on `$DRY_RUN != true` — this runs unconditionally
 # ahead of both merge paths' own dry-run checks below, and the guard's pin
 # path honors the "dry-run never mutates local refs" contract, so this must
-# too. Gated on STACKED_CHILDREN_PIN_WRITTEN, NOT STACKED_CHILDREN_JSON: the
-# latter is set as soon as the guard FINDS an open child, even on the
-# --allow-stacked-children bypass path that returns without ever writing a
-# pin — gating on it would silently create a pin the guard itself declined
-# to create.
+# too. A bypass can find children without writing a pin. Re-pin only after
+# the guard has reported a successful write.
 [[ "$DRY_RUN" != "true" && "${STACKED_CHILDREN_PIN_WRITTEN:-}" == "true" && "$MERGE_PRECONDITION_SHA" != "$PR_HEAD_SHA" ]] && { git -C "$REPO_ROOT" update-ref "refs/loom/parent/$PR_BRANCH" "$MERGE_PRECONDITION_SHA" 2>/dev/null || true; }
 
-# `--auto` (#8410): settle the checks, re-validate, then merge in this process.
-#
-# `_wait_for_checks_then_sync_merge` above either returns 0 (this head's checks
-# are settled — nothing queued/in_progress, nothing REQUIRED failing) or
-# error()s out terminally. Whatever it waited for took real time, so the guards
-# that ran at the top of this script — loom:pr present, no contradicting
-# verdict label, and the head they were evaluated against — are re-checked
-# against freshly-read state immediately before the merge fires. That re-check
-# is precisely what an armed server-side merge structurally cannot do, and it
-# is the half of this fix that closes the label-revocation gap (the wait itself
-# closes the pending-test-suite gap).
-_revalidate_merge_guards() {
-  local fresh v; fresh="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || echo '{}')"
-  # The merged / no-head / head-moved decision, and the label set to re-check, are `loom-daemon merge-pr revalidate-head` (Rust, loom-daemon/src/merge_pr/revalidate_head.rs — #8191 slice): MERGED = merged underneath us while we waited (nothing left to guard); MOVED = the head moved during the wait (PR #8220's 07:12 force-push), the #5579 "re-queue, not a failure" signal (exit 3); NO-HEAD = the re-read was unusable (#8896: a forge read failure, NOT a missing loom:pr). No verdict line at all (a daemon predating the verb: rc 2/127) falls back to the retired jq predicate below, emitting the same protocol — the pre-verb behaviour, so an older host still merges (floor-test row `revalidate-head open -`, no floor raise). jq still READS the payload, so "head unchanged" and "never looked" still cannot read alike.
-  v="$(printf '%s' "$fresh" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr revalidate-head --precondition-sha "${MERGE_PRECONDITION_SHA:-}" 2>/dev/null)" || v=""
-  # Legacy fallback (two joined lines): the retired #8410/#8896 jq filters, byte-for-byte, mapped onto the verb's protocol.
-  [[ "$v" == "LOOM-REVALIDATE "* ]] || v="$(_fs="$(jq -r '.head.sha // empty' <<<"$fresh" 2>/dev/null || true)"; if [[ "$(jq -r '.merged // false' <<<"$fresh" 2>/dev/null || true)" == "true" ]]; then echo "LOOM-REVALIDATE MERGED"; elif [[ -z "$_fs" ]]; then echo "LOOM-REVALIDATE NO-HEAD"
-    elif [[ -n "${MERGE_PRECONDITION_SHA:-}" && "$_fs" != "$MERGE_PRECONDITION_SHA" ]]; then echo "LOOM-REVALIDATE MOVED $_fs"; else echo "LOOM-REVALIDATE CLEAR"; jq -r '.labels[]?.name // empty' <<<"$fresh" 2>/dev/null || true; fi)"
-  # CLEAR: re-point the guards' input at the state just read, then re-run them. A loom:verdict-stale revocation (#5686), a Judge re-claim, or a contradicting verdict label (#8112) now blocks the merge exactly as it would have at queue time. --allow-unapproved still overrides the loom:pr block, as on the queue-time evaluation.
-  case "${v%%$'\n'*}" in "LOOM-REVALIDATE MERGED") return 0 ;; "LOOM-REVALIDATE CLEAR") ;;
-    "LOOM-REVALIDATE MOVED "*) error_head_moved "PR #$PR_NUMBER: head moved while --auto waited for this head's checks to settle (#8410)" "$MERGE_PRECONDITION_SHA" "${v#LOOM-REVALIDATE MOVED }" ;;
-    *) error "Merge blocked: could not re-read PR #$PR_NUMBER after --auto's settle-wait — the uncached re-read returned no usable payload (no head SHA), so neither the head nor the label set could be re-validated against current state. This is a forge read failure, NOT a missing \`loom:pr\` label: refusing to merge rather than treating an unreadable response as a verdict. Re-run once the forge API is healthy." ;; esac
-  PR_LABELS=""; [[ "$v" != *$'\n'* ]] || PR_LABELS="${v#*$'\n'}"
-  _check_loom_pr_label
-  _check_verdict_label_contradiction
-}
-
-if [[ "$AUTO_MERGE" == "true" ]]; then
-  # Bounded poll window (#3664). The env-var names/semantics date from the
-  # retired shell Gitea auto-merge poller (removed by #8427) and are kept for
-  # config compatibility. Defaults: 30s interval, 600s ceiling —
-  # raise LOOM_AUTO_MERGE_TIMEOUT on a repo whose CI runs longer than that.
-  LOOM_AUTO_MERGE_POLL_INTERVAL="${LOOM_AUTO_MERGE_POLL_INTERVAL:-30}"
-  LOOM_AUTO_MERGE_TIMEOUT="${LOOM_AUTO_MERGE_TIMEOUT:-600}"
-  # Consecutive-iteration threshold (#6389) for treating the check-runs
-  # endpoint's HTTP 404 as a persistent "no checks configured for this repo"
-  # condition rather than a transient blip — see
-  # `_wait_for_checks_then_sync_merge()`.
-  LOOM_CHECK_RUNS_404_STREAK="${LOOM_CHECK_RUNS_404_STREAK:-2}"
-
-  if [[ "$DRY_RUN" == "true" ]]; then
-    info "[dry-run] Would wait up to ${LOOM_AUTO_MERGE_TIMEOUT}s for PR #$PR_NUMBER's checks to settle, then merge it in-process (immediately if already settled)"
-    exit 0
-  fi
-
-  info "PR #$PR_NUMBER: --auto waits for this head's checks to settle, then merges in-process — the forge's server-side auto-merge queue is never armed (#8410)"
-  _wait_for_checks_then_sync_merge
-  _revalidate_merge_guards
-  # The synchronous-merge path below is now the ONLY way a --auto run merges,
-  # so the post-merge cleanup block — #3667's partial-increment reset, #6199's
-  # loom:building strip, and #8048's stacked-children reconcile pass — is
-  # always reached. There is no queued early-exit left to bypass it.
-  AUTO_MERGE=false
-fi
-
-# Synchronous-merge path — the only merge path (#8410). `--auto` reaches it
-# with AUTO_MERGE flipped to false above, after its bounded check-settle wait
-# and guard re-validation; a plain invocation reaches it directly. The `if`
-# is kept (rather than unwrapped) so the block's structure, and every anchor
-# the merge-pr test suites match against it, stay stable.
-if [[ "$AUTO_MERGE" != "true" ]]; then
-
-# Check mergeability (#6104). REST `.mergeable` is computed asynchronously and
-# invalidated on every push to the base branch — on a fast-moving repo it can
-# read a stale `false` for a PR that would actually merge cleanly. Before
-# refusing outright, re-query (uncached) after a short backoff, and if it's
-# still `false`, corroborate with a local `git merge-tree` check so the
-# refusal message can distinguish "the forge's cached state is stale/unknown"
-# from "this branch genuinely conflicts" — see _recheck_mergeable_before_refusal().
-if [[ "$PR_MERGEABLE" == "false" ]]; then
-  _MSM_BASE_REF="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"
-  _MSM_RETRIES="${LOOM_MERGEABLE_RECHECK_RETRIES:-3}"
-  _MSM_DELAY="${LOOM_MERGEABLE_RECHECK_DELAY:-3}"
-  _MSM_DECISION="$(_recheck_mergeable_before_refusal "$REPO_NWO" "$PR_NUMBER" "$GH" \
-    "$_MSM_BASE_REF" "$PR_BRANCH" "$REPO_ROOT" \
-    "$_MSM_RETRIES" "$_MSM_DELAY")"
-  _MSM_ACTION="${_MSM_DECISION%%:*}"
-  _MSM_REASON="${_MSM_DECISION#*:}"
-
-  # Every non-early-return path through _recheck_mergeable_before_refusal
-  # consumes exactly $_MSM_RETRIES attempts, EXCEPT the one where the recheck
-  # resolves mergeable=true mid-loop (at attempt N < retries) -- that path's
-  # reason string embeds "recheck #N" (see the function's own echo above), so
-  # parse it out for a durable "how many backoff attempts did this actually
-  # cost" telemetry field rather than always reporting the configured max.
-  # This reads the already-existing decision text; it does not change the
-  # recheck's decision logic in any way (#6978, AC4).
-  # Parsed by `loom-daemon merge-pr retries-used` (#8191 slice); telemetry only, so any fault keeps the configured budget.
-  _MSM_RETRIES_USED="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr retries-used --reason "$_MSM_REASON" --configured "$_MSM_RETRIES" 2>/dev/null)" || _MSM_RETRIES_USED="$_MSM_RETRIES"
-
-  # Durable telemetry (#6978, follow-up from #6156): emit one
-  # merge.admission_recheck record per invocation, in addition to the
-  # existing info/error stdout messages below. Best-effort only — a failure
-  # here (unwritable log dir, missing jq, etc.) must never abort the merge
-  # path itself, so it is fully isolated with `|| true` and its own output
-  # is discarded. This does not change the decision computed above at all.
-  "$SCRIPT_DIR/merge-admission-telemetry.sh" record \
-    --repo "$REPO_NWO" --pr "$PR_NUMBER" --action "$_MSM_ACTION" --reason "$_MSM_REASON" \
-    --retries-used "$_MSM_RETRIES_USED" --backoff-delay-sec "$_MSM_DELAY" \
-    >/dev/null 2>&1 || true
-
-  case "$_MSM_ACTION" in
-    merge)
-      info "PR #$PR_NUMBER: $_MSM_REASON"
-      ;;
-    # #9444: a CORROBORATED conflict — the forge said `mergeable=false` and the
-    # local `git merge-tree` check agreed — is the `merge_conflict` rework
-    # event, and the one acceptance criterion this writer exists to satisfy.
-    # The `*` arm below is deliberately NOT marked: it refuses because the
-    # cached state could not be corroborated, which is "nobody could tell",
-    # not "this branch conflicts", and marking it would inflate the
-    # environmental bucket with unanswered checks. Emitted on this line
-    # because `error` exits, and inline because the file is ratcheted.
-    refuse-conflict) "${LOOM_DAEMON_BIN:-loom-daemon}" record-rework --kind merge_conflict --branch "$PR_BRANCH" --repo-root "$REPO_ROOT" --reason "$_MSM_REASON" >/dev/null 2>&1 || true
-      error "PR #$PR_NUMBER has merge conflicts — resolve before merging ($_MSM_REASON)"
-      ;;
-    *)
-      error "PR #$PR_NUMBER has merge conflicts — resolve before merging (forge's cached mergeable state is stale/unknown and could not be corroborated locally: $_MSM_REASON)"
-      ;;
-  esac
-  unset _MSM_BASE_REF _MSM_RETRIES _MSM_DELAY _MSM_DECISION _MSM_ACTION _MSM_REASON _MSM_RETRIES_USED 2>/dev/null || true
-fi
+# The --auto settle-wait, the head/label re-validation after it, the SYNC branch update and the
+# stale-mergeable pre-read were deleted by #12063 slice 2: this script makes one merge call (plus a
+# bounded retry on a transient forge response); GitHub enforces required checks and mergeability.
 
 if [[ "$DRY_RUN" == "true" ]]; then
   info "[dry-run] Would merge PR #$PR_NUMBER ($REPO_MERGE_METHOD) and delete remote branch '$PR_BRANCH'"
@@ -1834,8 +1490,92 @@ if [[ "$DRY_RUN" == "true" ]]; then
   exit 0
 fi
 
+# Synchronous merge-retry loop and post-merge verification, ported to Rust
+# (#8191 orchestrator slice; loom-daemon/src/merge_pr/merge_exec.rs): executes
+# `forge_merge_pr`, checks for race-condition merges, classifies failures
+# in-process (`merge_pr::response`), routes retries in-process
+# (`merge_pr::merge_route`), handles #5579/#5714 head moves (exit 3) and #12063
+# required-status-check holds (exit 5), and runs the #3547 two-attempt
+# verification in one process. Choose the fallback before the first write.
+# Once merge-exec starts, a lost result cannot establish whether the PR merged.
+_execute_merge_and_verify() {
+  local bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}"
+  local base=(merge-pr merge-exec --repo "$REPO_NWO" --pr "$PR_NUMBER" --precondition-sha "$MERGE_PRECONDITION_SHA" --merge-method "$REPO_MERGE_METHOD" --forge-helpers "$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh" --forge-type "${FORGE_TYPE:-github}" --gh-cmd "${GH:-gh}" --repo-root "$REPO_ROOT")
+  local out="" rc=0 nl=$'\n' seen=false sentinel="" payload="" payload_started=false line level text
+  local pre_lines=() help valid=true
+  if ! help="$("$bin" merge-pr --help 2>/dev/null)" || ! grep -Eq '^[[:blank:]]+merge-exec([[:blank:]]|$)' <<<"$help"; then
+    warning "PR #$PR_NUMBER: 'merge-pr merge-exec' unavailable on '$bin'; falling back to the shell merge loop. $(_mp_daemon_roll_hint merge-pr "$(command -v "$bin" 2>/dev/null || true)")"
+    return 0
+  fi
+  out="$("$bin" "${base[@]}" 2>/dev/null)" || rc=$?
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$seen" == "true" ]]; then
+      if [[ "$payload_started" == "true" ]]; then
+        payload+="$nl$line"
+      else
+        payload="$line"
+        payload_started=true
+      fi
+      continue
+    fi
+    case "$line" in
+      "LOOM-MERGE-EXEC DONE") seen=true; sentinel="DONE" ;;
+      "LOOM-MERGE-EXEC HELPER-ERROR|$rc") seen=true; sentinel="HELPER-ERROR" ;;
+      "LOOM-MERGE-EXEC FAIL") seen=true; sentinel="FAIL" ;;
+      "LOOM-MERGE-EXEC HOLD") seen=true; sentinel="HOLD" ;;
+      "LOOM-MERGE-EXEC HEAD-MOVED|"*) seen=true; sentinel="$line" ;;
+      INFO$'\t'*|WARNING$'\t'*|SUCCESS$'\t'*|MERGED_AT$'\t'*) pre_lines+=("$line") ;;
+      *) valid=false ;;
+    esac
+  done <<<"$out"
+
+  case "$rc:$sentinel" in
+    0:DONE) [[ "$payload_started" == false ]] || valid=false ;;
+    1:FAIL|5:HOLD|3:"LOOM-MERGE-EXEC HEAD-MOVED|"*) [[ -n "$payload" ]] || valid=false ;;
+    *:HELPER-ERROR) [[ "$rc" != 0 && -n "$payload" ]] || valid=false ;;
+    *) valid=false ;;
+  esac
+  if [[ "$valid" != true ]]; then
+    error "PR #$PR_NUMBER: merge outcome is unknown ('$bin merge-pr merge-exec' exited $rc without a matching result). Check the PR's merge state before another attempt."
+  fi
+
+  local entry
+  for entry in ${pre_lines[@]+"${pre_lines[@]}"}; do
+    [[ -n "$entry" ]] || continue
+    IFS=$'\t' read -r level text <<<"$entry"
+    case "$level" in
+      INFO) info "$text" ;;
+      WARNING) warning "$text" ;;
+      SUCCESS) success "$text" ;;
+      MERGED_AT) MERGED_AT="$text" ;;
+    esac
+  done
+
+  if [[ "$sentinel" == "DONE" ]]; then
+    _MERGE_EXEC_HANDLED=true
+    return 0
+  elif [[ "$sentinel" == "HELPER-ERROR" ]]; then
+    printf '%s\n' "$payload" >&2
+    exit "$rc"
+  elif [[ "$sentinel" == "FAIL" ]]; then
+    error "$payload"
+  elif [[ "$sentinel" == "HOLD" ]]; then
+    warning "$payload"
+    warning "Exiting 5: not merged this pass. Re-attempt on a later pass." >&2
+    exit 5
+  else
+    local _stale_sha="" _curr_sha=""
+    IFS='|' read -r _ _stale_sha _curr_sha <<<"$sentinel"
+    error_head_moved "$payload" "$_stale_sha" "$_curr_sha"
+  fi
+}
+
 # Merge via API (using the repo's detected/allowed merge method, #7754) with
 # retry for stale branch
+MERGED_AT=""
+_MERGE_EXEC_HANDLED=false
+_execute_merge_and_verify
+if [[ "$_MERGE_EXEC_HANDLED" != "true" ]]; then
 MAX_MERGE_RETRIES=3; MERGE_RETRY_DELAY=5
 
 for MERGE_ATTEMPT in $(seq 1 $MAX_MERGE_RETRIES); do
@@ -1865,14 +1605,19 @@ for MERGE_ATTEMPT in $(seq 1 $MAX_MERGE_RETRIES); do
   # pushing) or silently squash a different diff than the one Judge approved.
   # Exit 3 so the caller (Champion) re-queues instead of treating this as a
   # failure. See error_head_moved()/_classify_merge_response() above.
-  # Since #8164, via _head_moved_or_resync(): a mismatch caused by this run's
-  # own base-sync earns exactly one re-read-and-retry; anything else is the
-  # same exit-3 re-queue as before.
+  # No self-sync exists any more (#12063 slice 2), so every mismatch is a foreign move.
   # Head-vs-base precedence lives in the classifier's own ordered match (#8191),
   # not in statement order; and `merge-route` below refuses a head-mismatch
   # rather than syncing it, so even a reorder here could never retry a moved head.
   if [[ "$MERGE_RESPONSE_KIND" == "head-mismatch" ]]; then
-    _head_moved_or_resync "$MERGE_RESPONSE" && continue
+    _CURRENT_HEAD_SHA=""; _CHR_JSON="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || echo '{}')"; _CURRENT_HEAD_SHA="$(echo "$_CHR_JSON" | jq -r '.head.sha // empty' 2>/dev/null || echo '')"
+    error_head_moved "PR #$PR_NUMBER: $MERGE_RESPONSE" "$MERGE_PRECONDITION_SHA" "$_CURRENT_HEAD_SHA"
+  fi
+
+  # A required check the forge still waits on (pending or red) is a hold, not a failure (#12063 slice 2):
+  # this script no longer waits for checks, GitHub is the gate. Exit 5, re-queue later.
+  if [[ "$MERGE_RESPONSE" =~ [Rr]equired\ status\ check ]]; then
+    warning "Merge held: PR #$PR_NUMBER has a required status check the forge has not accepted: ${MERGE_RESPONSE:0:300}"; warning "Exiting 5: not merged this pass. Re-attempt on a later pass." >&2; exit 5
   fi
 
   # Every other route — 405 merge-in-progress, a stale base within the retry
@@ -1894,16 +1639,8 @@ for MERGE_ATTEMPT in $(seq 1 $MAX_MERGE_RETRIES); do
       if [[ "$RECHECK" == "true" ]]; then success "$(_mr_say MERGED)"; break; fi
       warning "$(_mr_say PENDING)"; continue ;;
     SYNC)
-      info "$(_mr_say BEFORE)"
-      # Update failure is not fatal: the update may have partially succeeded.
-      UPDATE_RESPONSE=$(forge_update_branch "$REPO_NWO" "$PR_NUMBER" 2>&1) || warning "Failed to update branch: $UPDATE_RESPONSE"
-      info "$(_mr_say WAIT)"; sleep "$_MR_SLEEP"
-      # The sync just pushed to the head branch: re-read it, or the retry
-      # re-gates on a SHA the forge has already superseded (#8164) — and mark
-      # the rework (#9444; the canonical "main moved under the work" event,
-      # `--duration-sec` the settle wait just slept; `|| true`: a marker may
-      # never fail a merge).
-      _refresh_precondition_sha; "${LOOM_DAEMON_BIN:-loom-daemon}" record-rework --kind rebase --branch "$PR_BRANCH" --repo-root "$REPO_ROOT" --reason "$(_mr_say REWORK)" --duration-sec "$_MR_SLEEP" >/dev/null 2>&1 || true
+      # A moved base is a plain retry now (#12063 slice 2): no branch update, no head push.
+      info "$(_mr_say BEFORE)"; sleep "$_MR_SLEEP"
       MERGE_RETRY_DELAY="$_MR_NEXT_DELAY"; continue ;;
   esac
   # FAIL (or a route word this script does not know): refuse, quoting the reason.
@@ -1926,68 +1663,47 @@ if [[ "$VERIFY_MERGED" != "true" ]]; then
 fi
 
 success "PR #$PR_NUMBER merged successfully"
+fi
 
-fi  # end synchronous-merge path (AUTO_MERGE != "true")
 
-# Partial-increment label reset (#3667). Runs only after a confirmed merge —
-# every merge now lands on the synchronous path above (#8410), so this is
-# reached for `--auto` too; only the dry-run path exits earlier.
-# Best-effort — never fails the merge. See the function definitions above.
-_reset_partial_increment_labels || true
+# Post-merge issue bookkeeping and stacked-child reconciliation are the
+# daemon's (#14905, cutover of #14900): the per-workspace merge-observation
+# tick runs the partial-increment reset (#3667), Champion's AC gate / close
+# check, the branch-derived close (#12615) and the closed-issue strip (#6199),
+# then the stacked-child restack (#3747) -- for this merge and for merges made
+# outside this script alike. With no daemon visiting this workspace nothing
+# observes the merge, and `_post_merge_follow_up` runs the three issue passes
+# here (#15714). The script also owns what must happen BEFORE the merge or
+# BEFORE a ref is deleted (the stacked-children guard and parent pin, the
+# partial-increment close-conflict guard, `retarget-children` below), and the
+# cleared-blocker advisory (#9102, #10150).
+_post_merge_follow_up || true
 
-# Branch-derived issue close (#12615): close feature/issue-N when the PR carried
-# no closing keyword and no partial-increment declaration. Must precede the
-# strip pass below so it strips the label from the issue closed here.
-# Best-effort -- never fails the merge.
-_close_branch_derived_issue || true
-
-# Closed-issue `loom:building` cleanup (#6199). Runs right after the partial-
-# increment pass (so a #4569 revert of a premature auto-close has already
-# happened, and that issue is correctly skipped here — see the function's own
-# header comment above) and at the same confirmed-merge choke point.
-# Best-effort — never fails the merge.
-_strip_closed_issue_building_labels || true
-
-# Close-triggered loom:blocked re-check (#9102). Runs right after the
-# loom:building cleanup above, at the same confirmed-merge choke point.
+# Close-triggered loom:blocked re-check (#9102). Same confirmed-merge choke
+# point, same scope as before the cutover (#10150).
 # Best-effort — never fails the merge. See the function's own header above.
 _notify_cleared_blockers || true
-
-# Automated stacked-PR reconciliation (#3747, stacked-PR v2 item 1). Runs at the
-# same confirmed-merge choke point, and BEFORE branch deletion below so the
-# parent branch ref still resolves as reconcile-stack.sh's rebase <upstream>
-# argument. Best-effort — never fails the merge. See the function above.
-_auto_reconcile_stacked_children || true
 
 # NOTE: Full label cleanup on linked issues remains intentionally skipped for
 # the `Closes #N` / `Fixes #N` / `Resolves #N` auto-close case — MOST labels
 # on a closed issue are harmless, since every queue-driving agent filters on
-# open state. See: https://github.com/rjwalters/loom/issues/2838
+# open state. See: https://github.com/2AMLogic/loom/issues/2838
 #
-# EXCEPTION 1 (#3667): non-closing `Part of #N` / `Contributes to #N` partial-
-# increment references leave the referenced issue OPEN after merge, so its
-# `loom:building` label would otherwise be orphaned. The
-# _reset_partial_increment_labels call above handles exactly that case by
-# swapping loom:building -> loom:issue on the still-open referenced issue.
-#
-# EXCEPTION 2 (#6199): `loom:building` specifically — unlike other labels — is
-# read by some consumers (dashboards, capacity checks, manual spot-checks) as
-# meaning "in flight" WITHOUT also filtering on issue state, so a stale claim
-# left on a just-closed issue silently becomes noise rather than staying truly
-# harmless. The _strip_closed_issue_building_labels call above removes it from
-# each issue THIS merge closed (via `Closes`/`Fixes`/`Resolves`). #2838's core
-# reasoning — "don't bother cleaning up labels on close" — still holds for
-# every other label, and for issues closed by means other than a merge (see
-# that function's header for the recorded scope decision).
+# EXCEPTIONS (#3667 partial-increment reset: loom:building -> loom:issue on a
+# still-open `Part of #N` issue; #6199 strip of loom:building / loom:issue from
+# an issue THIS merge closed): both are now performed by the daemon's
+# merge-observation pass, not by this script. #2838's core reasoning — "don't
+# bother cleaning up labels on close" — still holds for every other label, and
+# for issues closed by means other than a merge.
 #
 # NOTE: This script does NOT close linked issues. Issue auto-close is GitHub's
 # responsibility — GitHub's PR parser closes issues referenced via `Closes #N`,
-# `Fixes #N`, `Resolves #N` (and the case/tense variants) on merge. Champion's
-# "Verify Issue Auto-Close" step is a belt-and-suspenders check that uses
-# `forge_pr_close_targets` (which delegates to GitHub's GraphQL
-# `closingIssuesReferences` field) to confirm closure. If you are debugging
-# why an unintended issue was closed, look at the PR body and Champion logs,
-# not at this script. See: https://github.com/rjwalters/loom/issues/3267
+# `Fixes #N`, `Resolves #N` (and the case/tense variants) on merge. The daemon's
+# merge-observation pass carries Champion's former "Verify Issue Auto-Close"
+# step (out-of-band AC gate, negated-reference reopen, belt-and-suspenders
+# close). If you are debugging why an unintended issue was closed, look at the
+# PR body and the daemon's merge-observation log, not at this script. See:
+# https://github.com/2AMLogic/loom/issues/3267
 
 # Delete remote branch (skip if forge auto-deletes on merge)
 DELETE_BRANCH_ON_MERGE=$(forge_check_auto_delete "$REPO_NWO" "$GH")
@@ -2003,7 +1719,7 @@ else
   # forge_delete_branch dispatches on) it is skipped and the delete below runs
   # exactly as before #9372; otherwise a Gitea merge would consult a same-named
   # GitHub repo, or keep every branch when none exists.
-  _RC_RC=0; _RC_OUT=""; [[ "${FORGE_TYPE:-}" == "gitea" ]] || _RC_OUT="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr retarget-children --repo "$REPO_NWO" --parent-branch "$PR_BRANCH" --base "$(echo "$PR_JSON" | jq -r '.base.ref // empty' 2>/dev/null)" 2>/dev/null)" || _RC_RC=$?
+  _RC_RC=0; _RC_OUT=""; [[ "${FORGE_TYPE:-}" == "gitea" ]] || _RC_OUT="$("${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr retarget-children --repo "$REPO_NWO" --parent-branch "$PR_BRANCH" --base "$(echo "$PR_JSON" | jq -r '.base.ref // empty' 2>/dev/null)" --script-dir "$SCRIPT_DIR" 2>/dev/null)" || _RC_RC=$?
   while IFS=$'\t' read -r _RC_LVL _RC_MSG; do
     case "$_RC_LVL" in INFO) info "$_RC_MSG" ;; WARNING) warning "$_RC_MSG" ;; esac
   done <<< "$_RC_OUT"
@@ -2024,7 +1740,7 @@ fi
 # .loom/worktrees/ (marked with a .loom-managed sentinel file by worktree.sh
 # or pr-worktree.sh). Any worktree lacking the sentinel is treated as
 # user-owned and is never removed by this script. Operators can also set
-# LOOM_PRESERVE_WORKTREE=1 to skip cleanup unconditionally.
+# LOOM_PRESERVE_WORKTREE=1 in the script's environment to skip its inline cleanup.
 #
 # Two worktree-path conventions are recognized:
 #   - .loom/worktrees/issue-<N>/  (Loom-issue branches: feature/issue-<N>;
@@ -2058,7 +1774,12 @@ fi
 # `LOOM-NEED close-targets|issue-state <N>|landed` and exits 3 having done
 # nothing, and is called again with the fact (`--close-targets`,
 # `--issue-state`, `--landed-result`). Every fact is demanded before the first
-# mutation, so the retry is replay-safe.
+# mutation, so the retry is replay-safe. One input it does not ask for is the
+# merge instant (`--merged-at`, #15959): the orchestrator dates a convention
+# worktree's `.loom-managed` sentinel against it, and a worktree some later
+# Builder created at the same path AFTER this merge is not this PR's, however
+# landed the branch reads. The forge's post-merge read carries it (`VERIFY_JSON`
+# below); a binary predating the flag keeps the cleanup it had.
 #
 # Fails CLOSED toward removing nothing: a verb that did not run (missing or
 # older binary, any exit but 0/3) removes no worktree and deletes no branch. The
@@ -2074,6 +1795,16 @@ _post_merge_cleanup() {
   [[ "${CLEANUP_PRIMARY_CHECKOUT:-true}" == "true" ]] || base+=(--no-cleanup-primary)
   [[ "${LOOM_PRESERVE_WORKTREE:-0}" != "1" ]] || base+=(--preserve-env)
   [[ -z "$WORKTREE_PATH_OVERRIDE" ]] || base+=(--worktree-path "$WORKTREE_PATH_OVERRIDE")
+  [[ "${REMOVE_IGNORED:-false}" != "true" ]] || base+=(--remove-ignored)
+  # #15959: the merge instant arms the orchestrator's created-after-merge
+  # gate. Optional by capability probe, not by a version floor: an older
+  # binary rejects the unknown flag, and this verb fails closed (removes
+  # nothing) — so only a binary that lists the flag is given it.
+  local merged_at=""
+  merged_at="${MERGED_AT:-$(echo "${VERIFY_JSON:-{\}}" | jq -r '.merged_at // empty' 2>/dev/null || true)}"
+  if [[ -n "$merged_at" && "$("$bin" merge-pr post-merge-cleanup --help 2>/dev/null)" == *"--merged-at"* ]]; then
+    base+=(--merged-at "$merged_at")
+  fi
   local facts=() out="" rc=0 level text need
   for _ in 1 2 3 4; do
     rc=0; out="$("$bin" "${base[@]}" ${facts[@]+"${facts[@]}"})" || rc=$?
@@ -2106,6 +1837,28 @@ _post_merge_cleanup() {
     esac
   done <<<"$out"
 }
-_post_merge_cleanup
+# Cutover (#14905, #14900/#14904): the daemon's merge-observation pass replays
+# this very orchestrator (`post_merge_cleanup::run`, same gates, same order) for
+# the DEFAULT managed targets of ANY observed merge -- issue and Judge `pr-<N>`
+# worktrees, a branch-discovered Loom-managed worktree, their local branch and
+# per-worktree target dir. So, while a loom-daemon that watches this
+# workspace is running, the default call is retired here. What the daemon
+# deliberately cannot supply stays in the script: an external merge conveys no
+# authorization to remove a user-named path, so an explicit `--worktree-path`
+# (and `--remove-ignored`, which only modifies it) is still honored inline.
+# A bare `--no-cleanup-worktree` is NOT something the daemon can see; see the
+# PR for #14905 (known gap, unchanged from the overlap release).
+# The daemon pass is GitHub-only (it reads through `GhForge`; on another forge
+# the pass stays idle), so on a non-GitHub forge (Gitea) the default cleanup
+# has no replacement and stays inline. The same holds on GitHub when no
+# loom-daemon watches this workspace (#15714): `_post_merge_follow_up` recorded
+# that in DAEMON_FOLLOWS_UP (unset reads as "not the daemon's"), and the
+# inline call honors --no-cleanup-worktree and --no-cleanup-primary as it did
+# before the cutover.
+if [[ "${FORGE_TYPE:-github}" != "github" || -n "$WORKTREE_PATH_OVERRIDE" || "${REMOVE_IGNORED:-false}" == "true" || "${DAEMON_FOLLOWS_UP:-false}" != "true" ]]; then
+  _post_merge_cleanup
+elif [[ "$CLEANUP_WORKTREE" == "true" ]]; then
+  info "Worktree/branch cleanup is handled by the daemon's merge-observation pass (#14905); pass --worktree-path <dir> to clean a specific path now."
+fi
 
 success "Done"

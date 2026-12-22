@@ -142,6 +142,32 @@ def test_build_entries_hash_matches_streamed_sha256_of_raw_bytes(
     assert entry["content_hash"] == expected
 
 
+def test_release_uses_its_own_rule_sources(_tagged_repo, monkeypatch):
+    repo = _tagged_repo
+    decks = repo / "src/klayout_tools/decks"
+    primary = b'DRC_RULE_SOURCES = ("sky130_extra",)\n'
+    (decks / "sky130.py").write_bytes(primary)
+    (decks / "sky130_extra.py").write_bytes(b"grid = 1\n")
+    _commit(repo, "v0.3.0")
+    (decks / "sky130_extra.py").write_bytes(b"grid = 2\n")
+    _commit(repo, "v0.4.0")
+    monkeypatch.setattr(gdh, "REPO_ROOT", repo)
+    pins = {
+        row["git_tag"]: row["content_hash"]
+        for row in gdh.build_entries()
+        if row["deck"] == "sky130"
+    }
+    assert pins["v0.2.0"] == "sha256:" + hashlib.sha256(b"DECK_B = 2\n").hexdigest()
+    for tag, sibling in [("v0.3.0", b"grid = 1\n"), ("v0.4.0", b"grid = 2\n")]:
+        records = (
+            b"sky130.py\0"
+            + hashlib.sha256(primary).digest()
+            + b"sky130_extra.py\0"
+            + hashlib.sha256(sibling).digest()
+        )
+        assert pins[tag] == "sha256:" + hashlib.sha256(records).hexdigest()
+
+
 def test_build_entries_records_commit_and_tag(_tagged_repo, monkeypatch):
     monkeypatch.setattr(gdh, "REPO_ROOT", _tagged_repo)
 
@@ -199,12 +225,12 @@ def test_main_writes_history_json_and_is_idempotent(
     monkeypatch.setattr(gdh, "REPO_ROOT", _tagged_repo)
     monkeypatch.setattr(gdh, "HISTORY_PATH", history_path)
 
-    assert gdh.main() == 0
+    assert gdh.main([]) == 0
     first = history_path.read_text()
     payload = json.loads(first)
     assert len(payload["entries"]) == 3
 
-    assert gdh.main() == 0
+    assert gdh.main([]) == 0
     assert history_path.read_text() == first  # byte-identical re-run
 
 
@@ -217,7 +243,7 @@ def test_main_no_tags_fails_loudly(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(gdh, "REPO_ROOT", repo)
     monkeypatch.setattr(gdh, "HISTORY_PATH", tmp_path / "_history.json")
 
-    exit_code = gdh.main()
+    exit_code = gdh.main([])
 
     assert exit_code == 1
     assert "no v* git tags" in capsys.readouterr().err
@@ -237,3 +263,72 @@ def test_version_regex_reads_both_pyproject_version_styles():
     assert module._VERSION_RE.search(dynamic).group(1) == "0.8.0"
     real = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf-8")
     assert module._VERSION_RE.search(real) is not None
+
+
+def test_as_release_flag_is_gone(tmp_path, monkeypatch):
+    """Issue #5005: ``--as-release`` recorded a pseudo-tag whose commit is
+    unknowable, and the packaged row then carried ``git_commit: null``. The
+    release build now generates from the real tag into ``--output``; the old
+    flag must stay refused so the null-commit path cannot come back."""
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(gdh, "REPO_ROOT", repo)
+    monkeypatch.setattr(gdh, "HISTORY_PATH", tmp_path / "_history.json")
+
+    with pytest.raises(SystemExit) as exc:
+        gdh.main(["--as-release", "v0.2.0"])
+    assert exc.value.code == 2  # argparse usage error
+
+
+def test_output_writes_elsewhere_and_leaves_tracked_file_untouched(
+    _tagged_repo, monkeypatch, tmp_path
+):
+    """Issue #5005: the release build regenerates the table from the real tag
+    into a path outside the tree -- editing the tracked file before ``uv
+    build`` would dirty the checkout and corrupt the release version."""
+    repo = _tagged_repo
+    tracked = repo / "src" / "klayout_tools" / "decks" / "_history.json"
+    tracked.write_text('{"entries": []}\n')
+    outside = tmp_path / "out" / "_history.json"
+    monkeypatch.setattr(gdh, "REPO_ROOT", repo)
+
+    assert gdh.main(["--output", str(outside)]) == 0
+
+    payload = json.loads(outside.read_text())
+    assert {e["git_tag"] for e in payload["entries"]} == {"v0.1.0", "v0.2.0"}
+    # From the real tag: every row carries its tag's commit.
+    assert all(e["git_commit"] for e in payload["entries"])
+    expected_commit = subprocess.run(
+        ["git", "rev-list", "-n", "1", "v0.2.0"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    for entry in payload["entries"]:
+        if entry["git_tag"] == "v0.2.0":
+            assert entry["git_commit"] == expected_commit
+    # The tracked file was not touched.
+    assert tracked.read_text() == '{"entries": []}\n'
+
+
+def test_excludes_later_tags_not_reachable_from_head(
+    _tagged_repo, monkeypatch, tmp_path, capsys
+):
+    """A delayed or retried build checked out at an older tag must not include
+    rows for newer tags that exist in the repo's refs (issue #5005)."""
+    repo = _tagged_repo
+    _write_pyproject(repo, "0.3.0")
+    _commit(repo, "v0.3.0", message="later release")
+
+    # Detach at v0.2.0 while v0.3.0 remains a visible tag ref in the repo.
+    _git("checkout", "-q", "--detach", "v0.2.0", cwd=repo)
+    monkeypatch.setattr(gdh, "REPO_ROOT", repo)
+
+    entries = gdh.build_entries()
+    assert {e["git_tag"] for e in entries} == {"v0.1.0", "v0.2.0"}
+
+    outside = tmp_path / "out" / "_history.json"
+    assert gdh.main(["--output", str(outside)]) == 0
+    payload = json.loads(outside.read_text())
+    assert {e["git_tag"] for e in payload["entries"]} == {"v0.1.0", "v0.2.0"}
+    assert "covering v0.1.0..v0.2.0" in capsys.readouterr().out

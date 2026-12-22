@@ -13,7 +13,8 @@ import json
 
 import pytest
 
-from klayout_tools import mcp_tools, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import mcp_tools
 from klayout_tools.cli import main
 from klayout_tools.layout_plan_execute import execute_layout_plan_document
 
@@ -28,12 +29,7 @@ M3 D3 VBIAS S3 S3 nfet L=0.28U W=0.42U
 _UNMAPPED_BULK_NETLIST = _GATE_RAIL_NETLIST.replace("S3 S3 nfet", "S3 VNW nfet")
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
@@ -120,9 +116,12 @@ def test_cli_partial_success_exits_3_with_payload(tmp_path, pdk_root, capsys):
 
 
 def test_cli_missing_request_file_exits_1(tmp_path, capsys):
+    """Reads through the shared loader since issue #5540, so the message is
+    the loader's own "file not found" wording (it still names the path)."""
     code, captured = _run(capsys, str(tmp_path / "nope.json"), "--format", "json")
     assert code == 1
-    assert "could not read request" in captured.out + captured.err
+    assert "file not found" in captured.out + captured.err
+    assert "nope.json" in captured.out + captured.err
 
 
 def test_cli_invalid_json_exits_1(tmp_path, capsys):

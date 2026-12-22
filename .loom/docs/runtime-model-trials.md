@@ -250,11 +250,11 @@ environment this adapter was built in, so the read/edit/test canary against a
 real model — #8561's last acceptance criterion — was **not** run, and no
 receipt of one was fabricated. It is tracked in **#8606**; the receipt it must
 produce has the same shape as
-[`native-harness-canary-2026-09-19.json`](https://github.com/rjwalters/loom/blob/main/docs/experiments/native-harness-canary-2026-09-19.json).
+[`native-harness-canary-2026-09-19.json`](https://github.com/2AMLogic/loom/blob/main/docs/experiments/native-harness-canary-2026-09-19.json).
 
 What *was* done instead is a **credential-free harness probe** of the real
 2.0.2 binary, recorded verbatim in
-[`docs/experiments/kimi-harness-probe-2026-09-22.json`](https://github.com/rjwalters/loom/blob/main/docs/experiments/kimi-harness-probe-2026-09-22.json):
+[`docs/experiments/kimi-harness-probe-2026-09-22.json`](https://github.com/2AMLogic/loom/blob/main/docs/experiments/kimi-harness-probe-2026-09-22.json):
 every claim this section makes about the CLI's flag surface, env family,
 model-selection routes and exit codes is an observation in that file. It is
 deliberately *not* filed as a canary — it proves the adapter targets the CLI
@@ -456,24 +456,44 @@ launch-configuration bug.
 *Pattern provenance.* Each entry in the classifier's table records whether it
 was captured from real harness output or transcribed from provider
 documentation. The captured `provider.auth`/401 event above is real (OpenCode
-2.0.10, `run --format json`, observed 2026-09-20); **no live Z.ai coding-plan
-*exhaustion* string has been captured yet**, so those rows remain documented
-shapes and a unit test keeps that labelling honest. Fold each new capture in
-as it is observed.
+2.0.10, `run --format json`, observed 2026-09-20). So are the three Z.ai
+coding-plan refusals the fleet met on 2026-11-16 through OpenCode 1.18.31
+(#12395): provider code `1310`, *Weekly/Monthly Limit Exhausted* — the weekly
+cap; `1308`, *Usage limit reached for 5 hour* — the 5-hour window, both
+classified `exhausted`; and `1302`, *Rate limit reached for requests*,
+classified `rate-limited`. The sanitized events are committed under
+`docs/experiments/` as
+`zai-exhaustion-capture-opencode-{exhausted,rate-limited}-2026-11-16.txt`,
+and a unit test asserts each JSON line there is byte-for-byte the tested
+constant, so the two cannot drift apart. The generic exhaustion rows
+(`insufficient balance`, `quota exceeded`, …) remain documented shapes, and a
+unit test keeps that labelling honest. Fold each new capture in as it is
+observed.
 
 *Reset-aligned cooldowns (#11286).* An automatic mark (log ingest, in-run
 watch, or the egress proxy) lasts until, in order: a reset instant the
 provider printed (a JSON `reset_at`-style field, `retry-after`, or a prose
-`… will reset at <timestamp>`; a timezone-less timestamp is read as UTC, the
-late side for providers east of UTC); else, for an exhaustion, the account's
+`… will reset at <timestamp>`); else, for an exhaustion, the account's
 declared plan window — `api-keys limit <provider> <name> --exhaustion-window
 7d` for a weekly-capped Z.ai seat; else the old defaults (6 h exhausted, 60 s
 rate-limited). A parsed instant in the past or more than 8 days out is
-ignored. These shapes are generic HTTP conventions, **not** captures from a
-real exhausted Z.ai seat — the tests that exercise them are labelled
-synthetic. `--plan-token-limit <tokens>` declares the plan's allowance per
-window; it is exported (`loom.pool.plan_token_limit`) for the dashboard's
-utilization figure and is not enforced.
+ignored. A timezone-less timestamp is read as UTC — the late side for
+providers east of UTC — unless the event proves its own wall clock: the real
+Z.ai events stamp the reset in the provider's clock, **UTC+8**, which the
+response itself attests (its `x-log-id` opens with the request time in that
+clock while its `date` header gives the same instant in GMT). Read that way
+the weekly `1310` reset (`2026-11-17 01:52:07`) is 17:52:07Z the same day,
+about an hour after the 16:49:39Z refusal, and the 5-hour `1308` reset
+(`19:09:58`) is 11:09:58Z, under three minutes after the 11:07:07Z refusal;
+read as UTC, each would have held the seat eight hours past its reset. The
+`1302` rate limit names no reset and keeps the **60 s** default; **6 h**
+applies only to an exhaustion with neither a usable reset nor a configured
+window. The three Z.ai events are live captures; the other reset shapes
+(RFC 3339 instants, epoch fields, `retry-after`) are generic HTTP
+conventions whose tests are labelled synthetic. `--plan-token-limit <tokens>`
+declares the plan's allowance per window; it is exported
+(`loom.pool.plan_token_limit`) for the dashboard's utilization figure and is
+not enforced.
 
 *Model-class scoping.* `--model-class <model-id>` (e.g. `glm-5.3-flash`, an
 `#effort` suffix is stripped) scopes a mark to one allowance, mirroring the
@@ -483,6 +503,53 @@ mark — which is what every pre-#8424 mark is, and what an automatic mark falls
 back to when the launch record names no usable model. `api-keys unblock` takes
 the same flag: with it, only that class's mark is cleared; without it, every
 mark for the account is.
+
+*Fleet-wide marks (#16597).* A mark lives on the host that wrote it, so every
+other host used to learn of a spent shared key for itself, one failed launch
+at a time. On a host in fleet mode (`fleetDispatch.enabled`, see
+[`daemon-reference.md`](daemon-reference.md)) the **shared machine-level pool**
+publishes each automatic mark to the fleet-dispatch captain as it is written —
+by the log ingest, the in-run watcher or the egress proxy — and every
+selection reads the captain's observations back before it lists the pool, so
+the next host skips the key without waiting for a heartbeat. Only the
+provider, account label, model class, mark kind, reset and the instant the
+provider's answer was seen travel: never a reason, a response body or key
+material. A per-repo pool's marks are that repo's own and never leave the
+host, and an account of the same name in one is a different key.
+
+Three rules, each the local pool's own. A fleet failure holds as a mark would
+— an account-wide one for every class, a class-scoped one for its class —
+until its reset. The egress proxy uses the model in the generation request
+to scope the provider's answer. Metadata and token-count responses leave
+generation marks alone. When the provider admits a generation request on a
+marked key, the proxy clears the matching older automatic marks on its host.
+It also publishes one recovery per applicable scope when the hold came from
+another host. Every host that reads it drops its own matching older marks.
+The proxy weighs the admission after forwarding the response, so a slow
+captain never delays the harness's first byte, and it weighs it whether or not
+the client is still connected — so a recovery is still reported on the
+launch's final request. A later refusal on the
+same launch can hold the key again. A stale launch log re-read after a release
+cannot bring its mark back, and delayed evidence cannot move the timestamp of
+a newer refusal backward.
+Manual holds (`mark-bad`), disabled accounts and the per-host concurrency cap
+are the host's own — the fleet neither releases nor outranks them. `unblock`
+on the host that marked lets that host launch again ahead of its own older
+observation; elsewhere a fleet hold clears at its reset or once a request on
+the key succeeds, and the selection's diagnostic names the host to unblock it
+on.
+
+The exchange fails open to the local rules. A publication that fails leaves
+the mark in force on its host. A read that is unavailable, malformed, times
+out or reaches a captain from before the exchange adds no holds, and the
+selection goes by this host's own marks exactly as before. The read is taken
+before the concurrency cap's lock, so a slow captain delays only the
+selection that asks it. Releases are recorded in
+`<provider>/.released_accounts.json`: a file that cannot be read frees
+nothing, and no writer replaces a damaged one. An unproxied launch publishes
+no recovery, since nothing watches its requests; `list` and `health` describe
+the host's own pool, so a fleet hold shows only in the selection's exit-78
+diagnostic, as `held by a fleet observation from <host>`.
 
 **Concurrency.** `loom-daemon api-keys limit <provider> <name>
 --max-concurrent <N>` (or `--unlimited` to clear it; `api-keys add` accepts
@@ -494,6 +561,16 @@ and no cooldown. A pool whose every account is at its cap fails closed at `78`
 with a diagnostic naming the cap. An account with no declared cap is
 unbounded, exactly as before #8424.
 
+A cap can also be declared in config —
+`runtimes.apiKeyLimits.<provider>.<account>.maxConcurrent`, with
+`exhaustionWindowSecs` beside it (#14932) — so a metered key's spend governor
+is reviewable and survives a rebuilt host. It is read from the calling
+workspace's resolved config; with both sources declaring a limit the stricter
+(smaller) cap wins and the config window wins; a malformed block withholds
+that provider's accounts like an unreadable `.limits.json`. `api-keys list`
+reports each limit's source. Full contract:
+[`configuring-resources.md`](configuring-resources.md) § Layer 4.
+
 In-flight holds are counted as one lease file per live spawn under
 `<provider>/.inflight/<account>/`, keyed on the spawning PID — which, because
 the spawn `exec`s, *is* the harness's PID for the whole run, so a lease is
@@ -503,6 +580,16 @@ default 4h). Unlike `.disabled`/`.bad_accounts.json`/`.limits.json` — which
 encode operator decisions and therefore fail *closed* — an unusable lease
 store degrades **open** and the spawn proceeds uncapped: a broken counter
 directory must not become an outage.
+
+A role draw checks the same cap before it picks, and a dispatching role tick
+also **reserves** the slot it picks (#14983): one file under
+`<provider>/.reserved/`, written under the same lock the selection counts
+under. A tick admits several runs of a role before any of them has started,
+and without the hold every one of those draws saw the last slot free. The
+launch's own selection ignores reservations and retires one when it takes its
+lease; a reservation no launch takes stops counting when the daemon that wrote
+it exits or after `LOOM_API_KEY_RESERVATION_STALE_SECS` (default 120). Sweep
+and phase dispatch do not reserve. This store degrades open too.
 
 **Syncing from an external secret source (#8511).** Everything above is a
 *per-host* registry an operator populates by running `add` on that host. That
@@ -815,7 +902,7 @@ A metered key is one credential shared across every fleet host, so no per-host
 mechanism can bound its aggregate spend; the decision on how that ceiling is
 imposed (provider-side hard ceiling first, observability-backend aggregation as a
 scoped fallback) is recorded in
-[`ADR-0020`](https://github.com/rjwalters/loom/blob/main/docs/adr/0020-fleet-metered-spend-ceiling.md).
+[`ADR-0020`](https://github.com/2AMLogic/loom/blob/main/docs/adr/0020-fleet-metered-spend-ceiling.md).
 
 **Kimi keeps its usage off the stdout stream entirely (issue #8564).** Unlike Pi
 and OpenCode, `kimi --output-format stream-json` carries **no** token counters:
@@ -869,7 +956,7 @@ Sources: [Pi](https://github.com/earendil-works/pi/tree/main/packages/coding-age
 [Z.ai OpenCode setup](https://docs.z.ai/devpack/tool/opencode),
 [OpenCode CLI](https://opencode.ai/docs/cli/).
 
-The [2026-09-19 canary receipt](https://github.com/rjwalters/loom/blob/main/docs/experiments/native-harness-canary-2026-09-19.json)
+The [2026-09-19 canary receipt](https://github.com/2AMLogic/loom/blob/main/docs/experiments/native-harness-canary-2026-09-19.json)
 records CLI versions, observed model/provider IDs, token counters, event hashes
 and independent results. Pi passed; OpenCode initially selected the wrong
 working directory under stale `PWD`, then passed after explicit directory

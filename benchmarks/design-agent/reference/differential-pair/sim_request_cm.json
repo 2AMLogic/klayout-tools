@@ -33,7 +33,7 @@
       "spice": ".meas ac cm_out_db FIND vdb(dout) AT=1k",
       "unit": "dB",
       "limits": {
-        "max": 0
+        "max": -80
       }
     }
   ],

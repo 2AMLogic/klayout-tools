@@ -5,7 +5,7 @@ routed) design, independent of `klt place-and-route`'s own in-flow STA
 (issue #1099).
 
 ```
-klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--format text|json]
+klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--work-dir DIR] [--format text|json]
 ```
 
 ## Why this exists
@@ -58,11 +58,17 @@ document**, not positional file args.
 
 - `<request>` — a path to a request JSON file. Relative paths inside the
   request (`def`, `verilog`, `spef`) resolve against the **request file's
-  own directory**.
+  own directory**. Each of those three may instead be an `artifact:<key>` URI
+  naming an object in the artifact store, which `klt sta` fetches and
+  verifies itself — see
+  [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
 - `--pdk` — PDK variant to resolve (e.g. `sky130A`); overrides `$PDK`.
   Optional — omit to use `find_pdk()`'s own default search order.
 - `--pdk-root` — explicit PDK install root; overrides `$PDK_ROOT` and the
   search order.
+- `--work-dir DIR` — directory for everything the run writes (default:
+  `.klt/sta/` next to the request file). See
+  [Scratch directory](#scratch-directory---work-dir-issue-10184).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 Runs `openroad` as a subprocess (`openroad -no_init -exit -metrics <file>.json
@@ -106,14 +112,23 @@ A request naming both, or neither, is a request error.
   real (or caller-supplied real-parasitics) delays. The two are unrelated —
   `klayout_tools/post_route_sta.py` is this command's own backing module,
   named to avoid clobbering the pre-existing `klayout_tools/sta.py`.
-- **Not corner-searched `fmax_mhz`.** This version reports
-  `report_fmax_metric`'s own `1/(T-WNS)` extrapolated `fmax_mhz` (not a
-  bisected one) — tracked as follow-up work, not required for this
-  command's initial scope. Propagated-clock timing (the other early
-  "not yet" item) landed as `constraints.propagated_clock` (issue #2739) —
-  see "Propagated-clock timing" below.
+- **Frequency estimate.** The clock-based `fmax_mhz` estimate excludes
+  rise-to-fall and fall-to-rise paths, so it can overstate achievable frequency.
+  In a 50%-duty-cycle ASAP7 example, the eligible paths implied an 84.4 ps
+  period (11.85 GHz). A longer rise-to-fall path needed 343.25 ps for half
+  a cycle, limiting that clock to about 1.46 GHz.
 
 ## Request
+
+Unknown top-level keys are rejected (exit 1, naming the key and listing the
+known fields), matching `klt extract`; only `schema` is always allowed -- and
+`_comment`, the inert annotation `klt synthesize` and `klt place-and-route`
+accept too (issue #10036): any JSON value, never read, validated or echoed,
+and hashed with the rest of the request like every other field.
+The optional `sdc_check` field (see "SDC drift check") compares a committed
+`.sdc` with the constraints below. It compares explicit setup and hold multicycle paths and lists `set_clock_transition` under
+`sdc_drift.unchecked`. Set `constraints.clock_transition_ns` to apply the
+primary clock’s ideal slew during analysis.
 
 ```json
 {
@@ -136,28 +151,39 @@ A request naming both, or neither, is a request error.
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema` | string | Request contract identifier + major version. Not validated — user-authored input, never emitted by this tool. |
-| `def` | string \| omitted | The DEF path to analyse — typically `klt place-and-route`'s own `def_path` output (routed), or (issue #1826) its `unrouted_def_path` output (pre-route, see `geometry_source` below). Required unless `verilog` is given instead — see "Two geometry sources" above; the two are mutually exclusive. Resolved relative to the request file's own directory. |
-| `verilog` | string \| omitted | (Issue #1825.) A synthesized structural Verilog netlist to link directly, with **no DEF at all** — see "From-scratch netlist input" below. Mutually exclusive with `def`; exactly one of the two is required. Resolved relative to the request file's own directory. |
+| `def` | string \| omitted | The DEF path to analyse — typically `klt place-and-route`'s own `def_path` output (routed), or (issue #1826) its `unrouted_def_path` output (pre-route, see `geometry_source` below). Required unless `verilog` is given instead — see "Two geometry sources" above; the two are mutually exclusive. Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). |
+| `verilog` | string \| omitted | (Issue #1825.) A synthesized structural Verilog netlist to link directly, with **no DEF at all** — see "From-scratch netlist input" below. Mutually exclusive with `def`; exactly one of the two is required. Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). |
 | `hdl_toplevel` | string \| omitted | The design's top module name. For a `def`-mode request this is informational/echo purposes only — this command's Tcl script does not run `link_design` in that mode and never needs it; `null` in the response when omitted. For a `verilog`-mode request this is **required** — it is `link_design`'s own argument. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. This is the field a corner sweep varies across runs — the `def`/`verilog` above stays byte-identical across every run in the sweep. Mutually exclusive with `pdk.corners` below (issue #1871) — a request giving both is a request error. |
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
-| `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
-| `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive `period_ns`; unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. Secondary clock ports are not excluded from the default input delay, and per-clock I/O delays, generated clocks and uncertainty are not supported. With `propagated_clock: true`, every declared clock is marked propagated. A single-entry list equals the shorthand. |
+| `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
+| `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. Secondary clock ports are not excluded from the default input delay; per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and the clock uncertainty section for primary-clock uncertainty. With `propagated_clock: true`, every declared clock is marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. |
+| `constraints.generated_clocks` | array of objects | A source clock port, linked target pin and either a divider or three edge indices per derived clock, plus an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clock ports that form one group; emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every port must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. |
-| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. See "Per-port I/O delays and worst-path identity" below. |
+| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock port>"` — the delay is then emitted `-clock` that clock (e.g. a secondary `constraints.clocks` strobe) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request, and an entry with `clock` but no bound is a request error. See "Per-port I/O delays and worst-path identity" below. |
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #3227). `input_transition_ns` is the default input slew (ns) → `set_input_transition` on every **non-clock** input not named in `input_transitions`; `input_transitions` is a literal `{"<port>": ns}` map (one scalar port or one bus bit, e.g. `data[3]`) whose values **override** the scalar for that port. Every value is a finite, non-boolean number `>= 0` (`0` is valid). Keys follow the per-port delay rules: no wildcards, no whole buses, no Tcl; the clock port, a missing/ambiguous port or an output-only port is a request error. Omitted fields (and an empty map) emit no Tcl — the generated script stays byte-identical. See "Input transitions" below. |
-| `constraints.driving_cell` / `.driving_cells` / `.output_load_pf` / `.output_loads` | object / number \| omitted | Additive fields (issue #3742). `driving_cell` is `{"cell": "<lib cell>", "pin": "<out pin>"}` (optional `"input_pin"`) → `set_driving_cell -lib_cell … -pin … [-from_pin …]` on every non-clock input not named in `driving_cells` or `input_transitions`; `driving_cells` is a literal `{"<port>": {…}}` override map. `output_load_pf` (pF, `>= 0`) → `set_load` on every output not named in `output_loads`, a literal `{"<port>": pF}` map. Same literal-port rules as `input_transitions`; a port in both `driving_cells` and `input_transitions`, or `input_transition_ns` together with a driving-cell field, is a request error. Omitted fields emit no Tcl. See "Driving cell and output load" below. |
+| `constraints.driving_cell` / `.driving_cells` / `.output_load_pf` / `.output_loads` | object / number \| omitted | Additive fields (issue #3742). `driving_cell` is `{"cell": "<lib cell>", "pin": "<out pin>"}` (optional `"input_pin"`) → `set_driving_cell -lib_cell … -pin … [-from_pin …]` on every non-clock input not named in `driving_cells` or `input_transitions`; `driving_cells` is a literal `{"<port>": {…}}` override map. `output_load_pf` (pF, `>= 0`) → `set_load` on every output not named in `output_loads`, a literal `{"<port>": pF}` map. Same literal-port rules as `input_transitions`; a port in both `driving_cells` and `input_transitions`, or `input_transition_ns` together with a data driving-cell field, is a request error. Omitted fields emit no Tcl. See "Driving cell and output load" below. |
+| `constraints.clock_driving_cell` | object or omitted | Optional Liberty driver for the primary clock input. Uses the same `cell`, `pin` and optional `input_pin` fields as `driving_cell`. |
+| `constraints.report_instances` | list of strings \| omitted | Additive field (issue #5754). Literal hierarchical **instance** names (e.g. `ff_a`, `u_macro/u_core`) whose own worst setup and hold paths are reported as `instance_paths` — per instance, the worst path **into** its input pins and **out of** its output pins. Same literal-name rules as `report_ports`: no wildcards, whole buses or Tcl; entries must be unique non-empty strings. Names are verified against the loaded design's instance enumeration in-session before any timing is reported (an unknown name is a request error, `constraints.report_instances rejected: ...`). Omitted or `[]` emits nothing. See "Per-instance path queries" below. |
 | `constraints.report_ports` | list of strings \| omitted | Additive field (issue #3042). Literal port names (one scalar port or one bus bit such as `data[3]`) whose **own** worst setup and hold path is reported as `port_paths`, alongside the global `worst_*_path`. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown and ambiguous names are request errors. Any direction is allowed. Omitted or `[]` emits nothing. See "Per-port path queries" below. |
-| `constraints.false_path_from` | list of strings \| omitted | Additive field (issue #2968). Literal **input** port names (one scalar port or one bus bit such as `cfg[3]`) excluded from timing with `set_false_path -from [get_ports <port>]`, emitted after the I/O-delay lines in every analysed corner. Use it for quasi-static configuration inputs whose paths are not real datapaths and would otherwise dominate WNS/TNS and the `worst_*_path` records. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown, ambiguous and output-only names are request errors (`constraints.false_path_from rejected: ...`). `inout` ports are allowed. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_from`. See "Timing exceptions" below. |
+| `constraints.report_path_stages` | boolean \| omitted | Additive field (issue #5783). `true` makes each `worst_setup_path` / `worst_hold_path` record also carry a `stages` block — that one path's own per-stage `{pin, cell, incr_ns, path_ns}` table (launch-to-capture order), so a failing path can be split for retiming from the committed record instead of endpoints-and-a-total. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted or `false` emits no Tcl and leaves the response byte-identical. Any non-boolean value is a request error. See "Per-stage delay breakdown" below. |
+| `constraints.max_violating_endpoints` | integer \| omitted | Additive field (issue #7418). Positive integer capping each side of the `violating_endpoints` response field — the bounded list of violating endpoints (startpoint, endpoint, slack, path group) that `setup_violation_count` / `hold_violation_count` only count, so a consumer can characterise the *rest* of the violators (shared startpoint, clock-domain class) instead of scraping the retained engine log. The engine is asked for cap+1 rows per path group so `*_truncated` needs no second query. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted emits no Tcl and leaves the response byte-identical. A boolean, float, zero or negative value is a request error. See "Response: `violating_endpoints`" below. |
+| `constraints.false_path_from` | list of strings \| omitted | Additive field (issue #2968). Literal **input** port names (one scalar port or one bus bit such as `cfg[3]`) excluded from timing with `set_false_path -from [get_ports <port>]`, emitted after the I/O-delay lines in every analysed corner. Use it for quasi-static configuration inputs whose paths are not real datapaths and would otherwise dominate WNS/TNS and the `worst_*_path` records. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown, ambiguous and output-only names are request errors (`constraints.false_path_from rejected: ...`). `inout` ports are allowed. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_from`. To cut only one edge of a port — the clock port included — use `false_path_edges` below. See "Timing exceptions" below. |
+| `constraints.false_path_edges` | array\<{port, edge}\> \| omitted | Additive field (issue #10036). List of `{"port": "<name>", "edge": "rise" \| "fall"}` entries, each cutting only the paths that **one edge** of that top-level port launches: `set_false_path -rise_from` / `-fall_from` on the checked literal port object, in request order, after the `false_path_from` cuts in every analyzed corner. Use it for a clock-as-data sampler captured by a clock whose edge coincides with one polarity of the sampled clock: the coincident sample is a functional don't-care that violates by construction, and a plain `false_path_from` on the port would also cut the real opposite-edge check. Same literal-port rules as `false_path_from` (one scalar port or bus bit, no wildcards or Tcl; unknown, ambiguous and output-only names are request errors, `constraints.false_path_edges rejected: ...`) and **the clock port is allowed** — one cut edge leaves the other timed. `edge` must be the string `rise` or `fall`; a port may appear once per edge (both edges cut equals a plain `false_path_from` on it); a repeated port+edge pair, an unknown key or a missing key is a request error (exit 1) naming the entry index. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_edges`; an older `klt` silently ignores the field (`constraints` keys are not checked), so confirm the cut through that echo. It is `from`-only: `-rise_to`/`-fall_to` exist on `multicycle_paths` (`to_edge`). |
+| `constraints.multicycle_paths` | array\<object\> \| omitted | Additive field (issue #6921). List of `{from, to, setup, hold, through?}` entries declaring a setup/hold multiplier pair on a selected set of register-to-register paths, emitted as paired `set_multicycle_path <setup> -setup` / `<hold> -hold` over the identical `-from/-through/-to` selection in every analyzed corner, after the I/O delays and before every report command. `from`/`to` name register instances or pins, `through` names pins; each is one bounded selector string over letters, digits, `_ . / [ ] * ?` (`*`/`?` wildcards, literal bus brackets, never Tcl). `setup`/`hold` are positive integers. Roles are resolved with the engine against the linked design (an instance is a register when the engine's own liberty pin data says it has a clock pin); a selector matching nothing, an unclocked register, an unknown key, a boolean/non-integer/non-positive multiplier or a malformed selector is a request error (exit 1) naming the entry index, as is a selection whose objects have no timed path between them. Each entry's response record carries the with/without measurement — see "Multicycle paths" below. **Ports and edges (issue #10036, opt-in):** per side exactly one of `from` / `from_port` (resp. `to` / `to_port`) — a `*_port` selector names top-level ports, resolved through `get_ports -quiet`; a plain `from`/`to` still resolves through `get_cells`/`get_pins` only, never a fallback to ports — plus an optional `from_edge` / `to_edge` (`"rise"` \| `"fall"`) that turns the selection's `-from`/`-to` into `-rise_from`/`-fall_from`/`-rise_to`/`-fall_to` on the applied pair *and* on the measured query. Giving both keys of a side, or neither, is a request error, as is any other edge value. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before; so is any request that uses no `*_port`/`*_edge` key. Not supported: generated clocks (#6925), case analysis and wider false-path forms (#6926), hold-only or setup-only entries, list-valued selectors, edge-qualified `through`. |
 | `constraints.wire_load_model` / `.wire_load_mode` | string \| omitted | (Issue #1825.) **Only valid in `verilog` mode** — a request error otherwise. Drives OpenSTA's own `set_wire_load_model`/`set_wire_load_mode`, the parasitics-estimate mechanism for a from-scratch netlist session that has no placement or routing to estimate from. See "From-scratch netlist input" below. |
 | `constraints.propagated_clock` | boolean \| omitted | Additive field (issue #2739). **`def` mode only.** `true` marks the request's created clock propagated (`set_propagated_clock`) in every analyzed corner, so hold/removal checks include the DEF's clock-tree insertion delay and skew (and, with a caller-supplied `spef`, its clock-net RC) — the timing a routed post-CTS design actually meets. Omitted or `false` (the default) keeps the **ideal** SDC-only clock this command has always timed — byte-for-byte the pre-#2739 behavior — so existing requests' numbers never change. Any non-boolean value is a request error; `true` together with `verilog` is a request error (a linked netlist has no placed clock tree to propagate through). Meaningful only for a **post-CTS** DEF: a pre-CTS DEF propagates through plain wires and reports ~zero insertion delay — the response's `clock_propagation` evidence block is what says what propagation actually reached (see "Propagated-clock timing" below). |
 | `constraints.power_activity` | object \| omitted | Additive field (issue #3744). `{"activity": <number >= 0>, "duty": <number in [0, 1]>}`, each key optional but at least one required. Emits `set_power_activity -global -activity <a> -duty <d>` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode), so `estimated_power_mw` reflects that switching activity instead of OpenSTA's built-in default. Omitted (the default) emits nothing — the generated script and every number are unchanged. A boolean, negative or non-finite value, `duty` outside `[0, 1]`, an empty object, an unknown key or a non-object is a request error (exit 1) raised before the engine runs. Not VCD/SAIF input; the response's `power_basis` records what was applied. |
-| `constraints.clock_uncertainty_ns` | number \| object \| omitted | Additive field (issue #4240). A number `>= 0` applies the same uncertainty to setup and hold; or `{"setup_ns": <number >= 0>, "hold_ns": <number >= 0>}`, each key optional but at least one required. Emits `set_clock_uncertainty -setup <ns> [get_clocks <clock_port>]` and/or `-hold <ns> ...` right after `create_clock` in every analyzed corner (`def` and `verilog` mode); orthogonal to `propagated_clock` (both may be set). Omitted or `null` (the default) emits nothing — the generated script and every number are unchanged. A boolean, negative or non-finite value, an empty object, an unknown key or any other type is a request error (exit 1) raised before the engine runs. Values are ns, not a fraction of the period. The response's `clock_uncertainty` records what was applied. |
-| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory. Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
+| `constraints.power_activity_pins` | list \| omitted | Additive field (issue #9590): per-pin switching activity, for a caller holding per-net toggle data (e.g. from gate-level simulation) that one global pair would collapse to a single mean. A non-empty list of `{"pins": [<pin name>, ...], "activity"?: <number >= 0>, "duty"?: <number in [0, 1]>}` entries, each with at least one of `activity`/`duty` (the same bounds as `constraints.power_activity`). Each entry emits one `set_power_activity -pins ... [-activity a] [-duty d]` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode); pins no entry names keep OpenSTA's built-in default activity. Omitted (the default) emits nothing — the generated script and every number are unchanged. **Mutually exclusive with `constraints.power_activity`**: on the pinned engine (OpenROAD 26Q3-1510) OpenSTA ignores every per-pin activity once a `-global` pair is set, whichever statement comes first, so the combination would report the global-only `estimated_power_mw` under overrides that never applied; giving both is a request error. **Pins are instance pins named `instance/PIN`, matched literally against the pin's full name** (no globs: `inv_*/Y` names no pin). A **top-level port name is not accepted** — OpenSTA's `-pins` rejects ports (`STA-0332`, even as an object), so name an instance pin on the net instead. OpenSTA only *warns* (`STA-0363`) about a name it cannot resolve and then drops the override, so `klt sta` checks every pin against the loaded design inside the engine session and fails the request (`openroad sta run failed: [ERROR KLT-POWER-PINS] … no instance pin named exactly <names>`) instead of reporting a figure that silently lacks it. A non-list, an empty list, an entry that is not an object, lacks `pins` or both numbers, has an unknown key, an empty/whitespace/control-character pin name, a pin named twice (in one entry or across entries — which entry wins would be the engine's call), or a boolean/non-finite/out-of-range number is a request error (exit 1) raised before the engine runs. Not VCD/SAIF input. `klt place-and-route` does not accept this field. |
+| `constraints.clock_transition_ns` | number or null | Ideal-clock slew in ns for the primary clock in each analyzed corner. Accepts a finite value ≥ 0. Omit or use `null` for the engine default. Incompatible with `propagated_clock: true`. |
+| `constraints.clock_uncertainty_ns` | number \| object \| null \| omitted | Additive field (issue #4240). A number `>= 0` applies the same uncertainty to setup and hold. An object must supply at least one of `setup_ns` and `hold_ns`. Each side accepts a number `>= 0` or `null`. A null or omitted side is unconstrained. A numeric zero applies 0 ns. Each numeric side emits `set_clock_uncertainty -setup <ns> [get_clocks <clock_port>]` or its `-hold` equivalent immediately after `create_clock` in every analyzed corner of both input modes. This works with `propagated_clock`. Omitting the field, passing `null`, or giving only null sides emits no clock uncertainty commands. A boolean, negative or non-finite value, an empty object, an unknown key or any other type is a request error (exit 1) raised before the engine runs. Values are in ns. The response’s `clock_uncertainty` records what was applied. |
+| `constraints.timing_derate` | object \| omitted | Additive field (issue #7014). The `set_timing_derate -early/-late` equivalent: `{"early": <number > 0>, "late": <number > 0>}`, each key optional but at least one required; dimensionless factors, `1.0` neutral. Emits one global `set_timing_derate -early <factor>` and/or `set_timing_derate -late <factor>` (no object list, every clock) in every analyzed corner of both `def` and `verilog` mode, before any timing is reported; an omitted side emits nothing. Omitted or `null` (the default) emits nothing — the generated script is byte-for-byte unchanged. An empty object, an unknown key, a non-object value, or a factor that is zero, negative, boolean, a string, `null`, non-finite or too large for a float is a request error (exit 1) naming the offending field, raised before the engine runs. Per-object, per-corner and per-clock derates are not supported. The response's `timing_derate` records what was applied. |
+| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
+| `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 
@@ -189,6 +215,10 @@ A request naming both, or neither, is a request error.
     "unclocked_registers": { "status": "ok", "count": 0, "sample": [], "truncated": false, "reason": null },
     "sample_limit": 20
   },
+  "liberty_warnings": {
+    "count": 0, "by_code": { "STA-1253": 0, "STA-1311": 0 },
+    "sample": [], "sample_limit": 5, "truncated": false
+  },
   "fmax_mhz": 512.3456,
   "setup_violation_count": 3,
   "hold_violation_count": 0,
@@ -201,6 +231,19 @@ A request naming both, or neither, is a request error.
     "status": "ok", "check_type": "hold", "engine_check_role": "hold",
     "startpoint": "_398_/CLK", "endpoint": "_405_/D", "slack_ns": 0.03812,
     "consistent_with_aggregate": true, "reason": null
+  },
+  "worst_paths_by_group": {
+    "status": "ok", "reason": null,
+    "setup": [
+      { "check_type": "setup", "engine_check_role": "setup",
+        "startpoint": "req_val", "endpoint": "_412_/D", "slack_ns": -0.15321 },
+      { "check_type": "recovery", "engine_check_role": "recovery",
+        "startpoint": "rst_n", "endpoint": "_377_/RESET_B", "slack_ns": 1.42108 }
+    ],
+    "hold": [
+      { "check_type": "hold", "engine_check_role": "hold",
+        "startpoint": "_398_/CLK", "endpoint": "_405_/D", "slack_ns": 0.03812 }
+    ]
   },
   "clock_skew_ns": 0.0421,
   "estimated_power_mw": 11.6,
@@ -227,6 +270,10 @@ never an absolute host path:
 - `{"path": null, "scope": "external"}` — the input lives outside any
   repository. The location is deliberately withheld (no false portable
   claim); `provenance.input.content_hash` still pins *which* bytes ran.
+- `{"path": "artifact:<key>", "scope": "repo"}` — the request named the input
+  by `artifact:` URI (issue #10185). `path` is that URI verbatim, never the
+  scratch file it was fetched to — see
+  [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
 - `null` — this request does not use that input: `def_path` in `verilog`
   mode, `verilog_path` in `def` mode, `spef_path` when `request.spef` was
   not given. (Not `scope: "absent"`: `null` is the schema-1 "not
@@ -236,7 +283,8 @@ never an absolute host path:
 Only the persisted response changes: OpenSTA is still handed the resolved
 absolute local paths (`read_def`/`read_verilog`/`read_spef` in the generated
 `.klt/sta/*.tcl`), and the request's `def`/`verilog`/`spef` fields are still
-resolved relative to the request file's own directory.
+resolved relative to the request file's own directory. For an `artifact:`
+input the local path is the fetched copy.
 
 **Migration from schema 1.** A schema-1 response (`klt sta` before issue
 #2879) carries these three fields as plain absolute-path strings. Consumers
@@ -265,35 +313,145 @@ bump. Reports without the field still verify, and `--check` treats
 | `schema_version` | integer | Per-command version, per `docs/json-contract.md`. Versioned independently of `klt place-and-route`'s own `schema_version` (each command owns its own). |
 | `engine` / `engine_version` | string | Always `"openroad"`, plus the resolved OpenROAD build string (`openroad -version`'s own token). `engine_version` is `null` if unresolvable. |
 | `hdl_toplevel` | string \| null | Echo of the request; `null` when omitted. |
-| `status` | string | Always `"ok"` — like `klt place-and-route`, this command has no pass/fail concept of its own; a failed run never emits this envelope. |
+| `status` | string | Always `"ok"` — this command has no pass/fail concept of its own; a failed run never emits this envelope. `klt signoff` grades a cited envelope carrying any other `status` `unmet` ([`signoff.md`](signoff.md)). |
 | `def_path` | object \| null | `{path, scope}` identity of the analysed DEF (issue #2879; a plain absolute string in schema 1) — see "Path field shape" above; `null` in `verilog` mode (issue #1825). |
 | `verilog_path` | object \| null | Additive field (issue #1825). `{path, scope}` identity of the analysed netlist (issue #2879; a plain absolute string in schema 1); `null` unless `request.verilog` was given — the mutually-exclusive counterpart to `def_path`. |
 | `geometry_source` | string | Additive field (issue #1826), extended by issue #1825. Echo of `request.geometry_source` in `def` mode — always present (never `null`); `"routed"` when the request omitted it, matching this command's pre-#1826 behaviour byte-for-byte. Forced to `"netlist_estimate"` whenever `request.verilog` was given, regardless of what (if anything) the request supplied. See "Pre-route DEFs" and "From-scratch netlist input" below. |
-| `wire_load_model` / `wire_load_mode` | string \| null | Additive fields (issue #1825). Echo of `request.constraints.wire_load_model`/`.wire_load_mode` — the parasitics-estimate knob actually used, for provenance. Always `null`/`null` on a `def`-mode response (that mode's parasitics never come from a liberty wire-load model); on a `verilog`-mode response, `null`/`null` means no `set_wire_load*` command was issued at all (the resolved liberty's own default wire load, if any, was left in effect). See "From-scratch netlist input" below. |
-| `clock_targets` | object | Additive field (issue #4241). Always present: `{clocks, clock_groups}` — `clocks` echoes every clock applied (`[{port, period_ns}]`, primary first; one entry for the single-clock shorthand) and `clock_groups` the asynchronous groups (`[]` when none). |
+| `wire_load_model` / `wire_load_mode` | string \| null | Echo the corresponding request constraints. An omitted setting has a null echo. DEF reports retain null for both. |
+| `wire_load` | object | Effective wire-load model and mode for a Verilog session. Each value has its own source. Multi-corner runs record this object inside each `corners[]` entry. |
+| `clock_targets` | object | Additive field (issue #4241). Always present: `{clocks, clock_groups}` — `clocks` echoes every clock applied (`[{port, period_ns}]`, primary first; one entry for the single-clock shorthand) and `clock_groups` the asynchronous groups (`[]` when none). When any `period_ns` is a per-corner map (issue #5240), the top-level echo keeps the map form and each `corners[]` entry gains its own `clock_targets` with the periods resolved for that corner; scalar requests emit neither change. |
 | `clock_mode` | string | Additive field (issue #2739). Exactly `"ideal"` or `"propagated"` — which clock mode **every analyzed corner** was timed with. `"ideal"` (the default) is the pre-#2739 behavior; `"propagated"` when the request set `constraints.propagated_clock: true`. Present on both response shapes (hoisted to the top level on a `corners` response) and identical across every per-corner session. **Never infer it from `clock_skew_ns`** — that is a measured skew metric the clock tree carries under ideal timing too. See "Propagated-clock timing" below. |
 | `clock_propagation` | object \| null | Additive field (issue #2739). `null` unless the request asked for propagated-clock timing. On a `corners` response the field is not hoisted — one block per `corners[]` entry instead (the latencies it reports *do* vary per corner). See "Propagated-clock timing" below for the field shapes. |
 | `spef_path` | object \| null | `{path, scope}` identity of the caller-supplied SPEF (issue #2879; a plain absolute string in schema 1); `null` unless a string `request.spef` was given (never given together with `request.verilog`); also `null` in map form, where each `corners[]` entry carries its own. |
+| `spef_content_hash` | string | SHA-256 of the input SPEF bytes, prefixed with `sha256:`. A scalar SPEF has one top-level digest, including when several Liberty corners share it. A map puts the corresponding digest in each `corners[]` entry. Runs without a SPEF omit the field. STA resolves SPEF symlinks before hashing and rejects a run if the bytes of a resolved file change during analysis (the digest is re-checked at engine exit); a metadata-only change that leaves the bytes identical, such as `touch`, `chmod` or a byte-identical rewrite, does not fail the run. |
 | `macros` | array\<object\> | **Always present** (issue #2635). Echo of `request.macros`, resolved to absolute paths (`cell`, `lef`, `lib` per corner, `gds`, `verilog_blackbox`) — the same shape `klt synthesize`'s own `macros` response field carries. `[]` when the request declared none. On a `pdk.corners` (list) response this is hoisted to the top level like every other field that cannot vary per corner — see "Multi-corner characterization" below. |
 | `worst_slack_ns` / `total_negative_slack_ns` | number \| null | Setup WNS/TNS from `report_worst_slack_metric -setup`/`report_tns_metric -setup`. Negative values are expected, not an error. A design with **no constrained path at all** reports OpenSTA's own unconstrained sentinel (`1e+39`/`0`) here rather than a real number — check `timing_status` below before treating this as a measurement. |
-| `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). |
+| `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). `klt signoff` accepts `null` as unmeasured by default; its opt-in `require_measured_hold_slack` evidence key grades a cited envelope `unmet` on it ([`signoff.md`](signoff.md)). |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the four slack fields above are measurements at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever either setup or hold WNS carries the sentinel; `null` when the run reported no slack metric at all. **Require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so a `worst_slack_ns >= 0` gate otherwise reports "timing closed" on a design that was never timed. The slack fields themselves are unchanged and still report exactly what OpenSTA reported — this field is additive and retypes nothing. Computed identically to `klt place-and-route`'s field of the same name, so the two commands' responses can be correlated directly. See "I/O timing constraints" below. |
 | `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained and every register is clocked in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints or unclocked registers. `{status, unconstrained_endpoints, unclocked_registers, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. See "Constraint completeness" below. |
-| `fmax_mhz` | number \| null | `report_fmax_metric`'s own `1/(T-WNS)` extrapolation — see "What this is not" above for the not-yet-bisected caveat. |
+| `liberty_warnings` | object | Additive field (issue #7411), present on every response and every `corners[]` entry. The OpenSTA Liberty-reader warnings that **discarded a timing model**: `STA-1253` (a timing table names a `lu_table_template` the library does not define) and `STA-1311` (the timing group left with no table models). The group is dropped, so the arc has no delay model and the reported slacks may omit the paths it would have launched — for a sequential cell's CLK-to-Q group, typically every register-launched path. `{count, by_code, sample, sample_limit, truncated}`; `by_code` always carries both keys (zeroed on a clean deck, `count: 0`), and `sample` holds up to 5 verbatim warning lines with the deck quoted by its report identity, never an absolute host path. A warning, not a refusal — `status`/`timing_status`/exit codes are unchanged. See "Liberty model warnings" below. |
+| `fmax_mhz` | number \| null | OpenROAD's `timing__fmax` in Hz, converted to MHz and rounded to four decimals. For each clock, OpenSTA takes the largest `period − path slack` among eligible same-clock, same-edge, single-cycle setup-side paths, including port paths. OpenROAD reports the highest reciprocal across clocks with a usable period. If none qualify, it tries an unconstrained combinational delay estimate. An absent metric yields null. |
 | `setup_violation_count` / `hold_violation_count` | integer | Number of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group — not every enumerated timing path), counted over the **same timing-check families** the WNS/TNS fields above measure: setup side = data setup (`-max_delay`, incl. output-delay checks) + asynchronous **recovery** + inferred **clock-gating setup**; hold side = data hold (`-min_delay`) + asynchronous **removal** + inferred **clock-gating hold** (issue #2741). See "Violation counts: check families" below. |
 | `worst_setup_path` / `worst_hold_path` | object | Additive fields (issue #2740), present on every response and every `corners[]` entry. Identity of the worst setup-side / hold-side path end in this session: `{status, check_type, engine_check_role, startpoint, endpoint, slack_ns, consistent_with_aggregate, reason}`. `check_type` is one of `setup`, `hold`, `recovery`, `removal`, `clock_gating_setup`, `clock_gating_hold`, `output_setup`, `output_hold`, `latch_setup`, `latch_hold`, or `unknown`, so async recovery/removal is never reported as data setup/hold. `status` is `"ok"`, `"no_paths"`, `"unavailable"` or `"inconsistent"`. Identity fields are `null` unless a path was found. See "Per-port I/O delays and worst-path identity" below. |
+| `worst_*_path.stages` | object \| omitted | Additive field (issue #5783), present inside each `worst_setup_path` / `worst_hold_path` record only when `constraints.report_path_stages` is `true` — on the single-corner response and on every `corners[]` entry. `{status, reason, stages}`: that record's own path resolved to a per-stage `{pin, cell, incr_ns, path_ns}` list, or `stages: null` with a stated `reason` when the breakdown is not available. Never fabricated. See "Per-stage delay breakdown" below. |
+| `worst_paths_by_group` | object | Additive field (issue #5424), present on the single-corner response and on every `corners[]` entry. Every per-path-group worst path the session found, unreduced: `{status, reason, setup, hold}`, each side a list of `{check_type, engine_check_role, startpoint, endpoint, slack_ns}` sorted worst-slack-first (engine order kept on ties). `status` is `"ok"` (a side with no constrained path is an empty list) or `"unavailable"` with both lists empty and the same `reason` the `worst_*_path` records carry. This is where a **data-setup** WNS is read when an asynchronous recovery check determines `worst_slack_ns`. See "Response: `worst_paths_by_group`" below. |
+| `violating_endpoints` | object \| omitted | Additive field (issue #7418), present only when `constraints.max_violating_endpoints` is given — on the single-corner response and on every `corners[]` entry. The bounded list of violating endpoints per side: `{status, reason, setup, hold, setup_truncated, hold_truncated}`, each side at most N rows of `{check_type, engine_check_role, startpoint, endpoint, slack_ns, path_group}` worst-slack-first, unique per endpoint per path group — the same population the violation counts measure, so untruncated the list length equals `setup_violation_count` / `hold_violation_count` (a disagreement is `status: "inconsistent"` with a `reason`, never a silently short list). `*_truncated` is `true` iff more violating endpoints exist than were listed. See "Response: `violating_endpoints`" below. |
 | `port_paths` | object \| omitted | Additive field (issue #3042), present only when `constraints.report_ports` is given — on the single-corner response and on every `corners[]` entry. `{"<port>": {"direction", "setup", "hold"}}` in request order; `setup`/`hold` are path records of the `worst_*_path` shape. See "Per-port path queries" below. |
+| `instance_paths` | object \| omitted | Additive field (issue #5754), present only when `constraints.report_instances` is given — on the single-corner response and on every `corners[]` entry. `{"<instance>": {"into": {"setup", "hold"}, "out_of": {"setup", "hold"}}}` in request order; the four records per instance are path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). `into` is the worst path arriving at the instance's input pins; `out_of` is the worst path launching from its output pins. Output size is bounded by `entries × 4` records, never by design size or the instance's pin count. See "Per-instance path queries" below. |
 | `false_path_from` | array \| omitted | Additive field (issue #2968), present only when `constraints.false_path_from` is given: the exclusion list that was applied, in request order. On a multi-corner response it is hoisted to the top level (it is the same for every corner), not repeated in `corners[]`. |
+| `false_path_edges` | array \| omitted | Additive field (issue #10036), present only when `constraints.false_path_edges` is given: the edge cuts that were applied, `[{port, edge}]` in request order, hoisted like `false_path_from`. |
+| `multicycle_engine_sessions` | integer, omitted without exceptions | Number of OpenROAD timing sessions used for this corner's multicycle analysis. A single-corner report carries it beside `multicycle_paths`; multi-corner reports carry it on each `corners[]` entry. |
+| `multicycle_paths` | array \| omitted | Additive field (issue #6921), present only when non-empty `constraints.multicycle_paths` was given — per `corners[]` entry on a multi-corner response (each corner's own sessions measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, setup, hold, matched_endpoints, setup_slack_ns: {with, without}, hold_slack_ns: {with, without}}`. A port- or edge-qualified entry (issue #10036) echoes its own spelling instead — `from_port` in place of `from`, `to_port` in place of `to`, and `from_edge`/`to_edge` beside the selector they qualify — and is measured on that edge-qualified selection; an unqualified entry's record is unchanged. Slacks are ns, worst of the **selected paths** only, `with` = all entries applied, `without` = one extra session with this entry omitted and every other entry kept (the unambiguous baseline); in a `def` session that reads a SPEF both are measured after `read_spef`, with its parasitics (issue #10097). `matched_endpoints` counts the distinct endpoint pins the with-run timed. An unmeasurable side is `null` plus a `reason` key — never the global WNS and never `0`. See "Multicycle paths" below. |
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
-| `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — or `"global"`), `activity` / `duty` (the requested numbers, `null` when not given — never a guessed engine default), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). |
-| `clock_uncertainty` | object | Additive field (issue #4240), always present (hoisted to the top level on a `corners` response). `{"applied": false}` when `constraints.clock_uncertainty_ns` was omitted; otherwise `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>}` — a side the request did not give is `null` (unconstrained), never copied from the other. Check it before comparing slack against a spec that assumes clock uncertainty. |
+| `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, or `"pins"` when `constraints.power_activity_pins` was given, issue #9590), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. |
+| `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
+| `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>}`. An omitted or null side is unconstrained and appears as `null`. Check it before comparing slack against a spec that assumes clock uncertainty. |
+| `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
-| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
-| `electrical_checks` | object \| null | Additive field (issue #3005). **`def` mode only** (`null` with `verilog`). Max-transition and max-capacitance checks from the same OpenSTA session as the timing numbers, so with a `spef` they are against the extracted parasitics. Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
+| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
+| `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
+| `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
 
+## Inputs from the artifact store (`artifact:` URIs, issue #10185)
+
+A repository that keeps large derived evidence out of git commits a
+[`klt artifact`](artifact.md) manifest and leaves the bytes in the store. A
+request there cannot name such an input by path: the only path it could give
+is wherever someone staged the file by hand. So `def`, `verilog` and `spef`
+— the string form, and each `min`/`nom`/`max` value of the object form — also
+accept the `uri` of a manifest entry, verbatim, and `klt sta` fetches and
+verifies the object before the run:
+
+```sh
+klt artifact put build/gcd_route.spef --manifest evidence/artifacts.json
+# -> the entry's "uri": "artifact:evidence/<owner>__<repo>/9f/9f86d081…"
+git add evidence/artifacts.json     # the manifest is committed, the SPEF is not
+```
+
+```json
+{
+  "def": "gcd.def",
+  "pdk": { "cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80" },
+  "constraints": { "clock_port": "clk", "clock_period_ns": 1.1 },
+  "spef": "artifact:evidence/<owner>__<repo>/9f/9f86d081…"
+}
+```
+
+That request now runs as committed, on any host that can reach the broker.
+There is no flag and no new request field; a map-form `spef` may mix URIs
+and paths.
+
+- **A value that starts with `artifact:` is a URI and nothing else.** It is
+  never also tried as a file name, however it fails. A file whose own name
+  starts with `artifact:` is still reachable as `./artifact:…` or by an
+  absolute path.
+- **Fetched through the broker, verified before the engine starts.** The
+  broker is `$KLT_ARTIFACT_BROKER` ([`artifact.md`](artifact.md#configuration));
+  there is no credential. The fetch is the one
+  `klt artifact get "artifact:<key>"` makes: the digest comes from the URI's
+  key, and the local copy is written only once its recomputed sha256 matches
+  that digest and the key the broker answers. No manifest is read, so the
+  object's size is not checked, and the object's repo comes from the key as
+  described under [`get`](artifact.md#get). A request with no `artifact:`
+  value never consults the broker and does not need the variable.
+- **The copy lives in the scratch directory**, at
+  `.klt/sta/artifact-inputs/<sha256>.def`, `.v` or `.spef` next to the
+  request file (`.klt/` is the directory the generated Tcl and metrics
+  already go to). It is kept, because the kept `.klt/sta/*.tcl` name their
+  inputs by absolute path; it is fetched and verified again on every run,
+  never reused from an earlier one; and the bytes reach the engine exactly as
+  stored. One object named by several fields is fetched once per run.
+- **A stored `def` or `verilog` names the generated files by its digest.**
+  Script and SDF names derive from the geometry file's stem, which for a
+  fetched copy is the sha256: `sta_<sha256>.tcl`,
+  `<sha256>.<corner>.sdf`. The names are the same on every run and every
+  host.
+- **The report identifies the input by its URI.** `def_path`, `verilog_path`
+  and `spef_path` (each `corners[].spef_path` in the object form) are
+  `{"path": "artifact:<key>", "scope": "repo"}`, and `--format text` prints
+  the URI. The scratch path never appears: an engine warning or error that
+  quotes the copy is rewritten to the URI, as a repo path is. This is the
+  shape [`klt signoff --artifact-manifest`](signoff.md#citing-stored-evidence---artifact-manifest)
+  resolves in a cited envelope's input path, so a `klt sta` report produced
+  this way can have its input re-hashed from the store.
+- **Hashes are of the bytes the engine read**, as for a path:
+  `provenance.input.content_hash` and `spef_content_hash` are `sha256:`
+  followed by the digest in the URI's key.
+
+**Failure.** If verified bytes cannot be obtained the run exits `1` with the
+standard error envelope and OpenROAD is not started. `error.message` names the
+request field and the artifact client's error code:
+
+```text
+request.spef.max: cannot use artifact:evidence/<owner>__<repo>/9f/9f86d081… (hash_mismatch): refusing to write 9f86d081…: fetched bytes fail hash mismatch (got sha256 …, … bytes)
+```
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_manifest` | The value is not `artifact:<key>` with a key ending in a 64-digit lowercase hex sha256 (a bare `artifact:` included). Refused as a request error, before the broker is asked and before anything is written. |
+| `broker_unconfigured` | `$KLT_ARTIFACT_BROKER` is not set. (`klt sta` has no `--broker` flag; set the variable.) |
+| `broker_unreachable` / `broker_rate_limited` | The broker could not be reached, or kept answering HTTP 429 past the client's retries. |
+| `broker_refused` | The broker refused the fetch; its own error and message follow, e.g. `not_found` for a key the store does not hold. |
+| `hash_mismatch` / `key_mismatch` | The fetched bytes do not hash to the digest in the key, or the broker answered a different key. Nothing is written. |
+| `transfer_failed` | The download from the store failed. |
+
+**`--check`.** Both modes resolve a stored input the same way, so both need
+the broker. `--check` alone fetches each object into a temporary directory,
+hashes it and removes the directory again; `--check --rerun` is a run, and
+keeps its copies in the scratch directory.
+
+**Not covered.** Only these three fields take a URI: `macros[]`
+(`lef`/`lib`/…) and `sdc_check` are paths. A request cannot select an entry by
+manifest and name — the URI already pins the bytes by digest.
+
 ## Hard macros (`request.macros`)
+
+An ordinary macro requires `lef`. The synthesis-only `verilog_blackbox`
+shortcut (issue #5612) does not supply STA with a physical abstract.
+In Verilog mode, STA accepts a `macros[]` entry containing only `cell` to
+declare an untimed black box. DEF mode requires a LEF abstract.
 
 Issue #2635 adds an optional `macros` array — the same shared shape `klt
 synthesize` and `klt place-and-route` accept, documented once in
@@ -305,6 +463,20 @@ DEF's `COMPONENTS` records (or a netlist's instances) against the already-
 loaded masters. This command's own error message appends a hint naming the
 `request.macros` entry that would fix an `ORD-2013` failure, rather than
 leaving a caller to search the OpenROAD source for what a LEF master is.
+
+The optional `cell` names the netlist module (or DEF component master).
+For example, `{"lef": "X.lef", "cell": "Y"}` binds the vendor's `MACRO X`
+to `Y`. STA reads a derived LEF from the run directory with the opening
+and closing master names changed to `Y`. The vendor file, `FOREIGN`, and
+pin names are preserved. Omitting `cell`, giving an explicit
+`"cell": null` — the same as omitting it, in all three verbs that take
+`macros` — or specifying `"cell": "X"` reads the source LEF directly. A
+supplied Liberty must declare the cell under its netlist name.
+
+`macros[].lef` in the report identifies the source. For each derived LEF,
+`provenance.derived_macro_lefs[]` records `lef_master`, `cell`, the `filename`
+in the STA run directory, and a `sha256:`-prefixed `content_hash`. Its
+`{path, scope}` locates the file relative to the request’s repository.
 
 Each entry's optional `lib` (alias `liberty`) — a per-corner liberty map,
 exactly as `klt synthesize` takes it — is `read_liberty`'d alongside the
@@ -318,6 +490,40 @@ analysed** (and no `"default"` key) is a request error naming the macro,
 the corner, and the keys that are available — never a silent fallback to
 another corner's timing, which matters most in a `pdk.corners` sweep, where
 one corner's macro liberty is the wrong answer for the next.
+
+### Untimed black boxes: a macro with no LEF (issue #5707)
+
+In `verilog` mode an entry may carry **only `cell`** — neither `lef` nor
+`lib` — to declare that master an explicit, untimed black box:
+
+```json
+"macros": [{"cell": "vendor_ip_stub"}]
+```
+
+Without it, a netlist instantiating a cell with no physical view fails at
+`link_design` with `ORD-2013`. With it, this command writes a pin-less stub
+`MACRO` LEF into the run directory and reads it with the other macro LEFs, so
+the design links and the instance is carried as an untimed cell (OpenROAD
+logs `STA-0201`/`ORD-2011` warnings for it; verified against OpenROAD 26Q3).
+**Reported slack, `fmax_mhz` and `estimated_power_mw` exclude the black-boxed
+cells' delay and power** — they are numbers for the rest of the design only.
+Nets on the black box's pins are not connected to anything in the engine, so
+a timing path that starts or ends at the black box is absent from the report
+entirely — the reported worst slack is the worst over paths that never touch
+the black box, not a worst slack with only the macro's own arcs omitted — and
+a cell whose net's only sink was the black box loses that pin capacitance, so
+its own delay is optimistic.
+
+The declaration is opt-in on purpose: a forgotten LEF on an ordinary entry is
+still a loud request error (and the `ORD-2013` hint now names this form).
+Rejected with a request error naming the field: a LEF-less entry in `def` mode
+(a DEF carries placed geometry), and a LEF-less entry that also gives `lib`,
+`gds` or `verilog_blackbox` (supply the `lef` to use those).
+
+The response lists every black-boxed cell in `blackboxed_cells`
+(`[{"cell": "<name>"}]` in request order; always present, `[]` when none;
+hoisted to the top level on a `pdk.corners` response). Such an entry echoes in
+`macros[]` with `lef: null`.
 
 `gds`/`verilog_blackbox` are accepted (for shape-compatibility with the
 other two verbs) but unused by this command — it reads physical/timing
@@ -342,15 +548,22 @@ consume the same declaration.
     "worst_pin": "u1/Y"
   },
   "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
-    "violation_count": 0, "net_count": 0, "worst_excess": null, "worst_pin": null }
+    "violation_count": 0, "net_count": 0, "worst_excess": null, "worst_pin": null },
+  "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 2, "worst_slack_ns": -0.07557, "worst_pin": "ff1/CLK" },
+  "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
 }
 ```
 
 - `parasitics_source` — `"spef"` when the request gave a `spef`, `"none"`
-  otherwise (LEF/DEF-only parasitics: never read those numbers as
-  extracted-route numbers).
+  otherwise: LEF/DEF-only parasitics, or a `verilog` session's wire-load
+  estimate (issue #9740). Never read `"none"` numbers as extracted-route
+  numbers.
 - `coverage` — `"checked"` (the report ran; `violation_count: 0` is a real
-  zero), `"unsupported"` (the OpenSTA build rejected the report command), or
+  zero), `"unsupported"` (OpenSTA rejected the report command, or a marked
+  violator row of that class could not be parsed — see "Unreadable rows"
+  below), or
   `"not_run"` (the session never reached the check). Counts, `net_count`,
   `worst_excess` and `worst_pin` are `null` unless `coverage` is `"checked"`
   — an absent check can never be read as zero violations.
@@ -360,6 +573,86 @@ consume the same declaration.
 - `violation_count` — violating pins; `net_count` — distinct nets those pins
   sit on. `worst_excess` is `value - limit` (positive) of the worst violator,
   in `unit` (`ns` for transition, `pF` for capacitance); `worst_pin` is where.
+
+- `min_pulse_width` / `min_period` (issue #5241) — slack-reported rather than
+  excess-reported: they carry `worst_slack_ns` (negative for a violator; the
+  smallest slack across violators) instead of `worst_excess`/`net_count`.
+  Limits come from the liberty (`limit_source: "liberty"`); a liberty with no
+  such limits is `checked` with `violation_count: 0` (sky130 declares
+  pulse-width limits but no `min_period`). If the report prints violator
+  rows `klt sta` cannot parse into a pin and slack, the class is
+  `"unsupported"` rather than a guessed count. `worst_pin` omits the
+  `(low)`/`(high)` edge qualifier OpenSTA prints. `coverage`'s null rules
+  apply: counts, slack and pin are `null` unless `"checked"`.
+
+- **Unreadable rows (issue #9589).** When a class is `"unsupported"` because
+  some `(VIOLATED)` rows could not be parsed (not because OpenSTA rejected the
+  command, or the session ended before the report closed), it additionally
+  carries three members, on all four classes:
+
+  | Member | Meaning |
+  | --- | --- |
+  | `readable_violation_count` | rows that parsed. A floor on the violators, **not** a count: the table was incomplete |
+  | `unparsed_row_count` | rows that did not parse |
+  | `unparsed_sample` | the first (at most 5) unparsed rows in report order, each stripped and truncated to 200 characters |
+
+  `coverage` stays `"unsupported"` and the counts, `worst_excess` /
+  `worst_slack_ns` and `worst_pin` stay `null`: a partial table never reads as
+  `"checked"`, and the readable rows are never reported as the count. The
+  members are absent from every other state (`checked`, `not_run`, a rejected
+  command), so a reader can tell "the report failed to parse" from "no
+  violators" without the retained `engine_log`. Additive; no `schema_version`
+  bump.
+
+  The engine session prints each captured table one line at a time. On
+  OpenROAD `26Q3-1510-g6cb3f2b704`, a single `puts` of a multi-thousand-row
+  table spliced bytes between neighbouring rows (102 of 18 000 rows on a
+  3 000-violator set, with the same rows clean from `sta::redirect_string`
+  itself and from line-at-a-time output), which dropped the whole class on
+  large designs.
+
+- **Damaged maximum-limit rows (issue #10054).** `max_transition` and
+  `max_capacitance` read a violator row as exactly five whitespace-separated
+  columns — `<pin> <limit> <value> <slack> (VIOLATED)` — with a pin that is
+  one token (OpenSTA prints bus bits unescaped, as `u0/Y[3]`) and three
+  decimal or scientific numbers. Any other row is unreadable: a duplicated
+  column (`u_x/_09491_/DE 1.50000 2.47396 -0.97396 -0.97396 (VIOLATED)`), a
+  spliced pin fragment, a number with two decimal points, a torn or repeated
+  `(VIOLATED)`. Such a row used to be accepted with the surplus columns inside
+  `worst_pin`, so a torn table could read as `"checked"` with a false pin.
+  When one of these two classes is `"unsupported"` because of unreadable rows,
+  it carries the three members above **and** three partial observations, on
+  the maximum-limit classes only:
+
+  | Member | Meaning |
+  | --- | --- |
+  | `observed_marked_row_count` | marked data rows seen: `readable_violation_count + unparsed_row_count`, one per line carrying `(VIOLATED)`; the `KLT_ELECTRICAL_NET` rows are excluded. **Not** a count of violating pins — a damaged line may hold duplicated or spliced fragments, so the true number can be above or below it |
+  | `readable_worst_excess` | `value - limit` of the worst **readable** row, in `unit`; `null` when no row is readable |
+  | `readable_worst_pin` | the pin of that row; `null` when no row is readable |
+
+  They are observations of a damaged table, not a verdict: the readable worst
+  is not necessarily the design's worst violator, which may sit in a row that
+  did not parse. `coverage`, `violation_count`, `net_count`, `worst_excess`
+  and `worst_pin` stay exactly as for any unreadable class, and the members
+  are absent from every other state. For unreadable rows, the two minimum-limit
+  classes report only `readable_violation_count`, `unparsed_row_count`, and
+  `unparsed_sample` as diagnostics. These additions preserve `schema_version`.
+
+**Verilog netlists (issue #9740).** A `verilog` request runs the same four
+checks in the same session as its slack numbers, so a driver that exceeds
+its Liberty `max_capacitance` is reported here instead of only as an
+implausible slack. With no placement or routing there is no wire RC to
+extract or estimate: the load behind the `max_capacitance` and
+`max_transition` numbers is the pin capacitance of each net plus whatever
+the session's wire-load model adds. `constraints.wire_load_model` selects
+that model and the `wire_load` block records which one is in effect (see
+"From-scratch netlist input"); with both settings omitted the pinned build
+adds no wire capacitance. `parasitics_source` stays `"none"` for every
+`verilog` run. OpenSTA leaves
+the pins in the fanout of an ideal clock out of the max-transition and
+max-capacitance counts, and `verilog` mode is always ideal-clock, so a
+driver the clock feeds directly (a gated or inverted clock net) never
+appears in them.
 
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`
@@ -465,6 +758,10 @@ has 20 pins.
 If one check finds a gap and the other is unavailable, the status is still
 `"incomplete"`.
 
+`klt signoff`'s opt-in `require_complete_constraints` evidence key grades a
+cited `sta` envelope `unmet` unless every corner's `status` is `"complete"`
+([`signoff.md`](signoff.md)).
+
 **Combinational-only designs.** A design with no registers reports
 `unclocked_registers.count: 0`. This zero comes from a query that ran, so it
 is not unknown. Its outputs are ordinary endpoints. With
@@ -473,25 +770,112 @@ request clock, and the block is `"complete"`. Without those delays the outputs
 are unconstrained, so the block is `"incomplete"` and `timing_status` is
 `"unconstrained"`.
 
-**Timing exceptions.** The only exception a `klt sta` request can express is
-`constraints.false_path_from` (issue #2968): a list of input ports whose
-outgoing paths are excluded with `set_false_path -from`, for example
-`"false_path_from": ["cfg_mode", "cfg[3]"]`. Everything below applies to those
-exclusions. The pinned engine behaves as follows, from captured sessions with
-`set_false_path` added to the generated script:
+### Timing exceptions
 
-- An endpoint that has a constraint keeps it under a false path. For example,
-  an output with an output delay is still not counted as unconstrained, even
-  when `find_timing_paths -to` it returns no path. An intentionally excepted
-  endpoint is not a constraint gap.
-- A false path does not remove an endpoint that never had a constraint. The
-  endpoint stays in the list.
+For register-to-register setup and hold exceptions, see [Multicycle paths](#multicycle-paths-constraintsmulticycle_paths-issue-6921).
 
-`complete` therefore means "no endpoint or register lacks a constraint". It
-does not mean "every endpoint is timed with no exceptions". An excluded port
-is not a constraint gap, and excluding it does not constrain anything it did
-not already constrain; check the echoed `false_path_from` to see which
-startpoints were removed from the slack numbers.
+The request accepts `constraints.false_path_from` for input-port exclusions. For example,
+`"false_path_from": ["cfg_mode", "cfg[3]"]` excludes paths starting at the
+scalar input `cfg_mode` or bit 3 of `cfg`, to **every** destination. Each name
+must identify one literal input or bidirectional port. The primary clock port
+and duplicate names are errors. Each corner applies `set_false_path -from`
+after the I/O delays. Omitting the list or passing `[]` emits no cut. The
+top-level `false_path_from` echo identifies the selected startpoints. To check
+whether a cut removed a timed path, compare the same path query with and
+without the cut in the same corner.
+
+Read `constraint_completeness` separately in each corner. In the captured
+engine sessions, a path query to the delayed output `y` found one path before
+the cut and zero afterward. The output retained its delay and stayed off the
+unconstrained list. In the control without I/O delays, both `y` and
+`ff_unclk/D` remained in `unconstrained_endpoints` after a cut. Review the
+counts and pin samples for both `unconstrained_endpoints` and
+`unclocked_registers` to find gaps, even when the reported slack is finite.
+
+#### One edge of a port (`false_path_edges`, issue #10036)
+
+A plain cut removes **both** edges of the port. That is wrong for a
+clock-as-data sampler: a port that is a clock and also drives register data
+pins, captured by a second clock whose edge coincides with one polarity of
+the sampled clock. The coincident sample is a functional don't-care of the
+design, but its data transition lands in the capture window by construction,
+so STA reports a setup or hold violation on it at every corner -- while the
+opposite-edge sample is a real check that must stay timed.
+`constraints.false_path_edges` cuts one edge only:
+
+```json
+"constraints": {
+  "false_path_edges": [{"port": "clk_in", "edge": "fall"}]
+}
+```
+
+emits `set_false_path -fall_from [dict get $klt_ports_by_name clk_in]` after the `false_path_from`
+cuts, so the paths `clk_in` launches on its falling edge are excluded and
+`find_timing_paths -rise_from [get_ports clk_in]` still returns the
+rising-edge checks. Swap the edge for the opposite coincidence. Unlike
+`false_path_from`, this form **may name the primary clock port**: cutting
+one edge of the clock leaves the other edge's launch and every register
+clocked by it timed. Both edges of one port may be listed (one entry each);
+that equals a plain `false_path_from` on the port, which remains the shorter
+spelling and still refuses the clock port. Existence and direction (input or
+`inout`) are verified in-session like `false_path_from`, with
+`constraints.false_path_edges rejected: ...` naming the port. The top-level
+`false_path_edges` echo lists the applied cuts. The shipped regression is a
+sampler whose coincident pair violates hold once the capture clock's hold
+uncertainty is applied (`clock_uncertainty_ns`): the edge cut clears the
+violation and the opposite-edge setup and hold records keep their uncut
+slack.
+
+To retime such a pair instead of cutting it, qualify a `multicycle_paths`
+entry by edge: `{"from_port": "clk_in", "from_edge": "fall", "to": "u_samp",
+"setup": 2, "hold": 1}`. Only the selected edge's paths get the multiplier;
+the opposite edge keeps its single-cycle check.
+
+#### Proposed destination-pin cut
+
+The Arty A7 XDC cuts paths from `uart_rxd` to the D pin of the **first**
+UART synchronizer register. It pairs three SPI inputs with their own first
+stages in the same way. Other fanout of each input and the path from the
+first register to the second still need timing. The XDC selects Vivado
+hierarchical names with a regular expression. A mapped OpenSTA design needs
+its own pin names. [Arty A7 constraints, lines 47–50](https://github.com/2AMLogic/gf180-parasynth/blob/d3341b315331b6d24a2f08d85855594aebf08ba1/fpga/boards/arty-a7-100.xdc#L47-L50)
+
+The proposed entry pairs a literal source port with a destination pin. In
+`{"from_port": "uart_rxd", "to_pin": "u_uart/rx_q[0]/D"}`, the mapped pin
+name is illustrative. This syntax is outside the current request schema for
+false paths (`from_port` exists only as a `multicycle_paths` selector, issue
+#10036).
+
+- Match `from_port` by the existing literal input-port rules. Match `to_pin`
+  against the full hierarchical name of a register data pin. Use `/` between
+  nonempty components. Within a component, ASCII letters, digits, underscores,
+  dots and square brackets match literally. The wildcards are `*` for zero or
+  more characters and `?` for one. Reject other characters and treat the
+  selector as data.
+- After linking or loading the mapped design in each corner, resolve both
+  selectors before applying the cut. Require exactly one object of each
+  specified role. On zero matches, multiple matches or a wrong-role match,
+  return a request error identifying the corner, entry index and selector.
+- For each entry and corner, report its index, original selectors, match
+  counts and resolved names. Probe setup and hold for that source/destination
+  pair with and without the entry, keeping all other constraints fixed.
+  Identify which checks lost a timed path. If neither had a path before the
+  cut, report that the entry matched but excluded no timed path. A failed
+  probe leaves the effect unknown. Report the corner's completeness checks
+  independently, including any unconstrained endpoints and unclocked registers.
+
+#### Deferred forms
+
+The TorchSynth report identifies four-phase enables as a multicycle timing
+requirement. It lists case analysis and wider false paths as missing forms.
+[TorchSynth friction report, F5](https://github.com/2AMLogic/gf180-torchsynth/blob/53605e125810dcb6cb5a45cbbd1267dc9674e001/asic/klt-friction.md#f5-klt-sta-cannot-express-exceptions-generated-clocks-or-uncertainty)
+
+- **Fixing a mode value (`set_case_analysis`)** is deferred until a consumer
+  names a scenario, a mode pin held at 0 or 1 throughout it, and the timing
+  path that stays active while the other branch is inactive.
+- **Cutting through an intermediate pin (`set_false_path -through`)** is
+  deferred until a consumer identifies the intermediate pin on the path to
+  exclude and a path that bypasses it to the same endpoint and must still be timed.
 
 ### Unavailable, never zero
 
@@ -526,6 +910,67 @@ its own session. Nothing is hoisted to the top level.
 Fixtures with real engine output for the fully constrained, mixed,
 unconstrained, combinational-only, 25-flop (truncated) and false-path cases
 are in `tests/fixtures/sta_constraint_completeness/`.
+
+## Liberty model warnings (`liberty_warnings`, issue #7411)
+
+When a Liberty file names a `lu_table_template` the library does not define,
+OpenSTA's reader warns and drops the table; the timing group it leaves
+behind ends up with no table models and is discarded too:
+
+```
+[WARNING STA-1253] <liberty> line N, table_template delay_template_7x7 not found.
+[WARNING STA-1311] <liberty> line N, no table models found in timing group.
+```
+
+The arc then has no delay model. For a sequential cell's CLK-to-Q group
+that removes every register-launched path from the analysis:
+`report_checks` returns only input-port-launched paths, `check_timing`
+reports the flop-driven output pins as unconstrained endpoints, and the
+response still reads `timing_status: "constrained"` with finite slacks.
+Until issue #7411 the only indirect tell was
+`constraint_completeness.status: "incomplete"` — which a reader had to
+know to interpret as *arcs missing* rather than *constraints missing*.
+
+Every response and every `corners[]` entry now carries a
+`liberty_warnings` block, always present so the field is a stable
+contract:
+
+```json
+"liberty_warnings": {
+  "count": 2,
+  "by_code": { "STA-1253": 1, "STA-1311": 1 },
+  "sample": [
+    "[WARNING STA-1253] <outside repo> line 4021, table_template delay_template_7x7 not found.",
+    "[WARNING STA-1311] <outside repo> line 4021, no table models found in timing group."
+  ],
+  "sample_limit": 5,
+  "truncated": false
+}
+```
+
+- `count`/`by_code` — the two codes that mean *a model was dropped*,
+  nothing else. Unrelated `[WARNING STA-*]` lines (SPEF reader codes,
+  units complaints) are not counted. Identical lines are deduplicated.
+- `sample` — up to `sample_limit` (5) verbatim lines; the deck is quoted
+  by its report identity (`<outside repo>` above), never an absolute host
+  path. `truncated` is `true` when `count` exceeds the sample.
+- Both stdout and stderr are scanned — OpenROAD builds differ in which
+  stream the logger writes to.
+
+On a `pdk.corners` response each `corners[]` entry carries its own block
+from its own session (every corner is a fresh session that reads its own
+deck), so a warning is attributed to the corner whose Liberty produced
+it. `--format text` prints one `liberty_warnings:` summary line plus the
+sample next to `constraint_completeness`, and is silent on a clean deck.
+
+This is a warning, not a refusal: a library with one dropped non-critical
+group is legitimate, so `status`, `timing_status`, the exit code and the
+slack values themselves are unchanged. The warning counts cannot
+establish how many register-launched paths were affected — read the block
+as "these slacks may omit the paths the discarded groups would have
+launched". `klt place-and-route` surfaces the same codes as one
+`warnings[]` entry ([`place-and-route.md`](place-and-route.md),
+"Measured power delivery").
 
 ## Multi-corner characterization (`pdk.corners`, issue #1871)
 
@@ -584,6 +1029,7 @@ closes that gap natively:
       "total_negative_hold_slack_ns": 0.0,
       "timing_status": "constrained",
       "constraint_completeness": { "status": "complete", "...": "..." },
+      "liberty_warnings": { "count": 0, "...": "..." },
       "fmax_mhz": 401.552,
       "setup_violation_count": 5,
       "hold_violation_count": 0,
@@ -604,9 +1050,10 @@ closes that gap natively:
 `provenance.pdk`/`provenance.input` (the shared-geometry `content_hash`
 this whole feature exists to let a caller trust). They are never repeated
 inside a `corners[]` entry. The fields that *do* vary per corner — the
-resolved liberty deck, (issue #2739) the propagated-clock evidence, and
-(issue #2780) the constraint-completeness block — move into each
-`corners[]` entry's own `deck`/`clock_propagation`/`constraint_completeness`
+resolved liberty deck, (issue #2739) the propagated-clock evidence,
+(issue #2780) the constraint-completeness block and (issue #7411) the
+liberty-warnings block — move into each `corners[]` entry's own
+`deck`/`clock_propagation`/`constraint_completeness`/`liberty_warnings`
 fields,
 alongside that corner's own
 `worst_slack_ns`/`total_negative_slack_ns`/`worst_hold_slack_ns`/
@@ -680,8 +1127,10 @@ timing numbers that corner's session reports:
 ```
 
 - **One file per corner**, `.klt/sta/<def stem>.<corner>.sdf` next to the
-  request file. A scalar `pdk.corner` (or neither field) writes one file and
-  reports `sdf` at the top level.
+  request file (`DIR/<def stem>.<corner>.sdf` with
+  [`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)). A scalar
+  `pdk.corner` (or neither field) writes one file and reports `sdf` at the
+  top level.
 - **Same command and flags as `post_route_sdf`** — one shared helper emits
   `write_sdf -divider . -include_typ <path>` in both verbs, immediately after
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
@@ -700,6 +1149,67 @@ timing numbers that corner's session reports:
 - **`content_hash` names the bytes, not a reproducible value.** OpenSTA
   stamps a `(DATE ...)` line into the header, so two runs of the same request
   write different bytes; cite the hash of the file you actually consume.
+- **The file is in the Liberty `time_unit`** unless `sdf_time_unit` asks
+  otherwise — see the next section.
+
+## Explicit SDF time unit (`sdf_time_unit`, issue #8332)
+
+OpenSTA's `write_sdf` has no time-unit option: the file's `TIMESCALE` is the
+Liberty `time_unit`. `set_cmd_units -time` does not change it — measured on
+OpenROAD `26Q3-1510-g6cb3f2b704` over a routed ASAP7 design, command units
+`ns`, `ps` and `us` wrote byte-identical `(TIMESCALE 1ps)` files apart from
+`DATE`. On a PDK whose Liberty is in ps and whose Verilog cell models are
+`` `timescale 1ns/... `` — the public ASAP7 library is exactly that, Liberty
+`time_unit : "1ps"`, models `` `timescale 1ns/10ps `` — the default export
+of both this verb (`sdf`) and `klt place-and-route` (`post_route_sdf`) is
+therefore **refused** by
+[`klt functional-verification`](functional-verification.md)'s `options.sdf`
+(issue #7983, exit 1 before the build), because Icarus would apply every
+delay 1000x too large.
+
+Ask for the models' unit instead, `"sdf_time_unit": "1ns"` here or
+`"post_route_sdf_time_unit": "1ns"` on `klt place-and-route` (with
+`post_route_sdf: true`). After OpenSTA writes the file, klt rewrites it:
+
+- **Exact.** Every time value is a decimal string whose decimal point moves
+  by the power of ten between the file's own `TIMESCALE` and the requested
+  unit (Python `Decimal`, never `float`): `4.418` ps becomes `0.004418` ns,
+  `-8.427` becomes `-0.008427`, `0.000` becomes `0.000000`. Nothing is
+  rounded, so OpenSTA's own resolution (three decimals in the Liberty unit)
+  is preserved; moving every value back reproduces the original file.
+- **Only time values change.** The `TIMESCALE` header and the numbers inside
+  delay value lists (`IOPATH`, `INTERCONNECT`, `PORT`, `DEVICE`, plain or
+  `COND`/`CONDELSE`-wrapped, under `ABSOLUTE` or `INCREMENT`, including
+  `RETAIN` and pulse-limit pairs) and timing-check limits (`SETUP`, `HOLD`,
+  `SETUPHOLD`, `RECOVERY`, `REMOVAL`, `RECREM`, `SKEW`, `WIDTH`, `PERIOD`,
+  `NOCHANGE`, signed values included). Every member of a `(min:typ:max)`
+  triplet scales; empty members and `()` stay empty. Names, bus indices,
+  quoted strings, `COND` expressions and the other header clauses
+  (`VOLTAGE`, `PROCESS`, `TEMPERATURE`, `DATE`, ...) keep their bytes.
+- **Fails closed.** A clause the rewrite does not know to be time-free or how
+  to scale — `PATHPULSE`, `PATHPULSEPERCENT`, `TIMINGENV`, `LABEL`, an
+  unknown timing check or header, a bare number, a missing or unreadable
+  `TIMESCALE` — is an error (exit 1) naming the construct and its line, and
+  the unconverted file is removed rather than delivered.
+- **Reported.** `sdf.time_unit` and `sdf.converted_from` here,
+  `spef_sta.sdf_time_unit` / `sdf_converted_from` / `sdf_content_hash` on
+  `klt place-and-route`; each hash is of the delivered (converted) bytes.
+- **Default unchanged.** Omitted, both producers write and report exactly
+  what they did before, and `klt functional-verification` keeps its
+  refusal and diagnostic for a mismatched file.
+
+**Precision in simulation is the simulator's, not the conversion's.** Icarus
+rounds each applied delay to the precision of the module it lands in — 10 ps
+on a `1ns/10ps` ASAP7 model. Measured on the two-inverter ASAP7 route of
+`tests/test_sdf_time_unit_asap7_live.py` (OpenROAD `26Q3-2056-g41a28926b9`,
+Icarus 13.0), a timed bench saw the input-to-output edge at **0.080 ns**
+with a 0.02 pF output load and **0.790 ns** with 0.2 pF, using the converted
+`klt sta` SDF; without an SDF it saw 0.000 ns, and with only the header
+changed to `1ns` (values still in ps) 59.03 ns and 642.04 ns. A 3.7 ps
+falling arc in the same path rounds to zero at that precision, so judge
+timing on delays well above the model precision. Timing checks are not
+applied by Icarus, so their limits are verified by exact text comparison
+(`tests/test_sdf_time_unit.py`).
 
 ## Liberty × interconnect matrix (map-form `spef`, issue #3228)
 
@@ -726,7 +1236,7 @@ per interconnect corner. In `def` mode, give `spef` as an object:
   per liberty corner.
 - **Entry shape.** Each entry keeps its existing `corner` field (the liberty
   corner) and adds `interconnect_corner` (`"min"` \| `"nom"` \| `"max"`) and
-  its own `spef_path` (`{path, scope}` envelope), alongside the usual timing
+  its own `spef_path` (`{path, scope}` envelope) and `spef_content_hash`, alongside the usual timing
   fields and its own `spef_annotation` evidence block (so a SPEF that
   annotated nothing shows up on its own entry).
 - **Top level.** `spef_path` is `null` in map form — each entry carries its
@@ -765,11 +1275,20 @@ measurement.
 **What a `klt extract --spef` SPEF models (issue #3257).** By default it is
 lumped capacitance per net with no wire resistance between DEF-level pins
 (zero-ohm legs), so `read_spef` adds wire load but not pin-to-pin wire delay.
-Build it with `--def-net-connections`, `--def-pins` **and** `--def-net-names`;
-without `--def-pins`, most nets cannot attach (`STA-1656`) and `delay_changed`
-stays false, and without `--def-net-names` the extracted names are `$N` so
-almost nothing correlates (52 / 537 `gcd` nets annotated).
-See `docs/cli/extract.md`, "SPEF export".
+Build it with `--def-net-connections`, `--def-pins` **and** `--def-net-names`
+(on a FinFET deck such as `asap7`, where `klt extract` refuses `--def-pins` by
+name, pass `--pins <A,B,...>` with the routed DEF `PINS` section's names in its
+place; `--def-net-names` and `--def-net-connections` are accepted there as
+they are, see `docs/cli/extract.md`, "ASAP7 FinFET extraction"); without
+`--def-net-connections` the SPEF carries no instance `*CONN`, so `read_spef`
+attaches nothing to any pin and `delay_changed` is `false`; without the
+declared pins, whether OpenSTA attaches the nets at all is
+layout-dependent, not a guaranteed "nothing annotates" (the #3560 `gcd` run
+annotated 537 / 537 and still reported `delay_changed: true`), and without
+`--def-net-names` the extracted names are `$N` so almost nothing correlates
+(52 / 537 `gcd` nets annotated).
+See `docs/cli/extract.md`, "SPEF export" ("Pair it with `--def-pins`" for
+what a `--def-pins`-omitted negative control can stably assert).
 
 `klt sta` answers that with **four independent pieces of evidence**, three
 of which gate `annotation_complete`. One of them — the name-correlation
@@ -807,7 +1326,12 @@ accepted anything:
   gate-level design never has, so this ratio is expected to sit below 1
   even on a perfectly-correlated run.
 - `design_nets_annotated`/`design_nets_total` — design-side **name-match
-  count**: how many of the nets OpenSTA times are named by the SPEF. It is
+  count**: how many eligible linked nets are named by the SPEF. A confirmed
+  internal net with no pins or just one instance output, and no port, is excluded
+  from both counts and the missing-net sample, even if it appears in the SPEF.
+  A physical terminal count from OpenDB confirms a zero-pin net is empty.
+  Nets with a sink or any connected top-level port count. When OpenSTA cannot
+  establish connectivity, the verifier keeps the net in the comparison. It is
   not evidence that parasitics were applied to the timing; the
   machine-checkable signal for that is `annotation_complete` (below).
 - `design_nets_missing_sample` — a capped sample (at most 20) of the
@@ -834,7 +1358,11 @@ reader's own. It answers "does the SPEF name the nets this design has", not
   then **discarded** because it could not resolve the name against the
   linked design (`STA-1650` `net <name> not found.`, `STA-1648` `instance
   <name>:<pin> not found.`). Any non-zero value forces
-  `annotation_complete: false`: those parasitics are not in the timing.
+  `annotation_complete: false`. The warning also counts distinct net names
+  reported by `STA-1650` across the entire run for this corner. Repeated
+  references to one net count once. Instance warnings still contribute to
+  the record count. The `design_nets_annotated` count measures pre-reader
+  name matches, so it can include nets whose parasitics the reader discarded.
 - `reader_warning_sample` — up to 5 of those warning lines verbatim, so the
   offending name spelling is visible without re-running by hand. The one
   exception (issue #2879): where a line quotes one of this run's three
@@ -923,7 +1451,14 @@ except that `unannotated_driver_count` now gates net of the floating drivers.
   name-correlation gate still applies.
 - `annotation_warning` — `null` when complete, otherwise a sentence naming
   every failing check and stating that `worst_slack_ns`/etc. are not a
-  real-parasitics measurement to the extent annotation is missing.
+  real-parasitics measurement to the extent annotation is missing. When the
+  name-correlation check fails, the sentence also hints at re-running `klt
+  extract` with `--def-net-names`, `--def-net-connections <routed.def>` and the
+  declared pins (`--def-pins <routed.def>` on a planar deck, or `--pins
+  <A,B,...>` listing the routed DEF `PINS` names where `--def-pins` is refused,
+  i.e. a FinFET deck). The `delay_changed: false` sentence points at
+  `--def-net-connections <routed.def>`, since a SPEF without instance `*CONN`
+  attaches nothing to any pin.
 
 > **Historical note (issue #1624).** Before this evidence was added,
 > `annotation_complete` attested *name correlation only*. A SPEF whose
@@ -940,6 +1475,101 @@ backslash-escaped in the SPEF text itself (SPEF's own IEEE 1481-1999
 identifier grammar) but un-escaped back to their real, design-side spelling
 before this correlation check runs — a caller-supplied SPEF with ordinary
 bus/hierarchy naming is not penalized for it.
+
+## Generated clocks
+
+Use `constraints.generated_clocks` when a cell output clocks other registers.
+For a flip-flop dividing a 10 ns clock by two, declare
+
+```json
+{
+  "clock_port": "clk",
+  "clock_period_ns": 10,
+  "generated_clocks": [
+    {"source": "clk", "pin": "div_ff/Q", "divide_by": 2}
+  ]
+}
+```
+
+`source` names the primary port or a port in `constraints.clocks`. Each
+`pin` names one literal linked pin, including numeric bus indices such as
+`divider[2]/Q`. Whitespace, wildcards, double quotes,
+backslashes, braces, semicolons, dollar signs and leading dashes are rejected. Each pin can appear once. Supply exactly one of
+`divide_by` (an integer of at least two) or `edges` (three strictly
+increasing positive integer edge numbers). For example, `"edges": [1, 3, 5]`
+selects source transitions 1, 3 and 5 for the generated rising, falling and
+next rising edges. A generated clock cannot be the source of another declaration.
+
+Each entry may also carry `source_latency_ns` (issue #10035): a finite number
+of nanoseconds that is the `set_clock_latency -source` equivalent for that
+generated clock alone. OpenSTA finds a generated clock's source insertion by
+tracing a propagated master clock through the divider, and says nothing beyond
+a `[WARNING STA-1062]` line when that trace fails. An explicit value is
+consulted first: it replaces the traced insertion where the trace succeeds and
+supplies one where it does not. For a divider register, give the master
+clock's arrival at its CLK pin plus its CLK-to-Q delay. The clock network after
+the target pin is still propagated, separately. Any finite number is accepted,
+including an explicit `0`; a negative value reaches the engine as written, as
+`set_clock_latency -source` carries it. `null`, a boolean, a string or a
+non-finite number is a request error (exit 1) naming
+`constraints.generated_clocks[i].source_latency_ns`, raised before the engine
+runs. Omitting the key emits no `set_clock_latency` and leaves the generated
+Tcl and the response row as before. The primary clock and every entry without
+the field keep their own constraints.
+
+After linking and declaring the source clocks, the session resolves every
+source and target. A missing or ambiguous match fails the request with its
+entry index and name. In array order, OpenSTA creates `klt_gen_clk_0`,
+`klt_gen_clk_1`, and so on with `create_generated_clock`. These names must
+be available. DEF-mode `propagated_clock: true` propagates them as well.
+
+The flat response, or each entry of `corners[]`, echoes the definitions in
+`generated_clocks` with their `index`, generated `name`, measured `period_ns`
+and number of `clocked_registers` in that session. An unavailable measurement
+is null with a `reason`. An entry that gave `source_latency_ns` echoes it.
+Every row also carries `warnings`, the OpenSTA diagnostics that name that
+generated clock in that corner, each `{code, message}` with the engine's own
+sentence; `[]` when the engine said nothing. Omitting the array or supplying
+`[]` emits no generated clock commands or response field.
+
+**Missing master paths (`STA-1062`).** With `propagated_clock: true`, OpenSTA
+warns `[WARNING STA-1062] generated clock <name> source pin <pin> missing paths
+from master clock <clock>.` when the master clock's propagation never reaches
+the generated clock's source pin, for example because no master-clocked net
+drives the divider's clock pin in the linked DEF. The generated clock then has
+no source insertion at all: every check into or out of its domain is displaced
+by the missing master tree and divider CLK-to-Q delay, setup one way and hold
+the other. An ideal master does not trigger the warning. It is still emitted
+when `source_latency_ns` is given, because the trace still fails; read it as
+the evidence that the explicit value stands in for a path the engine could not
+find. The diagnostic reaches the matching row's `warnings` from either engine
+output stream, repeated lines within a corner collapse to one, and rows for
+other generated clocks or other corners are untouched.
+
+A `source latency 0.000` line for a generated clock in the retained
+`report_clock_latency` output is not by itself evidence of a missing path: on
+OpenROAD 26Q3-1510 a traced insertion appears in the `report_checks` capture
+path while that line still reads zero. `warnings` is the engine's own
+statement.
+
+On the Sky130 divider fixtures with OpenROAD 26Q3-1510, propagated and
+annotated with a hand-written SPEF, the path from `source_ff/Q` to `sink_ff/D`
+was captured with the field omitted and then set to 1.5. Omitted, the capture
+clock traced `clk` through `div_ff/CLK` (0.01755 ns) and `div_ff/Q` (1.20319
+ns), a 1.22073 ns insertion, then 0.56975 ns of network to `sink_ff/CLK`. At
+1.5 ns the source latency row read 1.5, the path began at `div_ff/Q`, the same
+0.56975 ns followed separately, and the required time moved by 1.5 − 1.22073
+ns. A divider whose clock pin no master net drives emitted STA-1062 with and
+without the field; at 1.5 ns its required time moved by exactly 1.5 ns and the
+warning stayed on the row beside `source_latency_ns`.
+
+On the Sky130 divider fixture with OpenROAD 26Q3-1510, omitting the declaration
+left `sink_ff/CLK` unclocked and `sink_ff/D` and `slow_q` unconstrained.
+Both divider forms above produced a 20 ns clock with one downstream register
+and cleared those findings. The undivided domain retained its 10 ns clock and
+two registers. The setup path from `source_ff` to `sink_ff` launched at 10 ns
+and captured at 20 ns. An additional register on a separate, undeclared clock
+still appeared in the completeness report.
 
 ## Propagated-clock timing (`constraints.propagated_clock`, issue #2739)
 
@@ -999,7 +1629,10 @@ There is no engine query for the propagated flag on the pinned build, and a
 propagation is requested, the response carries explicit machine-readable
 evidence instead of an assumption. The script dumps
 `report_clock_latency -digits 6` after any `read_spef` and before the
-timing metrics, and the parser turns that into:
+timing metrics, then runs a dedicated sink-count query (issue #7417:
+OpenSTA's own `all_registers -clock [get_clocks <clock_port>]
+-clock_pins` enumeration, live-verified on the pinned build to follow the
+clock through the CTS buffers), and the parser turns the two into:
 
 ```json
 "clock_propagation": {
@@ -1009,12 +1642,17 @@ timing metrics, and the parser turns that into:
 }
 ```
 
-- `clock_sinks` — distinct clock pins the clock network reaches
-  (deduplicated across OpenSTA's per-transition rise/fall tables).
+- `clock_sinks` — the number of clock sink pins the engine query
+  returned: the true count of register clock pins the clock network
+  drives. It is *not* derived from the latency dump —
+  `report_clock_latency`'s per-transition tables name only the **min- and
+  max-latency** sink of each table, so counting its pins under-reports
+  every real tree (issue #7417: a hundreds-of-flops design reported `5`).
 - `max_network_latency_ns` — the worst `network latency` the section
   reports, i.e. the insertion delay actually in this analysis. `null` when
   there are no sinks.
-- `clock_sinks_sample` — the sink names in report order, capped at 20 (a
+- `clock_sinks_sample` — the pin names the latency report names (the
+  per-transition min/max extremes), in report order, capped at 20 (a
   diagnostic sample, like `spef_annotation`'s missing-nets sample; a real
   CTS tree reaches thousands of clock pins and only the count is
   exhaustive).
@@ -1028,8 +1666,8 @@ session.
 A DEF whose clock reaches **no clock pin** (pre-CTS netlist with the clock
 unconnected, a malformed DEF, ...) does not fail the run: OpenSTA accepts
 `set_propagated_clock` regardless. What the response does instead is make
-the absence visible — the clock's `report_clock_latency` section prints
-with no rows, and the parsed evidence is:
+the absence visible. When the sink-count query succeeds and returns zero,
+the parsed evidence is:
 
 ```json
 "clock_propagation": {
@@ -1042,10 +1680,12 @@ with no rows, and the parsed evidence is:
 `clock_sinks: 0` is the machine-readable "propagation could not be
 established" signal: whatever slack numbers sit next to it carry **no**
 real insertion delay, and a consumer gating on propagation must treat the
-run as untimed-in-propagated-mode rather than trust them. `clock_sinks:
-null` (the section never appeared at all — e.g. an OpenSTA build whose
-`catch`-guarded latency report produced nothing) means unknown, never a
-fabricated count.
+run as untimed-in-propagated-mode rather than trust them. A failed,
+malformed or incomplete sink-count query produces `clock_sinks: null`
+(unknown), including when the latency report shows only a clock header.
+Older captures with neither sink-count marker retain their original
+behavior. A header for the requested clock with no latency rows yields
+zero. Other legacy captures yield an unknown count.
 
 Note the honest middle case: a **pre-CTS** DEF whose clock port connects
 straight to the flops through plain wires *does* propagate (sinks ≥ 1) —
@@ -1133,11 +1773,14 @@ so a design constrained through `klt place-and-route` and re-analysed here
 gets the same constraints both times.
 
 Per-port delay maps are covered in the next section (issue #2740). Static
-input exclusions are `constraints.false_path_from` (issue #2968, see "Timing
+input exclusions are `constraints.false_path_from` (issue #2968) and, per
+edge, `constraints.false_path_edges` (issue #10036; see "Timing
 exceptions"). Clock uncertainty is `constraints.clock_uncertainty_ns` (issue
-#4240, see "Clock uncertainty"). A full caller-supplied SDC passthrough
-(`read_sdc`, which would also cover multicycle paths and `-to`/`-through`
-false paths) is still **not** in scope.
+#4240, see "Clock uncertainty"). Ideal-clock slew is
+`constraints.clock_transition_ns` (see "Ideal-clock transition"). Register
+multicycle exceptions use `constraints.multicycle_paths` (see issue #6921). For general `-to` or `-through` false paths, the caller
+would need full `read_sdc` support. To detect drift between a committed
+`.sdc` and the request, see "SDC drift check".
 
 **Detect the sentinel mechanically.** Independent of any constraint the caller
 sets, `timing_status` reports `"constrained"` when every slack value in the
@@ -1179,6 +1822,34 @@ reports whichever unrelated check is worst.
   arrival, and its setup-side arrival stays **unconstrained**: there is no
   setup path from that port at all. Neither the other bound nor the scalar
   default is copied into it. To constrain both sides, give both bounds.
+- **Clock reference (issue #7399).** An entry may carry
+  `"clock": "<declared clock port>"` to time that port against a clock
+  other than the primary -- the one constraint a source-synchronous
+  (DDR-style) capture path needs:
+  ```json
+  "constraints": {
+    "clocks": [
+      { "port": "clk", "period_ns": 2.0 },
+      { "port": "dqs", "period_ns": 2.0 }
+    ],
+    "input_delays": {
+      "d[0]": { "clock": "dqs", "min_ns": -0.1, "max_ns": 0.1 }
+    }
+  }
+  ```
+  emits `set_input_delay -min/-max <v> -clock dqs [dict get
+  $klt_ports_by_name d[0]]`, so the capture endpoints of `d[0]` are
+  constrained against the strobe, not the system clock. Omitted, the
+  primary clock is used (a request with no `clock` anywhere generates
+  byte-identical Tcl); naming the primary explicitly is accepted and emits
+  the same Tcl as omitting it. `clock` must be a non-empty string naming a
+  clock declared in the same request (`clock_port`/`clocks[0]` or any
+  `constraints.clocks` entry) -- anything else is a request error naming
+  the field and the declared clocks. An entry with `clock` but no bound is
+  a request error: it constrains nothing. The scalar
+  `input_delay_ns`/`output_delay_ns` defaults keep the primary clock, and a
+  mapped port never receives the scalar anyway (existing precedence), so a
+  strobe-relative port gets no primary-clock default.
 - **Values.** Values must be finite numbers. Booleans, `null`, strings, NaN
   and infinity are rejected. Negative values are allowed, because a boundary
   reference point can sit after the launching edge. When both bounds are
@@ -1251,6 +1922,193 @@ fields, both violation counts and `timing_status`) are unchanged.
 Violation-count semantics are covered in "Violation counts: check families"
 above.
 
+### Per-stage delay breakdown: `constraints.report_path_stages` (issue #5783)
+
+Endpoints and a total answer *which* path fails; retiming it needs *where
+along it* the delay sits. With `report_path_stages: true`, each
+`worst_setup_path` / `worst_hold_path` record gains a `stages` block
+resolving that record's own path into per-stage increments:
+
+```json
+"constraints": { "...": "...", "report_path_stages": true }
+```
+
+```json
+"worst_setup_path": {
+  "status": "ok",
+  "check_type": "setup",
+  "engine_check_role": "setup",
+  "startpoint": "ff_in/Q",
+  "endpoint": "ff_out/D",
+  "slack_ns": 0.22174,
+  "consistent_with_aggregate": true,
+  "reason": null,
+  "stages": {
+    "status": "ok",
+    "reason": null,
+    "stages": [
+      { "pin": "ff_in/Q", "cell": "sky130_fd_sc_hd__dfxtp_1",
+        "incr_ns": 0.268646, "path_ns": 0.268646 },
+      { "pin": "b1/X", "cell": "sky130_fd_sc_hd__buf_2",
+        "incr_ns": 0.099703, "path_ns": 0.368349 },
+      { "pin": "b2/X", "cell": "sky130_fd_sc_hd__buf_2",
+        "incr_ns": 0.099311, "path_ns": 0.46766 },
+      { "pin": "ff_out/D", "cell": "sky130_fd_sc_hd__dfxtp_1",
+        "incr_ns": 0.0, "path_ns": 0.46766 }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `stages[].pin` / `.cell` | One data row of the path's own `report_checks` table, in launch-to-capture order, cut at the record's own `startpoint` / `endpoint` pins: a launch flop's `Q`, combinational pins, the capture flop's `D`. `cell` is the engine's parenthesised description — the liberty cell name, or `in` / `out` for a top-level port pin. |
+| `stages[].incr_ns` / `.path_ns` | The table's `Delay` (incremental) and `Time` (cumulative) columns in ns, rounded to 6 decimals. The first stage's `path_ns` already includes the launch clock network and I/O delay, so the window's increments never re-sum to it. |
+| `stages.status` | `"ok"` or `"unavailable"`. Never fabricated: the table is bound to the record it is attached to by two gates (each stage's `path_ns` equals the previous stage's plus its own `incr_ns`; and the table's `data arrival time` minus `data required time` must reproduce the record's `slack_ns` — `arrival − required == −slack_ns` on the setup side, `== slack_ns` on the hold/removal side — the same 1e-4 ns tolerance the worst-path records use). Any failed gate, a missing pin row, an engine error, a record whose `status` is not `"ok"`, or a side the engine found no path for reports `"unavailable"` with that fact in `reason`, `stages: null`. |
+
+**Same path, not another.** The stage query re-runs the worst-path query
+(`find_timing_paths -path_delay <side> -group_path_count 1
+-endpoint_path_count 1`, same session, same constraints), reduces it to the
+one minimum-slack path end — the row `worst_setup_path` / `worst_hold_path`
+reports — and pins `report_checks -to <that endpoint>` to it, so the table
+cannot drift to a different path; the slack gate above re-checks the bind
+rather than assuming it.
+
+**Opt-in, and only what was asked.** Without the field the generated Tcl
+emits no stage query at all and the response is byte-identical. The full
+per-stage table scales with corners × paths, which is why it is not always
+on; worst-*N* paths and per-path-group selection remain `worst_paths_by_group`
+(issue #5424) and #5424's future work — this field is only the resolution of
+the one path already reported.
+
+### Response: `worst_paths_by_group` (issue #5424)
+
+`worst_setup_path` / `worst_hold_path` are the **minimum-slack** row of the
+per-path-group query above. `worst_paths_by_group` is that query's *whole*
+result — the same rows, unreduced — on the single-corner response and on
+every `corners[]` entry:
+
+```json
+"worst_paths_by_group": {
+  "status": "ok",
+  "reason": null,
+  "setup": [
+    { "check_type": "recovery", "engine_check_role": "recovery",
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.41 },
+    { "check_type": "setup", "engine_check_role": "setup",
+      "startpoint": "b_in", "endpoint": "ff_b/D", "slack_ns": 0.69875 }
+  ],
+  "hold": [
+    { "check_type": "removal", "engine_check_role": "removal",
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.29559 },
+    { "check_type": "hold", "engine_check_role": "hold",
+      "startpoint": "bus[1]", "endpoint": "ff_bus1/D", "slack_ns": -0.17228 }
+  ]
+}
+```
+
+Each side is sorted ascending by `slack_ns` — worst first, so `setup[0]`
+names the same path `worst_setup_path` does and `hold[0]` the same path
+`worst_hold_path` does. Rows of equal slack keep the engine's own order.
+Entry fields are the identity fields of a `worst_*_path` record
+(`check_type` through `slack_ns`, same `_CHECK_ROLE_TYPES` mapping, same
+5-decimal rounding); the cross-check fields (`status`,
+`consistent_with_aggregate`, `reason`) are not repeated per entry, because
+only the head row can bind the session aggregate.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `"ok"`: the rows parsed. A side the engine found no constrained path on is an **empty list** with `status: "ok"` — not a failure. `"unavailable"`: the engine's path introspection failed or its output was missing or malformed, so both lists are empty and `reason` says why (the same reason the `worst_*_path` records report). Rows are never partially reported. |
+| `reason` | A human-readable reason when `status` is `"unavailable"`. Otherwise `null`. |
+| `setup` / `hold` | The setup-side (`-path_delay max`) and hold-side (`-path_delay min`) rows, worst first. |
+
+**Reading a data-only setup WNS.** The setup side spans three check families
+(data setup, asynchronous recovery, clock-gating setup — see "Violation
+counts: check families" above), and `worst_slack_ns` is the aggregate over
+all three. When the worst recovery check is worse than every data path, that
+aggregate describes the **reset network**. The worst path can fall outside
+the paths eligible for the clock-frequency estimate, so `worst_slack_ns`
+alone cannot reconstruct `fmax_mhz`. Filter the setup rows by `check_type`
+to read the data-path slack.
+
+```python
+setup_rows = response["worst_paths_by_group"]["setup"]
+data_setup_wns = next(
+    (row["slack_ns"] for row in setup_rows if row["check_type"] == "setup"), None
+)  # None => no data setup path in this session, not "0 slack"
+```
+
+The field is additive: `worst_slack_ns`, `total_negative_slack_ns`, both
+violation counts and `worst_*_path` are **unchanged** by it — it adds no
+engine query; it is the rows the session already parsed.
+
+Use the data setup row to identify the path: `startpoint` and `endpoint`
+are its two ends. The response carries no launch/capture clock-edge data —
+neither a group row nor a `worst_*_path.stages` block reports the edges —
+and that edge pair is what decides whether the data gets a full clock
+period to propagate in or half of one. To read it, run the full path report
+in a separate OpenSTA/OpenROAD session on the same inputs (same netlist,
+corner Liberty and constraints, written as plain SDC), selecting the path
+by the row's own fields:
+`report_checks -path_delay max -from <startpoint> -to <endpoint> -digits 6`.
+That report's clock lines — `clock clk (rise edge)` at the launch time,
+and again at the capture time — are the edge pair (verified on the boundary
+netlist below, where the report's slack matches the row's `0.69875`).
+
+### Response: `violating_endpoints` (issue #7418)
+
+`setup_violation_count` / `hold_violation_count` say **how many** endpoints
+violate; `worst_paths_by_group` names only the single worst path per group.
+With tens of violating endpoints, a consumer cannot tell whether the rest
+share a startpoint or a clock-domain class without scraping the retained
+engine log. `max_violating_endpoints` closes that gap with a bounded,
+opt-in list — the same population the counts measure, one row per endpoint
+per path group, worst slack first:
+
+```json
+"constraints": { "...": "...", "max_violating_endpoints": 10 }
+```
+
+```json
+"violating_endpoints": {
+  "status": "ok",
+  "reason": null,
+  "setup": [
+    { "check_type": "output_setup", "engine_check_role": "output setup",
+      "startpoint": "b", "endpoint": "y2", "slack_ns": -0.17954,
+      "path_group": "oclk1" }
+  ],
+  "setup_truncated": false,
+  "hold": [
+    { "check_type": "removal", "engine_check_role": "removal",
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.29559,
+      "path_group": "asynchronous" },
+    { "check_type": "hold", "engine_check_role": "hold",
+      "startpoint": "bus[1]", "endpoint": "ff_bus1/D", "slack_ns": -0.17228,
+      "path_group": "clk" }
+  ],
+  "hold_truncated": false
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `"ok"`: the rows parsed and each side agrees with its violation count. For a truncated side, the count must cover every row the engine returned before trimming. For a complete side, the count must equal the list length. `"inconsistent"`: a side disagrees with its count — the lists are still reported, and `reason` names the side (mirroring the `worst_*_path` aggregate cross-check), never a silently short list. `"unavailable"`: the engine query failed or its output was missing or malformed — both lists empty, `reason` says why, rows are never partially reported. |
+| `reason` | A human-readable reason when `status` is not `"ok"`. Otherwise `null`. |
+| `setup` / `hold` | At most N violating endpoints on that side, worst slack first (engine order kept on ties), each row unique per endpoint per path group — only negative-slack rows appear, including async recovery/removal and clock-gating checks labelled by their own `check_type` (same `_CHECK_ROLE_TYPES` mapping and 5-decimal rounding as `worst_paths_by_group`). Entries carry the `path_group` the row was found in. |
+| `setup_truncated` / `hold_truncated` | `true` iff more violating endpoints exist on that side than were listed — "first N", not "all of them". Untruncated, the list length equals that side's violation count; that equality is what the `status` cross-check enforces. |
+
+**Bounded, and opt-in because of it.** The list scales with the number of
+violating endpoints, so it is never emitted without the knob — an omitted
+request generates no Tcl for it and its response is byte-identical. The
+engine is queried for cap+1 rows **per path group**
+(`find_timing_paths -path_group <group> -group_path_count <N+1>
+-endpoint_path_count 1 -slack_max 0 -sort_by_slack`, iterated over
+`sta::path_group_names` because path ends expose no group-name property),
+then the Python side re-sorts globally — the engine only orders within a
+group — and trims to N; the surplus row is what makes `*_truncated`
+derivable without a second query.
+
 ### Boundary example
 
 Here is the request above on a small netlist, `tests/fixtures/sta_worst_paths/`:
@@ -1319,20 +2177,109 @@ The global `worst_hold_path` is still `rst_n → ff_a/RESET_B`.
 - **Omitted means unchanged.** Without `report_ports` the generated Tcl and the
   response are byte-identical to before; there is no `port_paths` key.
 
+### Per-instance path queries: `constraints.report_instances` (issue #5754)
+
+`report_ports` reaches top-level design ports only; a hard macro's pins are
+interior to the hierarchy, so the question that motivates timing it — *what
+is the worst path through this macro instance?* — needs instance selection.
+Name the instances to ask about:
+
+```json
+"constraints": { "...": "...", "report_instances": ["ff_a", "u_macro/u_core"] }
+```
+
+Each corner then carries `instance_paths`, in request order. For each
+instance there are exactly four records — `into` (worst path **arriving at**
+the instance's capture pins, `find_timing_paths -to` over those pins) and
+`out_of` (worst path **launching from** its launch pins, `-from`), each with
+`setup` and `hold`. For the boundary example at `tt_025C_1v80` (`ff_a`
+values as measured by the direct engine query; `engine_check_role` omitted
+here as above):
+
+```json
+"instance_paths": {
+  "ff_a": {
+    "into": {
+      "setup": { "status": "ok", "check_type": "setup", "startpoint": "a_in", "endpoint": "ff_a/D", "slack_ns": 1.29511, "consistent_with_aggregate": null, "reason": null },
+      "hold":  { "status": "ok", "check_type": "removal", "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.29559, "consistent_with_aggregate": null, "reason": null }
+    },
+    "out_of": {
+      "setup": { "status": "ok", "check_type": "output_setup", "startpoint": "ff_a/Q", "endpoint": "q_a", "slack_ns": 1.18789, "consistent_with_aggregate": null, "reason": null },
+      "hold":  { "status": "no_paths", "check_type": null, "startpoint": null, "endpoint": null, "slack_ns": null, "consistent_with_aggregate": null, "reason": null }
+    }
+  }
+}
+```
+
+The `into` query spans **every** pin that can capture a path: `ff_a` is a
+`dfrtp`, so on the hold side its reset pin's async **removal** check — the
+same check that is the global `worst_hold_path` — is worse than the `a_in`
+data hold path and is what `into.hold` reports, under its own
+`check_type` as always, never relabeled as data hold.
+
+- **What is queried.** Per instance, one `-to` query over every pin that
+  can capture a path (its `direction` is not `output`) and one `-from`
+  query over every pin that can launch one (`direction` is not `input`) —
+  the same rule `report_ports` applies to ports, so an `inout`/`bidirect`
+  pin is queried on both sides. Each query uses
+  `-path_delay max|min -group_path_count 1 -endpoint_path_count 1`. Output
+  is bounded by `entries × 4` records — never by design size or the
+  instance's pin count — while each record's `startpoint`/`endpoint` still
+  names the specific pin. An instance with no pins of a direction simply
+  reports `no_paths` on that side; nothing is guessed.
+- **Records.** The same shape `worst_*_path`/`port_paths` use. There is no
+  per-instance aggregate to compare with, so `consistent_with_aggregate` is
+  always `null` and `status` is never `"inconsistent"`. A side with no
+  constrained path is `"no_paths"` with null identity fields, never omitted.
+  If the engine query fails for one instance, that instance's records are
+  `"unavailable"` with a `reason` — and its siblings still report; no path
+  is fabricated.
+- **Errors.** Names are literal, never globs: they are checked against the
+  design's instance enumeration in-session before any timing is reported,
+  and an unknown name stops the run with
+  `constraints.report_instances rejected: ...`.
+- **Omitted means unchanged.** Without `report_instances` the generated Tcl
+  and the response are byte-identical to before; there is no
+  `instance_paths` key. The field composes with `report_ports` — an
+  instance that is also reachable through a requested port keeps both
+  records, independently.
+
 ### What this is not
 
 - **Not a general path query.** `report_ports` returns one worst setup and one
-  worst hold record per port. Wildcards, whole buses, non-port pins/nets,
-  top-N paths per port and full path reports are not supported.
+  worst hold record per top-level port, and `report_instances` (issue #5754)
+  four records per named instance (into/out_of × setup/hold). Wildcards,
+  whole buses, arbitrary non-instance pins/nets, top-N paths per
+  port/instance and full path reports are not supported.
 - **Not a completeness proof.** A port left out of a map with no scalar
   default stays unconstrained, and a `min_ns`-only entry leaves the setup
   side unconstrained. Neither produces a path record, so a clean
   `worst_*_path` does not mean every port was constrained.
-- **Not SDC.** Only one clock and only `set_input_delay`/`set_output_delay`
-  are supported, plus `set_false_path -from` for the ports named in
-  `constraints.false_path_from`: there are no multicycle paths, no
-  `-to`/`-through` false paths, and no `read_sdc`. Clock uncertainty is
-  supported (`constraints.clock_uncertainty_ns`, issue #4240).
+- **Exception limits.** The request supports literal input-port exclusions,
+  per edge since issue #10036. Mode values, destination pins, through pins
+  and pin patterns are outside that contract. Register multicycle exceptions
+  have their own selectors — register, pin or top-level port, optionally
+  edge-qualified — in `constraints.multicycle_paths`. When `sdc_check`
+  compares multicycle exceptions, it checks each setup and hold multiplier. When it
+  reads `set_case_analysis`, `set_false_path -to` or `set_false_path -through`,
+  it lists each command and its source line in `sdc_drift.unchecked`. The
+  supplied SDC is comparison data only. The JSON request supplies the timing
+  constraints. See [Timing exceptions](#timing-exceptions).
+
+## Ideal-clock transition (`constraints.clock_transition_ns`)
+
+Set `constraints.clock_transition_ns` to reproduce the slew that an SDC
+assigns to the primary ideal clock. For example, `0.15` emits
+`set_clock_transition 0.15 [get_clocks clk]` immediately after creating
+`clk`. OpenSTA uses the slew at sequential clock pins when computing
+clock-to-Q delay. The same value applies in every analyzed corner in DEF
+and Verilog mode. With `constraints.clocks[]`, the first clock is primary.
+
+Zero applies an explicit zero transition. Omitting the field or giving
+`null` leaves the engine default in effect. OpenSTA ignores this command on
+a propagated clock, so combining it with `propagated_clock: true` raises a
+request error before analysis. The response records the applied value in
+`clock_transition.ns` when `clock_transition.applied` is true.
 
 ## Clock uncertainty (`constraints.clock_uncertainty_ns`, issue #4240)
 
@@ -1358,6 +2305,286 @@ hold value. The response's `clock_uncertainty` block says whether any
 uncertainty was applied, so a slack computed with the assumption is
 distinguishable from one computed without it. Not supported: inter-clock
 uncertainty, multiple clocks, per-corner values.
+
+## Multicycle paths (`constraints.multicycle_paths`, issue #6921)
+
+A design whose registers advance on sequenced enables has same-enable
+feedback paths that close in N cycles, not one. Without this field `klt
+sta` can only express the single-cycle interpretation of every
+register-to-register path, which is pessimistic for exactly those paths.
+`constraints.multicycle_paths` declares a setup/hold multiplier pair on a
+selected path set, applies it in every analyzed corner, and reports what it
+bought on exactly those paths — with and without the entry:
+
+```json
+"constraints": {"clock_port": "clk", "clock_period_ns": 2.0,
+                "multicycle_paths": [
+                  {"from": "ff_fb", "to": "ff_fb", "setup": 4, "hold": 3}
+                ]}
+```
+
+emits, in every analyzed corner and in both input modes, the pair
+
+```tcl
+set_multicycle_path 4 -setup -from <selection> -to <selection> ;# klt mcp 0
+set_multicycle_path 3 -hold  -from <selection> -to <selection> ;# klt mcp 0
+```
+
+over the **identical** resolved selection (the trailing comment is the
+marker the per-entry baseline session is derived from, not caller input).
+
+**Selectors.** `from`/`to` name register instances or pins (`ff_fb`,
+`ff_fb/Q`, `ff_?/D`); `through` names pins. Each is one non-empty string
+over `letters digits _ . / [ ] * ?` — `*` and `?` are the only wildcards,
+`[` and `]` are literal (a bus bit is written `q[0]`, never a character
+class), and anything else (whitespace, `{ } ; $ \ "`, a leading `-`) is a
+malformed-selector request error. Selectors are quoted as data; they are
+never Tcl. Roles are resolved **with the engine** against the linked
+design: an instance is a register when the engine's own liberty pin data
+says it has a clock pin, an unclocked register is one whose clock pins
+carry no clock, and a selector that matches no register or pin (`through`:
+no pin) is a request error — each naming the entry index, before any
+timing is reported. A selection whose objects exist but have **no timed
+path between them** is likewise a request error: an exception must select
+at least one timed path, never a silent no-op.
+
+**Ports and edges (issue #10036).** Either side may name top-level ports
+instead: `from_port` / `to_port` resolve through `get_ports -quiet` over the
+same selector grammar (a selector matching no port is the same request error,
+naming `from_port` / `to_port`), and a plain `from` / `to` never falls back
+to ports — per side, exactly one of `from` / `from_port` (resp. `to` /
+`to_port`) is required. An optional `from_edge` / `to_edge` (`"rise"` |
+`"fall"`) restricts the entry to the paths that edge launches or captures:
+the pair is emitted with `-rise_from` / `-fall_from` / `-rise_to` /
+`-fall_to` in place of `-from` / `-to`, and the per-entry measurement below
+queries the same edge-qualified selection, so the recorded gain is the
+selected edge's alone and the opposite edge keeps its single-cycle check:
+
+```json
+"constraints": {"clock_port": "clk", "clock_period_ns": 2.0,
+                "multicycle_paths": [
+                  {"from": "ff_fb", "to": "ff_fb", "setup": 4, "hold": 3},
+                  {"from_port": "clk_in", "from_edge": "fall", "to": "ff_cap",
+                   "setup": 2, "hold": 1}
+                ]}
+```
+
+emits the #6921 pair for the first entry and, for the second,
+
+```tcl
+set_multicycle_path 2 -setup -fall_from <clk_in ports> -to <ff_cap> ;# klt mcp 1
+set_multicycle_path 1 -hold  -fall_from <clk_in ports> -to <ff_cap> ;# klt mcp 1
+```
+
+A request using none of the four keys generates the #6921 block byte for
+byte. `klt synthesize` and `klt place-and-route` accept the same entry keys
+(they share this validator and emitter); `false_path_edges` is `klt sta`
+only.
+
+**The hold convention.** `hold` is the SDC `-hold` multiplier, counted back
+from the setup capture edge. The standard pairing keeps the hold check at
+the single-cycle edge: `setup: 4, hold: 3` gives the capture flop four
+periods for setup while hold is still checked at the launch edge, so the
+recorded hold slacks with and without the entry are equal (that is what the
+pinned engine reports, and what the shipped test asserts).
+
+`multicycle_engine_sessions` reports the engine cost for a corner. A request
+with N exceptions uses one session with all exceptions and one comparison
+session per entry, for a total of 1 + N. Two exceptions use three sessions
+at each corner. An omitted or empty list leaves this field absent.
+
+**The measurement.** For each entry, in every corner, the response's
+`multicycle_paths[]` record carries:
+
+- `matched_endpoints` — the count of distinct endpoint pins the session
+  actually timed through the selection (a defined count, never `null`);
+- `setup_slack_ns` / `hold_slack_ns` — each `{"with": ..., "without":
+  ...}`, the worst slack (ns) of the **selected paths only**: `with` from
+  the session that applied every entry, `without` from one extra session
+  with this entry's two `set_multicycle_path` lines removed and **every
+  other entry kept in place** (the unambiguous baseline — with multiple
+  entries, a `without` number is never a re-run with all exceptions
+  dropped, and never the global WNS). An unmeasurable side is `null` and
+  adds a `reason` key to the record — never `0`.
+
+A port- or edge-qualified entry's record spells its selection as requested
+(issue #10036): `from_port` stands in for `from`, `to_port` for `to`, and
+`from_edge` / `to_edge` sit beside the selector they qualify — for the
+entry above, `{index: 1, from_port: "clk_in", from_edge: "fall", through:
+null, to: "ff_cap", setup: 2, hold: 1, ...}`. An unqualified record keeps
+the #6921 keys exactly.
+
+The same corner, clocks and every other constraint apply to both runs; the
+cost is one extra engine session per entry per corner. In a `def` session
+that reads a SPEF, both runs measure **after `read_spef`**, so each slack
+describes the design with the same parasitics as every other number in that
+corner (issue #10097); the applied `set_multicycle_path` pairs still precede
+`read_spef`. A session that reads no SPEF — `def` without one, or a
+`verilog` wire-load session — measures with the design as loaded.
+
+**Completeness is untouched.** `constraint_completeness` keeps counting
+unconstrained endpoints and unclocked registers exactly as without the
+field: an exception never converts an unconstrained endpoint to constrained
+or an unclocked register to clocked, and an omitted or empty list leaves
+both the generated Tcl and the response byte-identical to a request without
+the field.
+
+Not supported: generated clocks (#6925), case analysis, `-to`/`-through`
+false-path forms and list-valued selectors (#6926), hold-only or
+setup-only entries, per-corner multiplier values, an edge-qualified
+`through`.
+
+## Timing derate (`constraints.timing_derate`, issue #7014)
+
+A flow whose constraints of record apply `set_timing_derate -early/-late`
+(on-chip-variation margin) mirrors those two factors into the request, so
+`klt sta` is not silently less pessimistic than the SDC it reproduces:
+
+```json
+"constraints": {"clock_port": "clk", "clock_period_ns": 2.0,
+                "timing_derate": {"early": 0.95, "late": 1.05}}
+```
+
+emits, in every analyzed corner and in both input modes, before any timing is
+reported:
+
+```tcl
+set_timing_derate -early 0.95
+set_timing_derate -late 1.05
+```
+
+Each factor is a dimensionless JSON number `> 0` (`1.0` is neutral and
+reproduces the un-derated numbers); either key may be omitted, and an omitted
+side emits no command. The derate is global: OpenSTA applies it to cell and
+net delays on every clock and data path. Late scales the latest arrivals
+(setup data, hold capture clock), early the earliest. On the sky130A
+`tt_025C_1v80` corner, the propagated-clock buffered fixture under
+`tests/fixtures/sta_clock_propagation/` moved worst setup slack from
+`2.1076` to `2.09728` ns and worst hold slack from `-0.61469` to `-0.63031`
+ns with the factors above (OpenROAD `26Q3-1510-g6cb3f2b704`). A path with no
+cell or net delay to scale (a port wired straight to a flop under an ideal
+clock) does not move. The response echo is:
+
+```json
+"timing_derate": {"applied": true, "early": 0.95, "late": 1.05}
+```
+
+with `null` on a side the request did not give, and `{"applied": false}` when
+no derate was requested. Not supported: per-object, per-corner or per-clock
+derates, `-cell_delay`/`-net_delay`/`-cell_check` splits, and SDC passthrough.
+`sdc_check` does not compare `set_timing_derate`.
+
+## SDC drift check (`sdc_check`, issue #5236)
+
+A flow that keeps its constraints in a committed `.sdc` must duplicate them
+into this request, so the two can drift silently. The optional top-level
+`sdc_check` field names the file (resolved relative to the request, like `def`):
+
+```json
+{ "sdc_check": { "path": "constraints.sdc" } }
+```
+
+`klt sta` reads it with a small pure-Python reader and compares it with the
+request. **The SDC is never executed, never passed to OpenSTA and never a
+constraint source** -- the request stays the only one (no `read_sdc`), so
+constraint-completeness accounting is unchanged. Omitted: no `sdc_drift` key,
+and the response and generated Tcl are unchanged.
+
+Checked subset: `create_clock` (`-name`, `-period`, `[get_ports X]`),
+`set_input_delay` / `set_output_delay` (`-clock`, `-min`/`-max`, `[all_inputs]`
+/ `[all_outputs]` or `[get_ports X]` or a bare port) and
+`set_clock_uncertainty` (`-setup`/`-hold`, optional `[get_clocks X]`), compared
+with `constraints` clocks/periods, `input_delay_ns`/`output_delay_ns`,
+`input_delays`/`output_delays` and `clock_uncertainty_ns` (tolerance 1e-9 ns).
+The `-clock` of an I/O-delay command is compared too (issue #7399): it must
+equal the request's reference for that subject -- the entry's `clock` for a
+mapped port, else the primary clock -- so a clock disagreement is a mismatch,
+never a false `match`. A per-corner period map matches when the SDC period
+equals any corner's value.
+For `set_multicycle_path`, the reader compares each positive integer
+multiplier exactly. Specify one of `-setup` or `-hold`, both `-from` and
+`-to`, and optionally `-through`. Each selector can be a bare name,
+`[get_cells S]` or `[get_pins S]` using the same selector alphabet as the
+request. Explicit `[get_ports S]` is also supported for `-from` and `-to`.
+The reader accepts numeric bus indices such as `data[0]`. Other bracket
+forms, including command substitutions inside a getter argument, are
+reported as `unchecked`.
+Matching preserves the port versus cell/pin selector kind and name.
+Each missing, extra or changed
+side gets a mismatch with its selection, bound and both multiplier values.
+An absent value is `null`. An SDC-sourced difference includes its line
+number. Changing a selector removes one selection and adds another. Forms
+with implicit sides, edge flags, repeated selectors or Tcl lists appear in
+`unchecked`. An edge qualifier (`from_edge`/`to_edge`, issue #10036) is
+part of the selection, so a parsed SDC line with plain `-from` or `-to`
+differs from a request with an edge qualifier on that side.
+
+A port or clock name can contain decimal bus indices. For example,
+`[get_ports data[3]]`, `[get_ports mem[1][0]]` and `[get_clocks clk[0]]`
+preserve the indices, as does the multicycle selector `[get_pins bank/a[0]]`.
+For `get_ports` and `get_clocks`, the closing bracket must be followed by
+whitespace or the end of the line. An attached option, a nested Tcl command
+such as `[get_ports [all_inputs]]`, a braced name, multiple names or an
+unbalanced bracket puts the line in `unchecked`.
+
+With nonempty `constraints.multicycle_paths`, flat and multi-corner reports
+also carry `provenance.request_sha256`. To reproduce it from the loaded JSON
+object, compute
+`hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")).hexdigest()`.
+The hash covers every request field, including relative DEF, Verilog, SPEF
+and SDC path strings as written. Whitespace and object key order in the file
+have no effect. The separate `provenance.input.content_hash` identifies the
+geometry input bytes. Omitted or empty multicycle paths leave the request
+digest absent.
+
+Comments, blank lines and `\` continuations are handled; anything else --
+other commands, or a checked command using an option/form the reader does not
+understand (`-add_delay`, `-waveform`, braces, `$variables`) -- goes to
+`unchecked`. Each command reads only its own flag pair: `-setup` or `-hold` on
+an I/O-delay command, and `-min` or `-max` on `set_clock_uncertainty`, are
+unsupported options and put the line in `unchecked`. An I/O-delay command
+takes at most one of `-min` and `-max`: a line with both, in either order,
+constrains both bounds with one value, and the reader leaves it in
+`unchecked` rather than read it as `-min` alone (issue #10044).
+`unchecked_supported_count` is the number of those lines whose
+command is in the checked subset -- an unsupported option or a malformed
+argument counts one, a command outside the subset counts none. It is present
+even when zero.
+
+An unchecked line may supply a requested constraint, so the reader suppresses
+missing-SDC mismatches for that command alone. For example, an unchecked
+`set_input_delay` line still allows a missing requested clock to appear in
+`mismatches` with `sdc_value: null`. After this filtering, `status` is
+`match` if `mismatches` is empty and `drift` otherwise. A complete match of
+the supported subset requires both `status == "match"` and
+`unchecked_supported_count == 0` (issue #10037).
+
+```json
+"sdc_drift": {
+  "path": {"path": "constraints.sdc", "scope": "repo", "content_hash": "sha256:..."},
+  "mismatches": [
+    {"command": "set_input_delay", "subject": "a", "bound": "max",
+     "sdc_value": 0.9, "request_value": 0.8, "line": 4}
+  ],
+  "unchecked": [
+    {"command": "set_input_delay", "line": 5,
+     "reason": "unsupported option or argument form"},
+    {"command": "set_case_analysis", "line": 7,
+     "reason": "command not in the checked subset"}
+  ],
+  "unchecked_supported_count": 1,
+  "status": "drift"
+}
+```
+
+`sdc_value`/`request_value` are `null` when one side has no counterpart (a
+request constraint the SDC lacks, or the reverse). A clock-only disagreement
+adds `sdc_clock`/`request_clock` keys to the mismatch record (issue #7399).
+`status` is `"match"` or `"drift"`. The hash of the file is recorded in
+`path.content_hash`. Drift is data, not a gate: the exit code stays 0. A
+missing/unreadable file or a malformed `sdc_check` is a request error
+(exit 1). The block is hoisted once on both the single- and multi-corner
+response shapes.
 
 ## Input transitions (issue #3227)
 
@@ -1411,13 +2638,24 @@ set with `set_input_transition`:
 }
 ```
 
+Use `constraints.clock_driving_cell` to model the primary clock input. For
+example, `{"cell": "sky130_fd_sc_hd__buf_2", "pin": "X", "input_pin": "A"}`
+selects that Liberty driver and its input-to-output arc. Each corner applies
+the driver to `clock_port` or the first port in `constraints.clocks`.
+Both ideal and propagated clocks support it. A data driver or a data-input
+transition can be supplied alongside it.
+
+Single- and multi-corner responses echo the validated object once in the
+top-level `clock_driving_cell` field. Omitting the constraint or setting it
+to `null` omits the command and the response field.
+
 - **Override semantics** are the same as `input_transitions`: the scalar-style
   default (`driving_cell`, `output_load_pf`) covers every non-clock input /
   every output not named in the map; a mapped port gets exactly its own entry.
 - **Driving cell vs. input transition.** A driving cell sets the input slew
   itself, so a port may carry one or the other. A port named in both
   `driving_cells` and `input_transitions`, or `input_transition_ns` combined
-  with a driving-cell field, is a request error naming the keys; the default
+  with a data driving-cell field, is a request error naming the keys; the default
   `driving_cell` skips ports named in `input_transitions`.
 - **Validation.** `cell` / `pin` / `input_pin` are literal liberty names
   (`[A-Za-z0-9_$.]+`, never Tcl or a pattern); loads are finite, non-boolean
@@ -1478,6 +2716,10 @@ deliberately a *label*, not a behavior switch: the Tcl this command runs is
 identical either way, so getting the value wrong does not corrupt the
 result, only its self-description — always set it to match the DEF's actual
 provenance.
+
+`klt signoff` shows this label on a cited `sta` envelope but does not grade
+it by default; its opt-in `require_routed_geometry` evidence key grades the
+item `unmet` unless it is `"routed"` ([`signoff.md`](signoff.md)).
 
 See also "From-scratch netlist input" below, which resolves a stricter
 version of the same underlying "no pre-route path into `klt sta`" gap: no
@@ -1541,14 +2783,31 @@ wire-load model:
 - `constraints.wire_load_mode` — one of `"top"`/`"enclosed"`/`"segmented"`
   (OpenSTA's `set_wire_load_mode`); requires `wire_load_model` to also be
   given (rejected on its own as a request error).
-- **Both omitted (the default)**: no `set_wire_load*` command is issued at
-  all. OpenSTA falls back to whatever `default_wire_load`/
-  `default_wire_load_mode` the resolved liberty itself declares (many
-  open-PDK standard-cell libraries, `sky130_fd_sc_hd` included, ship one),
-  or to zero estimated wire parasitics if the liberty declares none. Either
-  way, the response's `wire_load_model`/`wire_load_mode` echo exactly what
-  was (or was not) requested — never a guess at what OpenSTA silently
-  defaulted to on its own.
+- With both settings omitted, the pinned OpenROAD build
+  (`26Q3-1510-g6cb3f2b704`) leaves both the model and mode unset, including
+  when the Liberty file declares `default_wire_load : "Small"` and
+  `default_wire_load_mode : top`. In a two-sink SKY130 test, this build
+  reported zero wire capacitance with or without the declarations. Selecting
+  `Small` activated its fanout-dependent capacitance.
+
+For the request above, the Verilog report includes the following object.
+
+```json
+{
+  "wire_load": {
+    "model": "Medium",
+    "model_source": "request",
+    "mode": "top",
+    "mode_source": "request"
+  }
+}
+```
+
+A source of `request` means the timing session executed the corresponding
+setter successfully. On the pinned build, an omitted setting has a null value
+and source `none`. On other builds, an omitted setting has source `unknown`.
+A missing session marker gives both settings source `unknown`. The report records model and mode
+independently.
 
 This is deliberately a **different, and less accurate, mechanism** from
 both `place_and_route.py`'s `estimate_parasitics -placement`/
@@ -1560,6 +2819,45 @@ which is exactly why `geometry_source: "netlist_estimate"` is a third,
 distinct value from `"routed"`/`"placement_estimate"`: a consumer must never
 conflate a wire-load-model-only estimate with either a real placement's
 bounding-box RC or a routed design's actual RC.
+
+**Electrical limit checks (issue #9740).** This mode runs the same
+`electrical_checks` block a DEF session does, so a driver that exceeds its
+Liberty `max_capacitance` is reported as a pin and a count instead of
+leaving an unbuffered net's only symptom an implausible slack. The numbers
+are read against the wire-load estimate above: the pin capacitance of each
+net's loads plus the selected model's wire capacitance. `parasitics_source`
+is `"none"` — the estimate's basis is the `wire_load` object beside it.
+For a hierarchical `sky130_fd_sc_hd` netlist at `tt_025C_1v80` with no
+wire-load model, whose top-level `inv_1` output and a sub-module's `inv_1`
+output each drive far more input pins than the cell's Liberty limit, the
+report includes:
+
+```json
+"electrical_checks": {
+  "parasitics_source": "none",
+  "max_transition": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 354, "net_count": 2, "worst_excess": 3.44109, "worst_pin": "u_ctrl/u_drv/Y" },
+  "max_capacitance": { "coverage": "checked", "limit_source": "liberty", "unit": "pF",
+    "violation_count": 2, "net_count": 2, "worst_excess": 0.4335, "worst_pin": "u_ctrl/u_drv/Y" },
+  "min_pulse_width": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null },
+  "min_period": { "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+    "violation_count": 0, "worst_slack_ns": null, "worst_pin": null }
+}
+```
+
+Each class has the shape, units and `checked` / `unsupported` / `not_run`
+coverage states of "Electrical limit checks" above, and on a `pdk.corners`
+request every `corners[]` entry carries its own. `max_capacitance` lists the
+two overloaded drivers; `max_transition` lists every pin whose slew exceeds
+its own Liberty limit, so each overloaded net contributes its driver and the
+input pins it drives. On OpenROAD `26Q3-1510-g6cb3f2b704` each count and
+pin here equals a direct `report_check_types -max_slew -max_capacitance
+-violators` run over the same netlist, Liberty and constraints.
+Selecting `wire_load_model` adds the model's wire estimate to the load
+(`"Huge"` moves the worst `max_capacitance` excess above from 0.4335 to
+0.4644 pF). A driver the clock feeds directly is not listed: see "Verilog
+netlists" under "Electrical limit checks" above.
 
 **Not supported in this mode**: `spef` (there is no routed or placement
 geometry for a SPEF to annotate real parasitics onto — a request error if
@@ -1617,23 +2915,79 @@ Because `def` never changes either way, every corner analyses the identical
 placed-and-routed geometry — a real characterization of one design, not of N
 different place-and-route outcomes.
 
+## Scratch directory (`--work-dir`, issue #10184)
+
+By default a run writes into `.klt/sta/` **next to the request file**: one
+generated `sta_*.tcl` and one OpenROAD `*_metrics.json` per session, the
+per-invocation logs under `openroad-logs/` (next section), any stub or bound
+macro LEF, and any [`sdf`](#post-route-sdf-per-corner-sdf-issue-2886). That
+is wrong for a request kept in a directory that must not change, such as
+committed, append-only evidence that is being re-run as a control.
+
+```sh
+klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
+```
+
+- **`DIR` itself is used**, with the same file names and no `.klt/sta/`
+  beneath it, and is created if missing. A relative `DIR` resolves from the
+  **current directory**, not the request's. An empty `DIR` is a usage error
+  (exit 2), so an unset shell variable never falls back to either directory.
+- **The request directory is not written to.** Its `def`/`verilog`/`spef`
+  (and every other request-relative path) still resolve from the request
+  file's own directory, exactly as without the flag.
+- **Paths in the report keep the existing contract.** The `engine_log`
+  record (`corners[].engine_log` per corner) and `sdf` name the relocated
+  files with the same `{path, scope}` envelope, still relative to the
+  repository that contains the **request**:
+  - `DIR` inside that repository: `scope: "repo"` paths that resolve to the
+    files on disk, e.g.
+    `{"path": "build/sta/openroad-logs/<invocation_id>/stdout.log", "scope": "repo"}`.
+  - `DIR` anywhere else (outside every repository, or inside a different
+    one, the caller's included): `{"path": null, "scope": "external"}`. The
+    location is withheld as for any out-of-repo path; the caller already
+    knows `DIR`, and `engine_log.invocation_id` names the log directory
+    `DIR/openroad-logs/<invocation_id>/`, `engine_log.script_name` the
+    script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
+- **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
+  later run in the same `DIR` overwrites same-named scripts and metrics while
+  every invocation keeps its own log directory. Use one `DIR` per request
+  when running several at once: two requests whose DEFs share a file name
+  generate the same script names.
+- **Containerized `openroad`.** `openroad` reads its script from `DIR` and
+  writes its metrics there. The documented wrapper
+  (`scripts/install-openroad-docker.sh`) bind-mounts the invocation directory
+  and the system temp directory read-write, so keep `DIR` under one of them;
+  a `DIR` outside every mount is not visible inside the container (see the
+  mount-gap note under [Retained OpenROAD logs](#retained-openroad-logs)).
+- **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
+  `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
+  creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
+
+Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
+Additive: no response field and no `schema_version` changes.
+
 ## Retained OpenROAD logs
 
 Each STA script invocation retains `stdout.log`, `stderr.log`, and
-`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`, beside its
+`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`
+(`DIR/openroad-logs/<invocation_id>/` with
+[`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)), beside its
 generated script. A retry creates a new invocation ID and preserves previous
 logs. Single-corner JSON responses add `engine_log`; multi-corner responses
 add `corners[].engine_log` for each actual session.
 
 The entry has the same [fields and retention semantics as P&R](place-and-route.md#retained-openroad-logs):
 invocation ID, script filename/hash, normalized script/metrics/log paths,
-process outcome/return code, and `retention_errors`. New paths use
+the launched `argv` and the `env_overrides` `klt` set (#9763), process
+outcome/return code, the wrapper's `container_id` (`null` if no ID
+was recorded), and `retention_errors`. New paths use
 `{path, scope}` envelopes (as, since schema 2 / issue #2879, are
 `def_path`, `verilog_path`, and `spef_path`). Log `repo` paths resolve from
-the invoking repository root; the input-path fields resolve from the root of
-the repository containing the request file. For withheld `external` paths, find
+the repository containing the request file (#6764) — the same root the
+input-path fields use, never the invoking directory, so one request yields
+one committed report from any cwd. For withheld `external` paths, find
 `openroad-logs/<invocation_id>/` beside the generated script in the request's
-`.klt/sta/` directory.
+`.klt/sta/` directory, or in `DIR` when the run was given `--work-dir DIR`.
 
 Engine and missing-metrics errors retain their original diagnosis and append
 ` -- openroad invocation: <JSON entry>` to `error.message`. Retention
@@ -1651,6 +3005,20 @@ stays the primary diagnosis, and a genuine OpenROAD/Tcl analysis failure gets
 no such clause. Seeing it in a CI log means the request was never analyzed, so
 starting the runtime and retrying the *same* request is the right response
 rather than changing the design.
+
+A related mount gap gets its own appended clause (issue #5753, shared with
+place-and-route): when OpenROAD reports it cannot open or read an absolute
+path that this process can itself still read — e.g. a request directory
+outside the invocation directory, which the documented wrapper does not
+bind-mount — `error.message` appends a
+` -- 'openroad' could not read '<path>', but this process can read it ...`
+clause naming the path and the wrapper mounts, including the klt cache
+root and `/tmp` when it differs from `$TMPDIR`. For inputs elsewhere, run
+from a common ancestor of the request and its inputs. For a cached Liberty
+file, regenerate the wrapper or set `KLT_CACHE_DIR` under a mounted
+directory. See place-and-route’s “Installing OpenROAD” section. This is
+likewise a wording addition only: a genuinely missing or unreadable file
+gets no such clause, and no response field or `schema_version` changes.
 Both captured streams remain separate and unabridged; the raw transcripts
 may contain engine-emitted absolute paths. Log retention does not make a
 partial output into successful timing evidence or isolate other STA artifacts.
@@ -1667,15 +3035,96 @@ not evidence of a completed analysis. No timeout is added, and logs are
 written after capture: timeout/interrupt data is retained when available,
 but an abrupt termination cannot guarantee a complete transcript.
 
+## `--check` / `--rerun` (issue #5841)
+
+A committed `klt sta --format json` report can be re-verified against the
+request that produced it, the same affordance `klt place-and-route` and
+`klt synthesize` have (issue #2224). The request stays **positional** — a `sta`
+report does not echo it.
+
+```bash
+klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json           # cheap
+klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
+```
+
+- **`--check REPORT` (cheap mode).** Re-resolves the request's geometry source
+  (`def` or `verilog`), standard-cell liberty and caller-supplied `spef`, and
+  re-hashes them, comparing against the digests the report recorded:
+  `provenance.input.content_hash`, `provenance.deck.content_hash` and, for a
+  request with a `spef`, the SPEF digest(s) below. No OpenROAD run. A
+  `pdk.corners` (or map-form `spef`) report hoists `provenance.input` and
+  carries one `corners[].deck.content_hash` per corner, so each corner is
+  checked on its own and the moved one is named, e.g.
+  `corners[ss_100C_1v60].deck.content_hash`. A map-form `spef` names the
+  Liberty and interconnect corner together, e.g.
+  `corners[ss_100C_1v60,min].deck.content_hash`. Each entry is checked against
+  its resolved Liberty digest. A missing entry, a recorded hash of `null`, or
+  a corner added to or removed from the request counts as drift.
+  - **SPEF digest(s) (issue #9588).** The request's `spef` is resolved exactly
+    as a run resolves it (symlinks followed) and re-hashed against the
+    `spef_content_hash` the report recorded, so an edited SPEF reads `drifted`
+    (exit 3) naming only that field. A scalar `spef` adds one top-level
+    `spef_content_hash` entry, even when several Liberty corners share it. A
+    map-form `spef` adds one
+    `corners[<corner>,<axis>].spef_content_hash` entry per cell, labelled like
+    the deck entries and compared with that cell's own recorded digest: with
+    several Liberty corners, editing one interconnect file names each cell that
+    reads it. These entries follow the existing ones, so earlier entries keep
+    their positions. A request with no `spef` adds none.
+  - **A report with no recorded SPEF digest never matches.** A `null` or absent
+    `spef_content_hash` against a request that has a `spef` is drift, per the
+    same "nothing recorded is not a pass" rule as every other digest. In
+    particular a report written before the field existed now reads `drifted`
+    until it is regenerated; this is deliberate. A request that *drops* its
+    `spef` adds no SPEF entry, so that change is not reported by `--check`
+    (`--rerun` still sees it in its diff).
+  - **Stored inputs (issue #10185).** A `def`, `verilog` or `spef` named by
+    `artifact:` URI is fetched through the broker, verified and hashed like
+    any other file, from a temporary directory that is removed afterwards.
+    An object that cannot be fetched and verified is an error (exit 1), not
+    drift. See [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
+- **`--rerun` (full mode, requires `--check`).** Re-runs the analysis and diffs
+  the fresh report against the committed one, reporting every changed field
+  under `drift`. Excluded from the diff: `provenance.klt_version` /
+  `klt_git_commit` / `klt_reinstall_spec` / `klayout_version` /
+  `pdk.version` / `pdk.commit` and `engine_version` (tool churn, not evidence
+  drift), the run-scoped `engine_log` object (a fresh `invocation_id` and the
+  log paths named after it, at the top level and in every `corners[]` entry),
+  and `sdf.content_hash` (OpenSTA stamps a `(DATE ...)` header, so the digest
+  is not reproducible). Everything else, including every `{path, scope}`
+  envelope, is compared as-is: both sides are produced by the same code, so a
+  committed report needs no extra normalization. The fresh report is embedded
+  as `fresh`.
+- `--rerun` without `--check` is an error (exit 1).
+- **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
+  `klt sta` run does. `--check` alone touches nothing.
+- **`--rerun --work-dir DIR` (issue #10184)** runs in `DIR` instead and leaves
+  the request's directory untouched (see
+  [Scratch directory](#scratch-directory---work-dir-issue-10184)). `DIR` is
+  the caller's choice for this run, so the diff then also excludes where the
+  files the run wrote ended up: `sdf.path` / `sdf.scope` (top level and per
+  `corners[]` entry) and `provenance.derived_macro_lefs[].path` / `.scope`.
+  A report committed from the default layout, or from any other `DIR`,
+  therefore still reads `match`. Whether an `sdf` exists, its `time_unit`,
+  and a derived LEF's `filename` / `content_hash` are still compared, as is
+  every input path. Without `--work-dir` those locations are compared as
+  before. A plain `--check` accepts the flag and creates nothing.
+
+Both modes emit the shared `--check` / `--rerun` payloads
+(`schema_version`, `mode`, `report`, `status: "match" | "drifted"`, plus
+`checks[]` or `drift[]`). Additive only: the `sta` report itself, its
+`schema_version` and its verdict fields are unchanged.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The analysis completed. |
-| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef`, a missing clock constraint, or an OpenROAD engine error. |
+| `0` | The analysis completed (or, with `--check`, the committed report still reproduces). |
+| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
+| `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 
-**No exit code `3`.** Like `klt place-and-route`, timing slack and violation
+**A fresh run never exits `3`.** Like `klt place-and-route`, timing slack and violation
 counts are data, not a built-in pass/fail gate — a negative `worst_slack_ns`
 is an expected, correctly-reported number, not a contract-level failure. A
 caller wanting "did timing close" as a pass/fail gate composes this contract

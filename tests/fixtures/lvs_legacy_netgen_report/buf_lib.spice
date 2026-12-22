@@ -1,0 +1,6 @@
+.subckt sky130_fd_sc_hd__buf_1 A VGND VNB VPB VPWR X
+X0 a_int A VGND VNB sky130_fd_pr__nfet_01v8 w=520000u l=150000u
+X1 a_int A VPWR VPB sky130_fd_pr__pfet_01v8_hvt w=790000u l=150000u
+X2 X a_int VGND VNB sky130_fd_pr__nfet_01v8 w=520000u l=150000u
+X3 X a_int VPWR VPB sky130_fd_pr__pfet_01v8_hvt w=790000u l=150000u
+.ends

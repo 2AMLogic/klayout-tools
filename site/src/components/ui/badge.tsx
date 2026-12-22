@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
  * inline styles with reusable variants).
  */
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-wide transition-colors",
+  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-wide",
   {
     variants: {
       variant: {
@@ -19,7 +19,7 @@ const badgeVariants = cva(
         partial: "border-transparent bg-orange/90 text-[#1a1300]",
         "no-artifacts": "border-transparent bg-fog-dim/85 text-[#0c1116]",
         "in-design": "border-transparent bg-cyan/90 text-[#03181a]",
-        warn: "border-orange/60 bg-orange/10 text-fog",
+        warn: "border-red/80 bg-red/10 text-red",
       },
     },
     defaultVariants: {
