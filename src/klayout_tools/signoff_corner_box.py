@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .signoff_row_extent import label_list
+from .signoff_text_line import print_report_line
 from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_INVALID_EVIDENCE,
@@ -180,6 +181,6 @@ def print_corner_box(item: dict) -> None:
     box = item.get("detail", {}).get("corner_box")
     if box is None:
         return
-    print(f"    corner box: {box['covered']}/{box['declared']} covered")
+    print_report_line(f"    corner box: {box['covered']}/{box['declared']} covered")
     for missing in box["missing"]:
-        print(f"      missing corner: {missing['corner_id']}")
+        print_report_line(f"      missing corner: {missing['corner_id']}")
