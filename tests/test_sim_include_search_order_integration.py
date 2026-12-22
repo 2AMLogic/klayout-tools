@@ -29,6 +29,7 @@ from helpers.sim_include_search_fixtures import (
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from klayout_tools import sim_netlist_includes as ni
+from klayout_tools import sim_staging as staging
 
 
 def _gated(body, exclude="xm1"):
@@ -92,6 +93,40 @@ def test_gated_copy_is_refused_when_the_closure_cannot_be_loaded(tmp_path):
     message = str(excinfo.value)
     assert "request.monte_carlo.instances" in message
     assert "'vanished.cir'" in message and "sub/frag.cir" in message
+
+
+@pytest.mark.parametrize(
+    "carrier", ['"$PDK_ROOT/fake/frag.cir"', '"${PDK_ROOT}/fake/frag.cir"', "{path}"]
+)
+@pytest.mark.parametrize("shadow", [False, True])
+def test_pdk_carrier_checks_the_design_search_path(
+    tmp_path, monkeypatch, carrier, shadow
+):
+    pdk = tmp_path / "installed-pdk"
+    frag = pdk / "fake" / "frag.cir"
+    frag.parent.mkdir(parents=True)
+    monkeypatch.setenv("PDK_ROOT", str(pdk))
+    frag.write_text(".include nested.cir; model dependency\n")
+    frag.with_name("nested.cir").write_text(".param RVAL=2k\n")
+    body = tmp_path / "body.cir"
+    body.write_text(
+        f"* PDK carrier\n.include {carrier.replace('{path}', str(frag))}\n"
+        "VD d 0 1\nXM1 d 0 load\n.subckt load a b\nR1 a b {RVAL}\n.ends\n"
+    )
+    design_file = body.with_name("nested.cir")
+    if not shadow:
+        _gated(body)
+        staged = staging.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+        assert staged.includes == ()
+        return
+
+    design_file.write_text(".param RVAL=1k\n")
+    with pytest.raises(sim.SimError, match=r"request.monte_carlo.instances.*PDK file"):
+        _gated(body)
+    with pytest.raises(staging.IncludeStagingError, match="PDK file") as rejected:
+        staging.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+    assert str(frag) in str(rejected.value)
+    assert str(design_file) in str(rejected.value)
 
 
 @requires_ngspice(min_major=46)

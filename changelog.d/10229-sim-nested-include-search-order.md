@@ -15,8 +15,13 @@
   relative target that resolves nowhere is refused before any corner runs.
   The mismatch gate uses that search when splicing flat design includes.
   The report and resume key cover files read through netlist library sections.
+  Existing reports and checkpoints for decks with netlist `.lib` sections or
+  shadowed nested includes re-hash once, so `--check` reports drift and
+  `--resume` re-runs the affected corners.
   Staging ships non-PDK body environment includes with their dependencies
-  and refuses unreadable design targets before upload.
+  and refuses unreadable design targets before upload. Gating and staging
+  refuse a relative include inside a readable PDK file if it resolves to
+  a design file whose directory would be lost when the netlist moves.
   The corner's own netlist copies (a `$VAR`/`~` include in the body, or
   `supply_waveforms`) keep the netlist's directory in that search too: a
   closure file is copied beside the deck only when reading it from where it

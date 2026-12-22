@@ -226,8 +226,12 @@ def test_post_route_spef_binds_upper_metal_macro_pins_to_their_def_nets(
 
 
 def test_post_route_spef_never_hands_a_finfet_deck_the_pdk(tmp_path, monkeypatch):
-    """ASAP7 extraction receives both the hard macro and standard-cell LEFs.
-    The stub applies the real FinFET refusal if the pass also forwards its PDK."""
+    """ASAP7 extraction is refused `--pdk` and any abstraction alike (issue
+    #10309), so the pass hands it neither, with a macro and a standard-cell
+    LEF both present. The stub applies the real FinFET `--pdk` refusal if the
+    pass forwards its PDK; the abstraction's own refusal is what
+    `tests/test_place_and_route_spef_finfet.py` runs through the real
+    extractor."""
     with pytest.raises(extract_module.ExtractError, match="FinFET"):
         refuse_run_options("asap7", pdk_variant="asap7", pdk_root="/nonexistent")
 
@@ -280,7 +284,7 @@ def test_post_route_spef_never_hands_a_finfet_deck_the_pdk(tmp_path, monkeypatch
 
     ((deck_name, kwargs),) = calls
     assert deck_name == "asap7"
-    assert kwargs["abstract_cell_patterns"] == ("macro_block", inverter)
-    assert kwargs["abstract_cell_lef_paths"] == (str(lef_path), str(cell_lef))
+    assert kwargs["abstract_cell_patterns"] == ()
+    assert kwargs["abstract_cell_lef_paths"] == ()
     assert "pdk_variant" not in kwargs
     assert "pdk_root" not in kwargs

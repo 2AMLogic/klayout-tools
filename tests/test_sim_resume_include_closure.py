@@ -88,7 +88,7 @@ def _partial_checkpoint(tmp_path, monkeypatch, *, library=False) -> tuple[Path, 
         (lib / "models.lib").write_text(".lib tt\n.include load.inc\n.endl tt\n")
         (tmp_path / "load.inc").rename(lib / "load.inc")
         (tmp_path / "body.spice").write_text(
-            BODY.replace('.include "parts.inc"', ".lib lib/models.lib tt")
+            BODY.replace('.include "parts.inc"', f'.lib "{lib / "models.lib"}" tt')
         )
     request = _local_request(tmp_path)
     artifacts = tmp_path / "results"

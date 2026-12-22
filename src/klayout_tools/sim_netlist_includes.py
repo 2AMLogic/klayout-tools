@@ -21,7 +21,8 @@ from ._spice_text import spice_lib_tokens
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
 _NETLIST_INCLUDE_RE = re.compile(
-    r"^(?P<lead>\s*\.inc(?:lude)?\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>.*)$",
+    r"^(?P<lead>\s*\.inc(?:lude)?\s+)"
+    r"""(?P<target>"[^"]*"|'.*?'(?=[\s;$]|$)|[^\s;]+)(?P<tail>.*)$""",
     re.IGNORECASE,
 )
 
@@ -340,15 +341,23 @@ class _ClosureWalk:
         raw = line[slice(*span)]
         quote = raw[0] if raw[0] in ("'", '"') else ""
         target = raw[1:-1] if quote else raw
-        # The executing corner expands the netlist body's own `$VAR` targets;
-        # ngspice expands none below it. A run may pin PDK_ROOT, so that tree
-        # is not guessed at here.
-        if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
-            target = os.path.expandvars(target)
+        target = self._expand_target(source, target)
         if not target or "$" in target:
             return None
-        hit = self.search.resolve(target, source.path)
-        return _Reference(index, card_index, line, span, quote, target, hit)
+        return _Reference(
+            index,
+            card_index,
+            line,
+            span,
+            quote,
+            target,
+            self.search.resolve(target, source.path),
+        )
+
+    def _expand_target(self, source: _Source, target: str) -> str:
+        if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
+            return os.path.expandvars(target)
+        return target
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
@@ -425,9 +434,8 @@ def absolutize_closure(
 ) -> str:
     """Relocate the rewritten top deck and any dependencies whose meaning would
     change in the new directory. Walk includes inline and libraries in section
-    expansion order. Leave the original files untouched. In strict mode
-    refuse a missing relative include before dispatch; otherwise let the
-    engine report it.
+    expansion order. In strict mode, refuse a missing relative include before
+    dispatch. Otherwise, let the engine report it.
     """
     netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)

@@ -56,6 +56,7 @@ from .sim_netlist_includes import (
     _ClosureWalk,
     _Reference,
 )
+from .sim_pdk_include_search import check_pdk_include_search
 
 _MIB = 1024 * 1024
 
@@ -100,7 +101,10 @@ def flatten(
     """
     files: list[str] = []
     budget = _Budget(offhost)
-    owned_roots = (*roots, sim_staging.client_pdk_root())
+    client_root = sim_staging.client_pdk_root()
+    owned_roots = (*roots, client_root)
+    if destination is not None:
+        check_pdk_include_search(netlist_path, roots, client_root)
 
     def worker_owned(path: str) -> bool:
         return any(root and sim_staging._is_under(path, root) for root in owned_roots)

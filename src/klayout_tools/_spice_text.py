@@ -178,6 +178,35 @@ def circuit_lines(lines: Iterable[str]) -> Iterator[str]:
             yield card
 
 
+#: A quoted argument of a directive line: a quote that starts an argument, up
+#: to the first matching quote that ends one. A quote inside a bare filename
+#: (``O'Brien.inc``) opens nothing. :func:`spice_directive_text` masks these before
+#: applying the package's shared comment rule, which is quote-blind.
+_QUOTED_SPAN = re.compile(r"""(?<!\S)(["']).*?\1(?=[\s;$]|$)""")
+
+
+def spice_directive_text(body: str) -> str:
+    """``body`` up to a trailing ``;``/``$`` comment, or all of ``body``
+    when it carries none (issue #10268).
+
+    The rule is the package's shared one
+    (:func:`~klayout_tools._spice_text.strip_spice_inline_comment`), read on
+    ``body`` with every quoted span masked out. That rule is quote-blind, and
+    a quoted ``.include``/``.lib`` filename may legitimately hold a ``;``, a
+    ``$`` or whitespace. Masking keeps every character's offset, so the cut
+    found on the masked line lands at the same place on ``body``; what
+    follows it is the comment, appended again after a rewrite. The mask is
+    only built for a line that quotes something.
+    """
+    masked = body
+    if '"' in body or "'" in body:
+        masked = _QUOTED_SPAN.sub(lambda span: "~" * len(span.group()), body)
+    stripped = strip_spice_inline_comment(masked)
+    if len(stripped) == len(masked.rstrip()):
+        return body
+    return body[: len(stripped)]
+
+
 def spice_lib_tokens(
     lines: Sequence[str], index: int
 ) -> list[tuple[int, re.Match[str]]]:
@@ -185,7 +214,7 @@ def spice_lib_tokens(
     tokens: list[tuple[int, re.Match[str]]] = []
     row = index
     while row < len(lines):
-        line = strip_spice_inline_comment(lines[row])
+        line = spice_directive_text(lines[row].rstrip("\r\n"))
         start = len(line) - len(line.lstrip())
         if row != index and not line[start:].startswith("+"):
             break

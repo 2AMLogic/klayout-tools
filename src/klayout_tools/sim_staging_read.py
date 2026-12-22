@@ -10,8 +10,6 @@ from dataclasses import dataclass, replace
 from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
-    _MODE_BINARY,
-    _MODE_LIBRARY,
     _MODE_MODEL,
     IncludeStagingError,
     StagedFile,
@@ -20,6 +18,7 @@ from .sim_staging import (
     _Stager,
     _unquote,
 )
+from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
 
 
 @dataclass
@@ -35,7 +34,9 @@ class _FileRead:
         raw_line = self.lines[index]
         body = raw_line.rstrip("\r\n")
         ending = raw_line[len(body) :]
-        rewritten = stager._rewrite_line(body, self.item, index + 1, self.decodable)
+        rewritten = stager._rewrite_line(
+            body, self.item, index + 1, self.decodable, lines=self.lines
+        )
         if rewritten is not None:
             self.lines[index] = rewritten + ending
             self.changed = True
@@ -84,6 +85,26 @@ def _in_scope(entries: list[_Deferred], scope: str | None) -> Iterator[_Deferred
             yield entry
 
 
+def _netlist_lib_tokens(
+    stager: _Stager, frame: _FileRead, index: int
+) -> list[tuple[int, re.Match[str]]]:
+    if stager.local_libraries:
+        return spice_lib_tokens(frame.lines, index)
+    tokens = spice_lib_tokens([frame.lines[index]], 0)
+    if len(tokens) < 2:
+        stager._refuse_split_lib(
+            [_unquote(token.group()) for _, token in tokens],
+            item=frame.item,
+            index=index + 1,
+            lines=frame.lines,
+        )
+    if not tokens:
+        continued = spice_lib_tokens(frame.lines, index)
+        if len(continued) == 2:
+            return continued
+    return [(index, token) for _, token in tokens]
+
+
 def _scan(
     stager: _Stager,
     item: _Pending,
@@ -101,7 +122,7 @@ def _scan(
             if item.mode == _MODE_MODEL:
                 deferred.append((frame, index))
             else:
-                tokens = spice_lib_tokens(frame.lines, index)
+                tokens = _netlist_lib_tokens(stager, frame, index)
                 if len(tokens) == 1:
                     scope = tokens[0][1].group().lower()
                 elif len(tokens) == 2:
@@ -116,7 +137,7 @@ def _scan(
                             tokens[1][1].group().lower(),
                         )
                     )
-                else:
+                elif tokens and stager.local_libraries:
                     raise IncludeStagingError(
                         f"netlist '{item.local_path}' line {index + 1}: "
                         "unsupported .lib directive"
