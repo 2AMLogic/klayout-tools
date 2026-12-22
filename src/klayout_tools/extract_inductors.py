@@ -1,10 +1,11 @@
 """Spiral-inductor recognition and extraction for ``klt extract`` (issues
-#6726, #10071).
+#6726, #10071, #10235).
 
 IHP's ``inductor2`` and ``inductor3`` PyCells are plain top metal under an
 ``IND`` marker, so a generic extraction shorts each winding's terminals
 through the spiral. This module adds what the metal stack cannot: it
-recognises the windings (:func:`cut_inductor_windings`), removes them from
+recognises the windings (:func:`cut_inductor_windings`), removes them -- with
+the vias that join a recognised winding's own layers (issue #10235) -- from
 the conductor layers so the terminals stay separate nets, and extracts them
 as devices (:func:`connect_inductors`) between their port nets and the
 substrate or well beneath them -- three-terminal ``A``/``B``/``SUB`` for a
@@ -15,8 +16,9 @@ centre-tapped one -- the device class and its extractor live in
 what is not transcribed from the PDK.
 
 The two entry points bracket the metal registration in ``extract.py``'s
-``_extract_netlist`` -- the cut must precede it (the cut metal is what gets
-registered), the wiring follows it (the ports connect to registered layers).
+``_extract_netlist`` -- the cut must precede it (the cut metal and vias are
+what gets registered), the wiring follows it (the ports connect to registered
+layers).
 Inductance, EM and the winding's geometry parameters (``w``/``s``/``d``/
 turns) are not measured: the device carries connectivity only.
 """
@@ -287,13 +289,17 @@ def cut_inductor_windings(
     top_cell: kdb.Cell,
     deck: ExtractionDeck,
     metals: list[kdb.Region],
-) -> tuple[list[kdb.Region], tuple[InductorRecognition, ...]]:
+    vias: list[kdb.Region],
+) -> tuple[list[kdb.Region], list[kdb.Region], tuple[InductorRecognition, ...]]:
     """Recognise every ``deck.inductors`` entry's windings and remove each
     recognised winding's metal from its ``windings`` layers (the same
     cut-then-extract order ``_resolve_resistors`` uses for a resistor body),
-    so the port nets are no longer joined through the spiral. Returns the
-    cut ``metals`` (the same list when nothing is recognised) and one
-    :class:`InductorRecognition` per entry, for :func:`connect_inductors`.
+    so the port nets are no longer joined through the spiral, and its own
+    vias from ``vias``: on the via layer between two adjacent ``windings``
+    levels, the footprint that lands on the recognised core at *both* levels
+    (issue #10235). Returns the cut ``metals`` and ``vias`` (the same lists
+    when nothing is recognised) and one :class:`InductorRecognition` per
+    entry, for :func:`connect_inductors`.
 
     Every inductor-labelled marker over winding metal is offered to the
     entries that found it until one recognises it, so only a family's own rule
@@ -302,11 +308,20 @@ def cut_inductor_windings(
     malformed marker is reported once, by :func:`_judge`. Only *recognised*
     windings are cut: metal under a marker that fails recognition stays as
     drawn (and is reported), so a bad marker can never open a net.
+
+    The via cut is just as narrow: left in, those vias land on the cut metal
+    only, so they joined no net and ``dead_metal[]`` reported a recognised
+    device's own underpass array as a missing connection. Only what joins
+    recognised winding metal at both of its levels is the device's: a via
+    that leaves the winding for other routing keeps that part, and one that
+    merely shares the marker -- or sits under a marker no entry recognised --
+    is untouched and stays eligible for ``dead_metal[]`` like any other
+    routing.
     """
     import klayout.db as kdb
 
     if not deck.inductors:
-        return metals, ()
+        return metals, vias, ()
     for entry in deck.inductors:
         _check_entry(deck, entry)
     found = [_find(layout, top_cell, deck, entry, metals) for entry in deck.inductors]
@@ -334,12 +349,34 @@ def cut_inductor_windings(
     recognitions = _recognitions(
         deck, found, valid, warnings, max(1, round(0.001 / layout.dbu))
     )
+    cut, cut_vias = _cut_conductors(deck, metals, vias, recognitions)
+    return cut, cut_vias, recognitions
+
+
+def _cut_conductors(
+    deck: ExtractionDeck,
+    metals: list[kdb.Region],
+    vias: list[kdb.Region],
+    recognitions: Sequence[InductorRecognition],
+) -> tuple[list[kdb.Region], list[kdb.Region]]:
+    """``metals`` and ``vias`` with every recognised winding removed: its core
+    from each ``windings`` layer and, from the via layer between two adjacent
+    ``windings`` levels, the footprint on the core at both of them. Neither
+    input is mutated."""
     cut = list(metals)
+    cut_vias = list(vias)
     for recognition in recognitions:
+        if recognition.core.is_empty():
+            continue
+        core: dict[int, kdb.Region] = {}
         for layer in recognition.entry.windings:
             level = deck.metals.index(layer)
+            core[level] = metals[level] & recognition.core
             cut[level] = cut[level] - recognition.core
-    return cut, recognitions
+        for index in range(min(len(cut_vias), len(deck.metals) - 1)):
+            if index in core and index + 1 in core:
+                cut_vias[index] = cut_vias[index] - (core[index] & core[index + 1])
+    return cut, cut_vias
 
 
 def _log_warning(l2n: kdb.LayoutToNetlist, message: str) -> None:

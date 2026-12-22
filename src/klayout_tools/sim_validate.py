@@ -27,6 +27,7 @@ from . import (
     sim_stress,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
     sim_windowed,
 )
 from ._meas_lint import check_meas_signal_position
@@ -290,9 +291,7 @@ def _validate_rawfile_form(
 def _require_measurement_form(name: Any, has_form: bool) -> None:
     """A ``measurements[]`` entry needs a ``name`` and one declared form.
 
-    The option list is rendered from :data:`sim_forms.FORMS`, the single form
-    registry, so a newly registered form cannot ship missing from it (#6328 --
-    ``eye``/``step_resolution``/``settled`` once were)."""
+    List the forms from the registry so every accepted form is discoverable."""
     if name is None or not has_form:
         forms = ", ".join(f"'{form}'" for form in sim_forms.FORMS)
         raise SimError(
@@ -312,6 +311,7 @@ _EXCLUSIVE_FORM_VALIDATORS = (
     sim_snm_meas.validate_form_exclusive,
     sim_tian.validate_form_exclusive,
     sim_transfer_meas.validate_form_exclusive,
+    sim_transition.validate_form_exclusive,
     sim_derive.validate_form_exclusive,
 )
 

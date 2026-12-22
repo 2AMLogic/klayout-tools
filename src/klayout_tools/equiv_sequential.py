@@ -24,6 +24,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 )
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
+from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
 from .equiv_replay import (
@@ -227,6 +228,7 @@ def _run_sequential(
     sim_backend: str = DEFAULT_SIM_BACKEND,
     resume_block: dict[str, Any] | None = None,
     yosys_binary: str,
+    pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
 ) -> dict[str, Any]:
@@ -262,6 +264,7 @@ def _run_sequential(
         stage1_log_path=log1_path,
         netlist_path=netlist_path,
         resume=resume_block,
+        pdk_liberty=pdk_liberty,
     )
     fingerprint = stage_fingerprint(
         gold=gold,

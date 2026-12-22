@@ -434,13 +434,11 @@ def collect(
     ``{}`` when no ``instance_param`` mode is in play (the wrapper mode needs
     no definitions, and must keep costing nothing extra).
 
-    Two sources, matching what ngspice is handed: the request netlist with its
-    ``.include`` closure, and -- for each ``(library, section)`` pair the
-    corner points' ``.lib`` cards name (:meth:`CornerPoint.section_lib`) --
-    only that section's content. ``resolve`` maps a declared library ref to an
-    absolute path (or ``None`` when it does not resolve: an unreadable library
-    contributes no declarations, which refuses the affected instance
-    downstream rather than turning a gating request into a different error).
+    Scan the netlist, its ``.include`` closure, and only the ``.lib`` sections
+    named by the corner points (:meth:`CornerPoint.section_lib`), as ngspice
+    does. ``resolve`` returns an absolute path or ``None`` for an unreadable library.
+    An unreadable library contributes no declarations, refusing the affected
+    instance downstream without raising a model-resolution error.
     """
     declared: dict[str, set[str]] = {}
     if instance_param is None:
@@ -455,9 +453,9 @@ def collect(
 def library_sections(
     corner_points: list[Any], models_lib: str | None, resolve: Any
 ) -> list[tuple[str, str]]:
-    """The distinct ``(library path, section)`` pairs this run's decks pull in
-    -- the same ``.lib <path> <section>`` cards ``sim_param_file`` writes."""
+    """Distinct deck ``(path, section)`` pairs, resolving refs once (#10187)."""
     pairs: list[tuple[str, str]] = []
+    resolved_refs: dict[str, str | None] = {}
     for point in corner_points:
         sections = (
             point.process_sections
@@ -468,7 +466,9 @@ def library_sections(
             ref = point.section_lib(index, models_lib)
             if not ref or not section:
                 continue
-            resolved = resolve(ref)
+            if ref not in resolved_refs:
+                resolved_refs[ref] = resolve(ref)
+            resolved = resolved_refs[ref]
             if resolved and (resolved, section) not in pairs:
                 pairs.append((resolved, section))
     return pairs
@@ -486,9 +486,9 @@ def gate_context(
     declarations -- which refuses the affected instance, the safe direction --
     rather than turning a gating request into a model-resolution error.
 
-    ``models`` is used as-is: :func:`sim._model_resolution_models`' staged-ref
-    view cannot apply here, because a staged worker request is off-host and
-    ``monte_carlo.instances`` is refused on off-host backends.
+    ``models`` is used as-is: ``sim._model_resolution_models``' staged-ref
+    view cannot apply here: this runs on the orchestrating host, before any
+    worker request exists (a worker never sees a selection, issue #10175).
     """
 
     def resolve(ref: str | None) -> str | None:

@@ -19,7 +19,8 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -331,7 +332,7 @@ def harvest_resume_shards(
     if not fleet:
         return corners_out, engine_version, None
     harvested = {"fleet": fleet}
-    _batch_common.set_shared_launch_limit(harvested, fleet)
+    set_shared_selection(harvested, fleet)
     return corners_out, engine_version, harvested
 
 
@@ -466,7 +467,7 @@ def merge_resume_environment(
         for entry in harvested["fleet"]
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
-    _batch_common.set_shared_launch_limit(result, result["fleet"])
+    set_shared_selection(result, result["fleet"])
     return result
 
 

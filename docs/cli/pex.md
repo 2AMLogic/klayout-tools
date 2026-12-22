@@ -2215,16 +2215,17 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
   | `KLT_OUTDIR_LOCK_INHERIT` | the canonical path of `$KLT_PEX_ARTIFACTS_DIR`; a nested `klt` (e.g. `klt sim` on a request under that directory, default `-o`) treats that directory and its descendants as already owned by this run instead of failing with `outdir_locked` (additive, #3291) |
 
 - **The command's stderr is passed through and kept** (issue #10124):
-  - *Forwarded live.* Each line appears on `klt pex`'s own stderr as
+  - *Forwarded live, best effort.* Progress appears on `klt pex`'s own stderr as
     `[<side>] <line>` while the command is still running, so a long run shows
     its progress. A line ends at `\n`, `\r\n` or a lone `\r` (so `\r`
     progress shows as it happens), and bytes that are not UTF-8 are shown as
-    U+FFFD. This copy is a courtesy rendering. If writing it fails (for
-    example, whatever reads `klt pex`'s stderr has gone away), forwarding
-    stops for the rest of that command, the log below is still written, and
-    the exit code is unaffected: a successful run still exits `0`.
+    U+FFFD. Overlong lines are split into bounded, side-prefixed pieces as
+    they arrive. If the reader slows down or pauses, klt may drop progress to
+    keep draining the command's stderr and writing the full per-side log.
+    A closed reader also leaves the measurement result and log intact.
     On timeout, forwarding stops before klt reports the error, even if a
-    descendant of the command still has its stderr pipe open.
+    descendant still holds the command's stderr pipe open. A paused reader
+    must resume reading to receive the error envelope.
   - *Kept verbatim.* The exact bytes the command wrote to stderr, with no
     decoding or newline translation, are saved as
     `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log` whether the command
@@ -2243,8 +2244,9 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
     starts at column 0 (see [JSON contract → Error
     shape](../json-contract.md#error-shape)).
 - **A non-zero exit, an unrunnable command, a timeout, or stdout that is not
-  valid JSON is a hard error** (exit `1`), with a bounded tail of the
-  command's own stderr in the message. An unmeasured leg is never quietly
+  valid JSON is a hard error** (exit `1`). Non-zero exits and invalid JSON
+  include up to ten nonblank lines from the command's stderr when available.
+  A timeout reports the per-side deadline. An unmeasured leg is never quietly
   turned into `"error"` delta rows that would read like a real, failed
   comparison.
 
