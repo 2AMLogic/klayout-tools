@@ -255,6 +255,9 @@ def test_composed_gf180mcuD_top_metal_landing_pad_width(
 
     res0 = genblock("res_array", "res0")
     bond0 = genblock("bond_pad", "bond0")
+    # Put the resistor pin on the pad's row: the route is then a straight run
+    # whatever height the default unit has (issue #10168 made it 0.8um on gf180mcu).
+    res_pin_y_um = next(p["y_um"] for p in res0["ports"] if p["name"] == "R3_B")
     output = tmp_path / "comp.gds"
     report = compose(
         {
@@ -267,7 +270,7 @@ def test_composed_gf180mcuD_top_metal_landing_pad_width(
                 "strategy": "explicit",
                 "order": ["res0", "bond0"],
                 "origins_um": {
-                    "res0": {"x": 0.0, "y": 0.0},
+                    "res0": {"x": 0.0, "y": -res_pin_y_um},
                     "bond0": {"x": 60.0, "y": 0.0},
                 },
             },
