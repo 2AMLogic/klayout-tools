@@ -3868,18 +3868,13 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   (the plot directory), or the `remote`/`batch` backends that collect results
   locally); a temporary-only run takes no lock. `place-and-route`: the
   existing `.klt/place-and-route/` beside the request (no new flag).
-- **Identity and policy.** Relative paths, `..` and symlinks resolve to a
-  canonical path. Existing components use their on-disk spelling, so `Work`
-  and `work` contend wherever the filesystem treats them as the same
-  directory. A run can lock its output before creating it. Until a component
-  exists, its spelling is used verbatim, so cooperating runs must use the
-  same case for that component. Ownership of the same root is exclusive.
-  While `klt pex` owns `<pex outdir>`, a `klt sim` run on
-  `<pex outdir>/<testbench>/schematic` is refused, and vice versa.
-  Unrelated roots and distinct siblings (including `Work` and `work` on a
-  case-sensitive filesystem) run concurrently. `run_pex`'s own `run_sim`
-  calls inherit its ownership. Within one thread, re-entry on an owned root
-  or its descendants is free, while
+- **Identity and policy.** Paths are canonicalised (relative, `..` and
+  symlink aliases contend). Same root: exclusive. Ancestor and descendant
+  exclude each other (a `klt sim` on `<pex outdir>/<testbench>/schematic`
+  is refused while `klt pex` owns `<pex outdir>`). Unrelated roots, and
+  distinct siblings under a common ancestor, run concurrently. `run_pex`'s
+  own `run_sim` calls inherit its ownership and never self-contend; within
+  one thread, re-entry on an owned root or its descendants is free, while
   owning a descendant and then requesting its ancestor is refused (acquire
   outermost first). Acquisition never blocks, so it cannot deadlock. A child
   process does not inherit a lock, with one additive exception (#3291):
@@ -3888,6 +3883,15 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   directory or a descendant is covered by the parent's ownership. Ancestors,
   siblings and unrelated roots are refused as usual; `error.code` values and
   `schema_version` are unchanged.
+
+  Existing components use their on-disk spelling when the parent can be
+  listed. On volumes macOS reports as case-insensitive, an additional lock
+  uses Unicode normalization and case folding, so aliases such as `Work`
+  and `work` contend even before creation. Each component follows its
+  parent's lookup rules, including across mount points. When case sensitivity
+  cannot be detected, use the same spelling for any components that are
+  missing or whose parent cannot be listed. The ordinary lock keys remain
+  compatible with older runs using the same canonical spelling.
 - **Scope and limits.** Cooperating `klt` writers on one host that resolve
   the same lock registry (`$KLT_LOCK_DIR`, default `/tmp/klt-locks-<uid>`)
   on a filesystem where `flock` works. Other tools, writers that do not use

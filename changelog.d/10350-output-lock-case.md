@@ -1,1 +1,1 @@
-- Output-directory locks now recognize case aliases of existing directories on case-insensitive filesystems, including when one run owns an ancestor of the other run's output (#10350).
+- Output-directory locks recognize case aliases of existing directories and, on macOS volumes that report case-insensitive lookup, protect new directories before creation. Searchable output parents can be used even when directory listing is denied (#10350).
