@@ -28,13 +28,13 @@ klt erc --pnr-response <run.json> [--format json]
   (**required** in that case — like `klt mom`/`klt power`, `klt erc` needs
   exactly one root to analyse, unlike `klt layers`, which defaults to
   summing across every top cell).
-- `--pdk` — PDK antenna-ratio limit table each non-gate `stackup` level's
-  `antenna_ratio` is compared against (currently: `sky130`, `ihp-sg13g2`, `gf180mcu`). Optional — see
-  "Antenna-ratio verdict" below for what happens when it's omitted. Omitted
-  or unsupported-for-antenna (e.g. `sg13cmos5l`) means `status: "not_checked"`
-  and exit 4 **by design**, not a tool failure: gate on `erc_status` instead
-  (see "Two verdicts"). Not
-  validated by argparse: an unrecognised name is a clean exit-1 error, like
+- `--pdk` — select a PDK antenna-ratio limit table (`sky130`, `ihp-sg13g2`,
+  or `gf180mcu`). Without `--pdk`, only non-gate `stackup` levels covered by
+  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict").
+  The command reports `status: "not_checked"` and exits 4 only when
+  no level is graded. Gate on `erc_status` for connectivity
+  findings (see "Two verdicts").
+  Not validated by argparse: an unrecognised name is a clean exit-1 error, like
   `klt drc`'s own `--deck`.
 - `--deck` (issue #2204) — a curated extraction deck (currently: `gf180mcu`,
   `sg13cmos5l`, `sg13g2`, `sky130` — the same registry `klt extract
@@ -53,16 +53,22 @@ klt erc --pnr-response <run.json> [--format json]
   finding is identical to a full run; the antenna half reports `null`
   accumulation fields and `"unchecked"` verdicts. Mutually exclusive with
   `--pdk` (exit 1). See "Findings-only runs" below.
-- `--omit-antenna-tables` — valid with `--findings-only`, or (issue
-  [#4385](https://github.com/2AMLogic/klayout-tools/issues/4385)) without
-  `--pdk` when no antenna level is graded; with `--pdk` and no
-  `--findings-only`, or when spec `antenna_limits` grade a level, exit 1 (a
-  real verdict is never dropped): drop the all-ungraded `gates[]` array and collapse the antenna
-  `coverage` entries to one aggregate entry per category, so the report of a
-  dense layout is small enough to commit verbatim (issue
+- `--omit-antenna-tables` — shrink the report so a dense layout's output
+  is small enough to commit verbatim (issue
   [#3011](https://github.com/2AMLogic/klayout-tools/issues/3011)). Sets
-  `antenna_tables_omitted: true`; every verdict and the exit code are
-  unchanged.
+  `antenna_tables_omitted: true`; every verdict, `erc_findings` and the exit
+  code are identical to the same run without it. With `--findings-only`, or
+  (issue [#4385](https://github.com/2AMLogic/klayout-tools/issues/4385))
+  without `--pdk` when no antenna level is graded, the all-ungraded `gates[]`
+  array is dropped and the antenna `coverage` entries collapse to one
+  aggregate entry per category. With `--pdk` (issue
+  [#10216](https://github.com/2AMLogic/klayout-tools/issues/10216)), `gates[]`
+  keeps only the gates that did not `pass` or `pass_partial` — `violate`,
+  `unchecked` and exempt rows, verbatim — and an `antenna_summary` object
+  counts the rest per verdict and per stackup level; `coverage` is
+  unchanged. Without `--pdk`, spec `antenna_limits` that grade a level still
+  exit 1 (a real verdict is never dropped). See "Committing a graded report"
+  below.
 - `--compact` — with `--findings-only`, summarise the per-gate scaffolding
   as counts instead of listing it (issue
   [#2965](https://github.com/2AMLogic/klayout-tools/issues/2965)). Requires
@@ -3718,10 +3724,49 @@ Without `--findings-only`, the flag is also accepted on a `--pdk`-less run
 whose spec `antenna_limits` grade no level (issue #4385): the same `gates: []`
 projection applies, the aggregate `skipped` entry carries reason
 `missing_antenna_pdk` instead of `findings_only`, and `status` /
-`erc_status` / the exit code are identical to the run without the flag. With
-`--pdk` (and no `--findings-only`), or when `antenna_limits` grade at least
-one level, it is a clean exit-1 error: `gates[]` then carries real
-verdicts.
+`erc_status` / the exit code are identical to the run without the flag.
+Without `--pdk`, when `antenna_limits` grade at least one level, it is a
+clean exit-1 error: `gates[]` then carries real verdicts, and this
+`--pdk`-less form has no way to keep them. A `--pdk` run uses the graded
+form below instead.
+
+### Committing a graded report: `--pdk --omit-antenna-tables` (issue #10216)
+
+A `--pdk` run is the only form that grades antenna ratios, and its `gates[]`
+table is dominated by `pass` rows (about 3 kB per gate). Under
+`--omit-antenna-tables` it is projected **after** every verdict, the
+`any_antenna_violation` roll-up and `coverage` are derived from the full
+gate list, so nothing that decides the verdict changes:
+
+```bash
+klt erc routed.gds block.erc.json --pdk sky130 --omit-antenna-tables --format json
+```
+
+- `gates` keeps, verbatim, every gate whose `antenna_verdict` is not `pass`
+  or `pass_partial`: `violate`, `unchecked` and exempt gates (those carrying
+  `antenna_exemption`). `pass` and `pass_partial` gates are dropped.
+  `gate_count` stays the real total, so `len(gates)` is at most `gate_count`.
+- `antenna_summary` is added (see the field table): gate-wide counts per
+  `antenna_verdict`, with `pass_partial` counted beside them and `exempt`
+  counting the gates carrying `antenna_exemption`, and one entry per non-gate
+  stackup level over the non-exempt gates, in fabrication order — the
+  `pass`/`violate`/`unchecked` counts, how many gates have conductor on the
+  level, and the worst `antenna_ratio` among the graded levels with its
+  `gate_id` (`null` when the level is ungraded; the lowest `gate_id` wins a
+  tie).
+- `coverage`, `status`, `erc_findings`, `erc_status`, `erc_coverage`, `nets`,
+  `provenance` and the exit code are identical to the same run without the
+  flag — a `--pdk` projection keeps the full run's coverage records rather
+  than the collapsed ones the ungraded forms above use.
+- `antenna_tables_omitted` is `true`, and `klt erc --check REPORT --rerun`
+  replays the flag from it, so the committed projection re-verifies.
+- `klt signoff` still recognises the envelope as an ERC report (a `gates`
+  list plus `gate_role`).
+
+`antenna_summary` is absent from every other run, including the ungraded
+forms above, so reports already committed under them still `--check`. On a
+run where every gate passes, `gates` is `[]` and `antenna_summary.gates`
+carries the whole `gate_count` under `pass` (or `pass_partial`).
 
 ### Compact findings-only reports
 
@@ -3949,8 +3994,8 @@ forward regardless (a `diode_insertion` remedy):
 | `findings_only`  | boolean         | (issue #2219) Whether `--findings-only` was passed — i.e. whether the per-gate antenna accumulation was skipped. `false` for every ordinary run. When `true`, `levels[].step_area_um2`/`cumulative_area_um2`/`antenna_ratio` are `null` and every level is in `coverage.skipped` for reason `findings_only` — see "Findings-only runs" above. |
 | `compact`        | object          | (issue #2965) Present **only** with `--findings-only --compact`: counts replacing the omitted per-gate rows — see "Compact findings-only reports" above. Absent otherwise. |
 | `gate_role`      | string          | The `stackup[0].name` value — the gate-role layer's own name.                                    |
-| `gate_count`     | integer         | The number of gates; `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`, where `gates` is `[]`.                                                                                     |
-| `antenna_tables_omitted` | boolean | (issue #3011) Whether `--omit-antenna-tables` was passed: `gates` is `[]` and the antenna `coverage` entries are collapsed. `false` for every other run — see "Findings-only runs" above. |
+| `gate_count`     | integer         | The number of gates; `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
+| `antenna_tables_omitted` | boolean | (issue #3011) Whether `--omit-antenna-tables` was passed: the all-ungraded `gates` is `[]` and the antenna `coverage` entries are collapsed; on a `--pdk` run (issue #10216) `gates` keeps the non-passing rows, `antenna_summary` is added and `coverage` is unchanged. `false` for every other run — see "Findings-only runs" and "Committing a graded report" above. |
 | `gates`          | array\<object\> | One entry per net with nonzero area on the gate-role layer — see below.                          |
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
 | `gates[].net`    | string \| null  | The net's own label text, if any `stackup` role's `label_layer` carries one; `null` if unlabelled. |
@@ -3973,6 +4018,15 @@ forward regardless (a `diode_insertion` remedy):
 | `remedy.layer`   | string          | The violating `levels[].layer` value — identical to the entry this remedy is attached to.        |
 | `remedy.target_layer` | string \| null | For `"layer_jumping"`, the adjacent `stackup` role name to route through instead; `null` for `"diode_insertion"`. |
 | `remedy.justification` | string    | Human-readable explanation citing the specific ratio/limit values and (for `"layer_jumping"`) the target layer's own margin.     |
+| `antenna_summary` | object         | (issue #10216) Present **only** on a `--pdk --omit-antenna-tables` run: what the dropped passing `gates[]` rows said, as counts — `{"gates", "levels"}`. Absent otherwise, including the ungraded `--omit-antenna-tables` forms — see "Committing a graded report" above. |
+| `antenna_summary.gates` | object    | Gate-wide counts, one key per `antenna_verdict` — `pass`, `pass_partial`, `violate`, `unchecked` — plus `exempt` (gates carrying `antenna_exemption`, counted only there, since their verdict is `"unchecked"`). The five always sum to `gate_count`. |
+| `antenna_summary.levels` | array\<object\> | One entry per non-gate `stackup` role (`levels[1:]`), over the non-exempt gates, in fabrication order — see below. `[]` when no non-exempt gate exists. |
+| `antenna_summary.levels[].layer` | string | The `stackup` role's own `name`. |
+| `antenna_summary.levels[].pass` | integer  | Non-exempt gates whose `levels[]` entry for this role is `"pass"`. |
+| `antenna_summary.levels[].violate` | integer | Non-exempt gates whose `levels[]` entry for this role is `"violate"`. |
+| `antenna_summary.levels[].unchecked` | integer | Non-exempt gates whose `levels[]` entry for this role is `"unchecked"` (the role has no limit). With `pass` and `violate`, sums to the number of non-exempt gates. |
+| `antenna_summary.levels[].gates_with_conductor` | integer | Non-exempt gates with a nonzero `step_area_um2` on this role. |
+| `antenna_summary.levels[].worst` | object \| null | `{"antenna_ratio", "gate_id"}` of the largest `antenna_ratio` among this role's graded (`pass`/`violate`) entries — the lowest `gate_id` on a tie; `null` when none is graded. |
 | `nets`           | array\<object\> | (issue #2497) One entry per declared `nets[]` spec entry, in spec order — the island count `erc.unconnected_net` actually graded that net on, retained **whether or not it produced a finding**. `[]` when the spec declares no `nets`. The `matched_islands`/`expected_islands` pair is reporting only (neither is an input to any finding, roll-up, or `status`/`erc_status`); the `unlabelled_*` keys are **not**, since issue #2524 — a surviving remainder is `erc.unlabelled_conductor`. See "`erc.unconnected_net` counts labelled islands, not conductor islands" above, and (issues #2510/#2524) its "Measuring the unlabelled remainder" subsection for the `roles`/`unlabelled_*` keys. |
 | `nets[].name`    | string          | The declared `nets[].name`, echoed verbatim.                                                     |
 | `nets[].matched_islands` | integer | How many disconnected electrical islands **carry this net's declared label** — `0` when nothing in the layout carries the name at all. This is the number the `erc.unconnected_net` verdict is decided on, and it equals the number of islands the net's conductor geometry forms **only when the stream labels every piece** (see the bound above). On a failing multi-island finding it equals `len(erc_findings[].islands)` for that net. |
