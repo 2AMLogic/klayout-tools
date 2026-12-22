@@ -6043,14 +6043,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
   The fingerprint covers the request, not the engine, so an upgraded,
   rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
-  recorded corner only when all three match what resolves now. Otherwise it
-  re-runs every corner rather than refusing: `resumed_corners` is `0`, and
-  stderr carries `klt sim: notice: --resume discarded <n> checkpointed
+  recorded corner only when all three are available and match. If a field
+  differs or is unavailable on either run, it reruns every corner. The report
+  shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
   corner(s) ...`, naming the recorded executable and the resolved one.
   A different spelling of the resolved path (such as a symlink) triggers
   a full rerun even when both paths name the same file. If the executable
   is an unchanged wrapper, switching the engine behind it goes undetected
-  when the version banner stays the same or is unavailable on both runs.
+  when both engines return the same version banner.
   A local checkpoint written before #10329 records none of the three, so it
   is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
   corner sweeps only: `xyce`, deck lists and off-host resumes are judged by

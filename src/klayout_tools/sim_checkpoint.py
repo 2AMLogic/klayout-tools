@@ -44,18 +44,23 @@ def restore_checkpoint(
     """Restore matching completed corners and the checkpoint to extend.
 
     With ``engine_identity`` (issue #10329) a recorded corner is reused only
-    when the checkpoint names that same identity: the fingerprint covers the
-    request, not the engine. Any other record -- another engine, or none at
-    all -- is set aside as a fingerprint mismatch is, and the checkpoint then
-    reports what it lost through ``discarded_corners`` and
-    ``recorded_engine_identity``.
+    when all required fields are available and match the checkpoint. The
+    fingerprint covers only the request. If the identity is incomplete or
+    differs, the checkpoint reports the corners set aside through
+    ``discarded_corners`` and ``recorded_engine_identity``.
     """
     completed, loaded_engine_version, recorded = _load_checkpoint(
         checkpoint_path, fingerprint
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
     checkpoint.engine_identity = engine_identity
-    if engine_identity is not None and recorded != engine_identity:
+    if engine_identity is not None and (
+        recorded != engine_identity
+        or not all(
+            engine_identity.get(field)
+            for field in ("ngspice_binary", "binary_sha256", "version_banner")
+        )
+    ):
         checkpoint.discarded_corners = len(completed)
         checkpoint.recorded_engine_identity = recorded
         completed, loaded_engine_version = {}, None

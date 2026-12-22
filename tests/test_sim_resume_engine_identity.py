@@ -96,18 +96,18 @@ def test_matching_engine_resumes_and_keeps_its_record(tmp_path):
     assert json.loads(Path(path).read_text())["engine_identity"] == IDENTITY
 
 
-def test_unreadable_fields_match_only_an_equally_unreadable_record(tmp_path):
-    """A field this run could not read is ``None``, never a wildcard."""
-    unreadable = {**IDENTITY, "binary_sha256": None, "version_banner": None}
-    same = _write_checkpoint(tmp_path / "same", unreadable)
-    read_before = _write_checkpoint(tmp_path / "read-before", IDENTITY)
+@pytest.mark.parametrize("field", ["binary_sha256", "version_banner"])
+@pytest.mark.parametrize("complete_record", [True, False])
+def test_missing_probe_field_prevents_reuse(tmp_path, field, complete_record):
+    partial = {**IDENTITY, field: None}
+    path = _write_checkpoint(tmp_path, IDENTITY if complete_record else partial)
 
-    assert set(sim.restore_checkpoint(same, "fp", engine_identity=unreadable)[0]) == {
-        "c0"
-    }
-    assert (
-        sim.restore_checkpoint(read_before, "fp", engine_identity=unreadable)[0] == {}
+    reused, version, checkpoint = sim.restore_checkpoint(
+        path, "fp", engine_identity=partial
     )
+
+    assert reused == {} and version is None
+    assert checkpoint.discarded_corners == 1
 
 
 def test_without_an_engine_identity_the_fingerprint_alone_decides(tmp_path):
@@ -338,6 +338,33 @@ def test_another_engine_version_reruns_every_corner(tmp_path, monkeypatch, capsy
     notice = capsys.readouterr().err
     assert "discarded 1 checkpointed corner(s)" in notice
     assert "ngspice-46" in notice and "ngspice-47" in notice
+
+
+@needs_ngspice
+def test_version_change_behind_a_launcher_with_no_banner(tmp_path, monkeypatch):
+    """The simulation reports its version even though the launcher rejects --version."""
+    version = tmp_path / "simulation-version"
+    version.write_text("ngspice-42\n")
+    launcher = _write_wrapper(
+        tmp_path / "ngspice",
+        f'if [ "$1" = --version ]; then exit 2; fi\ncat "{version}"',
+    )
+    request, artifacts = _partial_checkpoint(
+        tmp_path, monkeypatch, lambda r: _select(monkeypatch, r, launcher, "env")
+    )
+    saved = json.loads((artifacts / "checkpoint.json").read_text())
+    assert len(saved["completed"]) == 1
+    assert saved["engine_version"] == "42"
+    assert saved["engine_identity"]["version_banner"] is None
+    assert saved["engine_identity"]["binary_sha256"]
+
+    version.write_text("ngspice-47\n")
+    resumed = _resume(request, artifacts)
+
+    assert resumed["environment"]["engine_version"] == "47"
+    assert _resumed(resumed) == 0
+    assert resumed["status"] == "pass"
+    assert _vout(resumed) == pytest.approx([0.5, 0.6, 0.7], abs=1e-5)
 
 
 @needs_ngspice

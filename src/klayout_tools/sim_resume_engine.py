@@ -30,9 +30,8 @@ def local_engine_identity(ngspice_binary: str | None) -> dict[str, Any] | None:
     and its ``--version`` banner -- what a local report already carries as
     ``environment.ngspice_binary`` and ``engine_build``. A rebuilt binary at
     the same path hashes differently. A replacement behind an unchanged
-    wrapper is detectable only if its banner changes. A field this run could not
-    read stays ``None``, which equals only another ``None``. ``None`` when
-    there is no binary."""
+    wrapper with an identical banner goes undetected. An unreadable field
+    stays ``None`` and prevents reuse. Returns ``None`` when there is no binary."""
     if ngspice_binary is None:
         return None
     build = probe_engine_build(ngspice_binary) or {}
