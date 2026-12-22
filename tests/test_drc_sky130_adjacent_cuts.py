@@ -206,19 +206,24 @@ def test_licon7_is_checked_on_isolated_tap_only(tmp_path):
         "the isolated tap's cut, not the butted one"
     )
     assert LICON7 in mixed["coverage"]["rules_checked"]
+    (note,) = mixed["coverage"]["approximated_rules"]
+    assert (note["rule"], note["class"]) == (LICON7, "whole_polygon_selection")
+    assert "approximated_rules" not in only_butted["coverage"]
 
 
-def test_escaping_cut_stays_with_the_containment_rule(tmp_path):
-    """An escaping cut has no facing conductor edge, so the adjacent-edges
-    primitive cannot see it: the zero-floor `enclosing` rule is kept for it."""
-    shapes = {
-        LICON: [kdb.Box(0, 0, CUT, CUT)],
-        LI1: [kdb.Box(100, -200, 600, 600)],  # misses the cut's left 0.1 um
-    }
-
+@pytest.mark.parametrize(
+    ("top", "right", "corner"), [(200, 200, False), (30, 30, True)]
+)
+def test_partly_escaping_cut(tmp_path, top, right, corner):
+    """Containment always flags the escape on the left. Two short edges
+    meeting at the top right also trigger li.5."""
+    shapes = _cut_in(LI1, LICON, (-20, 200, right, top))
     report = run_drc(_write(tmp_path / "escape.gds", shapes), "sky130")
 
-    assert report["rule_counts"] == {"li1.enclosing.licon1.1": 1}
+    expected = {"li1.enclosing.licon1.1": 1}
+    if corner:
+        expected[LI5] = 1
+    assert report["rule_counts"] == expected
     assert LI5 in report["coverage"]["rules_checked"]
 
 

@@ -2095,14 +2095,16 @@ edges of isolated tap", and the deck follows the table: the rule reads the
 tap polygons that do not abut diffusion (`layer_selection:
 sky130_isolated_tap`) and drops `areaid:ce` cuts. A layout whose taps are all
 butted grades it `inapplicable` (`inapplicable_empty_checked_region`).
+When the rule runs, `coverage.approximated_rules` states that it excludes
+the whole tap polygon if any part touches diffusion.
 The runset states `licon.7` as "one of 2 opposite edges": a cut passes
 when one pair of opposite edges is fully enclosed. For a rectangular cut that
 is the same verdict as "no two adjacent edges both short". A flush edge
 counts as short, so a cut flush with its conductor on two sides that meet at
 a corner is a finding; flush on two opposite sides (a minimum-width `li1`
 strap) is legal. `li1.enclosing.licon1.1` and `tap.enclosing.licon.1` keep
-their zero threshold beside these rules: they report a cut that escapes its
-conductor, which the corner test cannot see.
+their zero threshold to catch cuts that escape their conductor. A partly
+escaping cut can trigger both checks if two adjacent edges are short.
 
 Measured against open_pdks `f6eeac7d` with KLayout 0.30.12, `li.5` and `m1.5`
 report the same counts as their source expressions, and all three rules

@@ -826,8 +826,8 @@ DECK: list[DrcRule] = [
         # `enclosing_check` itself report nothing and carries the whole rule
         # in `_run_check`'s `outside_region` escape term (`drc.py`): the tap
         # must actually cover the licon cut it hosts. licon.7's 0.12 um
-        # margin is tap.enclosing_adjacent.licon.1 (`sky130_cuts`), which cannot see
-        # an escaping cut (no facing edge), so both rules are needed.
+        # margin is tap.enclosing_adjacent.licon.1 (`sky130_cuts`), which
+        # can also flag a partly escaping cut with two adjacent short edges.
         scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
     ),
     DrcRule(

@@ -100,8 +100,9 @@ def adjacent_cut_rules(
     Each flags a cut with two *adjacent* edges both enclosed by less than
     the margin, a flush (zero-margin) edge included; one short side or two
     opposite short sides are legal (``drc._run_enclosing_adjacent_check``).
-    A cut escaping its conductor has no facing edge and is left to the
-    sibling ``enclosing`` rule. All three are periphery rules (flag P), so
+    The sibling ``enclosing`` rule catches escapes. A partly escaping cut
+    can trigger both rules if it also has two adjacent short edges.
+    All three are periphery rules (flag P), so
     ``areaid:ce`` cuts are dropped; ring-shaped cuts are not excluded
     upstream, so they are not here.
     """
@@ -163,6 +164,15 @@ def adjacent_cut_rules(
                 # checked: a butted tap's other sides, which Magic holds to
                 # 0.12 um (its `surround` counts the butted diff as
                 # enclosure).
+                approximations=[
+                    {
+                        "class": "whole_polygon_selection",
+                        "description": (
+                            "licon.7 checks isolated tap only. If any part of a tap "
+                            "touches diffusion, all contacts on that tap are excluded."
+                        ),
+                    }
+                ],
                 scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
                 provenance=provenance(_LYDRC, "licon.7"),
             ),
