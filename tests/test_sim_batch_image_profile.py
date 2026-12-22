@@ -176,6 +176,21 @@ def test_request_above_the_profile_ceiling_is_refused_before_upload(
     assert str(dried.value) == message
 
 
+def test_ceiling_error_preserves_fractional_seconds(request_on_fleet, tmp_path):
+    (tmp_path / "batch-fleet.env").write_text(
+        "BATCH_SIMLONG_MAX_JOB_SECONDS=7200.000000000001\n"
+    )
+    request_on_fleet["batch"].update(
+        image_profile="simlong", max_job_seconds=7200.000000000002
+    )
+    with pytest.raises(sim.SimError) as exc:
+        resolve(request_on_fleet)
+    message = str(exc.value)
+    assert "max_job_seconds 7200.000000000002s" in message
+    assert "ceiling of 7200.000000000001s" in message
+    assert "use at most 7200.000000000001s" in message
+
+
 @pytest.mark.parametrize(("profile", "ceiling"), [row[:2] for row in PROFILE_CEILINGS])
 @pytest.mark.parametrize("below_by", [0, 600], ids=["equal", "lower"])
 def test_request_at_or_below_the_profile_ceiling_is_the_pre_submit_budget(

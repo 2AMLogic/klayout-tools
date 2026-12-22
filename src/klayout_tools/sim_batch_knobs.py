@@ -142,12 +142,14 @@ def _refuse_request_above_profile_ceiling(
         return
     if not is_finite_number(ceiling_s) or ceiling_s <= 0 or requested_s <= ceiling_s:
         return
+    requested_text = str(requested_s).removesuffix(".0")
+    ceiling_text = str(ceiling_s).removesuffix(".0")
     raise SimError(
-        f"request.batch.max_job_seconds {requested_s:g}s is above the "
-        f"{image_profile!r} image profile's whole-job ceiling of {ceiling_s:g}s "
+        f"request.batch.max_job_seconds {requested_text}s is above the "
+        f"{image_profile!r} image profile's whole-job ceiling of {ceiling_text}s "
         f"({fleet_key} in {FLEET_CONFIG_FILENAME} beside the provision script): "
         "the fleet kills the job at that ceiling whatever this field says, so "
-        f"it cannot raise it -- use at most {ceiling_s:g}s",
+        f"it cannot raise it -- use at most {ceiling_text}s",
         code=BATCH_IMAGE_PROFILE_CODE,
     )
 
