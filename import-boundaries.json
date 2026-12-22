@@ -1409,6 +1409,7 @@
         "klayout_tools.signoff_sta_constraints",
         "klayout_tools.signoff_sta_geometry",
         "klayout_tools.signoff_store_pin",
+        "klayout_tools.signoff_text_line",
         "klayout_tools.signoff_timing_margin",
         "klayout_tools.signoff_unmatched_evidence",
         "klayout_tools.signoff_unmet_reasons",
