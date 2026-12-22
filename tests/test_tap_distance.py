@@ -470,6 +470,6 @@ def test_cli_help_states_the_configured_policy(capsys):
     with pytest.raises(SystemExit):
         main(["tap-distance", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "one limit for the geometry --subject selects" in help_text
+    assert "one limit throughout the geometry --subject selects" in help_text
+    assert "including any of it in sky130 areaid.ld (81/14)" in help_text
     assert "No marker layer overrides it automatically" in help_text
-    assert "areaid.ld" in help_text
