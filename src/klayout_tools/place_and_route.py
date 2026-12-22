@@ -1104,7 +1104,6 @@ def _run_single_corner(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
 
-        # Invalidate stale resume records before rerunning (#4411).
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
@@ -1114,6 +1113,7 @@ def _run_single_corner(
                 [netlist_path, tech_lef, cell_lef, liberty_path],
                 macro_liberty_paths,
                 macros,
+                floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
             ),
         )
         stage_artifacts = _resume.stage_artifacts(
