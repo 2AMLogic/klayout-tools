@@ -12,7 +12,8 @@ Two content gates then read the exported SPICE itself, because xschem writes
 a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_expr`
 (issue #3482; downgraded to a ``warnings`` entry by
 ``--allow-unevaluated-expr``, issue #4305) and
-:func:`_check_no_unresolved_symbol` (issue #3964). Each raises
+:func:`_check_no_unresolved_symbol` (issue #3964), which also reads stderr
+when a custom format hides the SPICE marker. Each raises
 :class:`NetlistError` with a machine-readable ``code``.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
@@ -54,6 +55,7 @@ _ERC_LINE_RE = re.compile(r"^\s*Error:", re.MULTILINE)
 
 _UNEVALUATED_EXPR_RE = re.compile(rb"\bexpr\s*\(")
 _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
+_SYMBOL_NOT_FOUND_RE = re.compile(r"^l_s_d\(\): Symbol not found: (.+)", re.MULTILINE)
 
 
 def _tail(text: str, limit: int = DIAGNOSTICS_TAIL_BYTES) -> dict[str, Any]:
@@ -165,23 +167,28 @@ def _check_no_unresolved_symbol(
     data: bytes,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
+    *,
+    stderr: str = "",
 ) -> None:
-    """Fail when xschem could not resolve a symbol (issue #3964).
+    """Fail on a SPICE missing-symbol marker or xschem's lookup diagnostic.
 
-    xschem still writes a "fresh" ``.spice`` for an instance whose symbol does
-    not exist, marking it only with a comment line such as
-    ``*  E1 -  no_such_device  IS MISSING !!!!``. Unlike the expr gate this one
-    must match comment lines: the marker lives in one.
+    An instance-level format can replace the marker with a device card whose
+    pins are missing. In that case only stderr identifies the missing symbol.
     """
     for number, line in enumerate(data.split(b"\n"), start=1):
-        if not _UNRESOLVED_SYMBOL_RE.search(line):
-            continue
-        snippet = line.decode("utf-8", errors="replace").strip()
-        raise NetlistError(
-            f"the netlist has an unresolved symbol at line {number}: "
-            f"{snippet!r}. xschem could not find a symbol an instance refers "
-            "to, so the device is missing from the netlist and none was "
-            f"written. {_pdk_env_note(rcfile, exported_pdk_env)}"
-            "Fix the symbol path or library.",
-            code=UNRESOLVED_SYMBOL_CODE,
-        )
+        if _UNRESOLVED_SYMBOL_RE.search(line):
+            snippet = line.decode("utf-8", errors="replace").strip()
+            detail = f"at line {number}: {snippet!r}"
+            break
+    else:
+        missing = _SYMBOL_NOT_FOUND_RE.search(stderr)
+        if missing is None:
+            return
+        detail = f"reported by xschem: {missing.group(1)!r}"
+
+    raise NetlistError(
+        f"the netlist has an unresolved symbol {detail}. "
+        "xschem could not netlist the instance correctly, so nothing was written. "
+        f"{_pdk_env_note(rcfile, exported_pdk_env)}Fix the symbol path or library.",
+        code=UNRESOLVED_SYMBOL_CODE,
+    )

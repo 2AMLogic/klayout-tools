@@ -353,12 +353,12 @@ def run_netlist(
             xschem_binary, timeout_s=VERSION_PROBE_TIMEOUT_S, launch_fn=_launch_xschem
         )
 
-        def check_content(data: bytes) -> list[dict[str, Any]]:
+        def check_content(data: bytes, *, stderr: str = "") -> list[dict[str, Any]]:
             result = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
-            _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+            _check_no_unresolved_symbol(data, rcfile, exported_pdk_env, stderr=stderr)
             return result
 
-        warnings = check_content(fresh_data)
+        warnings = check_content(fresh_data, stderr=stderr)
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 

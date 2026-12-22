@@ -222,18 +222,19 @@ behaviour only `drift.inputs.changed` gains `pdk_variant`.
 
 ## An unresolved symbol is a failure, not a netlist
 
-When an instance refers to a symbol xschem cannot find, xschem still writes a
-"fresh" `.spice`; the only trace is a comment line such as
-`*  E1 -  no_such_device  IS MISSING !!!!`, and the device is absent from the
-netlist. After the export (and after `--block` post-processing) the netlist is
-scanned — **including** `*` comment lines, since the marker lives in one — for
-`IS MISSING`. A hit is an error (exit `1`) with
-`error.code: "unresolved_symbol"`; the message names the first offending line
-number and text. It applies to `--check` too, which fails with this cause
-instead of reporting `drifted`, and nothing is written. Under `--backend batch`
-the same code is returned. This is on by default; there is no flag. xschem's
-ERC output is only consulted with `--erc` (below). xschem's stock
-`devices/` symbols need no rc file to resolve — see
+When xschem cannot find an instance's symbol, it usually writes a SPICE comment
+such as `*  E1 -  no_such_device  IS MISSING !!!!`. If the instance has its own
+`format`, xschem can emit a device card with no terminal nodes. It still reports
+`l_s_d(): Symbol not found: <symbol>` on stderr.
+
+`klt netlist` checks the exported SPICE for `IS MISSING` and xschem's full
+stderr for that lookup diagnostic. Either triggers exit `1` with
+`error.code: "unresolved_symbol"` before writing output or comparing a
+committed netlist with `--check`. The message gives the first marked SPICE line
+and its number when present, or the symbol reference from stderr, along with
+the rc file and PDK environment. This check is always active, including on a
+batch runner. The batch client also checks the collected SPICE for the marker.
+For xschem's stock `devices/` symbols, see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
 ## `diagnostics` and `--erc`
@@ -466,7 +467,7 @@ envelope's `error.code` classifies it:
 | `batch_job_timeout` | The harness stopped the job at its `timeout_seconds`. |
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
-| `unresolved_symbol` | The netlist contains an `IS MISSING` marker: xschem could not resolve a symbol (see above). Also returned by the local backend. |
+| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. Also returned by the local backend. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot
