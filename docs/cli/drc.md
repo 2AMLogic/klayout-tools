@@ -382,7 +382,7 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 154,
+  "rule_count": 156,
   "groups": {
     "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 5, "poly": 1, "...": 0 }
@@ -576,7 +576,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 154,
+  "deck_rule_count": 156,
   "subset": true
 }
 ```
@@ -616,7 +616,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 9 of 156 rules (147 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2957,9 +2957,10 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 154
+design rule manual (which spans hundreds of rules). It currently covers 156
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
-`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030),
+`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030) and the
+`rpm.3`/`rpm.7` resistor rules (issue #10367),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
 `nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
@@ -2985,13 +2986,13 @@ Broken down by check kind:
 | `space`      |    16 |
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
-| `enclosed`   |     3 |
+| `enclosed`   |     4 |
 | `enclosing_adjacent` | 4 |
-| `separation` |     2 |
+| `separation` |     3 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
 | `angle`      |    37 |
-| **total**    |**154**|
+| **total**    |**156**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -3009,7 +3010,7 @@ five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936, and `tap.enclosed.nwell.1`, issue #9037 — see below.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `rpm.7`.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -3070,8 +3071,37 @@ heads meet `licon.1b/c` — the deck has no such rule;
 independent check. This gap is documentation-only: no field of the JSON
 `coverage` object changes.
 
-Nine of these rules approximate official rules our engine cannot transcribe
-literally. `diff.width.1` and `tap.width.1` (issue #2321) are the two
+**Poly resistor checks (issue #10367).** The curated deck checks `rpm.7`
+(`rpm.separation.poly.1`, 0.2 µm) and `rpm.3` (`poly_rs.enclosed.rpm.1`,
+0.2 µm) from `sky130A.lydrc`. The spacing check measures facing edges on
+`rpm` and `poly`. The enclosure check measures whole polygons of
+`poly_rs & psdm` that touch `poly`. The
+source clips its operand to `poly & poly_rs & psdm`, so a `poly_rs` shape
+reaching past its `poly` is measured whole: strict, and declared in
+`coverage.approximated_rules` as `whole_polygon_selection`. The `psdm` term
+is load-bearing — the n+ ESD resistors of `sky130_fd_io` draw `poly_rs`
+without it and are outside the operand — and the rule reads `rpm` only, so
+an `xhigh` resistor under `urpm` is not checked. `poly.9`, `licon.1b/c` and
+`hvnwell.8` remain in `coverage.unmodeled_rules`: `poly.9` needs an AND with
+a three-layer union on one side and a three-layer union on the other,
+`licon.1b/c` a whole-polygon selection by the polygon's own edge lengths plus
+two rectangular bounds, and `hvnwell.8` the "different nets" condition on an
+hvi-scoped derived region. The legacy `poly.9` and `hvnwell.8` expressions
+also report nothing on their textbook violations: the clipped fragment's
+edges coincide with its parent shape's, and KLayout's default edge shielding
+suppresses every pair (KLayout 0.30.12, open_pdks `f6eeac7d`, measured
+2026-12-22). A literal transcription would have enforced nothing.
+
+**MiM capacitor spacing (`capm.8`) remains unmodeled.** The legacy
+`sky130A.lydrc` checks via1 (68/44) beside a plate over met2. This deck uses
+the met3 plate stack. On that stack Magic's `sky130A.tech` checks via2
+(69/44) against the plate. It grows the imported cut by 40 nm and checks
+100 nm clearance. On the pinned PDK, a 135 nm axial gap fails and 140 nm
+passes. Magic also flags a via2 fully covered by the plate. A two-layer
+separation check measures facing edges and misses a covered cut.
+
+Other approximations in the curated deck include the following rules.
+`diff.width.1` and `tap.width.1` (issue #2321) are the two
 curated halves of one rule defined on a *compound* layer expression (a
 boolean union of two mask layers — `difftap.1`'s `diff.or(tap)`), each
 checking one drawn layer of the union, because the native
@@ -6109,7 +6139,7 @@ beneath it.
 What does **not** move the verdict:
 
 - **The deck-wide inventory alone.** A 2 × 2 µm diffusion square with no
-  marker is still `clean`, with all 348 entries in `unmodeled_rules`.
+  marker is still `clean`, with all 346 entries in `unmodeled_rules`.
 - **A marker with no positive-area overlap with its context geometry.**
   Edge or corner contact alone does not add a family record. Ordinary rule
   findings (such as inadequate MiM enclosure) may still be reported.
