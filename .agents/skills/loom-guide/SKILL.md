@@ -135,7 +135,7 @@ Guide sets priority (#11103) and flags overlaps. Priority is three levels: `loom
 
 **CRITICAL**: Before assigning priority, check the project goals and roadmap; priority measures how much the issue matters to current milestone objectives.
 
-<!-- discover_project_goals()/check_backlog_balance() are kept standalone in each role file (architect-patterns.md, hermit-patterns.md, guide.md): each role loads only its own prompt family. Update all three together. -->
+<!-- discover_project_goals()/check_backlog_balance() are kept standalone in each role file (architect-patterns.md, hermit-templates.md, guide.md): each role loads only its own prompt family. Keep the three roadmap paths the same in all three. -->
 
 ```bash
 # ALWAYS run goal discovery before assigning priority
@@ -148,11 +148,14 @@ discover_project_goals() {
     grep -i "milestone\|current:\|target:" README.md | head -5
   fi
 
-  # 2. Check roadmap
-  if [ -f docs/roadmap.md ] || [ -f ROADMAP.md ]; then
-    echo "Roadmap deliverables:"
-    grep -E "^- \[.\]|^## M[0-9]" docs/roadmap.md ROADMAP.md 2>/dev/null | head -10
-  fi
+  # 2. Check roadmap: the first of the three recognised paths
+  local f
+  for f in ROADMAP.md docs/ROADMAP.md docs/roadmap.md; do
+    [ -f "$f" ] || continue
+    echo "Roadmap deliverables ($f):"
+    grep -E "^- \[.\]|^## M[0-9]" "$f" | head -10
+    break
+  done
 
   # 3. Summary
   echo "Assign priority against these goals"

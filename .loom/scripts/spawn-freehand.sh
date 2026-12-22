@@ -311,7 +311,8 @@ RAW_STREAM="$(mktemp "${TMPDIR:-/tmp}/loom-fh-stream-XXXXXX")"
 RAW_STDERR="$(mktemp "${TMPDIR:-/tmp}/loom-fh-stderr-XXXXXX")"
 
 set +e
-echo "# LOOM_CLI_START runtime=freehand" >&2
+# The launcher decodes the result event and prints its summary as plain text.
+echo "# LOOM_CLI_START runtime=freehand output_format=text" >&2
 printf '%s' "$PROMPT" | "$FREEHAND_BIN" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json -p - >"$RAW_STREAM" 2>"$RAW_STDERR"
 CLI_RC=$?
 set -e

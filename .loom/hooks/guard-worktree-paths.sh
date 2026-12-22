@@ -251,7 +251,7 @@ if declare -F loom_installed_write_denied >/dev/null 2>&1 \
 fi
 
 # A role session always continues: the per-role tool restriction below has no toggle.
-if [[ "$_WT_GUARD_ON" != true && "$_IFW_GUARD_ON" != true && -z "${LOOM_ROLE:-}" ]]; then
+if [[ "$_WT_GUARD_ON" != true && "$_IFW_GUARD_ON" != true && -z "${LOOM_ROLE:-}" && "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" != 1 ]]; then
     exit 0
 fi
 
@@ -567,8 +567,8 @@ fi
 # `credential-store` cannot write under ~/.ssh and the other credential
 # stores. Same call, same fail-closed rule; see guard-hooks.md.
 # --------------------------------------------------------------------------
-# requires-daemon: role-tool-policy optional   #8256 — `check --path`; with no usable answer the built-in read-only roles are denied, every other role is allowed.
-if [[ -n "${LOOM_ROLE:-}" ]]; then
+# requires-daemon: role-tool-policy optional   #8256 — `check --path`; with no usable answer read-only roles and sealed replay are denied.
+if [[ -n "${LOOM_ROLE:-}" || "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" == 1 ]]; then
     # Judge BOTH spellings (#11227): the credential-store matcher is name-based,
     # so a symlinked credential dir (~/.config/gh -> ~/dotfiles/gh) loses its
     # name in $NORM_PATH. The raw absolutized $FILE_PATH keeps it; the matcher
@@ -576,17 +576,21 @@ if [[ -n "${LOOM_ROLE:-}" ]]; then
     # when the two spellings agree; deny if either answers BLOCKED.
     RTP_PATHS=("$NORM_PATH")
     [[ "$FILE_PATH" == "$NORM_PATH" ]] || RTP_PATHS+=("$FILE_PATH")
-    # --roles-dir stays THIS install's roles; --workspace is the consuming
-    # project (lib/repo-root.sh, #16397), whose `.loom/roles/<role>.json` is
-    # the first candidate.
-    RTP_WORKSPACE="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")"
+    # Sealed replay binds the roles directory in its protected bundle.
+    # Other launches also consult the consuming workspace (#16397).
+    RTP_SOURCE_ARGS=(--roles-dir "$SCRIPT_DIR/../roles")
+    if [[ "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" == 1 ]]; then
+        RTP_SOURCE_ARGS+=(--roles-dir-only)
+    else
+        RTP_SOURCE_ARGS+=(--workspace "$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")")
+    fi
     for RTP_PATH in "${RTP_PATHS[@]}"; do
         RTP_RC=0
-        RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check --roles-dir "$SCRIPT_DIR/../roles" --workspace "$RTP_WORKSPACE" --path "$RTP_PATH" 2>/dev/null) || RTP_RC=$?
+        RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check "${RTP_SOURCE_ARGS[@]}" --path "$RTP_PATH" 2>/dev/null) || RTP_RC=$?
         if [[ "$RTP_RC" -eq 1 && "$RTP_OUT" == "BLOCKED [role-tool-policy]"* ]]; then
             emit_deny "$RTP_OUT"
-        elif [[ "$RTP_RC" -ne 0 && " architect auditor champion curator guide hermit judge " == *" $(printf '%s' "$LOOM_ROLE" | tr '[:upper:]_' '[:lower:]-') "* ]]; then
-            emit_deny "BLOCKED [role-tool-policy]: role '$LOOM_ROLE' is restricted, and loom-daemon role-tool-policy check could not answer (exit $RTP_RC), so this write is denied rather than allowed unchecked (#8256)."
+        elif [[ "$RTP_RC" -ne 0 && ( "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" == 1 || " architect auditor champion curator guide hermit judge " == *" $(printf '%s' "${LOOM_ROLE:-}" | tr '[:upper:]_' '[:lower:]-') "* ) ]]; then
+            emit_deny "BLOCKED [role-tool-policy]: role '${LOOM_ROLE:-}' is restricted, and loom-daemon role-tool-policy check could not answer (exit $RTP_RC), so this write is denied rather than allowed unchecked (#8256)."
         fi
     done
     [[ "$_WT_GUARD_ON" == true || "$_IFW_GUARD_ON" == true ]] || exit 0
