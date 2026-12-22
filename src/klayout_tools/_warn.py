@@ -24,10 +24,11 @@ so MCP/library consumers keep seeing warnings as they happen.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+
+from ._broken_pipe import print_diagnostic
 
 _deferred: list[str] | None = None
 _recorded: ContextVar[set[str] | None] = ContextVar(
@@ -56,7 +57,7 @@ def warn(message: str) -> None:
     if _deferred is not None:
         _deferred.append(message)
     else:
-        print(message, file=sys.stderr)
+        print_diagnostic(message)
 
 
 def arm() -> None:
@@ -74,7 +75,7 @@ def flush() -> None:
     global _deferred
     if _deferred:
         for message in _deferred:
-            print(message, file=sys.stderr)
+            print_diagnostic(message)
     _deferred = None
 
 

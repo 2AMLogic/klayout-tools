@@ -615,8 +615,8 @@ def _post_route_spef_metrics(
     device-terminal pin correlation").
 
     ``abstract_cell_kwargs`` abstracts macros with resolvable pins (#9312) and
-    the standard cells declared in ``cell_lef`` (#9324). It forwards ``pdk_info``
-    only when a macro contributes a LEF pin source and the deck accepts it (#9323).
+    the standard cells in ``cell_lef`` (#9324), and forwards ``pdk_info`` only for
+    a macro LEF pin source (#9323); a FinFET deck is refused all three (#10309).
 
     Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` for an
     unsupported ``cell_library`` (no known `klt extract --deck`, see
