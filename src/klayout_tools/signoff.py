@@ -242,6 +242,7 @@ from .signoff_justified_gap import (
     _SpecRowsKey,
     report_findings,
 )
+from .signoff_kind_gate import item_accepts_kind
 
 # The per-citation `requires` assertion (issue #7807): `_build_tier_item`,
 # `_parse_multi_members`, `_post_member_outcome`.
@@ -632,8 +633,9 @@ _ITEMS_ACCEPTING_SYNTHESIZE_EVIDENCE: frozenset[int] = frozenset({1})
 _ITEMS_ACCEPTING_SEAM_CHECK_EVIDENCE: frozenset[int] = frozenset({2})
 
 #: Every **opt-in** kind, mapped to the T1 item ids that accept it -- the
-#: single table :func:`_build_tier_item` consults, so a new opt-in kind is
-#: one entry here rather than a fourth near-identical branch there. A kind
+#: single table :func:`~.signoff_kind_gate.item_accepts_kind` consults for
+#: :func:`_build_tier_item`, so a new opt-in kind is one entry here rather
+#: than a fourth near-identical branch there. A kind
 #: absent from this table is *native and unrestricted*: it is governed only
 #: by :data:`_ITEM_ALLOWED_KINDS` (which restricts specific items to
 #: specific kinds), exactly as before this table existed. A kind present
@@ -4240,6 +4242,7 @@ def _grade_evidence(
         repo_root=repo_root,
         generator_exec=generator_exec,
         execution_detail=execution_detail,
+        kind_accepted=item_accepts_kind(item_id, check_kind, allowed_kinds),
     )
     if anchored_refusal is not None:
         return (
@@ -4376,22 +4379,27 @@ def _bind_anchored_citation(
     repo_root: str | Path | None = None,
     generator_exec: GeneratorExecution | None = None,
     execution_detail: dict[str, Any] | None = None,
+    kind_accepted: bool = True,
 ) -> str | None:
-    """Refuse a stale ``lvs`` reference or, for items 2-4, a stale layout stream.
+    """Refuse a stale ``lvs`` reference or, on an item that accepts the
+    report's kind, a stale layout stream.
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
     The manifest pin already matches the envelope. For an anchored generic
     item, a mismatch with the artifact itself is :data:`_REASON_STALE_EVIDENCE`.
     If the artifact cannot be re-hashed, return :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
+    ``kind_accepted`` (:func:`~.signoff_kind_gate.item_accepts_kind`) keeps the
+    layout-stream refusal behind the ``wrong_kind`` gate (issue #10212).
     """
+    stale_layout = layout_stream_refusal(resolution, accepted=kind_accepted)
     if check_kind == "lvs":
         reference_refusal = reference_drift.refusal(resolution, execution_detail)
-        return reference_refusal or layout_stream_refusal(item_id, resolution)
+        return reference_refusal or stale_layout
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return layout_stream_refusal(item_id, resolution)
+        return stale_layout
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
@@ -5293,17 +5301,8 @@ def _build_tier_item(
             envelope_sink=sink,
             corner_box=corner_box,
         )
-        opt_in_items = (
-            _OPT_IN_KIND_ITEMS.get(spec_citation["kind"])
-            if spec_status == "met"
-            else None
-        )
-        if opt_in_items is not None and item_id not in opt_in_items:
-            return "unmet", _REASON_WRONG_KIND, None, spec_detail
-        if (
-            spec_status == "met"
-            and allowed_kinds is not None
-            and spec_citation["kind"] not in allowed_kinds
+        if spec_status == "met" and not item_accepts_kind(
+            item_id, spec_citation["kind"], allowed_kinds
         ):
             return "unmet", _REASON_WRONG_KIND, None, spec_detail
         _remember_envelope(met_envelopes, spec, sink)  # not for wrong_kind (#6027)

@@ -625,7 +625,7 @@
     },
     {
       "path": "tests/test_draw.py",
-      "lines": 1036
+      "lines": 991
     },
     {
       "path": "tests/test_drc.py",

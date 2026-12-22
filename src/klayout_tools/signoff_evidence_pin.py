@@ -4,7 +4,8 @@ unverifiable-pin note (issues #3063, #3747, #4893), the shape-checked read of
 a cited envelope's ``provenance`` block (issue #9553), the
 ``citation.artifact_binding`` disclosure of a met artifact-anchored generic
 citation (issue #2718), and the refusal of a citation whose layout stream
-drifted (issues #9705, #10181); extracted for the file-size ratchet."""
+drifted (issues #9705, #10181, #10212); extracted for the file-size
+ratchet."""
 
 from __future__ import annotations
 
@@ -26,12 +27,10 @@ from .signoff_unmet_reasons import (
 #: re-hash of the cited evidence file (``functional-verification``).
 CONTENT_HASH_BASIS_EVIDENCE_FILE = "evidence_file"
 
-#: The T1 item whose citation each layout-stream report kind refuses on a
-#: drifted layout: ``lvs`` 4 (#9705); ``drc`` 3, ``extract`` 2, ``erc`` 11 (#10181).
-LAYOUT_STREAM_ITEMS: dict[str, int] = {"lvs": 4, "drc": 3, "extract": 2, "erc": 11}
-
-#: T1 item 11, whose ``erc`` part :func:`layout_stream_refusal` refuses (#10181).
-POWER_DELIVERY_ITEM_ID = 11
+#: The report kinds that re-hash the layout they ran on and refuse ``met`` on
+#: a drifted one wherever an item accepts them (#9705, #10181, #10212); ``sim``
+#: and ``pex`` stay disclosure-only, since their ``input_verified`` cannot say so.
+LAYOUT_STREAM_KINDS: frozenset[str] = frozenset({"drc", "lvs", "extract", "erc"})
 
 
 PIN_VERIFIED = "verified"
@@ -475,11 +474,11 @@ def unanchored_detail(
 
 
 def layout_stream_refusal(
-    item_id: int | None, resolution: Mapping[str, Any]
+    resolution: Mapping[str, Any], *, accepted: bool = True
 ) -> str | None:
-    """:data:`_REASON_STALE_EVIDENCE` when ``item_id``'s citation is a
-    :data:`LAYOUT_STREAM_ITEMS` kind naming a layout that no longer re-hashes
-    to what the report ran on, else ``None`` (issues #9705, #10181).
+    """:data:`_REASON_STALE_EVIDENCE` when ``resolution`` is a
+    :data:`LAYOUT_STREAM_KINDS` report naming a layout that no longer re-hashes
+    to what the report ran on, else ``None`` (issues #9705, #10181, #10212).
 
     ``input_verified`` is the existing layout re-hash (issue #2196). Only an
     explicit ``False`` -- a named layout was read and differs -- refuses.
@@ -488,12 +487,13 @@ def layout_stream_refusal(
     the artifact-anchored ``generic`` items, which also refuse ``None``. A
     per-citation verdict, so a list-form item names the stale member under
     ``detail.failed_citations`` through the ordinary aggregation.
+
+    The refusal follows the report kind, not the item (#10212); ``accepted``
+    is whether the item being graded accepts that kind, so a citation on its
+    way to ``wrong_kind`` keeps that reason whatever its layout now hashes to.
     """
-    refusing = LAYOUT_STREAM_ITEMS.get(resolution["kind"])
-    if (
-        refusing is not None
-        and refusing == item_id
-        and resolution.get("input_verified") is False
-    ):
+    if not accepted or resolution["kind"] not in LAYOUT_STREAM_KINDS:
+        return None
+    if resolution.get("input_verified") is False:
         return _REASON_STALE_EVIDENCE
     return None
