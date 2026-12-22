@@ -23,14 +23,8 @@ Three verbs share this file:
     the recursive shape counts.
 
     With ``--source`` the unit of the array is not the drawn tile but the cell
-    tree of an existing layout, such as the routed block #9797 measured,
-    ``blocks/gf180-efuse-otp/output/die_top.gds``: it is copied once into the
-    stream and arrayed ``--array-rows`` x ``--array-cols`` times under the same
-    top cell with ``--copy-gap`` between copies. A drawn tile passes the
-    reduction's gate and so cannot cost what a routed layout costs; this keeps
-    the cluster shape of a real one and commits no new GDS. The record names
-    the source by sha256 and git blob, and gives the shape counts of one copy
-    and of the whole array.
+    tree of a committed layout, arrayed the same way
+    (``gf180_fixture_source.py`` beside this file).
 ``profile``
     Loads a written fixture the way ``klt drc`` does and times the stages of
     the two rules separately: the merges, the plain facing-edge check, the
@@ -49,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import contextvars
-import hashlib
 import json
 import operator
 import os
@@ -59,6 +52,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+from gf180_fixture_source import generate_from_source, source_options, write_fixture
 
 METAL1, CONTACT, VIA1, METAL2 = (34, 0), (33, 0), (35, 0), (36, 0)
 LAYERS = {"metal1": METAL1, "contact": CONTACT, "via1": VIA1, "metal2": METAL2}
@@ -85,8 +80,6 @@ PARAMETERS = (
     ("contacts-per-segment", 10, "nominal contacts per contact segment"),
     ("vias-per-segment", 6, "nominal vias per via segment"),
 )
-#: The cell tree ``--source`` arrays; it is committed, never regenerated.
-SOURCE_LAYOUT = "blocks/gf180-efuse-otp/output/die_top.gds"
 TOP_CELL, TILE_CELL = "dense_routed_top", "dense_routed_tile"
 
 
@@ -124,30 +117,6 @@ def _generator_values(args: argparse.Namespace) -> dict[str, int]:
     return {**values, "jog": args.jog, "seed": args.seed}
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def _write_fixture(layout: Any, output: Path) -> dict[str, Any]:
-    """Write ``layout`` as a timestamp-free GDS2 stream and describe the file."""
-    import klayout.db as kdb
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    options = kdb.SaveLayoutOptions()
-    options.format = "GDS2"
-    options.gds2_write_timestamps = False
-    layout.write(str(output), options)
-    return {
-        "path": str(output),
-        "sha256": _sha256(output),
-        "bytes": output.stat().st_size,
-    }
-
-
 def _wire_shapes(p: dict[str, int], rng: random.Random) -> tuple[dict[str, Any], int]:
     """The boxes of one wire in tile coordinates by layer name, and its length."""
     import klayout.db as kdb
@@ -182,7 +151,7 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     import klayout.db as kdb
 
     if args.source:
-        return generate_from_source(args)
+        return generate_from_source(args, TOP_CELL)
     parameters = _generator_values(args)
     layout = kdb.Layout()
     layout.dbu = DBU_UM
@@ -220,7 +189,7 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "schema": "gf180-dense-routed-fixture/1",
         "parameters": parameters,
-        "output": _write_fixture(layout, output),
+        "output": write_fixture(layout, output),
         "top_cell": TOP_CELL,
         "dbu_um": DBU_UM,
         "tile_extent_dbu": [tile_width, tile_height],
@@ -229,101 +198,6 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
         "recursive_shapes": {
             f"{LAYERS[k][0]}/{LAYERS[k][1]}": n * tiles for k, n in counts.items()
         },
-    }
-
-
-def _source_path(name: str) -> Path:
-    """The ``--source`` layout: ``name`` itself, or that path inside the
-    checkout, so a batch job and a local run read the same file."""
-    for path in (Path(name), Path(__file__).resolve().parents[2] / name):
-        if path.is_file():
-            return path
-    raise SystemExit(f"--source layout not found: {name}")
-
-
-def _recursive_shapes(layout: Any, cell: Any) -> dict[str, int]:
-    """Shapes below ``cell`` by ``layer/datatype``, one count per placement."""
-    counts = {}
-    for layer in layout.layer_indexes():
-        info = layout.get_info(layer)
-        iterator, count = cell.begin_shapes_rec(layer), 0
-        while not iterator.at_end():
-            iterator.next()
-            count += 1
-        if count:
-            counts[f"{info.layer}/{info.datatype}"] = count
-    return counts
-
-
-def generate_from_source(args: argparse.Namespace) -> dict[str, Any]:
-    """Write a fixture that arrays the cell tree of ``args.source`` and return
-    its record (module docstring). The copies share one tree in the stream and
-    are placed ``args.copy_gap`` apart, so no copy touches or overlaps another."""
-    import klayout.db as kdb
-
-    path = _source_path(args.source)
-    data = path.read_bytes()
-    source = kdb.Layout()
-    source.read(str(path))
-    tops = source.top_cells()
-    if args.source_top:
-        cell = source.cell(args.source_top)
-        if cell is None:
-            raise SystemExit(f"no cell '{args.source_top}' in {args.source}")
-    elif len(tops) == 1:
-        cell = tops[0]
-    else:
-        raise SystemExit(
-            f"{args.source} has {len(tops)} top cells; name one with --source-top"
-        )
-    copy_shapes = _recursive_shapes(source, cell)
-    layout = kdb.Layout()
-    layout.dbu = source.dbu
-    imported = layout.create_cell(cell.name)
-    imported.copy_tree(cell)
-    extent = imported.bbox()
-    copies = args.array_rows * args.array_cols
-    top = layout.create_cell(TOP_CELL)
-    top.insert(
-        kdb.CellInstArray(
-            imported.cell_index(),
-            kdb.Trans(),
-            kdb.Vector(extent.width() + args.copy_gap, 0),
-            kdb.Vector(0, extent.height() + args.copy_gap),
-            args.array_cols,
-            args.array_rows,
-        )
-    )
-    output = Path(args.output)
-    try:
-        shown = str(path.resolve().relative_to(Path(__file__).resolve().parents[2]))
-    except ValueError:
-        shown = str(path)
-    return {
-        "schema": "gf180-dense-routed-fixture/1",
-        "source": {
-            "path": shown,
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "git_blob": hashlib.sha1(
-                b"blob %d\0" % len(data) + data, usedforsecurity=False
-            ).hexdigest(),
-            "bytes": len(data),
-            "top": cell.name,
-            "cells": source.cells(),
-            "dbu_um": source.dbu,
-            "extent_dbu": [extent.width(), extent.height()],
-        },
-        "parameters": {
-            "array_rows": args.array_rows,
-            "array_cols": args.array_cols,
-            "copy_gap": args.copy_gap,
-        },
-        "output": _write_fixture(layout, output),
-        "top_cell": TOP_CELL,
-        "dbu_um": source.dbu,
-        "copies": copies,
-        "copy_shapes": copy_shapes,
-        "recursive_shapes": {k: n * copies for k, n in copy_shapes.items()},
     }
 
 
@@ -565,20 +439,7 @@ def _fixture_options(target: argparse.ArgumentParser) -> None:
         help="y offset of the via segments (0: straight wire)",
     )
     target.add_argument("--seed", type=int, default=9785)
-    target.add_argument(
-        "--source",
-        default="",
-        help="array the cell tree of this layout instead of the drawn tile; "
-        f"a relative path also resolves inside the checkout ({SOURCE_LAYOUT})",
-    )
-    target.add_argument(
-        "--source-top",
-        default="",
-        help="cell to array (default: the source's only top cell)",
-    )
-    target.add_argument(
-        "--copy-gap", type=int, default=50000, help="gap between copies, DBU"
-    )
+    source_options(target)
 
 
 def _parser() -> argparse.ArgumentParser:
