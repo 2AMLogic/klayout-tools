@@ -13,7 +13,9 @@ the deck does not cover is left untouched; the parse error then names the
 card the reader rejected (:mod:`~klayout_tools.lvs_reference_parse_hint`).
 A *valued* card written under one of the primitive models ``klt extract
 --pdk`` names (:func:`deck_resistor_model_classes`, issue #10380) is read
-back under its deck class instead, whatever spelling the other side uses.
+back under its deck class instead, whatever spelling the other side uses,
+and its bare ``L=``/``W=`` as micrometres (:func:`bare_um_r_cards`, issue
+#10429).
 
 Split out of :mod:`~klayout_tools.netlist_normalize` (file-size ratchet, the
 same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
@@ -22,10 +24,15 @@ same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 from . import _spice_number as spice_number
+from ._spice_tokens import split_card_assignments, split_spice_tokens
 from .pdk_models import ModelBindingError, build_device_binding_map
-from .pdk_resistor_models import deck_primitive_resistor_models
+from .pdk_resistor_models import (
+    bare_um_primitive_resistor_models,
+    deck_primitive_resistor_models,
+)
 
 
 def is_spice_value_token(token: str) -> bool:
@@ -177,3 +184,74 @@ def r_card_model(
     if element_type == "R" and resistor_model_classes:
         return resistor_model_classes.get(model.upper(), model)
     return model
+
+
+def _is_bare_literal(raw: str) -> bool:
+    """Whether ``raw`` is a plain number with neither a unit suffix nor an
+    exponent -- the one spelling whose unit the card's own library decides
+    (:func:`~klayout_tools.netlist_normalize._parse_um`'s rule, issue #1492).
+    An expression is never one."""
+    match = spice_number.NUMBER_RE.match(raw)
+    return (
+        match is not None and not match.group(2) and "e" not in match.group(1).lower()
+    )
+
+
+def _scale_bare_geometry(card: Any, spec: str) -> None:
+    """Rescale ``card``'s ``L``/``W`` from the SI metres the reader parsed to
+    the micrometres a bare literal in ``spec`` (the card's text after its
+    name) states. The last assignment of a name decides, as it does for the
+    reader: the ``l={l*1e-06}`` a consumed ``.option scale`` appends
+    (:func:`~klayout_tools._option_scale.plain_card`) is an expression and
+    already absolute, so the bare literal in front of it is left alone.
+
+    The factor is the multiplication the reader itself applies for a ``U``
+    suffix, so ``L=6`` and ``L=6U`` arrive as one and the same float."""
+    assignments, _model = split_card_assignments(split_spice_tokens(spec))
+    written = {name.upper(): raw for name, raw in assignments}
+    parameters = card.parameters
+    for name in ("L", "W"):
+        if name in parameters and _is_bare_literal(written.get(name, "")):
+            parameters[name] *= 1e-6
+    card.parameters = parameters
+
+
+def bare_um_r_cards(
+    delegate_class: type, resistor_model_classes: Mapping[str, str] | None
+) -> type:
+    """``delegate_class`` (a ``kdb.NetlistSpiceReaderDelegate`` subclass),
+    extended to read a bare ``L=``/``W=`` on a primitive-model ``R`` card as
+    micrometres (issue #10429).
+
+    ``klt extract --pdk`` writes sky130's drawn metal resistors as ``R$1 a b
+    0.72 sky130_fd_pr__res_generic_m1 L=6 W=1``: bare micrometres, the unit
+    that model's own library gives a card through its ``.option scale=1.0u``.
+    The extracted deck does not repeat the directive, so a plain SPICE read
+    takes ``L=6`` for six metres and an ``R,L,W`` compare against a
+    unit-suffixed card of the same bar fails. Only a genuinely bare literal
+    is micrometres (:func:`_is_bare_literal`); a suffix or an exponent stays
+    absolute SI, so ``L=6U`` and ``L=6e-6`` name the same bar as ``L=6``.
+
+    Applies to the models of ``resistor_model_classes`` whose family writes
+    bare micrometres (:func:`~klayout_tools.pdk_resistor_models
+    .bare_um_primitive_resistor_models`), never to the bare class token --
+    that is the unbound card's, which no library scales -- and not in a
+    netlist that declares a scale of its own, which the reader applies
+    itself. Without such a model ``delegate_class`` is returned as it is, so
+    every other deck's read is untouched."""
+    bare_um = bare_um_primitive_resistor_models() & set(resistor_model_classes or ())
+    if not bare_um:
+        return delegate_class
+
+    class _BareUmRCardDelegate(delegate_class):
+        def parse_element(self, s: str, element: str) -> Any:
+            card = super().parse_element(s, element)
+            if (
+                element == "R"
+                and card.model_name.upper() in bare_um
+                and self.get_scale() == 1.0
+            ):
+                _scale_bare_geometry(card, s)
+            return card
+
+    return _BareUmRCardDelegate
