@@ -25,13 +25,15 @@ tail forges an output row. So each control character in such a value is shown
 as the escape ``repr`` gives it, before ``print`` and whatever the stream's
 handler is; the renderer is ``klt signoff --attest``'s generate-mode text
 report. #10263 / PR #10287 propose this same helper for the ``--check`` text
-paths.
+paths. The text error line fits the strings an error names the same way,
+through :func:`escaped_within` (issue #10481).
 """
 
 from __future__ import annotations
 
 import codecs
 import sys
+from collections.abc import Sequence
 from typing import cast
 
 #: The one handler this module fits a value for; see the module docstring.
@@ -108,3 +110,23 @@ def escaped(value: object) -> str:
     control character itself, and would only show this escape's backslash
     doubled."""
     return str(value).translate(_CONTROL_ESCAPES)
+
+
+def escaped_within(message: str, carried: Sequence[str]) -> str:
+    """``message`` with every occurrence of each string in ``carried`` as
+    :func:`escaped` shows it (issue #10481).
+
+    A text error line is one a caller's strings reach: ``klt extract -o
+    PATH`` cannot write its netlist, and the message names ``PATH`` -- taken,
+    in an agent pipeline, from an untrusted request file. Printed raw, an ESC
+    in the path drove the terminal and a newline in it split the line. The
+    composition names what it interpolated, and this fits each occurrence, a
+    writer that echoes the path in its own error included. The rest of the
+    message is the CLI's own and is left as it is, so a line break the CLI
+    wrote stays a line break. The JSON envelope is handed the message as
+    composed, and keeps the original string.
+    """
+    for value in carried:
+        if value:
+            message = message.replace(value, escaped(value))
+    return message

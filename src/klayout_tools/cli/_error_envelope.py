@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from typing import Any
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stderr
+from ._stdout_encoding import escaped_within
 
 
 def write_error(
@@ -27,11 +29,15 @@ def write_error(
     format: str,
     code: str | None,
     details: dict[str, Any] | None,
+    carried: Sequence[str] = (),
 ) -> None:
     """Write ``klt <command>: <message>`` to stderr: the documented envelope
     under ``json``, the plain line under ``text`` (the shape is
-    :func:`~klayout_tools.cli.output.emit_error`'s). A stderr whose reader
-    has gone (:data:`errno.EPIPE`) is silenced rather than raised from."""
+    :func:`~klayout_tools.cli.output.emit_error`'s). ``carried`` names the
+    caller-supplied strings ``message`` interpolates; the text line shows
+    each of their control characters as an escape, and nothing else of the
+    message changes (issue #10481). A stderr whose reader has gone
+    (:data:`errno.EPIPE`) is silenced rather than raised from."""
     with ignore_closed_stderr():
         if format == "json":
             # Issue #6935: stderr belongs to this one document -- warnings
@@ -49,7 +55,8 @@ def write_error(
             # Text is not the contract, but the advisory stays visible ahead of
             # the plain-text error line (issue #6935).
             _warn.flush()
-            print(f"klt {command}: {message}", file=sys.stderr)
+            shown = escaped_within(message, carried)
+            print(f"klt {command}: {shown}", file=sys.stderr)
         # The line-buffered stderr of a CLI run has written every newline
         # already; a block-buffered stream leaves its reader's absence to here.
         sys.stderr.flush()

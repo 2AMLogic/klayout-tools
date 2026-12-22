@@ -1,0 +1,215 @@
+"""``klt extract`` / ``klt pex --extract-only``: a ``-o`` path holding control
+characters, as the failed write's error shows it (issue #10481).
+
+``-o`` comes from the caller, and in an agent pipeline often from an
+untrusted request file. A path with an ESC and a newline in it, used where a
+directory or a writable file is needed, made the ``--format text`` error line
+carry both raw: the ESC drove the terminal and the newline split the line.
+The error now names the path it interpolated (``OutputPathError``, whose
+``carried`` is that path), the text renderer shows each of its control
+characters as an escape, and the JSON envelope keeps the message as composed.
+``klt pex`` re-raises the extraction failure inside a ``PexError``, so its
+renderer reads the path through the exception chain.
+
+The layout is ``test_extract``'s synthetic sky130 inverter (that file is at
+its size ceiling, so these cases live here).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+from klayout_tools.cli import main
+from klayout_tools.extract_netlist_target import (
+    OutputPathError,
+    resolve_netlist_target,
+)
+from klayout_tools.extract_runset_spice import _write_netlist
+from test_extract import _make_inverter_layout, _write_gds
+from test_extract_nc_net_label import _top_circuit_with_nets
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="a POSIX file name may hold ESC and newline"
+)
+
+#: A file name holding an ANSI colour (C0 ESC) and a newline.
+_HOSTILE = "f\x1b[31mRED\nINJ"
+#: The same name as the text line shows it.
+_SHOWN = "f\\x1b[31mRED\\nINJ"
+
+#: The prose each command adds ahead of the extraction's own message:
+#: ``klt pex`` re-raises the failure inside a ``PexError``.
+_WRAPPED = {"extract": "", "pex": "extraction failed: "}
+
+
+@pytest.fixture
+def layout(tmp_path):
+    return _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
+
+
+@pytest.fixture
+def hostile_file(tmp_path):
+    """A regular file with the hostile name: a directory component that is
+    not a directory, so ``-o``'s parent directory cannot be created."""
+    path = tmp_path / _HOSTILE
+    path.write_text("")
+    return path
+
+
+@pytest.fixture
+def hostile_dir(tmp_path):
+    """A directory with the hostile name: ``-o``'s parent exists, so the
+    writer itself is the one that fails."""
+    path = tmp_path / _HOSTILE
+    path.mkdir()
+    return path
+
+
+def _run(verb: str, layout: str, output: str, tmp_path, format: str = "text"):
+    args = [verb, layout, "--deck", "sky130", "-o", output]
+    if verb == "pex":
+        args += ["--extract-only", "--outdir", str(tmp_path / "artifacts")]
+    if format == "json":
+        args += ["--format", "json"]
+    return main(args)
+
+
+def _json_error(verb: str, layout: str, output: str, tmp_path, capsys) -> dict:
+    assert _run(verb, layout, output, tmp_path, "json") == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    return json.loads(captured.err)
+
+
+def _no_control_characters(text: str) -> bool:
+    """True when ``text`` holds no C0, DEL or C1 character but its newlines."""
+    return all(c == "\n" or ord(c) >= 0x20 and not 0x7F <= ord(c) < 0xA0 for c in text)
+
+
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_text_shows_the_output_directory_path_escaped_on_one_line(
+    verb, layout, hostile_file, tmp_path, capsys
+):
+    """The issue's reproducer: ``-o`` through a regular file. Before the fix
+    the line carried the raw ESC and was split by the raw newline. The
+    OSError's own copy of the path it shows ``repr``-escaped already."""
+    shown = f"{tmp_path}/{_SHOWN}/sub"
+
+    assert _run(verb, layout, f"{hostile_file}/sub/x.spice", tmp_path) == 1
+
+    err = capsys.readouterr().err
+    assert err == (
+        f"klt {verb}: {_WRAPPED[verb]}cannot create output directory {shown}: "
+        f"[Errno 20] Not a directory: '{shown}'\n"
+    )
+    assert _no_control_characters(err)
+    assert f"{tmp_path}/{_HOSTILE}/sub" not in err
+
+
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_json_keeps_the_output_directory_path_verbatim(
+    verb, layout, hostile_file, tmp_path, capsys
+):
+    error = _json_error(verb, layout, f"{hostile_file}/sub/x.spice", tmp_path, capsys)
+
+    assert error == {
+        "schema_version": 1,
+        "error": {
+            "command": verb,
+            "message": (
+                f"{_WRAPPED[verb]}cannot create output directory "
+                f"{tmp_path}/{_HOSTILE}/sub: "
+                f"[Errno 20] Not a directory: '{tmp_path}/{_SHOWN}/sub'"
+            ),
+        },
+    }
+
+
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_text_shows_the_writer_failure_path_escaped_on_one_line(
+    verb, layout, hostile_dir, tmp_path, capsys
+):
+    """``-o`` at a directory: the parent is created, the writer fails, and
+    KLayout's own message echoes the path a second time."""
+    assert _run(verb, layout, str(hostile_dir), tmp_path) == 1
+
+    shown = f"{tmp_path}/{_SHOWN}"
+    err = capsys.readouterr().err
+    assert err == (
+        f"klt {verb}: {_WRAPPED[verb]}could not write netlist '{shown}': "
+        f"Path exists and is a directory: '{shown}' in Netlist.write\n"
+    )
+    assert _no_control_characters(err)
+
+
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_json_keeps_the_writer_failure_path_verbatim(
+    verb, layout, hostile_dir, tmp_path, capsys
+):
+    error = _json_error(verb, layout, str(hostile_dir), tmp_path, capsys)
+
+    assert error == {
+        "schema_version": 1,
+        "error": {
+            "command": verb,
+            "message": (
+                f"{_WRAPPED[verb]}could not write netlist '{hostile_dir}': "
+                f"Path exists and is a directory: '{hostile_dir}' in Netlist.write"
+            ),
+        },
+    }
+
+
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_text_keeps_a_printable_output_path_as_spelled(verb, layout, tmp_path, capsys):
+    """A path with nothing to escape renders exactly the message the JSON
+    envelope carries -- the pre-fix spelling."""
+    plain = tmp_path / "plain"
+    plain.write_text("")
+    output = str(plain / "sub" / "x.spice")
+    message = _json_error(verb, layout, output, tmp_path, capsys)["error"]["message"]
+
+    assert _run(verb, layout, output, tmp_path) == 1
+
+    assert capsys.readouterr().err == f"klt {verb}: {message}\n"
+
+
+def test_uncreatable_output_directory_error_carries_the_path(hostile_file):
+    """The library's error names the directory it interpolated; its message
+    -- what a library caller and the JSON envelope read -- is as before."""
+    out_dir = f"{hostile_file}/sub"
+
+    with pytest.raises(OutputPathError) as raised:
+        resolve_netlist_target("inv.gds", f"{out_dir}/x.spice", False)
+
+    assert raised.value.carried == (out_dir,)
+    assert str(raised.value) == (
+        f"cannot create output directory {out_dir}: "
+        f"[Errno 20] Not a directory: {out_dir!r}"
+    )
+
+
+def test_runset_writer_error_carries_the_path(hostile_dir):
+    netlist, _circuit = _top_circuit_with_nets("a", "vss")
+
+    with pytest.raises(OutputPathError) as raised:
+        _write_netlist(
+            netlist=netlist,
+            path="inv.gds",
+            output=str(hostile_dir),
+            no_netlist=False,
+            deck_basename="deck.lyr",
+            models={},
+            device_params={},
+            uncarried={},
+        )
+
+    assert raised.value.carried == (str(hostile_dir),)
+    assert str(raised.value) == (
+        f"could not write netlist '{hostile_dir}': "
+        f"Path exists and is a directory: '{hostile_dir}' in Netlist.write"
+    )

@@ -436,6 +436,7 @@ def emit_error(
     exit_code: int = ERROR_EXIT_CODE,
     code: str | None = None,
     details: dict[str, Any] | None = None,
+    carried: Sequence[str] = (),
 ) -> int:
     """Emit an error envelope and return the exit code to use.
 
@@ -461,11 +462,18 @@ def emit_error(
     ``error`` (after the standard keys, which it cannot override); like
     ``code`` it appears only in the JSON envelope and only when set.
 
+    ``carried`` names the caller-supplied strings ``message`` interpolates
+    verbatim, such as a path a failed write names (issue #10481). Under
+    ``--format text`` each of their control characters is shown as an escape
+    -- the line stays one line -- and the rest of the message, its own line
+    breaks included, is untouched; the JSON envelope is handed ``message`` as
+    composed. Empty by default, so every other error renders as before.
+
     A stderr whose reader has gone makes the envelope undeliverable, nothing
     more: ``exit_code`` is returned as for any other error (issue #10317, see
     :mod:`._error_envelope`).
     """
-    write_error(command, message, format, code, details)
+    write_error(command, message, format, code, details, carried)
     return exit_code
 
 
