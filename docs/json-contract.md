@@ -3698,6 +3698,9 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+The same holds for a diagnostic line that follows a report: `klt version
+--require` still emits its report and exits `3` for a missing command, and
+`klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 

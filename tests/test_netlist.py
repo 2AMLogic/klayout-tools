@@ -1745,19 +1745,21 @@ def test_ignore_comments_missing_committed_still_drifts(tmp_path, argv_log):
 def test_ignore_comments_without_check_is_a_usage_error(tmp_path, argv_log, capsys):
     schematic = _write_schematic(tmp_path)
     binary = _write_stub(tmp_path, _STUB_NONZERO_EXIT)
-    with pytest.raises(SystemExit) as exc:
-        main(
-            [
-                "netlist",
-                schematic,
-                "-o",
-                str(tmp_path / "o.spice"),
-                "--ignore-comments",
-                "--xschem-binary",
-                binary,
-            ]
-        )
-    assert exc.value.code == 2
+    code = main(
+        [
+            "netlist",
+            schematic,
+            "-o",
+            str(tmp_path / "o.spice"),
+            "--ignore-comments",
+            "--xschem-binary",
+            binary,
+        ]
+    )
+    assert code == 2
+    assert capsys.readouterr().err == (
+        "klt netlist: --ignore-comments requires --check\n"
+    )
     assert not (tmp_path / "o.spice").exists()
 
 
