@@ -5755,11 +5755,22 @@ directory under `--outdir`. If removal fails, the error names the probe
 directory left behind and the job is never submitted. The check preserves
 existing entries, including unit directories from earlier runs. Installation
 replaces those unit directories. A block that appears while the job runs is
-still refused at the install, and collected outputs that could not be
-installed are discarded when the temporary collection directory is removed.
-A local run or collected unit install requires a fresh unit directory: one
-that an earlier run left behind and could not have removed is refused by
-name.
+still refused at the install. A local run or collected unit install requires
+a fresh unit directory: one that an earlier run left behind and could not
+have removed is refused by name.
+
+A refusal at the install comes after the job has run, so its collected
+outputs are kept
+([#10402](https://github.com/2AMLogic/klayout-tools/issues/10402)). The
+whole collected tree is moved to `<outdir>/.klt-collected-<job-id>/`, with
+each unit's files under `units/<id>/`, including the units the install had
+not reached. The error message names the blocked path and then that
+directory (`...; the batch job had already run, and its collected outputs
+were kept in '<path>'`). A unit id cannot start with `.`, so the directory is
+never a unit's path. If `--outdir` cannot take the tree either, it is left in
+a new `klt-collected-*` directory under the system temporary directory, and
+the message names that location instead. klt does not remove a kept tree or
+read it on a later run: copy what you need from it, then delete it.
 
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`

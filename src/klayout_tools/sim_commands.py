@@ -685,7 +685,7 @@ def _install_units(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        ensure_fresh_dir(unit_dir)
+        ensure_fresh_dir(unit_dir, keep=collected)
         source = os.path.join(collected, UNITS_OUTPUT_DIRNAME, unit["id"])
         diagnostics: list[dict[str, str]] = []
         exit_code: int | None = None
@@ -760,7 +760,7 @@ def _run_batch(
                 environment=environment,
             )
         environment = sim_batch.batch_environment(config, job_id, status)
-        collected = os.path.join(scratch, "outputs")
+        collected = os.path.join(scratch, f".klt-collected-{job_id}")
         try:
             sim_batch.collect_outputs(config, job_id, collected)
         except sim_batch.BatchError as exc:

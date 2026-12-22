@@ -135,7 +135,18 @@ def ensure_outdir(outdir: str, *, for_units: Sequence[str] = ()) -> None:
             _ensure_replaceable(os.path.join(outdir, name))
 
 
-def ensure_fresh_dir(path: str) -> None:
+def _keep_beside(tree: str, path: str) -> str:
+    """Move the directory ``tree`` out of the temporary directory holding it
+    and return where it now is: beside ``path`` under its own name, or --
+    where that is refused too -- inside a new temporary directory that
+    nothing removes."""
+    try:
+        return shutil.move(tree, os.path.dirname(path))
+    except OSError:
+        return shutil.move(tree, tempfile.mkdtemp(prefix="klt-collected-"))
+
+
+def ensure_fresh_dir(path: str, *, keep: str | None = None) -> None:
     """Recreate ``path`` as an empty directory, or raise :class:`SimError`
     naming it.
 
@@ -144,9 +155,26 @@ def ensure_fresh_dir(path: str) -> None:
     than reused: an earlier run's directory (its results must never pass for
     this run's), a file, a symbolic link. The creation itself is
     :func:`ensure_outdir` (issue #10280).
+
+    ``keep`` is the tree a batch job's outputs were collected into, when
+    ``path`` is where part of it is about to be installed (issue #10402).
+    The job has run by then, and the caller's temporary directory would take
+    the tree with it as the refusal unwinds. It is kept instead -- moved
+    beside ``path`` under its own name, or into a temporary directory of its
+    own where that fails -- and the error says where.
     """
-    shutil.rmtree(path, ignore_errors=True)
-    if os.path.lexists(path) and _plain_directory(path):
-        _refuse_blocked(path, "an earlier directory could not be removed")
-    _ensure_replaceable(path)
-    ensure_outdir(path)
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.lexists(path) and _plain_directory(path):
+            _refuse_blocked(path, "an earlier directory could not be removed")
+        _ensure_replaceable(path)
+        ensure_outdir(path)
+    except SimError as exc:
+        if keep is None:
+            raise
+        kept = _keep_beside(keep, path)
+        raise SimError(
+            f"{exc}; the batch job had already run, and its collected outputs "
+            f"were kept in {kept!r}",
+            code=exc.code,
+        ) from exc
