@@ -9,8 +9,8 @@ it in. See ``docs/cli/pdk.md``.
 """
 
 import argparse
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..pdk import variant_dir_of
 from ..pdk_compat import check_expected_bundle
 
@@ -80,11 +80,10 @@ def expectations_exit(report: dict, mismatch_exit: int) -> int:
         if not result or result["status"] == "match":
             continue
         installed = result["installed"]
-        print(
+        print_diagnostic(
             f"klt: PDK {noun} expectation {result['status']}: expected "
             f"{result['expected']!r}, installed "
-            f"{installed if installed is not None else 'unknown'!r}",
-            file=sys.stderr,
+            f"{installed if installed is not None else 'unknown'!r}"
         )
         code = mismatch_exit
     return code
