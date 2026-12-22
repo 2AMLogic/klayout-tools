@@ -21,6 +21,10 @@
       "enum": ["simlong", "heavy"],
       "description": "A named fleet profile the launcher applies in place of the one it would derive from `pdk_variant` (the launcher reads it from this document; klt's submitter passes no --image-profile). Omitted for the default `sim` path, which keeps the fleet's PDK-based selection. `simlong`: the sim image with its longer whole-job ceiling, opt-in for `klt sim`. `heavy`: the OpenROAD-capable image, which every `klt place-and-route` batch job names (issue #9421) because the sim image has no openroad; a request naming anything else for that verb is refused with `batch_image_profile_invalid` before upload."
     },
+    "capacity": {
+      "enum": ["spot", "on-demand"],
+      "description": "The purchase model the launcher requests (2am#7149). Omitted -- what `klt sim` stages when the request names no `batch.capacity` -- keeps the fleet's Spot default: cheap, and reclaimable. `spot` states that choice explicitly. `on-demand` (issue #10198, opt-in through `batch.capacity`) runs the same profile on capacity Spot cannot reclaim, priced from `BATCH_ONDEMAND_RATES` and outside the Spot vCPU budget; `BATCH_MAX_CONCURRENT_INSTANCES` and the daily budget still apply. The launcher reads the field from this document unless an explicit --capacity overrides it. `klt sim`'s collected report echoes the selection it finds in the persisted document as `environment.remote.capacity`, so a record can state which capacity a number was measured on."
+    },
     "pdk_variant": {
       "type": "string",
       "minLength": 1,
