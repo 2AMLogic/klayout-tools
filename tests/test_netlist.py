@@ -1756,10 +1756,8 @@ def test_ignore_comments_without_check_is_a_usage_error(tmp_path, argv_log, caps
             binary,
         ]
     )
-    assert code == 2
-    assert capsys.readouterr().err == (
-        "klt netlist: --ignore-comments requires --check\n"
-    )
+    err = capsys.readouterr().err
+    assert (code, err) == (2, "klt netlist: --ignore-comments requires --check\n")
     assert not (tmp_path / "o.spice").exists()
 
 
