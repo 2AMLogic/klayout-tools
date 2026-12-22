@@ -348,6 +348,8 @@ from . import (
 )
 from .sg13cmos5l_inductor import INDUCTOR, INDUCTOR3
 
+DRC_RULE_SOURCES = ("sg13cmos5l_inductor",)
+
 # `RuleProvenance.source_repo`/`.commit` for cmos5l's own (non-symlinked)
 # files -- the JSON threshold-value table and the .lyp/.lyt layer
 # definitions (see the module docstring's first source bullet).
@@ -1739,11 +1741,9 @@ EXTRACTION_DECK = ExtractionDeck(
     #   `sg13cmos5l.lyp` -- and `TRANS`/`nBuLay` are on cmos5l's own
     #   forbidden-layer list, so a design carrying them is invalid for
     #   this technology outright. The other eight are real cmos5l layers:
-    #   `IND.drawing`/`IND.pin` mark the spiral inductors (#10072; see
-    #   `sg13cmos5l_inductor.py`), `nsd_block` is *also* transcribed on
-    #   `rsil`/`rppd` as a flavour-selecting term (`rsil_exc`/`rppd_res`'s
-    #   `.not(nsd_block)`), and `pwell_block`, `Activ.mask`, `Recog.diode`,
-    #   `Recog.esd` and `Substrate.drawing` are not modelled at all.
+    #   `IND.drawing`/`IND.pin` mark spiral inductors (#10072). `rsil`/`rppd`
+    #   use `.not(nsd_block)` to select the flavour. `pwell_block`, `Activ.mask`,
+    #   `Recog.diode`, `Recog.esd` and `Substrate.drawing` are unmodelled.
     # - Upstream additionally connects each device's `*_sub` region (the
     #   segment sized by 5 nm) to `pwell`/`iso_pwell`/`nwell_drw`
     #   (`res_connections.lvs`), i.e. a real bulk terminal.

@@ -533,22 +533,9 @@ def test_layout_with_no_devices_succeeds_with_zero_count(tmp_path):
     # layout happening to contain zero devices (issue #221) -- sky130 also
     # declares a `pnp` bipolar entry (issue #223), two MiM capacitors
     # (issue #225), and a drawn poly resistor (issue #222).
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "pnp",
-        "sky130_fd_pr__model__cap_mim",
-        "sky130_fd_pr__model__cap_mim_m4",
-        "resistor",
-        "diode_pw2nd_05v5",
-        "diode_pw2nd_05v5_lvt",
-        "diode_pw2nd_05v5_nvt",
-        "diode_pw2nd_11v0",
-        "diode_pd2nw_05v5",
-        "diode_pd2nw_05v5_lvt",
-        "diode_pd2nw_05v5_hvt",
-        "diode_pd2nw_11v0",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("sky130").device_classes
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -638,22 +625,9 @@ def test_synthetic_inverter_extracts_two_devices(tmp_path):
     assert len(report["netlist_sha256"]) == 64
     assert report["device_count"] == 2
     assert report["device_counts"] == {"nfet": 1, "pfet": 1}
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "pnp",
-        "sky130_fd_pr__model__cap_mim",
-        "sky130_fd_pr__model__cap_mim_m4",
-        "resistor",
-        "diode_pw2nd_05v5",
-        "diode_pw2nd_05v5_lvt",
-        "diode_pw2nd_05v5_nvt",
-        "diode_pw2nd_11v0",
-        "diode_pd2nw_05v5",
-        "diode_pd2nw_05v5_lvt",
-        "diode_pd2nw_05v5_hvt",
-        "diode_pd2nw_11v0",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("sky130").device_classes
+    )
     assert report["pdk"] is None
     # Only the issue #3920 split-label warning (fixture's unstrapped `Y` pads).
     assert len(report["warnings"]) == 1
@@ -2641,22 +2615,9 @@ def test_sky130_synthetic_bjt_extracts_one_pnp_device(tmp_path):
     report = run_extract(path, "sky130", output=str(tmp_path / "bjt.spice"))
 
     assert report["device_counts"] == {"pnp": 1}
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "pnp",
-        "sky130_fd_pr__model__cap_mim",
-        "sky130_fd_pr__model__cap_mim_m4",
-        "resistor",
-        "diode_pw2nd_05v5",
-        "diode_pw2nd_05v5_lvt",
-        "diode_pw2nd_05v5_nvt",
-        "diode_pw2nd_11v0",
-        "diode_pd2nw_05v5",
-        "diode_pd2nw_05v5_lvt",
-        "diode_pd2nw_05v5_hvt",
-        "diode_pd2nw_11v0",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("sky130").device_classes
+    )
 
     (device,) = report["devices"]
     assert device["class"] == "pnp"
@@ -2696,30 +2657,9 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
     report = run_extract(path, "gf180mcu", output=str(tmp_path / "bjt.spice"))
 
     assert report["device_counts"] == {"bjt": 1}
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "bjt",
-        "cap_mim_2f0_m4m5_noshield",
-        "cap_nmos_03v3",
-        "cap_nmos_03v3_dn",
-        "cap_pmos_03v3",
-        "cap_pmos_03v3_dn",
-        "cap_nmos_06v0",
-        "cap_nmos_06v0_dn",
-        "cap_pmos_06v0",
-        "cap_pmos_06v0_dn",
-        "cap_nmos_03v3_b",
-        "cap_pmos_03v3_b",
-        "cap_nmos_06v0_b",
-        "cap_pmos_06v0_b",
-        "resistor",
-        "diode_nd2ps_06v0",
-        "diode_pd2nw_06v0",
-        "diode_nd2ps_03v3",
-        "diode_pd2nw_03v3",
-        "sc_diode",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("gf180mcu").device_classes
+    )
 
     (device,) = report["devices"]
     assert device["class"] == "bjt"
@@ -9044,22 +8984,9 @@ def test_sky130_inv_1_spot_check(tmp_path):
     assert report["top"] == "sky130_fd_sc_hd__inv_1"
     assert report["device_count"] == 2
     assert report["device_counts"] == {"nfet": 1, "pfet": 1}
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "pnp",
-        "sky130_fd_pr__model__cap_mim",
-        "sky130_fd_pr__model__cap_mim_m4",
-        "resistor",
-        "diode_pw2nd_05v5",
-        "diode_pw2nd_05v5_lvt",
-        "diode_pw2nd_05v5_nvt",
-        "diode_pw2nd_11v0",
-        "diode_pd2nw_05v5",
-        "diode_pd2nw_05v5_lvt",
-        "diode_pd2nw_05v5_hvt",
-        "diode_pd2nw_11v0",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("sky130").device_classes
+    )
 
     devices = {d["class"]: d for d in report["devices"]}
     nfet, pfet = devices["nfet"], devices["pfet"]
@@ -9083,30 +9010,9 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
     assert report["top"] == "gf180mcu_fd_sc_mcu9t5v0__clkinv_1"
     assert report["device_count"] == 2
     assert report["device_counts"] == {"nfet": 1, "pfet": 1}
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "bjt",
-        "cap_mim_2f0_m4m5_noshield",
-        "cap_nmos_03v3",
-        "cap_nmos_03v3_dn",
-        "cap_pmos_03v3",
-        "cap_pmos_03v3_dn",
-        "cap_nmos_06v0",
-        "cap_nmos_06v0_dn",
-        "cap_pmos_06v0",
-        "cap_pmos_06v0_dn",
-        "cap_nmos_03v3_b",
-        "cap_pmos_03v3_b",
-        "cap_nmos_06v0_b",
-        "cap_pmos_06v0_b",
-        "resistor",
-        "diode_nd2ps_06v0",
-        "diode_pd2nw_06v0",
-        "diode_nd2ps_03v3",
-        "diode_pd2nw_03v3",
-        "sc_diode",
-    ]
+    assert report["device_classes"] == list(
+        get_extraction_deck("gf180mcu").device_classes
+    )
 
     devices = {d["class"]: d for d in report["devices"]}
     nfet, pfet = devices["nfet"], devices["pfet"]
