@@ -4232,13 +4232,13 @@ naming the option.
 None of them has a FinFET implementation. `--pins` and `--def-net-names`
 (issue #4559) are supported: they reuse the planar declared-pin demotion and
 DEF net-name rename, which is what `klt place-and-route`'s `post_route_spef`
-pass needs on a routed ASAP7 GDS. Nothing can be abstracted on this deck, so
-a hard macro placed from an abstract LEF view is a device-free cell, and the
-netlist purge takes it with every net wired only to its pins; a
-`--def-net-names` run keeps those nets with their pins (issue #10321 — the
-pass's case; see "Hard macros are abstracted" in
-[`place-and-route.md`](place-and-route.md)), and a run without the option
-purges them as before. ASAP7 DRC is the separate
+pass needs on a routed ASAP7 GDS. A hard macro placed from an abstract
+LEF view contributes no devices on this deck. With `--def-net-names`, a
+named route connected only to such macro pins keeps its wire parasitics
+when the device-free instances are purged. Ports keep their pins and
+macro-to-macro nets stay internal. Without the option the purge still
+drops these nets (issue #10321, see “Hard macros are abstracted” in
+[`place-and-route.md`](place-and-route.md)). ASAP7 DRC is the separate
 DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
 [`docs/cli/drc.md`](drc.md)), and `klt lvs` compares a FinFET deck with an
 `nfin`-preserving reference reader (issue #2813; see

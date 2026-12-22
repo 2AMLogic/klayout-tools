@@ -23,7 +23,7 @@ Four tests, none with a stub on `run_extract`:
   are written. `tests/test_place_and_route_asap7_spef_sdf.py` runs the whole
   flow on a real route; it skips without OpenROAD and the pinned PDK.
 - **The same pass over an abstract-only macro**: the net that reaches only
-  the macro's pins keeps its `*D_NET` block and its port.
+  macro pins is kept, both for a port net and for an internal macro-to-macro net.
 - **The control for that**, through the extractor's front door: without
   `--def-net-names` the net is still purged.
 - **The control for the first**: the arguments the pass built before #10309
@@ -68,8 +68,9 @@ _FINFET_FIXTURE_DEF = (
     "- in_a + NET in_a + DIRECTION INPUT + USE SIGNAL ;\n"
     "- out + NET out + DIRECTION OUTPUT + USE SIGNAL ;\n"
     "END PINS\n"
-    "NETS 3 ;\n"
+    "NETS 4 ;\n"
     "- in_a ( PIN in_a ) ( u_macro A ) + USE SIGNAL ;\n"
+    "- macro_link ( u_left A ) ( u_right A ) + USE SIGNAL ;\n"
     "- net_y ( u_macro Y ) ( u_inv A ) + USE SIGNAL ;\n"
     "- out ( PIN out ) ( u_inv Y ) + USE SIGNAL ;\n"
     "END NETS\n"
@@ -85,8 +86,9 @@ def _make_routed_finfet_layout(*, abstract_macro: bool = False) -> kdb.Layout:
     macro's source pad), `net_y` (the macro's drain bar to the inverter's
     source pad, dropped and run across between the two cells so it touches
     neither drain bar's row) and `out` (the inverter's drain bar to a port).
-    Every wire carries its DEF net name as GDS shape property 1 and each port
-    an `M1` label, as the merge emits them.
+    Two more macro instances on a separate row share an internal net between
+    their source pads (`macro_link`). Every wire carries its DEF net name as
+    GDS shape property 1 and each port an `M1` label, as the merge emits them.
 
     `abstract_macro` strips `macro_block` down to its `M1` pin metal: the
     merged GDS of a hard macro placed from an abstract LEF view, which
@@ -124,6 +126,10 @@ def _make_routed_finfet_layout(*, abstract_macro: bool = False) -> kdb.Layout:
     wire(kdb.Box(shift + 180, -140, shift + 210, 30), "net_y")
     wire(kdb.Box(shift + 200, drain_y + 340, shift + 900, drain_y + 390), "out")
     label("out", shift + 800, drain_y + 365)
+    row_y = 3000
+    for x in (0, shift):
+        top.insert(kdb.CellInstArray(macro.cell_index(), kdb.Trans(x, row_y)))
+    wire(kdb.Box(200, row_y - 140, shift + 220, row_y - 110), "macro_link")
     return layout
 
 
@@ -193,8 +199,8 @@ def test_post_route_spef_extracts_a_finfet_deck_flat_through_the_real_extractor(
     so the pass gives it none. On the ASAP7 deck, with a hard macro and a cell
     LEF that each declare `PORT` boxes and a PDK the request resolved, the
     pass's own `run_extract` -- real, not stubbed -- is asked for nothing but
-    the extraction, completes, and the SPEF and SDF are written: the three
-    routed nets are there with their DEF-derived `*CONN` entries, and both
+    the extraction, completes, and the SPEF and SDF are written: the four
+    routed nets are there with their DEF-derived `*CONN` entries, and the
     cells' interiors are still searched for devices, the macro's included.
     This is the pass `klt 0.10.0` ran."""
     deck_name, kwargs, extraction, spef_sta = _run_post_route_spef(
@@ -208,11 +214,11 @@ def test_post_route_spef_extracts_a_finfet_deck_flat_through_the_real_extractor(
     assert extraction["pdk"] is None
 
     assert extraction["abstracted_cells"] == []
-    assert extraction["instantiated_device_counts"] == {"nmos_rvt": 2}
+    assert extraction["instantiated_device_counts"] == {"nmos_rvt": 4}
 
     spef_text = Path(spef_sta["spef_path"]).read_text(encoding="utf-8")
     connections = _spef_connections(spef_text)
-    assert list(connections) == ["in_a", "net_y", "out"]
+    assert list(connections) == ["in_a", "macro_link", "net_y", "out"]
     assert connections["net_y"] == ["*I u_macro:Y B", "*I u_inv:A B"]
     assert Path(spef_sta["sdf_path"]).is_file()
 
@@ -240,11 +246,16 @@ def test_post_route_spef_keeps_a_net_that_reaches_only_an_abstract_only_macro(
     ports = spef_text.split("*PORTS\n", 1)[1].split("\n*D_NET", 1)[0]
     assert ports.splitlines() == ["in_a B", "out B"]
     connections = _spef_connections(spef_text)
-    assert list(connections) == ["in_a", "net_y", "out"]
+    assert list(connections) == ["in_a", "macro_link", "net_y", "out"]
     assert connections["in_a"] == ["*P in_a B", "*I u_macro:A B"]
     # The block carries the routed wire's own capacitance, not a placeholder.
     in_a_header = spef_text.split("*D_NET in_a ", 1)[1].splitlines()[0]
     assert float(in_a_header) > 0
+    assert connections["macro_link"] == ["*I u_left:A B", "*I u_right:A B"]
+    link_block = spef_text.split("*D_NET macro_link ", 1)[1].split("*END", 1)[0]
+    assert float(link_block.splitlines()[0]) > 0
+    resistors = link_block.split("*RES\n", 1)[1].splitlines()
+    assert any(float(resistor.split()[-1]) > 0 for resistor in resistors)
     assert Path(spef_sta["sdf_path"]).is_file()
 
 
@@ -276,7 +287,7 @@ def test_a_bare_finfet_extraction_still_purges_a_net_wired_only_to_a_device_free
     (in_a,) = [net for net in kept["nets"] if net["name"] == "in_a"]
     assert in_a["pin"] is True
     assert in_a["device_count"] == 0
-    assert kept["net_count"] == 4
+    assert kept["net_count"] == 5
 
 
 def test_extract_refuses_the_abstraction_on_a_finfet_deck(tmp_path):

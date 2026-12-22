@@ -34,6 +34,11 @@ def _netlist_with_a_device_free_macro() -> kdb.Netlist:
     net_in_a.cluster_id = 7
     top.connect_pin(top.create_pin("in_a"), net_in_a)
     top.create_subcircuit(macro, "u_macro").connect_pin(0, net_in_a)
+    macro_link = top.create_net("macro_link")
+    macro_link.cluster_id = 8
+    for instance in ("u_left", "u_right"):
+        top.create_subcircuit(macro, instance).connect_pin(0, macro_link)
+    top.create_net("floating_internal")
     net_out = top.create_net("out")
     top.connect_pin(top.create_pin("out"), net_out)
     top.create_device(resistor_class, "R1").connect_terminal(0, net_out)
@@ -75,3 +80,7 @@ def test_purge_preserving_named_nets_can_keep_a_net_wired_only_to_a_device_free_
     in_a = top_after.nets_by_name("in_a")[0]
     assert in_a.pin_count() == 1
     assert in_a.cluster_id == 7
+    (macro_link,) = top_after.nets_by_name("macro_link")
+    assert macro_link.pin_count() == 0
+    assert macro_link.cluster_id == 8
+    assert {net.name for net in top_after.each_net()} == {"out", "in_a", "macro_link"}
