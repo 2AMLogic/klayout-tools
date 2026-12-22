@@ -136,11 +136,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             self.param(
                 "runs",
                 self.TypeInt,
-                "Draw ONE serpentine poly body of this many parallel runs "
-                "(an even number >= 2) joined by poly bridges, both contacted "
-                "heads on the same side, instead of straight units; "
-                "length_um is then the total body length and the cell "
-                "extracts as one device. Default 1 draws straight units "
+                "The default of 1 draws straight units, including on gf180mcu. "
+                "On sky130 only, an even count of 2 or more draws one serpentine "
+                "poly body with that many parallel runs joined by poly bridges. "
+                "Both contacted heads are on the same side. length_um is then "
+                "the total body length and the cell extracts as one device "
                 "(issue #8605)",
                 default=1,
             )
