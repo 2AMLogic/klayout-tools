@@ -112,7 +112,10 @@ def test_set_options_reach_the_initial_and_every_reroute_pass(
 
 
 _LAYER_NAME = r"request\.route_pin_access\.via_access_layer must be a layer name"
-_NOT_A_NUMBER = r"request\.route_pin_access\.min_access_points must be an integer in 1\.\.2147483647"
+_NOT_A_NUMBER = (
+    r"request\.route_pin_access\.min_access_points must be an integer "
+    r"in 1\.\.2147483647"
+)
 _NOT_A_BOOLEAN = r"request\.route_pin_access\.no_pin_access must be a boolean"
 _STACK = r"\(bottom to top: li1, met1, met2, met3, met4, met5\)"
 MALFORMED = [

@@ -65,11 +65,13 @@ DEFECTS = {
     ),
     "route_pin_access_zero_count": (
         {"route_pin_access": {"min_access_points": 0}},
-        "request.route_pin_access.min_access_points must be an integer in 1..2147483647",
+        "request.route_pin_access.min_access_points must be an integer "
+        "in 1..2147483647",
     ),
     "route_pin_access_overflow_count": (
         {"route_pin_access": {"min_access_points": 2147483648}},
-        "request.route_pin_access.min_access_points must be an integer in 1..2147483647",
+        "request.route_pin_access.min_access_points must be an integer "
+        "in 1..2147483647",
     ),
 }
 
