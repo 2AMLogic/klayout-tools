@@ -32,12 +32,28 @@ def write_error(
     carried: Sequence[str] = (),
 ) -> None:
     """Write ``klt <command>: <message>`` to stderr: the documented envelope
-    under ``json``, the plain line under ``text`` (the shape is
-    :func:`~klayout_tools.cli.output.emit_error`'s). ``carried`` names the
-    caller-supplied strings ``message`` interpolates; the text line shows
-    each of their control characters as an escape, and nothing else of the
-    message changes (issue #10481). A stderr whose reader has gone
-    (:data:`errno.EPIPE`) is silenced rather than raised from."""
+    under ``json``, the plain line under ``text``. This is the write of
+    :func:`~klayout_tools.cli.output.emit_error`, whose arguments these are.
+
+    ``code`` is an optional machine-readable classification (issue #2721),
+    emitted as ``error.code`` **only when set** -- the envelope of every
+    error without one is byte-for-byte unchanged. It does not appear in the
+    ``--format text`` line, which stays the plain message.
+
+    ``details`` is an optional mapping of extra structured fields merged into
+    ``error`` (after the standard keys, which it cannot override); like
+    ``code`` it appears only in the JSON envelope and only when set.
+
+    ``carried`` names the caller-supplied strings ``message`` interpolates
+    verbatim, such as a path a failed write names (issue #10481). Under
+    ``--format text`` each of their control characters is shown as an escape
+    -- the line stays one line -- and the rest of the message, its own line
+    breaks included, is untouched; the JSON envelope is handed ``message`` as
+    composed. Empty by default, so every other error renders as before.
+
+    A stderr whose reader has gone (:data:`errno.EPIPE`) makes the envelope
+    undeliverable, nothing more: the write is silenced rather than raised
+    from, and the caller's exit code stands (issue #10317)."""
     with ignore_closed_stderr():
         if format == "json":
             # Issue #6935: stderr belongs to this one document -- warnings

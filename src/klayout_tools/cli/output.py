@@ -453,25 +453,12 @@ def emit_error(
     than hand-rolling a plain-text ``print`` that would bypass the envelope
     under ``--format json`` (issue #2029).
 
-    ``code`` is an optional machine-readable classification (issue #2721),
-    emitted as ``error.code`` **only when set** -- the envelope of every
-    error without one is byte-for-byte unchanged. It does not appear in the
-    ``--format text`` line, which stays the plain message.
-
-    ``details`` is an optional mapping of extra structured fields merged into
-    ``error`` (after the standard keys, which it cannot override); like
-    ``code`` it appears only in the JSON envelope and only when set.
-
-    ``carried`` names the caller-supplied strings ``message`` interpolates
-    verbatim, such as a path a failed write names (issue #10481). Under
-    ``--format text`` each of their control characters is shown as an escape
-    -- the line stays one line -- and the rest of the message, its own line
-    breaks included, is untouched; the JSON envelope is handed ``message`` as
-    composed. Empty by default, so every other error renders as before.
-
-    A stderr whose reader has gone makes the envelope undeliverable, nothing
-    more: ``exit_code`` is returned as for any other error (issue #10317, see
-    :mod:`._error_envelope`).
+    ``code`` (issue #2721), ``details`` and ``carried`` (issue #10481) change
+    only what is written, each only when set: ``error.code``, further
+    ``error`` fields, and how the text line shows the caller's strings that
+    ``message`` interpolates. :func:`._error_envelope.write_error` does the
+    write and documents each, and the stderr whose reader has gone (issue
+    #10317): ``exit_code`` is returned whatever becomes of the write.
     """
     write_error(command, message, format, code, details, carried)
     return exit_code

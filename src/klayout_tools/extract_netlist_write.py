@@ -256,7 +256,7 @@ def write_flat_netlist(
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
         raise OutputPathError(
-            f"could not write netlist '{netlist_path}': {exc}", netlist_path
+            f"could not write netlist '{netlist_path}': {exc}", netlist_path, str(exc)
         ) from exc
 
     warnings.extend(_substitution_notes(model_delegates))

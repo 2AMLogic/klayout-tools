@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools.cli._stdout_encoding import escaped_within
 from klayout_tools.cli.output import ERROR_EXIT_CODE, EXIT_USAGE_ERROR, emit_error
+from klayout_tools.extract_netlist_target import OutputPathError
 
 #: A path a request file can hold: an ANSI colour (C0 ESC) and a newline, each
 #: of which the text line printed raw.
@@ -113,6 +114,44 @@ def test_escaped_within_fits_each_carried_value():
     shown = "/tmp/g\\x07bell"
 
     assert escaped_within(f"{_PATH}; {other}", (other, _PATH)) == f"{_SHOWN}; {shown}"
+
+
+#: A bare ``-o`` name, and a writer's message that holds it as spelled beside
+#: a directory name the ``-o`` string never held.
+_NAME = "g\x07.spice"
+_RESPELLED = f"Unable to open file: /tmp/d\x1b[31m\nINJ//{_NAME} (errno=13)"
+
+
+@pytest.mark.parametrize("carried", [(_NAME, _RESPELLED), (_RESPELLED, _NAME)])
+def test_escaped_within_fits_a_value_that_holds_another_in_either_order(carried):
+    """Fitting the shorter value first, in the order given, rewrote its copy
+    inside the longer one: the longer value no longer matched, and the rest
+    of its control characters stayed raw."""
+    assert escaped_within(f"could not write '{_NAME}': {_RESPELLED}", carried) == (
+        "could not write 'g\\x07.spice': "
+        "Unable to open file: /tmp/d\\x1b[31m\\nINJ//g\\x07.spice (errno=13)"
+    )
+
+
+def test_text_shows_a_writers_respelling_of_the_path_on_one_line(capsys):
+    """An error that names the writer's own message as well as the path: the
+    respelled copy, which the path alone would not match, is fitted too."""
+    exc = OutputPathError(
+        f"could not write netlist '{_NAME}': {_RESPELLED}", _NAME, _RESPELLED
+    )
+
+    emit_error("extract", str(exc), "text", carried=exc.carried)
+
+    assert capsys.readouterr().err == (
+        "klt extract: could not write netlist 'g\\x07.spice': "
+        "Unable to open file: /tmp/d\\x1b[31m\\nINJ//g\\x07.spice (errno=13)\n"
+    )
+
+
+def test_output_path_error_carries_every_string_it_is_given():
+    assert OutputPathError("m", "a").carried == ("a",)
+    assert OutputPathError("m", "a", "b").carried == ("a", "b")
+    assert str(OutputPathError("m", "a", "b")) == "m"
 
 
 def test_escaped_within_keeps_readable_unicode():

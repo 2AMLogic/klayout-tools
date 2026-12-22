@@ -283,7 +283,7 @@ def _write_netlist(
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
         raise OutputPathError(
-            f"could not write netlist '{netlist_path}': {exc}", netlist_path
+            f"could not write netlist '{netlist_path}': {exc}", netlist_path, str(exc)
         ) from exc
     with stage("netlist_hash"):
         return _finish_netlist_write(netlist_path, scratch_dir)

@@ -34,12 +34,15 @@ class OutputPathError(ExtractError):
     show each of its control characters as an escape -- ``-o`` comes from the
     caller, in an agent pipeline often from an untrusted request file, and
     printed raw an ESC in it drove the terminal and a newline split the line.
-    ``str(exc)``, which a library caller and the JSON envelope's
-    ``error.message`` read, is the message as composed."""
+    A writer's failure carries the writer's own message beside the path:
+    KLayout respells the path there (absolute, the last separator doubled),
+    and that copy is not one the path itself matches. ``str(exc)``, which a
+    library caller and the JSON envelope's ``error.message`` read, is the
+    message as composed."""
 
-    def __init__(self, message: str, path: str) -> None:
+    def __init__(self, message: str, *carried: str) -> None:
         super().__init__(message)
-        self.carried = (path,)
+        self.carried = carried
 
 
 def default_output_path(path: str) -> str:

@@ -11,6 +11,10 @@ characters as an escape, and the JSON envelope keeps the message as composed.
 ``klt pex`` re-raises the extraction failure inside a ``PexError``, so its
 renderer reads the path through the exception chain.
 
+KLayout's writer can respell the path in its own message -- absolute, the last
+separator doubled -- which the ``-o`` string does not hold, so a writer's
+failure carries that message beside the path.
+
 The layout is ``test_extract``'s synthetic sky130 inverter (that file is at
 its size ceiling, so these cases live here).
 """
@@ -18,11 +22,13 @@ its size ceiling, so these cases live here).
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.cli._stdout_encoding import escaped_within
 from klayout_tools.extract_netlist_target import (
     OutputPathError,
     resolve_netlist_target,
@@ -43,6 +49,12 @@ _SHOWN = "f\\x1b[31mRED\\nINJ"
 #: The prose each command adds ahead of the extraction's own message:
 #: ``klt pex`` re-raises the failure inside a ``PexError``.
 _WRAPPED = {"extract": "", "pex": "extraction failed: "}
+
+#: A directory's mode stops no write of root's, so nothing fails to report.
+_unprivileged = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root writes through directory permissions",
+)
 
 
 @pytest.fixture
@@ -66,6 +78,17 @@ def hostile_dir(tmp_path):
     path = tmp_path / _HOSTILE
     path.mkdir()
     return path
+
+
+@pytest.fixture
+def unwritable_dir(tmp_path):
+    """A directory with the hostile name that exists and refuses a new file:
+    the writer fails to open ``-o``, and KLayout's message respells the path."""
+    path = tmp_path / _HOSTILE
+    path.mkdir()
+    path.chmod(0o555)
+    yield path
+    path.chmod(0o755)
 
 
 def _run(verb: str, layout: str, output: str, tmp_path, format: str = "text"):
@@ -164,6 +187,68 @@ def test_json_keeps_the_writer_failure_path_verbatim(
     }
 
 
+@_unprivileged
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_text_shows_the_writers_respelling_of_the_path_escaped_on_one_line(
+    verb, layout, unwritable_dir, tmp_path, capsys
+):
+    """``-o`` in an unwritable directory: KLayout's message names the path with
+    its last separator doubled, a spelling the ``-o`` string does not hold.
+    Before the fix that copy kept its raw ESC and its newline split the line."""
+    assert _run(verb, layout, f"{unwritable_dir}/x.spice", tmp_path) == 1
+
+    shown = f"{tmp_path}/{_SHOWN}"
+    err = capsys.readouterr().err
+    assert err == (
+        f"klt {verb}: {_WRAPPED[verb]}could not write netlist '{shown}/x.spice': "
+        f"Unable to open file: {shown}//x.spice (errno=13) in Netlist.write\n"
+    )
+    assert _no_control_characters(err)
+
+
+@_unprivileged
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_json_keeps_the_writers_respelling_of_the_path_verbatim(
+    verb, layout, unwritable_dir, tmp_path, capsys
+):
+    output = f"{unwritable_dir}/x.spice"
+
+    error = _json_error(verb, layout, output, tmp_path, capsys)
+
+    assert error == {
+        "schema_version": 1,
+        "error": {
+            "command": verb,
+            "message": (
+                f"{_WRAPPED[verb]}could not write netlist '{output}': Unable to "
+                f"open file: {unwritable_dir}//x.spice (errno=13) in Netlist.write"
+            ),
+        },
+    }
+
+
+@_unprivileged
+@pytest.mark.parametrize("verb", sorted(_WRAPPED))
+def test_text_shows_a_relative_output_path_and_its_respelling_escaped(
+    verb, layout, unwritable_dir, tmp_path, capsys, monkeypatch
+):
+    """A bare ``-o`` name in an unwritable working directory: KLayout's message
+    holds the ``-o`` string as spelled and, ahead of it, the directory's name.
+    Fitting the ``-o`` string alone leaves the directory's ESC and newline
+    raw; fitting it first must not hide the message from its own fitting."""
+    monkeypatch.chdir(unwritable_dir)
+
+    assert _run(verb, layout, "g\x07.spice", tmp_path) == 1
+
+    err = capsys.readouterr().err
+    assert err == (
+        f"klt {verb}: {_WRAPPED[verb]}could not write netlist 'g\\x07.spice': "
+        f"Unable to open file: {tmp_path}/{_SHOWN}/g\\x07.spice (errno=13) "
+        "in Netlist.write\n"
+    )
+    assert _no_control_characters(err)
+
+
 @pytest.mark.parametrize("verb", sorted(_WRAPPED))
 def test_text_keeps_a_printable_output_path_as_spelled(verb, layout, tmp_path, capsys):
     """A path with nothing to escape renders exactly the message the JSON
@@ -208,8 +293,37 @@ def test_runset_writer_error_carries_the_path(hostile_dir):
             uncarried={},
         )
 
-    assert raised.value.carried == (str(hostile_dir),)
-    assert str(raised.value) == (
-        f"could not write netlist '{hostile_dir}': "
-        f"Path exists and is a directory: '{hostile_dir}' in Netlist.write"
+    writer = f"Path exists and is a directory: '{hostile_dir}' in Netlist.write"
+    assert raised.value.carried == (str(hostile_dir), writer)
+    assert str(raised.value) == f"could not write netlist '{hostile_dir}': {writer}"
+
+
+@_unprivileged
+def test_runset_writer_error_carries_the_writers_respelling(unwritable_dir, tmp_path):
+    """The runset engine's writer fails the same way, and its error names
+    KLayout's message too: fitted, no control character is left."""
+    output = f"{unwritable_dir}/x.spice"
+    netlist, _circuit = _top_circuit_with_nets("a", "vss")
+
+    with pytest.raises(OutputPathError) as raised:
+        _write_netlist(
+            netlist=netlist,
+            path="inv.gds",
+            output=output,
+            no_netlist=False,
+            deck_basename="deck.lyr",
+            models={},
+            device_params={},
+            uncarried={},
+        )
+
+    writer = (
+        f"Unable to open file: {unwritable_dir}//x.spice (errno=13) in Netlist.write"
+    )
+    assert raised.value.carried == (output, writer)
+    assert str(raised.value) == f"could not write netlist '{output}': {writer}"
+    shown = f"{tmp_path}/{_SHOWN}"
+    assert escaped_within(str(raised.value), raised.value.carried) == (
+        f"could not write netlist '{shown}/x.spice': "
+        f"Unable to open file: {shown}//x.spice (errno=13) in Netlist.write"
     )

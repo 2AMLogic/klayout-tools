@@ -25,8 +25,7 @@ tail forges an output row. So each control character in such a value is shown
 as the escape ``repr`` gives it, before ``print`` and whatever the stream's
 handler is; the renderer is ``klt signoff --attest``'s generate-mode text
 report. #10263 / PR #10287 propose this same helper for the ``--check`` text
-paths. The text error line fits the strings an error names the same way,
-through :func:`escaped_within` (issue #10481).
+paths.
 """
 
 from __future__ import annotations
@@ -125,8 +124,14 @@ def escaped_within(message: str, carried: Sequence[str]) -> str:
     message is the CLI's own and is left as it is, so a line break the CLI
     wrote stays a line break. The JSON envelope is handed the message as
     composed, and keeps the original string.
+
+    The longest string is fitted first, whatever order ``carried`` is in. A
+    writer's message that holds the path is carried beside it; fitted after
+    the path, its copy of the path already rewritten, it would match nothing
+    and keep whatever else of the caller's it holds -- a directory name the
+    writer added -- raw.
     """
-    for value in carried:
+    for value in sorted(carried, key=len, reverse=True):
         if value:
             message = message.replace(value, escaped(value))
     return message
