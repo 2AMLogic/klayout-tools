@@ -108,11 +108,14 @@ from .pdk_compat import (
     read_fetched_marker,
 )
 from .pdk_corner_skew import (
+    _finish_corner,
     _flavour_devices,
     _gf180mcu_flavour_tokens,
     _local_sub_library_bodies,
     _param_lines,
+    _parse_named_lib_blocks,
 )
+from .pdk_corners_sg13g2 import scan_sg13g2_corners
 from .pdk_descriptor import DescriptorError, has_descriptor, load_descriptor
 from .pdk_em import em_limits as em_limits
 from .pdk_em import resolve_pdk_dbu as resolve_pdk_dbu
@@ -1672,10 +1675,11 @@ def _scan_hard_macro_libraries(libs_ref: str) -> list[dict[str, Any]]:
 #: :data:`~klayout_tools.pdk_families.KNOWN_PDK_FAMILIES` deliberately does
 #: *not* add it here: corner scanning needs a per-family model-deck filename
 #: and scanner (see :data:`_GF180MCU_MODEL_FILENAME` /
-#: :data:`_SKY130_MODEL_FILENAME` and :func:`_resolve_corners`), so this is an
-#: optional narrowing with a documented "unsupported" answer rather than a
-#: required registration (``docs/guides/pdk-family-port-checklist.md``).
-_CORNER_PDK_FAMILIES: frozenset[str] = family_subset("sky130", "gf180mcu")
+#: :data:`_SKY130_MODEL_FILENAME`, :mod:`klayout_tools.pdk_corners_sg13g2` and
+#: :func:`_resolve_corners`), so this is an optional narrowing with a
+#: documented "unsupported" answer rather than a required registration
+#: (``docs/guides/pdk-family-port-checklist.md``).
+_CORNER_PDK_FAMILIES: frozenset[str] = family_subset("sky130", "gf180mcu", "sg13g2")
 
 #: gf180mcu's golden ngspice model deck filename, stable across variants
 #: A-D (verified against a real volare install of each, 2026-08-05).
@@ -1740,8 +1744,6 @@ _SKY130_INCLUDE_FAMILIES: tuple[tuple[str, str], ...] = (
 #: convention; ``tt`` = "typical-typical", see ``sky130.lib.spice``).
 _SKY130_TYPICAL_CORNER = "tt"
 
-_LIB_BLOCK_HEADER_RE = re.compile(r"^\s*\.lib\s+([A-Za-z0-9_]+)\s*$", re.IGNORECASE)
-_LIB_BLOCK_END_RE = re.compile(r"^\s*\.endl\b", re.IGNORECASE)
 _LIB_INCLUDE_TOKEN_RE = re.compile(
     r"^\s*\.lib\s+'([^']+)'\s+(\S+)\s*$", re.IGNORECASE | re.MULTILINE
 )
@@ -1837,6 +1839,7 @@ def list_corners(variant: str | None = None, root: str | None = None) -> dict[st
             "schema_version": 1,
             "pdk": <variant name>,
             "root": <absolute install root>,
+            "status": "ok" | "unsupported" | "no_model_deck",
             "resolved_via": <how the corner/family grouping was obtained>,
             "model_lib": <absolute path to the golden model deck> | None,
             "corner_names": [<corner name>, ...],
@@ -1846,6 +1849,8 @@ def list_corners(variant: str | None = None, root: str | None = None) -> dict[st
                     "sections": [
                         {"family": str, "section": str | None,
                          "skew": "typical" | "skewed" | "param" | None,
+                         # sg13g2 only (issue #10180), the family's own deck:
+                         "model_lib": str | None,
                          # gf180mcu "mos" only (issues #3794, #5663):
                          "devices": [{"flavour": str, "section": str | None,
                                       "skew": "typical" | "skewed" | "param"
@@ -1859,25 +1864,36 @@ def list_corners(variant: str | None = None, root: str | None = None) -> dict[st
             ],
         }
 
-    An empty ``corners`` list is a successful result -- an unrecognised PDK
-    family (see :data:`_CORNER_PDK_FAMILIES`), a recognised family whose
-    variant ships no ``ngspice`` asset directory, or one that ships an
-    ``ngspice`` directory without the expected golden model deck filename --
-    not an error, matching this module's other list-style commands
+    sg13g2 (issue #10180) keeps one corner deck per device family, so its
+    top-level ``model_lib`` is ``None`` and each section entry names its own
+    deck instead; a corner there is one section name, bound only by the
+    families whose deck declares it. See
+    :func:`klayout_tools.pdk_corners_sg13g2.scan_sg13g2_corners`.
+
+    An empty ``corners`` list is a successful result, not an error, matching
+    this module's other list-style commands
     (:func:`klayout_tools.pdk_cells.list_cell_libraries`,
-    :func:`list_hard_macro_libraries`).
-    ``resolved_via`` always explains which of these applied.
+    :func:`list_hard_macro_libraries`). ``status`` says which kind of empty
+    it is, and ``resolved_via`` explains it in prose: ``"unsupported"`` -- a
+    PDK family with no corner grouping (see :data:`_CORNER_PDK_FAMILIES`), so
+    the list says nothing about the PDK; ``"no_model_deck"`` -- a supported
+    family whose install has no ``ngspice`` asset directory or none of the
+    expected model decks; ``"ok"`` -- the installed deck was scanned, and an
+    empty list means it declares no corner section.
 
     Raises :class:`PdkNotFoundError` when no PDK install resolves at all.
     """
     info = find_pdk(variant=variant, root=root)
     ngspice_dir = info["assets"]["ngspice"]
-    model_lib, corners, resolved_via = _resolve_corners(info["variant"], ngspice_dir)
+    status, model_lib, corners, resolved_via = _resolve_corners(
+        info["variant"], ngspice_dir
+    )
 
     return {
         "schema_version": 1,
         "pdk": info["variant"],
         "root": info["root"],
+        "status": status,
         "resolved_via": resolved_via,
         "model_lib": model_lib,
         "corner_names": [entry["corner"] for entry in corners],
@@ -1887,18 +1903,28 @@ def list_corners(variant: str | None = None, root: str | None = None) -> dict[st
 
 def _resolve_corners(
     variant: str, ngspice_dir: str | None
-) -> tuple[str | None, list[dict[str, Any]], str]:
-    """Dispatch to the per-PDK-family corner scanner, or explain why not."""
+) -> tuple[str, str | None, list[dict[str, Any]], str]:
+    """Dispatch to the per-PDK-family corner scanner, or explain why not.
+
+    Returns ``(status, model_lib, corners, resolved_via)``; see
+    :func:`list_corners` for the ``status`` values.
+    """
     family = _corner_pdk_family(variant)
     if family is None:
         return (
+            "unsupported",
             None,
             [],
             f"no curated corner-family grouping for PDK variant '{variant}' "
             f"(recognised families: {', '.join(sorted(_CORNER_PDK_FAMILIES))})",
         )
     if ngspice_dir is None:
-        return None, [], f"variant '{variant}' ships no 'ngspice' asset directory"
+        reason = f"variant '{variant}' ships no 'ngspice' asset directory"
+        return "no_model_deck", None, [], reason
+    if family == "sg13g2":
+        # One deck per device family: each section entry names its own.
+        status, corners, resolved_via = scan_sg13g2_corners(ngspice_dir)
+        return status, None, corners, resolved_via
 
     if family == "gf180mcu":
         filename, scanner = _GF180MCU_MODEL_FILENAME, _scan_gf180mcu_corners
@@ -1911,15 +1937,11 @@ def _resolve_corners(
 
     model_path = os.path.join(ngspice_dir, filename)
     if not os.path.isfile(model_path):
-        return (
-            None,
-            [],
-            f"expected model deck '{filename}' not found under {ngspice_dir}",
-        )
+        reason = f"expected model deck '{filename}' not found under {ngspice_dir}"
+        return "no_model_deck", None, [], reason
 
     corners = scanner(model_path)
-    resolved_via = f"{grouping} + live scan of {filename}"
-    return model_path, corners, resolved_via
+    return "ok", model_path, corners, f"{grouping} + live scan of {filename}"
 
 
 def _corner_pdk_family(variant: str) -> str | None:
@@ -1933,39 +1955,6 @@ def _corner_pdk_family(variant: str) -> str | None:
     """
     family = pdk_variant_family(variant)
     return family if family in _CORNER_PDK_FAMILIES else None
-
-
-def _parse_named_lib_blocks(text: str) -> dict[str, str]:
-    """Return ``{block_name: block_body_text}`` for every top-level
-    ``.lib``/``.LIB <name> ... .endl``/``.ENDL`` block in an ngspice model
-    deck.
-
-    Only a **bare-name** header (``.lib <name>``, no quoted filename) starts
-    a block -- an *include* reference (``.lib '<file>' <name>``, always
-    quoted-filename-first) is never mistaken for one, since
-    ``[A-Za-z0-9_]+`` cannot match a leading ``'``. Blocks are flat (no
-    nesting occurs in either PDK's deck), so a single linear scan suffices.
-    A block whose terminator is missing (malformed input) runs to end of
-    file rather than raising. Later duplicate block names overwrite earlier
-    ones (never observed in a real deck; deterministic rather than
-    ambiguous if it ever occurred).
-    """
-    blocks: dict[str, str] = {}
-    lines = text.splitlines()
-    index = 0
-    while index < len(lines):
-        header = _LIB_BLOCK_HEADER_RE.match(lines[index])
-        if header is None:
-            index += 1
-            continue
-        name = header.group(1)
-        index += 1
-        body_start = index
-        while index < len(lines) and not _LIB_BLOCK_END_RE.match(lines[index]):
-            index += 1
-        blocks[name] = "\n".join(lines[body_start:index])
-        index += 1
-    return blocks
 
 
 def _scan_gf180mcu_corners(model_path: str) -> list[dict[str, Any]]:
@@ -2081,36 +2070,4 @@ def _sky130_family_tokens(body: str, path_prefix: str) -> set[str]:
     """`.include` paths in ``body`` starting with ``path_prefix``."""
     return {
         path for path in _INCLUDE_PATH_RE.findall(body) if path.startswith(path_prefix)
-    }
-
-
-def _finish_corner(
-    corner: str, sections: list[dict[str, Any]], is_typical_corner: bool
-) -> dict[str, Any]:
-    """Assemble one ``corners[]`` entry from its already-classified sections.
-
-    ``complete`` is the acceptance-critical field (issue #538): for the
-    typical corner itself, every family reporting ``skew: "typical"`` is
-    correct (that *is* the baseline), so completeness there only requires
-    every family to have a section at all. For every other corner,
-    ``complete`` additionally requires every family to have actually moved
-    off ``"typical"`` (``"skewed"`` or ``"param"``) -- a family that is
-    *present* but still resolves to ``skew: "typical"`` at a non-typical
-    corner is exactly the silent-typical bug the issue reports (e.g.
-    sky130's own `ss` corner leaves its `resistor_cap` family at the
-    typical R/C section while skewing MOSFETs -- see
-    ``tests/test_pdk.py``), not merely a family with no section at all.
-    """
-    if is_typical_corner:
-        complete = all(section["section"] is not None for section in sections)
-    else:
-        complete = all(
-            section["section"] is not None and section["skew"] != "typical"
-            for section in sections
-        )
-    return {
-        "corner": corner,
-        "sections": sections,
-        "family_count": len(sections),
-        "complete": complete,
     }

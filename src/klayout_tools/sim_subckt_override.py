@@ -21,8 +21,11 @@ executing host (``$VAR`` targets, PDK-root files) are not scanned.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
@@ -285,6 +288,28 @@ def apply_overrides(
     """Return ``(netlist_to_dispatch, report_entries)``; raises
     :class:`OverrideError` before anything is written for an unknown or
     ambiguous name or a replacement that does not define the subcircuit."""
+    files, texts = read_closure(netlist_path, roots)
+    edits, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
+    copy_of = write_closure_copies(
+        netlist_path,
+        (files, texts),
+        edits,
+        work_dir=work_dir,
+        roots=roots,
+        top_name="netlist.subckt-override.cir",
+    )
+    for entry in report:
+        entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
+    top = os.path.abspath(netlist_path)
+    return copy_of.get(top, top), report
+
+
+def read_closure(
+    netlist_path: str, roots: tuple[str, ...]
+) -> tuple[list[str], dict[str, str]]:
+    """The netlist and every ``.include`` this host resolves -- netlist first,
+    absolute paths -- with each file's text. Raises :class:`OverrideError`
+    for an include that resolves nowhere or a file that is not UTF-8."""
     try:
         staged = sim_staging.stage_netlist(
             netlist_path, netlist_staged_name="netlist.cir", roots=roots
@@ -292,9 +317,24 @@ def apply_overrides(
     except sim_staging.IncludeStagingError as exc:
         raise OverrideError(str(exc)) from exc
     files = [os.path.abspath(f.source_path or f.local_path or "") for f in staged.files]
-    texts = {path: _read(path) for path in files}
+    return files, {path: _read(path) for path in files}
 
-    edits, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
+
+def write_closure_copies(
+    netlist_path: str,
+    closure: tuple[list[str], dict[str, str]],
+    edits: dict[str, str],
+    *,
+    work_dir: str,
+    roots: tuple[str, ...],
+    top_name: str,
+) -> dict[str, str]:
+    """Write a copy of every file in ``edits`` (path -> new text) and of every
+    ancestor that includes one into ``work_dir``, each include re-pointed at
+    the copies and otherwise made absolute; returns ``original -> copy``.
+    The caller's files are never written. Shared with
+    ``sim_mismatch_sensitivity`` (issue #10179)."""
+    files, texts = closure
     changed = _changed_closure(files, texts, edits, roots)
     copy_of = {
         path: os.path.join(work_dir, f"{index}_{os.path.basename(path)}")
@@ -303,15 +343,53 @@ def apply_overrides(
     # The top-level netlist keeps a stable name for ngspice's diagnostics.
     top = os.path.abspath(netlist_path)
     if top in copy_of:
-        copy_of[top] = os.path.join(work_dir, "netlist.subckt-override.cir")
+        copy_of[top] = os.path.join(work_dir, top_name)
     for path in sorted(changed):
         text = _repoint(edits.get(path, texts[path]), path, copy_of, roots)
         with open(copy_of[path], "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+    return copy_of
 
-    for entry in report:
-        entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
-    return copy_of.get(top, top), report
+
+def scratch_dir() -> str:
+    """A fresh scratch directory for a rewritten closure, removed at exit."""
+    path = tempfile.mkdtemp(prefix="klt-sim-")
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
+def maybe_apply(
+    request: dict[str, Any],
+    netlist_path: str,
+    *,
+    request_dir: str,
+    backend: str,
+    explicit_points: bool,
+    repo_root: str | None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Apply ``request.netlist_overrides`` (issue #3919): returns
+    ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
+    absent. Raises :class:`SimError` before any corner is dispatched."""
+    if "netlist_overrides" not in request:
+        return netlist_path, None
+    if backend in OFFHOST_BACKENDS or explicit_points:
+        raise SimError(
+            "request.netlist_overrides is only supported on local backends "
+            f"(got backend {backend!r}); the rewritten include closure is not "
+            "forwarded to remote/batch workers"
+        )
+    try:
+        overrides = parse_spec(request["netlist_overrides"], request_dir)
+        new_path, entries = apply_overrides(
+            netlist_path,
+            overrides,
+            work_dir=scratch_dir(),
+            roots=sim_staging.host_resolved_roots(request),
+            repo_root=repo_root,
+        )
+    except OverrideError as exc:
+        raise SimError(str(exc)) from exc
+    return new_path, {"subckt": entries}
 
 
 def resolve_host_default(

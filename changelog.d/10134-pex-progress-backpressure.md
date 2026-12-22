@@ -1,0 +1,1 @@
+- A paused stderr reader can no longer turn a passing `klt pex --measure-command` run into a timeout. Live progress may be dropped under backpressure. Each side still saves the command's stderr byte for byte, and a timeout stops forwarding before klt emits the error envelope (#10134).

@@ -5,7 +5,7 @@ routed) design, independent of `klt place-and-route`'s own in-flow STA
 (issue #1099).
 
 ```
-klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--format text|json]
+klt sta <request> [--pdk VARIANT] [--pdk-root ROOT] [--work-dir DIR] [--format text|json]
 ```
 
 ## Why this exists
@@ -58,11 +58,17 @@ document**, not positional file args.
 
 - `<request>` — a path to a request JSON file. Relative paths inside the
   request (`def`, `verilog`, `spef`) resolve against the **request file's
-  own directory**.
+  own directory**. Each of those three may instead be an `artifact:<key>` URI
+  naming an object in the artifact store, which `klt sta` fetches and
+  verifies itself — see
+  [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
 - `--pdk` — PDK variant to resolve (e.g. `sky130A`); overrides `$PDK`.
   Optional — omit to use `find_pdk()`'s own default search order.
 - `--pdk-root` — explicit PDK install root; overrides `$PDK_ROOT` and the
   search order.
+- `--work-dir DIR` — directory for everything the run writes (default:
+  `.klt/sta/` next to the request file). See
+  [Scratch directory](#scratch-directory---work-dir-issue-10184).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 Runs `openroad` as a subprocess (`openroad -no_init -exit -metrics <file>.json
@@ -145,8 +151,8 @@ primary clock’s ideal slew during analysis.
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema` | string | Request contract identifier + major version. Not validated — user-authored input, never emitted by this tool. |
-| `def` | string \| omitted | The DEF path to analyse — typically `klt place-and-route`'s own `def_path` output (routed), or (issue #1826) its `unrouted_def_path` output (pre-route, see `geometry_source` below). Required unless `verilog` is given instead — see "Two geometry sources" above; the two are mutually exclusive. Resolved relative to the request file's own directory. |
-| `verilog` | string \| omitted | (Issue #1825.) A synthesized structural Verilog netlist to link directly, with **no DEF at all** — see "From-scratch netlist input" below. Mutually exclusive with `def`; exactly one of the two is required. Resolved relative to the request file's own directory. |
+| `def` | string \| omitted | The DEF path to analyse — typically `klt place-and-route`'s own `def_path` output (routed), or (issue #1826) its `unrouted_def_path` output (pre-route, see `geometry_source` below). Required unless `verilog` is given instead — see "Two geometry sources" above; the two are mutually exclusive. Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). |
+| `verilog` | string \| omitted | (Issue #1825.) A synthesized structural Verilog netlist to link directly, with **no DEF at all** — see "From-scratch netlist input" below. Mutually exclusive with `def`; exactly one of the two is required. Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). |
 | `hdl_toplevel` | string \| omitted | The design's top module name. For a `def`-mode request this is informational/echo purposes only — this command's Tcl script does not run `link_design` in that mode and never needs it; `null` in the response when omitted. For a `verilog`-mode request this is **required** — it is `link_design`'s own argument. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. This is the field a corner sweep varies across runs — the `def`/`verilog` above stays byte-identical across every run in the sweep. Mutually exclusive with `pdk.corners` below (issue #1871) — a request giving both is a request error. |
@@ -176,7 +182,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.clock_transition_ns` | number or null | Ideal-clock slew in ns for the primary clock in each analyzed corner. Accepts a finite value ≥ 0. Omit or use `null` for the engine default. Incompatible with `propagated_clock: true`. |
 | `constraints.clock_uncertainty_ns` | number \| object \| null \| omitted | Additive field (issue #4240). A number `>= 0` applies the same uncertainty to setup and hold. An object must supply at least one of `setup_ns` and `hold_ns`. Each side accepts a number `>= 0` or `null`. A null or omitted side is unconstrained. A numeric zero applies 0 ns. Each numeric side emits `set_clock_uncertainty -setup <ns> [get_clocks <clock_port>]` or its `-hold` equivalent immediately after `create_clock` in every analyzed corner of both input modes. This works with `propagated_clock`. Omitting the field, passing `null`, or giving only null sides emits no clock uncertainty commands. A boolean, negative or non-finite value, an empty object, an unknown key or any other type is a request error (exit 1) raised before the engine runs. Values are in ns. The response’s `clock_uncertainty` records what was applied. |
 | `constraints.timing_derate` | object \| omitted | Additive field (issue #7014). The `set_timing_derate -early/-late` equivalent: `{"early": <number > 0>, "late": <number > 0>}`, each key optional but at least one required; dimensionless factors, `1.0` neutral. Emits one global `set_timing_derate -early <factor>` and/or `set_timing_derate -late <factor>` (no object list, every clock) in every analyzed corner of both `def` and `verilog` mode, before any timing is reported; an omitted side emits nothing. Omitted or `null` (the default) emits nothing — the generated script is byte-for-byte unchanged. An empty object, an unknown key, a non-object value, or a factor that is zero, negative, boolean, a string, `null`, non-finite or too large for a float is a request error (exit 1) naming the offending field, raised before the engine runs. Per-object, per-corner and per-clock derates are not supported. The response's `timing_derate` records what was applied. |
-| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory. Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
+| `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
@@ -265,6 +271,10 @@ never an absolute host path:
 - `{"path": null, "scope": "external"}` — the input lives outside any
   repository. The location is deliberately withheld (no false portable
   claim); `provenance.input.content_hash` still pins *which* bytes ran.
+- `{"path": "artifact:<key>", "scope": "repo"}` — the request named the input
+  by `artifact:` URI (issue #10185). `path` is that URI verbatim, never the
+  scratch file it was fetched to — see
+  [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
 - `null` — this request does not use that input: `def_path` in `verilog`
   mode, `verilog_path` in `def` mode, `spef_path` when `request.spef` was
   not given. (Not `scope: "absent"`: `null` is the schema-1 "not
@@ -274,7 +284,8 @@ never an absolute host path:
 Only the persisted response changes: OpenSTA is still handed the resolved
 absolute local paths (`read_def`/`read_verilog`/`read_spef` in the generated
 `.klt/sta/*.tcl`), and the request's `def`/`verilog`/`spef` fields are still
-resolved relative to the request file's own directory.
+resolved relative to the request file's own directory. For an `artifact:`
+input the local path is the fetched copy.
 
 **Migration from schema 1.** A schema-1 response (`klt sta` before issue
 #2879) carries these three fields as plain absolute-path strings. Consumers
@@ -343,6 +354,98 @@ bump. Reports without the field still verify, and `--check` treats
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
+
+## Inputs from the artifact store (`artifact:` URIs, issue #10185)
+
+A repository that keeps large derived evidence out of git commits a
+[`klt artifact`](artifact.md) manifest and leaves the bytes in the store. A
+request there cannot name such an input by path: the only path it could give
+is wherever someone staged the file by hand. So `def`, `verilog` and `spef`
+— the string form, and each `min`/`nom`/`max` value of the object form — also
+accept the `uri` of a manifest entry, verbatim, and `klt sta` fetches and
+verifies the object before the run:
+
+```sh
+klt artifact put build/gcd_route.spef --manifest evidence/artifacts.json
+# -> the entry's "uri": "artifact:evidence/<owner>__<repo>/9f/9f86d081…"
+git add evidence/artifacts.json     # the manifest is committed, the SPEF is not
+```
+
+```json
+{
+  "def": "gcd.def",
+  "pdk": { "cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80" },
+  "constraints": { "clock_port": "clk", "clock_period_ns": 1.1 },
+  "spef": "artifact:evidence/<owner>__<repo>/9f/9f86d081…"
+}
+```
+
+That request now runs as committed, on any host that can reach the broker.
+There is no flag and no new request field; a map-form `spef` may mix URIs
+and paths.
+
+- **A value that starts with `artifact:` is a URI and nothing else.** It is
+  never also tried as a file name, however it fails. A file whose own name
+  starts with `artifact:` is still reachable as `./artifact:…` or by an
+  absolute path.
+- **Fetched through the broker, verified before the engine starts.** The
+  broker is `$KLT_ARTIFACT_BROKER` ([`artifact.md`](artifact.md#configuration));
+  there is no credential. The fetch is the one
+  `klt artifact get "artifact:<key>"` makes: the digest comes from the URI's
+  key, and the local copy is written only once its recomputed sha256 matches
+  that digest and the key the broker answers. No manifest is read, so the
+  object's size is not checked, and the object's repo comes from the key as
+  described under [`get`](artifact.md#get). A request with no `artifact:`
+  value never consults the broker and does not need the variable.
+- **The copy lives in the scratch directory**, at
+  `.klt/sta/artifact-inputs/<sha256>.def`, `.v` or `.spef` next to the
+  request file (`.klt/` is the directory the generated Tcl and metrics
+  already go to). It is kept, because the kept `.klt/sta/*.tcl` name their
+  inputs by absolute path; it is fetched and verified again on every run,
+  never reused from an earlier one; and the bytes reach the engine exactly as
+  stored. One object named by several fields is fetched once per run.
+- **A stored `def` or `verilog` names the generated files by its digest.**
+  Script and SDF names derive from the geometry file's stem, which for a
+  fetched copy is the sha256: `sta_<sha256>.tcl`,
+  `<sha256>.<corner>.sdf`. The names are the same on every run and every
+  host.
+- **The report identifies the input by its URI.** `def_path`, `verilog_path`
+  and `spef_path` (each `corners[].spef_path` in the object form) are
+  `{"path": "artifact:<key>", "scope": "repo"}`, and `--format text` prints
+  the URI. The scratch path never appears: an engine warning or error that
+  quotes the copy is rewritten to the URI, as a repo path is. This is the
+  shape [`klt signoff --artifact-manifest`](signoff.md#citing-stored-evidence---artifact-manifest)
+  resolves in a cited envelope's input path, so a `klt sta` report produced
+  this way can have its input re-hashed from the store.
+- **Hashes are of the bytes the engine read**, as for a path:
+  `provenance.input.content_hash` and `spef_content_hash` are `sha256:`
+  followed by the digest in the URI's key.
+
+**Failure.** If verified bytes cannot be obtained the run exits `1` with the
+standard error envelope and OpenROAD is not started. `error.message` names the
+request field and the artifact client's error code:
+
+```text
+request.spef.max: cannot use artifact:evidence/<owner>__<repo>/9f/9f86d081… (hash_mismatch): refusing to write 9f86d081…: fetched bytes fail hash mismatch (got sha256 …, … bytes)
+```
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_manifest` | The value is not `artifact:<key>` with a key ending in a 64-digit lowercase hex sha256 (a bare `artifact:` included). Refused as a request error, before the broker is asked and before anything is written. |
+| `broker_unconfigured` | `$KLT_ARTIFACT_BROKER` is not set. (`klt sta` has no `--broker` flag; set the variable.) |
+| `broker_unreachable` / `broker_rate_limited` | The broker could not be reached, or kept answering HTTP 429 past the client's retries. |
+| `broker_refused` | The broker refused the fetch; its own error and message follow, e.g. `not_found` for a key the store does not hold. |
+| `hash_mismatch` / `key_mismatch` | The fetched bytes do not hash to the digest in the key, or the broker answered a different key. Nothing is written. |
+| `transfer_failed` | The download from the store failed. |
+
+**`--check`.** Both modes resolve a stored input the same way, so both need
+the broker. `--check` alone fetches each object into a temporary directory,
+hashes it and removes the directory again; `--check --rerun` is a run, and
+keeps its copies in the scratch directory.
+
+**Not covered.** Only these three fields take a URI: `macros[]`
+(`lef`/`lib`/…) and `sdc_check` are paths. A request cannot select an entry by
+manifest and name — the URI already pins the bytes by digest.
 
 ## Hard macros (`request.macros`)
 
@@ -1090,8 +1193,10 @@ timing numbers that corner's session reports:
 ```
 
 - **One file per corner**, `.klt/sta/<def stem>.<corner>.sdf` next to the
-  request file. A scalar `pdk.corner` (or neither field) writes one file and
-  reports `sdf` at the top level.
+  request file (`DIR/<def stem>.<corner>.sdf` with
+  [`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)). A scalar
+  `pdk.corner` (or neither field) writes one file and reports `sdf` at the
+  top level.
 - **Same command and flags as `post_route_sdf`** — one shared helper emits
   `write_sdf -divider . -include_typ <path>` in both verbs, immediately after
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
@@ -2877,10 +2982,63 @@ Because `def` never changes either way, every corner analyses the identical
 placed-and-routed geometry — a real characterization of one design, not of N
 different place-and-route outcomes.
 
+## Scratch directory (`--work-dir`, issue #10184)
+
+By default a run writes into `.klt/sta/` **next to the request file**: one
+generated `sta_*.tcl` and one OpenROAD `*_metrics.json` per session, the
+per-invocation logs under `openroad-logs/` (next section), any stub or bound
+macro LEF, and any [`sdf`](#post-route-sdf-per-corner-sdf-issue-2886). That
+is wrong for a request kept in a directory that must not change, such as
+committed, append-only evidence that is being re-run as a control.
+
+```sh
+klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
+```
+
+- **`DIR` itself is used**, with the same file names and no `.klt/sta/`
+  beneath it, and is created if missing. A relative `DIR` resolves from the
+  **current directory**, not the request's. An empty `DIR` is a usage error
+  (exit 2), so an unset shell variable never falls back to either directory.
+- **The request directory is not written to.** Its `def`/`verilog`/`spef`
+  (and every other request-relative path) still resolve from the request
+  file's own directory, exactly as without the flag.
+- **Paths in the report keep the existing contract.** The `engine_log`
+  record (`corners[].engine_log` per corner) and `sdf` name the relocated
+  files with the same `{path, scope}` envelope, still relative to the
+  repository that contains the **request**:
+  - `DIR` inside that repository: `scope: "repo"` paths that resolve to the
+    files on disk, e.g.
+    `{"path": "build/sta/openroad-logs/<invocation_id>/stdout.log", "scope": "repo"}`.
+  - `DIR` anywhere else (outside every repository, or inside a different
+    one, the caller's included): `{"path": null, "scope": "external"}`. The
+    location is withheld as for any out-of-repo path; the caller already
+    knows `DIR`, and `engine_log.invocation_id` names the log directory
+    `DIR/openroad-logs/<invocation_id>/`, `engine_log.script_name` the
+    script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
+- **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
+  later run in the same `DIR` overwrites same-named scripts and metrics while
+  every invocation keeps its own log directory. Use one `DIR` per request
+  when running several at once: two requests whose DEFs share a file name
+  generate the same script names.
+- **Containerized `openroad`.** `openroad` reads its script from `DIR` and
+  writes its metrics there. The documented wrapper
+  (`scripts/install-openroad-docker.sh`) bind-mounts the invocation directory
+  and the system temp directory read-write, so keep `DIR` under one of them;
+  a `DIR` outside every mount is not visible inside the container (see the
+  mount-gap note under [Retained OpenROAD logs](#retained-openroad-logs)).
+- **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
+  `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
+  creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
+
+Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
+Additive: no response field and no `schema_version` changes.
+
 ## Retained OpenROAD logs
 
 Each STA script invocation retains `stdout.log`, `stderr.log`, and
-`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`, beside its
+`invocation.json` under `.klt/sta/openroad-logs/<invocation_id>/`
+(`DIR/openroad-logs/<invocation_id>/` with
+[`--work-dir DIR`](#scratch-directory---work-dir-issue-10184)), beside its
 generated script. A retry creates a new invocation ID and preserves previous
 logs. Single-corner JSON responses add `engine_log`; multi-corner responses
 add `corners[].engine_log` for each actual session.
@@ -2896,7 +3054,7 @@ the repository containing the request file (#6764) — the same root the
 input-path fields use, never the invoking directory, so one request yields
 one committed report from any cwd. For withheld `external` paths, find
 `openroad-logs/<invocation_id>/` beside the generated script in the request's
-`.klt/sta/` directory.
+`.klt/sta/` directory, or in `DIR` when the run was given `--work-dir DIR`.
 
 Engine and missing-metrics errors retain their original diagnosis and append
 ` -- openroad invocation: <JSON entry>` to `error.message`. Retention
@@ -2987,6 +3145,11 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
     until it is regenerated; this is deliberate. A request that *drops* its
     `spef` adds no SPEF entry, so that change is not reported by `--check`
     (`--rerun` still sees it in its diff).
+  - **Stored inputs (issue #10185).** A `def`, `verilog` or `spef` named by
+    `artifact:` URI is fetched through the broker, verified and hashed like
+    any other file, from a temporary directory that is removed afterwards.
+    An object that cannot be fetched and verified is an error (exit 1), not
+    drift. See [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
 - **`--rerun` (full mode, requires `--check`).** Re-runs the analysis and diffs
   the fresh report against the committed one, reporting every changed field
   under `drift`. Excluded from the diff: `provenance.klt_version` /
@@ -3002,6 +3165,17 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 - `--rerun` without `--check` is an error (exit 1).
 - **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
   `klt sta` run does. `--check` alone touches nothing.
+- **`--rerun --work-dir DIR` (issue #10184)** runs in `DIR` instead and leaves
+  the request's directory untouched (see
+  [Scratch directory](#scratch-directory---work-dir-issue-10184)). `DIR` is
+  the caller's choice for this run, so the diff then also excludes where the
+  files the run wrote ended up: `sdf.path` / `sdf.scope` (top level and per
+  `corners[]` entry) and `provenance.derived_macro_lefs[].path` / `.scope`.
+  A report committed from the default layout, or from any other `DIR`,
+  therefore still reads `match`. Whether an `sdf` exists, its `time_unit`,
+  and a derived LEF's `filename` / `content_hash` are still compared, as is
+  every input path. Without `--work-dir` those locations are compared as
+  before. A plain `--check` accepts the flag and creates nothing.
 
 Both modes emit the shared `--check` / `--rerun` payloads
 (`schema_version`, `mode`, `report`, `status: "match" | "drifted"`, plus
@@ -3013,7 +3187,7 @@ Both modes emit the shared `--check` / `--rerun` payloads
 | Code | Meaning |
 | --- | --- |
 | `0` | The analysis completed (or, with `--check`, the committed report still reproduces). |
-| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef`, a missing clock constraint, an OpenROAD engine error, or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
+| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 

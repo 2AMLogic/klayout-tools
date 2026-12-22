@@ -47,7 +47,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_engine import count_violations, openroad_version
+from ._openroad_engine import count_violations
 from ._openroad_io import read_metrics, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
@@ -1588,7 +1588,10 @@ def _run_single_corner(
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
-    engine_version = openroad_version()
+    engine_version, version_warnings = _pnr_warnings.resolve_engine_version(
+        engine_logs, output_dir
+    )
+    warnings.extend(version_warnings)
     deck_name = f"{cell_library}__{corner}"
     provenance = build_provenance(
         deck_name=deck_name,
@@ -1741,13 +1744,9 @@ def _run_single_corner(
         # see before trusting this run's numbers. Always present (`[]` when
         # there is nothing to say), never `null`, mirroring the same
         # `warnings: [str, ...]` shape `klt extract`/`klt pdk`/`klt
-        # lef-abstract` already use. Today's only producer is the
-        # power-delivery audit above -- a run that placed no tapcells, no
-        # PDN and no fillers now says so in its own artifact instead of
-        # being distinguishable from a power-complete run only by its
-        # silence. This is a warning, not a refusal: `request.power` stays
-        # optional (a floorplan-exploration run has no reason to build a
-        # PDN), so `status`/exit codes are unchanged.
+        # lef-abstract` already use. Each `extend` above adds one producer
+        # (the first was the power-delivery audit). A warning, not a refusal:
+        # `request.power` stays optional, so `status`/exit codes are unchanged.
         "warnings": warnings,
         "provenance": {**provenance, **bindings},
     }
@@ -1884,7 +1883,7 @@ def _run_rebuild_corners(
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
-        "engine_version": openroad_version(),
+        **_pnr_warnings.aggregate_engine_version(corner_runs),
         "hdl_toplevel": request.get("hdl_toplevel"),
         "status": "failed" if failed else "ok",
         "target_stage": request.get("target_stage", "route"),
