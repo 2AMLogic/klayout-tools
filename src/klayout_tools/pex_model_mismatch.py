@@ -6,8 +6,7 @@ Moved verbatim out of ``pex.py`` when that module reached its file-size
 ratchet cap (issue #9409), the same no-behaviour-change factoring
 ``pex_netlist_text.py`` itself was (issue #5477): ``pex`` re-imports
 :func:`_model_mismatch`, so ``klayout_tools.pex._model_mismatch`` still
-resolves for callers exactly as before. It depends only on the netlist-text
-primitives in :mod:`klayout_tools.pex_netlist_text`, never on ``pex``.
+resolves for callers exactly as before.
 """
 
 from __future__ import annotations
@@ -15,36 +14,78 @@ from __future__ import annotations
 from typing import Any
 
 from ._text import read_text as _read_text
+from .pdk_models import (
+    ModelBindingError,
+    build_device_binding_map,
+    known_device_subckt_names,
+)
 from .pex_netlist_text import (
-    _called_local_subckts,
-    _device_model_counts,
+    _Counts,
+    _dut_declares_a_circuit,
     _expand_reference_includes,
     _has_include_card,
     _instantiated_model_counts,
+    _subckt_cards,
     _subckt_interfaces,
 )
 
 
-def _reference_hierarchy(
-    reference_text: str, reference_netlist: str
-) -> tuple[bool, list[str]]:
-    """Whether the reference is hierarchical, and which of the ``.subckt``\\ s
-    it instantiates the schematic DUT file reaches only through an
-    ``.include``.
+def _device_subckts(deck: str | None) -> set[str]:
+    """Names the binding tables recognise as leaf devices, folded as in SPICE."""
+    if deck is None:
+        return {name.lower() for name in known_device_subckt_names()}
+    try:
+        return {name.lower() for name in build_device_binding_map(deck)}
+    except ModelBindingError:
+        # A custom deck can still identify its leaf models by its extracted cards.
+        return set()
 
-    Read through the same resolvable includes the model counts are
-    (:func:`_expand_reference_includes`), so a finding and its explanation
-    cannot disagree about what is local: a call into a definition written in
-    an included file is a hierarchy edge here exactly as it is a counted card
-    there. ``--flatten-schematic`` is narrower -- it inlines only a definition
-    written in the DUT file itself -- which is what the second value is for:
-    those definitions have to be moved before that flag can remove them.
+
+def _reference_devices(
+    text: str, path: str, leaves: set[str], extracted_tops: set[str]
+) -> tuple[_Counts, list[str], list[str]]:
+    """Count reference cards and identify called design cells, including split sources.
+
+    A design definition contributes its cards once, preserving the raw hierarchy
+    diagnostic. A device contributes only its call. Following design calls from
+    the DUT also keeps unused library cells and private PDK helpers out of both
+    the counts and the flattening advice.
     """
-    called = _called_local_subckts(
-        _expand_reference_includes(reference_text, reference_netlist)
-    )
-    in_dut_file = _subckt_interfaces(reference_text)
-    return bool(called), [name for name in called if name.lower() not in in_dut_file]
+    expanded = _expand_reference_includes(text, path)
+    definitions = _subckt_interfaces(expanded)
+    cards = _subckt_cards(expanded, lambda _: 1)
+    # A selected top is the circuit being compared, even when its name is
+    # also a device model. Its own cards still belong to the reference.
+    design = definitions.keys() - (leaves - extracted_tops)
+    calls = {
+        scope: {model.lower() for prefix, model, _ in body if prefix == "X"} & design
+        for scope, body in cards.items()
+    }
+    dut_definitions = _subckt_interfaces(text, file_scope_only=True)
+    roots = (dut_definitions.keys() | extracted_tops) & design
+    if not roots and not cards[""] and not _dut_declares_a_circuit(text):
+        # An include-only DUT can use different top names from the extraction.
+        roots = design.difference(*calls.values())
+    pending = ["", *roots]
+    visited: set[str] = set()
+    while pending:
+        scope = pending.pop()
+        if scope not in visited:
+            visited.add(scope)
+            pending.extend(calls[scope])
+
+    counts: _Counts = {}
+    called = {target for scope in visited for target in calls[scope]}
+    for scope, body in cards.items():
+        if scope in visited:
+            for _, model, _ in body:
+                key = model.lower()
+                shown, count = counts.get(key, (model, 0))
+                counts[key] = (shown, count + 1)
+    hierarchy = [name for key, (name, _) in definitions.items() if key in called]
+    in_file = _subckt_interfaces(text) if hierarchy else {}
+    included = [name for name in hierarchy if name.lower() not in in_file]
+    return counts, hierarchy, included
 
 
 def _leaf_device_rerun(behind_include: list[str], *, multi_top: bool) -> str:
@@ -54,7 +95,7 @@ def _leaf_device_rerun(behind_include: list[str], *, multi_top: bool) -> str:
     It has to be one the run's own shape accepts: ``--flatten-schematic`` is
     refused with two or more ``--top`` values, and it never reads a
     definition the DUT file only ``.include``\\ s (``behind_include``, from
-    :func:`_reference_hierarchy`).
+    :func:`_reference_devices`).
     """
     reaches = (
         "inlines only `.subckt`s defined in the schematic DUT file itself, and "
@@ -89,10 +130,29 @@ def _model_mismatch(
     extracted_top: str | None = None,
     multi_top: bool = False,
 ) -> dict[str, Any] | None:
+    """Return the report diagnostic for callers comparing two netlists directly."""
+    mismatch, _ = _compare_device_models(
+        reference_netlist=reference_netlist,
+        extracted_netlist=extracted_netlist,
+        extracted_top=extracted_top,
+        multi_top=multi_top,
+    )
+    return mismatch
+
+
+def _compare_device_models(
+    *,
+    reference_netlist: str,
+    extracted_netlist: str,
+    extracted_top: str | None = None,
+    multi_top: bool = False,
+    deck: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     """The structured ``model_mismatch`` diagnostic (issue #2402), or
     ``None`` when the reference (schematic) and extracted netlists'
     device model/`.subckt` instantiations agree exactly -- or when there is
     no ``reference_netlist`` to compare (``--extract-only`` without one).
+    The second result is the hierarchy guidance shared with the run warning.
 
     A *different* condition from :func:`_pin_count_mismatch`/
     :func:`_flat_dut_mismatch`: those two compare the top-level `.SUBCKT`
@@ -114,7 +174,7 @@ def _model_mismatch(
     parasitic effect, yet nothing else in the `klt pex` envelope reports it.
 
     **A hierarchical reference is a known false-positive shape.** When the
-    reference netlist is hierarchical (:func:`_reference_hierarchy`, read
+    reference netlist is hierarchical (:func:`_reference_devices`, read
     through the same includes the counts are), a divergence can be a pure
     hierarchy-vs-flat representation artifact (issue #1085) rather than a
     real device-flavour mismatch -- the ``detail`` names this explicitly
@@ -151,13 +211,20 @@ def _model_mismatch(
     each with its own ``detail`` wording.
     """
     if not reference_netlist:
-        return None
+        return None, ""
     reference_text = _read_text(reference_netlist) or ""
-    reference_counts = _device_model_counts(
-        _expand_reference_includes(reference_text, reference_netlist)
+    extracted_text = _read_text(extracted_netlist) or ""
+    extracted_counts = _instantiated_model_counts(extracted_text, extracted_top)
+    extracted_tops = (
+        {extracted_top.lower()}
+        if extracted_top
+        else set(_subckt_interfaces(extracted_text))
     )
-    extracted_counts = _instantiated_model_counts(
-        _read_text(extracted_netlist) or "", extracted_top
+    reference_counts, hierarchy, included = _reference_devices(
+        reference_text,
+        reference_netlist,
+        extracted_counts.keys() | _device_subckts(deck),
+        extracted_tops,
     )
 
     reference_multiset = {
@@ -167,7 +234,7 @@ def _model_mismatch(
         key: count for key, (_name, count) in extracted_counts.items()
     }
     if reference_multiset == extracted_multiset:
-        return None
+        return None, ""
 
     reference_only = sorted(
         name
@@ -181,18 +248,15 @@ def _model_mismatch(
     )
 
     kind = "model_set" if reference_only or extracted_only else "count_only"
-    hierarchical_reference, behind_include = _reference_hierarchy(
-        reference_text, reference_netlist
-    )
+    rerun = _leaf_device_rerun(included, multi_top=multi_top) if hierarchy else ""
     if not reference_counts and _has_include_card(reference_text):
         unrelated_clause = (
-            "the reference netlist yielded no device cards, and it contains "
-            "an `.include` that could not be resolved or read (missing "
-            "file, `$VAR` path, or include cap), so this divergence may "
-            "only reflect the unread include rather than a genuine "
-            "model-set mismatch. "
+            "the reference netlist yielded no device cards and contains an "
+            "`.include`. An `.include` that could not be resolved or read "
+            "(missing file, `$VAR` path, or include cap) could explain the "
+            "divergence. "
         )
-    elif hierarchical_reference:
+    elif hierarchy:
         unrelated_clause = (
             "the reference netlist is hierarchical (it instantiates at least one "
             "`.subckt` it defines itself or reaches through an `.include`), "
@@ -205,7 +269,7 @@ def _model_mismatch(
             "locally-defined `.subckt` is counted once per definition here, not "
             "once per physical instance -- rather than a genuine device-flavour "
             "mismatch. "
-            + _leaf_device_rerun(behind_include, multi_top=multi_top)
+            + rerun
             + "`klt pex --flatten-schematic` (issue #2889) flattens the "
             "schematic DUT to PDK leaf devices before the schematic-side run; "
             "compare on leaf devices before treating this as evidence the two "
@@ -257,20 +321,18 @@ def _model_mismatch(
                 "to the PDK family's default flavour while the reference "
                 "netlist names a different one -- see docs/cli/pex.md's "
                 "`model_mismatch` section"
-                if kind == "model_set" and not hierarchical_reference
+                if kind == "model_set" and not hierarchy
                 else "See docs/cli/pex.md's `model_mismatch` section"
             )
         ),
-    }
+    }, rerun
 
 
 def _qualify_model_comparability(
     status: str,
     model_mismatch: dict[str, Any] | None,
-    reference_netlist: str,
     delta_rows: int,
-    *,
-    multi_top: bool = False,
+    hierarchy_rerun: str = "",
 ) -> tuple[str, list[str]]:
     """The ``status`` a completed comparison reports, and the run-level
     ``warnings[]`` entries it adds, once model comparability is taken into
@@ -296,17 +358,14 @@ def _qualify_model_comparability(
     rows, which is already ``"not_checked"``: ``--extract-only`` with a
     reference keeps reporting the diagnostic alone.
 
-    A hierarchical reference (:func:`_reference_hierarchy`) can produce a
+    A hierarchical reference (:func:`_reference_devices`) can produce a
     ``model_set`` finding from representation alone. That is inconclusive
     rather than a proven difference, so it is qualified the same way and the
     warning names the rerun that removes the hierarchy, the same one
     ``model_mismatch.detail`` names (:func:`_leaf_device_rerun`):
     ``--flatten-schematic`` for a single top whose hierarchy sits in the DUT
-    file, and otherwise what has to change first -- ``multi_top`` runs refuse
-    that flag, and it does not read a definition behind an ``.include``.
-    ``reference_netlist`` is the schematic netlist the comparison used,
-    already flattened when that flag was given, so a matching flattened
-    rerun has no finding to qualify.
+    file. The comparison supplies this guidance from the same reference and
+    device calls that produced the diagnostic, before simulation starts.
     """
     if not delta_rows or model_mismatch is None:
         return status, []
@@ -330,9 +389,6 @@ def _qualify_model_comparability(
         )
         if model_mismatch[key]
     )
-    hierarchical, behind_include = _reference_hierarchy(
-        _read_text(reference_netlist) or "", reference_netlist
-    )
     warning = (
         "model comparability is not established: `model_mismatch` "
         '(`kind: "model_set"`) names device models/`.subckt`s only one side '
@@ -342,10 +398,10 @@ def _qualify_model_comparability(
         + (
             "The reference netlist is hierarchical, so this can be a "
             "hierarchy-representation artifact rather than a different device. "
-            + _leaf_device_rerun(behind_include, multi_top=multi_top)
+            + hierarchy_rerun
             + "A rerun whose model sets then match is graded on its "
             "measurements. "
-            if hierarchical
+            if hierarchy_rerun
             else ""
         )
         + "See `model_mismatch.detail`."

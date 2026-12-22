@@ -1532,7 +1532,12 @@ extracted `.spice` snapshot by hand and comparing model tokens (issue
 
 A reference that is a thin `.subckt` wrapper around `.include`/`.inc` cards
 is tallied through those includes (resolved relative to the including file;
-nested and cyclic includes terminate). If an include cannot be read and the
+nested and cyclic includes terminate). An `X` call to a device recognised by
+the deck’s model bindings or instantiated by the extraction counts once.
+Cards inside that device’s definition and its private helpers are excluded.
+For example, a call to `sky130_fd_pr__nfet_01v8` in each leg still matches
+when the reference includes the PDK definition containing an internal
+`sky130_fd_pr__nfet_01v8__model` card. If an include cannot be read and the
 reference tally is empty, `detail` says so instead of asserting a model-set
 divergence.
 
@@ -1635,10 +1640,11 @@ device-flavour swap would, without the two sides actually naming different
 devices. `model_mismatch`'s `detail` names this explicitly (rather than
 asserting the two sides are electrically unrelated) whenever the reference
 netlist is hierarchical. The hierarchy is read through the same resolvable
-`.include`s the model counts are, so a leaf `.subckt` defined in a file the
+`.include`s the model counts are, so a user-defined design cell in a file the
 schematic DUT includes is recognised exactly like one defined in the DUT
-file itself. Treat a hierarchical-shaped `detail` as inconclusive on its
-own and take the hierarchy out of the comparison before discarding the
+file itself. The rerun advice names only design cells. PDK device definitions
+can stay in the model library. Treat a hierarchical-shaped `detail` as
+inconclusive on its own and take the hierarchy out before discarding the
 run's `delta[]` evidence. An inconclusive `model_set` finding is qualified
 like any other (`status: "not_checked"`, exit `4`), and both its `detail`
 and its `warnings[]` entry say the reference is hierarchical and name the
@@ -1646,8 +1652,8 @@ rerun this run's own shape accepts:
 
 | Run | Rerun the `detail` and the warning name |
 | --- | --- |
-| One `--top`, the leaf `.subckt` defined in the schematic DUT file | Re-run with `--flatten-schematic` (below). |
-| One `--top`, the leaf `.subckt` defined in a file the DUT `.include`s | `--flatten-schematic` inlines only definitions in the DUT file itself and would leave that call in place (listed under `schematic_flatten.external_subckts`). Move the named definition into the DUT file, then re-run with `--flatten-schematic`. |
+| One `--top`, the design cell defined in the schematic DUT file | Re-run with `--flatten-schematic` (below). |
+| One `--top`, the design cell defined in a file the DUT `.include`s | `--flatten-schematic` inlines only definitions in the DUT file itself and would leave that call in place (listed under `schematic_flatten.external_subckts`). Move the named definition into the DUT file, then re-run with `--flatten-schematic`. |
 | Two or more `--top` values | `--flatten-schematic` is refused there (`pex_multi_top_unsupported`, see ["Flags refused with two or more `--top`"](#flags-refused-with-two-or-more---top)). Re-run with a schematic DUT whose `--top` subcircuits instantiate their leaf devices directly, or compare each hierarchical top in its own single-`--top` run with `--flatten-schematic` and a testbench that instantiates only that top (moving an included definition into the DUT file first, as above). |
 
 The rerun compares leaf devices: when its model sets match,
@@ -3093,7 +3099,7 @@ checkout.
 | `device_only_netlist_sha256` | string \| null | Issue #3298 (additive, `--device-only-leg` only). `sha256:<hex>` of its exact bytes. |
 | `device_card_count`  | integer           | Issue #3298 (additive, `--device-only-leg` only). Device cards (non-`R`/`C`) in the device-only netlist. |
 | `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets — a label drawn on several nets included, since each star node is named after its own net's deck node (issue #9557); `false` means the leg is not purely device-only. |
-| `warnings`           | array\<string\>   | Run-level warnings (additive; **present only when non-empty**, so a report with nothing to warn about is unchanged). Issue #5203: `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. Issue #9443: a measured report whose `model_mismatch.kind` is `"model_set"` appends one entry after it, naming the models only one side instantiates, why `delta[]` is not established as a parasitic comparison, what `status` reports as a result, and — for a hierarchical reference — the rerun that takes the hierarchy out of the comparison: `--flatten-schematic` for a single-`--top` run whose leaf `.subckt` is defined in the schematic DUT file, moving the definition into that file first when the DUT only `.include`s it, and, on a run with two or more `--top` values (which refuse that flag), a schematic DUT whose tops instantiate leaf devices directly or one single-`--top` run per hierarchical top. That entry accompanies the `not_checked` qualification described under `model_mismatch`; `--format text` prints every entry as a `warning:` line under `status:`. |
+| `warnings`           | array\<string\>   | Run-level warnings (additive; **present only when non-empty**, so a report with nothing to warn about is unchanged). Issue #5203: `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. Issue #9443: a measured report whose `model_mismatch.kind` is `"model_set"` appends one entry after it, naming the models only one side instantiates, why `delta[]` is not established as a parasitic comparison, what `status` reports as a result, and — for a hierarchical reference — the rerun that takes the hierarchy out of the comparison: `--flatten-schematic` for a single-`--top` run whose design cell is defined in the schematic DUT file, moving the definition into that file first when the DUT only `.include`s it, and, on a run with two or more `--top` values (which refuse that flag), a schematic DUT whose tops instantiate leaf devices directly or one single-`--top` run per hierarchical top. That entry accompanies the `not_checked` qualification described under `model_mismatch`; `--format text` prints every entry as a `warning:` line under `status:`. |
 | `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. Under the runset engine the block also carries `runset`, and `deck` is the **runset's** block; a merged leg (`--deck`) adds `curated_deck`, the curated deck's `{name, content_hash, released}` pin (issue #9391) — see ["Runset engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset). |
 
 For a hierarchical curated FinFET extraction, `extraction.device_count_scope`

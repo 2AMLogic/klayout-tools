@@ -11,6 +11,7 @@ from __future__ import annotations
 import shlex
 
 from ..env_provenance import render_path_field
+from ._stdout_encoding import escaped
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
 # prints for its own echo, reused rather than copied.
@@ -278,7 +279,7 @@ def _print_text(report: dict) -> None:
     # print directly under it -- a `not_checked` over passing rows is
     # otherwise unexplained in the courtesy output.
     for warning in report.get("warnings") or ():
-        print(f"warning: {warning}")
+        print(f"warning: {escaped(warning)}")
     print(
         f"corners: {report['corner_count']}  "
         f"rows: {len(report['delta'])}  "

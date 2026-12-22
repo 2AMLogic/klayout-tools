@@ -335,6 +335,32 @@ def test_count_only_difference_keeps_the_measurement_grade(bench, monkeypatch):
     assert "warnings" not in report
 
 
+def test_gf180_included_device_models_preserve_pass_and_real_flavour_mismatch(
+    bench, monkeypatch
+):
+    _fake_sim(monkeypatch)
+    library = bench.tmp / "models.spice"
+    library.write_text(
+        "".join(
+            f".subckt {model} d g s b\nM0 d g s b {model}\n.ends\n"
+            for model in (NATIVE, DEFAULT)
+        )
+    )
+    dut = Path(bench.reference)
+    dut.write_text(f'.include "{library}"\n' + dut.read_text())
+
+    matched = _run(bench, bench.marked, "library-match")
+    assert matched["status"] == "pass"
+    assert matched["model_mismatch"] is None
+    assert "warnings" not in matched
+
+    mismatch = _run(bench, bench.unmarked, "library-mismatch")
+    assert mismatch["status"] == "not_checked"
+    assert mismatch["model_mismatch"]["counts"]["reference"] == {NATIVE: 2, DEFAULT: 1}
+    assert "--flatten-schematic" not in mismatch["model_mismatch"]["detail"]
+    _assert_model_set_warning(mismatch)
+
+
 def test_model_warning_is_appended_after_existing_run_warnings(bench, monkeypatch):
     monkeypatch.setattr(pex_asap7, "fidelity_warnings_for_deck", lambda _deck: ["deck"])
     _fake_sim(monkeypatch)
@@ -428,13 +454,10 @@ _MODEL_SET = {
     ],
 )
 def test_qualify_only_replaces_a_status_no_measurement_failed_or_errored(
-    tmp_path, status, expected
+    status, expected
 ):
-    reference = tmp_path / "ref.spice"
-    reference.write_text(".SUBCKT T a b\nX1 a b b ref_model\n.ENDS\n")
-
     qualified, (warning,) = _qualify_model_comparability(
-        status, _MODEL_SET, str(reference), delta_rows=1
+        status, _MODEL_SET, delta_rows=1
     )
 
     assert qualified == expected
@@ -452,9 +475,10 @@ def test_qualify_only_replaces_a_status_no_measurement_failed_or_errored(
     ],
 )
 def test_qualify_leaves_other_reports_alone(mismatch, delta_rows):
-    assert _qualify_model_comparability(
-        "pass", mismatch, "", delta_rows=delta_rows
-    ) == ("pass", [])
+    assert _qualify_model_comparability("pass", mismatch, delta_rows=delta_rows) == (
+        "pass",
+        [],
+    )
 
 
 def test_with_fidelity_warnings_appends_extra_entries():

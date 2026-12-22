@@ -25,6 +25,7 @@ import pytest
 
 from klayout_tools.pex import PexError, run_pex
 from klayout_tools.pex_model_mismatch import (
+    _compare_device_models,
     _model_mismatch,
     _qualify_model_comparability,
 )
@@ -47,7 +48,6 @@ _MULTI_TOP = (
     "`--flatten-schematic` is refused with two or more `--top` values "
     "(`pex_multi_top_unsupported`)"
 )
-_MODEL_SET = {"kind": "model_set", "reference_only": ["HALF"], "extracted_only": []}
 
 
 def _split_hierarchical_dut(tmp_path: Path) -> Path:
@@ -184,15 +184,13 @@ def test_warning_and_detail_agree_for_each_representation_and_mode(tmp_path, mul
     split = _split_hierarchical_dut(tmp_path)
 
     for reference, behind_include in ((one_file, False), (split, True)):
-        detail = _model_mismatch(
+        mismatch, rerun = _compare_device_models(
             reference_netlist=str(reference),
             extracted_netlist=str(extracted),
             multi_top=multi_top,
-        )["detail"]
-        _, (warning,) = _qualify_model_comparability(
-            "pass", _MODEL_SET, str(reference), 1, multi_top=multi_top
         )
-        for text in (detail, warning):
+        _, (warning,) = _qualify_model_comparability("pass", mismatch, 1, rerun)
+        for text in (mismatch["detail"], warning):
             assert ("only through an `.include`" in text) is behind_include
             assert (_MULTI_TOP in text) is multi_top
             assert ("re-run with `--flatten-schematic`" in text) is not multi_top
@@ -204,4 +202,142 @@ def test_model_mismatch_is_none_without_a_reference(tmp_path):
 
     assert (
         _model_mismatch(reference_netlist="", extracted_netlist=str(extracted)) is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "internal"),
+    [
+        ("sky130_fd_pr__nfet_01v8", "sky130_fd_pr__nfet_01v8__model"),
+        ("nfet_03v3", "nfet_03v3"),
+        ("custom_device", "custom_impl"),
+    ],
+)
+def test_model_include_counts_device_calls_once(tmp_path, model, internal):
+    # An included model library can also declare private helper cells.
+    # Neither their cards nor an unused library device belongs to the DUT.
+    (tmp_path / "models.spice").write_text(
+        f".subckt {model.upper()} d g s b\nM0 d g s b {internal}\n"
+        "X0 d g s b impl\n.ends\n"
+        ".subckt impl d g s b\nM0 d g s b helper_model\n.ends\n"
+        ".subckt unused d g s b\nM0 d g s b unused_model\n.ends\n"
+    )
+    reference = tmp_path / "ref.spice"
+    extracted = tmp_path / "ext.spice"
+    call = f"X1 d g s b {model}\n"
+    reference.write_text(
+        '.include "models.spice"\n.subckt TOP d g s b\n' + call + ".ends\n"
+    )
+    extracted.write_text(".subckt TOP d g s b\n" + call + ".ends\n")
+
+    def compare():
+        return _model_mismatch(
+            reference_netlist=str(reference), extracted_netlist=str(extracted)
+        )
+
+    assert compare() is None
+
+    extracted.write_text(
+        ".subckt TOP d g s b\n" + call + call.replace("X1", "X2") + ".ends\n"
+    )
+    mismatch = compare()
+    assert mismatch["kind"] == "count_only"
+    assert mismatch["counts"] == {"reference": {model: 1}, "extracted": {model: 2}}
+    assert "--flatten-schematic" not in mismatch["detail"]
+
+
+def test_included_pdk_resistor_does_not_hide_a_real_hierarchy(
+    tmp_path, resistor_layout, monkeypatch
+):
+    model = "sky130_fd_pr__res_high_po_0p35"
+    (tmp_path / "models.spice").write_text(
+        f".subckt {model} a b sub\nX0 a b sub sky130_fd_pr__res_high_po\n.ends\n"
+    )
+    dut = tmp_path / "dut.spice"
+    testbench = _write_testbench(tmp_path / "tb.spice", dut)
+    request = str(_write_request(tmp_path / "request.json", testbench))
+    _install_two_call_fake_run_sim(monkeypatch)
+    (tmp_path / "half.spice").write_text(
+        f".subckt HALF a b sub\nX0 a b sub {model}\n.ends\n"
+    )
+    for cell in (model, "HALF"):
+        dut.write_text(
+            '.include "models.spice"\n.include "half.spice"\n'
+            f".subckt RES RA RB\nX1 RA RB 0 {cell}\n.ends\n"
+        )
+        report = run_pex(
+            resistor_layout, [request], "sky130", artifacts_dir=str(tmp_path / cell)
+        )
+        mismatch = report["model_mismatch"]
+        assert report["status"] == "not_checked"
+        assert set(mismatch["reference_only"]) == (
+            {model} if cell == model else {model, "HALF"}
+        )
+        for message in (report["warnings"][0], mismatch["detail"]):
+            assert f"reaches {model}" not in message
+            assert ("--flatten-schematic" in message) == (cell == "HALF")
+            if cell == "HALF":
+                assert _INCLUDED in message
+
+
+def test_text_warning_escapes_control_characters(
+    tmp_path, resistor_layout, monkeypatch, capsys
+):
+    from klayout_tools.cli.pex_text import _print_text
+
+    dut = tmp_path / "dut.spice"
+    model = "model\x07name"
+    dut.write_text(f".subckt RES RA RB\nX1 RA RB {model}\n.ends\n")
+    testbench = _write_testbench(tmp_path / "tb.spice", dut)
+    request = str(_write_request(tmp_path / "request.json", testbench))
+    _install_two_call_fake_run_sim(monkeypatch)
+    report = run_pex(
+        resistor_layout, [request], "sky130", artifacts_dir=str(tmp_path / "art")
+    )
+
+    assert model in report["warnings"][0]
+    _print_text(report)
+    warning = next(
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("warning:")
+    )
+    assert model not in warning
+    assert r"model\x07name" in warning
+
+
+def test_include_only_dut_selects_its_top_from_a_library(tmp_path):
+    model = "nfet_03v3"
+    top = f".subckt TOP d g s b\nX1 d g s b {model}\n.ends\n"
+    (tmp_path / "cells.spice").write_text(
+        f".subckt {model} d g s b\nM1 d g s b inner\n.ends\n"
+        ".subckt spare a b\nD1 a b spare_diode\n.ends\n" + top
+    )
+    ref = tmp_path / "ref.spice"
+    ext = tmp_path / "ext.spice"
+    ref.write_text('.include "cells.spice"\n')
+    ext.write_text(top)
+    assert (
+        _model_mismatch(reference_netlist=str(ref), extracted_netlist=str(ext)) is None
+    )
+
+    ref.write_text('.include "cells.spice"\nR1 a b 1k\n')
+    ext.write_text("R1 a b 1k\n")
+    assert (
+        _model_mismatch(reference_netlist=str(ref), extracted_netlist=str(ext)) is None
+    )
+
+
+def test_multi_top_counts_an_included_second_top(tmp_path):
+    first = ".subckt A d g s b\nM1 d g s b nfet_a\n.ends A\n"
+    second = ".subckt B d g s b\nM2 d g s b nfet_b\n.ends B\n"
+    (tmp_path / "second.spice").write_text(second)
+    ref, ext = tmp_path / "ref.spice", tmp_path / "ext.spice"
+    ref.write_text(first + '.include "second.spice"\n')
+    ext.write_text(first + second)
+    assert (
+        _model_mismatch(
+            reference_netlist=str(ref), extracted_netlist=str(ext), multi_top=True
+        )
+        is None
     )

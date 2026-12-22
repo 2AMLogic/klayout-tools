@@ -70,7 +70,8 @@ from .pex_digital_in_place import (
 from .pex_digital_in_place import validate_declaration as _digital_in_place_decl
 from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
-from .pex_model_mismatch import _model_mismatch, _qualify_model_comparability
+from .pex_model_mismatch import _compare_device_models, _qualify_model_comparability
+from .pex_model_mismatch import _model_mismatch as _model_mismatch
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -2124,15 +2125,15 @@ def run_pex(
     # `--measure-command` mode (issue #2478) and in `--extract-only` mode
     # with a `--reference-netlist` too, where they are reported, not
     # enforced (`status` stays `not_checked`, the exit code stays 4). See
-    # each function's own docstring; `run_pex` states why once.
-    # Issues #9409 and #9422: in multi-top mode every `--top`'s cards are the
-    # extracted side, so no comparison can leave a second top's cards out.
+    # each function's own docstring. Multi-top compares every top's cards.
     netlist_pair = dict(
         reference_netlist=schematic_netlist_path,
         extracted_netlist=extracted_netlist_path,
         extracted_top=None if multi_top else extract_report["top"],
     )
-    model_mismatch = _model_mismatch(**netlist_pair, multi_top=multi_top)
+    model_mismatch, hierarchy_rerun = _compare_device_models(
+        **netlist_pair, multi_top=multi_top, deck=deck_name
+    )
     instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
     device_delta = _device_delta(
         **netlist_pair,
@@ -2463,9 +2464,8 @@ def run_pex(
     # comparison can never be reported as an unconditional pass, while real
     # failures and errors retain precedence over coverage qualification.
     graded = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
-    # Issue #9443: two legs on different model sets cannot report a pass.
     status, model_warnings = _qualify_model_comparability(
-        graded, model_mismatch, schematic_netlist_path, len(delta), multi_top=multi_top
+        graded, model_mismatch, len(delta), hierarchy_rerun
     )
 
     result: dict[str, Any] = {
