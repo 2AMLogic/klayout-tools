@@ -42,6 +42,7 @@ test-build-slot.sh
 test-builder-tracker-marker-skip.sh
 test-cargo-test-daemon-guard.sh
 test-champion-capped-hold-routing.sh
+test-champion-capped-hold-setup.sh
 test-champion-ci-checks-no-checks-signal.sh
 test-champion-ci-workflow-blast.sh
 test-champion-critical-file-check.sh
@@ -50,6 +51,7 @@ test-champion-epic-child-discovery.sh
 test-champion-epic-escalation-evaluations.sh
 test-champion-epic-escalation-respects-human-hold.sh
 test-champion-epic-phase-marker-normalization.sh
+test-champion-epic-umbrella-hash-normalization.sh
 test-champion-epic-verdict-marker-scope.sh
 test-champion-followon-out-of-scope.sh
 test-champion-held-pr-health-pass.sh
@@ -453,3 +455,13 @@ test-ci-result-gate.sh
 # tests plus LOOM_PROMPT_PROFILE=minimal prompt expansion. Hermetic: the
 # `gh pr merge` string is a guard-input fixture, never executed; temp dirs only.
 test-spawn-freehand.sh
+# #17482: verify-install.sh check-links on a 603-file synthetic install under
+# ulimit -n 64, plus UTF-8 Create boundaries and 200-file batches with long
+# paths under a constrained argument limit. Hermetic: temp git repos.
+test-verify-install-check-links-fds.sh
+# #17482: scripts/install/manifest.sh _verify_installed_tree -- exit 6 keeps the
+# dangling-links message; every other checker exit (including 128 and 255)
+# is reported as "Link checker failed (exit N)". Hermetic: a
+# stub checker and stub reporters in temp dirs. Source-tree-only subject, so it
+# SKIPs in an installed copy.
+test-install-verify-tree-links.sh

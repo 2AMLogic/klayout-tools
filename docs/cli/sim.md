@@ -6217,6 +6217,24 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   runs on the provisioned box(es), outside this process, so there is no
   local checkpoint to write against.
 
+  A local `ngspice` checkpoint also records the executable that produced
+  its corners (#10329): the resolved `ngspice` path (`options.ngspice_binary`,
+  `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
+  The fingerprint covers the request, not the engine, so an upgraded,
+  rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
+  recorded corner only when all three are available and match. If a field
+  differs or is unavailable on either run, it reruns every corner. The report
+  shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
+  corner(s) ...`, naming the recorded executable and the resolved one.
+  A different spelling of the resolved path (such as a symlink) triggers
+  a full rerun even when both paths name the same file. If the executable
+  is an unchanged wrapper, switching the engine behind it goes undetected
+  when both engines return the same version banner.
+  A local checkpoint written before #10329 records none of the three, so it
+  is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
+  corner sweeps only: `xyce`, deck lists and off-host resumes are judged by
+  the fingerprint as before.
+
   ```json
   {
     "environment": {
@@ -8537,7 +8555,11 @@ must be an object. Its `min` and `max` fields are each optional and take
 either a number or a supply-relative object such as
 `{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
 `limits`, `min`, or `max`. String and boolean bounds are also invalid
-(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+(use `3e-6` for `"3u"`). A numeric bound must also be finite: the `NaN`,
+`Infinity` and `-Infinity` literals are not standard JSON but the request
+loader accepts them, and a `NaN` bound would grade every value `pass`. They
+are refused like a string bound, as is an integer too large to convert to a
+float. Validation runs before any corner starts, including
 under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
 the measurement, the field and the value.
 
@@ -13708,7 +13730,9 @@ see [`eval.md`](eval.md)'s `gates[].exit_code` row.
 
 Both declarations are **validated up front**, before the first corner is
 dispatched: each must be an object declaring at least one of `min`/`max`,
-each bound must be a number (a JSON boolean is rejected), and `min <= max`.
+each bound must be a finite number (a JSON boolean and the `NaN`, `Infinity`
+and `-Infinity` literals are rejected, as is an integer too large to convert
+to a float), and `min <= max`.
 Unlike `limits` — which is read defensively and silently scores a typo'd key
 as no bound at all (see "`coverage`" below) — a malformed plausibility bound
 fails the whole request with exit `1`. A bound exists specifically to

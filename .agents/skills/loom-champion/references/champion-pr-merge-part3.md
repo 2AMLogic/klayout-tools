@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 3 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 3 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ```bash
 PR_NUMBER=<number>
@@ -596,7 +596,8 @@ It is eligible only when **all** hold, each read live in this pass:
   `.claude/skills/repo/install-metadata.json` `version`; tag `refs/tags/v<X.Y.Z>` in
   `rjwalters/repo`; kept-set files map through `install.sh`'s copy lines
   (`.claude/skills/repo/hooks/X` <- `hooks/repo/X`, `.claude/skills/repo/scripts/X` <-
-  `scripts/repo/X`, `.claude/commands/repo/X` <- `commands/repo/X`). A file the installer
+  `scripts/repo/X`, `.claude/commands/repo/X` <- `commands/repo/X`) and, for the reference
+  guides, the fenced lines after this list (#17467). A file the installer
   renders (a `{{PLACEHOLDER}}` substituted on copy) never byte-matches and holds.
   `.claude/settings.json` has no upstream counterpart, so a bump that changes it holds, which
   keeps the rjwalters/repo#733 guard-wiring PRs held;
@@ -642,5 +643,11 @@ It is eligible only when **all** hold, each read live in this pass:
   head blob SHA equals that counterpart's blob SHA at the tag;
 - the PR head did not move while it was read.
 
-A differing byte, a local-only file, a missing or unparsable tag, or any failed read gives
-`NOT ELIGIBLE` and the kept-set hold applies exactly as before. A non-resync PR never matches.
+The Repo Skills reference guides (#17467) map through the same installer's own lines, which
+name no other `.agents/skills/repo*` destination:
+
+```text
+.claude/skills/repo/SKILL.md       <- skills/repo/SKILL.md
+.claude/skills/repo/references/X   <- skills/repo/references/X
+.agents/skills/repo/references/X   <- skills/repo/references/X
+```
