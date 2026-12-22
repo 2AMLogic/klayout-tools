@@ -59,7 +59,9 @@ _ERC_LINE_RE = re.compile(r"^\s*Error:", re.MULTILINE)
 
 _UNEVALUATED_EXPR_RE = re.compile(rb"\bexpr\s*\(")
 _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
-_SYMBOL_NOT_FOUND_RE = re.compile(r"^l_s_d\(\): Symbol not found: (.+)", re.MULTILINE)
+#: xschem's ``"l_s_d(): Symbol not found: %s\n"``. The name can be empty, so the
+#: group must match nothing: see :func:`_check_no_symbol_lookup_failure`.
+_SYMBOL_NOT_FOUND_RE = re.compile(r"^l_s_d\(\): Symbol not found: (.*)", re.MULTILINE)
 
 
 def _tail(text: str, limit: int = DIAGNOSTICS_TAIL_BYTES) -> dict[str, Any]:
@@ -223,19 +225,38 @@ def _check_no_symbol_lookup_failure(
     the netlist is the one a loaded symbol gives, but with
     ``spice_ignore=short`` it is not, because a symbol that did not load has
     no pins for xschem to short together.
+
+    xschem prints the reference after expanding its ``@`` tokens, and that can
+    leave no name on the line. Measured on xschem 3.4.7: ``@lib/nfet.sym``
+    (even when the instance sets ``lib``), ``@model.sym``, ``@sym`` and a
+    reference that starts with a line break. Such a run fails too. The
+    message gives the first name that any report carries. When no report
+    carries one, it says that xschem printed no name.
     """
-    missing = _SYMBOL_NOT_FOUND_RE.search(stderr)
-    if missing is not None:
-        raise _unresolved_symbol_error(
-            "the schematic has an unresolved symbol: xschem could not load "
-            f"{missing.group(1)!r}, so nothing was written. An instance that "
-            "xschem leaves out of the netlist (spice_ignore) counts too, "
-            "because xschem's report does not say which instances use the "
-            "symbol.",
-            "Fix the symbol path or library, or remove the instance.",
-            rcfile,
-            exported_pdk_env,
+    names = _SYMBOL_NOT_FOUND_RE.findall(stderr)
+    if not names:
+        return
+    named = [name for name in names if name.strip()]
+    if named:
+        report = f"xschem could not load {named[0]!r}, so nothing was written."
+        remedy = "Fix the symbol path or library, or remove the instance."
+    else:
+        report = (
+            "xschem reported a symbol it could not load and printed no name "
+            "for it, so nothing was written. xschem 3.4.7 does that for a "
+            "symbol reference such as '@lib/nfet.sym' or '@model.sym', and "
+            "for one that starts with a line break."
         )
+        remedy = "Fix the symbol reference, or remove the instance."
+    raise _unresolved_symbol_error(
+        f"the schematic has an unresolved symbol: {report} An instance that "
+        "xschem leaves out of the netlist (spice_ignore) counts too, "
+        "because xschem's report does not say which instances use the "
+        "symbol.",
+        remedy,
+        rcfile,
+        exported_pdk_env,
+    )
 
 
 def content_gates(

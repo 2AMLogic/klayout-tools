@@ -37,9 +37,9 @@ exit 10
 MISSING_SYMBOL = "no_such_lib/no_such_device.sym"
 
 
-def _reporting_missing_symbol(stub: str) -> str:
+def _reporting_missing_symbol(stub: str, symbol: str = MISSING_SYMBOL) -> str:
     """Add the stderr line xschem prints for a symbol it cannot load."""
-    line = f"echo 'l_s_d(): Symbol not found: {MISSING_SYMBOL}' >&2"
+    line = f"echo 'l_s_d(): Symbol not found: {symbol}' >&2"
     return stub.replace("exit 10", f"{line}\nexit 10")
 
 
@@ -289,8 +289,13 @@ def test_child_content_gate_preserves_destination(
     }
 
 
+@pytest.mark.parametrize(
+    ("symbol", "expected"),
+    [(MISSING_SYMBOL, MISSING_SYMBOL), ("", "printed no name")],
+    ids=["named", "nameless"],
+)
 def test_symbol_diagnostic_without_marker_preserves_destination(
-    tmp_path, inputs, capsys
+    tmp_path, inputs, capsys, symbol, expected
 ):
     schematic, _ = inputs
     destination = tmp_path / "decks"
@@ -302,7 +307,7 @@ def test_symbol_diagnostic_without_marker_preserves_destination(
         "--output-dir",
         str(destination),
         "--xschem-binary",
-        _write_stub(tmp_path, _reporting_missing_symbol(SPLIT)),
+        _write_stub(tmp_path, _reporting_missing_symbol(SPLIT, symbol)),
         "--format",
         "json",
     ]
@@ -311,7 +316,7 @@ def test_symbol_diagnostic_without_marker_preserves_destination(
     error = json.loads(captured.err)["error"]
     assert captured.out == ""
     assert error["code"] == "unresolved_symbol"
-    assert MISSING_SYMBOL in error["message"]
+    assert expected in error["message"]
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == {
         "a.spice": b"previous"
     }

@@ -13,6 +13,10 @@ from test_netlist import _STUB_PREAMBLE, _write_schematic, _write_stub
 from test_netlist_stock_library import stock_library  # noqa: F401 (pytest fixture)
 
 _MISSING = "no_such_lib/nfet_03v3.sym"
+#: xschem's report up to the symbol name, which can be empty.
+_REPORT = "l_s_d(): Symbol not found: "
+#: What the message says when no report names a symbol.
+_NO_NAME = "printed no name"
 _HEAD = "v {xschem version=3.4.7 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n"
 #: A two-pin device: pins at (0, -30) and (0, 30), like ``devices/res.sym``.
 _TWO_PIN_SYMBOL = (
@@ -32,16 +36,13 @@ def _assert_true_for_an_ignored_instance(message: str) -> None:
     assert "the netlist has an unresolved symbol" not in message
 
 
-@pytest.mark.parametrize("check", [False, True], ids=["generate", "check"])
-def test_cli_rejects_symbol_diagnostic_before_the_stderr_tail(
-    tmp_path, monkeypatch, capsys, check
-):
+def _refusal_message(tmp_path, monkeypatch, capsys, stderr: str, check: bool) -> str:
+    """Run the CLI on a stub xschem that prints ``stderr`` and writes a card
+    with no terminals. Assert that the run is refused and return the message.
+    """
     monkeypatch.setenv("ARGV_LOG", str(tmp_path / "argv.log"))
     monkeypatch.setenv("NETLIST_BODY", "M1 nfet_03v3 L=0.5u W=2u m=3\n.end")
-    monkeypatch.setenv(
-        "STUB_STDERR",
-        f"l_s_d(): Symbol not found: {_MISSING}\n" + "x" * DIAGNOSTICS_TAIL_BYTES,
-    )
+    monkeypatch.setenv("STUB_STDERR", stderr)
     binary = _write_stub(
         tmp_path,
         _STUB_PREAMBLE
@@ -73,13 +74,45 @@ def test_cli_rejects_symbol_diagnostic_before_the_stderr_tail(
     assert main(args) == 1
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "unresolved_symbol"
-    for detail in (_MISSING, f"--rcfile {rc}", "PDK_ROOT=", "PDK="):
+    for detail in (f"--rcfile {rc}", "PDK_ROOT=", "PDK="):
         assert detail in error["message"]
     _assert_true_for_an_ignored_instance(error["message"])
     if check:
         assert output.read_bytes() == b"* committed\n"
     else:
         assert not output.exists()
+    return error["message"]
+
+
+@pytest.mark.parametrize("check", [False, True], ids=["generate", "check"])
+def test_cli_rejects_symbol_diagnostic_before_the_stderr_tail(
+    tmp_path, monkeypatch, capsys, check
+):
+    stderr = f"{_REPORT}{_MISSING}\n" + "x" * DIAGNOSTICS_TAIL_BYTES
+    message = _refusal_message(tmp_path, monkeypatch, capsys, stderr, check)
+    assert f"could not load {_MISSING!r}" in message
+    assert _NO_NAME not in message
+
+
+@pytest.mark.parametrize("name", ["", " "], ids=["empty", "space"])
+@pytest.mark.parametrize("check", [False, True], ids=["generate", "check"])
+def test_cli_rejects_symbol_diagnostic_without_a_name(
+    tmp_path, monkeypatch, capsys, name, check
+):
+    """xschem prints the report three times, here with no symbol name in it."""
+    stderr = f"{_REPORT}{name}\n" * 3
+    message = _refusal_message(tmp_path, monkeypatch, capsys, stderr, check)
+    assert _NO_NAME in message
+    assert f"could not load {name!r}" not in message
+
+
+def test_cli_names_the_symbol_reported_after_a_nameless_one(
+    tmp_path, monkeypatch, capsys
+):
+    stderr = f"{_REPORT}\n{_REPORT}{_MISSING}\n"
+    message = _refusal_message(tmp_path, monkeypatch, capsys, stderr, False)
+    assert f"could not load {_MISSING!r}" in message
+    assert _NO_NAME not in message
 
 
 @pytest.mark.skipif(shutil.which("xschem") is None, reason="xschem not on PATH")
@@ -122,6 +155,44 @@ def test_real_xschem_ignored_instance_still_fails(tmp_path, fmt, check):
         )
     assert exc.value.code == "unresolved_symbol"
     assert _MISSING in str(exc.value)
+    _assert_true_for_an_ignored_instance(str(exc.value))
+    if check:
+        assert output.read_bytes() == b"* committed\n"
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.skipif(shutil.which("xschem") is None, reason="xschem not on PATH")
+@pytest.mark.parametrize(
+    "reference",
+    ["@lib/nfet_03v3.sym", "@model.sym", "@sym", f"\n{_MISSING}"],
+    ids=["token-path", "token-suffix", "token", "line-break"],
+)
+@pytest.mark.parametrize("check", [False, True], ids=["generate", "check"])
+def test_real_xschem_nameless_report_still_fails(tmp_path, reference, check):
+    """xschem reports these references without a symbol name.
+
+    Each gives the card with no terminals. The instance sets ``lib`` and
+    ``model``, and xschem still prints no name for ``@lib/...`` or
+    ``@model.sym``.
+    """
+    schematic = tmp_path / "block.sch"
+    properties = (
+        "name=M1 model=nfet_03v3 lib=no_such_lib L=0.5u W=2u m=3 "
+        'format="@name @pinlist @model L=@L W=@W m=@m"'
+    )
+    schematic.write_text(_HEAD + f"C {{{reference}}} 0 0 0 0 {{{properties}}}\n")
+    rc = tmp_path / "xschemrc"
+    rc.write_text("set XSCHEM_LIBRARY_PATH {}\n")
+    output = tmp_path / "block.spice"
+    if check:
+        output.write_bytes(b"* committed\n")
+    with pytest.raises(NetlistError) as exc:
+        run_netlist(
+            str(schematic), str(output), rcfile=str(rc), block=True, check=check
+        )
+    assert exc.value.code == "unresolved_symbol"
+    assert _NO_NAME in str(exc.value)
     _assert_true_for_an_ignored_instance(str(exc.value))
     if check:
         assert output.read_bytes() == b"* committed\n"

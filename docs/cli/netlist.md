@@ -234,9 +234,10 @@ such as `*  E1 -  no_such_device  IS MISSING !!!!`. If the instance has its own
 stderr for that lookup diagnostic. Either triggers exit `1` with
 `error.code: "unresolved_symbol"` before writing output or comparing a
 committed netlist with `--check`. The message gives the first marked SPICE line
-and its number when present, or the symbol reference from stderr, along with
-the rc file and PDK environment. This check is always active, including on a
-batch runner. The batch client also checks the collected SPICE for the marker.
+and its number when present, or the symbol name from stderr when xschem printed
+one, along with the rc file and PDK environment. This check is always active,
+including on a batch runner. The batch client also checks the collected SPICE
+for the marker.
 For xschem's stock `devices/` symbols, see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
@@ -253,6 +254,24 @@ resistors in series, the middle one ignored:
 | --- | --- |
 | `spice_ignore=true` or `open` | Identical to the netlist with the symbol loaded. |
 | `spice_ignore=short` | Wrong. The outer resistors are no longer connected: a symbol that did not load has no pins to short together. No `IS MISSING` marker is written. |
+
+**The stderr report can carry no symbol name.** xschem prints the reference
+after expanding the `@` tokens in it. That, or a line break at the start of
+the reference, can leave nothing after `Symbol not found:` on the report's
+line. Measured on xschem 3.4.7, with a custom `format` on the instance so that
+no `IS MISSING` marker is written:
+
+| Symbol reference | Name in xschem's report |
+| --- | --- |
+| `@lib/nfet_03v3.sym`, with or without `lib` set on the instance | None. |
+| `@model.sym` with `model` set on the instance, and `@sym` | None. |
+| A reference that starts with a line break | None on that line. The reference follows on the next line. |
+| `no_such_lib/@model` with `model=nfet_03v3` | `no_such_lib/nfet_03v3` |
+
+A run fails on a report without a name as it does on one with a name. The
+message then says that xschem printed no name, and gives `@lib/nfet.sym`,
+`@model.sym` and a leading line break as forms to look for. When xschem names
+one missing symbol and not another, the message gives the first name.
 
 ## `diagnostics` and `--erc`
 
