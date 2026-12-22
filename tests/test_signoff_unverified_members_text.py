@@ -176,6 +176,17 @@ def test_two_stale_members_name_both_labels(tmp_path, capsys):
     ]
 
 
+def test_changed_member_label_escapes_controls_on_one_line(capsys):
+    label = "café\nrun\x1b.json"
+    member = {"citation": label, "input_verified": False}
+    print_unverified_graded_citations(
+        {"citations_graded": [{"input_verified": True}, member]}
+    )
+
+    assert capsys.readouterr().out == _flag(2, 2, r"café\nrun\x1b.json") + "\n"
+    assert member["citation"] == label
+
+
 def test_all_verified_list_renders_as_before(tmp_path, capsys, monkeypatch):
     evidence = [
         str(_sim_member(tmp_path, "sim_a")),
