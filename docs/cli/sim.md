@@ -1787,6 +1787,21 @@ cannot reclaim
   selected for the job. What the run met is still the observed record:
   `lifecycle` and `spot` in `environment.remote`, the launch and status
   fields, and any interruption information describe what happened to it.
+  The two are compared once a job is collected
+  ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a job
+  selected for `"on-demand"` whose status was observed on Spot (`spot: true`
+  or exactly `lifecycle: "spot"`) is reported with one `klt sim: warning:` line
+  and one report-level `diagnostics[]` entry, code `batch_capacity_not_honoured`,
+  `severity: "warning"`, whose `jobs[]` names each affected job (`job_id`;
+  `index`, its position in `fleet[]` or `shards[]`, `null` for a single job;
+  and the observed `lifecycle` and `spot`). It covers corner and deck-list
+  reports, one job or sharded, from a blocking run, `--attach` or a
+  `--resume`d run's newly collected jobs, and never changes `status`, the
+  exit code or `schema_version`. A failed read of `capacity` from `job.json`
+  or a fleet that predates the key can lead to this warning. Spot selections
+  are silent regardless of where they run. An on-demand selection with no
+  Spot observation is also silent. A `commands[]` report has no report-level
+  `diagnostics[]` and emits neither.
 
 Other batch verbs (`klt drc`, `klt lvs`, `klt extract`, `klt netlist`,
 `klt place-and-route`, signoff) ignore `batch.capacity` and stage no
@@ -13785,6 +13800,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_runner_request_feature_unverified` | Report-level warning. The batch image identity is unavailable for verifying the mandatory features listed in `features`. Worker-side enforcement still applies. |
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
+| `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
 | `expr_runner_may_predate` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)): a missing off-host expression value on an older or unidentified runner. `measurements` lists the affected names. |
 | `expr_no_value` | Report-level warning for missing off-host expression values when every identified runner supports expressions. Includes client and worker versions, affected names, and the first matching corner diagnostic for a step or top-level derived measurement. The warning appears in the report’s top-level `diagnostics[]`. Selecting `expr_no_value` in `options.fail_on_diagnostic` leaves corner verdicts unchanged. |
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |

@@ -18,7 +18,9 @@ lazily, inside the functions that use it. Each slice is collected by
 shard is graded against its own worker and the merged report keeps each
 shard's stamp (issue #9399), for a shard this client launched its
 ``capacity_wait`` (issue #9944), and each shard's own thread pin and
-generated init (issue #9908).
+generated init (issue #9908). A slice whose job ran on Spot against its
+on-demand selection is reported once for the merged report, naming every
+such slice (issue #10282).
 
 ``--submit-only`` on a split list is :mod:`sim_decks_split_submit`: the
 same map, launched without the wait, for a fresh client's ``--attach``.
@@ -36,6 +38,7 @@ from typing import Any, cast
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_launch_fields,
     sim_batch_observer,
     sim_batch_plan,
     sim_batch_receipt,
@@ -124,7 +127,8 @@ def merge_reports(
     """Merge units in request order and recount them. Each shard retains its
     worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
     (#9908), thread pin and generated init. Keep the first slice's pool
-    diagnostic and the first reported set of top-level diagnostics."""
+    diagnostic and the first reported set of top-level diagnostics. Append
+    one capacity warning (#10282) naming every on-demand shard that ran on Spot."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -134,9 +138,7 @@ def merge_reports(
     # A shard's job failure is the run's even when no unit of it shows: one
     # killed after all of its decks verified (issue #9412).
     failed_job = any(shard["state"] == "failed" for shard in shards)
-    diagnostics: list[dict[str, Any]] = next(
-        (r["diagnostics"] for r in reports if r.get("diagnostics")), []
-    )
+    diagnostics = sim_batch_launch_fields.merged_diagnostics(reports)
     environment = dict(base.get("environment") or {})
     for field in ("threads_per_worker", "ngspice_init"):
         environment.pop(field, None)
