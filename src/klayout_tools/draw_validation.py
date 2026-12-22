@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any
 
 from ._c_stdout import stream_format
+from .layout_diff_flat import (
+    _BOOLEAN_COORD_MAX,
+    _BOOLEAN_COORD_MIN,
+    _BOOLEAN_SPAN_MAX,
+)
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -52,6 +58,97 @@ def _reject_unknown_keys(
         f" (keys beginning with '{ANNOTATION_KEY_PREFIX}' are reserved for "
         "caller annotations and ignored)"
     )
+
+
+_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+_INT32_RANGE = f"signed 32-bit database-unit range [{_INT32_MIN}, {_INT32_MAX}]"
+_ERASE_RANGE = (
+    f"coordinate range [{_BOOLEAN_COORD_MIN}, {_BOOLEAN_COORD_MAX}] an erase "
+    "window's region boolean supports"
+)
+
+
+def _make_to_dbu(
+    dbu_um: float, low: int, high: int, limit: str
+) -> Callable[[float, str], int]:
+    """Return ``to_dbu(value_um, field)``: microns rounded to a database unit.
+
+    KLayout keeps a coordinate as a signed 32-bit integer: a constructor
+    refuses one outside that range, and ``moved`` wraps it silently. The
+    rounded quotient is therefore bounded to ``[low, high]`` before it reaches
+    either. The quotient is checked for finiteness first, since dividing by a
+    tiny unit overflows to infinity, which ``round`` cannot convert. Either
+    refusal is a :class:`DrawError` naming ``field``.
+    """
+
+    def to_dbu(value_um: float, field: str) -> int:
+        quotient = value_um / dbu_um
+        if math.isfinite(quotient):
+            value = int(round(quotient))
+            if low <= value <= high:
+                return value
+        raise DrawError(
+            f"{field} = {value_um!r} is outside the {limit} at dbu_um {dbu_um!r}"
+        )
+
+    return to_dbu
+
+
+def _require_array_within_int32(geom: Any, array_spec: Any, index: int) -> None:
+    """Refuse an array whose instance offsets or placed geometry leave int32.
+
+    Only the extremes are computed, in Python integers: on each axis the last
+    offset is ``(count - 1) * pitch`` and the placed geometry spans the unit
+    geometry shifted by the first and last offsets. Visiting every instance
+    would be too slow for the counts this refuses.
+    """
+    (pitch_x, pitch_y), (count_x, count_y) = array_spec
+    box = geom.bbox()
+    for axis, low, high, pitch, count in (
+        ("x", box.left, box.right, pitch_x, count_x),
+        ("y", box.bottom, box.top, pitch_y, count_y),
+    ):
+        reach = (count - 1) * pitch
+        first, last = min(0, reach), max(0, reach)
+        for what, value in (
+            ("offset", first),
+            ("offset", last),
+            ("geometry coordinate", low + first),
+            ("geometry coordinate", high + last),
+        ):
+            if not _INT32_MIN <= value <= _INT32_MAX:
+                raise DrawError(
+                    f"shape[{index}].array places an instance {what} of {value} "
+                    f"dbu on the {axis} axis, outside the {_INT32_RANGE}"
+                )
+
+
+def _erase_window_box(
+    window: tuple[tuple[float, float, float, float], Any, int],
+    dbu_um: float,
+    kdb: Any,
+) -> tuple[Any, Any]:
+    """Convert one ``erase_um`` window to ``(Box, layer_or_None)``.
+
+    A window feeds ``each_touching`` and a region boolean, which stall on a
+    box that touches either end of the signed 32-bit range and fail past a
+    span of ``_BOOLEAN_SPAN_MAX``: the bounds :mod:`layout_diff_flat` holds
+    the flattened XOR to, one unit tighter than an ordinary coordinate. The
+    corners are taken in request order, so a refusal names ``rect_um[k]`` as
+    the request wrote it, including for a reversed window.
+    """
+    rect, scope, index = window
+    field = f"erase_um[{index}].rect_um"
+    to_dbu = _make_to_dbu(dbu_um, _BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX, _ERASE_RANGE)
+    x0, y0, x1, y1 = (to_dbu(v, f"{field}[{k}]") for k, v in enumerate(rect))
+    box = kdb.Box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    for axis, span in (("x", box.right - box.left), ("y", box.top - box.bottom)):
+        if span > _BOOLEAN_SPAN_MAX:
+            raise DrawError(
+                f"{field} spans {span} dbu on the {axis} axis, above the "
+                f"{_BOOLEAN_SPAN_MAX} an erase window's region boolean supports"
+            )
+    return box, scope
 
 
 def _gds2_real_encodable(value: float) -> bool:
