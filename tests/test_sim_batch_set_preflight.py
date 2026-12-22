@@ -199,7 +199,8 @@ def test_decks_members_preflight_and_submit_in_a_set(tmp_path, monkeypatch):
     )
 
     assert report["submitted"] == 2
-    assert calls == paths
+    # Both members are in flight at once, so which one starts first is not fixed.
+    assert sorted(calls) == sorted(paths)
 
 
 def test_over_ceiling_deck_member_refused_by_name(tmp_path, monkeypatch):
