@@ -3070,9 +3070,9 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
     script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
 - **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
   later run in the same `DIR` overwrites same-named scripts and metrics while
-  every invocation keeps its own log directory. Use one `DIR` per request
-  when running several at once: two requests whose DEFs share a file name
-  generate the same script names.
+  every invocation keeps its own log directory. Concurrent runs need
+  separate scratch directories. See
+  [Output-directory ownership](#output-directory-ownership).
 - **Containerized `openroad`.** `openroad` reads its script from `DIR` and
   writes its metrics there. The documented wrapper
   (`scripts/install-openroad-docker.sh`) bind-mounts the invocation directory
@@ -3084,7 +3084,6 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
 
 Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
-Additive: no response field and no `schema_version` changes.
 
 ## Retained OpenROAD logs
 
@@ -3217,7 +3216,9 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
   as `fresh`.
 - `--rerun` without `--check` is an error (exit 1).
 - **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
-  `klt sta` run does. `--check` alone touches nothing.
+  `klt sta` run does, and owns that directory for the rerun the same way, so
+  a run already writing there refuses it with `outdir_locked` (exit `1`,
+  never the `drifted` verdict's `3`). `--check` alone touches nothing.
 - **`--rerun --work-dir DIR` (issue #10184)** runs in `DIR` instead and leaves
   the request's directory untouched (see
   [Scratch directory](#scratch-directory---work-dir-issue-10184)). `DIR` is
@@ -3235,12 +3236,46 @@ Both modes emit the shared `--check` / `--rerun` payloads
 `checks[]` or `drift[]`). Additive only: the `sta` report itself, its
 `schema_version` and its verdict fields are unchanged.
 
+## Output-directory ownership
+
+**Output-directory ownership (issue #10330).** `klt sta` owns its scratch
+directory — `.klt/sta/` next to the request, or `DIR` with
+[`--work-dir`](#scratch-directory---work-dir-issue-10184) — for the whole
+run: every session of a `corners[]` request, and `--check <report> --rerun`.
+Ownership is taken before the directory is created. A second run on the same
+directory (including relative and symlink aliases) or on an ancestor or
+descendant fails immediately with error code `outdir_locked`. It exits `1`
+with empty stdout, reports the error on stderr (in the standard error envelope
+with `--format json`), and leaves the scratch directory untouched.
+This also affects requests for different DEFs that previously ran safely in
+parallel in one directory. To run in parallel, give each invocation a separate,
+non-overlapping `--work-dir DIR` (for example, sibling directories). To reuse
+one directory, wait for the first run to finish.
+
+Without that ownership each session executed whichever bytes were on disk
+when it started — the other request's script, or a splice of both — and a
+run could report another request's constraints under `status: "ok"`.
+`outdir_lock_unavailable` (same exit/streams) means locking itself is not
+possible here. A killed or crashed run releases ownership automatically, and
+a leftover owner record never blocks the next run. If `klt sta` is killed with
+`SIGKILL`, its OpenROAD process or container can keep writing to the scratch
+directory after ownership is released. Wait for the engine to exit before
+reusing the directory.
+
+Runs made one after another keep the file names and report paths documented
+above, so `--check --rerun` of a report committed from the default layout
+still reads `match`. A later
+run still overwrites same-named scripts and metrics, so the `sta_*.tcl` on
+disk is the latest run's; a report's `engine_log.script_sha256` records the
+script that run executed. Full policy, library exceptions and platform
+scope: [json-contract.md](../json-contract.md) "Output-directory ownership".
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | The analysis completed (or, with `--check`, the committed report still reproduces). |
-| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
+| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, another run owning the scratch directory (`error.code` `outdir_locked` or `outdir_lock_unavailable`), or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 

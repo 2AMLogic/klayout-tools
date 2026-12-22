@@ -60,6 +60,15 @@ from .pex_delta_rows import (
     _unextracted_delta_rows,
 )
 from .pex_device_delta import _device_delta, require_device_equivalence
+from .pex_digital_in_place import extraction_top as _digital_in_place_top
+from .pex_digital_in_place import (
+    placement_count as _digital_in_place_placement,
+)
+from .pex_digital_in_place import report_block as _digital_in_place_report
+from .pex_digital_in_place import (
+    switching_sources as _digital_in_place_sources,
+)
+from .pex_digital_in_place import validate_declaration as _digital_in_place_decl
 from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
 from .pex_model_mismatch import _model_mismatch
@@ -89,6 +98,11 @@ from .pex_resistance_graph import (
 )
 from .pex_resistance_graph import (
     _resistance_graph_echo as _resistance_graph_echo,
+)
+from .pex_tie_nets import (  # noqa: F401 -- re-exported, see pex_tie_nets
+    _apply_tie_nets,
+    _tie_nets_in_legs,
+    _validate_tie_nets,
 )
 from .sim import SimError, load_request, run_sim
 from .sim_osdi_pin import rebase_osdi_preload
@@ -158,87 +172,6 @@ MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
 #: Override per run with ``measure_timeout_s`` (``klt pex
 #: --measure-timeout-s``).
 MEASURE_COMMAND_TIMEOUT_S = 1800.0
-
-
-def _validate_tie_nets(
-    ties: Sequence[tuple[str, str]], extract_report: Mapping[str, Any]
-) -> None:
-    """Reject a ``--tie-net`` whose extracted half is not one of the
-    extraction's own unbiased nets (issue #4245), naming the valid ones.
-
-    Confining the flag to reported floating bodies stops it rewriting
-    arbitrary nets of the extracted netlist.
-    """
-    valid = sorted(
-        {e["net"] for e in extract_report.get("unbiased_pmos_body_nets") or []}
-    )
-    for extracted, _schematic in ties:
-        if extracted not in valid:
-            listing = (
-                ", ".join(repr(net) for net in valid)
-                if valid
-                else "none -- this extraction reported no unbiased net"
-            )
-            raise PexError(
-                f"--tie-net: {extracted!r} is not an unbiased well/body net of "
-                f"this extraction (valid: {listing}). Anonymous net names are "
-                "synthesized per extraction; read them from "
-                "`body_bias.unbiased_nets` of an untied run.",
-                code="invalid_tie_net",
-            )
-
-
-def _apply_tie_nets(netlist_path: str, ties: Sequence[tuple[str, str]]) -> None:
-    """Merge each tied extracted net into its schematic net, in place, in
-    ``netlist_path`` (issue #4245).
-
-    Only whole whitespace-delimited tokens on device/instance cards are
-    rewritten (never comments, directives or ``name=value`` parameters), and
-    all ties are applied in one pass so a chain such as ``a=b`` / ``b=c``
-    cannot cascade.
-    """
-    mapping = dict(ties)
-    pattern = re.compile(
-        r"(?<!\S)(" + "|".join(re.escape(n) for n in mapping) + r")(?!\S)"
-    )
-    with open(netlist_path, encoding="utf-8", newline="") as handle:
-        lines = handle.read().splitlines(keepends=True)
-    seen: set[str] = set()
-
-    def swap(match: re.Match[str]) -> str:
-        seen.add(match.group(1))
-        return mapping[match.group(1)]
-
-    out = [
-        line if line.lstrip().startswith(("*", ".")) else pattern.sub(swap, line)
-        for line in lines
-    ]
-    missing = [net for net in mapping if net not in seen]
-    if missing:
-        raise PexError(
-            f"--tie-net: {missing[0]!r} does not appear on any device card of "
-            f"the extracted netlist {netlist_path}",
-            code="invalid_tie_net",
-        )
-    with open(netlist_path, "w", encoding="utf-8", newline="") as handle:
-        handle.write("".join(out))
-
-
-def _tie_nets_in_legs(
-    ties: Sequence[tuple[str, str]] | None,
-    extract_report: Mapping[str, Any],
-    extracted_netlist_path: str,
-    device_only_netlist_path: str | None,
-) -> None:
-    """Validate ``ties`` against the extraction, then apply them to every
-    netlist a simulated leg reads (issue #4245). A no-op when ``ties`` is empty.
-    """
-    if not ties:
-        return
-    _validate_tie_nets(ties, extract_report)
-    _apply_tie_nets(extracted_netlist_path, ties)
-    if device_only_netlist_path is not None:
-        _apply_tie_nets(device_only_netlist_path, ties)
 
 
 def _strip_quotes(token: str) -> str:
@@ -1795,6 +1728,8 @@ def run_pex(
     extract_only: bool = False,
     submit_only: bool = False,
     attach: str | None = None,
+    digital_in_place_cell: str | None = None,
+    digital_switch_sources: Sequence[str] | None = None,
     submit_request: Mapping[str, Any] | None = None,
     runset: pex_runset.PexRunset | None = None,
     _ownership: contextlib.ExitStack | None = None,
@@ -1864,7 +1799,13 @@ def run_pex(
     ``extraction``, ``body_bias`` and ``provenance`` describe the extraction;
     ``device_only_leg`` adds a parasitic-free third leg and
     ``flatten_schematic`` runs the schematic leg on a flattened DUT, the guide
-    documenting the fields each adds. The remaining fields are diagnostics,
+    documenting the fields each adds; ``digital_in_place`` (issue #10244) is
+    ``null`` unless ``digital_in_place_cell``/``digital_switch_sources``
+    declare a placed, switching digital block under the single ``top``, in
+    which case its placement and every testbench's switching cards are
+    checked before anything simulates
+    (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are
+    diagnostics,
     reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch``
     and ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
     measurement-command and extraction-only mode (neither reuses the testbench
@@ -1928,11 +1869,22 @@ def run_pex(
     )
     multi_top = len(tops) > 1
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
+    # Issue #10244: a `--digital-in-place` declaration that cannot carry the
+    # coupled run is refused here, before any I/O, like the multi-top and
+    # resistance refusals above it.
+    digital_in_place = _digital_in_place_decl(
+        digital_in_place_cell,
+        digital_switch_sources,
+        multi_top=multi_top,
+        measure_command=command,
+        extract_only=extract_only,
+    )
     pex_runset.refuse_unsupported(
         runset,
         device_only_leg=device_only_leg,
         tie_nets=tie_nets,
         resistance_network=resistance_network,
+        digital_in_place=digital_in_place is not None,
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1948,6 +1900,26 @@ def run_pex(
     requests, probe_names, net_maps = _load_testbench_requests(
         testbench_paths, timeout_s
     )
+    # Issue #10244: the declared digital cell must be placed under the top
+    # this run extracts -- read off the layout before the extraction pays for
+    # it, so an unplaced cell never reaches a simulation leg.
+    digital_in_place_count = _digital_in_place_placement(
+        layout_path, tops[0] if tops else None, digital_in_place
+    )
+
+    # A declared run checks its switching cards before extraction. Other runs
+    # resolve their bench bodies after extraction, preserving error precedence.
+    prechecked_bodies = {}
+    digital_in_place_cards = None
+    if digital_in_place is not None:
+        prechecked_bodies = {
+            path: _resolve_testbench_body(path, request)
+            for path, request in zip(testbench_paths, requests, strict=True)
+        }
+        digital_in_place_cards = _digital_in_place_sources(
+            digital_in_place,
+            [(path, prechecked_bodies[path][0]) for path in testbench_paths],
+        )
 
     # Issue #7818: the 27 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
@@ -2055,9 +2027,9 @@ def run_pex(
         label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
         labels.append(label)
 
-        schematic_body_path, dut_path = _resolve_testbench_body(
-            testbench_path, requests[index]
-        )
+        schematic_body_path, dut_path = prechecked_bodies.get(
+            testbench_path
+        ) or _resolve_testbench_body(testbench_path, requests[index])
         dut_paths.append(dut_path)
         input_identity.append(
             {
@@ -2068,6 +2040,7 @@ def run_pex(
             }
         )
     _require_single_dut(dut_paths)
+
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
         label: identity["request_sha256"]
@@ -2159,6 +2132,7 @@ def run_pex(
         device_equivalence=equivalence,
     )
 
+    device_only_benches = 0
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
     # Compare the two selected headers once for every testbench. Older
@@ -2351,6 +2325,7 @@ def run_pex(
             net_map=net_maps[index],
         )
 
+        device_only_benches += device_only_report is not None
         if legs.submitting:
             # Issue #4619: submitted, not run -- nothing to grade yet.
             continue
@@ -2505,7 +2480,8 @@ def run_pex(
             resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
             resistance_graph_caps=resistance_graph_caps,
             pin_controls=pex_runset.pin_control_fields(options),
-        ),
+        )
+        | _digital_in_place_top(digital_in_place, extract_report["top"]),
         # Additive field (issue #5494): `None` on a zero/one-`--top` run;
         # otherwise one block per `--top`, where per-top attribution lives.
         # See `pex_multi_top._tops_block`; its per-top `netlist` is an output.
@@ -2527,6 +2503,17 @@ def run_pex(
         # `_body_bias_report` for why an item-7 citation needs this in the
         # artifact it cites, and why this command does not grade on it.
         "body_bias": _body_bias_report(extract_report, tie_nets),
+        # #10244: disclose the checked cards, simulation legs and boundary paths.
+        "digital_in_place": _digital_in_place_report(
+            digital_in_place,
+            top=extract_report["top"],
+            instance_count=digital_in_place_count,
+            cards=digital_in_place_cards,
+            status=status,
+            device_only_leg=device_only_leg,
+            device_only_complete=device_only_benches == len(testbench_paths),
+            parasitics=extract_report.get("parasitics") or {},
+        ),
         # Additive field (issue #2478): how this run's two legs were
         # measured, always present so a reader of a committed record never
         # has to infer it from the presence/absence of `testbenches[]`.
