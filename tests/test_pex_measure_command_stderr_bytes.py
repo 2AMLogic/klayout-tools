@@ -18,7 +18,11 @@ from contextlib import ExitStack, redirect_stderr
 
 import pytest
 
-from klayout_tools import pex_measure_command, pex_measure_stderr
+from klayout_tools import (
+    _broken_pipe,
+    pex_measure_command,
+    pex_measure_stderr,
+)
 from klayout_tools.cli import main
 from klayout_tools.pex_measure_command import STDERR_LOG_NAME, run_measure_command
 from test_pex import (
@@ -167,6 +171,34 @@ def _read_until(stream, marker: bytes, seen: bytearray) -> None:
         seen.extend(chunk)
 
 
+def _exit_after_stderr_reader_leaves(argv: list[str], stdout) -> int:
+    """Run klt until its stderr says the schematic side is ready, close that
+    reader, release the harness waiting on stdin and return the exit status.
+
+    ``stdout`` stays the caller's to close: klt writes its report to it."""
+    proc = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.PIPE
+    )
+    try:
+        seen = bytearray()
+        reader = threading.Thread(
+            target=_read_until,
+            args=(proc.stderr, b"[schematic] ready\n", seen),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(timeout=300)
+        assert b"[schematic] ready\n" in seen, bytes(seen)
+        proc.stderr.close()  # whoever read klt's stderr has gone away
+        proc.stdin.write(b"go\n")
+        proc.stdin.close()
+        return proc.wait(timeout=300)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=60)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
 def test_closed_stderr_reader_keeps_exit_zero_and_the_full_log(
     tmp_path, resistor_layout
@@ -181,28 +213,9 @@ def test_closed_stderr_reader_keeps_exit_zero_and_the_full_log(
     ]
     stdout_path = tmp_path / "stdout.json"
     with stdout_path.open("wb") as stdout:
-        proc = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.PIPE
-        )
-    try:
-        seen = bytearray()
-        reader = threading.Thread(
-            target=_read_until,
-            args=(proc.stderr, b"[schematic] ready\n", seen),
-            daemon=True,
-        )
-        reader.start()
-        reader.join(timeout=300)
-        assert b"[schematic] ready\n" in seen, bytes(seen)
-        proc.stderr.close()  # whoever read klt's stderr has gone away
-        proc.stdin.write(b"go\n")
-        proc.stdin.close()
-        assert proc.wait(timeout=300) == 0
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=60)
+        exit_code = _exit_after_stderr_reader_leaves(argv, stdout)
 
+    assert exit_code == 0
     assert json.loads(stdout_path.read_text())["status"] == "pass"
     log = tmp_path / "art" / "measure" / "schematic" / STDERR_LOG_NAME
     assert log.read_bytes() == b"ready\n" + b"".join(
@@ -445,7 +458,7 @@ def test_broken_pipe_points_the_sink_at_the_null_device(monkeypatch):
 
 
 def test_silence_ignores_a_stream_without_a_descriptor():
-    pex_measure_stderr._silence(io.StringIO())
+    _broken_pipe.silence(io.StringIO())
 
 
 def test_unwritable_log_is_reported_and_draining_continues(tmp_path, monkeypatch):

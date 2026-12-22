@@ -3694,7 +3694,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
 Under `--format json`, errors are also JSON — not a plain-text line — written
 to **stderr**, with **stdout left empty**. This means a caller never needs to
 inspect stdout content to tell success from failure under `--format json`;
-the exit code alone is authoritative.
+the exit code alone is authoritative. If the stderr reader closes before the
+error envelope is delivered, the command keeps its exit code. An argparse
+usage error still exits `2`, and a PEX report with errored rows still reaches stdout
+and exits `4` if its stderr summary cannot be delivered (issue #10317).
+For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
+reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
