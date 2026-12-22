@@ -1,4 +1,4 @@
-"""sky130 ``capm.8`` and poly-resistor ``rpm.3`` / ``rpm.7`` rules (issue #10367).
+"""sky130 poly-resistor ``rpm.3`` / ``rpm.7`` rules (issue #10367).
 
 Kept out of :mod:`.sky130` (per-file size ratchet); that module applies
 :func:`apply` to ``DECK`` with a single line. The provenance builder is
@@ -7,11 +7,10 @@ passed in, so this module never imports :mod:`.sky130` back. It is listed in
 :mod:`.sky130_offgrid` for that contract).
 
 Source: open-pdks ``f6eeac7d`` (the deck's own pin), the installed
-``sky130A/libs.tech/klayout/drc/sky130A.lydrc`` -- ``capm.8`` on line 427,
-``rpm.3`` on 309 and ``rpm.7`` on 313, all three inside the deck's ``FEOL``
-block, which ships ``false``, and none of them in ``sky130A_mr.drc``.
+``sky130A/libs.tech/klayout/drc/sky130A.lydrc`` lines 309 and 313. Both rules
+are in the legacy deck's disabled ``FEOL`` block.
 
-Three further ids from the same report stay in ``UNMODELED_RULES``, each for
+The following three legacy FEOL checks stay in ``UNMODELED_RULES``, each for
 a capability this engine lacks. Measured 2026-12-22 against the pinned
 ``sky130A.lydrc`` with KLayout 0.30.12:
 
@@ -22,7 +21,7 @@ a capability this engine lacks. Measured 2026-12-22 against the pinned
   The expression also reports nothing on its textbook violation: the clipped
   fragment's edges coincide with its parent poly's, and KLayout's default
   edge shielding suppresses every pair (``tests/
-  test_drc_sky130_resistor_capm_rules.py`` pins it).
+  test_drc_sky130_resistor_rules.py`` pins it).
 - ``licon.1b/c``: the legacy predicate keeps a resistor licon that has an
   edge of exactly 0.19um or 2.0um; the DRM asks 0.19um by 2.0um. Either form
   needs a whole-polygon selection by the polygon's own edge lengths, and the
@@ -42,33 +41,7 @@ from collections.abc import Callable
 
 from . import DerivedLayer, DrcRule, RuleProvenance
 
-CAPM, VIA = (89, 44), (68, 44)
 RPM, POLY, POLY_RS, PSDM = (86, 20), (66, 20), (66, 13), (94, 20)
-
-
-def capm_via_rule(provenance: Callable[[str, str], RuleProvenance]) -> DrcRule:
-    """``capm.separation.via.1``: capm keeps 0.14um from via (68/44)."""
-    return DrcRule(
-        id="capm.separation.via.1",
-        description="minimum capm (met3 MiM-cap top plate) separation from via",
-        layer=CAPM,  # capm.drawing
-        other_layer=VIA,  # via.drawing (met1-met2)
-        check="separation",
-        threshold_dbu=140,  # 0.14 um
-        # sky130.lydrc rule "capm.8":
-        #   capm.separation(via, 0.14, euclidian).polygons.without_area(0)
-        # -> "capm.8 : min. capm spacing to via : 0.14um"
-        # The via is 68/44 (met1-met2), below the met3 the plate sits on; capm.5
-        # (transcribed as capm.separation.via3.1) is the via3 that lands the
-        # plate. A separation check pairs facing edges only, so a via the
-        # plate covers is not reported, here or by the source rule (the DRM
-        # words the rule "no overlap"). Not transcribed literally; the
-        # difference is strict: the source's ``polygons.without_area(0)``
-        # drops the zero-area pair of a via abutting the plate, which this
-        # deck reports.
-        scope="capm",  # sky130.lydrc "capm.*" rule-id family (#566)
-        provenance=provenance("sky130/klayout/sky130.lydrc", "capm.8"),
-    )
 
 
 def rpm_poly_rule(provenance: Callable[[str, str], RuleProvenance]) -> DrcRule:
@@ -147,9 +120,6 @@ def rpm_enclosure_rule(provenance: Callable[[str, str], RuleProvenance]) -> DrcR
 def apply(
     deck: list[DrcRule], provenance: Callable[[str, str], RuleProvenance]
 ) -> None:
-    """Insert ``capm.separation.via.1`` after ``capm.separation.via3.1`` and
-    the two rpm rules after ``rpm.width.1``."""
-    at = next(i for i, r in enumerate(deck) if r.id == "capm.separation.via3.1")
-    deck.insert(at + 1, capm_via_rule(provenance))
+    """Insert the resistor rules after the rpm width check."""
     at = next(i for i, r in enumerate(deck) if r.id == "rpm.width.1")
     deck[at + 1 : at + 1] = [rpm_poly_rule(provenance), rpm_enclosure_rule(provenance)]

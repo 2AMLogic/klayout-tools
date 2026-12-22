@@ -48,6 +48,7 @@ pytestmark = pytest.mark.usefixtures("pdk_isolation")
                 "capm.5 (sky130A.lydrc)",
                 "capm.6",
                 "capm.7",
+                "capm.8",
             },
         ),
         (

@@ -135,6 +135,7 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "capm.5 (sky130A.lydrc)",
         "capm.6",
         "capm.7",
+        "capm.8",
         "ct.1",
         "ct.3",
         "ct.3_a",

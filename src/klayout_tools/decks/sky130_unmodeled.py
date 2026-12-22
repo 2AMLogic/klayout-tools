@@ -84,7 +84,10 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     #   copper-flow-only slotting (m*.11, m4.15), cell-restricted m1.4a/_a,
     #   floating-metal m*.x, via-without-metal m*.via*/m*.*_a/_b, large-metal
     #   m3.3cd, and mf/nsm/pwres/rfdiode/rpm width/spacing/enclosure checks.
-    # - capm.8, rpm.3 and rpm.7 are transcribed (decks/sky130_resistor_capm.py,
+    # - capm.8: the legacy lydrc checks via1 below a met2 plate. For the met3
+    #   stack, Magic checks via2 spacing and forbids overlap, including a cut
+    #   fully under capm. A facing-edge separation alone misses that case.
+    # - rpm.3 and rpm.7 are transcribed (decks/sky130_resistor.py,
     #   issue #10367); poly.9, licon.1b/c and hvnwell.8 stay here for the
     #   operand, edge-length and net capabilities that module records.
     "MR_li.WID.4",
@@ -111,6 +114,7 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "ct.3_b",
     "capm.6",
     "capm.7",
+    "capm.8",
     "ct.1",
     "ct.4",
     "ct.irdrop.1",

@@ -266,7 +266,6 @@
     "rules_skipped": [
       "areaid_re.ongrid.1",
       "capm.enclosing.via3.1",
-      "capm.separation.via.1",
       "capm.separation.via3.1",
       "capm.space.1",
       "capm.width.1",
@@ -445,6 +444,7 @@
       "capm.5 (sky130A.lydrc)",
       "capm.6",
       "capm.7",
+      "capm.8",
       "ct.1",
       "ct.3",
       "ct.3_a",
@@ -824,10 +824,6 @@
       },
       {
         "id": "capm.enclosing.via3.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "capm.separation.via.1",
         "reason": "no_applicable_geometry"
       },
       {

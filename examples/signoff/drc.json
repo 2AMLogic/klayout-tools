@@ -90,7 +90,6 @@
     "rules_skipped": [
       "areaid_re.ongrid.1",
       "capm.enclosing.via3.1",
-      "capm.separation.via.1",
       "capm.separation.via3.1",
       "capm.space.1",
       "capm.width.1",
@@ -275,6 +274,7 @@
       "capm.5 (sky130A.lydrc)",
       "capm.6",
       "capm.7",
+      "capm.8",
       "ct.1",
       "ct.3",
       "ct.3_a",
@@ -648,10 +648,6 @@
       },
       {
         "id": "capm.enclosing.via3.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "capm.separation.via.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1207,7 +1203,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:34ee242497d844e555b9b935d23f3f48c9fdbad28c5eed2c1028162494f35fc9",
+      "content_hash": "sha256:e6734effec1c67dd28d595b7b851de78d49a54674a590aa65d536d96cb2a6ada",
       "released": null
     },
     "input": {

@@ -371,14 +371,14 @@ from .sky130_offgrid import (  # noqa: F401
     OFFGRID_UNCHECKED_LAYERS,
     offgrid_rules,
 )
-from .sky130_resistor_capm import apply as apply_resistor_capm_rules
+from .sky130_resistor import apply as apply_resistor_rules
 from .sky130_tap import apply as apply_well_tap_rule
 from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
 DRC_RULE_SOURCES = (
     "sky130_cuts",
     "sky130_offgrid",
-    "sky130_resistor_capm",
+    "sky130_resistor",
     "sky130_unmodeled",
     "sky130_tap",
 )
@@ -1562,8 +1562,7 @@ DECK: list[DrcRule] = [
         threshold_dbu=140,  # 0.14 um
         # sky130A_mr.drc rule "capm.5": capm.separation(via3, 0.14, euclidian)
         # -> "capm.5 : min. capm spacing to via3 : 0.14um"
-        # (a plain two-layer check, transcribed exactly. capm.8, the via-level
-        # sibling, is `capm.separation.via.1` in `sky130_resistor_capm`, #10367.)
+        # The distinct via2-under-met3 check (capm.8) remains unmodeled.
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
     ),
     # capm2 (met4 MiM-cap top plate, official rule-id prefix "cap2m") rule
@@ -1719,7 +1718,7 @@ DECK: list[DrcRule] = [
 # The OFFGRID group lives in `sky130_offgrid` (pure move, size ceiling; #2642).
 DECK += offgrid_rules(_sky130_provenance)
 apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
-apply_resistor_capm_rules(DECK, _sky130_provenance)  # capm.8, rpm.3/.7, issue #10367
+apply_resistor_rules(DECK, _sky130_provenance)  # rpm.3/.7, issue #10367
 
 
 # (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map, used

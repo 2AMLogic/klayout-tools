@@ -1,11 +1,4 @@
-"""sky130 ``capm.8`` and poly-resistor ``rpm.3`` / ``rpm.7`` deck rules (issue #10367).
-
-The three rules sat under NOT ENFORCED with no open issue asking for them.
-``capm.8`` and ``rpm.7`` are plain two-layer separations; ``rpm.3`` is
-transcribed with the resistor operand derived on the checked side. The other
-three ids of the same report -- ``poly.9``, ``licon.1b/c`` and ``hvnwell.8``
--- stay disclosed, and the tests at the end pin why.
-"""
+"""Curated sky130 poly-resistor rules and disclosures (issue #10367)."""
 
 from __future__ import annotations
 
@@ -20,11 +13,9 @@ from klayout_tools.gen import generate
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
-CAPM, VIA = (89, 44), (68, 44)
 RPM, URPM = (86, 20), (79, 20)
 POLY, POLY_RS, PSDM = (66, 20), (66, 13), (94, 20)
 
-CAPM_VIA_RULE = "capm.separation.via.1"
 RPM_POLY_RULE = "rpm.separation.poly.1"
 RPM_ENCLOSURE_RULE = "poly_rs.enclosed.rpm.1"
 
@@ -45,51 +36,6 @@ def _count(path, rule):
     report = run_drc(path, "sky130")
     assert rule in report["coverage"]["checked"], report["coverage"]
     return report["rule_counts"].get(rule, 0)
-
-
-# capm.8: capm.separation(via, 0.14, euclidian) -- the met1/met2 via, not the
-# via3 that lands the met3 MiM plate (that is capm.5, capm.separation.via3.1).
-def _capm_via(gap_dbu, via=None):
-    """A 3um capm plate at the origin and a 0.2um via ``gap_dbu`` right of it."""
-    return [
-        (CAPM, kdb.Box(0, 0, 3000, 3000)),
-        (VIA, via or kdb.Box(3000 + gap_dbu, 1400, 3200 + gap_dbu, 1600)),
-    ]
-
-
-@pytest.mark.parametrize(("gap_dbu", "expected"), [(135, 1), (140, 0)])
-def test_capm_must_keep_014um_from_via(tmp_path, gap_dbu, expected):
-    assert (
-        _count(_write(tmp_path, f"capm_{gap_dbu}", _capm_via(gap_dbu)), CAPM_VIA_RULE)
-        == expected
-    )
-
-
-def test_via_under_a_capm_plate_is_not_a_separation_finding(tmp_path):
-    """A separation check measures facing edges, so a via the plate covers is
-    not reported -- by this deck or by the source rule, although the DRM
-    words capm.8 as "no overlap"."""
-    boxes = _capm_via(0, via=kdb.Box(1400, 1400, 1600, 1600))
-
-    assert _count(_write(tmp_path, "capm_covered", boxes), CAPM_VIA_RULE) == 0
-
-
-def test_via_abutting_capm_is_reported_though_the_source_drops_it(tmp_path):
-    """The one strict difference from capm.8: the source's
-    ``polygons.without_area(0)`` drops the zero-area pair of a via touching
-    the plate; this deck reports it."""
-    assert _count(_write(tmp_path, "capm_touch", _capm_via(0)), CAPM_VIA_RULE) == 1
-
-
-def test_capm_via_rule_cites_capm_8():
-    (rule,) = [r for r in get_deck("sky130") if r.id == CAPM_VIA_RULE]
-
-    assert rule.check == "separation" and rule.threshold_dbu == 140
-    assert rule.layer == CAPM and rule.other_layer == VIA
-    assert rule.derived_layer is None
-    assert rule.scope == "capm"
-    assert rule.provenance.rule_id == "capm.8"
-    assert rule.provenance.source_path == "sky130/klayout/sky130.lydrc"
 
 
 # rpm.7: rpm.separation(poly, 0.2, euclidian).
@@ -313,15 +259,18 @@ def test_generated_precision_resistor_meets_rpm_3_and_rpm_7(tmp_path, pdk_root, 
     assert report["rule_counts"].get(RPM_POLY_RULE, 0) == 0, report["rule_counts"]
 
 
-@pytest.mark.parametrize("rule_id", ["capm.8", "rpm.3", "rpm.7"])
+@pytest.mark.parametrize("rule_id", ["rpm.3", "rpm.7"])
 def test_transcribed_rules_leave_the_unmodeled_list(rule_id):
     assert rule_id not in get_unmodeled_rules("sky130")
     assert rule_id in {r.provenance.rule_id for r in get_deck("sky130") if r.provenance}
 
 
-@pytest.mark.parametrize("rule_id", ["poly.9", "licon.1b/c", "hvnwell.8"])
-def test_compound_rules_stay_disclosed(rule_id):
+@pytest.mark.parametrize("rule_id", ["capm.8", "poly.9", "licon.1b/c", "hvnwell.8"])
+def test_unmodeled_rules_stay_disclosed(rule_id):
     assert rule_id in get_unmodeled_rules("sky130")
+    assert all(
+        r.provenance.rule_id != rule_id for r in get_deck("sky130") if r.provenance
+    )
 
 
 # Why poly.9 and hvnwell.8 are not transcribed with the engine's own
