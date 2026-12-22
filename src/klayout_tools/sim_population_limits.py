@@ -6,7 +6,7 @@ import math
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_number
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 
 
 def validate_k_sigma(value: Any, field: str) -> float:
@@ -16,8 +16,10 @@ def validate_k_sigma(value: Any, field: str) -> float:
     ``request.measurements[].k_sigma`` (the per-measurement override) so both
     reject the same shapes with the same message style. Zero is allowed --
     ``k=0`` degenerates the limit window to the mean itself, a legitimate
-    "is the *typical* part inside the window?" question.
+    "is the *typical* part inside the window?" question. A non-finite
+    multiple is not (issue #10405): ``nan < 0`` is false, so it used to pass.
     """
+    refuse_non_finite(value, field)
     if not is_number(value):
         raise SimError(f"{field} must be a non-negative number (got {value!r})")
     if value < 0:

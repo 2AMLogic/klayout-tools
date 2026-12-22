@@ -40,7 +40,7 @@ from .sim_corner_point import (
 )
 from .sim_corner_variants import _parse_variants
 from .sim_echo_messages import zipped_length_message
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 
 
 def _corner_points_to_wire(points: list[CornerPoint]) -> list[dict[str, Any]]:
@@ -210,6 +210,21 @@ def _refuse_duplicate_corner_id(
     )
 
 
+def _refuse_non_finite_axis(values: Any, field: str) -> None:
+    """Refuse a non-finite entry of one crossed numeric axis, naming its
+    index (issue #10405).
+
+    ``corners.supply_v`` and ``corners.temperature_c`` reach the deck and the
+    report as declared, and the ``json`` loader accepts ``NaN``/``Infinity``
+    bare: the corner ran (or errored) and the report echoed a token a strict
+    parser rejects. Only the finite rule is added here -- any other entry is
+    left exactly as it was handled before.
+    """
+    if isinstance(values, list):
+        for index, value in enumerate(values):
+            refuse_non_finite(value, f"{field}[{index}]")
+
+
 def expand_corners(
     corners_spec: dict[str, Any], exclude_spec: list[dict[str, Any]]
 ) -> list[CornerPoint]:
@@ -254,6 +269,8 @@ def expand_corners(
         if len(lengths) != 1:
             raise SimError(zipped_length_message("corners.supply_v", supply_spec))
         (count,) = lengths
+        for rail, values in supply_spec.items():
+            _refuse_non_finite_axis(values, f"corners.supply_v.{rail}")
         supply_points = [
             {key: values[i] for key, values in supply_spec.items()}
             for i in range(count)
@@ -265,6 +282,7 @@ def expand_corners(
         corners_spec, supply_spec, SimError
     )
     temperatures: list[float] = corners_spec.get("temperature_c") or [27]
+    _refuse_non_finite_axis(temperatures, "corners.temperature_c")
 
     variants = _parse_variants(corners_spec.get("variants"))
 

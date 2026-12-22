@@ -6,6 +6,9 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+from typing import Any
+
+from ._jsonnum import is_finite_number, is_number
 
 
 class SimError(Exception):
@@ -48,6 +51,41 @@ def request_options(request: dict) -> dict:
         kind = type(options).__name__
         raise SimError(f"request.options must be an object (got {kind})")
     return options
+
+
+def refuse_non_finite(value: Any, field: str) -> None:
+    """Raise :class:`SimError` naming ``field`` when ``value`` is a number
+    that is not finite (issue #10405).
+
+    Python's ``json`` loader takes the ``NaN``, ``Infinity`` and ``-Infinity``
+    literals bare, and they pass :func:`~klayout_tools._jsonnum.is_number`.
+    Every comparison against ``nan`` is false, so a range rule written as
+    ``value <= 0`` let it through; the report then echoed the bare token,
+    which a strict JSON parser rejects, and a ``nan`` timeout left as an
+    uncaught ``ValueError``. An integer too large for a ``float`` is refused
+    with them, since it would otherwise escape later as an ``OverflowError``.
+
+    Any other value passes, a non-number included: type and range stay each
+    field's own rule, with that rule's own wording.
+    """
+    if is_number(value) and not is_finite_number(value):
+        raise SimError(f"{field} must be finite (got {value!r})")
+
+
+def positive_seconds(value: Any, field: str, default: float | None = None) -> float:
+    """``value`` as a positive, finite number of seconds; ``default`` (when
+    one is given) for a ``None`` ``value``.
+
+    The one rule behind ``options.wall_clock_budget_s`` and the deck-list and
+    command-list timeouts, which each carried a copy of it that a ``nan`` or
+    ``inf`` passed (:func:`refuse_non_finite`).
+    """
+    if value is None and default is not None:
+        return float(default)
+    refuse_non_finite(value, field)
+    if not is_number(value) or value <= 0:
+        raise SimError(f"{field} must be a positive number of seconds")
+    return float(value)
 
 
 def ensure_outdir(outdir: str) -> None:
