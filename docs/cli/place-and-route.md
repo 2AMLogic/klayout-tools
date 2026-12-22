@@ -198,14 +198,56 @@ wrapper mounts `$PWD`, `$PDK_ROOT`, `$TMPDIR` (plus `/tmp` itself whenever
 `$TMPDIR` is set to something else — issue #5878) **and the klt cache root**,
 so every input the request references (netlist, macro LEF,
 `--abstract-cell-lef`, and the merged `.lib` a list-form `liberty` descriptor
-produces) must live under one of those. When the unreadable path is outside
-the invocation directory, the hint names that path and says to run
-`klt place-and-route` from a common ancestor of the request and its inputs —
+produces) must live under one of those — or, for the wrapper the installer
+writes since issue #10205, be among the input files `klt` hands it (next paragraph).
+When the unreadable path is outside the invocation directory, the hint names
+that path and says to run `klt place-and-route` from a common ancestor of the
+request and its inputs —
 except when the path is under the klt cache root, where that advice is
 unachievable; the hint then names the cache root and the fixes below.
 [`scripts/install-openroad-docker.sh`](../../scripts/install-openroad-docker.sh)'s
 wrapper (below) already automates this fallback; only the bare snippet
 above needs it spelled out manually.
+
+**Request-supplied inputs outside `$PWD` are mounted by the installer's
+wrapper (issue #10205).** The rule above also covers a file the request
+itself names. `klt place-and-route` resolves `macros[].lef` and
+`macros[].lib` relative to the request file and writes their absolute paths
+into the Tcl, so with `cd work/route && klt place-and-route request.json` a
+macro LEF in `../views/` was readable by `klt` and absent from the
+container, and the first stage failed with `[ERROR ORD-0001] <path> does not
+exist.` — true inside the container, false on the host. The wrapper
+[`scripts/install-openroad-docker.sh`](../../scripts/install-openroad-docker.sh)
+writes now mounts each uncovered input **file** read-only at its absolute
+path. For example, `../views/blk.lef` adds a bind for `blk.lef` when run
+from `work/route`. From `work`, the file is already under the read-write
+`$PWD` mount. An input directly in `$HOME` or a system directory adds only
+that file. If a file or one of its ancestor directories is a symlink, the
+wrapper can bind the file at each uncovered path along the link chain.
+
+`klt` lists the files named by the generated Tcl's `read_lef`, `read_liberty`,
+`read_verilog`, `read_def` and `read_spef` commands. This includes the
+selected corner's macro Liberty and the scalar or per-corner `klt sta` SPEF.
+The wrapper reads these paths from `KLT_OPENROAD_INPUT_FILES`, one absolute
+path per line, with literal `%` encoded as `%25` and newlines as `%0A`.
+Direct wrapper callers can use the same format. Rename an uncovered file
+whose path contains a CRLF pair before using it with Docker. Files under a fixed mount
+retain its access mode. The wrapper skips missing files and directories.
+Native OpenROAD reads the same Tcl paths directly. The DEF→GDS merge reads
+`macros[].gds` on the host, and `read_db` uses the writable output directory.
+Outputs — the stage
+scripts, checkpoints, metrics, DEF and GDS under `.klt/place-and-route/`
+or `outputs.dir` — are still written by the container and must stay under
+`$PWD` or `$TMPDIR`.
+
+**Workaround for a launcher generated before that change.** It ignores
+`KLT_OPENROAD_INPUT_FILES`, so run `klt place-and-route` from a common
+ancestor of the request and its inputs — `cd work && klt place-and-route
+route/request.json` brings the sibling files under `$PWD` — or regenerate
+the wrapper with `scripts/install-openroad-docker.sh`. Files under another
+mounted root (`$PDK_ROOT`, `$TMPDIR`, `/tmp`, the klt cache root) were
+already visible from any directory. The bare wrapper snippet above does not
+read the variable either.
 
 **The klt cache root must be mounted (issue #5626).** When a descriptor's
 `liberty` entry is a *list* of `.lib` files (see [`pdk.md`](pdk.md) § "4.
@@ -6032,7 +6074,7 @@ Each entry contains:
 | `script_path`, `metrics_path` | Normalized locations of the invoked script and requested metrics output; these files can be replaced by a later run. |
 | `directory`, `stdout_path`, `stderr_path`, `metadata_path` | Normalized retained-log locations. |
 | `argv` | The `openroad` command line launched, as a list of strings, so a rejected invocation (a flag or version mismatch between `klt` and the installed OpenROAD) can be told from bad input without reproducing the run. The script and metrics path arguments are normalized like the path fields: repo-relative, or `<external>` outside the repository, never an absolute host path. |
-| `env_overrides` | The variables `klt` itself sets for the launch, as a name → value map: `KLT_OPENROAD_INVOCATION_ID`, and `KLT_OPENROAD_CIDFILE` when a retained-log directory exists (its path normalized as for `argv`). The inherited environment is never recorded, since it may hold secrets. |
+| `env_overrides` | A name → value map containing `KLT_OPENROAD_INVOCATION_ID` and, when a retained-log directory exists, `KLT_OPENROAD_CIDFILE` with its path normalized as for `argv`. `KLT_OPENROAD_INPUT_FILES` is available only in the launch environment because it can include local copies of artifact-backed inputs. The record also excludes inherited environment variables, which may hold secrets. |
 | `outcome`, `returncode` | `exited` with the actual process code, or `launch_failed`, `timed_out`, or `interrupted` with a null code. |
 | `container_id` | The 64-digit hexadecimal container ID from Docker's dedicated cidfile for this invocation, or `null` if no ID was recorded (for example, with native OpenROAD or an older wrapper). |
 | `retention_errors` | Secondary write failures, each with `artifact` and `error`; empty when all logs were written. |

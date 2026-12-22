@@ -86,6 +86,11 @@
 # `~` or `~/` in KLT_CACHE_DIR expands to ${HOME:-/tmp} before mkdir or
 # comparison; unlike Python's expanduser, `~user` is left literal.
 #
+# klt lists its generated script's input files in KLT_OPENROAD_INPUT_FILES
+# (issue #10205). The wrapper mounts uncovered regular files read-only,
+# including symlink hops. A design file directly under the user's home
+# directory therefore adds just that file to the container.
+#
 # The wrapper forwards a narrow allowlist of the caller's environment into the
 # container (issue #3821): `PLATFORM_DIR` (the ORFS idiom, read by Tcl as
 # `$::env(PLATFORM_DIR)`) when it is set -- even if empty -- and every variable
@@ -94,8 +99,7 @@
 # The whole environment is deliberately NOT forwarded (it would leak unrelated
 # host state and break reproducibility). Because values are verbatim, a
 # host-path `PLATFORM_DIR` only resolves in the container if it lies under a
-# mounted path ($PWD, $PDK_ROOT, $TMPDIR, plus /tmp itself when $TMPDIR
-# differs from it -- issue #5878 -- or the klt cache root).
+# mounted directory ($PWD, $PDK_ROOT, $TMPDIR, /tmp or the klt cache root).
 #
 # Container lifetime (issue #5726): the container is started with `--cidfile`
 # and is killed by the wrapper's own EXIT/INT/TERM/HUP handler whenever the
@@ -170,7 +174,9 @@ cat >"$WRAPPER" <<WRAPPER_EOF
 # see this generator's own header comment for why), a \$TMPDIR mount, and
 # /tmp itself kept mounted whenever \$TMPDIR differs from it (issue #5878),
 # and the klt cache root that holds the merged Liberty file a list-form
-# descriptor's \`liberty\` entry produces (issue #5626).
+# descriptor's \`liberty\` entry produces (issue #5626), and the request-supplied files
+# klt lists in KLT_OPENROAD_INPUT_FILES
+# (issue #10205).
 #
 # Runs the image by PINNED DIGEST, never by the moving \`:latest\` tag, so this
 # wrapper keeps executing the exact OpenROAD build it was installed against
@@ -264,7 +270,38 @@ for m in "\${MOUNTED_PATHS[@]}"; do
 done
 if [[ -n "\$KLT_CACHE_ROOT" && "\$CACHE_DUPE" -eq 0 ]]; then
     MOUNTS+=(-v "\$KLT_CACHE_ROOT:\$KLT_CACHE_ROOT:ro")
+    # Recorded so an input in it gets no second bind below (issue #10205).
+    MOUNTED_PATHS+=("\$KLT_CACHE_ROOT")
 fi
+is_covered() {
+    local path="\$1" m
+    for m in "\${MOUNTED_PATHS[@]}"; do
+        while [[ "\$m" == */ && "\$m" != / ]]; do m="\${m%/}"; done
+        if [[ "\$m" == / || "\$path" == "\$m" || "\$path" == "\$m/"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+# Add only uncovered regular files. The two replacements decode one line of
+# KLT_OPENROAD_INPUT_FILES (literal '%' was escaped first by klt).
+while IFS= read -r path; do
+    path="\${path//%0A/\$'\\n'}"
+    path="\${path//%25/%}"
+    [[ "\$path" == /* && -f "\$path" ]] || continue
+    is_covered "\$path" && continue
+    # CSV readers normalize CRLF even inside quoted fields. Refuse a path
+    # that could consequently select a different source on the host.
+    if [[ "\$path" == *\$'\\r\\n'* ]]; then
+        printf 'Cannot bind OpenROAD input %q. Rename it to remove the CRLF sequence.\\n' "\$path" >&2
+        exit 1
+    fi
+    # Docker parses --mount as CSV. Quote the whole key=value field and
+    # double embedded quotes so commas and quotes remain part of the path.
+    csv_path=\${path//\\"/\\"\\"}
+    MOUNTS+=(--mount "type=bind,\\"source=\$csv_path\\",\\"target=\$csv_path\\",readonly")
+    MOUNTED_PATHS+=("\$path")
+done <<< "\${KLT_OPENROAD_INPUT_FILES:-}"
 # Forward PLATFORM_DIR and OPENROAD_* by name (issue #3821).
 ENV_ARGS=()
 if [[ -n "\${PLATFORM_DIR+x}" ]]; then
