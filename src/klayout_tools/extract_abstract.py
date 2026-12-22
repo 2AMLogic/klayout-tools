@@ -46,10 +46,12 @@ from ._layout import region as _region
 from .decks import ExtractionDeck
 from .extract_abstract_pin_join import (
     LEF_NWELL_BODY_ROLE,
+    LEF_SUBSTRATE_BODY_ROLE,
     AbstractPinJoins,
     OwnConductors,
     _nwell_bound_pin_names,
     _probe_single_abstract_pin_point,
+    lef_layer_is_substrate,
     tied_instances,
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
@@ -1061,14 +1063,12 @@ def _lef_port_access_points(
     :func:`_probe_abstract_pin_net` probes every candidate returned here and
     keeps whichever one actually lands on routed geometry.
 
-    Each box's role is its **own** declared LEF ``LAYER``, translated through
-    ``lef_layer_roles`` (:func:`lef_layer_probe_roles`, issue #2658) -- per
-    point, never per pin, the same shape issue #2142 established for in-cell
-    labels: one LEF pin may legally declare ports on several metals, and a
-    single pin-wide role would send every off-role box straight back into the
-    bottom-up fallback this fix exists to keep them out of. ``None`` (no
-    resolvable PDK layer map, or a LEF layer name that maps to no deck metal
-    level) is exactly the pre-#2658 behaviour for that box.
+    Each box's role is its **own** declared LEF ``LAYER`` -- per point, never
+    per pin, as for in-cell labels (#2142). A routing layer is translated
+    through ``lef_layer_roles`` (:func:`lef_layer_probe_roles`, issue #2658;
+    ``None`` without a map is the pre-#2658 behaviour); an n-well or substrate
+    layer names no metal and takes :data:`LEF_NWELL_BODY_ROLE` or
+    :data:`LEF_SUBSTRATE_BODY_ROLE` (#8319, #10174).
     """
     import klayout.db as kdb
 
@@ -1080,6 +1080,8 @@ def _lef_port_access_points(
         role = (
             LEF_NWELL_BODY_ROLE
             if lef_layer_is_nwell(layer)
+            else LEF_SUBSTRATE_BODY_ROLE
+            if lef_layer_is_substrate(layer)
             else roles.get(layer.lower())
         )
         centre = kdb.Point(round(((x0 + x1) / 2) / dbu), round(((y0 + y1) / 2) / dbu))
@@ -1646,12 +1648,10 @@ def _lef_pin_is_substrate(
     pin_name: str,
 ) -> bool:
     """``True`` when every ``PORT`` box of the LEF pin sits on a substrate
-    layer (``pwell``/``psub``/``subs`` in its name) -- issue #3749."""
+    layer (:func:`lef_layer_is_substrate`) -- issue #3749."""
     boxes = lef_macros[cell_name][1].get(pin_name) or []
-    layers = [str(box.get("layer") or "").lower() for box in boxes]
-    return bool(layers) and all(
-        any(tag in layer for tag in ("pwell", "psub", "subs")) for layer in layers
-    )
+    layers = [str(box.get("layer") or "") for box in boxes]
+    return bool(layers) and all(lef_layer_is_substrate(layer) for layer in layers)
 
 
 def _substrate_pin_names(

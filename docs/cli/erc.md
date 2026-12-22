@@ -3128,9 +3128,10 @@ here):
   graded level is `"unchecked"` — a genuine coverage gap, not a clean
   bill of health. The canonical example: a full sky130 stack through met5,
   since sky130's own antenna-ratio table (below) has no met3/met4/met5
-  entries at all — only li1/met1/met2 are ever actually graded, so a
-  stack that also declares met3-5 always reports `"pass_partial"`, never
-  a plain `"pass"`, unless every graded level's role happens to be one the
+  entries at all — from the table alone only li1/met1/met2 are graded, so
+  a stack that also declares met3-5 and does not supply their limits
+  through the spec's `antenna_limits` reports `"pass_partial"`, never a
+  plain `"pass"`, unless every graded level's role happens to be one the
   table covers.
 - **`antenna_verdict: "pass"`** — every graded level was actually compared
   against a limit, and none violated. Reserved for a spec whose `stackup`
@@ -3206,16 +3207,142 @@ sky130 metal-stack option table checked (S8D, S8P/SP8P/S8P-10R,
 S8TM/S8TMC/S8TMA-5R, S8P12/S8PIR/S8PF-10R, S8TNV-5R —
 `docs/rules/antenna/table-I{a,e,c,g,b}-antenna-rules-*.csv` in the same
 repository), so this one table applies to every sky130 stack variant, not
-just S8D specifically. **met3-and-above limits vary by stack option**
-(0.8–2.0× in the checked tables) and are **intentionally not
-transcribed** — a candidate follow-on, not a silent omission, matching
+just S8D specifically. **met3 and above are not in the table**, so on
+`--pdk sky130` alone those levels stay `unchecked` — a candidate follow-on
+for the built-in table, not a silent omission, matching
 [`decks/sky130.py`](../../src/klayout_tools/decks/sky130.py)'s own
-convention of calling out every deliberately-uncovered rule.
+convention of calling out every deliberately-uncovered rule. Their limits
+are *not* what varies by stack option (see below): every published
+upper-metal limit is 400, the same as met1/met2. What varies is which rows
+each stack option publishes, and `klt erc` does not know which stack option
+a layout was fabricated for — so supply them per spec through
+`antenna_limits`, as shown under "Upper metals" next and under
+[Caller-supplied antenna limits](#caller-supplied-antenna-limits-antenna_limits-issue-4090).
 
 `licon1`/`mcon`/`via1` also appear in the source table (`.licon.1`/
 `.mcon.1`/`.via.1`) but can never produce a `levels[]` verdict here: those
 are `klt erc` *via* roles (the spec's `vias[]` array), not `stackup`
 roles, so they have no `levels[]` entry to attach one to.
+
+#### Upper metals (`met3` and above) are caller-supplied
+
+The built-in table stops at `met2`. On a spec whose `stackup` runs through
+`met3`/`met4`/`met5`, `--pdk sky130` alone therefore reports every one of
+those levels `unchecked` (`coverage.skipped` reason `missing_antenna_limit`),
+every such gate at best `pass_partial` and the run at best `clean_partial`
+(exit 0) — whether or not any conductor was ever drawn up there, so the
+partial verdict cannot distinguish "upper metals are fine" from "upper
+metals were not checked". To grade them, name each limit in the spec's
+`antenna_limits` array
+([schema and precedence](#caller-supplied-antenna-limits-antenna_limits-issue-4090)).
+
+**What SkyWater publishes.** SkyWater publishes one antenna-rule table per
+metal-stack option. Every metal row above `met2`, re-read on 2026-12-21 at
+`google/skywater-pdk` commit
+[`7198cf647113`](https://github.com/google/skywater-pdk/tree/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna):
+
+| Table — stack options | Rule id (as published) | Row description (as published) | `FLT` (µm) | Max EA/A w/o diode |
+| --------------------- | ---------------------- | ------------------------------ | ---------: | -----------------: |
+| [Ia](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ia-antenna-rules-s8d.csv) — S8D | `.indm.1` | INDM (met3 perimeter area/gate area) | 4.000 | 400 |
+| [Ib](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ib-antenna-rules-s8tnv-5r.csv) — S8TNV-5R | `.met3.1` | Met3 (met3 perimeter area/gate area) | 0.850 | 400 |
+| [Ic](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ic-antenna-rules-s8tm.csv) — S8TM-5R / S8TMC-5R / S8TMA-5R | `.met3.1` | Met3 (met3 perimeter area/gate area) | 2.000 | 400 |
+| [Ie](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ie-antenna-rules-s8p.csv) — S8P-5R / SP8P-5R / S8P-10R | `.met3.1` | Met3 (met3 perimeter area/gate area) | 0.800 | 400 |
+| Ie | `met4.1` | Met4 (met4 perimeter area/gate area) | 0.800 | 400 |
+| Ie | `waffle_chip` | Met4 (met4 perimeter area/gate area) | 2.000 | 400 |
+| [Ig](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ig-antenna-rules-s8p12.csv) — S8P12-10R / S8PIR-10R / S8PF-10R | `.met3.1` | Met3 (met3 perimeter area/gate area) | 0.800 | 400 |
+| Ig | `met4.1` | Met4 (met4 perimeter area/gate area) | 0.800 | 400 |
+| Ig | `met5.1` | Met4 (met4 perimeter area/gate area) | 1.200 | 400 |
+
+**`FLT` is a thickness, not the limit.** Each table carries two easily
+confused columns. `Max EA/A w/o diode` (under `MAX_EGAR`) is the ratio limit
+`klt erc` compares against, and it is 400 on every upper-metal row — the
+same as met1/met2. `FLT` is the *final layer thickness in µm*
+([`definitions.csv`](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/definitions.csv):
+`FLT,Final Layer thickness,um`), which the foundry rule uses to turn a
+layer's perimeter into an etched sidewall area (`SW = PI x FLT`); the
+[rules page](https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna.rst)
+states "the numbers checked for are in the MAX_EGAR column". The thickness
+is what differs by stack option (0.800 µm to 4.000 µm above). `klt erc`
+compares a cumulative conductor *area* ratio and does not use the
+thickness, so only the limit matters here.
+
+**Rows to treat with care:**
+
+- **Ia (S8D) has no `.met3.1` row.** Its only metal row above `met2` is
+  `.indm.1`: the rule id names INDM while the description and the table's
+  own "Max length of Met3" design-limit line name met3. Cite `.indm.1` for
+  an S8D `met3`; do not cite a `.met3.1` row that table does not have.
+- **Ie's `waffle_chip` row is not a clean `met4` rule.** It repeats the
+  Met4 description at a different `FLT` (2.000, against `met4.1`'s 0.800)
+  under a rule id that is not a layer name. Cite `met4.1` for `met4`.
+- **Ig's `met5.1` row is ambiguous.** Its rule id says met5 but its
+  description says "Met4 (met4 perimeter area/gate area)", while the
+  table's own design-limit block gives "Max length of Met5" a line of its
+  own (165, where its Met3 and Met4 lines both read 245). The row does not
+  cleanly say which metal it limits, so this guide does not present it as
+  a verified generic `met5` limit: confirm the row against your foundry
+  documentation for your stack option before citing it, or leave `met5`
+  `unchecked`.
+- **Ie and Ig spell `met4.1` and `met5.1` without the leading dot** their
+  met3-and-below rows carry (as do their `via3.1`/`via4.1` rows). Cite them
+  as published.
+- **Tables Ia, Ib and Ic publish nothing above their met3 row**, so there
+  is nothing in them to cite for a `met4` or `met5` role.
+
+The via rows above `met2` in those tables (`.via2.1`/`via3.1`/`via4.1`;
+`.pad.1` in Ia) are via roles and, like `licon1`/`mcon`/`via1`, never get a
+`levels[]` entry.
+
+**Example: Table Ig (S8P12-10R / S8PIR-10R / S8PF-10R), `met3` and `met4`.**
+Those two rows are unambiguous, so this spec grades `met3` and `met4` and
+deliberately leaves `met5` unresolved. `layer` is the spec's own `stackup`
+role name, and `source` is echoed verbatim into the report:
+
+```json
+{
+  "stackup": [
+    { "name": "poly", "layer": "66/20", "role": "gate" },
+    { "name": "li1", "layer": "67/20" },
+    { "name": "met1", "layer": "68/20" },
+    { "name": "met2", "layer": "69/20", "label_layer": "69/5" },
+    { "name": "met3", "layer": "70/20" },
+    { "name": "met4", "layer": "71/20" },
+    { "name": "met5", "layer": "72/20" }
+  ],
+  "vias": [
+    { "name": "licon1", "layer": "66/44", "between": ["poly", "li1"] },
+    { "name": "mcon", "layer": "67/44", "between": ["li1", "met1"] },
+    { "name": "via1", "layer": "68/44", "between": ["met1", "met2"] },
+    { "name": "via2", "layer": "69/44", "between": ["met2", "met3"] },
+    { "name": "via3", "layer": "70/44", "between": ["met3", "met4"] },
+    { "name": "via4", "layer": "71/44", "between": ["met4", "met5"] }
+  ],
+  "antenna_limits": [
+    { "layer": "met3", "max_ratio": 400.0, "source": "https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ig-antenna-rules-s8p12.csv rule '.met3.1', 'Max EA/A w/o diode' column" },
+    { "layer": "met4", "max_ratio": 400.0, "source": "https://github.com/google/skywater-pdk/blob/7198cf647113f56041e02abf3eb623692820c5e1/docs/rules/antenna/table-Ig-antenna-rules-s8p12.csv rule 'met4.1', 'Max EA/A w/o diode' column" }
+  ]
+}
+```
+
+With `--pdk sky130`, `li1`/`met1`/`met2` are graded from the built-in
+table and `met3`/`met4` from the spec: the two spec-graded levels report
+`antenna_ratio_max: 400.0` and `antenna_ratio_source: "spec
+antenna_limits[<i>]: <source>"`. `met5` has no resolved limit, so it stays
+`unchecked` (`antenna_ratio_max` and `antenna_ratio_source` `null`) and the
+gate still rolls up to `pass_partial`; declare only roles you can grade, or
+supply a limit you have confirmed, for a plain `pass`.
+
+- **Supplements and overrides.** An entry adds a limit for a role the
+  `--pdk` table lacks and replaces the table's limit for a role it has (an
+  entry for `li1` overrides the built-in 75); roles with neither stay
+  `unchecked`. Without `--pdk`, the entries alone grade their roles.
+- **Same model.** The limit is applied by `klt erc`'s existing cumulative
+  conductor-area ratio (`cumulative_area_um2 / gate_area_um2`, no diode
+  credit) — the same comparison the built-in table gets, not the foundry's
+  perimeter × `FLT` calculation.
+- **The caller chooses the values.** `klt` does not know which stack option
+  a layout was fabricated for and does not check the citation: select the
+  values for the fabricated stack.
 
 ### SG13G2 antenna-ratio limits
 
@@ -3287,7 +3414,9 @@ deck's geometry and connectivity rules.
 
 ### Caller-supplied antenna limits (`antenna_limits`, issue #4090)
 
-A process with no built-in `--pdk` table (ASAP7 and sg13cmos5l) can still be antenna-graded: the
+A process with no built-in `--pdk` table (ASAP7 and sg13cmos5l) can still be antenna-graded, and a
+role a built-in table lacks (sky130's `met3` and above — see
+[Sky130 antenna-ratio limits](#sky130-antenna-ratio-limits)) can be filled the same way: the
 spec file takes an optional top-level `antenna_limits` array.
 
 ```json

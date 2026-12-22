@@ -24,6 +24,8 @@ from klayout_tools.gen_res_sab import (
 
 _SAB = (49, 0)  # gf180mcu SAB (salicide block)
 _FLAVORS = ("generic", "1k", "2k", "3k")
+# The flavours that draw no Pplus: plain `SB.*` SAB numbers, 0.42um default width.
+_PLAIN_SAB_FLAVORS = ("1k", "2k", "3k")
 
 
 @pytest.fixture()
@@ -76,12 +78,12 @@ def test_res_array_sab_clears_sb13_minimum_area(tmp_path, gf180mcu_root, flavor,
     assert report["status"] == "clean", report["violations"]
 
 
-@pytest.mark.parametrize("flavor", _FLAVORS)
+@pytest.mark.parametrize("flavor", _PLAIN_SAB_FLAVORS)
 def test_res_array_default_sab_is_2um_by_1p01um(tmp_path, gf180mcu_root, flavor):
     """At the defaults (`length_um=2.0`, `width_um=0.42`) the SAB is 2.0um long
     by 1.01um tall (2.02um^2): the 0.295um side extension is the area floor's
     0.29um plus one 0.005um grid step of margin, and both long edges stay on
-    the manufacturing grid."""
+    the manufacturing grid. (`generic` defaults to 0.8um, issue #10168.)"""
     boxes = _sab_boxes_um(
         _generate(tmp_path, gf180mcu_root, "size", {"flavor": flavor})
     )
@@ -139,7 +141,7 @@ def test_res_array_short_body_sab_keeps_sb13_area(
     ],
 )
 def test_res_sab_side_extension_follows_the_area_floor(params, expected_ext_um):
-    assert _res_sab_geometry_um("gf180mcu", "generic", 0, **params) == (
+    assert _res_sab_geometry_um("gf180mcu", "1k", 0, **params) == (
         0.15,
         expected_ext_um,
     )
@@ -148,8 +150,8 @@ def test_res_sab_side_extension_follows_the_area_floor(params, expected_ext_um):
 def test_res_sab_side_extension_needs_a_body_length():
     """Without a body length (the describe callers) only the table's rule
     minimum applies; the area floor raises the extension, never lowers it."""
-    assert _res_sab_geometry_um("gf180mcu", "generic") == (0.15, 0.22)
-    assert _res_sab_geometry_um("gf180mcu", "generic", 0, 0.1, 0.42)[1] > 2.18
+    assert _res_sab_geometry_um("gf180mcu", "1k") == (0.15, 0.22)
+    assert _res_sab_geometry_um("gf180mcu", "1k", 0, 0.1, 0.42)[1] > 2.18
 
 
 @pytest.mark.parametrize(
