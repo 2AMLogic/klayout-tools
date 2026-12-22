@@ -129,7 +129,7 @@ Without declared limits a degenerate corner still exits `0`. Its `fit.status` ex
 | `dof` | `levels − 2`. |
 | `p_value` | Chi-square reference for `pearson_chi2`; `null` when `dof ≤ 0`. A small value means the response is not a normal CDF in the stimulus. |
 | `reliable` | `false` — and `reason` says why — when any expected count (either outcome) is below 5 or `dof ≤ 0`: the chi-square reference is then approximate or absent. |
-| `link_consistent` | The verdict on the link itself: `p_value ≥ 1 − confidence`. `null` whenever `p_value` is. |
+| `link_consistent` | The verdict on the link itself: `p_value ≥ 1 − confidence`, so `true` means the normal link was **not rejected**. `null` whenever `p_value` is. |
 | `reason` | `null`, or why `reliable` is `false`. |
 
 `reliable` and `link_consistent` answer different questions and do not imply
@@ -141,11 +141,20 @@ whether or not the reference is approximate: a corner can read
 `reliable: false` with `link_consistent: false` (reject the link) or with
 `link_consistent: true` (nothing in the data against it).
 
+**`link_consistent: true` means "not rejected", not "confirmed".** It says
+only that the goodness-of-fit test did not reject the normal link at
+`1 − confidence`. With small expected counts (`reliable: false`) the
+chi-square reference is approximate and the test has little power: at a few
+draws per level a response that is not a normal CDF can easily go undetected.
+Read `link_consistent` together with `reliable` as a statement about the
+evidence, not about the circuit.
+
 **Which estimate to quote.** Quote the probit `mu`/`sigma` when `fit.status`
 is `ok` and `goodness_of_fit.link_consistent` is not `false`; otherwise quote
-`crossings`, which assume no link. `link_consistent: null` means the link was
-not tested (`dof ≤ 0`, i.e. only two stimulus levels): the probit estimate is
-then unchallenged but unverified.
+`crossings`, which assume no link but inherit the interpolation error
+described below. `link_consistent: null` means the link was not tested
+(`dof ≤ 0`, i.e. only two stimulus levels): the probit estimate is then
+unchallenged but unverified.
 
 ### `crossings`
 
@@ -165,13 +174,42 @@ is resolved: a later dip does not move an earlier crossing. The crossing is
 `null` when the first level is already at or above `p` (nothing brackets it
 from below) or when no level reaches `p`.
 
+**What a crossing estimates.** `p16`, `p50` and `p84` are crossings of the
+**piecewise-linear interpolation** through the sampled response — one point
+per `levels[]` entry — not of the true response between two levels. The
+output carries no measure of how far the true curve bends away from that
+chord, so each crossing carries an interpolation error that more trials at
+the same levels do not remove.
+
 `ci` applies the same crossing rule to the per-level Clopper-Pearson curves at
 `confidence`: the **upper** curve (`levels[].ci[1]`) reaches `p` first and
 gives `lower`; the **lower** curve (`levels[].ci[0]`) reaches it last and
 gives `upper`. A bound is `null` when its curve does not straddle `p`, so an
-interval can be open on either side. For a normal threshold 16 % and 84 % are
-one sigma either side of the median, so `p84 − p16` is the distribution-free
-counterpart of `2 · sigma`.
+interval can be open on either side. The bounds reflect the **sampling**
+uncertainty in the interpolated crossing: they come from pointwise, per-level
+intervals (not simultaneous ones) and omit the interpolation error between
+levels. Do not read `confidence` as the coverage of either the interpolated
+crossing or the true response quantile.
+
+**`p84 − p16` against `2 · sigma`.** For a normal threshold 16 % and 84 % are
+one sigma either side of the median, so on a grid fine relative to the
+transition `p84 − p16` approximates `2 · sigma` without assuming a link. On a
+coarse grid it does not. The interpolation follows the chord between two
+sampled levels, and how far that chord sits from the response — and so the
+size and direction of the shift — depends on the curvature of the response
+around the bracketing levels. For a unimodal symmetric response such as a
+normal threshold, a CDF is convex below its median and concave above it, so
+the chord can reach 16 % early and 84 % late: `p16` and `p84` move **outward**
+and `p84 − p16` **overstates** the spread. For a normal response sampled on a
+grid centred on the median, a 1.5 σ spacing puts the interpolated 16 %
+crossing at −1.18 σ against a true −0.99 σ, and `p84 − p16` reads 2.35 σ for
+a true 2 σ — about 18 % high; at 1.0 σ spacing the same reading is within
+1 %. `p50` shifts less — not at all for a symmetric response on levels placed
+symmetrically about its median. More trials at the same levels narrow `ci`
+while that bias persists, so a narrow interval around an inflated spread is
+not evidence of either. When the spread matters, sample finely enough around
+16 % and 84 % that the level spacing is a small fraction of the transition
+width, or quote the probit `sigma` when the link holds.
 
 For the latch-offset corner that motivated this (6/40, 3/40, 29/40, 30/40 and
 40/40 deciding high at 0.30 V to 0.50 V in 50 mV steps), the fit converges
