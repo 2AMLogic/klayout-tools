@@ -37,9 +37,8 @@ _GF180_LARGE_VIA_SPACE_UM = 0.36
 #: ``via_rule_3d``/``via_rule_4c``, which condition on no metal width): where
 #: the lower or upper metal overlaps a cut by under 0.04 um on one side, the
 #: adjacent sides must overlap by 0.06 um. The curated deck transcribes
-#: neither (``coverage.unmodeled_rules``). A landing is a square array in a
-#: trace a width wide, so its end cuts see one margin on three sides and can
-#: only satisfy the rule with 0.04 um on every side.
+#: neither (``coverage.unmodeled_rules``). A uniform margin of at least
+#: 0.04 um on every side of a square via array satisfies the rule.
 _GF180_VIA_SIDE_OVERLAP_UM = 0.04
 _GF180_VIA_ADJACENT_SIDE_OVERLAP_UM = 0.06
 

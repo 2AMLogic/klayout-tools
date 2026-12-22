@@ -11,7 +11,7 @@ from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError
 from klayout_tools.gen_spiral_inductor import SHAPES, spiral_inductor_layout
-from klayout_tools.gen_spiral_inductor_rules import check_request
+from klayout_tools.gen_spiral_inductor_rules import check_request, spiral_rules
 from test_gen_spiral_inductor import _gen, _layout, _region
 from test_gen_spiral_inductor import pdk_root as pdk_root
 
@@ -221,6 +221,26 @@ def test_gf180_arrays_start_at_the_conditional_side_overlap_boundaries(
     rules, _, _ = check_request("gf180mcuD", params)
     assert rules.via_enclosure_um == 0.04
     assert spiral_inductor_layout(params, rules)["via_cuts_per_side"] == cuts
+
+
+@pytest.mark.parametrize(
+    ("family", "winding", "enclosure"),
+    [
+        ("sky130", 2, 0.035),
+        ("sg13g2", 2, 0.011),
+        ("sg13g2", 3, 0.006),
+        ("sg13g2", 4, 0.006),
+        ("sg13g2", 5, 0.006),
+        ("sg13cmos5l", 2, 0.011),
+        ("sg13cmos5l", 3, 0.006),
+        ("sg13cmos5l", 4, 0.006),
+    ],
+)
+def test_non_gf180_landing_keeps_deck_enclosure(family, winding, enclosure):
+    # These metal pairs have deck enclosure plus grid below GF180's 0.04 um
+    # floor and must retain their original enclosure.
+    rules = spiral_rules(family, winding, winding - 1)
+    assert rules.via_enclosure_um == pytest.approx(enclosure)
 
 
 @pytest.mark.parametrize("shape", SHAPES)
