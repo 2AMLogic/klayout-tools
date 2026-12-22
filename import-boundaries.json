@@ -1358,6 +1358,7 @@
         "klayout_tools.signoff_input_set",
         "klayout_tools.signoff_joint_rows",
         "klayout_tools.signoff_justified_gap",
+        "klayout_tools.signoff_kind_gate",
         "klayout_tools.signoff_layout_stream",
         "klayout_tools.signoff_malformed_coverage",
         "klayout_tools.signoff_member_requires",
