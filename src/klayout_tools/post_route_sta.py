@@ -257,11 +257,17 @@ import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
+from . import (
+    _liberty_warnings,
+    _sta_spef_inputs,
+    _sta_wire_load,
+    env_provenance,
+    output_lock,
+)
 from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
@@ -345,7 +351,7 @@ from ._sta_request_diag import extract_block as _extract_block
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
-from ._sta_work_dir import resolve_work_dir
+from ._sta_work_dir import resolve_work_dir, work_dir_path
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
@@ -589,12 +595,14 @@ def load_request(request_path: str) -> dict[str, Any]:
     return request
 
 
+@output_lock.owns_run
 def run_sta(
     request_path: str,
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     work_dir: str | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run OpenSTA timing and power analysis on one DEF or structural Verilog input.
 
@@ -610,6 +618,17 @@ def run_sta(
     place-and-route``'s own ``.klt/place-and-route/`` convention) and kept
     as debuggable artifacts, never deleted. ``work_dir`` (``--work-dir``, issue
     #10184) replaces that directory -- see :func:`._sta_work_dir.resolve_work_dir`.
+
+    That directory is this run's alone while it runs (issue #10330): every
+    session's script, metrics and SDF are named after the input stem and the
+    corner, so two runs writing the same names at once would have a session
+    execute whichever script was on disk when it started. The run owns the
+    directory -- through :mod:`klayout_tools.output_lock`, from before the
+    directory is created until this function returns -- and a second run on
+    it, or on an ancestor or descendant of it, raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError` before writing
+    anything (CLI: ``error.code == "outdir_locked"``). Runs made one after
+    another are unaffected.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -748,6 +767,10 @@ def run_sta(
         has_spef_map=spef_map is not None,
     )
 
+    assert _ownership is not None
+    _ownership.enter_context(
+        output_lock.hold_output_dir(work_dir_path(request_dir, work_dir))
+    )
     output_dir = resolve_work_dir(request_dir, work_dir)
 
     # Issue #10185: an `artifact:<key>` input is still its URI up to here.
