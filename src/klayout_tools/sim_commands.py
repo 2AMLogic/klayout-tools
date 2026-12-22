@@ -494,7 +494,7 @@ def _failed_units_report(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        ensure_outdir(unit_dir)
+        ensure_fresh_dir(unit_dir)
         reports.append(
             _unit_report(
                 unit,
