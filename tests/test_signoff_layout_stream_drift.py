@@ -1,5 +1,5 @@
 """A layout-stream citation is refused when the layout it ran on drifted
-(issues #9705, #10181).
+(issues #9705, #10181, #10212).
 
 ``klt drc``, ``klt extract`` and ``klt erc`` each record the layout stream
 they ran on (their ``file`` field) and its ``provenance.input.content_hash``,
@@ -8,7 +8,12 @@ Until #10181 only item 4's ``lvs`` citation refused on a mismatch (#9705): a
 ``drc`` report for item 3, an ``extract`` report for item 2 and the ``erc``
 part of an item 11 citation stayed ``met`` with ``input_verified: false``
 published inside the citation the grader approved, while ``klt <verb>
---check`` on the same report exited ``3``.
+--check`` on the same report exited ``3``. Until #10212 the refusal matched
+the ``(kind, item)`` pair, so the same ``drc`` report cited for item 2 stayed
+``met`` the same way; the refusal now follows the report kind, on every item
+that accepts it. The rest of that boundary -- item 11's ``lvs`` part, the
+``wrong_kind`` gate, and the ``sim``/``pex`` kinds that stay disclosure-only
+-- is in ``test_signoff_layout_stream_boundary``.
 
 The cases commit the checked-in ``examples/signoff`` DRC report and GDS in a
 real git checkout and grade from a different working directory -- the harness
@@ -59,10 +64,13 @@ PD_LVS_OTHER = f"{HERE}/pd-lvs_other.json"
 
 DIGEST = _hash_of(EXAMPLES / "block.gds")
 
-#: ``(item id, evidence entry)`` for each kind that re-hashes a layout stream.
+#: ``(item id, evidence entry)`` for each kind that re-hashes a layout stream,
+#: on every item that accepts one kind of it: the same ``drc`` report serves
+#: item 3 and, since #10212, item 2, which names no evidence of its own.
 CASES = [
     pytest.param(3, DRC, id="item-3-drc"),
     pytest.param(2, EXTRACT, id="item-2-extract"),
+    pytest.param(2, DRC, id="item-2-drc"),
     pytest.param(11, [ERC, PD_LVS], id="item-11-erc"),
 ]
 

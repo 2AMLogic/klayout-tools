@@ -34,6 +34,10 @@ Design notes (additive envelope, not a wrapping one):
   caller the documented envelope, so :func:`emit_error` takes an optional
   ``exit_code`` for that case (issue #2029). The envelope shape and the exit
   code are independent: this module owns the former, the caller the latter.
+- An envelope whose reader has gone (``klt pex ... 2>&1 | head -1``, a
+  supervisor that stopped reading) is undeliverable, and does not take the
+  exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
+  which points stderr at the null device, and ``exit_code`` still comes back.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout
 
 #: Application-level error exit code (as opposed to argparse's usage-error 2).
@@ -357,12 +362,44 @@ def _hash_check_label(check: dict) -> str:
     return "OK" if check["match"] else "DRIFTED"
 
 
-def _print_check_file(check: dict) -> None:
-    """Issues #8424/#9551: name the recorded file a failing check covers (``klt
-    lvs``'s per-include ``layout_netlist_closure`` / ``reference_netlist_closure``
-    entries); silent without ``file``."""
+def _print_failed_check(check: dict) -> None:
+    """The indented lines under a failing check: the recorded file it covers
+    (issues #8424/#9551), then the comparison, saying what a ``null`` actual
+    means (issues #2595, #10218) -- an input or deck that was not found, and
+    where it is or which root it was resolved against."""
     if check.get("file"):
         print(f"      file:     {check['file']}")
+    print(f"      expected: {check['expected']}")
+    missing = check.get("input_not_found")
+    deck_missing = check.get("deck_not_found")
+    if deck_missing is not None:
+        # A --deck-file miss has no packaged name to name; the
+        # entry's hint says the override was the thing looked for.
+        detail = f"deck not found: {deck_missing['resolved']}"
+        if deck_missing["name"] is not None:
+            detail += (
+                f"; packaged name {deck_missing['name']!r} not in "
+                f"{deck_missing['packaged_dir']}"
+            )
+        print(f"      actual:   None ({detail})")
+        print(f"      note:     {deck_missing['hint']}")
+    elif missing is None:
+        print(f"      actual:   {check['actual']}")
+    else:
+        print(f"      actual:   None (input not found: {missing['resolved']})")
+        if missing["found_relative_to_report"] is not None:
+            print(
+                "      note:     it exists relative to the report's own "
+                f"directory ({missing['found_relative_to_report']}); "
+                "--check resolves relative paths against the current "
+                "working directory -- re-run from there"
+            )
+        elif missing.get("hint") is not None:
+            print(f"      note:     {missing['hint']}")
+        # Issue #5845: the repo root a repo-scoped echo anchored on
+        # (absent for a cwd-anchored or absolute echo).
+        if missing.get("resolved_repo_root") is not None:
+            print(f"      repo root: {missing['resolved_repo_root']}")
 
 
 def render_check_text(result: dict) -> None:
@@ -378,43 +415,7 @@ def render_check_text(result: dict) -> None:
         mark = _hash_check_label(check)
         print(f"  [{mark}] {check['field']}")
         if not check["match"]:
-            _print_check_file(check)
-            print(f"      expected: {check['expected']}")
-            # Issue #2595: an echoed `layout`/`reference` that resolves to no
-            # existing file re-hashes to `null`, which on its own reads as
-            # "the recorded hash moved". Say what actually happened, and --
-            # for the common cause, a committed request/report pair whose
-            # relative paths were written against the report's own directory
-            # -- where the input really is.
-            missing = check.get("input_not_found")
-            deck_missing = check.get("deck_not_found")
-            if deck_missing is not None:
-                # A --deck-file miss has no packaged name to name; the
-                # entry's hint says the override was the thing looked for.
-                detail = f"deck not found: {deck_missing['resolved']}"
-                if deck_missing["name"] is not None:
-                    detail += (
-                        f"; packaged name {deck_missing['name']!r} not in "
-                        f"{deck_missing['packaged_dir']}"
-                    )
-                print(f"      actual:   None ({detail})")
-                print(f"      note:     {deck_missing['hint']}")
-            elif missing is None:
-                print(f"      actual:   {check['actual']}")
-            else:
-                print(f"      actual:   None (input not found: {missing['resolved']})")
-                if missing["found_relative_to_report"] is not None:
-                    print(
-                        "      note:     it exists relative to the report's own "
-                        f"directory ({missing['found_relative_to_report']}); "
-                        "--check resolves relative paths against the current "
-                        "working directory -- re-run from there"
-                    )
-                # Issue #5845: a repo-scoped echo names the repo root --check
-                # anchored its recorded path on (absent for a cwd-anchored or
-                # absolute echo, so every other output is unchanged).
-                if missing.get("resolved_repo_root") is not None:
-                    print(f"      repo root: {missing['resolved_repo_root']}")
+            _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {skipped['field']}: {skipped['reason']}")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
@@ -459,24 +460,12 @@ def emit_error(
     ``details`` is an optional mapping of extra structured fields merged into
     ``error`` (after the standard keys, which it cannot override); like
     ``code`` it appears only in the JSON envelope and only when set.
+
+    A stderr whose reader has gone makes the envelope undeliverable, nothing
+    more: ``exit_code`` is returned as for any other error (issue #10317, see
+    :mod:`._error_envelope`).
     """
-    if format == "json":
-        # Issue #6935: stderr belongs to this one document -- warnings
-        # deferred for the invocation are dropped, never prefixed to it.
-        _warn.discard()
-        error: dict[str, Any] = {"command": command, "message": message}
-        if code is not None:
-            error["code"] = code
-        for key, value in (details or {}).items():
-            error.setdefault(key, value)
-        error_payload = {"schema_version": 1, "error": error}
-        json.dump(error_payload, sys.stderr, indent=2)
-        print(file=sys.stderr)
-    else:
-        # Text is not the contract, but the advisory stays visible ahead of
-        # the plain-text error line (issue #6935).
-        _warn.flush()
-        print(f"klt {command}: {message}", file=sys.stderr)
+    write_error(command, message, format, code, details)
     return exit_code
 
 

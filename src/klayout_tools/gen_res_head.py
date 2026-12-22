@@ -13,8 +13,11 @@ mask-box helper from ``gen``; their bodies are unchanged. Issue #9799 added the
 per-family mask-enclosure table (moved here from ``gen_layer_params``, with
 sg13g2's entries), its resolver, ``_res_body_masks`` and
 ``_res_unit_head_len_um``, which also folds in the SalBlock-to-contact head
-length of :mod:`klayout_tools.gen_res_sab`. This module imports nothing from
-``gen``.
+length of :mod:`klayout_tools.gen_res_sab`. Issue #10214 added the third
+placement, the contacted-head implant (gf180mcu high-sheet Pplus), with its
+table and box helper, and ``_res_flavor_mask_boxes_um``, the one placement
+dispatch the ``res_array`` PCell draws its flavour masks through. This module
+imports nothing from ``gen``.
 """
 
 from __future__ import annotations
@@ -108,6 +111,13 @@ _IHP_RES_MASK_ENCLOSURE_UM = {
 #: them reached the heads. SalBlock is *not* here: it covers the body only (see
 #: :data:`~.gen_res_sab._PDK_RES_SAB_UM`).
 #:
+#: gf180mcu (issue #10214): the native ``rule_decks/hres.rb`` measures the
+#: Resistor high-sheet marker (62/0) on the whole contacted poly bar --
+#: ``HRES.4``, RESISTOR overlap of the resistor poly >= 0.4um -- which is
+#: also how the foundry's ``draw_ppolyf_u_high_Rs_res`` draws it
+#: (``resistor_poly_enc``). Neighbouring units' markers merge, as ``HRES.1``
+#: allows ("merge if the spacing is less than 0.4um").
+#:
 #: gf180mcu (issue #10168): the runset measures the resistor as ``Poly2 & Pplus``
 #: that interacts with SAB and ``RES_MK``, so Pplus decides what ``PRES.*`` see.
 #: ``PRES.5`` wants Pplus 0.3um past that poly on every side, heads included
@@ -121,7 +131,8 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
         (95, 20): 0.095,  # npc  -- sky130A.tech cifoutput "xpc surrounds ... 0.095um"
     },
     "gf180mcu": {
-        (31, 0): 0.3,  # Pplus -- PRES.5
+        (31, 0): 0.3,  # Pplus -- PRES.5 (generic whole-unit implant)
+        (62, 0): 0.4,  # Resistor -- HRES.4
     },
     "sg13g2": _IHP_RES_MASK_ENCLOSURE_UM,
     "sg13cmos5l": _IHP_RES_MASK_ENCLOSURE_UM,
@@ -136,6 +147,107 @@ def _res_mask_head_enclosure_um(family: str, pair: tuple[int, int] | None) -> fl
     if pair is None:
         return 0.0
     return _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM.get(family, {}).get(pair, 0.0)
+
+
+#: Per (PDK family, flavour): the implant a poly resistor draws over each
+#: *contacted end head* -- ``{mask layer: enclosure of the head}`` in um (issue
+#: #10214) -- a third placement beside the body-only marker box and the
+#: whole-unit box of :data:`_PDK_RES_FLAVOR_MASK_ENCLOSURE_UM`. The mask
+#: covers the head's poly, grows by its enclosure on the end away from the
+#: body and across the body axis, and ends flush with the body segment, so
+#: ``poly AND NOT implant`` is exactly the resistive body. It is not part of
+#: the flavour's ``requires`` set: the extraction decks never key off it.
+#:
+#: gf180mcu's high-sheet flavours: Pplus (31/0) over both contacted heads at
+#: 0.18um, as the foundry's own ``draw_ppolyf_u_high_Rs_res`` draws it
+#: (``implant_poly_enc``, open_pdks ``f6eeac7d``). The native runset's
+#: ``rule_decks/hres.rb`` selects the body with ``poly2_drawn
+#: .interacting(pplus).interacting(sab).interacting(res_mk)``: without the
+#: head implant no ``HRES.*`` rule evaluates the resistor, whatever else is
+#: wrong with it. ``HRES.7`` wants Pplus to enclose each contact by 0.2um; the
+#: contact sits 0.32um inside the head (``HRES.8``'s head length,
+#: :data:`~.gen_res_sab._GF180MCU_HRES_SAB_UM`), and
+#: :func:`_res_head_implant_boxes_um` grows the implant to half the row gap
+#: across the body axis, so 0.18um leaves at least 0.30um on the narrowest
+#: allowed body. ``HRES.12a`` wants RES_MK to coincide with the Pplus-defined
+#: body, which is why the implant stops at the RES_MK edge rather than
+#: covering the body.
+_GF180MCU_HRES_HEAD_IMPLANT_UM: dict[tuple[int, int], float] = {(31, 0): 0.18}
+_PDK_RES_FLAVOR_HEAD_IMPLANT_UM: dict[str, dict[str, dict[tuple[int, int], float]]] = {
+    "gf180mcu": {
+        flavor: _GF180MCU_HRES_HEAD_IMPLANT_UM for flavor in ("1k", "2k", "3k")
+    },
+}
+
+#: ``HRES.2``: the minimum Poly2 resistor width the native gf180mcu deck
+#: checks once it has selected a high-sheet body; reported, never enforced
+#: (:func:`~.gen_res_rounding._res_hres_width_warnings`).
+_GF180MCU_HRES_POLY_WIDTH_UM = 1.0
+
+
+def _res_flavor_head_implant_layers(
+    family: str, flavor: str
+) -> tuple[tuple[int, int], ...]:
+    """The contacted-head implant masks of ``flavor`` on ``family`` (see
+    :data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`), in table order -- empty for a
+    flavour without one."""
+    return tuple(_PDK_RES_FLAVOR_HEAD_IMPLANT_UM.get(family, {}).get(flavor, {}))
+
+
+def _res_mask_head_implant_um(
+    family: str, flavor: str, pair: tuple[int, int] | None
+) -> float:
+    """Enclosure (um) of each contacted end head by requires-mask ``pair`` of
+    ``flavor`` on ``family`` (see :data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`), or
+    ``0.0`` for a mask drawn over the body segment or the whole unit instead
+    (and for ``pair=None``, an unused mask slot)."""
+    if pair is None:
+        return 0.0
+    return (
+        _PDK_RES_FLAVOR_HEAD_IMPLANT_UM.get(family, {}).get(flavor, {}).get(pair, 0.0)
+    )
+
+
+def _res_flavor_slot_params(
+    family: str,
+    flavor: str,
+    layers: tuple[tuple[int, int], ...],
+    sab_layer: tuple[int, int] | None,
+    sab_geometry_um: tuple[float, float],
+) -> dict[str, Any]:
+    """The ``res_flavor_<i>_*`` PCell params of a poly-body ``res_array``
+    (issue #1451): one ``layer``/``present``/placement group per mask of
+    ``layers`` -- the flavour's ``requires`` masks, then its contacted-head
+    implant -- over ``_MAX_RES_FLAVOR_LAYERS`` slots, the tail of a narrower
+    list left absent (``present`` false, every placement 0.0), as the
+    ``well_present``/``bjt_mark_present`` precedent. The mask equal to
+    ``sab_layer`` is the salicide block and takes ``sab_geometry_um``, its
+    ``(side_extension_um, end_extension_um)`` past the body segment (issues
+    #3000, #10214). An empty ``layers`` -- a ``metal_level`` request -- leaves
+    every slot absent."""
+    import klayout.db as kdb
+
+    from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS
+
+    side_ext_um, end_ext_um = sab_geometry_um
+    resolved: dict[str, Any] = {}
+    for i in range(_MAX_RES_FLAVOR_LAYERS):
+        pair = layers[i] if i < len(layers) else None
+        present = pair is not None
+        is_sab = present and pair == sab_layer
+        resolved[f"res_flavor_{i}_layer"] = (
+            kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
+        )
+        resolved[f"res_flavor_{i}_present"] = present
+        resolved[f"res_flavor_{i}_head_implant_um"] = _res_mask_head_implant_um(
+            family, flavor, pair
+        )
+        resolved[f"res_flavor_{i}_head_enclosure_um"] = _res_mask_head_enclosure_um(
+            family, pair
+        )
+        resolved[f"res_flavor_{i}_side_extension_um"] = side_ext_um if is_sab else 0.0
+        resolved[f"res_flavor_{i}_end_extension_um"] = end_ext_um if is_sab else 0.0
+    return resolved
 
 
 def _res_body_masks(family: str, flavor: str) -> tuple[tuple[int, int], ...]:
@@ -237,3 +349,75 @@ def _res_flavor_mask_box_um(
     ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
     ext_y = max(enclosure_um, (info["row_pitch_um"] - unit["pad_height_um"]) / 2.0)
     return (-ext_x, pad_y0 - ext_y, unit["total_len_um"] + ext_x, pad_y1 + ext_y)
+
+
+def _res_head_implant_boxes_um(
+    info: dict[str, Any], enclosure_um: float
+) -> list[tuple[float, float, float, float]]:
+    """Per-unit boxes (unit-local um) of a contacted-head implant drawn at
+    ``enclosure_um`` (see :data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`, issue
+    #10214): one over each end head's poly pad, grown by the enclosure on its
+    three outward sides -- the end away from the body and both sides across
+    the body axis -- and ending flush with the body segment.
+
+    Toward a neighbouring unit the box grows to half the gap when that is
+    larger, as :func:`_res_flavor_mask_box_um` does, so neighbouring implants
+    abut and merge instead of leaving a sliver gap below the deck's implant
+    spacing floor (gf180mcu ``PP.2``, 0.4um). That growth is what keeps the
+    implant 0.2um past a contact on the narrowest body, across the body axis.
+    """
+    unit = info["unit"]
+    pad_y0 = unit["pad_y0_um"]
+    pad_y1 = pad_y0 + unit["pad_height_um"]
+    total_len_um = unit["total_len_um"]
+    row_gap_um = info.get("row_pitch_um", unit["pad_height_um"]) - unit["pad_height_um"]
+    ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
+    ext_y = max(enclosure_um, row_gap_um / 2.0)
+    boxes = []
+    for x0, _, x1, _ in unit["boxes_um"]["metal"]:
+        if x0 <= 0.0:
+            boxes.append((x0 - ext_x, pad_y0 - ext_y, x1, pad_y1 + ext_y))
+        if x1 >= total_len_um:
+            boxes.append((x0, pad_y0 - ext_y, x1 + ext_x, pad_y1 + ext_y))
+    return boxes
+
+
+def _grow_boxes_across_axis(
+    boxes: list[tuple[float, float, float, float]], extension_um: float
+) -> list[tuple[float, float, float, float]]:
+    """Grow each box by ``extension_um`` on both y sides (0.0 = unchanged)."""
+    return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
+
+
+def _grow_boxes_along_axis(
+    boxes: list[tuple[float, float, float, float]], extension_um: float
+) -> list[tuple[float, float, float, float]]:
+    """Grow each box by ``extension_um`` on both x sides (0.0 = unchanged)."""
+    return [(x0 - extension_um, y0, x1 + extension_um, y1) for x0, y0, x1, y1 in boxes]
+
+
+def _res_flavor_mask_boxes_um(
+    info: dict[str, Any],
+    marker_boxes: list[tuple[float, float, float, float]],
+    head_implant_um: float,
+    head_enclosure_um: float,
+    side_extension_um: float,
+    end_extension_um: float,
+) -> list[tuple[float, float, float, float]]:
+    """The per-unit boxes (unit-local um) a requires-mask is drawn on, by the
+    placement ``_resistor_layer_params`` resolved for its slot: over the two
+    contacted heads (:data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`), else over the
+    whole unit (:data:`_PDK_RES_FLAVOR_MASK_ENCLOSURE_UM`), else over the
+    body-segment ``marker_boxes`` -- the last two then grown by
+    ``side_extension_um`` across and ``end_extension_um`` along the body axis
+    (the gf180mcu SAB, :data:`~.gen_res_sab._PDK_RES_FLAVOR_SAB_UM`).
+    """
+    if head_implant_um > 0.0:
+        return _res_head_implant_boxes_um(info, head_implant_um)
+    if head_enclosure_um > 0.0:
+        boxes = [_res_flavor_mask_box_um(info, head_enclosure_um)]
+    else:
+        boxes = marker_boxes
+    return _grow_boxes_across_axis(
+        _grow_boxes_along_axis(boxes, end_extension_um), side_extension_um
+    )

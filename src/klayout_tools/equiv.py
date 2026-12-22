@@ -47,7 +47,8 @@ Invariants that live only in code, and must be preserved:
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
 
 Layout (#8630): the Yosys runner and SAT-output parsing live in
-``equiv_yosys``; side resolution, the report envelope and the
+``equiv_yosys``; side resolution -- with the top-level ``pdk`` selector
+applied first (``equiv_pdk``, #10194) -- the report envelope and the
 ``--check``/``--rerun`` helpers live in ``equiv_report``. Both are acyclic
 leaves whose names are re-exported here, keeping this module's import surface
 (including the helpers tests and ``evidence_canonicalize`` look up) intact.
@@ -68,6 +69,7 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
 from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
@@ -286,11 +288,13 @@ def run_equiv(
     effective_timeout_s = _effective_timeout_s(timeout_s, request_doc)
 
     # The checks above run in this fixed order on purpose (engine, then the
-    # yosys binary, then sim backend, then timeout, then the sides, then
+    # yosys binary, then sim backend, then timeout, then the sides -- with
+    # the top-level `pdk` selector resolved first, issue #10194 -- then
     # `port_map`): it decides which error a request with several problems
     # reports, so it must not be reshuffled by a tidy-up.
-    gold = _resolve_side(request_doc.get("gold"), request_dir, "gold")
-    gate = _resolve_side(request_doc.get("gate"), request_dir, "gate")
+    gold, gate, pdk_liberty = _resolve_request_sides(
+        request_doc, request_dir, _resolve_side
+    )
     port_map = _validate_port_map(request_doc)
 
     output_dir = _make_output_dir(request_dir)
@@ -314,6 +318,7 @@ def run_equiv(
             sim_backend=effective_sim_backend,
             resume_block=resume_block,
             yosys_binary=yosys_binary,
+            pdk_liberty=pdk_liberty,
             request_doc=request_doc,
             request_dir=request_dir,
         )
@@ -328,6 +333,7 @@ def run_equiv(
         sim_backend=effective_sim_backend,
         resume_block=resume_block,
         yosys_binary=yosys_binary,
+        pdk_liberty=pdk_liberty,
         request_doc=request_doc,
         request_dir=request_dir,
     )
@@ -344,6 +350,7 @@ def _run_combinational(
     sim_backend: str,
     resume_block: dict[str, Any] | None,
     yosys_binary: str,
+    pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
 ) -> dict[str, Any]:
@@ -447,6 +454,7 @@ def _run_combinational(
         script_path=script_path,
         netlist_path=netlist_path,
         log_path=log_path,
+        pdk_liberty=pdk_liberty,
     )
 
 

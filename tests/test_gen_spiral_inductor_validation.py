@@ -6,12 +6,20 @@ import klayout.db as kdb
 import pytest
 
 from helpers.drc_verdicts import assert_transcribed_rules_pass
+from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools.decks import get_extraction_deck
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError
+from klayout_tools.gen_layer_params import pdk_family
 from klayout_tools.gen_spiral_inductor import SHAPES, spiral_inductor_layout
-from klayout_tools.gen_spiral_inductor_rules import check_request, spiral_rules
+from klayout_tools.gen_spiral_inductor_model import lef_metal_names
+from klayout_tools.gen_spiral_inductor_rules import (
+    check_request,
+    spiral_rules,
+    stack_metals,
+)
 from test_gen_spiral_inductor import _gen, _layout, _region
 from test_gen_spiral_inductor import pdk_root as pdk_root
 
@@ -269,3 +277,132 @@ def test_octagonal_innermost_end_never_touches_an_enclosing_corner(tmp_path, pdk
         turns=9.75,
     )
     assert_transcribed_rules_pass(run_drc(gds, "sky130"))
+
+
+@pytest.fixture()
+def gf180ab_root(tmp_path):
+    """Fabricated ``gf180mcuA`` (3LM, thick 30K top) and ``gf180mcuB`` (4LM)
+    installs: the GF180 stacks that stop below the family deck's Metal5."""
+    root = tmp_path / "pdk_install"
+    for variant in ("gf180mcuA", "gf180mcuB"):
+        make_install(root, variant, assets=("libs_ref",))
+    return root
+
+
+#: A winding that resolves to A's Metal3 names the variant, the plane and
+#: the native rules the curated deck does not model.
+_THICK_TOP = (
+    r"metal level 3 \(42/0\), gf180mcuA's thick 30K MetalTop.*MT30\.1a.*MT30\.2"
+    r".*winding_metal 2 and underpass_metal 1"
+)
+
+
+@pytest.mark.parametrize(
+    ("variant", "params", "message"),
+    [
+        # A's 3-metal and B's 4-metal stacks stop below the family deck's
+        # Metal5, so an explicit winding there names a level they lack.
+        (
+            "gf180mcuA",
+            {"winding_metal": 4},
+            r"gf180mcuA's 3-metal stack \(Metal1\.\.Metal3.*winding 4, underpass 3$",
+        ),
+        (
+            "gf180mcuB",
+            {"winding_metal": 5},
+            r"gf180mcuB's 4-metal stack \(Metal1\.\.Metal4.*winding 5, underpass 4$",
+        ),
+        ("gf180mcuA", {}, _THICK_TOP),
+        # Width below MT30.1a and spacing below MT30.2: each used to be
+        # accepted against the ordinary metal3 rules and to write a GDS.
+        (
+            "gf180mcuA",
+            {"winding_metal": 3, "width_um": 1.79, "spacing_um": 1.8},
+            _THICK_TOP,
+        ),
+        (
+            "gf180mcuA",
+            {"winding_metal": 3, "width_um": 5, "spacing_um": 0.28},
+            _THICK_TOP,
+        ),
+    ],
+)
+def test_request_outside_the_variants_stack_is_refused(
+    tmp_path, gf180ab_root, variant, params, message
+):
+    with pytest.raises(GenError, match=message):
+        _gen(tmp_path, gf180ab_root, variant, **params)
+    assert not (tmp_path / "spiral.gds").exists()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_default_winding_is_the_top_of_the_variants_own_stack(
+    tmp_path, gf180ab_root, shape
+):
+    # gf180mcuB's stack ends at Metal4, not at the family deck's Metal5.
+    report, gds = _gen(tmp_path, gf180ab_root, "gf180mcuB", shape=shape)
+    inductor = report["inductor"]
+    assert (inductor["winding_metal_level"], inductor["underpass_metal_level"]) == (
+        4,
+        3,
+    )
+    assert _layers(inductor, "winding_layer", "underpass_layer", "via_layer") == [
+        46,
+        42,
+        40,
+    ]
+    assert [port["layer"]["layer"] for port in report["ports"]] == [46, 42]
+    layout = _layout(gds)
+    assert not _region(layout, (46, 0)).is_empty()
+    assert _region(layout, (81, 0)).is_empty() and _region(layout, (41, 0)).is_empty()
+    assert_transcribed_rules_pass(run_drc(gds, "gf180mcu"))
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_gf180mcua_winds_on_the_metals_below_its_thick_top(
+    tmp_path, gf180ab_root, shape
+):
+    # The pair the thick-top refusal names draws a clean winding.
+    report, gds = _gen(
+        tmp_path, gf180ab_root, "gf180mcuA", shape=shape, winding_metal=2
+    )
+    inductor = report["inductor"]
+    assert (inductor["winding_metal_level"], inductor["underpass_metal_level"]) == (
+        2,
+        1,
+    )
+    assert _layers(inductor, "winding_layer", "underpass_layer", "via_layer") == [
+        36,
+        34,
+        35,
+    ]
+    layout = _layout(gds)
+    assert not _region(layout, (36, 0)).is_empty()
+    assert _region(layout, (42, 0)).is_empty() and _region(layout, (38, 0)).is_empty()
+    assert_transcribed_rules_pass(run_drc(gds, "gf180mcu"))
+
+
+@pytest.mark.parametrize(
+    ("variant", "count"),
+    [
+        ("sky130A", 6),
+        ("gf180mcuA", 3),
+        ("gf180mcuB", 4),
+        ("gf180mcuC", 5),
+        ("gf180mcuD", 5),
+        ("gf180mcu", 5),
+        ("ihp-sg13g2", 7),
+        ("ihp-sg13cmos5l", 5),
+    ],
+)
+def test_stack_metals_are_the_leading_run_of_the_family_ladder(variant, count):
+    # The winding's LEF name indexes both tables, so a variant's conductors
+    # must be the first ``count`` of the family's ladder, never a rearrangement.
+    family = pdk_family(variant)
+    metals, names = stack_metals(variant, family)
+    assert names == lef_metal_names(family)[:count]
+    assert metals == tuple(get_extraction_deck(family).metals[:count])
+
+
+def _layers(inductor, *keys):
+    return [inductor[key]["layer"] for key in keys]

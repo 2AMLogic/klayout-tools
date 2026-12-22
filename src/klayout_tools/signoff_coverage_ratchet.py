@@ -175,6 +175,22 @@ def read_coverage_ratchet(manifest: dict[str, Any]) -> CoverageRatchet:
     )
 
 
+def malformed_coverage_fields(
+    envelope: Mapping[str, Any] | None, fields: tuple[str, ...]
+) -> list[str]:
+    """The ``fields`` -- those the active ratchet compares -- that the cited
+    report's ``coverage`` block carries as a key but not as a list (issue
+    #10243); ``[]`` when it carries none, or there is no report or no block.
+    Read off the raw report: the quoted citation has normalised every such
+    value to ``[]``, which a claim declaring nothing would match. An *absent*
+    field is not this case: it compares as the empty set (#10182).
+    """
+    block = (envelope or {}).get("coverage")
+    if not isinstance(block, Mapping):
+        return []
+    return [f for f in fields if f in block and not isinstance(block[f], list)]
+
+
 def entry_key(field: str, entry: Any) -> str:
     """The string one reported ``coverage`` entry compares -- and renders --
     as. Every field but :data:`APPROXIMATED_RULES` is a list of strings,
