@@ -155,6 +155,7 @@ from ..signoff_grouped_citations import print_group_coverage as _print_group_cov
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
 from ..signoff_spec_row_table import print_spec_row_table
+from ._stdout_encoding import escaped
 from .color import Palette, resolve_palette
 from .output import emit_error, emit_success, render_rerun_drift
 from .signoff_attest_cmd import maybe_run_attest, usage_error
@@ -704,11 +705,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             for part in citation.get("parts") or []:
                 if part is citation or part.get("kind") == citation["kind"]:
                     continue
-                part_source = (
-                    part["file"] if part["file"] is not None else part["command"]
-                )
+                source = part["file"] if part["file"] is not None else part["command"]
                 print(
-                    f"        also: {part_source} "
+                    f"        also: {escaped(source)} "
                     f"(kind={part['kind']}, status={part['check_status']})"
                 )
             _print_power_delivery(citation)
