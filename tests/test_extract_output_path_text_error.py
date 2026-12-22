@@ -35,6 +35,8 @@ from klayout_tools.extract_netlist_target import (
 )
 from klayout_tools.extract_runset_spice import _write_netlist
 from test_extract import _make_inverter_layout, _write_gds
+from test_extract_batch import fake as fake
+from test_extract_batch import repo as repo
 from test_extract_nc_net_label import _top_circuit_with_nets
 
 pytestmark = pytest.mark.skipif(
@@ -327,3 +329,67 @@ def test_runset_writer_error_carries_the_writers_respelling(unwritable_dir, tmp_
         f"could not write netlist '{shown}/x.spice': "
         f"Unable to open file: {shown}//x.spice (errno=13) in Netlist.write"
     )
+
+
+@_unprivileged
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_merged_pex_staging_error_names_output_path(
+    layout, unwritable_dir, tmp_path, capsys, fmt
+):
+    deck = tmp_path / "runset.lvs"
+    deck.touch()
+    output = unwritable_dir / "x.spice"
+    args = [
+        "pex",
+        layout,
+        "--engine",
+        "klayout-runset",
+        "--deck-file",
+        str(deck),
+        "--deck",
+        "sky130",
+        "--extract-only",
+        "-o",
+        str(output),
+        "--outdir",
+        str(tmp_path / "artifacts"),
+        "--format",
+        fmt,
+    ]
+    assert main(args) == 1
+    err = capsys.readouterr().err
+    prefix = "extraction failed: cannot write merged netlist"
+    if fmt == "json":
+        assert json.loads(err)["error"]["message"].startswith(f"{prefix} '{output}': ")
+    else:
+        assert err.startswith(f"klt pex: {prefix} '{tmp_path}/{_SHOWN}/x.spice': ")
+        assert err.endswith("\n") and len(err.splitlines()) == 1
+        assert _no_control_characters(err)
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_batch_collection_error_names_output_path(repo, fake, hostile_dir, capsys, fmt):
+    args = [
+        "extract",
+        str(repo / "layout/top.gds"),
+        "--backend",
+        "batch",
+        "--deck",
+        "sky130",
+        "--pdk",
+        "sky130A",
+        "-o",
+        str(hostile_dir),
+        "--format",
+        fmt,
+    ]
+    assert main(args) == 1
+    err = capsys.readouterr().err
+    reason = f"[Errno 21] Is a directory: {str(hostile_dir)!r}"
+    if fmt == "json":
+        assert json.loads(err)["error"]["message"] == (
+            f"could not write netlist '{hostile_dir}': {reason}"
+        )
+    else:
+        shown = hostile_dir.parent / _SHOWN
+        assert err == f"klt extract: could not write netlist '{shown}': {reason}\n"
