@@ -153,6 +153,67 @@ def test_benign_drops_count_build_and_first_run(tmp_path, monkeypatch):
     assert dropped["timingcheck"]["count"] == 2
 
 
+#: `SDF` with two `TIMINGCHECK` sections beside its `INTERCONNECT`: the class
+#: issue #10257 counts from the SDF text rather than from the transcripts.
+TIMINGCHECK_SDF = SDF.format(instance="f_free", triple="3:3:3").replace(
+    "(DELAY (ABSOLUTE",
+    "(TIMINGCHECK (SETUP D (posedge CLK) (1:1:1)))\n"
+    "  (TIMINGCHECK (HOLD D (posedge CLK) (1:1:1)))\n"
+    "  (DELAY (ABSOLUTE",
+)
+
+#: Issue #10257's corruption, the #1136 shape: one intact warning, then one
+#: an interleaved cocotb log line cut after the locator.
+_SPLICED_WARNING = (
+    "SDF WARNING: route.sdf:7: TIMINGCHECK not supported.\n"
+    "SDF WARNING: route.sdf:   700.00ns INFO     cocotb.regression   x passed\n"
+)
+
+
+def test_timingcheck_count_is_the_sdfs_once_across_spliced_seed_logs(
+    tmp_path, monkeypatch
+):
+    """Each seed's transcript shows one of the SDF's two `TIMINGCHECK`
+    sections cut by an interleaved cocotb log line. Counted from the
+    transcripts the build reported 1 (issue #10257); the count is the SDF's
+    own, once however many seeds ran."""
+    request = _stage(tmp_path, _state(seeds=[11, -5]))
+    (tmp_path / "route.sdf").write_text(TIMINGCHECK_SDF)
+    _stub(monkeypatch, _PerSeedLogRunner([_SPLICED_WARNING, _SPLICED_WARNING]))
+
+    report = run_functional_verification(request)
+
+    dropped = report["environment"]["sdf"]["dropped"]
+    assert dropped.keys() == {"timingcheck"}
+    assert dropped["timingcheck"]["count"] == 2
+
+
+def test_later_seed_error_beside_spliced_warnings_fails_with_the_sdf_count(
+    tmp_path, monkeypatch
+):
+    """Each seed is still scanned for an actionable diagnostic, and the
+    refusal accounts every section the SDF carried."""
+    request = _stage(tmp_path, _state(seeds=[11, -5]))
+    (tmp_path / "route.sdf").write_text(TIMINGCHECK_SDF)
+    _stub(
+        monkeypatch,
+        _PerSeedLogRunner(
+            [
+                _SPLICED_WARNING,
+                _SPLICED_WARNING
+                + "SDF ERROR: route.sdf:9: Unable to match ModPath D -> Q\n",
+            ]
+        ),
+    )
+
+    with pytest.raises(
+        FunctionalVerificationError, match="Unable to match ModPath"
+    ) as excinfo:
+        run_functional_verification(request)
+
+    assert excinfo.value.details["sdf"]["dropped"]["timingcheck"]["count"] == 2
+
+
 #: A self-checking marker bench for the same netlist. The power-up drive
 #: releases `D` at the end of the first full clock cycle (20 ns); the bench
 #: then steps the routed `D` net of the free flop and samples the cell pin
@@ -303,6 +364,20 @@ def test_verilog_bench_annotation_error_in_a_later_seed_fails_the_run(tmp_path):
         for seed in (1, 3)
     ]
     assert ["SDF ERROR" in log for log in logs] == [False, True]
+
+
+@needs_icarus
+def test_verilog_bench_reports_every_timingcheck_section(tmp_path):
+    """A Verilog bench runs a plain `vvp` with no Python sharing its stdout,
+    so its transcript is never spliced; the count still comes from the SDF
+    and is this run path's too, once per build across both seeds."""
+    request = _stage_bench(tmp_path, _state(seeds=[1, 2]))
+    (tmp_path / "route.sdf").write_text(TIMINGCHECK_SDF)
+
+    report = run_functional_verification(request)
+
+    assert report["status"] == "pass", report["tests"]
+    assert report["environment"]["sdf"]["dropped"]["timingcheck"]["count"] == 2
 
 
 def test_offline_check_detects_only_sdf_drift(tmp_path, monkeypatch, capsys):
