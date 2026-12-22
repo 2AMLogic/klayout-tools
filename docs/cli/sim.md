@@ -13395,7 +13395,17 @@ stay verbatim.
 A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
 comment, not as part of the target (a quoted filename keeps its own; a quote
 inside a bare filename such as `O'Brien.inc` does not open one), so
-`.include dut.spice $ the DUT` stages like the plain line. In a netlist,
+`.include dut.spice $ the DUT` stages like the plain line. An unquoted
+`.include`/`.inc` target is the **first token** after the keyword, which is
+all ngspice reads of it, and the rest of the line is written back unchanged
+once the target is rewritten
+([#10343](https://github.com/2AMLogic/klayout-tools/issues/10343)):
+`.include dut.spice * note` stages like the plain line and keeps `* note`,
+and `.include sub dir/dut.spice` is refused naming `sub`, the token ngspice
+itself fails on, instead of shipping a file the local run never loads. A
+quoted filename is still read whole. A UTF-8 byte-order mark in front of a
+directive is ignored when the line is matched, so a nested file that opens
+with one keeps its first-line `.include` in the closure. In a netlist,
 ngspice does not load a file-bearing `.lib` split across `+` continuation
 lines. Staging refuses a submitter-local absolute path on such a card at
 the starting `.lib` line

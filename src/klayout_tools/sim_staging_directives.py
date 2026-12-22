@@ -3,7 +3,8 @@
 :mod:`klayout_tools.sim_staging` walks a netlist's include closure; this
 module decides what each ``.include``/``.inc``/``.lib`` line of it means and
 how it is rewritten. It holds the directive patterns, the rule for a trailing
-``;``/``$`` comment and a ``+`` continuation (issue #10268), and the rewrite
+``;``/``$`` comment and a ``+`` continuation (issue #10268), which token of
+an unquoted target is the filename (issue #10343), and the rewrite
 methods ``sim_staging._Stager`` inherits from :class:`_DirectiveRewriter`.
 The staging errors and the queued-file record live here too, so the
 dependency runs one way only: ``sim_staging`` imports this module.
@@ -21,24 +22,36 @@ from typing import TYPE_CHECKING
 from ._spice_text import strip_spice_inline_comment
 
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
-#: either quoted or bare. Deliberately the same shape ``pex.py``'s own
-#: ``_INCLUDE_RE`` matches (the directive `klt pex` re-points for its
+#: either quoted or bare. Recognizes the lines ``pex.py``'s own
+#: ``_INCLUDE_RE`` recognizes (the directive `klt pex` re-points for its
 #: extracted-side leg), so the file `klt pex` rewrites and the file this
-#: module stages are recognized by one convention, not two. Matched against
-#: the line without its trailing comment (:func:`_directive_text`).
+#: module stages are read by one convention, not two; what it adds is the
+#: split of the line into a ``target`` and the ``tail`` after it. Matched
+#: against the line without its trailing comment (:func:`_directive_text`).
+#:
+#: An unquoted ``target`` is the first token after the keyword -- exactly
+#: the filename ngspice reads, which ignores the rest of the line whatever
+#: it is (verified on ngspice 47) -- and ``tail`` is the rest of the
+#: directive, written back verbatim after a rewrite (issue #10343). A
+#: quoted ``target`` is the whole rest of the directive. One UTF-8 BOM may
+#: open the line: ngspice 47 skips it (46 stops there), so a directive
+#: behind one is still a directive.
 _INCLUDE_RE = re.compile(
-    r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>\S.*?)\s*$", re.IGNORECASE
+    r"^(?P<prefix>\ufeff?\s*\.(?:include|inc)\s+)"
+    r"(?P<target>[\"'].*|\S+)(?P<tail>.*)$",
+    re.IGNORECASE,
 )
 
 #: A ``.lib`` directive line (issue #2668, followed only inside a staged
-#: *model* closure). ``rest`` -- the arguments after the keyword -- is
+#: *model* closure), a leading UTF-8 BOM allowed like ``_INCLUDE_RE``'s.
+#: ``rest`` -- the arguments after the keyword -- is
 #: tokenized by :meth:`_DirectiveRewriter._parse_lib`: one token is a section
 #: *definition* (``.lib tt`` ... ``.endl``), left verbatim; two tokens are a
 #: file-bearing ``.lib <file> <section>`` reference, staged and rewritten;
 #: anything else is refused by name. ``sim_deck_expand`` reads both groups
 #: for the deck writer's own closure scan, so the shape is shared.
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
-_LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
+_LIB_RE = re.compile(r"^(?P<prefix>\ufeff?\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
 
 #: A quoted argument of a directive line: a quote that starts an argument, up
 #: to the first matching quote that ends one. A quote inside a bare filename
@@ -117,10 +130,12 @@ class _DirectiveRewriter:
         the match's ``prefix`` -- leading whitespace and the keyword -- is
         kept: a trailing comment can only shorten what follows it. That
         rest is read without its comment (:func:`_directive_text`), which is
-        appended again after a rewrite, so only the target ever changes.
-        ``lines`` are the file's physical lines and ``index`` is this one's
-        1-based position in them: a netlist-body ``.lib`` is refused at the
-        line it starts on even when a ``+`` continuation carries its section.
+        appended again after a rewrite, so only the target ever changes: an
+        unquoted one is the line's first token and what follows it stays
+        (:data:`_INCLUDE_RE`). ``lines`` are the file's physical lines and
+        ``index`` is this one's 1-based position in them: a netlist-body
+        ``.lib`` is refused at the line it starts on even when a ``+``
+        continuation carries its section.
 
         A line neither pattern matches as written is not a directive -- a
         comment can only shorten a line, never reveal one -- so only a
@@ -183,13 +198,15 @@ class _DirectiveRewriter:
         decodable: bool,
     ) -> str | None:
         """Resolve one ``.include``/``.inc`` directive's target, stage it and
-        return the line rewritten to the staged name, ``comment`` appended
-        again; ``None`` when the executing host resolves the target. A
+        return the line rewritten to the staged name -- what follows the
+        target on the directive and ``comment`` written back as they were
+        -- or ``None`` when the executing host resolves the target. A
         netlist's include may be left to the executing host (see
         :meth:`_client_pdk_root_form` and :meth:`_resolve`); a model
         closure's is always resolved here."""
         local_path = item.local_path
         target = _unquote(match.group("target"))
+        tail = match.group("tail")
         resolved: str | None
         if item.mode == _MODE_MODEL:
             resolved = self._resolve_model_target(
@@ -200,7 +217,7 @@ class _DirectiveRewriter:
             if env_form is not None:
                 self._require_decodable(item, index, decodable)
                 self.host_directives.append(("include", env_form, "env_var"))
-                return f'{match.group("prefix")}"{env_form}"{comment}'
+                return f'{match.group("prefix")}"{env_form}"{tail}{comment}'
             resolved = self._resolve(target, origin=local_path)
             if resolved is None:
                 reason = "env_var" if "$" in target else "pdk_root"
@@ -225,7 +242,7 @@ class _DirectiveRewriter:
             field=item.field,
             where=f"included from '{local_path}' line {index}",
         )
-        return f'{match.group("prefix")}"{name}"{comment}'
+        return f'{match.group("prefix")}"{name}"{tail}{comment}'
 
     def _rewrite_netlist_lib(
         self,
