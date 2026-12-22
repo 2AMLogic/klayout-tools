@@ -3819,6 +3819,14 @@ attest`'s stream checks.
 - `error.command` — the subcommand name (e.g. `"layers"`).
 - `error.message` — a concise, human-readable description of what went wrong.
   No Python traceback is ever emitted.
+- A capacity refusal from a `klt sim` batch launch includes three fields under
+  `error`, also present on a batch-set member that reports that launch error.
+  `image_profile` is the submitted image profile (default `sim`). `limit` is
+  one of `spot_pools`, `shared_vcpu_budget`, `profile_vcpu_slice`, `instance_cap`
+  or `unidentified` (unrecognized temporary refusal). `pool_error_counts` maps
+  each printed Spot error code to a positive integer count for the final
+  launch call. It is `{}` for other limits or when no pool rows were printed.
+  See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure
