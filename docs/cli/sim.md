@@ -5635,7 +5635,7 @@ here.
 | Field | Meaning |
 |---|---|
 | `commands[]` | Non-empty list of units; mutually exclusive with `netlist`, `analysis`, `corners`, `monte_carlo`, `decks`. |
-| `id` | Unit id, `[A-Za-z0-9._-]+`, unique; the unit directory name under `outdir`. |
+| `id` | Unit id, `[A-Za-z0-9._-]+`, unique; the unit directory name under `outdir`. Uniqueness ignores letter case ([#10401](https://github.com/2AMLogic/klayout-tools/issues/10401)): `A` and `a` would be one directory on a case-insensitive filesystem (the macOS default), so such a pair is refused on every backend and every filesystem, before anything runs or uploads, with exit `1` and an error naming both entries. |
 | `argv` **or** `steps` | One argv list, or a list of argv lists run in order in the same unit directory; the first non-zero step stops the unit. |
 | `inputs[]` | Files shipped into the unit directory: a path (relative to the request file, must stay inside its directory) or `{"path", "name"}`. |
 | `outputs[]` | Unit-relative files to return. A missing one makes the unit `error`. |
