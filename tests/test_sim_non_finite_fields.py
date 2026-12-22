@@ -1,16 +1,18 @@
-"""``klt sim`` refuses a non-finite number in its remaining numeric request
-fields before anything starts (issue #10405, the follow-up to #10355).
+"""``klt sim`` refuses a non-finite number in the numeric request fields
+listed below before anything starts (issue #10405, the follow-up to #10355).
 
 Python's ``json`` loader takes the ``NaN``, ``Infinity`` and ``-Infinity``
 literals bare and they pass ``_jsonnum.is_number``. The supply and temperature
 of a corner (crossed and ``corners.units``), ``options.timeout_s``,
 ``options.wall_clock_budget_s``, both ``k_sigma`` fields,
-``monte_carlo.injected_scale`` and the deck-list and command-list timeouts
-accepted them: ``--dry-run`` reported ``status: "valid"``, a run echoed the
-bare tokens into a report a strict parser rejects, and a ``NaN`` corner
-timeout escaped as a ``ValueError`` traceback. Every refusal here is checked
-through the CLI: exit 1, empty stdout and one strictly parseable error
-envelope naming the field and the value.
+``monte_carlo.injected_scale``, the deck-list and command-list timeouts and
+the three numbers of the ``remote`` block accepted them: ``--dry-run``
+reported ``status: "valid"``, a run echoed the bare tokens into a report a
+strict parser rejects, and a ``NaN`` corner timeout escaped as a
+``ValueError`` traceback. Every refusal here is checked through the CLI: exit
+1, empty stdout and one strictly parseable error envelope naming the field
+and the value. Other numeric fields are not this module's: see "Non-finite
+numbers" in docs/cli/sim.md for the ones known to still take the literals.
 """
 
 from __future__ import annotations
@@ -399,6 +401,57 @@ def test_command_timeout_refusals_keep_their_wording(tmp_path, capsys, case, val
     field = _COMMAND_FIELDS[case][0]
     assert f"{field} must be a positive number of seconds" in message
     assert not (tmp_path / "out").exists()
+
+
+# --------------------------------------------------------------------------- #
+# The ``remote`` block, in every request mode
+# --------------------------------------------------------------------------- #
+
+_REMOTE_FIELDS = ["max_hourly_cost_usd", "ssh_ready_timeout_s", "ssh_timeout_s"]
+
+
+def _remote_argv(tmp_path: Path, mode: str, remote: dict) -> list[str]:
+    """An otherwise valid ``mode`` request that also declares ``remote``: the
+    dry run of a corner or deck request, the local run of a command list."""
+    if mode == "commands":
+        argv = _command_argv(tmp_path)
+    elif mode == "decks":
+        argv = ["sim", _deck_request(tmp_path), "--dry-run", "--format", "json"]
+    else:
+        path = _corner_request(tmp_path, "timeout", 30)
+        argv = ["sim", path, "--dry-run", "--format", "json"]
+    request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+    _write(Path(argv[1]), {**request, "remote": remote})
+    return argv
+
+
+@pytest.mark.parametrize("mode", ["corners", "decks", "commands"])
+@pytest.mark.parametrize("field", _REMOTE_FIELDS)
+@pytest.mark.parametrize("value", _NON_FINITE, ids=_NON_FINITE_IDS)
+def test_every_request_mode_refuses_a_non_finite_remote_number(
+    tmp_path, capsys, mode, field, value
+):
+    """Whichever backend would run it: a ``NaN`` hourly ceiling compares false
+    against every estimate, so the launch spend guard never refused, and a
+    ``NaN`` readiness timeout gave the SSH wait a deadline it never reached."""
+    message = _refusal(capsys, _remote_argv(tmp_path, mode, {field: value}))
+    assert _names(message, f"remote.{field}", value)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("mode", ["corners", "decks", "commands"])
+def test_every_request_mode_keeps_accepting_finite_remote_numbers(
+    tmp_path, capsys, mode
+):
+    remote = dict(zip(_REMOTE_FIELDS, [2.5, 900, 3600], strict=True))
+    report = _report(capsys, _remote_argv(tmp_path, mode, remote))
+    assert report["status"] == ("pass" if mode == "commands" else "valid")
+
+
+@pytest.mark.parametrize("remote", [None, [], "aws", {}, {"ssh_timeout_s": "nan"}])
+def test_refuse_non_finite_remote_leaves_every_other_shape_to_its_own_rule(remote):
+    assert sim_errors.refuse_non_finite_remote({"remote": remote}) is None
+    assert sim_errors.refuse_non_finite_remote({}) is None
 
 
 # --------------------------------------------------------------------------- #

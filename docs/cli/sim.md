@@ -1335,9 +1335,9 @@ implements against.
 | `remote.ssh_user` | string | SSH login user for the baked AMI. Defaults to `"ubuntu"` (the base Ubuntu 22.04 image `scripts/aws/build-remote-sim-ami.sh` builds from). |
 | `remote.provider` | string | `"aws"` for v1 — present from day one so provider is data, not a code path. |
 | `remote.spot` | boolean | Request a spot instance. Defaults to `true` — corners are trivially re-runnable, so spot is a natural fit. `false` requests on-demand directly. |
-| `remote.max_hourly_cost_usd` | number | Optional caller-side ceiling on the *estimated* hourly rate (a transparency guardrail, not a spend cap — see the design note's "AWS-native budget boundary vs. tool-side mechanical guardrails"). If the resolved instance type's estimated cost exceeds it, provisioning fails before any billable AWS API call. |
-| `remote.ssh_ready_timeout_s` | number | Overall budget waiting for SSH to become reachable after the instance reaches `running`. Defaults to 600s (raised from an original 240s after a live run observed cold boots — AMI first-boot cloud-init, not just the instance reaching `running` — take longer than that on some instance types/regions). Raise this further if `wait_for_ssh` still times out on a cold-boot run. |
-| `remote.ssh_timeout_s` | number | Overall SSH-command timeout for the remote `klt sim` invocation itself. Defaults to a conservative fully-serial-worst-case bound (`options.timeout_s * corner_count + 120`) — the provisioned box is right-sized to run every corner concurrently, so real runs finish far faster. |
+| `remote.max_hourly_cost_usd` | number | Optional caller-side ceiling on the *estimated* hourly rate (a transparency guardrail, not a spend cap — see the design note's "AWS-native budget boundary vs. tool-side mechanical guardrails"). If the resolved instance type's estimated cost exceeds it, provisioning fails before any billable AWS API call. Must be finite: a `NaN` ceiling would compare false against every estimate and refuse nothing, so it is refused up front (see ["Non-finite numbers"](#non-finite-numbers)). |
+| `remote.ssh_ready_timeout_s` | number | Overall budget waiting for SSH to become reachable after the instance reaches `running`. Defaults to 600s (raised from an original 240s after a live run observed cold boots — AMI first-boot cloud-init, not just the instance reaching `running` — take longer than that on some instance types/regions). Raise this further if `wait_for_ssh` still times out on a cold-boot run. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
+| `remote.ssh_timeout_s` | number | Overall SSH-command timeout for the remote `klt sim` invocation itself. Defaults to a conservative fully-serial-worst-case bound (`options.timeout_s * corner_count + 120`) — the provisioned box is right-sized to run every corner concurrently, so real runs finish far faster. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `remote.ami_manifest` | string | Explicit override path for the AMI manifest (`remote_launcher.load_ami_manifest`'s resolution order, step 1 of 4) — use this to point at an operator-built manifest (e.g. one `scripts/aws/build-remote-sim-ami.sh` wrote) without relying on the `$KLT_AMI_MANIFEST` env var or the user-scope/packaged fallbacks. No default: when absent, resolution falls through to `$KLT_AMI_MANIFEST`, then `~/.config/klt/remote-sim-ami-manifest.json`, then the packaged `data/remote-sim-ami-manifest.json`. |
 
 **AMI manifest resolution order** (first hit wins, mirroring [`klt pdk
@@ -14759,7 +14759,7 @@ the *response* echoes back.
 | `netlist`                | string, required  | Path to the circuit-body netlist under test (see "Netlist convention" above). Relative paths resolve against the request file's directory.                            |
 | `engine`                 | string            | Engine selector. Defaults to `"ngspice"`; `"xyce"` (Sandia's Xyce, the cross-validation oracle — issue #2016) is implemented for DC/OP/TRAN analyses, process/temperature corners, and the local backends — see the "Xyce engine" section below. Any other value is an application error.                                                                                                |
 | `backend`                | string            | Execution backend for the corner matrix. Defaults to `"local"` (runs corners sequentially in-process); `"local-parallel"` runs the same matrix across a bounded local worker pool; `"remote"` provisions an EC2 instance and runs it there; `"batch"` submits an S3 job contract to 2am's EDA batch fleet (see "Execution backends", "Remote backend", and "Batch backend" above). Overridable with the `--backend` CLI flag. |
-| `remote.*`               | object            | Request fields for the `remote` backend (`region`, `key_name`, `ssh_key_path`, `launcher_cidr`/`launcher_cidrs`/`security_group_id`, `subnet_id`, `ssh_user`, `provider`, `spot`, `max_hourly_cost_usd`, `ssh_ready_timeout_s`, `ssh_timeout_s`, `ami_manifest`) — see "Remote backend" above. Only read/validated when `backend: "remote"` is selected. |
+| `remote.*`               | object            | Request fields for the `remote` backend (`region`, `key_name`, `ssh_key_path`, `launcher_cidr`/`launcher_cidrs`/`security_group_id`, `subnet_id`, `ssh_user`, `provider`, `spot`, `max_hourly_cost_usd`, `ssh_ready_timeout_s`, `ssh_timeout_s`, `ami_manifest`) — see "Remote backend" above. Only read when `backend: "remote"` is selected, and validated then, with one exception: a non-finite `max_hourly_cost_usd`, `ssh_ready_timeout_s` or `ssh_timeout_s` is refused on every backend (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `batch.*`                | object            | Request fields for the `batch` backend (`provision_script_path`, `bucket`, `jobs_prefix`, `region`, `profile`, `poll_interval_s`, `poll_timeout_s`, `capacity_wait_s`, `interrupted_grace_s`) — see "Batch backend" above. Only read/validated when `backend: "batch"` is selected. |
 | `remote.hosts`           | integer           | Shard the expanded unit list across this many hosts and merge the per-shard reports. Defaults to `1` (today's single-host behaviour, byte-identical). Must be a positive integer, and (for `backend: "remote"`) no greater than the unit count. `local`/`local-parallel` shard in-process; `backend: "remote"` provisions a real `hosts`-instance EC2 fleet ([#906](https://github.com/2AMLogic/klayout-tools/issues/906)). Overridable with the `--hosts` CLI flag, same precedence rule as `backend`/`--backend`. See "Fleet sharding" above. |
 | `models.lib`             | string            | Model library to bind process-corner `.lib` sections from. Required only when `corners.process` is set **and** at least one selected section reads from it (a bundle whose every section names its own `lib` needs none — issue #2522). See "Model library resolution" above. |
@@ -14816,14 +14816,14 @@ the *response* echoes back.
 #### Non-finite numbers
 
 `NaN`, `Infinity` and `-Infinity` are not standard JSON, but the request
-loader accepts them bare. Where a field takes a number they are refused
-before any corner, deck or command starts, and under `--dry-run` too: exit
-`1` and the error envelope, whose message names the field and the value
+loader accepts them bare. The fields listed here refuse them before any
+corner, deck or command starts, and under `--dry-run` too: exit `1` and the
+error envelope, whose message names the field and the value
 (`options.timeout_s must be finite (got nan)`). An integer too large to
 convert to a float is refused the same way.
 
 Since [#10405](https://github.com/2AMLogic/klayout-tools/issues/10405) the
-rule covers:
+list is:
 
 - each `corners.supply_v` and `corners.temperature_c` entry, and each
   `corners.units[]` record's `supply_v` values and `temperature_c`;
@@ -14831,14 +14831,32 @@ rule covers:
 - `measurements[].k_sigma`, `monte_carlo.k_sigma` and
   `monte_carlo.injected_scale`;
 - a deck-list request's `options.timeout_s` and `decks[].timeout_s`, and a
-  command-list request's `options.timeout_s` and `commands[].timeout_s`.
+  command-list request's `options.timeout_s` and `commands[].timeout_s`;
+- `remote.max_hourly_cost_usd`, `remote.ssh_ready_timeout_s` and
+  `remote.ssh_timeout_s`, in every request mode and on every backend, so a
+  request checked locally is not accepted with a value the `remote` backend
+  would act on.
 
 Before #10405 these fields let the literals through: `--dry-run` reported
 `status: "valid"`, a run echoed the bare token into its report (which a
 strict JSON parser then rejects), and a `NaN` `options.timeout_s` ended the
-run with a Python traceback instead of the envelope. Finite values are
-handled exactly as before, `0` included for either `k_sigma` and for
-`injected_scale`.
+run with a Python traceback instead of the envelope. A `NaN`
+`remote.max_hourly_cost_usd` compared false against every cost estimate, so
+the check made before launch refused nothing, and a `NaN`
+`remote.ssh_ready_timeout_s` gave the SSH-readiness wait a deadline it never
+reached. Finite values are handled exactly as before, `0` included for
+either `k_sigma` and for `injected_scale`.
+
+This is a list of fields, not a rule for every number in a request. A field
+that is not on it follows its own entry in the tables above, and two are
+known to take these literals where the fields above do not:
+
+- `corners.variants[].sources.<src>` still accepts them
+  ([#10430](https://github.com/2AMLogic/klayout-tools/issues/10430)).
+- `batch.poll_interval_s` and `batch.poll_timeout_s` are refused when the
+  batch configuration resolves, before any S3 write. A `--dry-run` on a host
+  without a provision script and bucket does not parse them and can report
+  `status: "valid"` (see the `--dry-run` flag above).
 
 ### Response
 

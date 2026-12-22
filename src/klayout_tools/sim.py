@@ -1598,6 +1598,7 @@ def run_sim(
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,

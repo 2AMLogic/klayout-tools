@@ -72,6 +72,27 @@ def refuse_non_finite(value: Any, field: str) -> None:
         raise SimError(f"{field} must be finite (got {value!r})")
 
 
+#: The ``request.remote`` fields that take a number: the hourly cost ceiling
+#: and the two SSH timeouts. ``remote.hosts`` is an integer with its own rule.
+REMOTE_NUMBER_FIELDS = ("max_hourly_cost_usd", "ssh_ready_timeout_s", "ssh_timeout_s")
+
+
+def refuse_non_finite_remote(request: dict) -> None:
+    """:func:`refuse_non_finite` for each number of the request's ``remote``
+    block, whichever backend runs the request.
+
+    A ``nan`` ``remote.max_hourly_cost_usd`` compares false against every
+    estimate, so the launch-time cost check never refused an instance, and a
+    ``nan`` ``remote.ssh_ready_timeout_s`` gave the SSH-readiness wait a
+    deadline it never reached. A ``remote`` that is not an object is left to
+    the rules that read it.
+    """
+    remote = request.get("remote")
+    if isinstance(remote, dict):
+        for key in REMOTE_NUMBER_FIELDS:
+            refuse_non_finite(remote.get(key), f"remote.{key}")
+
+
 def positive_seconds(value: Any, field: str, default: float | None = None) -> float:
     """``value`` as a positive, finite number of seconds; ``default`` (when
     one is given) for a ``None`` ``value``.
