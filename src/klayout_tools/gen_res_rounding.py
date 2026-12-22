@@ -1,5 +1,6 @@
 """What ``res_array`` reports about its dimensions: grid rounding (issue
-#9066) and a length or width below a deck minimum (issues #4203, #10214).
+#9066) and a length, width or spacing below a deck minimum (issues #4203,
+#10214, #10273).
 
 ``gen._insert_boxes`` rounds each of a box's edges to the layout dbu
 independently, after the unit's placement offset is added, so a ``length_um``
@@ -16,12 +17,15 @@ the ``length_drawn`` record, and the rounded-to-grid warnings. Split out of
 :mod:`klayout_tools.gen_describe` while landing the issue so the new report
 fits the per-file size ratchet (the ``gen_res_serpentine`` pattern).
 
-The two ``warnings[]`` advisors below are the same kind of report for a
+The ``warnings[]`` advisors below are the same kind of report for a
 dimension the deck will not accept but the generator draws as asked:
 :func:`_res_short_length_warnings` (issue #4203) for a ``length_um`` below the
-deck's minimum mask width, and :func:`_res_hres_width_warnings` (issue
+deck's minimum mask width, :func:`_res_hres_width_warnings` (issue
 #10214) for a gf180mcu high-sheet ``width_um`` below the native ``HRES.2``
-Poly2 resistor width; :func:`_res_min_length_floor_um` is the floor
+Poly2 resistor width, and :func:`_res_hres_space_warnings` (issue #10273) for
+high-sheet bars drawn closer than the native ``HRES.3`` space
+(:func:`_res_hres_warnings` returns both ``HRES`` reports);
+:func:`_res_min_length_floor_um` is the floor
 ``_res_array_snap_length`` enforces. The first two moved here from
 :mod:`klayout_tools.gen_describe` while landing issue #10214. This module
 imports nothing from ``gen`` or ``gen_describe`` at import time.
@@ -29,6 +33,7 @@ imports nothing from ``gen`` or ``gen_describe`` at import time.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 from .gen_layer_params import _DEFAULT_RES_FLAVOR, _deck_min_width_um
@@ -39,6 +44,11 @@ from .gen_res_head import (
 )
 from .gen_res_sab import _res_sab_geometry_um
 from .gen_snap import _grid_snapped
+
+#: ``HRES.3``: the minimum space between Poly2 resistors the native gf180mcu
+#: deck checks on the high-sheet bodies it selected; reported, never enforced
+#: (:func:`_res_hres_space_warnings`).
+_GF180MCU_HRES_POLY_SPACE_UM = 0.4
 
 
 def _res_array_drawn_lengths_dbu(info: dict[str, Any], dbu: float) -> list[int]:
@@ -240,3 +250,69 @@ def _res_hres_width_warnings(family: str, params: dict[str, Any]) -> list[str]:
         f"family '{family}' -- every unit is drawn as requested and reported by "
         "the PDK's own deck (klt drc --engine klayout)"
     ]
+
+
+def _res_array_poly_gaps_dbu(info: dict[str, Any], dbu: float) -> list[int]:
+    """Drawn space (integer dbu) between each pair of same-row neighbouring
+    unit poly bars of a laid-out ``res_array``, dummy units included.
+
+    The edges are rounded as :func:`klayout_tools.gen._insert_boxes` rounds
+    them (see :func:`_res_array_drawn_lengths_dbu`), so each entry is the gap
+    the stream holds. A unit alone in its row contributes nothing. Rows are
+    not compared with each other: the row pitch keeps
+    :data:`~klayout_tools.gen_base.MIN_SAME_LAYER_SPACING_UM` between them
+    whatever ``spacing_um`` is."""
+    boxes = info["unit"]["boxes_um"]["poly"]
+    left_um = min(box[0] for box in boxes)
+    right_um = max(box[2] for box in boxes)
+    rows: dict[float, list[float]] = {}
+    for cell in info["cells"] + info["dummy_cells"]:
+        rows.setdefault(cell["y0_um"], []).append(cell["x0_um"])
+    return [
+        int(round((left_um + x1) / dbu)) - int(round((right_um + x0) / dbu))
+        for origins in rows.values()
+        for x0, x1 in pairwise(sorted(origins))
+    ]
+
+
+def _res_hres_space_warnings(
+    family: str, params: dict[str, Any], info: dict[str, Any], dbu: float
+) -> list[str]:
+    """Advisory ``warnings[]`` entry when a poly ``res_array`` draws
+    neighbouring bars closer than the native gf180mcu ``HRES.3`` Poly2
+    resistor space (issue #10273).
+
+    The deck checks the space between the bodies its selector picked, so only
+    a flavour with the contacted-head implant is concerned, and only a gap
+    that is drawn (:func:`_res_array_poly_gaps_dbu`): a ``spacing_um`` the
+    grid widened to the minimum is clean. Abutting bars (``spacing_um: 0``)
+    are one polygon with no space left to check, so they get no entry either.
+    ``spacing_um`` is drawn as asked."""
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
+    if not _res_flavor_head_implant_layers(family, flavor):
+        return []
+    limit_dbu = int(round(_GF180MCU_HRES_POLY_SPACE_UM / dbu))
+    close = [g for g in _res_array_poly_gaps_dbu(info, dbu) if 0 < g < limit_dbu]
+    if not close:
+        return []
+    from .gen_describe import _fmt_um
+
+    return [
+        f"generator 'res_array': params.spacing_um={_fmt_um(params['spacing_um'])} "
+        f"draws neighbouring Poly2 bars {_fmt_um(round(min(close) * dbu, 9))} "
+        f"apart, below the native HRES.3 minimum space between Poly2 resistors "
+        f"of {_fmt_um(_GF180MCU_HRES_POLY_SPACE_UM)} for flavor '{flavor}' on PDK "
+        f"family '{family}' -- the array is drawn as requested and the PDK's own "
+        f"deck (klt drc --engine klayout) reports every such gap ({len(close)} "
+        "drawn)"
+    ]
+
+
+def _res_hres_warnings(
+    family: str, params: dict[str, Any], info: dict[str, Any], dbu: float
+) -> list[str]:
+    """Every native-``HRES`` advisory of a laid-out poly ``res_array``:
+    :func:`_res_hres_width_warnings`, then :func:`_res_hres_space_warnings`."""
+    return _res_hres_width_warnings(family, params) + _res_hres_space_warnings(
+        family, params, info, dbu
+    )
