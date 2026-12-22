@@ -255,7 +255,12 @@ def test_continuation_lines_join_the_card_and_a_dut_is_not_a_source(tmp_path):
 
 @pytest.mark.parametrize(
     "scope",
-    [".subckt unused A\n{}\n.ends", ".lib unused\n{}\n.endl", ".control\n{}\n.endc"],
+    [
+        ".subckt unused A\n{}\n.ends",
+        ".MaCrO unused A\n{}\n.EoM unused",
+        ".lib unused\n{}\n.endl",
+        ".control\n{}\n.endc",
+    ],
 )
 def test_only_the_top_level_card_is_quoted(tmp_path, scope):
     body = scope.format("Vclk A 0 DC 0") + "\n" + _PULSE

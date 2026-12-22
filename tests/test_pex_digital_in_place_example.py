@@ -101,6 +101,7 @@ def test_run_pex_refuses_a_bad_source_before_any_leg_runs(
     [
         "Vsw A 0 DC\n+ 0 ; former PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)",
         f".subckt spare A\n{_PULSE_CARD}\n.ends spare\nVsw A 0 DC 0",
+        f".macro spare A\n{_PULSE_CARD}\n.eom spare\nVsw A 0 DC 0",
     ],
 )
 def test_only_the_active_source_can_supply_the_waveform(

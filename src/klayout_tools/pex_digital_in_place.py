@@ -76,6 +76,7 @@ __all__ = [
 #: committed record cannot mistake the one for the other.
 STIMULUS_VERIFICATION = "source_cards_only"
 
+_SUBCKT_ALIASES = {".macro": ".subckt", ".eom": ".ends"}
 _CONDITIONAL = re.compile(r"^\.(if|endif)\b", re.IGNORECASE)
 
 #: Why the shared supply/ground entry is ``modelled: false`` although every
@@ -215,20 +216,18 @@ def _source_cards(text: str, names: Sequence[str], bench: str) -> dict[str, str]
     conditional_depth = 0
     found: dict[str, str] = {}
     for card in cards:
-        kind = scope.step(card)
+        first = card.split(None, 1)[0].lower()
+        kind = scope.step(_SUBCKT_ALIASES.get(first, card))
         if kind == "top_directive" and (match := _CONDITIONAL.match(card)):
             conditional_depth += 1 if match[1].lower() == "if" else -1
-        if kind != "top_card":
+        if kind != "top_card" or first not in wanted:
             continue
-        instance = card.split(None, 1)[0].lower()
-        if instance not in wanted:
-            continue
-        if conditional_depth or instance in found:
+        if conditional_depth or first in found:
             raise PexError(
-                f"--digital-switch-source: '{bench}' must define {instance!r} "
+                f"--digital-switch-source: '{bench}' must define {first!r} "
                 "once at unconditional top level"
             )
-        found[instance] = card.rstrip()
+        found[first] = card.rstrip()
     return found
 
 

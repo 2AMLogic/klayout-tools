@@ -1247,8 +1247,8 @@ klt pex mixed.gds bench.json --deck sky130 --top MIXED_TOP \
 - `--digital-switch-source NAME` (repeatable, once per source) names the
   testbench `V`-source cards that switch it. Names are case-insensitive and
   the leading `V` may be omitted (`Vclk` or `clk`). Each bench must define
-  the source once at unconditional top level. Subcircuit definitions, library
-  sections and control blocks have their own scope. A conditional definition
+  the source once at unconditional top level. Subcircuits (including ngspice
+  `.macro` definitions), library sections and control blocks have their own scope. A conditional definition
   of the named source is refused. Inline comments end at each physical line
   before `+` continuations are joined.
 
