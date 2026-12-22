@@ -1237,17 +1237,17 @@ def test_sg13cmos5l_recognises_the_three_poly_resistor_flavours():
     # classes issue #1466 added (`mom_capacitors` entries take the same
     # "device-class role" position `capacitors` entries would -- see
     # `ExtractionDeck.device_classes`). No diode/bipolar class joins them, so
-    # this starter's remaining device-recognition gaps stay visible in the
-    # same assertion. `capacitors` itself stays empty: cmos5l's only
-    # capacitor family is the MoM one (#1463), and its marker-scoped,
-    # topologically-matched shape does not fit `CapacitorDevice` -- see
-    # `sg13cmos5l.py`'s "MoM capacitors" docstring section.
+    # this starter's remaining device-recognition gaps stay visible here,
+    # except the two spiral inductors of cmos5l's own LVS rule (#10072; see
+    # `sg13cmos5l_inductor.py`). `capacitors` stays empty: cmos5l's only
+    # capacitor family is the MoM one (#1463), whose shape fits no `CapacitorDevice`.
     assert EXTRACTION_DECK.device_classes == (
         "nfet",
         "pfet",
         "cap_cmomi",
         "cap_cmomf",
         "resistor",
+        *("inductor", "inductor3"),
     )
     assert EXTRACTION_DECK.capacitors == ()
     assert {c.name for c in EXTRACTION_DECK.mom_capacitors} == {

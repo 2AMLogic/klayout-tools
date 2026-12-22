@@ -75,6 +75,7 @@ docs/
     render.md
     report.md
     reset-coverage.md
+    rescale.md
     ring-check.md
     seam-check.md
     signoff.md

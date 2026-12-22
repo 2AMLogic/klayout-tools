@@ -385,6 +385,7 @@ def test_run_pex_tie_net_reports_hash_of_rewritten_netlist(
     tmp_path, resistor_layout, measure_reference, monkeypatch
 ):
     import klayout_tools.pex as pex_module
+    import klayout_tools.pex_tie_nets as pex_tie_nets
     from klayout_tools._provenance import sha256_file
 
     real = pex_module.run_extract
@@ -395,18 +396,14 @@ def test_run_pex_tie_net_reports_hash_of_rewritten_netlist(
         return rep
 
     monkeypatch.setattr(pex_module, "run_extract", _with_unbiased)
-    monkeypatch.setattr(
-        pex_module,
-        "_validate_tie_nets",
-        lambda ties, rep: None,
-    )
+    monkeypatch.setattr(pex_tie_nets, "_validate_tie_nets", lambda ties, rep: None)
     out = tmp_path / "res.spice"
 
     def _fake_apply(path, ties):
         with open(path, "a", encoding="utf-8") as handle:
             handle.write("* tied\n")
 
-    monkeypatch.setattr(pex_module, "_apply_tie_nets", _fake_apply)
+    monkeypatch.setattr(pex_tie_nets, "_apply_tie_nets", _fake_apply)
     report = run_pex(
         resistor_layout,
         [],

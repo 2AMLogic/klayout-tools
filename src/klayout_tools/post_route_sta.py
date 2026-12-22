@@ -260,7 +260,7 @@ import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -352,6 +352,7 @@ from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
+from .output_lock import owns_run
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
@@ -576,27 +577,25 @@ def load_request(request_path: str) -> dict[str, Any]:
     return request
 
 
+@owns_run
 def run_sta(
     request_path: str,
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     work_dir: str | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
-    """Run OpenSTA timing and power analysis on one DEF or structural Verilog input.
+    """Run OpenSTA timing and power analysis on a DEF or structural Verilog input.
 
-    ``pdk_variant`` and ``pdk_root`` optionally pin PDK discovery, as with the
-    CLI flags.
+    ``pdk_variant`` and ``pdk_root`` pin PDK discovery. The response follows
+    ``docs/cli/sta.md``. Invalid requests and engine failures raise
+    :class:`PostRouteStaError`.
 
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/sta.md``). Raises :class:`PostRouteStaError` for anything
-    that prevents the analysis from completing.
-
-    Generated Tcl scripts and the raw OpenROAD ``-metrics`` JSON dump are
-    written to ``.klt/sta/`` next to the request file (mirroring ``klt
-    place-and-route``'s own ``.klt/place-and-route/`` convention) and kept
-    as debuggable artifacts, never deleted. ``work_dir`` (``--work-dir``, issue
-    #10184) replaces that directory -- see :func:`._sta_work_dir.resolve_work_dir`.
+    Scripts, metrics and logs stay in ``work_dir`` (default: ``.klt/sta/`` beside
+    the request). The run owns this directory from before creation until return.
+    A concurrent run with an overlapping directory raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError` before writing.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -736,7 +735,8 @@ def run_sta(
         has_spef_map=spef_map is not None,
     )
 
-    output_dir = resolve_work_dir(request_dir, work_dir)
+    assert _ownership is not None
+    output_dir = resolve_work_dir(request_dir, work_dir, ownership=_ownership)
 
     # Issue #10185: an `artifact:<key>` input is still its URI up to here.
     # Fetch it, sha256-verified, now that the scratch directory exists.

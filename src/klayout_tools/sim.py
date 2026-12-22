@@ -101,6 +101,7 @@ from . import (
     sim_ac_waveform,
     sim_batch_complete,
     sim_batch_history,
+    sim_batch_launch_fields,
     sim_batch_pdk,
     sim_batch_resume,
     sim_commands,
@@ -227,7 +228,6 @@ from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
     finalize_batch_remote,
-    pop_remote_diagnostics,
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
@@ -651,9 +651,8 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Emitted codes outside options.fail_on_diagnostic (issue #8552) include grading
-#: markers and post-grading information about recovery, retries and artifacts.
-#: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
+#: Grading markers and other emitted codes outside options.fail_on_diagnostic
+#: (issue #8552). See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
@@ -665,6 +664,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
     }
 )
 
@@ -3523,7 +3523,7 @@ def _run_sim_corners(
     _attach_timeout_budget_hint(environment, corners, timeout_s)
 
     remote = environment.get("remote")
-    remote_diagnostics = pop_remote_diagnostics(remote)
+    remote_diagnostics = sim_batch_launch_fields.remote_diagnostics(remote)
 
     report = {
         "schema_version": SCHEMA_VERSION,
@@ -3567,7 +3567,7 @@ def _run_sim_corners(
     }
     report_netlist_digests.pin_provenance_input(report["provenance"])
     # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
-    # #8340 gate-level caveat, #9463 supply_v near-miss).
+    # #8340 gate-level caveat, #9463 supply_v near-miss, #10282 capacity warning).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(

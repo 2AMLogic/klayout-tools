@@ -346,6 +346,9 @@ from . import (
     ResistorDevice,
     RuleProvenance,
 )
+from .sg13cmos5l_inductor import INDUCTOR, INDUCTOR3
+
+DRC_RULE_SOURCES = ("sg13cmos5l_inductor",)
 
 # `RuleProvenance.source_repo`/`.commit` for cmos5l's own (non-symlinked)
 # files -- the JSON threshold-value table and the .lyp/.lyt layer
@@ -1737,13 +1740,10 @@ EXTRACTION_DECK = ExtractionDeck(
     #   32/0, `EmWind` 33/0, `EmWiHV` 156/0) are not even present in
     #   `sg13cmos5l.lyp` -- and `TRANS`/`nBuLay` are on cmos5l's own
     #   forbidden-layer list, so a design carrying them is invalid for
-    #   this technology outright. The other eight (`pwell_block`,
-    #   `nsd_block`, `Activ.mask`, `Recog.diode`, `Recog.esd`,
-    #   `IND.drawing`, `IND.pin`, `Substrate.drawing`) are real cmos5l
-    #   layers this curated deck does not model at all; `nsd_block` is
-    #   nonetheless transcribed on `rsil`/`rppd`, where it is *also* a
-    #   flavour-selecting term (`rsil_exc`/`rppd_res`'s own
-    #   `.not(nsd_block)`), not merely a `polyres_exclude` member.
+    #   this technology outright. The other eight are real cmos5l layers:
+    #   `IND.drawing`/`IND.pin` mark spiral inductors (#10072). `rsil`/`rppd`
+    #   use `.not(nsd_block)` to select the flavour. `pwell_block`, `Activ.mask`,
+    #   `Recog.diode`, `Recog.esd` and `Substrate.drawing` are unmodelled.
     # - Upstream additionally connects each device's `*_sub` region (the
     #   segment sized by 5 nm) to `pwell`/`iso_pwell`/`nwell_drw`
     #   (`res_connections.lvs`), i.e. a real bulk terminal.
@@ -1989,13 +1989,13 @@ EXTRACTION_DECK = ExtractionDeck(
             ),
         ),
     ),
+    inductors=(INDUCTOR, INDUCTOR3),  # `inductor2`/`inductor3`: sg13cmos5l_inductor.py
 )
 
 # Nominal, first-order, uncalibrated metal R/C (issue #2113).
-# Source: this PDK's own non-symlinked, Apache-2.0 file
-# `libs.tech/magic/ihp-sg13cmos5l-extract.tech`, at
-# `_IHP_SG13CMOS5L_REPO` / `_IHP_SG13CMOS5L_COMMIT` above:
-# (archived repo; permalink still resolves; now IHP-Open-PDK ihp-sg13cmos5l/)
+# Source: this PDK's own non-symlinked, Apache-2.0 file `libs.tech/magic/
+# ihp-sg13cmos5l-extract.tech`, at `_IHP_SG13CMOS5L_REPO` / `_IHP_SG13CMOS5L_COMMIT`
+# above (archived repo; permalink still resolves; now IHP-Open-PDK ihp-sg13cmos5l/):
 # https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/magic/ihp-sg13cmos5l-extract.tech
 # Resistances: `variants (),(lvs)`, lines 68-88, milliohms/square (line 59).
 # Capacitances: `variants ()`, lines 170-370, aF/um² for area/overlap and

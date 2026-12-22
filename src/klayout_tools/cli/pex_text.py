@@ -121,6 +121,38 @@ def _print_device_only_leg(report: dict) -> None:
     )
 
 
+def _print_digital_in_place(block: dict | None) -> None:
+    """The ``digital_in_place:`` lines (issue #10244), or nothing when the
+    run declared no placed digital block.
+
+    The second line names each boundary path as modelled or not, with how far
+    the lateral and distributed-RC passes reached, so the courtesy output
+    cannot be read as the coupled claim while the shared-supply and substrate
+    paths -- never modelled by this extraction -- stay out of sight."""
+    if block is None:
+        return
+    stimulus = block["stimulus"]
+    leg_field = "planned_legs" if "planned_legs" in stimulus else "legs"
+    print(
+        f"digital_in_place: cell={block['cell']}  "
+        f"instances={block['instance_count']}  "
+        f"switched_by={','.join(stimulus['sources'])}  "
+        f"{leg_field}={','.join(stimulus[leg_field])}  ({stimulus['verification']})"
+    )
+    print(
+        "  boundary_paths: "
+        + "  ".join(
+            f"{name}={'modelled' if entry['modelled'] else 'not_modelled'}"
+            + "".join(
+                f"({key}={'critical_nets_only' if entry[key] else 'off'})"
+                for key in ("lateral", "distributed_rc")
+                if key in entry
+            )
+            for name, entry in block["boundary_paths"].items()
+        )
+    )
+
+
 def _device_only_desc(row: dict) -> str:
     """The ``--device-only-leg`` split of one delta row (issue #3298), or
     nothing for a row that carries none."""
@@ -239,6 +271,8 @@ def _print_text(report: dict) -> None:
     _print_schematic_flatten(report.get("schematic_flatten"))
     # Additive (issue #3298): only printed when --device-only-leg was given.
     _print_device_only_leg(report)
+    # Additive (issue #10244): only printed when --digital-in-place was given.
+    _print_digital_in_place(report.get("digital_in_place"))
     print(f"status: {report['status']}")
     print(
         f"corners: {report['corner_count']}  "

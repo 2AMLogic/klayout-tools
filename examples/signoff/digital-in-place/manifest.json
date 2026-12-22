@@ -1,0 +1,14 @@
+{
+  "block": "example-mixed-signal",
+  "kind": "mixed-signal",
+  "partition_boundary": {
+    "analog": "ANALOG_R: poly resistor R1 on nets Y and VOUT",
+    "digital": "INV: inverter M1/M2 on nets A, Y, VPWR and VGND"
+  },
+  "evidence": {
+    "7.analog": {
+      "file": "examples/signoff/digital-in-place/pex.json",
+      "require_digital_in_place": true
+    }
+  }
+}
