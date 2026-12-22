@@ -5174,7 +5174,9 @@ cannot be combined with `--resume`.
   holding `.lib tt ; typical`, `x.lib` is the only staged include and its
   bytes are unchanged. That context comes from the incoming reference alone:
   a file reached by `.include`, even from inside a library section, is read
-  like the deck itself. In the deck, or in an included file, a trailing
+  like the deck itself. If both directives name the same file, the scan
+  checks both contexts in either order and stages a valid file once.
+  In the deck, or in an included file, a trailing
   comment on the opening `.lib <section>` line is rejected by name (at the
   deck's top level ngspice reads `.lib tt $ c` as a reference to a library
   file named `tt`). Put that comment on a separate `*` line. Other

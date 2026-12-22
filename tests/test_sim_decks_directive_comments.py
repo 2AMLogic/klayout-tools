@@ -122,6 +122,39 @@ def test_commented_lib_section_definition_inside_a_library_stages_the_library(
     assert unit["host_resolved"] == []
 
 
+@pytest.mark.parametrize(
+    "references",
+    [".lib x.lib tt\n.include x.lib\n", ".include x.lib\n.lib x.lib tt\n"],
+)
+def test_mixed_references_reject_commented_header_in_either_order(tmp_path, references):
+    (tmp_path / "x.lib").write_text(".lib tt ; typical\n.endl tt\n", encoding="utf-8")
+    request = _deck(tmp_path, "* deck\n" + references)
+    with pytest.raises(sim.SimError, match=r"`\.lib tt` section definition"):
+        sd.plan_deck_units(request, request_dir=str(tmp_path))
+
+
+def test_mixed_references_stage_and_count_a_shared_file_once(tmp_path, monkeypatch):
+    deck = "* deck\n.lib x.lib tt\n.include x.lib\n"
+    # ngspice selects tt via .lib and skips the section body via .include.
+    library = ".if (0)\n.lib tt\n.include $PDK_ROOT/models.inc\n.endl tt\n.endif\n"
+    (tmp_path / "x.lib").write_text(library, encoding="utf-8")
+    request = _deck(tmp_path, deck)
+    monkeypatch.setattr(sd.sim_staging, "MAX_STAGED_INCLUDES", 1)
+    monkeypatch.setattr(
+        sd.sim_staging, "MAX_STAGED_BYTES", len((deck + library).encode())
+    )
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "x.lib"), "name": "x.lib"}]
+    assert unit["host_resolved"] == ["$PDK_ROOT/models.inc"]
+
+
+def test_binary_reference_does_not_suppress_a_later_text_scan(tmp_path):
+    (tmp_path / "x.lib").write_text(".lib tt ; typical\n.endl tt\n", encoding="utf-8")
+    request = _deck(tmp_path, "* deck\n.control\npre_osdi x.lib\n.endc\n.inc x.lib\n")
+    with pytest.raises(sim.SimError, match=r"`\.lib tt` section definition"):
+        sd.plan_deck_units(request, request_dir=str(tmp_path))
+
+
 def test_references_inside_a_library_with_a_commented_header_are_followed(
     tmp_path, monkeypatch
 ):
