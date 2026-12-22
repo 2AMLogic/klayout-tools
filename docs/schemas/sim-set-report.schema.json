@@ -34,6 +34,16 @@
           "job_id": { "type": ["string", "null"] },
           "job_ids": { "type": "array", "items": { "type": "string" } },
           "report": { "type": ["string", "null"] },
+          "plan": {
+            "type": "object",
+            "description": "Per-member dry-run plan from batch-set preflight.",
+            "required": ["unit_count", "shard_count", "warnings"],
+            "properties": {
+              "unit_count": { "type": "integer", "minimum": 1 },
+              "shard_count": { "type": "integer", "minimum": 1 },
+              "warnings": { "type": "array", "items": { "type": "string" } }
+            }
+          },
           "expected_report": {
             "type": "string",
             "description": "Assigned report location for a not_launched member with an allocated job. A later collection may write here."

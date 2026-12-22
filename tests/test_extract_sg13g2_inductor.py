@@ -385,7 +385,7 @@ def test_deck_port_metal_outside_the_metal_stack_is_rejected():
 
 
 def test_deck_without_inductors_is_untouched():
-    deck = get_extraction_deck("sky130")
+    deck = get_extraction_deck("asap7")
     metals = [kdb.Region() for _ in deck.metals]
     vias = [kdb.Region() for _ in deck.vias]
 

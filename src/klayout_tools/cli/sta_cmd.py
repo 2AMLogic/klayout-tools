@@ -7,7 +7,8 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 Exit codes (see ``docs/cli/sta.md`` for the full table):
     0 - the analysis completed
     1 - failed to run (bad request, unresolvable def/PDK/LEF/spef, a missing
-        clock constraint, or an OpenROAD engine error) -- returned by
+        clock constraint, an OpenROAD engine error, or another run owning the
+        scratch directory -- ``error.code`` ``outdir_locked``) -- returned by
         ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ``--check`` only: the committed report no longer reproduces
         (``status: "drifted"``)
@@ -25,12 +26,16 @@ recorded ``provenance`` digests, no OpenROAD run. Full mode (``--check
 
 ``--work-dir DIR`` (issue #10184) moves everything a run writes out of the
 default ``.klt/sta/`` next to the request -- see ``docs/cli/sta.md``,
-"Scratch directory".
+"Scratch directory". That directory is the run's alone while it runs (issue
+#10330): a second run on it, fresh or ``--check --rerun``, is refused with
+``error.code`` ``outdir_locked`` instead of executing a script another run
+wrote.
 """
 
 import argparse
 
 from ..env_provenance import render_path_field
+from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
@@ -99,6 +104,8 @@ def run(args: argparse.Namespace) -> int:
         )
     except PostRouteStaError as exc:
         return emit_error("sta", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error("sta", str(exc), args.format, code=exc.code)
 
     emit_success(report, args.format, _print_text)
 
@@ -125,6 +132,8 @@ def _run_check(args: argparse.Namespace) -> int:
             )
     except PostRouteStaError as exc:
         return emit_error("sta", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error("sta", str(exc), args.format, code=exc.code)
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text

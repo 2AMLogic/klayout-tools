@@ -3717,6 +3717,7 @@ live re-measurement above.
 | `route_congestion_iterations` | integer \| omitted | `>= 1`; omitted emits no flag. Passed as `global_route -congestion_iterations <n>` (issue #4716). Accepted but unused when `target_stage` stops before `route`. |
 | `route_allow_congestion` | boolean \| omitted | Default `false` (no flag). `true` emits `global_route -allow_congestion` so the route stage continues past residual global-routing overflow (issue #4716); the final congestion report is still scraped into the response. A segment through a fully blocked GCell triggers a checked detour. An unresolved crossing fails with `route_blocked_gcell_overflow` (issue #10002, see "Fully blocked GCells"). |
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
+| `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
 | `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). |
@@ -3770,7 +3771,7 @@ and the request file (exit 1, nothing written), instead of being dropped in
 silence — a misspelt `post_route_spef` can no longer pass for a deliberate
 default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
-`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `route_layer_adjustments`, `route_clock_layers`, `max_antenna_repair_iterations`, `library`,
+`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `max_antenna_repair_iterations`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
 `instance_groups`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
@@ -3946,6 +3947,145 @@ On the real library LEF the pre-flight flags 417 of 437 macros under
 `met2`-`met5` (1,707 signal pins sit on `li1`, 56 on `met1`) and none under
 the default; `gf180mcu_fd_sc_mcu9t5v0` behaves the same way (215 cells
 under `Metal3`-`Metal5`, none under its `Metal2`-`Metal5` default).
+
+### Detailed-route pin-access controls (`route_pin_access`, issue #10349)
+
+OpenROAD's `detailed_route` takes five pin-access arguments. An optional
+top-level object passes them through; nothing else in the route stage changes.
+
+```json
+{
+  "route_pin_access": {
+    "via_access_layer": "M1",
+    "via_in_pin_bottom_layer": "M1",
+    "via_in_pin_top_layer": "M2",
+    "min_access_points": 3,
+    "no_pin_access": false
+  }
+}
+```
+
+| Key | Type | `detailed_route` argument | What it does |
+|---|---|---|---|
+| `via_access_layer` | routing-layer name | `-via_access_layer` | Access points of standard-cell pins on this routing layer and every routing layer below it become via-only: each needs an up-via and none gets planar access (`pa/FlexPA_acc_point.cpp`). The same bound feeds the global-route guide processing: no GCell-to-GCell adjacency is added between two non-pin GCells on a layer at or below it (`io/GuideProcessor.cpp`). |
+| `via_in_pin_bottom_layer` | routing-layer name | `-via_in_pin_bottom_layer` | With `via_in_pin_top_layer`, the inclusive range of routing layers on which OpenROAD applies its via-in-pin enclosure check (`FlexPA::filterViaAccess`). The range restricts candidates: a via is discarded when its enclosure on the pin's layer extends past the pin's own shape (on `M1`, a 9 nm lateral overhang is enough). For an access point within three layer widths of the cell's left or right edge, only the overhang in x counts. Standard-cell pins also get no planar access on these layers. Outside the range, the check still applies to enclosure-optimized (`EncOpt`) candidates. |
+| `via_in_pin_top_layer` | routing-layer name | `-via_in_pin_top_layer` | The top of that range. Both bounds are required together: OpenROAD leaves an ungiven bound at its own default, which makes a lone bottom layer an unbounded range and a lone top layer an empty one. |
+| `min_access_points` | integer `1..2147483647` | `-min_access_points` | A search target: the number of mutually non-overlapping access points pin access looks for on each standard-cell and macro pin (`FlexPA::EnoughSparsePoints`). It is not a guaranteed minimum. The search stops once the target is met; if the candidates run out first, OpenROAD keeps the points it found and logs the shortfall only at debug level. `DRT-0073` fails the run only for a terminal with no access point, so a successful route can have fewer than requested (for example, two when four were requested). OpenROAD's default is `3` when omitted. Its Tcl wrapper requires a positive integer, and the C++ argument is a signed 32-bit integer. |
+| `no_pin_access` | boolean | `-no_pin_access` | Bare switch. `true` adds `-no_pin_access`, so the call runs no pin access; `false` or omitted adds nothing. |
+
+Every key is optional and `null` means not set. The initial `detailed_route`
+pass and each antenna-repair reroute pass get the same arguments, appended
+after the seed so the report paths keep their positions:
+
+```tcl
+detailed_route -output_drc <output_dir>/<top>_route_pass_0_drc.rpt -output_maze <output_dir>/<top>_route_pass_0_maze.log -or_seed <seed> -via_access_layer M1 -via_in_pin_bottom_layer M1 -via_in_pin_top_layer M2 -min_access_points 3
+```
+
+An omitted object emits the Tcl this command emitted before the field existed.
+
+**Errors, before OpenROAD runs.** Each is a `PlaceAndRouteError` naming
+`request.route_pin_access`. For `--backend batch` the submitter raises it
+before any upload, except a layer check for a library with no built-in
+routing stack whose tech LEF the submitter cannot read: the worker raises
+that one before starting OpenROAD, as for `route_clock_layers`.
+
+- The value is not a JSON object, or has an unknown key.
+- A layer is not a single layer name (a range such as `"M1-M3"` is not
+  accepted) or is not a routing layer of the library's stack; the error lists
+  the stack. OpenROAD itself only warns (`DRT-0606`, `DRT-0607`, `DRT-0609`)
+  about a layer it cannot find and routes as if the option were omitted,
+  which a request that steers pin access must not do silently.
+- One via-in-pin bound is given without the other, or the range is reversed.
+- `min_access_points` is outside the integer range `1..2147483647`, or
+  `no_pin_access` is not a boolean.
+
+**`no_pin_access` in this flow.** OpenROAD-flow-scripts' own flow runs a
+standalone `pin_access` before `global_route` and then passes `-no_pin_access`
+to `detailed_route`. This command runs no standalone `pin_access`, so
+`no_pin_access: true` asks detailed routing for a design with no access
+points. Measured 2026-12-22 (OpenROAD `26Q3-1510-g6cb3f2b704`, sky130A, the
+12-stage feedback fixture): the route stage fails with `[ERROR DRT-0218]
+Guide is not connected to design for net clk`. Leave it `false` unless a
+later flow adds its own `pin_access` step.
+
+**What the controls cannot promise.** They steer OpenROAD's pin access, which
+judges a candidate landing against the tech LEF alone. The packaged DRC deck
+grades the exported GDS, and nothing in the route stage checks a landing
+against that deck. Packaged-deck clearance therefore still depends on the
+exported geometry: grade `gds_path` with `klt drc` exactly as without these
+options.
+
+**One source of `via_pad_trim` residuals: a cut-flush landing.**
+`via_pad_trim.m1_v1_enclosures_remaining` counts the eligible landings still
+short after repair -- top-level placements of a `VIA_*` master whose one
+rectangular V1 cut sits in one rectangular M1 pad -- and does not say why each
+stayed short (see [ASAP7: deck violations that remain after a successful
+route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122)).
+One documented source is a landing the router's own pin access chose,
+[reported in #10349](https://github.com/2AMLogic/klayout-tools/issues/10349)
+on a standard-cell block in `asap7sc7p5t_rvt` (klayout-tools 0.10.0, OpenROAD
+`26Q3-1510-g6cb3f2b704`) and not re-measured here:
+
+- After the merge's `via_pad_trim` (`m1_v1_enclosures_repaired` 6,857,
+  `remaining` 266), the packaged deck reported `V1.M1.EN.1` 266, `M1.S.4`
+  105, `M1.S.3` 34 and `M1.S.2` 1 on the merged GDS. 102 of the `V1.M1.EN.1`
+  markers are cuts abutted by an `M1.S.4` marker.
+- Cell M1 pin bars are 18 nm wide. The site grid is 54 nm and the M1 track
+  pitch 36 nm, so a bar's edge, not its centre, sits on a track. The on-track
+  V1 cut (18 × 18 nm) lands flush with one bar edge, and the `VIA12` M1 pad
+  the merge draws (`VIA_VIA12`) protrudes 9 nm past the bar. The next net's
+  M1 is 31 nm away: 31 - 9 = 22 nm is the `M1.S.4` marker.
+- On the open side the pad's 2 nm wings leave no complete 5 nm side, and the
+  flush side has 0 nm, so the cut fails `V1.M1.EN.1` too.
+- Pin access accepts that pad against the tech LEF, whose M1 `SPACING 0.018`
+  is met; the deck's length-conditioned `M1.S.2`-`M1.S.5` want 25-31 nm
+  against the pad's 22 nm edge. The pad cannot grow toward the neighbour
+  (17 nm left against 31 nm), so `via_pad_trim` leaves it.
+
+The reporter's synthetic reproducer -- only the site's M1, V1 and M2 boxes,
+graded with the packaged deck and reproduced by the Curator on KLayout
+0.30.12 -- shows that a legal landing exists on the same pin one M2 pitch
+(36 nm) along the bar:
+
+| Variant | Pad (nm) | `V1.M1.EN.1` | Spacing |
+|---|---|---|---|
+| committed landing | 18 × 22, flush west | flagged | `M1.S.4` (22 nm) |
+| wider east/west in place | 28 × 22 | clear | `M1.S.4` (17 nm) |
+| 5 nm north/south in place | 18 × 28 | clear | `M1.S.5` (22 nm) |
+| moved +36 nm north along the bar | 18 × 28 | clear | none |
+| moved +36 nm, LEF pad + 2 nm west | 20 × 22 | clear | none |
+| moved +36 nm | 28 × 22 | clear | none |
+
+The router did not pick that landing because nothing tells it to. **A staged
+tech LEF is not a substitute.** The reporter's measurements, same seed and
+request:
+
+| Tech-LEF edit (scratch) | Outcome |
+|---|---|
+| `VIA12` M1 rect `-0.014 -0.011 0.014 0.011` | detailed routing does not converge (25 violations at iteration 16; the unedited flow converges in 7) |
+| same pad + `LAYER M1 SPACING 0.031` | route stage fails: `[ERROR DRT-0073] No access point` for 35 pins of 11 masters (`AND2x2/A`, `OR3x1/C`, `XOR2xp5/B`, `DFFHQNx1/D`, ...) |
+| `LAYER M1 SPACING 0.031`, pad unchanged | pin access passes; detailed routing does not converge (767 violations at iteration 17) |
+| `VIA12` M1 rect `-0.009 -0.014 0.009 0.014` (5 nm north/south, still flush) | routes and converges; deck: `V1.M1.EN.1` 266 -> **0**, but `M1.S.6` 0 -> 1,464, `M1.S.5` 0 -> 149, `M1.S.2` 1 -> 166 (`M1.S.4` 105 -> 4): 406 -> 1,819 |
+
+An access point is validated against its own instance; the route worker then
+measures the placed neighbourhood (adjacent cells, followpin rails) at the
+same spacing and is left with violations no access point can remove. No value
+of the five controls was shown to remove that block's 266 residuals, and none
+was evaluated against it for this change. Deck-aware access-point selection
+and targeted rerouting remain future work.
+
+**Verification of the spellings** (OpenROAD `26Q3-1510-g6cb3f2b704`, the
+`openroad/orfs` image installed at the time, 2026-12-22): `help detailed_route`
+lists all five arguments, and `src/drt/src/TritonRoute.tcl` at commit `6cb3f2b704`
+parses them. OpenROAD-flow-scripts' own `gcd` ran the generated arguments on
+`asap7` (`-via_access_layer M1 -via_in_pin_bottom_layer M1
+-via_in_pin_top_layer M2 -min_access_points 3`), with pin access started and
+completed in its log. A `klt place-and-route` route on `sky130_fd_sc_hd` with
+`li1`, `li1`-`met1` and `1` reached `status: ok`, both passes carried the
+flags and the log held no `DRT-0606`/`DRT-0607`/`DRT-0609` warning. The same
+ORFS flow given `-via_access_layer bogus` printed `[WARNING DRT-0609] via
+access layer bogus not found.` and routed on. The ASAP7 residual counts are
+the reporter's.
 
 ### `io.layer_h`/`io.layer_v` and downstream `klt extract`/`klt lvs` (#1385)
 
@@ -4274,7 +4414,7 @@ uncapped.
 | `min_area_repair` | object \| null | Additive field (issue #2139). `null` unless `stage_reached` is `"route"`, mirroring `layer_map`. Reports the DEF→GDS merge's own post-route minimum-**area** repair pass — see "Minimum-area repair" below. `status` — `"clean"` (no sub-minimum-area polygon remains on any checked layer), `"violations"` (at least one could not be repaired safely), or `"skipped"` (the pass could not run at all). `reason` — `null` unless `"skipped"`; a `"skipped"` pass is deliberately **not** reported as clean, so "never measured" stays distinguishable from "measured and clean". `patches` — repair patches drawn. `repaired`/`remaining` — violating polygons cleared / still violating, both re-measured against the layer's own post-repair geometry rather than inferred. `rules[]` — per-rule detail (`rule`, `layer`, `threshold_um2`, `violations_before`, `violations_after`, `patches`) for every checked layer that had at least one violation, sorted by rule id; `[]` when nothing violated. `unrepaired[]` — up to 20 still-violating polygons (`rule`, `layer`, `area_um2`, `threshold_um2`, `bbox_um`), so a caller can act on real residual geometry rather than on a bare count. |
 | `via_pad_trim` | object \| null | Additive field (issue #4495). `null` unless `stage_reached` is `"route"`; no `schema_version` bump. Reports the DEF→GDS merge's **ASAP7-only** pass that trims the metal landing pads of OpenROAD's `VIA_*` cells, which otherwise break the packaged deck's length-conditioned tip rules (Table 3.12.1 `M<n>.S.2`–`M<n>.S.5`). Scope is **`M1`–`M3` over `V1`–`V3`** (issue #4495's follow-up report: the disagreement is not specific to the V1/M1 pad): the deck states that tip family for `M1` and applies it to `M2`/`M3`, and requires 5 nm of cut enclosure from every one of those metals, so one conservative enclosure is correct across the span. It stops below `M4`, where `V3.M4.EN.2` is 11 nm and the deck's spacing is unconditional — `M4`-and-above pads are never edited. A pad that protrudes past the wire is **shrunk** to the via cut(s) it lands plus 5 nm on every side, which is what changes the merged metal region; it is shrunk only if the shrunk pad still touches the wire wherever the original did, and is otherwise left alone (counted in `pads_left`). A shrink needs a cut layer in the layer map and a cut under the pad. `"trimmed"` means pads were dropped or shrunk, **not** that the deck result improved — see `tip_check` below for what the deck's tip rules say about the merged geometry, and the packaged ASAP7 deck (`klt drc <gds_path> --engine klayout --deck-file "$(klt deck path --deck asap7 --format json \| jq -r .path)"`, see [`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) for the signoff verdict. A pad polygon is dropped only when, in **every** placed instance of its via cell, it is fully covered by same-layer metal outside any `VIA_*` cell (routed wire, PDN, standard-cell metal); partly covered pads are left alone. `status` — `"trimmed"` (at least one pad dropped or shrunk), `"clean"` (ran, nothing to drop) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"` and its GDS is byte-identical to before). `cells_touched` — via cells whose pad was edited, counted once however many of their layers were; `pads_trimmed` / `pads_shrunk` / `pads_left` — pad polygons dropped / shrunk to the cut enclosure (additive, issue #4508) / kept unchanged; `layers` — the same three counts per routing layer actually checked (`layer_name`, `layer`), so a layer checked with nothing to do is distinguishable from one never looked at. **`route_drc_violation_count: 0` does not imply deck-clean on ASAP7** — TritonRoute's rule set does not carry the deck's tip rules; run the packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) on `gds_path` (using `gds_dbu_um`) for the deck verdict. |
 | `via_pad_trim.m1_v1_enclosures_repaired` | integer | On ASAP7, number of placed single-cut V1 landings where top-level M1 was added to meet the 5 nm and 2 nm opposite-side requirements of `V1.M1.EN.1`. The pass checks attached cell or route metal, local M1 width and spacing, other cuts, pin labels and passive markers. A shared via master keeps its original geometry. |
-| `via_pad_trim.m1_v1_enclosures_remaining` | integer | On ASAP7, number of inspected placements that still lack a complete 5 nm side and a 2 nm opposite side after repair. Both enclosure counts cover top-level placements of via masters with one rectangular V1 cut enclosed by one rectangular M1 pad. A refused landing stays a deck marker; see [ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122) for the v0.10.0 measurement and the guards that refuse an edit. |
+| `via_pad_trim.m1_v1_enclosures_remaining` | integer | On ASAP7, number of inspected placements that still lack a complete 5 nm side and a 2 nm opposite side after repair. Both enclosure counts cover top-level placements of via masters with one rectangular V1 cut enclosed by one rectangular M1 pad. A refused landing stays a deck marker; see [ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122) for the v0.10.0 measurement and the guards that refuse an edit. A cut-flush landing the router's pin access chose is one documented source (issue #10349); see [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `via_pad_trim.m1_landing_pairs_extended` | integer | On ASAP7, the number of pairs of placed V1 landing pads extended along their facing M1 edges to resolve `M1.S.4`. The pass adds top-level metal only where the complete narrow edges belong to these pads and the edit preserves nearby conductor isolation and M1 spacing. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_pad_wire_pairs_extended` | integer | Counts repaired ASAP7 M1 spacing pairs between a placed V1 landing and a wire. For `M1.S.2`, the pass grows a cut-flush short landing face opposite a long wire. A via elsewhere along the wire is clear of the edit when it lies outside the facing span. For `M1.S.4` and `M1.S.5`, the pass tries growing a cut-flush landing and then both faces if needed. An `M1.S.5` notch in one conductor can also be repaired by extending the routed edge when it faces an exposed segment of a recessed pad side and the full 18 nm wire strip is already metal. Each edit adds only top-level M1, preserves conductor isolation, clears the local M1 width and spacing checks, and avoids V0/V1 cuts, passive markers and M1 labels. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_wire_tips_retracted` | integer | Additive field (issue #9335); no `schema_version` bump. On ASAP7, the number of routed wire tips cut back to resolve a landing refused by both M1 repairs at once: a placed V1 landing whose `V1.M1.EN.1` addition the local spacing refused because a tip pair (`M1.S.2`–`M1.S.5`) sits in its window, and whose tip repair also refused because the landing's face cannot grow alone and the facing wire's end cannot widen. Once the two add-only repairs settle, the short end (36 nm or less) of a top-level wire facing such a landing is retracted by the smallest amount that leaves the local M1 width and spacing clear (from the deck's own threshold for the pair, in 1 nm steps, at most 36 nm further), and the enclosure repair then runs again. The end is cut only when the removed strip is a dangling tip: entirely within that one conductor, meeting no cut (V0 or V1), passive marker, M1 label, library-cell M1 or other conductor, and leaving one polygon above the deck's 504 nm² minimum M1 area, so every extracted net is unchanged. A long facing edge (a wire's side), via metal, a library-cell wire and a bare pad are never touched; such landings stay in `m1_v1_enclosures_remaining` and `tip_check` as before. Unlike the other `m1_*` counters' repairs it removes metal, never adding any. See [the paired case](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122). |
@@ -4414,7 +4554,10 @@ is unchanged and the refusal stays visible: the counter reads 0,
 The reported block's geometry was not available here, so which guard left
 each of its 269 remaining placements short is not attributed:
 `m1_v1_enclosures_remaining` counts the eligible placements that remain short
-after repair, not why. The 153 tip hits carry no refusal count at all; see
+after repair, not why. A landing the router's pin access placed cut-flush
+against its pin bar is one documented source of such placements (#10349); see
+[Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349).
+The 153 tip hits carry no refusal count at all; see
 below.
 
 **Read the three levels separately.** `m1_v1_enclosures_remaining` counts

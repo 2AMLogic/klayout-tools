@@ -364,6 +364,7 @@ from . import (
     RuleProvenance,
 )
 from .sky130_cuts import ORDINARY_LICON, ORDINARY_MCON
+from .sky130_inductor import INDUCTOR, INDUCTOR3
 from .sky130_lvt import lvt_mos_flavour
 from .sky130_offgrid import (  # noqa: F401
     _OFFGRID_ROWS,
@@ -377,6 +378,7 @@ from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
 DRC_RULE_SOURCES = (
     "sky130_cuts",
+    "sky130_inductor",
     "sky130_offgrid",
     "sky130_resistor",
     "sky130_unmodeled",
@@ -2087,28 +2089,14 @@ EXTRACTION_DECK = ExtractionDeck(
     tap=(65, 44),  # tap.drawing -- distinct from diff.drawing, see above
     well_label=(64, 5),  # nwell.pin
     poly_label=(66, 5),  # poly.pin -- names a bare-poly gate node (#210)
-    # Dummy-device marker (issue #491, extends the `dummy` field's #295/#462
-    # extractor-side machinery -- see `ExtractionDeck.dummy`'s docstring in
-    # `decks/__init__.py`). sky130 has no *native* per-device dummy-marker GDS
-    # layer of its own: dummy fill in the real PDK is a density-rule/DRC
-    # concept (metal-fill "waffle" generation, e.g. `sky130.lyt`'s
-    # `cfom.*`/`fom.dummy` (22/23) family), not a device-recognition mark the
-    # way `pnp.drawing` is for bipolars -- the same "no native mark, curated
-    # substitute" situation this module's docstring already documents for
-    # bipolars (see the "Negative finding" note above) before #223's
-    # `pnp.drawing` follow-up gave that one a real mark to key off.
-    # `(83, 20)` reuses sky130.lyt's own `marker.*` layer *number* (83 --
-    # `marker.error : 83/6`, `marker.warning : 83/7`, `text.drawing : 83/44`,
-    # confirmed against a real `sky130.lyt` checkout, the same source cited at
-    # the top of this module) with datatype 20, the ".drawing"-purpose
-    # datatype convention every other curated layer here follows -- but
-    # `sky130.lyt` assigns no purpose to layer 83 datatype 20 at all, so this
-    # deck reserves it as an extraction-only, deck-local marker with no
-    # official sky130 purpose string and no DRC rule referencing it (`klt drc`
-    # never checks this layer). Verified non-colliding against every shape
-    # this repo's own `tests/corpus/sky130/*.gds` fixtures actually draw
-    # (their only layer-83 shapes are on datatype 44, i.e. real
-    # `text.drawing` instance/cell labels -- never datatype 20).
+    # Dummy-device marker (#491) for `ExtractionDeck.dummy` (#295/#462).
+    # SKY130 has no native per-device dummy marker. The `cfom.*`/`fom.dummy`
+    # (22/23) family in `sky130.lyt` serves density rules and metal fill.
+    # This deck reserves 83/20 for extraction. It uses the native `marker.*`
+    # layer number (83) and the drawing datatype convention (20).
+    # `sky130.lyt` assigns 83/6 to `marker.error`, 83/7 to `marker.warning`,
+    # and 83/44 to `text.drawing`. No native purpose or curated DRC rule uses
+    # 83/20. The `tests/corpus/sky130/*.gds` fixtures only use 83/44 on layer 83.
     dummy=(83, 20),
     contact=(66, 44),  # licon1.drawing
     # Third connectivity level, met2.drawing (issue #508, follow-up to
@@ -2331,11 +2319,10 @@ EXTRACTION_DECK = ExtractionDeck(
     # met4/`capm2` stack's top plate on `met5.drawing` (72/20). Both via/metal
     # pairs are already tracked `vias`/`metals` entries above (issue #619),
     # so this is a config-only change -- `extract.py`'s existing
-    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its
-    # false-short exclusion (issue #364) does the rest. No
-    # `bottom_plate_oversize_um` -- unlike gf180mcu's MiM stack, sky130's
-    # bottom plate is simply the conductor the purpose-drawn top-plate layer
-    # sits over, no "virtual bottom plate" derivation needed.
+    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its false-short
+    # exclusion (issue #364) does the rest. No `bottom_plate_oversize_um`: unlike
+    # gf180mcu's MiM stack, sky130's bottom plate is simply the conductor the
+    # purpose-drawn top-plate layer sits over -- no "virtual bottom plate" to derive.
     capacitors=(
         CapacitorDevice(
             name="sky130_fd_pr__model__cap_mim",
@@ -2365,6 +2352,7 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_sky130_lvs_provenance("sky130_fd_pr__model__cap_mim_m4"),
         ),
     ),
+    inductors=(INDUCTOR, INDUCTOR3),  # klt convention (#10072): sky130_inductor.py
     # Drawn poly precision resistors (issue #222, extended by #299): the
     # generic `sky130_fd_pr__res_generic_po` device -- a segment of
     # poly.drawing covered by the poly.res resistor-ID marker -- plus the two

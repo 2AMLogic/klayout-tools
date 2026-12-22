@@ -141,7 +141,10 @@ def test_deck_missing_diagnostic_names_every_deck_that_declares_the_class(tmp_pa
 
 @pytest.mark.parametrize(
     ("resistor", "suggested_deck"),
-    [("rsil", "sg13g2"), ("res_high_po", None)],
+    # The `inductor` card is every curated deck's since #10072, so the deck
+    # that recovers both cards is the resistor's own: `rsil` is both IHP
+    # decks' (the lower name is the example) and `res_high_po` sky130's.
+    [("rsil", "sg13cmos5l"), ("res_high_po", "sky130")],
 )
 def test_deck_missing_recommendation_accounts_for_all_cards(
     tmp_path, resistor, suggested_deck
@@ -155,19 +158,29 @@ def test_deck_missing_recommendation_accounts_for_all_cards(
     report = fx.run_fixture(tmp_path, "mixed", layout, layout, {}, **_DECKLESS)
     (entry,) = fx.entries(report, _CATEGORY)
     assert entry["details"]["cards"] == ["X$1", "X$2"]
-    assert entry["details"]["decks"] == (
-        ["sg13cmos5l", "sg13g2"] if suggested_deck else ["sg13g2", "sky130"]
+    assert entry["details"]["decks"] == ["gf180mcu", "sg13cmos5l", "sg13g2", "sky130"]
+    assert f'"deck": "{suggested_deck}"' in entry["description"]
+    recovered = fx.run_fixture(
+        tmp_path, "mixed_recovered", layout, layout, {}, layout_deck=suggested_deck
     )
-    if suggested_deck is None:
-        assert "No single curated deck recovers all" in entry["description"]
-        assert "different subsets" in entry["description"]
-        assert '"deck":' not in entry["description"]
-    else:
-        assert f'"deck": "{suggested_deck}"' in entry["description"]
-        recovered = fx.run_fixture(
-            tmp_path, "mixed_recovered", layout, layout, {}, layout_deck=suggested_deck
-        )
-        assert recovered["counts"]["devices"]["layout"] == 2
+    assert recovered["counts"]["devices"]["layout"] == 2
+
+
+def test_deck_missing_recommendation_names_disjoint_deck_subsets(tmp_path):
+    """No deck recovers both cards: `res_high_po` is sky130's alone and
+    `cap_cmomi` the two IHP decks', so no deck is suggested."""
+    layout = (
+        ".SUBCKT TOP A B vsubs\n"
+        "X$1 A B vsubs res_high_po r=10\n"
+        "XD2 A B cap_cmomi W=4U L=10U\n"
+        ".ENDS TOP\n"
+    )
+    report = fx.run_fixture(tmp_path, "disjoint", layout, layout, {}, **_DECKLESS)
+    (entry,) = fx.entries(report, _CATEGORY)
+    assert entry["details"]["decks"] == ["sg13cmos5l", "sg13g2", "sky130"]
+    assert "No single curated deck recovers all" in entry["description"]
+    assert "different subsets" in entry["description"]
+    assert '"deck":' not in entry["description"]
 
 
 @pytest.mark.parametrize("params", ["PARAMS: r=10", "r = 10", "params: R = 10"])

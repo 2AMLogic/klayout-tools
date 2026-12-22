@@ -59,6 +59,20 @@ DEFECTS = {
     ),
     "output_dbu_um": ({"output_dbu_um": 0}, "request.output_dbu_um"),
     "post_route_sdf": ({"post_route_sdf": True}, "post_route_sdf requires"),
+    "route_pin_access": (
+        {"route_pin_access": {"via_access_layer": "met9"}},
+        "request.route_pin_access.via_access_layer: unknown routing layer",
+    ),
+    "route_pin_access_zero_count": (
+        {"route_pin_access": {"min_access_points": 0}},
+        "request.route_pin_access.min_access_points must be an integer "
+        "in 1..2147483647",
+    ),
+    "route_pin_access_overflow_count": (
+        {"route_pin_access": {"min_access_points": 2147483648}},
+        "request.route_pin_access.min_access_points must be an integer "
+        "in 1..2147483647",
+    ),
 }
 
 
@@ -166,6 +180,16 @@ def test_route_layer_settings_survive_each_batch_upload(fake):
         assert {key: unit[key] for key in fields} == fields
 
 
+def test_pin_access_settings_survive_each_batch_upload(fake):
+    block = {"via_access_layer": "met1", "no_pin_access": True}
+    path = _rewrite(fake, route_pin_access=block)
+    run_place_and_route(path, backend="batch")
+
+    for job_id in fake.launched:
+        unit = json.loads(fake.upload(job_id, "request.json").read_text())
+        assert unit["route_pin_access"] == block
+
+
 GF180_STACK_DEPTHS = {"gf180mcuA": 3, "gf180mcuB": 4, "gf180mcuC": 5, "gf180mcuD": 5}
 
 
@@ -265,3 +289,36 @@ def test_batch_checks_custom_stack_when_available(fake, installed):
         # Without the custom LEF, only the worker can determine stack order.
         par_batch._preflight(request, str(path.parent), None)
         assert "tech LEF" in str(_refusal(str(path), "local"))
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_batch_checks_pin_access_layers_when_stack_is_known(fake, installed):
+    """A pin-access layer (issue #10349) is checked wherever the routing stack
+    can be known: on the submitter against a readable custom tech LEF, with
+    no transport call; otherwise only the worker can know the stack, so the
+    submitter defers and the worker's own validation names the field."""
+    path = Path(_rewrite(fake, route_pin_access={"via_access_layer": "M9"}))
+    request = json.loads(path.read_text())
+    request["pdk"] = {"cell_library": "acme_fd_sc_hd", "corner": CORNERS[0]}
+    path.write_text(json.dumps(request))
+    if installed:
+        tech = (
+            path.parent
+            / "install/sky130A/libs.ref/acme_fd_sc_hd/techlef"
+            / "acme_fd_sc_hd__nom.tlef"
+        )
+        tech.parent.mkdir(parents=True)
+        tech.write_text(
+            "LAYER M2\n TYPE ROUTING ;\nEND M2\nLAYER M10\n TYPE ROUTING ;\nEND M10\n"
+        )
+        error = _refusal(str(path), "batch")
+        assert (
+            "request.route_pin_access.via_access_layer: unknown routing layer 'M9' "
+            "(bottom to top: M2, M10)" in str(error)
+        )
+        assert not fake.calls
+    else:
+        # Without the custom LEF, only the worker can determine the stack.
+        par_batch._preflight(request, str(path.parent), None)
+        error = _refusal(str(path), "local")
+        assert "request.route_pin_access: cannot read tech LEF" in str(error)
