@@ -19,9 +19,11 @@ Exit codes:
         ``message`` are in the error envelope), an unreachable broker, a
         malformed manifest, an unreadable input, or -- for get -- fetched
         bytes that did not re-hash to the manifest's digest and the key's
-        (nothing is written) -- ``output.ERROR_EXIT_CODE``. verify --local
-        adds: no entry resolved to a file (``nothing_verified``) and an
-        entry name that escapes the verify root (``name_escapes_root``).
+        (nothing is written) -- ``output.ERROR_EXIT_CODE``. put adds: a
+        ``--manifest`` that cannot be written (``write_failed``; the files
+        are stored already). verify --local adds: no entry resolved to a
+        file (``nothing_verified``) and an entry name that escapes the
+        verify root (``name_escapes_root``).
         get --all adds: nothing to restore (``entry_not_found``), an entry
         name that escapes the output directory (``name_escapes_root``), two
         entries with different digests claiming one file (``duplicate_name``)

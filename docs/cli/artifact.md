@@ -187,6 +187,25 @@ The retry is per upload. With several files, the first one whose upload is
 rejected for good, or cannot be completed, still stops the run with exit `1`:
 the files before it are stored, and the manifest is not written.
 
+### A manifest that cannot be written
+
+`--manifest` is merged once every file is stored, and the OS can refuse that
+write: the directory does not take the `.manifest-*.tmp` file the merged
+manifest is written to, or that file cannot be moved over the manifest. `put`
+then exits `1` with `error.code: "write_failed"`, the same code as a `get
+--all` output that cannot be written and the counterpart of the
+`unreadable_input` of a manifest that cannot be read. The manifest is left
+exactly as it was, no temporary file is left behind, and stdout stays empty;
+the error goes to stderr as for any other failure. Its message names the
+manifest as it was passed and the OS reason:
+
+```
+klt artifact put: cannot write manifest evidence/m.json: Permission denied
+```
+
+The files are stored already. Once the manifest can be written, the same
+command finds them present and records them without sending them again.
+
 ### Naming many files (`--name-prefix`)
 
 ```
@@ -605,7 +624,7 @@ Campaign outputs are cited the same way.
 | Code | Meaning |
 |---|---|
 | `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 

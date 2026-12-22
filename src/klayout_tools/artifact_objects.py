@@ -244,7 +244,9 @@ def build_entry(
 def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
     """Merge ``entries`` into the manifest at ``path`` (created if absent).
     An entry with the same ``sha256`` and ``name`` as an existing one replaces
-    it in place; the file is rewritten atomically."""
+    it in place; the file is rewritten atomically, through a temporary file
+    beside it. A write the OS refuses is ``write_failed``, ``path`` left as it
+    was, as a manifest that cannot be read is ``unreadable_input``."""
     if os.path.exists(path):
         manifest = load_manifest(path)
     else:
@@ -259,16 +261,20 @@ def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
         else:
             current.append(entry)
     directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            json.dump(manifest, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+        fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                json.dump(manifest, handle, indent=2)
+                handle.write("\n")
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except OSError as exc:
+        raise ArtifactError(
+            f"cannot write manifest {path}: {exc.strerror}", "write_failed"
+        ) from None
 
 
 def select_entry(
