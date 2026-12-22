@@ -14,7 +14,7 @@ a 0.42um default width, so the default cell failed ``PRES.1``, ``PRES.5``,
   the marked body does, so the heads stay outside it;
 - contacts 0.22um from the SAB (``PRES.7``, which fires once Pplus covers them).
 
-``1k``/``2k``/``3k`` draw no Pplus and keep their plain ``SB.*`` numbers. The
+``1k``/``2k``/``3k`` use the high-sheet HRES stack (issue #10214). The
 geometry tests use a fabricated install; the last two drive the real runset and
 skip without ``PDK_ROOT`` and a ``klayout`` binary (like ``test_gen_res_array_rm4``).
 """
@@ -164,15 +164,17 @@ def test_width_at_or_above_the_minimum_draws_without_a_warning(
 
 
 @pytest.mark.parametrize("flavor", ("1k", "2k", "3k"))
-def test_flavors_without_pplus_keep_the_plain_numbers(tmp_path, gf180mcu_root, flavor):
-    """No Pplus, so no ``PRES.*``: width default, SAB numbers and mask set are
-    what they were before."""
+def test_high_sheet_flavors_keep_their_hres_geometry(tmp_path, gf180mcu_root, flavor):
+    """High-sheet flavours keep their own default width, head-only Pplus and
+    HRES-specific clearance and warning."""
     output, report = _generate(tmp_path, gf180mcu_root, {"flavor": flavor})
     layers, _ = _layers(output)
     assert {p.bbox().height() for p in layers[POLY].each()} == {420}
-    assert layers[PPLUS].is_empty()
-    assert _res_sab_geometry_um("gf180mcu", flavor) == (0.15, 0.22)
-    assert report["warnings"] == []
+    assert not layers[PPLUS].is_empty()
+    assert (layers[PPLUS] & layers[RES_MK]).is_empty()
+    assert _res_sab_geometry_um("gf180mcu", flavor) == (0.32, 0.28)
+    assert any("HRES.2" in w for w in report["warnings"])
+    assert not any("PRES.1" in w for w in report["warnings"])
 
 
 def test_generic_sab_geometry_follows_pres6_and_pres7():
