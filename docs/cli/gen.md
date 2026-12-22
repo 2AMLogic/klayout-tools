@@ -3045,18 +3045,43 @@ traces.
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
-**Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
-`inductor2` device shapes, every layer and label taken from the deck's
-`InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
-the winding, an `IND` pin (27/2) on each lead at the marker's bottom edge,
-the `LA`/`LB` pin labels (27/25) and the `inductor2` device text (63/0).
-Recognition requires a TopMetal2 winding and a TopMetal1 underpass. The
-marker starts one trace width above the cell's bottom edge. In that strip
-a second via array joins the TopMetal1 `MINUS` port to a TopMetal2 pad
-touching `LB`. The TopMetal2 `PLUS` lead touches `LA`. Routes on the two
-advertised port layers therefore reach terminals A and B after
-`klt extract --deck sg13g2` cuts the winding. The third device terminal is
-the substrate or well. Without the marker both leads form one metal net.
+**Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+`recognition_marker=true` draws the `inductor2` device shapes of the
+family's deck, every layer and label taken from its `InductorDevice` entry:
+a marker over the winding, a pin on each lead at the marker's bottom edge,
+the `LA`/`LB` pin labels and the `inductor2` device text at the marker's
+centre. Recognition requires the top-metal pair the table below names and
+is refused otherwise, naming the pair. The marker starts one trace width
+above the cell's bottom edge. In that strip a second via array joins the
+underpass-metal `MINUS` port to a winding-metal pad touching `LB`; the
+winding-metal `PLUS` lead touches `LA`. Routes on the two advertised port
+layers therefore reach terminals `A` (= `PLUS`) and `B` (= `MINUS`) after
+`klt extract` cuts the winding. The third device terminal is the substrate
+or well. Without the marker both leads form one metal net.
+
+| Family | Winding / underpass | Marker | Pins | `LA`/`LB`/`LC` labels | Device text | Recognised by |
+| ----- | -------------------- | ------ | ---- | --------------------- | ----------- | ------------- |
+| sky130 | met5 72/20, met4 71/20 | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25 | `inductor.label` 82/25 | klt's convention on the PDK's `inductor.*` layers |
+| gf180mcu | Metal5 81/0, Metal4 46/0 | `IND_MK` 151/5 | 151/6 | 151/10 | 151/10 | klt's convention on the PDK's `IND_MK` marker |
+| sg13g2 | TopMetal2 134/0, TopMetal1 126/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+| sg13cmos5l | TopMetal1 126/0, Metal4 50/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+
+The recognition rule -- marker, edge pins, `LA`/`LB`/`LC` labels and the
+family text -- is IHP's (`ind_derivations.lvs`, issues #6726 and #10071),
+which sg13g2 and sg13cmos5l transcribe as they ship. sky130 and gf180mcu
+have no LVS rule that recognises a spiral: sky130's LVS deck names its three
+characterized `sky130_fd_pr__ind_*` coils by geometry with the extraction
+commented out, and gf180mcu's reads `IND_MK` and extracts nothing from it.
+On those two the rule is klt's own convention on the PDK's inductor layers,
+so a generated winding is **not** one of the PDK's characterized devices:
+sky130's three terminal layers `inductor.term1`/`term2`/`term3` are not
+one-per-terminal here (every pin is drawn on `term1`, and the label names
+the terminal), and gf180mcu's pin (151/6) and label (151/10) datatypes are
+reserved by klt on the `IND_MK` layer number, which the PDK layer map
+assigns only at datatype 5. `klt drc` checks no rule on any of these layers;
+the native gf180mcu deck checks only `IND_MK`'s grid and angles and keeps
+dummy fill 3 µm from it, which the axis-aligned marker passes. See
+`klt extract`'s "Spiral inductor devices" for the rule itself.
 
 **Estimates.** The response's additive `inductor` object reports the drawn
 geometry and two DC estimates, each carrying its assumptions inline:
@@ -3091,7 +3116,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
-| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
+| `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
 
 The `inductor` object (present only for this generator):
 
@@ -3222,20 +3247,20 @@ apply to the symmetric winding as they do to the single-ended one.
   winding layer: all `width_um` wide on `y = 0`, facing `270°`, at
   `x = width_um / 2`, `outer_diameter_um − width_um / 2` and
   `outer_diameter_um / 2`. The bounding box is `outer_diameter_um` square.
-- **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's
-  `inductor3` device shapes from the deck's `InductorDevice` entry
-  (`ind_derivations.lvs`, `ind_connections.lvs`): the `IND` marker (27/0) one
-  width above the bottom edge, three `IND` pins (27/2) on its bottom edge, the
-  `LA`/`LB`/`LC` pin labels (27/25) -- `PLUS`→`LA`, `MINUS`→`LB`, `CT`→`LC`
-  -- and the `inductor3` device text (63/0). The rule takes `LA`/`LB` from
-  TopMetal1 and `LC` from TopMetal2 (`ind_la_tm1`, `ind_lb_tm1`,
-  `ind_lc_tm2`), which is exactly where the three leads leave, so
-  recognition requires the TopMetal2 winding and TopMetal1 underpass and is
-  refused otherwise. `klt extract --deck sg13g2` cuts the winding out and
-  extracts one four-terminal `inductor3` (`A` = `PLUS`, `B` = `MINUS`,
-  `C` = `CT`, `SUB`); a route on TopMetal1 reaches `LA`/`LB` and a route on
-  either top metal reaches `LC`. The single-ended topology keeps drawing
-  `inductor2` as above.
+- **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+  `recognition_marker=true` draws the `inductor3` device shapes of the
+  family's deck from its `InductorDevice` entry, on the layers of the
+  recognition table above: the marker one width above the bottom edge, three
+  pins on its bottom edge, the `LA`/`LB`/`LC` pin labels -- `PLUS`→`LA`,
+  `MINUS`→`LB`, `CT`→`LC` -- and the `inductor3` device text. The rule takes
+  `LA`/`LB` from the underpass metal and `LC` from the winding metal
+  (sg13g2's `ind_la_tm1`, `ind_lb_tm1`, `ind_lc_tm2`; the same split on the
+  other three decks), which is exactly where the three leads leave, so
+  recognition requires the table's top-metal pair and is refused otherwise.
+  `klt extract` cuts the winding out and extracts one four-terminal
+  `inductor3` (`A` = `PLUS`, `B` = `MINUS`, `C` = `CT`, `SUB`); a route on
+  the underpass metal reaches `LA`/`LB` and a route on either metal reaches
+  `LC`. The single-ended topology keeps drawing `inductor2` as above.
 
 The `inductor` object keeps every single-ended field and reports the
 symmetric winding through them plus these keys:
