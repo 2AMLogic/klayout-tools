@@ -28,8 +28,10 @@ import pytest
 
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
+    fail_shard_uploads,
     fake_completed,
     inputs_upload_of,
+    job_id_of,
     read_job_contract,
     uploaded_input_bytes,
     uploaded_request_of,
@@ -110,13 +112,6 @@ class _FakeRunner:
             for argv in self.calls
             if all(needle in " ".join(argv) for needle in needles)
         ]
-
-
-def job_id_of(s3_uri: str) -> str:
-    """The ``<job-id>`` segment of an ``s3://<bucket>/<jobs>/<job-id>/...``
-    key -- how the fake tells one shard's job apart from another's."""
-    _, _, tail = s3_uri.partition("/jobs/")
-    return tail.split("/")[0]
 
 
 def _status(state: str, **overrides) -> str:
@@ -5255,10 +5250,8 @@ def test_cli_batch_set_all_pass_exits_zero_and_refuses_other_backend(
 
     assert main(["sim", "--batch-set", *paths, "--backend", "local"]) == 2
     assert main(["sim", paths[0], "--max-in-flight", "2"]) == 2
-    # Bare ``klt sim`` keeps the argparse-style SystemExit(2) contract.
-    with pytest.raises(SystemExit) as exc:
-        main(["sim"])
-    assert exc.value.code == 2
+    # Bare ``klt sim`` is a usage error as well.
+    assert main(["sim"]) == 2
 
 
 def test_sim_set_forwards_resume_to_every_request(tmp_path):
@@ -7233,27 +7226,19 @@ def _graded_report_document(document: dict) -> dict:
     return document
 
 
-def _grade_shard_reports(runner, monkeypatch, *, fail_upload: int | None = None):
-    """Wrap the shard-fixture transport so every shard report is graded
-    (`_graded_report_document`), and the `fail_upload`-th shard job uploaded
-    (0-based) ends `failed` -- the run leaves its shard map behind, as an
-    interrupted one does."""
+def _grade_shard_reports(runner, monkeypatch):
+    """Grade each shard's report (`_graded_report_document`) as its own upload
+    registers it: that job's payload only, from its own thread -- a wrapper
+    walking every job's lost a shard under concurrent dispatch (#10345)."""
     inner = sb._run_subprocess
-    uploads: list[str] = []
 
     def graded(argv, timeout_s):
-        if inputs_upload_of(argv) is not None:
-            uploads.append(job_id_of(argv[argv.index("cp") + 2]))
-            if fail_upload is not None and len(uploads) == fail_upload + 1:
-                runner.queue(
-                    f"{uploads[-1]}/status.json",
-                    fake_completed(_status("failed", exit_code="1")),
-                )
+        captured = uploaded_request_of(argv)
         result = inner(argv, timeout_s)
-        for files in runner.outputs_by_job.values():
-            files["report.json"] = json.dumps(
-                _graded_report_document(json.loads(files["report.json"]))
-            )
+        if captured is not None:
+            files = runner.outputs_by_job[captured[1]]
+            document = _graded_report_document(json.loads(files["report.json"]))
+            files["report.json"] = json.dumps(document)
         return result
 
     monkeypatch.setattr(sb, "_run_subprocess", graded)
@@ -7274,13 +7259,20 @@ def _sharded_set_request(tmp_path: Path, name: str, **overrides) -> str:
     return str(path)
 
 
+@pytest.mark.parametrize("first_units", [(0, 1), (2, 3)], ids=["s0-first", "s1-first"])
 def test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, first_units
 ):
     from klayout_tools import sim_set
 
     runner, _, _ = _shard_resume_fixture(tmp_path, monkeypatch)
-    _grade_shard_reports(runner, monkeypatch, fail_upload=1)
+    _grade_shard_reports(runner, monkeypatch)
+    uploads = fail_shard_uploads(
+        monkeypatch,
+        fail_units=(2, 3),
+        failed_status=_status("failed", exit_code="1"),
+        first_units=first_units,
+    )
     _write_body(tmp_path)
     paths = [_sharded_set_request(tmp_path, "req0.json")]
     outdir = str(tmp_path / "out")
@@ -7292,19 +7284,14 @@ def test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one
     launches_before = len(_launches(runner))
     assert launches_before == 2
 
-    # The failed job is still failed on the fleet when the set is re-run
-    # (persistently -- issue #5775's harvest reads the status once before
-    # the dispatch's own re-attach poll would).
-    failed = json.loads(manifest_path.read_text())["shards"][1]["job_id"]
-    graded = sb._run_subprocess
-
-    def still_failed(argv, timeout_s):
-        joined = " ".join(argv)
-        if joined.endswith("status.json -") and failed in joined:
-            return fake_completed(_status("failed", exit_code="1"))
-        return graded(argv, timeout_s)
-
-    monkeypatch.setattr(sb, "_run_subprocess", still_failed)
+    # Issue #10345: shards upload concurrently, so the failed one is the shard
+    # given units (2, 3) -- never "whichever arrived second" -- the map's shard
+    # 1 under either order, and still `failed` on the fleet when the set is
+    # re-run (issue #5775: the harvest reads that status before any re-attach).
+    assert uploads[0][1] == first_units
+    failed = next(job for job, units in uploads if units == (2, 3))
+    finished = next(job for job, units in uploads if units == (0, 1))
+    assert json.loads(manifest_path.read_text())["shards"][1]["job_id"] == failed
     resumed = sim_set.run_sim_set(paths, outdir=outdir, resume=True)
 
     # Issue #5775: the finished shard's two units are harvested (reused, never
@@ -7317,9 +7304,13 @@ def test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one
     fleet = report["environment"]["remote"]["fleet"]
     # Issue #6423: harvested entry first, then dispatch order; failed shard: none.
     assert [shard["resumed"] for shard in fleet] == [True, False, False]
+    assert fleet[0]["job_id"] == finished
     assert report["environment"]["resume"]["resumed_corners"] == 2
     assert all(c["status"] == "pass" for c in report["corners"])
     assert not manifest_path.exists()  # swept clean: nothing left to re-attach
+    # Resume reports the job the fixture failed -- never the harvested one -- `failed`.
+    last_states = {shard["job_id"]: shard["last_state"] for shard in entry["shards"]}
+    assert last_states[failed] == "failed"
 
 
 def test_sim_set_resume_error_entry_does_not_sink_a_resuming_sibling(

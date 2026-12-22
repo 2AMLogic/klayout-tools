@@ -58,6 +58,12 @@ in CI.
   and one in metres. The request fails before writing if either field would
   underflow to zero or overflow its exponent or mantissa. Mantissa overflow
   can occur at or near powers of 16 even within the exponent range.
+  For OASIS output (`.oas` or
+  `.oas.gz`), the computed resolution `1 / dbu_um` must be finite and at
+  least `1e-6` database units per micron. At that floor, one database unit
+  represents one metre. A lower resolution produces an unreadable stream,
+  and an infinite resolution reads back as a zero unit. An explicit
+  `dbu_um` that produces either result fails validation before writing.
 - `shapes` (array, **required, non-empty**) — an empty or missing `shapes` is an
   error; `klt draw` will not write an empty layout. Exception: with `base_gds`
   set, `shapes` may be empty if `erase_um` is non-empty (see
@@ -309,7 +315,7 @@ this one.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | The stream was written; the success payload is on stdout. |
-| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, a coordinate outside the [signed 32-bit database-unit range](#params-schema) (or an erase window outside the range its region boolean supports), an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
+| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, a coordinate outside the [signed 32-bit database-unit range](#params-schema) (or an erase window outside the range its region boolean supports), an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode or OASIS cannot resolve, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
 | `2`  | Usage error (bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
