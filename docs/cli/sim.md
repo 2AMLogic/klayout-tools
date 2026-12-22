@@ -2754,8 +2754,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   refused with a structured request-shape error.
 - **`--dry-run`** ([#5012](https://github.com/2AMLogic/klayout-tools/issues/5012)).
   `klt sim --batch-set ... --dry-run` runs only the all-or-nothing preflight
-  above and exits `0` with `dry_run: true`, `submitted: 0` and one
-  `status: "dry_run"` entry per member. It never contacts the fleet and writes
+  above and exits `0` with `status: "pass"`, `dry_run: true`, `submitted: 0` and one
+  `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
+  counts the expanded corners, decks or command units. `plan.shard_count` is the
+  number of planned batch jobs, including a single job for a command list.
+  `plan.warnings` lists the member's ceiling advisories and is empty when there
+  are none. Text output shows the counts and warnings below each member.
+  It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
 - **Per-member sharding and capacity wait.** `--max-units-per-job`,
