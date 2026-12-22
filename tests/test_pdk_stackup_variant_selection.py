@@ -272,6 +272,25 @@ def test_substrate_stays_family_level_for_every_curated_variant(variant, family)
     assert entry["family"] == family
 
 
+@pytest.mark.parametrize(
+    ("variant", "count"),
+    [
+        ("gf180mcuA", 3),
+        ("gf180mcuB", 4),
+        ("gf180mcuC", 5),
+        ("gf180mcuD", 5),
+        ("gf180mcu", 5),
+    ],
+)
+def test_conductor_layers_name_the_variants_own_metals(variant, count):
+    """`conductor_layers()` reads the curated table alone, under an empty
+    search space: A's 3LM and B's 4LM stacks stop below the family deck's
+    Metal5, and the vias between the metals are left out."""
+    assert pdk_stackup.conductor_layers(variant) == tuple(
+        f"Metal{n}" for n in range(1, count + 1)
+    )
+
+
 def test_family_surface_is_unchanged_by_the_variant_split():
     assert pdk_stackup.supported_families() == [
         "asap7",

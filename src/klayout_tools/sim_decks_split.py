@@ -18,8 +18,8 @@ lazily, inside the functions that use it. Each slice is collected by
 shard is graded against its own worker and the merged report keeps each
 shard's stamp (issue #9399), for a shard this client launched its
 ``capacity_wait`` (issue #9944), each shard's own thread pin and generated
-init (issue #9908), and under ``remote`` its own ``environment.remote``
-block with the launch facts the map records for it (issue #10200).
+init (issue #9908), its own ``environment.remote`` block under ``remote``
+(issue #10200) and one warning for on-demand slices run on Spot (issue #10282).
 
 ``--submit-only`` on a split list is :mod:`sim_decks_split_submit`: the
 same map, launched without the wait, for a fresh client's ``--attach``.
@@ -37,6 +37,7 @@ from typing import Any, cast
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_launch_fields,
     sim_batch_observer,
     sim_batch_plan,
     sim_batch_receipt,
@@ -81,8 +82,13 @@ def plan_slices(
     list already fits."""
     if previous_shards := sim_decks_resume.retry_shards():
         return sim_decks_resume.retry_slices(previous_shards, units)
-    config = _plan_config(request, units)
-    cap = config.max_units_per_job
+    return slices_for_cap(units, _plan_config(request, units).max_units_per_job)
+
+
+def slices_for_cap(
+    units: list[dict[str, Any]], cap: int | None
+) -> list[list[dict[str, Any]]]:
+    """Partition a fresh deck list under its resolved per-job unit cap."""
     if cap is None or len(units) <= cap:
         return [units]
     # The slicer is generic over list items; deck units are dicts, not CornerPoints.
@@ -129,9 +135,9 @@ def merge_reports(
 ) -> dict[str, Any]:
     """Merge units in request order and recount them. Each shard retains its
     worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
-    (#9908), thread pin, generated init and its own ``environment.remote``
-    block (#10200). Keep the first slice's pool diagnostic and the first
-    reported set of top-level diagnostics."""
+    (#9908), thread pin, generated init and own ``environment.remote`` (#10200).
+    Keep the first slice's pool diagnostic and first reported top-level diagnostics;
+    append one warning (#10282) naming every on-demand shard that ran on Spot."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -141,9 +147,7 @@ def merge_reports(
     # A shard's job failure is the run's even when no unit of it shows: one
     # killed after all of its decks verified (issue #9412).
     failed_job = any(shard["state"] == "failed" for shard in shards)
-    diagnostics: list[dict[str, Any]] = next(
-        (r["diagnostics"] for r in reports if r.get("diagnostics")), []
-    )
+    diagnostics = sim_batch_launch_fields.merged_diagnostics(reports)
     environment = dict(base.get("environment") or {})
     for field in ("threads_per_worker", "ngspice_init"):
         environment.pop(field, None)
@@ -237,8 +241,7 @@ def run_split(
             (indexes[tuple(ids)], ids, config, spec, worker, ceiling)
             for _index, ids, config, spec, worker, ceiling in prepared
         ]
-    # A shard's own ceiling assessment travels in its entry (issue #10200).
-    for index, ids, _c, _s, _w, ceiling in prepared:
+    for index, ids, _c, _s, _w, ceiling in prepared:  # per-shard ceiling (#10200)
         manifest.record(
             index, sim_batch.new_job_id(), units_digest(ids), job_ceiling=ceiling
         )
@@ -335,9 +338,8 @@ def attach_split(
     to this request; with ``collect_partial`` each shard's ``status.json`` is
     read once and a shard not in a terminal state reports its decks as
     unfinished instead of being waited for. A job the fleet cancelled is one
-    failed shard among the others (issue #9906). This client launched
-    nothing, so the launch facts the submit recorded in the map (issue
-    #10200) are put on each shard's report before the merge."""
+    failed shard among the others (issue #9906). Each shard's report gets the
+    launch facts the submit recorded in the map (issue #10200) before the merge."""
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
@@ -390,9 +392,7 @@ def attach_split(
 def _partial_state(
     config: sim_batch.BatchConfig, manifest: DeckShardManifest, entry: dict[str, Any]
 ) -> tuple[str, dict[str, Any] | None]:
-    """The remote state of an unfinished shard under ``--collect-partial``
-    and the ``status.json`` read that gave it (issue #10200: what that one
-    read observed of the job is all the shard can report of its worker)."""
+    """An unfinished shard's remote state and the status read that gave it (#10200)."""
     job_id = str(entry["job_id"])
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)

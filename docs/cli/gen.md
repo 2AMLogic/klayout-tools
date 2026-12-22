@@ -1007,6 +1007,71 @@ it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
 the other families draw no pads and are byte-for-byte unchanged.
 
+**Migration: `TAP_PAD<k>` and custom routing clients (issue #10315).**
+klt `v0.8.0` was the first release to draw these body-tap pads and report
+them as `TAP_PAD<k>` ports. Only pre-release `main` builds between #3648
+(which added the pads) and #4143 (which reported them) drew pads without
+port entries. The reporting change itself left the geometry unchanged.
+
+Each entry marks a body-tap **obstacle**. On Metal1 (`34/0`), the pad is a
+square centred at `x_um`/`y_um` with side `width_um`. On output from those
+intermediate builds, clients could recover the pads by treating every
+Metal1 component containing no reported port as an obstacle. With the
+`TAP_PAD<k>` entries present, that rule drops every pad from the obstacle
+set. A route crossing a pad shorts its signal to the cell's own
+substrate/well tie, so `klt extract` joins that signal net onto the supply
+rail's net (`merged_net_labels[]` names the group, e.g.
+`GND_DRV|x2_n4|x3_lockout`, `pin_count` drops below the label count, and
+`klt lvs` splits `layout_only_pins`/`reference_only_pins` on the same
+names). Migrate in either of two ways.
+
+*Use the entries directly.* The `TAP_PAD<k>` ports are the obstacle set; no
+`klt components` pass is needed:
+
+```python
+def tap_pad_boxes(report):
+    """Cell-local (x0, y0, x1, y1) of every body-tap pad the cell draws."""
+    pads = []
+    for port in report.get("ports", []):
+        if not port["name"].startswith("TAP_PAD"):
+            continue
+        half = port["width_um"] / 2.0
+        pads.append(
+            (
+                port["x_um"] - half,
+                port["y_um"] - half,
+                port["x_um"] + half,
+                port["y_um"] + half,
+            )
+        )
+    return pads
+```
+
+*Keeping the inference: classify signal ports separately.* Exclude the
+`TAP_PAD` prefix from the port points that claim a component, so an explicit
+tap-pad entry no longer removes its own pad from the obstacle set. The
+same filter works with the intermediate builds' reports, which lack tap-pad
+entries. If the cell has dummies and `dummy_ports` is false, this rule
+also keeps their unported source/drain metal as obstacles.
+
+```python
+signal_ports = [
+    (p["x_um"], p["y_um"])
+    for p in report.get("ports", [])
+    if not p["name"].startswith("TAP_PAD")
+]
+```
+
+Run `klt extract` on the migrated client's output. Check that `pin_count`
+equals the expected number of distinct labelled nets and `merged_net_labels`
+is `[]`. In the extracted SPICE, each `* pin` comment should name a single
+label with no comma. A short between `SIG` and `VSS` appears as
+`* pin SIG,VSS` in the comments and as a `SIG|VSS` pin on the `.SUBCKT` line.
+`diff_pair` reports the same ports on `gf180mcu`, so both forms apply to it. (`klt
+layout-plan execute` needs none of this: it binds a group's bulk net to its
+own first `TAP_PAD<k>` pad itself -- see
+[`layout-plan-execute.md`](layout-plan-execute.md).)
+
 **Below `UNIT_MIN_W_UM`: `dogbone_terminals` (issue #4851).** Set
 `"dogbone_terminals": true` to let `w_um` drop below `0.42` µm down to the
 resolved PDK's own active min width (sg13g2 `activ.width.1`: 0.15 µm; smaller
@@ -1333,9 +1398,10 @@ re-measured: at the generator's own output placement, 9.76 and 9.765 µm
 bodies were both recognised and extracted with the right length; only the
 reporter's placement was seen to fail, so this note is as-reported.) On gf180mcu (issue #1550), `"1k"`/`"2k"`/`"3k"` each draw
 `SAB` `(49, 0)` plus the `Resistor` high-sheet-rho marker `(62, 0)` over the
-`RES_MK` body — no `Pplus`, since `ppolyf_u_1k`'s (and its `_2k`/`_3k`
-siblings') own `requires` set neither needs nor excludes it. All three names
-draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
+`RES_MK` body, and `Pplus` `(31, 0)` over the two contacted heads — never
+over the body, which `ppolyf_u_1k`'s (and its `_2k`/`_3k` siblings') own
+`requires` set neither needs nor excludes (issue #10214, below). All three
+names draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
 only by which `poly_res` value `klt extract --deck-option poly_res=<1k|2k|3k>`
 selects at extraction time (1000/2000/3000 Ω/□ respectively), not by any
 drawn layer — so a `res_array` built with `flavor="1k"` (or `"2k"`/`"3k"`)
@@ -1347,24 +1413,21 @@ recognised poly-resistor classes (issue #1451), each drawing that class's own
 On gf180mcu the `SAB` salicide block is not the body-only marker box (issue
 #3000). The PDK runset's `sab.drc` needs it `0.15` µm from every contact
 (`SB.4`) and running `0.22` µm past the poly body's long edges (`SB.9`/
-`SB.10`), so the end heads are lengthened to `0.52` µm (contact edge to body
-`0.15` µm) and the `SAB` is drawn at least `0.22` µm wider than the body on
-each side (`generic` draws `0.66` µm heads and a `0.28` µm minimum, below). At
-least, because `SB.13` also needs every `SAB` polygon to be `2` µm² or larger
-(issue #9085), and a unit's `SAB` is `length_um` by `width_um + 2 ×` the side
-extension. The generator therefore widens the side
+`SB.10`). Both the generic and high-sheet native resistor rules increase
+these clearances to `0.22` µm from the contact and `0.28` µm across the width
+(see below). `SB.13` also needs every `SAB` polygon to be `2` µm² or larger
+(issue #9085), and each unit meets that area on the body alone, `length_um` by
+`width_um + 2 ×` the side extension. The generator therefore widens the side
 extension, per request, to `(2 / length_um − width_um) / 2` µm plus one
 `0.005` µm manufacturing-grid step, rounded up to that grid, wherever that
-exceeds `0.22` µm; the minimum area itself is read from the deck's
+exceeds `0.28` µm; the minimum area itself is read from the deck's
 `sab.area.1` rule. At the defaults (`length_um=2.0`, `width_um=0.42`) the
-`SAB` of `1k`/`2k`/`3k` is `2.0` µm by `1.01` µm (`2.02` µm²), `0.295` µm past
-the body on each side (`generic` has its own numbers, below). A longer or wider
-body needs less, down to the plain `0.22` µm. The body, `SAB` and `RES_MK`
-marker keep the requested `length_um` along the current flow, so `klt extract`
-still reads the same `L`. Folded rows are `0.4` µm apart, so neighbouring rows'
-`SAB` overlap and merge. A gf180mcu `res_array` cell is
-therefore taller on each side by the side extension and `0.20` µm longer than
-before. Against the PDK's own deck (`klt drc --engine klayout --pdk
+`SAB` of `1k`/`2k`/`3k` is `2.2` µm by `1.01` µm (`2.02` µm²
+on the body), `0.295` µm past the body on each side. A longer or wider
+body needs less, down to `0.28` µm. The body and `RES_MK` marker keep the
+requested `length_um` along the current flow, so `klt extract` still reads
+the same `L`. The high-sheet SAB extends a further `0.1` µm into each head.
+Folded rows are `0.4` µm apart, so neighbouring rows' `SAB` overlap and merge. Against the PDK's own deck (`klt drc --engine klayout --pdk
 gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12, run 2026-12-06) the default
 cell of every flavour (`generic`, `1k`, `2k`, `3k`) reports no `SB.*`
 violation at `rows` 1 or 3. That run covers `SB.1`–`SB.16`; the rules with a
@@ -1375,9 +1438,8 @@ deck's die-level density rules, as any bare cell does.) sky130 output is
 unchanged; sg13g2's `SalBlock` follows rules of its own, described under the
 sg13g2 flavour table below.
 
-`generic` (`ppolyf_u`) is the one gf180mcu flavour that draws `Pplus`, and the
-runset's `PRES.*` rules measure the `Pplus`-covered poly (`pres.rb`: `Poly2 &
-Pplus` that interacts with `SAB` and `RES_MK`), so what `Pplus` covers decides
+`generic` (`ppolyf_u`) draws `Pplus` over the whole unit, and the runset's
+`PRES.*` rules measure the `Pplus`-covered poly (`pres.rb`: `Poly2 & Pplus` that interacts with `SAB` and `RES_MK`), so what `Pplus` covers decides
 them. Issue #10168: the default cell failed `PRES.1`, `PRES.5`, `PRES.6` and
 `PP.9`, and `PRES.7` was hidden because the heads carried no `Pplus`. It is now
 drawn with:
@@ -1390,16 +1452,52 @@ drawn with:
 | `PRES.6` | `SAB` `0.28` µm past the poly across the width | `SAB` `0.28` µm past the long edges (more where `SB.13`'s area needs it); along the current flow it still ends where the marked body does, so the heads stay outside it |
 | `PRES.7` | contacts `0.22` µm from the `SAB` | heads `0.66` µm long (was `0.52`), contact edge to body `0.22` µm |
 
-`1k`/`2k`/`3k` draw no `Pplus`, so `PRES.*` never measures them: they keep the
-`0.15`/`0.22` µm numbers and the `0.42` µm default width above. Against the
-PDK's own deck (`klt drc --engine klayout --pdk gf180mcuD`, open_pdks
+`1k`/`2k`/`3k` use the high-sheet `HRES` geometry below and keep the
+`0.42` µm default width. Against the PDK's own deck (`klt drc --engine klayout --pdk gf180mcuD`, open_pdks
 `f6eeac7d`, KLayout 0.30.12, run 2026-12-21, `--deck-var threads=2`) the
 default `generic` cell (width omitted; six units; also at `rows` 3), the folded
-`length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell and the
-default `1k`/`2k`/`3k` cells report no `PRES.*`, `PP.9` or `SB.*` violation. A
-`width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
+`length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell report
+no `PRES.*`, `PP.9` or `SB.*` violation. A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
 drawn as requested, `warnings[]` names `PRES.1`, and the deck reports `PRES.1`
 once per unit.
+
+**gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
+The `1k`/`2k`/`3k` body above used to carry no `Pplus` at all, and the PDK's
+own deck never saw it: `rule_decks/hres.rb` selects a high-sheet resistor
+with `poly2_drawn.interacting(pplus).interacting(sab).interacting(res_mk)`,
+then `.interacting(resistor)`, and the foundry's own
+`draw_ppolyf_u_high_Rs_res` puts Pplus over both contacted heads. With the
+selector empty, no `HRES.*` rule evaluated the block and `klt drc --engine
+klayout` called a resistor with five real `HRES` violations clean. A unit now
+draws the same four enclosures as that foundry cell, turned to this
+generator's end-contacted unit:
+
+| Layer | Drawn per unit | Rule |
+| ----- | -------------- | ---- |
+| `Pplus` `(31, 0)` | over each contacted head, at least `0.18` µm past its poly on the three outward sides and ending exactly at the `RES_MK` edge | `HRES.7`, `HRES.10`, `HRES.12a` |
+| `Resistor` `(62, 0)` | around the whole poly bar, heads included, at least `0.4` µm past it on every side | `HRES.4` |
+| `SAB` `(49, 0)` | the body, `0.28` µm past its long edges and `0.1` µm into each head | `HRES.9`, `HRES.10` |
+| `RES_MK` `(110, 5)` | the body alone: `poly AND NOT pplus AND sab` is exactly the `RES_MK` box | `HRES.12a` |
+
+`HRES.8` wants the SAB `0.22` µm from every contact, so the head is
+`0.86` µm long — `0.22 + 2 × 0.32`, the clearance plus the SAB's
+`0.1` µm into the head. The generic flavour's head is `0.66` µm. A high-sheet
+unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
+unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
+the larger of the table value and half the gap, including at the array
+boundary and on a single unit. This lets neighbouring masks merge and clears
+the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+Against the PDK's own deck (`klt drc
+--engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
+run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
+`length_um: 80`, `rows: 2`) reports no `HRES.*` marker and nothing but the
+die-level density rules; all 16 bodies enter the selector (a copy with each
+`RES_MK` body grown `0.1` µm into a head reports `HRES.12a` sixteen times).
+`HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
+reports every unit, `width_um` is never widened, and the request carries a
+`warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
+space between neighbouring high-sheet poly bars. `HRES.12b`'s `20` µm spacing between
+`RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
 | -------- | ------------------- | ------- | -------------------- |
@@ -2895,9 +2993,18 @@ leg before it must be at least `width_um + spacing_um` long), a reversed leg,
 or a final leg too short to enclose a multi-cut landing.
 
 **Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
-levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
-`met5` = 6; sg13g2 `Metal1` = 1 … `TopMetal2` = 7); `0`, the default, is the
-top metal and the level directly below it. The two must be adjacent: one via
+levels in the resolved variant's own run of its family's extraction-deck
+metal ladder (sky130 `li1` = 1 … `met5` = 6; sg13g2 `Metal1` = 1 …
+`TopMetal2` = 7; gf180mcuD `Metal1` = 1 … `Metal5` = 5, while gf180mcuB stops
+at `Metal4` = 4 and gf180mcuA at `Metal3` = 3); `0`, the default, is the top
+metal of that stack and the level directly below it. A level the variant's
+stack does not have is rejected naming the variant and the stack, and
+gf180mcuA's Metal3 is refused outright: it is that variant's thick 30K
+MetalTop, whose native `MT30.*` rules (`MT30.1a` 1.8 µm width, `MT30.2`
+1.8 µm spacing, the `MT30.5`/`MT30.6` via enclosure and `MT30.8`'s 2 × 2 via
+array) the curated deck does not carry, so neither this check nor `klt drc`
+can hold a winding on it to them. On gf180mcuA name `winding_metal` 2 with
+`underpass_metal` 1. The two must be adjacent: one via
 layer joins them and no via stack is drawn. The landing is the largest
 `n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
 by the largest `enclosing` or `enclosing_adjacent` rule either metal declares
@@ -2938,18 +3045,43 @@ traces.
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
-**Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
-`inductor2` device shapes, every layer and label taken from the deck's
-`InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
-the winding, an `IND` pin (27/2) on each lead at the marker's bottom edge,
-the `LA`/`LB` pin labels (27/25) and the `inductor2` device text (63/0).
-Recognition requires a TopMetal2 winding and a TopMetal1 underpass. The
-marker starts one trace width above the cell's bottom edge. In that strip
-a second via array joins the TopMetal1 `MINUS` port to a TopMetal2 pad
-touching `LB`. The TopMetal2 `PLUS` lead touches `LA`. Routes on the two
-advertised port layers therefore reach terminals A and B after
-`klt extract --deck sg13g2` cuts the winding. The third device terminal is
-the substrate or well. Without the marker both leads form one metal net.
+**Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+`recognition_marker=true` draws the `inductor2` device shapes of the
+family's deck, every layer and label taken from its `InductorDevice` entry:
+a marker over the winding, a pin on each lead at the marker's bottom edge,
+the `LA`/`LB` pin labels and the `inductor2` device text at the marker's
+centre. Recognition requires the top-metal pair the table below names and
+is refused otherwise, naming the pair. The marker starts one trace width
+above the cell's bottom edge. In that strip a second via array joins the
+underpass-metal `MINUS` port to a winding-metal pad touching `LB`; the
+winding-metal `PLUS` lead touches `LA`. Routes on the two advertised port
+layers therefore reach terminals `A` (= `PLUS`) and `B` (= `MINUS`) after
+`klt extract` cuts the winding. The third device terminal is the substrate
+or well. Without the marker both leads form one metal net.
+
+| Family | Winding / underpass | Marker | Pins | `LA`/`LB`/`LC` labels | Device text | Recognised by |
+| ----- | -------------------- | ------ | ---- | --------------------- | ----------- | ------------- |
+| sky130 | met5 72/20, met4 71/20 | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25 | `inductor.label` 82/25 | klt's convention on the PDK's `inductor.*` layers |
+| gf180mcu | Metal5 81/0, Metal4 46/0 | `IND_MK` 151/5 | 151/6 | 151/10 | 151/10 | klt's convention on the PDK's `IND_MK` marker |
+| sg13g2 | TopMetal2 134/0, TopMetal1 126/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+| sg13cmos5l | TopMetal1 126/0, Metal4 50/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+
+The recognition rule -- marker, edge pins, `LA`/`LB`/`LC` labels and the
+family text -- is IHP's (`ind_derivations.lvs`, issues #6726 and #10071),
+which sg13g2 and sg13cmos5l transcribe as they ship. sky130 and gf180mcu
+have no LVS rule that recognises a spiral: sky130's LVS deck names its three
+characterized `sky130_fd_pr__ind_*` coils by geometry with the extraction
+commented out, and gf180mcu's reads `IND_MK` and extracts nothing from it.
+On those two the rule is klt's own convention on the PDK's inductor layers,
+so a generated winding is **not** one of the PDK's characterized devices:
+sky130's three terminal layers `inductor.term1`/`term2`/`term3` are not
+one-per-terminal here (every pin is drawn on `term1`, and the label names
+the terminal), and gf180mcu's pin (151/6) and label (151/10) datatypes are
+reserved by klt on the `IND_MK` layer number, which the PDK layer map
+assigns only at datatype 5. `klt drc` checks no rule on any of these layers;
+the native gf180mcu deck checks only `IND_MK`'s grid and angles and keeps
+dummy fill 3 µm from it, which the axis-aligned marker passes. See
+`klt extract`'s "Spiral inductor devices" for the rule itself.
 
 **Estimates.** The response's additive `inductor` object reports the drawn
 geometry and two DC estimates, each carrying its assumptions inline:
@@ -2982,9 +3114,9 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
 | `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm; on gf180mcuC and gf180mcuD also the native Metal5 `MT.2a`, 0.46 µm) and a multiple of the grid. |
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
-| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
+| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
-| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
+| `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
 
 The `inductor` object (present only for this generator):
 
@@ -3115,20 +3247,20 @@ apply to the symmetric winding as they do to the single-ended one.
   winding layer: all `width_um` wide on `y = 0`, facing `270°`, at
   `x = width_um / 2`, `outer_diameter_um − width_um / 2` and
   `outer_diameter_um / 2`. The bounding box is `outer_diameter_um` square.
-- **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's
-  `inductor3` device shapes from the deck's `InductorDevice` entry
-  (`ind_derivations.lvs`, `ind_connections.lvs`): the `IND` marker (27/0) one
-  width above the bottom edge, three `IND` pins (27/2) on its bottom edge, the
-  `LA`/`LB`/`LC` pin labels (27/25) -- `PLUS`→`LA`, `MINUS`→`LB`, `CT`→`LC`
-  -- and the `inductor3` device text (63/0). The rule takes `LA`/`LB` from
-  TopMetal1 and `LC` from TopMetal2 (`ind_la_tm1`, `ind_lb_tm1`,
-  `ind_lc_tm2`), which is exactly where the three leads leave, so
-  recognition requires the TopMetal2 winding and TopMetal1 underpass and is
-  refused otherwise. `klt extract --deck sg13g2` cuts the winding out and
-  extracts one four-terminal `inductor3` (`A` = `PLUS`, `B` = `MINUS`,
-  `C` = `CT`, `SUB`); a route on TopMetal1 reaches `LA`/`LB` and a route on
-  either top metal reaches `LC`. The single-ended topology keeps drawing
-  `inductor2` as above.
+- **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+  `recognition_marker=true` draws the `inductor3` device shapes of the
+  family's deck from its `InductorDevice` entry, on the layers of the
+  recognition table above: the marker one width above the bottom edge, three
+  pins on its bottom edge, the `LA`/`LB`/`LC` pin labels -- `PLUS`→`LA`,
+  `MINUS`→`LB`, `CT`→`LC` -- and the `inductor3` device text. The rule takes
+  `LA`/`LB` from the underpass metal and `LC` from the winding metal
+  (sg13g2's `ind_la_tm1`, `ind_lb_tm1`, `ind_lc_tm2`; the same split on the
+  other three decks), which is exactly where the three leads leave, so
+  recognition requires the table's top-metal pair and is refused otherwise.
+  `klt extract` cuts the winding out and extracts one four-terminal
+  `inductor3` (`A` = `PLUS`, `B` = `MINUS`, `C` = `CT`, `SUB`); a route on
+  the underpass metal reaches `LA`/`LB` and a route on either metal reaches
+  `LC`. The single-ended topology keeps drawing `inductor2` as above.
 
 The `inductor` object keeps every single-ended field and reports the
 symmetric winding through them plus these keys:

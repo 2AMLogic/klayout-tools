@@ -321,9 +321,11 @@ def _generated_clocks(
     constraints: dict[str, Any], ports: tuple[str, ...]
 ) -> tuple[dict[str, Any], ...]:
     """``klt sta``'s own validation and shape (:mod:`_sta_generated_clocks`),
-    surfaced as this verb's request error."""
+    surfaced as this verb's request error. A ``port`` target is ``klt
+    sta``'s alone (issue #10193): here a generated clock is a CTS root at a
+    linked pin."""
     try:
-        return tuple(_generated.validate(constraints, ports))
+        return tuple(_generated.validate(constraints, ports, port_targets=False))
     except PostRouteStaError as exc:
         raise PlaceAndRouteError(str(exc)) from exc
 

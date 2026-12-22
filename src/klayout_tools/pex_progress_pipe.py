@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import errno
 import os
 import queue
 import select
@@ -57,9 +58,18 @@ def _relay_encoding(sink: TextIO) -> str:
 
 
 def finish_progress_line(stream: TextIO) -> None:
-    """Start the CLI diagnostic on a fresh line if a relay was interrupted."""
+    """Start the CLI diagnostic on a fresh line if a relay was interrupted.
+
+    Best effort like the forwarding: a reader that has gone away takes the
+    separator with it (``EPIPE``) rather than raising ahead of the diagnostic
+    it was to introduce, which alone decides what an undeliverable stderr
+    means for the exit code (``cli.output.emit_error``, issue #10317)."""
     if _interrupted.pop(id(stream), None) is not None:
-        stream.write("\n")
+        try:
+            stream.write("\n")
+        except OSError as exc:
+            if exc.errno != errno.EPIPE:
+                raise
 
 
 class ProgressPipe:

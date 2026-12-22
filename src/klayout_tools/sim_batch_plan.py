@@ -348,6 +348,7 @@ def preflight_batch_request(
     *,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    plan_out: dict[str, Any] | None = None,
     **overrides: Any,
 ) -> dict[str, Any]:
     """Side-effect-free ceiling / split check for one ``backend: batch`` request
@@ -358,7 +359,8 @@ def preflight_batch_request(
     :func:`~klayout_tools.sim.run_sim` keyword options. The member's resolved
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
     largest shard, not the whole request as one job (issue #8011). Dry runs
-    and attaches skip the environment default for launch capacity waits."""
+    and attaches skip the environment default for launch capacity waits.
+    When supplied, ``plan_out`` receives the set member's unit/shard summary."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -384,19 +386,23 @@ def preflight_batch_request(
         request = _with_capacity_wait_override(
             request, overrides.get("capacity_wait_s")
         )
-        return _preflight_decks_request(request, request_path, for_launch=for_launch)
+        return _preflight_decks_request(
+            request,
+            request_path,
+            for_launch=for_launch,
+            plan_out=plan_out,
+            max_units_per_job=overrides.get("max_units_per_job"),
+        )
     if sim_commands.COMMANDS_FIELD in request:
-        # Command-list members (issue #5317) carry no corner grid: one command
-        # list is one batch job, never sharded, so there is no ceiling to assess.
-        # A launch still selects its capacity-wait budget as `_run_batch` does,
-        # so a bad value is refused here, before any other member submits (#9930).
+        # A command list occupies one job, with no ceiling assessment (#5317).
+        # Only a launch selects a capacity-wait budget (#9930).
         if for_launch:
             _resolve_commands_capacity_wait(request)
+        commands = request[sim_commands.COMMANDS_FIELD]
+        if plan_out is not None and isinstance(commands, list) and commands:
+            plan_out.update(unit_count=len(commands), shard_count=1, warnings=[])
         return {}
-    # Anything else is a corner request: `load_request` already guarantees
-    # `netlist` (and `analysis`) are present, so no further shape check is needed.
-    # The loaded request is handed to `_prepare_sim_request` so the file is
-    # read and expanded once per preflight, never re-read.
+    # Prepare the corner grid from the request already loaded and expanded.
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -422,7 +428,7 @@ def preflight_batch_request(
         check_runner=False,
         for_launch=for_launch,
     )
-    job_ceiling, _hosts = plan_batch_job(
+    job_ceiling, hosts = plan_batch_job(
         config,
         unit_count=len(points),
         timeout_s=resolved.timeout_s,
@@ -430,6 +436,13 @@ def preflight_batch_request(
         quiet=True,
         hosts=resolved.hosts,
     )
+    if plan_out is not None:
+        warning = job_ceiling.get("warning")
+        plan_out.update(
+            unit_count=len(points),
+            shard_count=hosts,
+            warnings=[warning] if warning else [],
+        )
     return job_ceiling
 
 
@@ -448,7 +461,12 @@ def _resolve_commands_capacity_wait(request: dict[str, Any]) -> CapacityWait:
 
 
 def _preflight_decks_request(
-    request: dict[str, Any], request_path: str, *, for_launch: bool
+    request: dict[str, Any],
+    request_path: str,
+    *,
+    for_launch: bool,
+    plan_out: dict[str, Any] | None,
+    max_units_per_job: int | None,
 ) -> dict[str, Any]:
     """Ceiling check for a ``decks[]`` member (issue #5337): a deck list is one
     batch job whose bound is the serial worst case of its units, sized exactly
@@ -458,6 +476,7 @@ def _preflight_decks_request(
     import os
 
     from . import sim_decks
+    from .sim_set_dry_run import deck_plan
 
     units = sim_decks.plan_deck_units(
         request,
@@ -473,4 +492,7 @@ def _preflight_decks_request(
         for_launch=for_launch,
     )
     _assess_deck_support(request, config)
-    return plan_deck_job(config, units, quiet=True, request=request)
+    ceiling = plan_deck_job(config, units, quiet=True, request=request)
+    if plan_out is not None:
+        plan_out.update(deck_plan(units, config, max_units_per_job))
+    return ceiling
