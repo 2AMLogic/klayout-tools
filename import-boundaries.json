@@ -1599,6 +1599,7 @@
         "klayout_tools.sim_portable",
         "klayout_tools.sim_post_commands",
         "klayout_tools.sim_report_check",
+        "klayout_tools.sim_closure_paths",
         "klayout_tools.sim_process_legs",
         "klayout_tools.sim_provenance",
         "klayout_tools.sim_raw",
