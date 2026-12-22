@@ -56,21 +56,18 @@ at load time.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shutil
 import tempfile
 from collections.abc import Callable
 from typing import Any
 
-from . import _provenance, sim_batch, sim_decks
+from . import sim_batch, sim_decks
+from .sim_decks_record import verified_unit_record
 from .sim_errors import ensure_outdir
 
 #: ``environment.remote`` key holding a recovered report's recovery record.
 UNIT_RECOVERY_KEY = "unit_recovery"
-
-#: Recorded statuses collection accepts: the unit reached a verdict.
-_COMPLETED_STATUSES = ("pass", "error", "timeout")
 
 #: The stream files a unit cut off mid-run may have left in the upload, and
 #: the unit-report marker each carries when it is recovered without a
@@ -79,44 +76,6 @@ _PARTIAL_MARKERS = {
     sim_decks.DECK_STDOUT_FILENAME: "stdout_partial",
     sim_decks.DECK_STDERR_FILENAME: "stderr_partial",
 }
-
-
-def verified_unit_record(
-    unit: dict[str, Any], *, unit_dir: str, statuses: tuple[str, ...]
-) -> dict[str, Any] | None:
-    """``<unit_dir>/unit.json`` when it is verifiably this ``unit``'s complete
-    record, else ``None``. Complete means the record parses, is this record
-    version, names ``unit["id"]``, recorded one of ``statuses``, and still
-    agrees with the tree beside it: the recorded hashes cover exactly the
-    reported ``outputs``, those and ``missing_outputs`` partition the unit's
-    declared outputs, every hashed output is there with its hash, and both
-    streams exist. Anything missing, partial, unparseable or mismatched is
-    simply "not complete": nothing is deleted here and nothing raises."""
-    try:
-        with open(
-            os.path.join(unit_dir, sim_decks.UNIT_RECORD_FILENAME), encoding="utf-8"
-        ) as handle:
-            record = json.load(handle)
-        result = record["result"]
-        hashes = record["output_sha256"]
-        if (
-            record["record_version"] != sim_decks.UNIT_RECORD_VERSION
-            or result["id"] != unit["id"]
-            or result["status"] not in statuses
-            or sorted(hashes) != sorted(result["outputs"])
-            or sorted([*result["outputs"], *result["missing_outputs"]])
-            != sorted(unit.get("outputs", ()))
-        ):
-            return None
-        for relative, digest in hashes.items():
-            if _provenance.sha256_file(os.path.join(unit_dir, relative)) != digest:
-                return None
-        for stream in (sim_decks.DECK_STDOUT_FILENAME, sim_decks.DECK_STDERR_FILENAME):
-            if not os.path.isfile(os.path.join(unit_dir, stream)):
-                return None
-        return record
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
 
 
 def uploaded_streams(unit_dir: str) -> list[str]:
@@ -216,7 +175,6 @@ def recover_failed_job_units(
             record = verified_unit_record(
                 unit,
                 unit_dir=os.path.join(source_root, unit["id"]),
-                statuses=_COMPLETED_STATUSES,
             )
             if record is not None:
                 recovered[index] = record["result"]

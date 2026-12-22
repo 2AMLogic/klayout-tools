@@ -19,6 +19,7 @@ from .decks import (
 from .extract_spef import ExtractError
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_models import DeviceBinding, ModelBindingError, resolve_device_bindings
+from .pdk_resistor_models import primitive_resistor_bindings
 
 
 def resolve_pdk_and_model_bindings(
@@ -42,8 +43,11 @@ def resolve_pdk_and_model_bindings(
     # DeviceBinding}` for every device class this deck extracts that has a
     # curated binding (MOS + resistor + capacitor on both decks, plus sky130's
     # bipolar; gf180mcu's bipolar is a documented carve-out and stays absent --
-    # see `klayout_tools.pdk_models`). Drives the `X`-card model-binding writer
-    # below -- see the module docstring's "--pdk-triggered model binding" note.
+    # see `klayout_tools.pdk_models`) and, since issue #10380, sky130's
+    # `res_generic_m1`..`m5` as `resistor_model` bindings onto the bare
+    # `.model` the PDK names for each (`pdk_resistor_models`). Drives the
+    # model-binding writer below -- see the module docstring's
+    # "--pdk-triggered model binding" note.
     model_bindings: dict[str, DeviceBinding] | None = None
     _require_pdk_for_device_models(device_models, pdk_variant, pdk_root)
     if pdk_variant is not None or pdk_root is not None:
@@ -69,6 +73,11 @@ def resolve_pdk_and_model_bindings(
             )
         except ModelBindingError as exc:
             raise ExtractError(str(exc)) from exc
+        # Issue #10380: the classes the PDK ships as a bare `.model` keep
+        # their `R` card under that model's name.
+        model_bindings.update(
+            primitive_resistor_bindings(deck_name, pdk_info["variant"])
+        )
     return pdk_info, model_bindings
 
 

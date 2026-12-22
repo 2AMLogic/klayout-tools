@@ -1,5 +1,6 @@
 """Guards on ``measurements`` specs for ``klt sim`` (issues #5373, #6245, #6289,
-#6590)."""
+#6590) and on command-list unit ids that differ only by letter case (issue
+#10401)."""
 
 from __future__ import annotations
 
@@ -89,3 +90,34 @@ def validate_case_variant_names(measurements_spec: list[dict[str, Any]]) -> None
                 "the earlier and both would report the same value -- give "
                 "each measurement a distinct name"
             )
+
+
+def claim_unit_id(seen: dict[str, tuple[str, str]], unit_id: str, where: str) -> None:
+    """Record the command-list unit id declared at ``where``, refusing one an
+    earlier unit already took -- exactly, or by letter case alone (issue
+    #10401).
+
+    A unit's id is its directory name under the output directory. On a
+    case-insensitive filesystem (the macOS default; Windows and SMB shares)
+    ``A`` and ``a`` are one directory: the later unit's fresh-directory step
+    removed the earlier unit's outputs, and the report still listed both units
+    as passed. The pair is refused on every filesystem, so whether a request
+    is valid does not depend on the host it is submitted from.
+
+    ``seen`` maps each claimed id's ``casefold()`` to the ``(where, id)`` that
+    claimed it; the caller keeps one per request.
+    """
+    earlier = seen.get(unit_id.casefold())
+    if earlier is None:
+        seen[unit_id.casefold()] = (where, unit_id)
+        return
+    earlier_where, earlier_id = earlier
+    if earlier_id == unit_id:
+        raise SimError(f"{where}.id ({unit_id!r}) duplicates an earlier unit id")
+    raise SimError(
+        f"{where}.id ({unit_id!r}) differs only by letter case from "
+        f"{earlier_where}.id ({earlier_id!r}): a unit id names the unit's "
+        "directory under the output directory, and on a case-insensitive "
+        "filesystem the two would be one directory -- give each unit a "
+        "distinct id"
+    )
