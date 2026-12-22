@@ -255,6 +255,50 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 `error.code: "erc_findings"` and `error.findings: ["Error: Net shorted: A - B"]`
 (fixture `tests/data/netlist/shorted_pins.sch`, #4962).
 
+## An instance record with missing placement fields is a failure, not a netlist
+
+An instance record is `C {symbol} x y rotation flip {attributes}`. xschem
+reads the four placement fields after the symbol reference. When fewer than
+four convert, it prints
+`WARNING: missing fields for INSTANCE object, ignoring.` on stderr and drops
+the record. The instance is never created, so its device is absent from the
+netlist, and the netlist carries no trace of it. A record such as
+`C {devices/code_shown.sym} 0 0 {name=CODE value=".param gain=7"}` used to
+report `status: "generated"` with no `.param gain=7` line, and `--check` then
+reported `match` against that incomplete netlist (#10552).
+
+That warning is now an error (exit `1`) with
+`error.code: "incomplete_instance_record"`, and nothing is written. It
+applies to `--check` too, which fails with this cause and leaves the committed
+file as it was, and to `--output-dir`, which publishes no file. It is on by
+default; there is no flag. The error carries:
+
+| Field | Description |
+| --- | --- |
+| `error.incomplete_instance_records` | The first 20 records klt located. Each has `schematic` (the file), `line` (of the record's `C` tag) and `record` (the record on one line, cut to 200 characters). |
+| `error.incomplete_instance_record_count` | How many records klt located. |
+| `error.xschem_warning_count` | How many times xschem printed the warning. |
+
+The warning decides the failure, and it does not say which record xschem
+dropped. So klt then reads the schematic, and each subcircuit schematic that
+the exported netlist names in a `** sch_path:` comment, and reports the
+instance records there that lack their fields. The run fails on the warning
+even when klt locates no record; the message then lists the files it read.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- xschem prints one warning for each dropped record, on the top sheet and in
+  a subcircuit's schematic. A subcircuit used twice warns once.
+- The fields can continue on the next line: `C {sym} 0 0`, then
+  `0 0 {...}`, is a complete record.
+- Rotation and flip are integers: `C {sym} 0 0 0.5 0 {...}` is dropped.
+- The run fails whether or not the dropped instance would have reached the
+  netlist. A `devices/title.sym` record and one with `spice_ignore=true` are
+  dropped with the same warning, and both fail the run.
+- xschem's other `missing fields` reports (for a wire, a text or a graphic
+  object, and the `COMPONENT` and `INST` ones it prints while loading a
+  symbol) do not fail the run.
+
 ## Success is the output file, not the exit status
 
 `xschem -n -s -q -x` can return a **non-zero** status after a successful batch
