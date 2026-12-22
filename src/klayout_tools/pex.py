@@ -1916,41 +1916,19 @@ def run_pex(
         layout_path, tops[0] if tops else None, digital_in_place
     )
 
-    single_testbench = len(testbench_paths) == 1
-    labels: list[str] = []
-    dut_paths: list[str] = []
-    # Capture the resolved schematic inputs before either side simulates (#2875).
-    input_identity: list[dict[str, Any]] = []
-
-    # Check every DUT include before simulation. A missing include or testbenches
-    # pointing at different DUTs must fail before launching any measurement leg.
-    for index, testbench_path in enumerate(testbench_paths):
-        label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
-        labels.append(label)
-
-        schematic_body_path, dut_path = _resolve_testbench_body(
-            testbench_path, requests[index]
+    # A declared run checks its switching cards before extraction. Other runs
+    # resolve their bench bodies after extraction, preserving error precedence.
+    prechecked_bodies = {}
+    digital_in_place_cards = None
+    if digital_in_place is not None:
+        prechecked_bodies = {
+            path: _resolve_testbench_body(path, request)
+            for path, request in zip(testbench_paths, requests, strict=True)
+        }
+        digital_in_place_cards = _digital_in_place_sources(
+            digital_in_place,
+            [(path, prechecked_bodies[path][0]) for path in testbench_paths],
         )
-        dut_paths.append(dut_path)
-        input_identity.append(
-            {
-                "request_sha256": content_hash(testbench_path),
-                "netlist": schematic_body_path,
-                "netlist_sha256": content_hash(schematic_body_path),
-                "schematic_netlist_sha256": content_hash(dut_path),
-            }
-        )
-    _require_single_dut(dut_paths)
-    # Issue #10244: every testbench must drive every declared switching
-    # source with a time-varying card, checked on the resolved bodies before
-    # either side simulates.
-    digital_in_place_cards = _digital_in_place_sources(
-        digital_in_place,
-        [
-            (path, identity["netlist"])
-            for path, identity in zip(testbench_paths, input_identity, strict=True)
-        ],
-    )
 
     # Issue #7818: the 27 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
@@ -2043,6 +2021,32 @@ def run_pex(
     # testbenches' extracted-side runs would share one default artifacts
     # directory, and corner-slug subdirectories would overwrite each other's
     # logs/rawfiles whenever a testbench sets `options.keep_artifacts`.
+
+    single_testbench = len(testbench_paths) == 1
+    labels: list[str] = []
+    dut_paths: list[str] = []
+    # Capture the resolved schematic inputs before either side simulates (#2875).
+    input_identity: list[dict[str, Any]] = []
+
+    # Check every DUT include before simulation. A missing include or testbenches
+    # pointing at different DUTs must fail before launching any measurement leg.
+    for index, testbench_path in enumerate(testbench_paths):
+        label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
+        labels.append(label)
+
+        schematic_body_path, dut_path = prechecked_bodies.get(
+            testbench_path
+        ) or _resolve_testbench_body(testbench_path, requests[index])
+        dut_paths.append(dut_path)
+        input_identity.append(
+            {
+                "request_sha256": content_hash(testbench_path),
+                "netlist": schematic_body_path,
+                "netlist_sha256": content_hash(schematic_body_path),
+                "schematic_netlist_sha256": content_hash(dut_path),
+            }
+        )
+    _require_single_dut(dut_paths)
 
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
