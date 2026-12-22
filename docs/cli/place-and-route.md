@@ -198,14 +198,56 @@ wrapper mounts `$PWD`, `$PDK_ROOT`, `$TMPDIR` (plus `/tmp` itself whenever
 `$TMPDIR` is set to something else — issue #5878) **and the klt cache root**,
 so every input the request references (netlist, macro LEF,
 `--abstract-cell-lef`, and the merged `.lib` a list-form `liberty` descriptor
-produces) must live under one of those. When the unreadable path is outside
-the invocation directory, the hint names that path and says to run
-`klt place-and-route` from a common ancestor of the request and its inputs —
+produces) must live under one of those — or, for the wrapper the installer
+writes since issue #10205, be among the input files `klt` hands it (next paragraph).
+When the unreadable path is outside the invocation directory, the hint names
+that path and says to run `klt place-and-route` from a common ancestor of the
+request and its inputs —
 except when the path is under the klt cache root, where that advice is
 unachievable; the hint then names the cache root and the fixes below.
 [`scripts/install-openroad-docker.sh`](../../scripts/install-openroad-docker.sh)'s
 wrapper (below) already automates this fallback; only the bare snippet
 above needs it spelled out manually.
+
+**Request-supplied inputs outside `$PWD` are mounted by the installer's
+wrapper (issue #10205).** The rule above also covers a file the request
+itself names. `klt place-and-route` resolves `macros[].lef` and
+`macros[].lib` relative to the request file and writes their absolute paths
+into the Tcl, so with `cd work/route && klt place-and-route request.json` a
+macro LEF in `../views/` was readable by `klt` and absent from the
+container, and the first stage failed with `[ERROR ORD-0001] <path> does not
+exist.` — true inside the container, false on the host. The wrapper
+[`scripts/install-openroad-docker.sh`](../../scripts/install-openroad-docker.sh)
+writes now mounts each uncovered input **file** read-only at its absolute
+path. For example, `../views/blk.lef` adds a bind for `blk.lef` when run
+from `work/route`. From `work`, the file is already under the read-write
+`$PWD` mount. An input directly in `$HOME` or a system directory adds only
+that file. If a file or one of its ancestor directories is a symlink, the
+wrapper can bind the file at each uncovered path along the link chain.
+
+`klt` lists the files named by the generated Tcl's `read_lef`, `read_liberty`,
+`read_verilog`, `read_def` and `read_spef` commands. This includes the
+selected corner's macro Liberty and the scalar or per-corner `klt sta` SPEF.
+The wrapper reads these paths from `KLT_OPENROAD_INPUT_FILES`, one absolute
+path per line, with literal `%` encoded as `%25` and newlines as `%0A`.
+Direct wrapper callers can use the same format. Rename an uncovered file
+whose path contains a CRLF pair before using it with Docker. Files under a fixed mount
+retain its access mode. The wrapper skips missing files and directories.
+Native OpenROAD reads the same Tcl paths directly. The DEF→GDS merge reads
+`macros[].gds` on the host, and `read_db` uses the writable output directory.
+Outputs — the stage
+scripts, checkpoints, metrics, DEF and GDS under `.klt/place-and-route/`
+or `outputs.dir` — are still written by the container and must stay under
+`$PWD` or `$TMPDIR`.
+
+**Workaround for a launcher generated before that change.** It ignores
+`KLT_OPENROAD_INPUT_FILES`, so run `klt place-and-route` from a common
+ancestor of the request and its inputs — `cd work && klt place-and-route
+route/request.json` brings the sibling files under `$PWD` — or regenerate
+the wrapper with `scripts/install-openroad-docker.sh`. Files under another
+mounted root (`$PDK_ROOT`, `$TMPDIR`, `/tmp`, the klt cache root) were
+already visible from any directory. The bare wrapper snippet above does not
+read the variable either.
 
 **The klt cache root must be mounted (issue #5626).** When a descriptor's
 `liberty` entry is a *list* of `.lib` files (see [`pdk.md`](pdk.md) § "4.
@@ -1379,7 +1421,9 @@ the request error.
 declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
 hierarchy a `gds` view merged is never searched for devices, and abstracts the
 platform's standard cells as well (issue #9324) — see "Hard macros are
-abstracted" under "Post-route SPEF STA" below.
+abstracted" under "Post-route SPEF STA" below. Not on a FinFET deck (`asap7`),
+where `klt extract` refuses the abstraction and the macro is extracted flat
+(issue #10309).
 
 **Macro-pin routability cross-check (#464).** A macro LEF pin that `klt
 lef-abstract` emitted with no `PORT` geometry at all (a pin whose declared
@@ -2660,7 +2704,10 @@ commits to disk.
 `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R` (issues #4559 and #7001).
 The ORFS key `asap7sc7p5t_28` supports the PDN preset only. Both RVT keys
 select `klt extract --deck asap7`, whose FinFET path
-honours the `--def-net-names` and `--pins` options the pass passes. Both
+honours the `--def-net-names` and `--pins` options the pass passes, and
+refuses the abstraction and `--pdk` the pass applies on a planar deck: an
+ASAP7 pass extracts flat and abstracts neither `request.macros` nor the
+standard cells (issue #10309; "Hard macros are abstracted" below). Both
 gf180mcu standard-cell families are supported —
 `gf180mcu_fd_sc_mcu9t5v0` and `gf180mcu_fd_sc_mcu7t5v0` (issue #5825)
 resolve to the same `klt extract --deck gf180mcu` parasitics deck, which is
@@ -2725,6 +2772,21 @@ a replacement of it:
    top-level ones **must** check the design-side pair first.
 
 ### Hard macros are abstracted (`request.macros`, issue #9312)
+
+**Not on a FinFET deck (issue #10309).** `klt extract` refuses
+`--abstract-cells`, `--abstract-cell-lef` and `--pdk` on `asap7` before it
+reads a device ([`extract.md`](extract.md#asap7-finfet-extraction-issue-2761),
+"Not supported"), so a `post_route_spef` pass on either ASAP7 RVT library
+abstracts nothing: the macros and the standard cells are left as they are and
+their interiors are searched for devices, as before #9312 and #9324. The SPEF
+still carries the routed DEF's nets with their `*CONN` entries
+(`tests/test_place_and_route_asap7_spef_sdf.py` runs that route). That is
+what the pass did at `klayout-tools` 0.10.0. At 0.10.9 it handed the FinFET
+path the standard-cell abstraction and exited with that refusal after the
+route and the DEF→GDS merge had completed, writing no SPEF and no SDF; the
+pass now withholds the abstraction instead. A `request.macros` entry is
+searched flat on that deck too — the case #9312 exists to avoid on a real
+hard macro, whose hierarchy has no FinFET black-box mode.
 
 The extraction in step 1 abstracts every `request.macros[]` entry whose pins
 `klt extract` can resolve (see "Hard-macro placement" above). A black box's
@@ -3653,7 +3715,7 @@ live re-measurement above.
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
-| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it always abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above. |
+| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). |
 | `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). |
 | `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. |
 | `outputs` | object \| omitted | Additive field (issue #4231), mirroring `klt synthesize`'s `outputs.dir`. `{"dir": "<path>"}` replaces `.klt/place-and-route/` as the directory every artifact (DEF/GDS/Verilog/SPEF, Tcl, ODB, metrics) is written to; relative paths resolve against the request file's directory. Multi-corner requests write `<dir>/<corner>/` and `corner_runs[].output_dir` names it. Response paths are produced from this directory, so they name the committed location and `portable_paths` rewrites them as usual. Unknown keys and a non-string/empty `dir` are rejected, as is a `dir` that already exists and is non-empty (prior evidence is retained); an existing empty directory is accepted. The output-dir lock is held on this directory. `--check --rerun` reuses the directory in place (overwriting its own artifacts), so the non-empty refusal does not apply to a re-run. Not supported with `--backend batch` (rejected with an error). Omitting `outputs` leaves behaviour and JSON unchanged. |
@@ -6175,7 +6237,7 @@ Each entry contains:
 | `script_path`, `metrics_path` | Normalized locations of the invoked script and requested metrics output; these files can be replaced by a later run. |
 | `directory`, `stdout_path`, `stderr_path`, `metadata_path` | Normalized retained-log locations. |
 | `argv` | The `openroad` command line launched, as a list of strings, so a rejected invocation (a flag or version mismatch between `klt` and the installed OpenROAD) can be told from bad input without reproducing the run. The script and metrics path arguments are normalized like the path fields: repo-relative, or `<external>` outside the repository, never an absolute host path. |
-| `env_overrides` | The variables `klt` itself sets for the launch, as a name → value map: `KLT_OPENROAD_INVOCATION_ID`, and `KLT_OPENROAD_CIDFILE` when a retained-log directory exists (its path normalized as for `argv`). The inherited environment is never recorded, since it may hold secrets. |
+| `env_overrides` | A name → value map containing `KLT_OPENROAD_INVOCATION_ID` and, when a retained-log directory exists, `KLT_OPENROAD_CIDFILE` with its path normalized as for `argv`. `KLT_OPENROAD_INPUT_FILES` is available only in the launch environment because it can include local copies of artifact-backed inputs. The record also excludes inherited environment variables, which may hold secrets. |
 | `outcome`, `returncode` | `exited` with the actual process code, or `launch_failed`, `timed_out`, or `interrupted` with a null code. |
 | `container_id` | The 64-digit hexadecimal container ID from Docker's dedicated cidfile for this invocation, or `null` if no ID was recorded (for example, with native OpenROAD or an older wrapper). |
 | `retention_errors` | Secondary write failures, each with `artifact` and `error`; empty when all logs were written. |
