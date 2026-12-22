@@ -1,11 +1,7 @@
 - **`klt draw` refuses an OASIS-unresolvable `params.dbu_um` before writing** (#10325).
-  KLayout's OASIS writer stores the resolution -- database units per micron,
-  `1 / dbu_um` -- in the START record, and its reader rejects anything below
-  `1e-6` with `Invalid resolution of ...`. An explicit `params.dbu_um` above
-  `1000000` (one metre) therefore produced a file that `klt draw` reported as
-  written (exit 0) but that KLayout itself could not read back. OASIS output
-  -- by extension, plain or gzip-compressed -- now fails validation with a
-  single JSON error envelope naming `params.dbu_um`, exit status 1, empty
-  stdout and the output path untouched. Units that round-trip today are
-  unchanged, and GDS2 output is not held to this bound. `schema_version`
-  stays at 1.
+  For plain or gzip-compressed OASIS output, the computed resolution
+  `1 / dbu_um` must be finite and at least `1e-6` database units per micron.
+  KLayout rejects a lower resolution and reads an infinite resolution back
+  as a zero database unit. In either case, `klt draw --format json` now
+  exits 1 with one error envelope naming `params.dbu_um` on stderr, empty
+  stdout and the output path untouched.

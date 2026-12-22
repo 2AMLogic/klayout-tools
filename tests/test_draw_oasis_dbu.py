@@ -2,10 +2,9 @@
 
 KLayout's OASIS writer stores the *resolution* -- database units per micron,
 ``1 / dbu`` -- in the START record, and its reader refuses one below ``1e-6``
-with ``Invalid resolution of ...``. A larger explicit `params.dbu_um` used to
-reach the writer, so `klt draw` exited 0 with a file KLayout itself could not
-read back. These tests pin the refusal at field validation, on both sides of
-the bound, and the round trip of every accepted control.
+with ``Invalid resolution of ...``. An infinite resolution instead reads back
+as a zero database unit. Exercise both limits and read back every accepted
+control.
 """
 
 import json
@@ -18,13 +17,14 @@ from klayout_tools.cli import main
 from klayout_tools.draw import DEFAULT_DBU_UM, REQUEST_SCHEMA, DrawError, draw
 from klayout_tools.draw_validation import OASIS_DBU_UM_MAX, OASIS_RESOLUTION_MIN
 
-#: The largest unit, in microns, whose resolution ``1 / dbu_um`` still meets
-#: the reader's floor.
+#: The unit in microns corresponding to the reader's resolution floor.
 _BOUND = 1e6
 #: ``1 / nextafter(1e6, inf)`` rounds to exactly ``1e-6``, so the first double
 #: above the bound is still accepted and the one after it is the first refused.
 _LAST_ACCEPTED = math.nextafter(_BOUND, math.inf)
 _FIRST_REFUSED = math.nextafter(_LAST_ACCEPTED, math.inf)
+#: The reciprocal of 2**-1024 is 2**1024, just beyond the binary64 range.
+_LARGEST_OVERFLOWING_DBU = 2.0**-1024
 
 _ACCEPTED = [
     _LAST_ACCEPTED,
@@ -37,8 +37,9 @@ _ACCEPTED = [
     DEFAULT_DBU_UM,
     1e-90,
     1e-300,
+    math.nextafter(_LARGEST_OVERFLOWING_DBU, math.inf),
 ]
-_REFUSED = [
+_BELOW_RESOLUTION_FLOOR = [
     _FIRST_REFUSED,
     1000000.5,
     1000001.0,
@@ -50,6 +51,8 @@ _REFUSED = [
     1e70,
     1e80,
 ]
+_OVERFLOWING_RESOLUTION = [5e-324, _LARGEST_OVERFLOWING_DBU]
+_REFUSED = _BELOW_RESOLUTION_FLOOR + _OVERFLOWING_RESOLUTION
 _OASIS_NAMES = ["out.oas", "out.oas.gz"]
 
 
@@ -80,9 +83,8 @@ def _read_back(output):
 def _raw_resolution_verdict(dbu_um, output):
     """Write one layout with KLayout's own OASIS writer and read it back.
 
-    Returns the unit the reader recovers, or raises its ``Invalid
-    resolution`` error -- the verdict `klt draw` must predict, with none of
-    this package in the way.
+    Returns the recovered unit (zero for an infinite resolution), or raises
+    the reader's ``Invalid resolution`` error.
     """
     layout = kdb.Layout()
     layout.dbu = dbu_um
@@ -94,8 +96,7 @@ def _raw_resolution_verdict(dbu_um, output):
 
 
 def test_bound_is_the_readers_resolution_floor():
-    """The reader refuses a resolution below ``1e-6`` database units per
-    micron, i.e. any unit above one metre."""
+    """A resolution of ``1e-6`` database units per micron represents one metre."""
     assert OASIS_RESOLUTION_MIN == 1e-6
     assert OASIS_DBU_UM_MAX == _BOUND
     assert 1.0 / OASIS_DBU_UM_MAX == OASIS_RESOLUTION_MIN
@@ -126,12 +127,15 @@ def test_refused_dbu_leaves_an_existing_output_byte_identical(tmp_path):
     assert output.read_bytes() == sentinel
 
 
-@pytest.mark.parametrize("dbu_um", _REFUSED, ids=[_id(v) for v in _REFUSED])
-def test_refused_values_are_the_ones_klayouts_reader_rejects(tmp_path, dbu_um):
-    """The bound is the reader's own check, not a guess: KLayout refuses a
-    stream its writer produces at every unit `klt draw` now refuses."""
+@pytest.mark.parametrize("dbu_um", _BELOW_RESOLUTION_FLOOR)
+def test_klayout_rejects_resolutions_below_its_floor(tmp_path, dbu_um):
     with pytest.raises(RuntimeError, match="Invalid resolution"):
         _raw_resolution_verdict(dbu_um, tmp_path / "raw.oas")
+
+
+@pytest.mark.parametrize("dbu_um", _OVERFLOWING_RESOLUTION)
+def test_klayout_reads_an_overflowing_resolution_as_zero_dbu(tmp_path, dbu_um):
+    assert _raw_resolution_verdict(dbu_um, tmp_path / "raw.oas") == 0.0
 
 
 @pytest.mark.parametrize("name", _OASIS_NAMES)
@@ -143,7 +147,7 @@ def test_in_range_dbu_is_written_and_preserved(tmp_path, name, dbu_um):
 
     assert report["dbu_um"] == dbu_um
     layout = _read_back(output)
-    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12)
+    assert layout.dbu == pytest.approx(dbu_um, rel=1e-12, abs=0.0)
     box = layout.top_cell().bbox()
     assert (box.width(), box.height()) == (10, 10)
 
@@ -201,8 +205,9 @@ def test_omitted_dbu_keeps_the_default_unit(tmp_path):
 
 
 @pytest.mark.parametrize("name", _OASIS_NAMES)
+@pytest.mark.parametrize("dbu_um", [1e80, _LARGEST_OVERFLOWING_DBU])
 @pytest.mark.parametrize("seeded", [False, True], ids=["fresh_path", "seeded_path"])
-def test_cli_refusal_is_one_envelope_on_stderr(tmp_path, capsys, name, seeded):
+def test_cli_refusal_is_one_envelope_on_stderr(tmp_path, capsys, name, dbu_um, seeded):
     """The regression from the issue: under ``--format json`` a refused unit
     exits 1, stdout is empty, stderr is a single envelope and the output path
     is untouched."""
@@ -210,7 +215,6 @@ def test_cli_refusal_is_one_envelope_on_stderr(tmp_path, capsys, name, seeded):
     sentinel = b"pre-existing output\x00\xff"
     if seeded:
         output.write_bytes(sentinel)
-    dbu_um = 1e80
     params = json.dumps({"dbu_um": dbu_um, "shapes": _shapes(dbu_um)})
 
     code = main(["draw", "--params", params, "-o", str(output), "--format", "json"])

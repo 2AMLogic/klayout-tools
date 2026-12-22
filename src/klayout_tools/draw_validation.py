@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ._c_stdout import stream_format
@@ -61,8 +62,7 @@ def _reject_unknown_keys(
 #: (issue #10325).
 OASIS_RESOLUTION_MIN = 1e-6
 
-#: The largest database unit, in microns, whose ``1 / dbu_um`` still meets
-#: :data:`OASIS_RESOLUTION_MIN`: one metre.
+#: The database unit in microns at :data:`OASIS_RESOLUTION_MIN`: one metre.
 OASIS_DBU_UM_MAX = 1.0 / OASIS_RESOLUTION_MIN
 
 
@@ -76,7 +76,8 @@ def _require_oasis_readable_dbu(
     per micron -- in the START record, and its reader accepts one only from
     :data:`OASIS_RESOLUTION_MIN` up. Below one half the writer emits that
     quotient as an IEEE double bit for bit, so at the floor the reader
-    compares the same ``1 / dbu_um`` this does. Only OASIS output is checked,
+    compares the same ``1 / dbu_um`` this does. An infinite resolution reads
+    back as a zero database unit. Only OASIS output is checked,
     since only its reader has the floor, and the format is selected from the
     output name exactly as the write selects it. An omitted ``dbu_um`` (the
     default, or a base layout's unit) is left alone.
@@ -87,11 +88,10 @@ def _require_oasis_readable_dbu(
     if stream_format(output_path, options) != "OASIS":
         return
     resolution = 1.0 / dbu_um
-    if resolution >= OASIS_RESOLUTION_MIN:
+    if math.isfinite(resolution) and resolution >= OASIS_RESOLUTION_MIN:
         return
     raise DrawError(
         f"params.dbu_um ({dbu_um!r}) cannot be resolved by an OASIS stream: "
-        "its resolution, 1 / dbu_um, must be at least "
-        f"{OASIS_RESOLUTION_MIN:g} database units per micron -- use a value "
-        f"of at most {OASIS_DBU_UM_MAX:.0f}"
+        f"its resolution, 1 / dbu_um ({resolution!r}), must be finite and at "
+        f"least {OASIS_RESOLUTION_MIN:g} database units per micron"
     )
