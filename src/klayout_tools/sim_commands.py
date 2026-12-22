@@ -723,8 +723,8 @@ def _install_units(
 def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
-    """Submit one batch job. After packaging, failures become failed units."""
-    ensure_outdir(outdir)
+    """Refuse an unusable outdir, submit one batch job. Later failures are units."""
+    ensure_outdir(outdir, for_units=[unit["id"] for unit in units])
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s, for_launch=True
