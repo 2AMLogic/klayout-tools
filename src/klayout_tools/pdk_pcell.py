@@ -354,7 +354,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         raise PdkPCellError(f"output directory does not exist: {output_dir}")
 
     entry = _resolve_library(pdk_info, library_name)
-    layout, top_cell, post_draw = produce_pdk_pcell(
+    layout, top_cell, post_draw, env = produce_pdk_pcell(
         entry, cell_name_ref, cell_name, raw_params, pdk_info
     )
 
@@ -399,7 +399,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         },
         "warnings": [],
     }
-    return with_post_draw(report, post_draw)
+    return with_post_draw(report, post_draw, env)
 
 
 # --------------------------------------------------------------------------- #
