@@ -5772,6 +5772,24 @@ a new `klt-collected-*` directory under the system temporary directory, and
 the message names that location instead. klt does not remove a kept tree or
 read it on a later run: copy what you need from it, then delete it.
 
+A copy that fails during the install (a full disk, for example) is reported
+the same way: exit `1` and the error envelope, with the collected tree kept.
+The message starts `cannot copy collected outputs into '<outdir>/<id>':
+<cause>` and ends with where the tree is. The unit directory the copy had
+started is removed, so a cut-short directory is not left to pass for the
+unit's outputs, and the message says `the incomplete directory was removed`.
+If it cannot be removed, the message says `the directory is incomplete and
+could not be removed` instead. Units installed before the failure stay in
+place.
+
+When `--outdir` is not on the same filesystem as the system temporary
+directory, keeping the tree in `--outdir` means copying it, and that copy can
+stop part-way too. klt then removes the partial `.klt-collected-<job-id>/`
+from `--outdir` and keeps the complete tree in the temporary directory. If
+the partial copy cannot be removed, the message names it after the kept
+location: `(an incomplete copy was left in '<path>')`. An entry that already
+has the kept tree's name in `--outdir` is never changed or removed.
+
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`
 (`pass`/`error`/`timeout`), `exit_code`, `timed_out`, `duration_s` (local

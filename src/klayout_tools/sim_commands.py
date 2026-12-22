@@ -685,12 +685,11 @@ def _install_units(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        ensure_fresh_dir(unit_dir, keep=collected)
         source = os.path.join(collected, UNITS_OUTPUT_DIRNAME, unit["id"])
+        ensure_fresh_dir(unit_dir, keep=collected, source=source)
         diagnostics: list[dict[str, str]] = []
         exit_code: int | None = None
         if os.path.isdir(source):
-            shutil.copytree(source, unit_dir, dirs_exist_ok=True)
             try:
                 with open(
                     os.path.join(unit_dir, EXIT_CODE_FILENAME), encoding="utf-8"

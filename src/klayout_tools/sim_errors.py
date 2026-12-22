@@ -135,18 +135,85 @@ def ensure_outdir(outdir: str, *, for_units: Sequence[str] = ()) -> None:
             _ensure_replaceable(os.path.join(outdir, name))
 
 
-def _keep_beside(tree: str, path: str) -> str:
-    """Move the directory ``tree`` out of the temporary directory holding it
-    and return where it now is: beside ``path`` under its own name, or --
-    where that is refused too -- inside a new temporary directory that
-    nothing removes."""
+def _why_copy_failed(exc: OSError) -> str:
+    """The cause of a failed ``shutil.copytree``, short enough for a message.
+
+    It tries every entry and raises the failures together, as a list that
+    can run to one per file on a full disk: the first one's reason stands
+    for them, with a count of the rest."""
+    failures = exc.args[0] if isinstance(exc, shutil.Error) and exc.args else None
+    if isinstance(failures, list) and failures and isinstance(failures[0], tuple):
+        more = len(failures) - 1
+        return str(failures[0][-1]) + (f" (and {more} more)" if more else "")
+    return str(exc)
+
+
+def _copy_into(path: str, source: str) -> None:
+    """Copy the contents of the directory ``source`` into the empty
+    directory ``path``, or raise :class:`SimError` naming ``path`` and the
+    cause.
+
+    A copy that stops part-way (a full disk) leaves a directory that looks
+    like a unit's outputs and is not. It is removed again, and the message
+    says which of the two happened, removed or left."""
     try:
-        return shutil.move(tree, os.path.dirname(path))
+        shutil.copytree(source, path, dirs_exist_ok=True)
+    except OSError as exc:
+        shutil.rmtree(path, ignore_errors=True)
+        state = (
+            "the directory is incomplete and could not be removed"
+            if os.path.lexists(path)
+            else "the incomplete directory was removed"
+        )
+        raise SimError(
+            f"cannot copy collected outputs into {path!r}: "
+            f"{_why_copy_failed(exc)}; {state}"
+        ) from exc
+
+
+def _place_at(tree: str, claimed: str) -> None:
+    """Put the directory ``tree`` at the empty directory ``claimed``:
+    renamed over it, or -- on another filesystem -- copied into it. ``tree``
+    is never removed here, so a copy that fails has lost nothing; one that
+    succeeds leaves ``tree`` to the temporary directory that holds it."""
+    try:
+        os.rename(tree, claimed)
     except OSError:
-        return shutil.move(tree, tempfile.mkdtemp(prefix="klt-collected-"))
+        shutil.copytree(tree, claimed, symlinks=True, dirs_exist_ok=True)
 
 
-def ensure_fresh_dir(path: str, *, keep: str | None = None) -> None:
+def _keep_beside(tree: str, path: str) -> str:
+    """Take the directory ``tree`` out of the temporary directory holding it
+    and return how an error message names where it now is: beside ``path``
+    under its own name, or -- where that fails -- inside a new temporary
+    directory that nothing removes.
+
+    The name beside ``path`` is claimed by creating it. An entry already
+    there is therefore never touched, and what this call removes is only
+    what it made: a copy onto another filesystem that stopped part-way (a
+    full disk), which would otherwise fill that disk and pass for the whole
+    tree. Where even that cannot be removed, the returned text names it."""
+    beside = os.path.join(os.path.dirname(path), os.path.basename(tree))
+    left = ""
+    try:
+        os.mkdir(beside)
+    except OSError:
+        pass
+    else:
+        try:
+            _place_at(tree, beside)
+            return repr(beside)
+        except OSError:
+            shutil.rmtree(beside, ignore_errors=True)
+            if os.path.lexists(beside):
+                left = f" (an incomplete copy was left in {beside!r})"
+    kept = shutil.move(tree, tempfile.mkdtemp(prefix="klt-collected-"))
+    return repr(kept) + left
+
+
+def ensure_fresh_dir(
+    path: str, *, keep: str | None = None, source: str | None = None
+) -> None:
     """Recreate ``path`` as an empty directory, or raise :class:`SimError`
     naming it.
 
@@ -157,11 +224,13 @@ def ensure_fresh_dir(path: str, *, keep: str | None = None) -> None:
     :func:`ensure_outdir` (issue #10280).
 
     ``keep`` is the tree a batch job's outputs were collected into, when
-    ``path`` is where part of it is about to be installed (issue #10402).
+    ``path`` is where part of it is installed (issue #10402), and ``source``
+    is that part: a directory whose contents are copied into the fresh
+    ``path``, or a path where nothing was collected and nothing is copied.
     The job has run by then, and the caller's temporary directory would take
-    the tree with it as the refusal unwinds. It is kept instead -- moved
-    beside ``path`` under its own name, or into a temporary directory of its
-    own where that fails -- and the error says where.
+    the tree with it as a refusal, or a copy that failed, unwinds. It is kept
+    instead -- beside ``path`` under its own name, or in a temporary
+    directory of its own where that fails -- and the error says where.
     """
     try:
         shutil.rmtree(path, ignore_errors=True)
@@ -169,12 +238,14 @@ def ensure_fresh_dir(path: str, *, keep: str | None = None) -> None:
             _refuse_blocked(path, "an earlier directory could not be removed")
         _ensure_replaceable(path)
         ensure_outdir(path)
+        if source is not None and os.path.isdir(source):
+            _copy_into(path, source)
     except SimError as exc:
         if keep is None:
             raise
-        kept = _keep_beside(keep, path)
+        where = _keep_beside(keep, path)
         raise SimError(
             f"{exc}; the batch job had already run, and its collected outputs "
-            f"were kept in {kept!r}",
+            f"were kept in {where}",
             code=exc.code,
         ) from exc
