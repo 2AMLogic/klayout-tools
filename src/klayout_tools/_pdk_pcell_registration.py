@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import getpass
 import importlib
+import os
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -19,6 +21,43 @@ _COMPLETED_MODULES: set[ModuleType] = set()
 
 class VendorImportConflict(ImportError):
     """Python resolved a vendor module outside the selected PDK package."""
+
+
+@contextmanager
+def login_user() -> Iterator[None]:
+    """Supply the ``USER`` a login shell sets while a vendor package loads.
+
+    open_pdks gf180mcu's ``draw_efuse`` reads ``os.environ["USER"]`` when it is
+    imported, so a service environment without the variable lost the whole
+    library (issue #10500). The value is this process's account name. A
+    caller's own ``USER`` is never replaced, and a supplied one is removed
+    again so the caller's environment is unchanged.
+    """
+    supplied = "USER" not in os.environ
+    if supplied:
+        try:
+            os.environ["USER"] = getpass.getuser()
+        except (ImportError, KeyError, OSError):  # this uid has no account entry
+            supplied = False  # a load that needs USER gets diagnosed_reason()
+    try:
+        yield
+    finally:
+        if supplied:
+            os.environ.pop("USER", None)
+
+
+def diagnosed_reason(exc: BaseException) -> str | None:
+    """The ``unavailable`` reason for a load failure whose fix klt can name."""
+    if isinstance(exc, VendorImportConflict):
+        return str(exc)
+    if isinstance(exc, KeyError) and exc.args == ("USER",) and "USER" not in os.environ:
+        return (
+            "KeyError: 'USER' -- the package reads the USER environment variable "
+            "when it is imported, USER is unset, and no account name could be "
+            "looked up for this process to supply one; set USER to the local "
+            "service account name and retry"
+        )
+    return None
 
 
 def _belongs_to_package(origin: str | None, package_dir: Path) -> bool:
@@ -149,6 +188,7 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
         sys.path_importer_cache[directory] = finder
 
 
+@login_user()
 def load_package(
     package: str,
     directory: str,
