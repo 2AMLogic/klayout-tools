@@ -6,7 +6,14 @@
   `dut.spice * note` (or refuse a deck that runs locally), a glued `$c` was
   recorded as a `$VAR` target for the runner, and
   `.include sub dir/dut.spice` shipped a file the local run never loads; that
-  one is now refused naming `sub`. A directive behind a UTF-8 BOM is matched,
+  one is now refused naming `sub`. The token ends where ngspice ends it, at
+  a space, a tab or another ASCII whitespace character: a no-break space
+  (U+00A0) or an em space (U+2003) is part of the filename, in the middle
+  (`.include device<U+00A0>rev.inc` loads that file, not `device`) and at
+  either end, where it used to be dropped. A keyword followed only by such a
+  character names no file in ngspice, so `.include<U+00A0>dut.spice` is left
+  as written instead of shipping `dut.spice`. A directive behind a UTF-8 BOM
+  is matched,
   so a nested file that opens with one no longer leaves its first-line
   include unshipped.
   Deck-list requests (`decks`) read the same first token, in the closure scan

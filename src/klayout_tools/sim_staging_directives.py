@@ -21,6 +21,10 @@ from typing import TYPE_CHECKING
 
 from ._spice_text import strip_spice_inline_comment
 
+#: The characters ngspice splits a line's tokens on: C ``isspace`` in the "C"
+#: locale (verified on ngspice 47), a narrower set than Python's ``\s``.
+_SPICE_WS = " \t\n\v\f\r"
+
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
 #: either quoted or bare. Recognizes the lines ``pex.py``'s own
 #: ``_INCLUDE_RE`` recognizes (the directive `klt pex` re-points for its
@@ -36,9 +40,15 @@ from ._spice_text import strip_spice_inline_comment
 #: quoted ``target`` is the whole rest of the directive. One UTF-8 BOM may
 #: open the line: ngspice 47 skips it (46 stops there), so a directive
 #: behind one is still a directive.
+#:
+#: The token is delimited as ngspice delimits it, by :data:`_SPICE_WS` on
+#: both sides. Python's ``\s`` also takes U+00A0, U+2003 and the like, which
+#: ngspice keeps in the filename: ``.include device<U+00A0>rev.inc`` loads
+#: that file, not ``device``. A keyword followed only by such a character
+#: names no file in ngspice ("filename missing"), so it is no directive here.
 _INCLUDE_RE = re.compile(
-    r"^(?P<prefix>\ufeff?\s*\.(?:include|inc)\s+)"
-    r"(?P<target>[\"'].*|\S+)(?P<tail>.*)$",
+    rf"^(?P<prefix>\ufeff?\s*\.(?:include|inc)[{_SPICE_WS}]+)"
+    rf"(?P<target>[\"'].*|[^{_SPICE_WS}]+)(?P<tail>.*)$",
     re.IGNORECASE,
 )
 
@@ -435,8 +445,11 @@ class _DirectiveRewriter:
 
 
 def _unquote(target: str) -> str:
+    bare = target.strip(_SPICE_WS)
+    if bare[:1] not in ('"', "'"):
+        return bare  # a bare token keeps any other space, as in ngspice
     text = target.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+    if len(text) >= 2 and text[0] == text[-1]:
         text = text[1:-1].strip()
     return text
 

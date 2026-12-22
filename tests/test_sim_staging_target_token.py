@@ -25,7 +25,9 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import sim_checkpoint
 from klayout_tools import sim_staging as st
+from klayout_tools.sim_deck_expand import closure_directive_target
 from klayout_tools.sim_local_closure import local_closure
 from test_sim_staging import _job, _materialize, _stage, _write
 
@@ -49,6 +51,10 @@ SUFFIXED = [
 
 _ONE_KILOHM = "5.000000e-01"  # v(out) of the divider below with res = 1k
 _TWO_KILOHMS = "6.666667e-01"  # ... with res = 2k
+
+#: Spaces ngspice keeps inside a bare filename: it splits a line on C
+#: ``isspace`` alone, while Python's ``\s`` takes these two as well.
+UNICODE_SPACES = ["\u00a0", "\u2003"]
 
 
 def _suffix(line: str) -> str:
@@ -212,6 +218,104 @@ def test_include_behind_a_utf8_bom_is_staged_and_the_bom_stays(tmp_path):
     assert staged.host_resolved_detail == ()
 
 
+def _unicode_space_directory(directory: Path, space: str) -> str:
+    """``device<space>rev.inc`` at 2 kOhm beside a decoy named by the part
+    before the space, ``device``, at 1 kOhm. Returns the full name."""
+    name = f"device{space}rev.inc"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_text(".param res=2k\n", encoding="utf-8")
+    (directory / "device").write_text(".param res=1k\n", encoding="utf-8")
+    return name
+
+
+def _utf8_deck(directory: Path, name: str, line: str, tail: str = "") -> Path:
+    path = directory / name
+    path.write_text(_deck(line, tail), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("space", UNICODE_SPACES)
+@pytest.mark.parametrize("keyword", [".include", ".inc"])
+def test_unicode_space_is_part_of_an_unquoted_target(tmp_path, keyword, space):
+    """ngspice ends a bare filename at ASCII whitespace only. The stager,
+    the local closure and the deck-list classifier all name the whole file,
+    not the decoy its first part names, and the rewrite quotes it whole."""
+    name = _unicode_space_directory(tmp_path, space)
+    line = f"{keyword} {name}"
+    netlist = _utf8_deck(tmp_path, "tb.spice", line)
+
+    staged = _stage(netlist)
+    local = local_closure(str(netlist))
+
+    assert [item.local_path for item in staged.includes] == [str(tmp_path / name)]
+    assert [item.local_path for item in local.includes] == [str(tmp_path / name)]
+    assert staged.host_resolved_detail == ()
+    shipped = staged.includes[0].staged_name  # the one file, under a safe name
+    assert staged.netlist.content == _deck(f'{keyword} "{shipped}"')
+    assert closure_directive_target(line, where="tb.spice line 2") == (
+        "`.include`",
+        name,
+    )
+
+
+@pytest.mark.parametrize(
+    "line, name",
+    [
+        (".include \u00a0x.inc", "\u00a0x.inc"),
+        (".include x.inc\u00a0", "x.inc\u00a0"),
+        (".include x.inc\u2003 * c", "x.inc\u2003"),
+    ],
+)
+def test_unicode_space_at_either_end_of_the_token_is_kept(tmp_path, line, name):
+    """Measured on ngspice 47: each line loads the file whose name carries
+    the space, with a plain ``x.inc`` beside it."""
+    (tmp_path / name).write_text(".param res=2k\n", encoding="utf-8")
+    (tmp_path / "x.inc").write_text(".param res=1k\n", encoding="utf-8")
+    netlist = _utf8_deck(tmp_path, "tb.spice", line)
+
+    staged = _stage(netlist)
+
+    assert [item.local_path for item in staged.includes] == [str(tmp_path / name)]
+    assert closure_directive_target(line, where="tb.spice line 2") == (
+        "`.include`",
+        name,
+    )
+
+
+def test_keyword_followed_only_by_a_unicode_space_names_no_file(tmp_path):
+    """ngspice stops on ``.include<U+00A0>x.inc`` with "filename missing",
+    so the line is no directive: it is left as written and fails on the
+    runner as it does locally, instead of shipping ``x.inc``."""
+    (tmp_path / "x.inc").write_text(".param res=1k\n", encoding="utf-8")
+    line = ".include\u00a0x.inc"
+    netlist = _utf8_deck(tmp_path, "tb.spice", line)
+
+    staged = _stage(netlist)
+
+    assert staged.includes == ()
+    assert staged.netlist.local_path == str(netlist)
+    assert closure_directive_target(line, where="tb.spice line 2") is None
+
+
+@pytest.mark.parametrize("space", UNICODE_SPACES)
+def test_editing_a_unicode_space_target_changes_the_local_resume_key(tmp_path, space):
+    """The local resume key hashes the file ngspice loads, so editing it
+    changes the key and editing the decoy does not."""
+    name = _unicode_space_directory(tmp_path, space)
+    body = _utf8_deck(tmp_path, "body.spice", f".include {name}")
+
+    def key():
+        return sim_checkpoint.netlist_closure_key({}, str(body), local=True)
+
+    before = key()
+
+    assert [set(entry) for entry in before] == [{"sha256"}]
+    (tmp_path / "device").write_text(".param res=3k\n", encoding="utf-8")
+    assert key() == before
+    (tmp_path / name).write_text(".param res=3k\n", encoding="utf-8")
+    assert key() != before
+
+
 @pytest.mark.parametrize("line", ISSUE_LINES)
 def test_local_closure_reads_the_same_first_token(tmp_path, line):
     """The local resume-key walker shares the rewrite, so it must pick the
@@ -257,3 +361,27 @@ def test_ngspice_loads_the_same_file_from_the_deck_and_the_staged_tree(tmp_path,
 
     assert _ONE_KILOHM in output
     assert _TWO_KILOHMS not in output
+
+
+@needs_ngspice
+@pytest.mark.parametrize("space", UNICODE_SPACES)
+def test_ngspice_loads_the_unicode_space_file_from_the_deck_and_the_staged_tree(
+    tmp_path, space
+):
+    """Measured: the deck as written reads 2 kOhm from the whole filename,
+    not 1 kOhm from the decoy ``device``, and so does the staged tree."""
+    source = tmp_path / "source"
+    name = _unicode_space_directory(source, space)
+    netlist = _utf8_deck(
+        source, "tb.spice", f".include {name}", ".op\n.print v(out)\n.end\n"
+    )
+    staged = _stage(netlist)
+
+    assert _TWO_KILOHMS in _ngspice_output(netlist)
+
+    job = tmp_path / "job"
+    _materialize(staged, job)
+    output = _ngspice_output(job / "netlist.cir")
+
+    assert _TWO_KILOHMS in output
+    assert _ONE_KILOHM not in output

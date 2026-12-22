@@ -13543,7 +13543,10 @@ once the target is rewritten
 ([#10343](https://github.com/2AMLogic/klayout-tools/issues/10343)):
 `.include dut.spice * note` stages like the plain line and keeps `* note`,
 and `.include sub dir/dut.spice` is refused naming `sub`, the token ngspice
-itself fails on, instead of shipping a file the local run never loads. A
+itself fails on, instead of shipping a file the local run never loads. The
+token ends at ASCII whitespace, as in ngspice: a no-break space (U+00A0) or
+an em space (U+2003) is part of the filename, and a keyword followed only by
+one names no file, so that line is left as written. A
 quoted filename is still read whole. A UTF-8 byte-order mark in front of a
 directive is ignored when the line is matched, so a nested file that opens
 with one keeps its first-line `.include` in the closure. In a netlist,
