@@ -328,6 +328,7 @@ def test_split_lib_in_a_staged_model_is_refused_at_its_line(tmp_path, backend, c
     message = str(excinfo.value)
     assert message.startswith(f"backend '{backend}': models.lib: ")
     assert f"'{top}' line 2" in message and "`.lib`" in message
+    assert "ngspice does not load" not in message
 
 
 def test_split_lib_inside_a_staged_include_names_that_file_and_line(
@@ -409,7 +410,9 @@ def test_stage_sim_job_surfaces_backend_file_and_line_before_upload(
 
 
 @pytest.mark.parametrize("backend", ["remote", "batch"])
-@pytest.mark.parametrize("continuation", ["", "+\n", "+ ; note\n", "+ $ note\n"])
+@pytest.mark.parametrize(
+    "continuation", ["", "+\n", "+ ; note\n", "+ $ note\n", "+ fast\n"]
+)
 def test_model_closure_reads_commented_directives_like_their_plain_forms(
     tmp_path, backend, continuation
 ):

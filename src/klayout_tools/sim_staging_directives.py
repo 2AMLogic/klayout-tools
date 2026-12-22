@@ -327,17 +327,24 @@ class _DirectiveRewriter:
     def _refuse_split_model_lib(
         target: str, *, item: _Pending, index: int, lines: Sequence[str]
     ) -> None:
-        """Refuse a one-token ``.lib`` in a staged model when a continuation
-        adds arguments. A section definition takes only its name, so the
-        extra arguments indicate a split reference the closure cannot ship."""
+        """Refuse a split file reference in a staged model closure.
+
+        ngspice also accepts continuations on section definitions. Preserve
+        those unless the first argument is an absolute path or resolves to
+        a file relative to the carrying model.
+        """
         if _continuation(lines, index) is None:
+            return
+        expanded = os.path.expanduser(os.path.expandvars(target))
+        if not os.path.isabs(expanded) and not os.path.isfile(
+            os.path.join(os.path.dirname(item.local_path), expanded)
+        ):
             return
         raise ModelStagingError(
             f"{item.field}: `.lib` in '{item.local_path}' line {index} names "
-            f"{target!r} and is continued by a `+` line. ngspice does not "
-            "load a `.lib <file> <section>` split across lines, and "
-            "options.stage_model_inputs stages only the one-line form -- "
-            "write the directive on one line"
+            f"{target!r} and is continued by a `+` line. "
+            "options.stage_model_inputs stages only the one-line "
+            "`.lib <file> <section>` form -- write the directive on one line"
         )
 
     @staticmethod

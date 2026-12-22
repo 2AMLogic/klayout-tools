@@ -13293,11 +13293,16 @@ stay verbatim.
 A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
 comment, not as part of the target (a quoted filename keeps its own; a quote
 inside a bare filename such as `O'Brien.inc` does not open one), so
-`.include dut.spice $ the DUT` stages like the plain line. A file-bearing
-`.lib` split across `+` continuation lines is refused at the `.lib` line
-([#10268](https://github.com/2AMLogic/klayout-tools/issues/10268)), in the
-netlist and in a staged model closure: only the one-line form is rewritten,
-staged or refused, and ngspice does not load a `.lib` split across lines.
+`.include dut.spice $ the DUT` stages like the plain line. In a netlist,
+ngspice does not load a file-bearing `.lib` split across `+` continuation
+lines. Staging refuses a submitter-local absolute path on such a card at
+the starting `.lib` line
+([#10268](https://github.com/2AMLogic/klayout-tools/issues/10268)).
+Inside a staged model closure, ngspice can load a split file reference,
+while `options.stage_model_inputs` stages only the one-line form. A
+continued `.lib` naming an absolute path or an existing file relative to
+the carrying model is refused at its starting line. Other one-token
+section definitions with continuations stay verbatim.
 
 `models.pdk_root` that is an existing directory on the submitting host is
 **refused** on the `batch` backend before any S3 write: exit `1`, `error.code`
