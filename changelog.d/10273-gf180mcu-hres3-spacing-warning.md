@@ -4,12 +4,9 @@
   but a request below it returned `warnings: []`: the 16-unit fold of #10214
   at `spacing_um: 0.395` was reported clean by the generator and fourteen
   times by `klt drc --engine klayout` (open_pdks `f6eeac7d`, KLayout 0.30.12).
-  The request now carries a `warnings[]` entry naming `HRES.3`, the drawn gap
-  and how many such gaps there are, matching the deck's marker count. The
-  check reads the gaps as drawn, per row and with dummies counted as
-  neighbours, so a `spacing_um` the grid widened to 0.4 µm, a lone unit and a
-  one-column fold without dummies are not warned; nor are bars that abut at
-  `spacing_um: 0`, which are one polygon the deck has no space to check.
+  The warning names the smallest drawn gap and the number of `HRES.3`
+  markers. It measures the rounded Poly2 edges within and between rows,
+  including dummies. A nominal 0.4 µm row clearance can draw at 0.399 µm.
   Who is affected: nobody's geometry — `spacing_um` is still drawn as
   requested and no JSON field changed. `generic`, other families and
   `drc_hints.notes` are unchanged.

@@ -1431,14 +1431,14 @@ die-level density rules; all 16 bodies enter the selector (a copy with each
 `HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
 reports every unit, `width_um` is never widened, and the request carries a
 `warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
-space between neighbouring high-sheet poly bars: `spacing_um` is never
-widened to meet it, and a request that draws bars of one row closer (dummies
-count as neighbours) carries a `warnings[]` entry naming the drawn gap and
-how many there are (issue #10273). The fold above at `spacing_um: 0.395`
-carries that entry and the native deck reports `HRES.3` fourteen times, once
-per gap; at `0.4` there is neither. A lone unit, a one-column fold without
-dummies and bars that abut at `spacing_um: 0` (one polygon, no space left to
-check) get no entry. `HRES.12b`'s `20` µm spacing between
+space between neighbouring high-sheet Poly2 bars, including dummies. If a
+drawn gap falls below the limit, `warnings[]` reports the smallest gap and
+the number of HRES.3 markers (issue #10273). The check also measures across
+folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
+clearance into `0.399` µm. Bars that abut form a single polygon for this check.
+The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
+at `0.4`. The warning leaves the drawn geometry unchanged.
+`HRES.12b`'s `20` µm spacing between
 `RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |

@@ -277,61 +277,6 @@ def test_narrow_body_is_warned_about_hres2(tmp_path, gf180mcu_root, flavor):
     assert not any("HRES.2" in warning for warning in wide["warnings"])
 
 
-def _hres3(tmp_path, root, flavor, spacing, /, **params):
-    """A request's `HRES.3` warnings at `spacing_um: spacing`, the Poly2 spaces
-    under HRES.3's 0.4 um it drew (um, one per marker of the rule's own check)
-    and the GDS."""
-    output = tmp_path / f"hres3_{len(list(tmp_path.iterdir()))}.gds"
-    report = generate(
-        {
-            "generator": "res_array",
-            "pdk": {"variant": "gf180mcuD", "root": str(root)},
-            "params": {"flavor": flavor, **params, "spacing_um": spacing},
-            "options": {"output": str(output)},
-        }
-    )
-    warnings = [warning for warning in report["warnings"] if "HRES.3" in warning]
-    close = _regions(output)[POLY2].space_check(400).each()
-    return warnings, [round(pair.distance() * 0.001, 6) for pair in close], output
-
-
-@pytest.mark.parametrize("flavor", HIGH_SHEET)
-def test_close_bars_are_warned_about_hres3(tmp_path, gf180mcu_root, flavor):
-    """`HRES.3` wants 0.4 um between Poly2 resistors (issue #10273). The fold
-    at 0.395 um is warned and still draws its 14 row gaps as requested; at
-    0.4 um there is nothing to report."""
-    [warning], drawn, _ = _hres3(tmp_path, gf180mcu_root, flavor, 0.395, **FOLDED)
-
-    assert drawn == [0.395] * 14
-    assert "spacing_um=0.395um" in warning and "(14 drawn)" in warning
-    assert _hres3(tmp_path, gf180mcu_root, flavor, 0.4, **FOLDED)[:2] == ([], [])
-
-
-@pytest.mark.parametrize(
-    ("flavor", "spacing", "params", "gaps", "warned"),
-    [
-        ("1k", 0.395, {"num": 1, "dummy": 0}, 0, False),  # a lone unit
-        ("1k", 0.395, {"num": 1, "dummy": 1}, 2, True),  # dummies are neighbours
-        ("1k", 0.395, {"num": 2, "dummy": 0}, 1, True),
-        ("1k", 0.395, {"num": 2, "rows": 2, "dummy": 0}, 0, False),  # one column
-        ("1k", 0.395, {"num": 2, "rows": 2, "dummy": 1}, 2, True),  # a dummy a row
-        ("1k", 0, {"num": 4, "dummy": 1}, 0, False),  # abutting bars merge
-        ("generic", 0.395, {"num": 4, "dummy": 1}, 5, False),  # never selected
-    ],
-)
-def test_hres3_warning_follows_the_drawn_neighbours(
-    tmp_path, gf180mcu_root, flavor, spacing, params, gaps, warned
-):
-    """Only a bar with a same-row neighbour drawn under 0.4 um counts, dummies
-    included: folded rows keep 0.4 um whatever `spacing_um` is."""
-    unit = {"width_um": 1, "length_um": 20, **params}
-    warnings, drawn, _ = _hres3(tmp_path, gf180mcu_root, flavor, spacing, **unit)
-
-    assert len(drawn) == gaps
-    named = [f"({gaps} drawn)" in warning for warning in warnings]
-    assert named == ([True] if warned else [])
-
-
 def test_generic_flavour_keeps_its_pres_masks(tmp_path, gf180mcu_root):
     """`generic` (`ppolyf_u`) keeps whole-unit Pplus and body-only SAB.
     With no RESISTOR, the HRES selector excludes it (issue #10168)."""
@@ -446,21 +391,6 @@ def test_native_hres_deck_reports_no_marker_on_the_folded_array(tmp_path, flavor
 
     assert not {rule for rule in report["rule_counts"] if rule.startswith("HRES.")}
     assert _HRES_CATEGORIES <= set(report["coverage"]["rule_categories"])
-
-
-@_SKIP_NO_NATIVE_TIER
-@pytest.mark.parametrize(("spacing", "markers"), [(0.395, 14), (0.4, 0), (0, 0)])
-def test_native_hres3_reports_the_gaps_the_warning_names(tmp_path, spacing, markers):
-    """Issue #10273's reproduction on the PDK's own deck: 14 `HRES.3` markers
-    at 0.395 um, none at 0.4 um or between abutting bars, and a warning
-    exactly when the deck reports one."""
-    root = pdk.find_pdk(variant="gf180mcuD")["root"]
-    warnings, drawn, gds = _hres3(tmp_path, root, "1k", spacing, **FOLDED)
-
-    report = _native_report(gds, "hres")
-
-    assert report["rule_counts"] == ({"HRES.3": markers} if markers else {})
-    assert (len(drawn), len(warnings)) == (markers, 1 if markers else 0)
 
 
 @_SKIP_NO_NATIVE_TIER

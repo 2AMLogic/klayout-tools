@@ -33,7 +33,6 @@ imports nothing from ``gen`` or ``gen_describe`` at import time.
 
 from __future__ import annotations
 
-from itertools import pairwise
 from typing import Any
 
 from .gen_layer_params import _DEFAULT_RES_FLAVOR, _deck_min_width_um
@@ -252,26 +251,28 @@ def _res_hres_width_warnings(family: str, params: dict[str, Any]) -> list[str]:
     ]
 
 
-def _res_array_poly_gaps_dbu(info: dict[str, Any], dbu: float) -> list[int]:
-    """Drawn space (integer dbu) between each pair of same-row neighbouring
-    unit poly bars of a laid-out ``res_array``, dummy units included.
+def _res_hres_close_gaps_dbu(info: dict[str, Any], dbu: float) -> list[int]:
+    """Distances of the HRES.3 edge pairs, including those across folded rows.
 
-    The edges are rounded as :func:`klayout_tools.gen._insert_boxes` rounds
-    them (see :func:`_res_array_drawn_lengths_dbu`), so each entry is the gap
-    the stream holds. A unit alone in its row contributes nothing. Rows are
-    not compared with each other: the row pitch keeps
-    :data:`~klayout_tools.gen_base.MIN_SAME_LAYER_SPACING_UM` between them
-    whatever ``spacing_um`` is."""
+    Draw just the selected Poly2 with the PCell's box writer so all four edges
+    round after placement. Merge abutting bars before measuring the remaining
+    spaces with the native rule's Euclidean metric.
+    """
+    import klayout.db as kdb
+
+    from .gen import _insert_boxes
+
+    layout = kdb.Layout()
+    layout.dbu = dbu
+    cell = layout.create_cell("bars")
+    layer = layout.layer("Poly2")
     boxes = info["unit"]["boxes_um"]["poly"]
-    left_um = min(box[0] for box in boxes)
-    right_um = max(box[2] for box in boxes)
-    rows: dict[float, list[float]] = {}
-    for cell in info["cells"] + info["dummy_cells"]:
-        rows.setdefault(cell["y0_um"], []).append(cell["x0_um"])
+    for unit in info["cells"] + info["dummy_cells"]:
+        _insert_boxes(cell, layer, dbu, boxes, unit["x0_um"], unit["y0_um"])
+    bars = kdb.Region(cell.shapes(layer)).merged()
+    limit = round(_GF180MCU_HRES_POLY_SPACE_UM / dbu)
     return [
-        int(round((left_um + x1) / dbu)) - int(round((right_um + x0) / dbu))
-        for origins in rows.values()
-        for x0, x1 in pairwise(sorted(origins))
+        pair.distance() for pair in bars.space_check(limit, False, kdb.Region.Euclidian)
     ]
 
 
@@ -283,28 +284,23 @@ def _res_hres_space_warnings(
     resistor space (issue #10273).
 
     The deck checks the space between the bodies its selector picked, so only
-    a flavour with the contacted-head implant is concerned, and only a gap
-    that is drawn (:func:`_res_array_poly_gaps_dbu`): a ``spacing_um`` the
-    grid widened to the minimum is clean. Abutting bars (``spacing_um: 0``)
-    are one polygon with no space left to check, so they get no entry either.
-    ``spacing_um`` is drawn as asked."""
+    a flavour with the contacted-head implant is concerned. Both within-row
+    and row-to-row clearance depend on the final rounded edges."""
     flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
     if not _res_flavor_head_implant_layers(family, flavor):
         return []
-    limit_dbu = int(round(_GF180MCU_HRES_POLY_SPACE_UM / dbu))
-    close = [g for g in _res_array_poly_gaps_dbu(info, dbu) if 0 < g < limit_dbu]
+    close = _res_hres_close_gaps_dbu(info, dbu)
     if not close:
         return []
     from .gen_describe import _fmt_um
 
     return [
-        f"generator 'res_array': params.spacing_um={_fmt_um(params['spacing_um'])} "
-        f"draws neighbouring Poly2 bars {_fmt_um(round(min(close) * dbu, 9))} "
-        f"apart, below the native HRES.3 minimum space between Poly2 resistors "
-        f"of {_fmt_um(_GF180MCU_HRES_POLY_SPACE_UM)} for flavor '{flavor}' on PDK "
-        f"family '{family}' -- the array is drawn as requested and the PDK's own "
-        f"deck (klt drc --engine klayout) reports every such gap ({len(close)} "
-        "drawn)"
+        f"generator 'res_array': params.spacing_um={_fmt_um(params['spacing_um'])}. "
+        f"The smallest drawn gap is {_fmt_um(round(min(close) * dbu, 9))}. "
+        f"The native HRES.3 minimum space between Poly2 resistors is "
+        f"{_fmt_um(_GF180MCU_HRES_POLY_SPACE_UM)} for flavor '{flavor}' on PDK "
+        f"family '{family}'. The PDK deck (klt drc --engine klayout) reports "
+        f"each gap below that minimum ({len(close)} drawn)."
     ]
 
 
