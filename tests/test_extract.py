@@ -5917,10 +5917,9 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
     "deck_name, expected",
     [
         # sky130 declares one bipolar entry, `pnp` (issue #223, its own
-        # `sky130_fd_pr__pnp_05v5` device cell), two MiM-capacitor entries
-        # (issue #225, one per metal level its official LVS deck draws a
-        # purpose-built top-plate mark layer on), and a drawn poly resistor
-        # (issue #222), so the `"resistor"` role trails the capacitor names.
+        # `sky130_fd_pr__pnp_05v5` device cell), two MiM-capacitor entries (issue
+        # #225, one per metal level its official LVS deck draws a top-plate mark
+        # on), a drawn poly resistor (issue #222) and two inductors (#10072).
         (
             "sky130",
             (
@@ -5938,6 +5937,7 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "diode_pd2nw_05v5_lvt",
                 "diode_pd2nw_05v5_hvt",
                 "diode_pd2nw_11v0",
+                *("inductor", "inductor3"),  # klt's convention
             ),
         ),
         # GF180 reports its two 6V clamp diodes and the Schottky diode
@@ -5967,15 +5967,14 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "diode_nd2ps_03v3",
                 "diode_pd2nw_03v3",
                 "sc_diode",
+                *("inductor", "inductor3"),  # klt's convention
             ),
         ),
         # sg13g2 declares MOS (thin- and thick-oxide, the latter via
-        # `mos_flavours`, which deliberately shares the `nfet`/`pfet` class
-        # labels) plus its drawn poly/metal resistors (issues #1231/#1235),
-        # its two curated antenna diodes (issue #1234), its two MIM
-        # capacitors (issue #1454), its two MoM capacitors (issue #1466, which
-        # trail the MIM capacitors ahead of the `"resistor"` role) and its
-        # two spiral inductors (#6726, #10071) -- no curated bipolar entries yet.
+        # `mos_flavours`, sharing the `nfet`/`pfet` labels), its poly/metal
+        # resistors (#1231/#1235), two antenna diodes (#1234), two MIM
+        # capacitors (#1454), two MoM capacitors (#1466, ahead of the
+        # `"resistor"` role) and two inductors (#6726, #10071) -- no bipolars yet.
         (
             "sg13g2",
             (
@@ -5991,8 +5990,8 @@ def test_extraction_deck_device_classes_reports_every_curated_device_family(
     """`device_classes` reports exactly what each deck is structurally
     capable of recognising -- two-terminal-well MOS plus each deck's
     curated bipolar (issue #223), MiM-capacitor (issue #225), drawn
-    resistor (issue #222) and junction-diode (issue #542) entries --
-    independent of any particular layout."""
+    resistor (issue #222), junction-diode (issue #542) and spiral-inductor
+    (#6726, #10072) entries -- independent of any particular layout."""
     deck = get_extraction_deck(deck_name)
     assert deck.device_classes == expected
 

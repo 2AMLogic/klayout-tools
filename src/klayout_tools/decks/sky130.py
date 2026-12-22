@@ -364,6 +364,7 @@ from . import (
     RuleProvenance,
 )
 from .sky130_cuts import ORDINARY_LICON, ORDINARY_MCON
+from .sky130_inductor import INDUCTOR, INDUCTOR3
 from .sky130_lvt import lvt_mos_flavour
 from .sky130_offgrid import (  # noqa: F401
     _OFFGRID_ROWS,
@@ -2106,10 +2107,9 @@ EXTRACTION_DECK = ExtractionDeck(
     # `sky130.lyt` assigns no purpose to layer 83 datatype 20 at all, so this
     # deck reserves it as an extraction-only, deck-local marker with no
     # official sky130 purpose string and no DRC rule referencing it (`klt drc`
-    # never checks this layer). Verified non-colliding against every shape
-    # this repo's own `tests/corpus/sky130/*.gds` fixtures actually draw
-    # (their only layer-83 shapes are on datatype 44, i.e. real
-    # `text.drawing` instance/cell labels -- never datatype 20).
+    # never checks this layer). Verified non-colliding against every shape this
+    # repo's own `tests/corpus/sky130/*.gds` fixtures actually draw (their only
+    # layer-83 shapes are on datatype 44, i.e. real `text.drawing` labels, never 20).
     dummy=(83, 20),
     contact=(66, 44),  # licon1.drawing
     # Third connectivity level, met2.drawing (issue #508, follow-up to
@@ -2332,11 +2332,10 @@ EXTRACTION_DECK = ExtractionDeck(
     # met4/`capm2` stack's top plate on `met5.drawing` (72/20). Both via/metal
     # pairs are already tracked `vias`/`metals` entries above (issue #619),
     # so this is a config-only change -- `extract.py`'s existing
-    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its
-    # false-short exclusion (issue #364) does the rest. No
-    # `bottom_plate_oversize_um` -- unlike gf180mcu's MiM stack, sky130's
-    # bottom plate is simply the conductor the purpose-drawn top-plate layer
-    # sits over, no "virtual bottom plate" derivation needed.
+    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its false-short
+    # exclusion (issue #364) does the rest. No `bottom_plate_oversize_um`: unlike
+    # gf180mcu's MiM stack, sky130's bottom plate is simply the conductor the
+    # purpose-drawn top-plate layer sits over -- no "virtual bottom plate" to derive.
     capacitors=(
         CapacitorDevice(
             name="sky130_fd_pr__model__cap_mim",
@@ -2366,6 +2365,7 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_sky130_lvs_provenance("sky130_fd_pr__model__cap_mim_m4"),
         ),
     ),
+    inductors=(INDUCTOR, INDUCTOR3),  # klt convention (#10072): sky130_inductor.py
     # Drawn poly precision resistors (issue #222, extended by #299): the
     # generic `sky130_fd_pr__res_generic_po` device -- a segment of
     # poly.drawing covered by the poly.res resistor-ID marker -- plus the two
