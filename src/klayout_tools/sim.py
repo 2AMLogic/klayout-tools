@@ -227,11 +227,11 @@ from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
     finalize_batch_remote,
-    pop_remote_diagnostics,
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_knobs import dry_run_batch_fields
+from .sim_batch_launch_fields import remote_diagnostics as _remote_diagnostics
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
@@ -3524,7 +3524,7 @@ def _run_sim_corners(
     _attach_timeout_budget_hint(environment, corners, timeout_s)
 
     remote = environment.get("remote")
-    remote_diagnostics = pop_remote_diagnostics(remote)
+    remote_diagnostics = _remote_diagnostics(remote)
 
     report = {
         "schema_version": SCHEMA_VERSION,
@@ -3568,7 +3568,7 @@ def _run_sim_corners(
     }
     report_netlist_digests.pin_provenance_input(report["provenance"])
     # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
-    # #8340 gate-level caveat, #9463 supply_v near-miss).
+    # #8340 gate-level caveat, #9463 supply_v near-miss, #10282 capacity warning).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(
