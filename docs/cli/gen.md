@@ -3840,6 +3840,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
