@@ -91,6 +91,7 @@ from .netlist_diagnostics import (  # noqa: F401 -- _check_no_unevaluated_expr i
     _check_no_unevaluated_expr,
     _check_no_unresolved_symbol,
     _unevaluated_expr_warnings,
+    check_no_empty_symbol_reference,
     diagnostics_block,
 )
 from .netlist_diff import (  # noqa: F401 -- the comparison helpers stay importable from here
@@ -337,6 +338,7 @@ def run_netlist(
         siblings = [
             name for name in fresh if name != top and name.lower().endswith(".spice")
         ]
+        check_no_empty_symbol_reference(schematic, work_dir, [top, *siblings])
         block_info = None
         if output_dir is not None:
             output = os.path.join(output_dir, top)

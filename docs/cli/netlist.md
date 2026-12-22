@@ -236,6 +236,48 @@ ERC output is only consulted with `--erc` (below). xschem's stock
 `devices/` symbols need no rc file to resolve — see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
+## An empty symbol reference is a failure, not a netlist
+
+An instance record whose symbol reference is empty, such as
+`C {} 0 0 0 0 {name=M1 model=nfet_03v3}`, names no symbol to netlist. xschem
+drops the record while it loads the schematic and reports nothing about the
+instance: the `.spice` it writes has no card and no comment for `M1`. A
+hand-written or generated schematic can hold such a record.
+
+`klt netlist` reads the schematic records itself. A hit is an error (exit `1`)
+with `error.code: "empty_symbol_reference"`, and nothing is written.
+`error.empty_symbol_references` lists up to 20 records, and
+`error.empty_symbol_reference_count` is how many were found:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `line` | integer | The line of the record's `C` tag. |
+| `record` | string | The record, with each run of white space as one space, cut to 200 characters. |
+
+It applies to `--check` too, which fails with this cause instead of reporting
+`match` or `drifted`, and leaves the committed netlist as it was. This is on
+by default; there is no flag.
+
+The top schematic is read, and so is each subcircuit schematic the export
+names in a `** sch_path:` comment. A named file that cannot be read on this
+host is skipped. A reference that holds only spaces (`C { }`) is not empty:
+xschem looks for a symbol of that name, so the instance is an
+[unresolved symbol](#an-unresolved-symbol-is-a-failure-not-a-netlist) and
+this check does not report it.
+
+xschem's stderr does not identify the instance. For the record above it prints
+`SKIPPING | 0 0 0 0 {name=M1 model=nfet_03v3}|`, which is its report of any
+text left on a record's line. A valid instance followed by two spaces prints
+`SKIPPING |  |` and netlists correctly, and a dropped record whose placement
+fields are on the next line prints no `SKIPPING` line.
+
+**Verified (xschem 3.4.7, local backend):** the record is dropped, and the run
+now fails, when it stands alone, beside a valid instance, without placement
+fields, with its fields or its `{}` on the next line, and in a subcircuit's
+schematic. A valid instance followed by two spaces, or by text shaped like
+the tail of an instance record, still generates the same netlist (#10545).
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
