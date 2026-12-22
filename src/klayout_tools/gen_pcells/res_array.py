@@ -420,11 +420,13 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 if not present:
                     continue
                 li_mark = self.layout.layer(layer_param)
-                boxes = _res_flavor_mask_boxes_um(info, marker_boxes, *placement)
                 for c in all_cells:
-                    _insert_boxes(
-                        self.cell, li_mark, dbu, boxes, c["x0_um"], c["y0_um"]
+                    # Per unit: a mask grid is met where the unit is placed.
+                    origin = (c["x0_um"], c["y0_um"])
+                    boxes = _res_flavor_mask_boxes_um(
+                        info, marker_boxes, origin, *placement
                     )
+                    _insert_boxes(self.cell, li_mark, dbu, boxes, *origin)
 
             # Dummy-device marker (issue #491): drawn only over
             # dummy_cells' recognised body footprint (the same marker_boxes

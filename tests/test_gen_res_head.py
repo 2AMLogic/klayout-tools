@@ -250,3 +250,57 @@ def test_sky130_precision_masks_on_grid_at_odd_grid_spacing(tmp_path, pdk_root, 
     )
     for layer in ((86, 20), (94, 20), (95, 20)):
         _assert_mask_grid(output, layer, merged_count=1)
+
+
+@pytest.mark.parametrize(
+    ("params", "whole_unit_mask", "head_stripes"),
+    [
+        # `snap: false` draws the 0.343um body verbatim: a 2.163um unit pitch.
+        ({"width_um": 4.0, "length_um": 0.343, "snap": False}, (31, 0), None),
+        # An off-grid spacing: a 22.1675um unit pitch.
+        (
+            {
+                "flavor": "1k",
+                "spacing_um": 0.4475,
+                "num": 6,
+                "rows": 2,
+                "dummy": 1,
+                "width_um": 1,
+                "length_um": 20,
+            },
+            (62, 0),
+            5,
+        ),
+    ],
+)
+def test_gf180_outer_mask_edges_on_grid_at_off_grid_pitch(
+    tmp_path, both_pdk_root, params, whole_unit_mask, head_stripes
+):
+    """The outward rounding is met where each unit is placed, so an off-grid
+    unit pitch cannot carry a rounded mask edge back off the grid."""
+    output = tmp_path / "res.gds"
+    report = generate(
+        {
+            "generator": "res_array",
+            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+            "params": params,
+            "options": {"output": str(output)},
+        }
+    )
+    _assert_mask_grid(output, whole_unit_mask, merged_count=1)
+    # That mask sets the x extent of `bbox_um`, which `layout_plan` places by.
+    for edge in ("x0", "x1"):
+        value = report["bbox_um"][edge]
+        assert round(value / 0.005) * 0.005 == pytest.approx(value, abs=1e-9)
+    if head_stripes is None:
+        return
+    import klayout.db as kdb
+
+    heads, _ = _drawn_boxes_dbu(output, (31, 0))
+    pads, _ = _drawn_boxes_dbu(output, (34, 0))
+    assert all(b.bottom % 5 == 0 and b.top % 5 == 0 for b in heads)
+    # Only the edge that ends at the resistive body follows the off-grid poly.
+    body_edges = {x for b in pads for x in (b.left, b.right)}
+    assert {x for b in heads for x in (b.left, b.right) if x % 5} <= body_edges
+    # Facing heads still merge: one implant stripe per column boundary.
+    assert kdb.Region(heads).merged().count() == head_stripes
