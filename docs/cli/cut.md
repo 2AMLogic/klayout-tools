@@ -163,6 +163,9 @@ separate verbs rather than two modes of one.
   will remove.
 - [`klt clip`](clip.md) — writes a window or a cell's subtree out as its own
   stream: the opposite aim, keeping a subset.
+- [`klt rescale`](rescale.md) — writes a copy of the whole stream at a
+  coarser database unit, exactly; another whole-stream copy, changing the
+  unit instead of the content.
 - [`klt diff`](diff.md) — confirms a copy differs from its input in exactly
   the edited cell.
 - [`klt components`](components.md) — the deck-free connectivity check the
