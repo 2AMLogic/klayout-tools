@@ -21,6 +21,7 @@ Nothing here is a reason to file. A proposal needs a goal it advances or a demon
 
 - [Issue Template](#issue-template)
 - [Issue Creation Command](#issue-creation-command)
+- [Direction Request Template](#direction-request-template)
 - [Autonomous Mode Assumptions Template](#autonomous-mode-assumptions-template)
 - [Requirements Gathering Examples](#requirements-gathering-examples)
 - [Epic Proposals](#epic-proposals)
@@ -36,6 +37,8 @@ The body of a proposal. Keep it as short as the change allows.
 
 ```markdown
 [premise record: see architect.md, "Emit a Premise Record With the Proposal"]
+[direction-source line: see architect.md, "Direction source"; a demonstrated
+problem with no milestone has none]
 
 ## Problem
 
@@ -44,8 +47,9 @@ read, the command you ran and its output, or the stated goal this blocks.
 
 ## Goal it advances
 
-**Milestone / deliverable**: [the one this advances, quoted from the roadmap or
-README; or "none: demonstrated problem" with the evidence above carrying it]
+**Milestone / deliverable**: [the one this advances, quoted from the direction
+source cited above; or "none: demonstrated problem" with the evidence above
+carrying it]
 
 ## Recommended change
 
@@ -86,6 +90,39 @@ Add these only when they apply:
 
 Use the Publish step in `architect.md` for the final body, duplicate review, applicable premise record, reference verification and atomic label. Its `create-issue.sh` helper takes the machine-wide filing lock. Exit 75 means the issue was deferred and nothing was filed. Count every issue against the invocation ceiling.
 
+## Direction Request Template
+
+For an autonomous pass that found no direction source (`architect.md`,
+"Direction source"). File it only while no open issue already asks for the
+same. Both proposal limits apply to it. Title it
+`Document this repository's direction`.
+
+```markdown
+<!-- loom:direction-request -->
+<!-- loom:premise-check exists=yes deliberate=no reversal=no verdict=operator-decision -->
+premise-searched: [a file you read, e.g. README.md]
+
+## Problem
+
+This repository states no direction an autonomous Architect can cite. Checked
+at [commit] on [date]: no `ROADMAP.md`, `docs/ROADMAP.md` or `docs/roadmap.md`;
+`CLAUDE.md` and `AGENTS.md` name no direction document; the forge has no open
+milestone. `WORK_PLAN.md` is a backlog snapshot.
+
+## Requested
+
+A maintainer records what the project intends next in one of those places.
+Direction is the maintainer's to state, so this is not work for a Builder.
+
+## Until then
+
+Autonomous Architect passes file no feature proposals here. Explicit requests
+and demonstrated defects are unaffected.
+```
+
+`verdict=operator-decision` routes the request to a human at the premise gate
+(`./.loom/scripts/premise-check.sh` exits `11`), which is the intended outcome.
+
 ## Autonomous Mode Assumptions Template
 
 In autonomous mode nobody answers questions, so the proposal states what it
@@ -98,7 +135,7 @@ that depends on it, or do not file.
 
 | Assumed | Source |
 |---------|--------|
-| Current milestone is M0 - Bootstrap | README.md, "Roadmap" |
+| Current milestone is M0 - Bootstrap | docs/ROADMAP.md, "M0 - Bootstrap" |
 | Shared crates are the pattern for cross-cutting types | existing `loom-db`, `loom-types` |
 | Incremental change is preferred over a breaking one | CLAUDE.md, "Keep It Simple" |
 ```
@@ -368,49 +405,84 @@ This issue requires the users table from Phase 1.
 
 ## Goal Discovery Script
 
-> **Why this script is duplicated across role files (intentional).** The
-> `discover_project_goals()` and `check_backlog_balance()` snippets here also
-> appear in `hermit-patterns.md` and (a trimmed variant) in `guide.md`. This is
-> deliberate **per-role prompt isolation**: each role agent loads only its own
-> prompt-file family at runtime, and there is no shared file an agent can
-> `source`, so a cross-file pointer would break role self-containment. Keep each
-> copy standalone; if you change the goal-discovery logic, update all three.
+> **Why this script is duplicated across role files (intentional).** Trimmed
+> `discover_project_goals()` and `check_backlog_balance()` snippets also appear
+> in `hermit-templates.md` and `guide.md`. This is deliberate **per-role prompt
+> isolation**: each role agent loads only its own prompt-file family at runtime,
+> and there is no shared file an agent can `source`, so a cross-file pointer
+> would break role self-containment. Keep each copy standalone. The three
+> roadmap paths are the shared part: change them in all three. The ordered
+> lookup, the age check and the no-direction rule are Architect's
+> (`architect.md`, "Direction source").
 
-Full script for discovering project goals:
+The lookup order as a script. It prints the first source that exists and stops:
 
 ```bash
 discover_project_goals() {
-  echo "=== Project Goals Discovery ==="
+  echo "=== Direction source (first hit wins) ==="
+  local doc="" f
 
-  # 1. Check README for milestones
-  if [ -f README.md ]; then
-    echo "Current milestone from README:"
-    grep -i "milestone\|current:\|target:" README.md | head -5
+  # 1-3. A hand-written roadmap, in this order.
+  for f in ROADMAP.md docs/ROADMAP.md docs/roadmap.md; do
+    if [ -f "$f" ]; then doc="$f"; break; fi
+  done
+
+  if [ -n "$doc" ]; then
+    echo "Direction document: $doc"
+    grep -n -E "^#{1,3} |^- \[.\]" "$doc" | head -20
+    direction_age "$doc"
+  else
+    # 4. A document or section that CLAUDE.md / AGENTS.md names as direction.
+    #    Read the matching lines: only an explicit pointer counts. Then run
+    #    `direction_age <named file>`.
+    echo "No roadmap file. Agent-file pointers:"
+    grep -n -i -E "roadmap|direction|milestone|north.star" CLAUDE.md AGENTS.md 2>/dev/null | head -10
+    # 5. Open forge milestones, earliest due date first. Used only when 4 names nothing.
+    echo "Open milestones:"
+    gh api "repos/{owner}/{repo}/milestones?state=open&sort=due_on" \
+      --jq '.[] | "\(.title)\t\(.due_on // "no due date")\t\(.html_url)"'
   fi
 
-  # 2. Check roadmap
-  if [ -f docs/roadmap.md ] || [ -f ROADMAP.md ]; then
-    echo "Roadmap deliverables:"
-    grep -E "^- \[.\]|^## M[0-9]" docs/roadmap.md ROADMAP.md 2>/dev/null | head -10
-  fi
-
-  # 3. Current priority work
+  # Current priority work. Where a stale document disagrees with it, this wins.
   echo "Current priority work:"
   gh issue list --label="loom:very-important" --search "-label:loom:frozen" --state=open --limit=5
   gh issue list --label="loom:important" --search "-label:loom:frozen" --state=open --limit=5
-
-  # 4. Summary
-  echo "Goal-advancing proposals should target these areas"
 }
 
-# Run goal discovery
+# Age of a direction document in days against architect.directionStaleDays.
+direction_age() {
+  local doc="$1" stated dated limit t0 age
+  # The status date the document states (ISO form), else its last commit.
+  stated=$(grep -i -E "(status|updated|as of)[^0-9]*[0-9]{4}-[0-9]{2}-[0-9]{2}" "$doc" \
+    | head -1 | grep -o -E "[0-9]{4}-[0-9]{2}-[0-9]{2}" | head -1)
+  dated=${stated:-$(git log -1 --format=%cs -- "$doc" 2>/dev/null)}
+  limit=$(loom-daemon config get architect.directionStaleDays 2>/dev/null | jq -r '.value // empty' 2>/dev/null)
+  case "$limit" in ''|*[!0-9]*) limit=30 ;; esac
+  t0=""
+  if [ -n "$dated" ]; then
+    t0=$(date -u -d "$dated" +%s 2>/dev/null || date -u -j -f %Y-%m-%d "$dated" +%s 2>/dev/null)
+  fi
+  if [ -z "$t0" ]; then
+    echo "Direction age: unknown (no status date or commit for $doc); read the document for its date"
+    return 0
+  fi
+  age=$(( ($(date -u +%s) - t0) / 86400 ))
+  echo "Direction age: $age days (${stated:+status }dated $dated; limit $limit)"
+  if [ "$age" -gt "$limit" ]; then
+    echo "STALE: give the age on the direction-source line; priority labels win where they disagree"
+  fi
+}
+
 discover_project_goals
 
-# Additional checks
-ls -la README.md docs/roadmap.md docs/milestones/ 2>/dev/null
-grep -i "milestone\|deliverable\|goal\|phase" README.md | head -20
-gh issue list --label="milestone:*" --state=open --limit=10
+# The direction request this pass may file when nothing above exists. A row
+# here, or a failed read, means file none.
+echo "Open direction requests:"
+gh issue list --state open --search '"loom:direction-request" in:body' --limit 1 --json number,title
 ```
+
+A status date written another way ("13 November 2026") is still the document's
+date: read it and use it in place of the last commit.
 
 ---
 
@@ -454,11 +526,24 @@ check_backlog_balance
 ### Goal-Aligned Example (Tier 1)
 
 ```markdown
-## Milestone Alignment
+<!-- loom:premise-check exists=yes deliberate=no reversal=no verdict=clear -->
+premise-searched: crates/vw-platform/src/lib.rs
+direction-source: docs/ROADMAP.md § "M0 - Bootstrap" — basic window opens via platform crate
 
-**Current Milestone**: M0 - Bootstrap
-**Deliverable**: "Basic window opens via platform crate"
-**Alignment**: This proposal directly implements the window creation deliverable.
+## Goal it advances
+
+**Milestone / deliverable**: M0 - Bootstrap, "Basic window opens via platform
+crate". This proposal implements the window creation deliverable.
+```
+
+### Stale-Direction Example
+
+The roadmap's status date is past `architect.directionStaleDays`, and it ranks
+the plugin API first while the open priority issues are about startup time. The
+line says so, and the proposal follows the labels:
+
+```markdown
+direction-source: ROADMAP.md § "Next" — plugin API (stale: status dated 2026-10-02, 80 days; followed loom:important #412, startup time)
 ```
 
 ### Demonstrated-Problem Example (no milestone)

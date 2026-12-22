@@ -41,11 +41,26 @@ does a bare `Status: Proposed`. A fenced or quoted example of the phrase still
 holds: a false hold costs one operator comment, a false pass ratifies a spec.
 
 On a candidate path, a built-in or repository-configured phrase anywhere in the
-file always holds. The fallback checks a proposed or ratified status together
-with wording that links ratification to merge or approval. It skips a match
-only when the entire passage explicitly denies ratification by this merge or
-defers it to a separate PR, as in DR-015 (#15377). Mixed or ambiguous wording
-still holds, even when the denial and an affirmative declaration share a
+file always holds. The fallback checks a `Proposed`, `Ratified` or
+`Partially Ratified` status together with wording that links ratification to
+merge or approval. `Partially Ratified` is that status too (#17492): an
+operator ruling can ratify part of a record and leave the rest proposed, and
+the record's own clause still decides whether its merge is the ratification
+act — a partial status by itself holds nothing. The wording is read across a
+Markdown soft wrap. The merge can be the subject of the declaration, as in
+“The merge of this PR ratifies the record” or “Merging the PR that carries
+this record ratifies it with the operator's consent.” An explicit declaration
+such as “On merge, this PR ratifies the record with the operator's sign-off”
+also holds. Blank lines, hard breaks and list items keep clauses separate, so
+adjacent metadata fields do not form a declaration. An unordered bullet has
+the same meaning as its text in prose.
+A conditional heading governs its section, including metadata and
+subsections, until the next heading at the same or a higher level. A
+conditional paragraph governs the following block, including when the
+condition is soft-wrapped or contains an abbreviation such as `Acme Inc.`.
+The detector skips a match only when the entire passage explicitly denies ratification by this
+merge or defers it to a separate PR, as in DR-015 (#15377). Mixed or ambiguous
+wording still holds, even when the denial and an affirmative declaration share a
 sentence. A period after a word such as `Inc.` can belong to an abbreviation.
 The scanner keeps the hold if a denial starts after such a period, unless the
 preceding passage ends with the status field or is itself a recognized denial
@@ -300,8 +315,10 @@ holds, whatever its wording, emphasis or line wrapping:
   so `an independent review` matches in the singular and a record that asks
   for one holds: the false hold costs one operator comment;
 - the record's own PR: a merge word, or `this PR`, `that same PR`, `its own
-  PR`, `this record's own PR`. A "separate" or "later" PR is a deferral, not
-  this PR.
+  PR`, `this record's own PR`. Ratification and reviews explicitly tied to a
+  separate or later PR belong to that PR, including when the current PR
+  records the decision. A declaration or review requirement for the current
+  merge still holds when the same sentence assigns an index update to a later PR.
 
 The status line is still required, so a process description in a README and a
 bare `Status: Proposed` do not hold. A paragraph that names the pair, the PR

@@ -165,6 +165,7 @@ CODEX_SCHEMA_PIN="0.146.0"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 GUARD_DIR="${LOOM_CODEX_BRIDGE_GUARD_DIR:-$SCRIPT_DIR}"
+DESTRUCTIVE_GUARD="guard-destructive.sh"
 
 PROJECT_ROOT=""
 while [[ $# -gt 0 ]]; do
@@ -175,6 +176,15 @@ while [[ $# -gt 0 ]]; do
             ;;
         --project-root=*)
             PROJECT_ROOT="${1#--project-root=}"
+            shift
+            ;;
+        --replay-protected)
+            # The replay seal pins this exact invocation and these packaged
+            # helpers. The ordinary dispatcher may load a consumer repo's guard.
+            GUARD_DIR="$SCRIPT_DIR"
+            DESTRUCTIVE_GUARD="guard-destructive-generic.sh"
+            export LOOM_ROLL_PAUSE_BIN="${LOOM_DAEMON_SELF_BIN:?missing packaged replay daemon}"
+            export LOOM_REPLAY_PROTECTED_ROLE_POLICY=1
             shift
             ;;
         --loom-hook-version|--loom-hook-version=*)
@@ -687,7 +697,7 @@ if [[ "$TOOL_CLASS" == "shell" ]]; then
     # Loom workflow policy first (its denials are the most actionable), then the
     # destructive dispatcher (which also carries #4178 Bash write-confinement).
     apply_result "$(run_guard guard-loom-workflow.sh "$REQUEST")" "guard-loom-workflow.sh"
-    apply_result "$(run_guard guard-destructive.sh "$REQUEST")" "guard-destructive.sh"
+    apply_result "$(run_guard "$DESTRUCTIVE_GUARD" "$REQUEST")" "$DESTRUCTIVE_GUARD"
     emit_allow
 fi
 
