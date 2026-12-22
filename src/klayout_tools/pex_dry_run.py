@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import env_provenance, env_provenance_repo, pex_async
+from . import pex_digital_in_place as _dip
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -285,6 +286,8 @@ def run_pex_dry_run(
     extract_only: bool = False,
     submit_only: bool = False,
     attach: str | None = None,
+    digital_in_place_cell: str | None = None,
+    digital_switch_sources: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Validate ``layout_path`` / ``testbench_paths`` / ``deck_name`` and
     report the expansion, extracting and simulating nothing.
@@ -350,6 +353,16 @@ def run_pex_dry_run(
         schematic_top=schematic_top,
     )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
+    # Issue #10244: the declaration's own refusals, then (below) its
+    # placement and switching cards -- all engine-free, so a dry run checks
+    # exactly what the real run checks before it extracts.
+    dip = _dip.validate_declaration(
+        digital_in_place_cell,
+        digital_switch_sources,
+        multi_top=len(tops) >= 2,
+        measure_command=measure_command,
+        extract_only=extract_only,
+    )
 
     # The full run's own root choice for every `{path, scope}` field echoed
     # below (`layout`/`reference_netlist`, each testbench's `request` and
@@ -392,6 +405,7 @@ def run_pex_dry_run(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
+    _dip.placement_count(layout_path, resolved_top, dip)
 
     body_paths = []
     dut_paths = []
@@ -400,6 +414,7 @@ def run_pex_dry_run(
         body_paths.append(body)
         dut_paths.append(dut)
     _require_single_dut(dut_paths)
+    _dip.switching_sources(dip, list(zip(testbench_paths, body_paths, strict=True)))
     reference_netlist_path = _resolve_reference_netlist_path(
         extract_only, reference_netlist, dut_paths
     )
