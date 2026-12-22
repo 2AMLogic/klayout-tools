@@ -224,6 +224,52 @@ def _format_body_bias(body_bias: dict) -> str:
     )
 
 
+def _format_boundary_path(name: str, entry: object) -> str:
+    """``name=modelled|not_modelled`` plus the lateral / distributed-RC reach
+    for one `boundary_paths` entry. Only a literal ``True`` reads as modelled."""
+    entry = entry if isinstance(entry, dict) else {}
+    text = f"{name}={'modelled' if entry.get('modelled') is True else 'not_modelled'}"
+    for key in ("lateral", "distributed_rc"):
+        if key in entry:
+            reach = {True: "critical_nets_only", False: "off"}
+            value = entry[key]
+            text += f"({key}={reach[value] if type(value) is bool else 'unknown'})"
+    return text
+
+
+def _format_names(value: object) -> str:
+    """A list of names joined for a text line, or ``unknown``."""
+    if not isinstance(value, list) or not value:
+        return "unknown"
+    return ", ".join(str(item) for item in value)
+
+
+def _format_digital_in_place(block: dict) -> str:
+    """One line quoting a `pex` citation's `digital_in_place` statement
+    (issue #10244): the placed digital cell, what switched it, the legs the
+    stimulus ran on, and each boundary path as modelled or not.
+
+    The citation quotes the block whether or not the entry opted into grading
+    it, so every inner shape is checked here: a malformed block renders as
+    ``unknown`` / ``not_modelled``, never a traceback. The closing
+    parenthetical is the block's own ``stimulus.verification``: the source
+    cards were checked, the logic was not observed to toggle.
+    """
+    stimulus = block.get("stimulus")
+    stimulus = stimulus if isinstance(stimulus, dict) else {}
+    leg_field = "planned_legs" if "planned_legs" in stimulus else "legs"
+    paths = block.get("boundary_paths")
+    paths = paths if isinstance(paths, dict) else {}
+    shown = "  ".join(_format_boundary_path(n, e) for n, e in paths.items())
+    return (
+        f"cell={block.get('cell')} x{block.get('instance_count')}  "
+        f"switched_by={_format_names(stimulus.get('sources'))}  "
+        f"{leg_field}={_format_names(stimulus.get(leg_field))}  "
+        f"({stimulus.get('verification') or 'unverified'})  "
+        f"boundary_paths: {shown or 'unknown'}"
+    )
+
+
 def _format_pex_extraction(pex_extraction: dict) -> str:
     """One line quoting a `pex` citation's `pex_extraction` disclosure (issue
     #6559): which extractor built the leg, whether it carried parasitics, and
@@ -266,8 +312,8 @@ def _format_pex_extraction(pex_extraction: dict) -> str:
 
 def _pex_citation_lines(citation: dict) -> list[str]:
     """The text lines a `pex` citation's extraction disclosures render as
-    (issues #1983, #6559), in print order; empty for any other kind and for
-    evidence committed before either block existed.
+    (issues #1983, #6559, #10244), in print order; empty for any other kind
+    and for evidence committed before every block existed.
 
     Returned rather than printed so the call site in ``cli/signoff_cmd.py`` --
     which sits exactly at its file-size ceiling -- stays a two-line loop
@@ -279,4 +325,7 @@ def _pex_citation_lines(citation: dict) -> list[str]:
     body_bias = citation.get("body_bias")
     if body_bias:
         lines.append(f"body bias: {_format_body_bias(body_bias)}")
+    digital_in_place = citation.get("digital_in_place")
+    if digital_in_place:
+        lines.append(f"digital in place: {_format_digital_in_place(digital_in_place)}")
     return lines

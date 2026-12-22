@@ -10,6 +10,7 @@ from . import macros as macro_spec
 from ._jsonnum import is_finite_number
 from ._macros_blackbox import validate_blackbox_entry
 from ._sta_multicycle import validate_multicycle_paths
+from .output_lock import OutputLockError
 from .post_route_sta_errors import PostRouteStaError
 from .synthesize_abc_stages import SynthesizeError
 
@@ -202,7 +203,7 @@ def constrained_timing_fields(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
         )
-    except (OSError, PostRouteStaError) as exc:
+    except (OSError, PostRouteStaError, OutputLockError) as exc:
         count = len(constraints["multicycle_paths"])
         scope = "constraints.multicycle_paths[0]"
         if count > 1:
