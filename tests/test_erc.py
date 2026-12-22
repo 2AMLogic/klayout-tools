@@ -5778,7 +5778,6 @@ def test_cli_json_contract(tmp_path, capsys):
     _basic_spec(spec)
     assert main(["erc", str(gds), str(spec), "--format", "json"]) == 3
     data = json.loads(capsys.readouterr().out)
-
     assert set(data) == {
         "coverage",
         "erc_coverage",
@@ -5791,6 +5790,7 @@ def test_cli_json_contract(tmp_path, capsys):
         "antenna_tables_omitted",
         "gate_role",
         "gate_count",
+        "gate_population",
         "gates",
         "nets",
         "erc_findings",

@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import _warn, env_provenance, env_provenance_repo
+from . import _warn, env_provenance, env_provenance_repo, erc_gate_population
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
@@ -62,10 +62,7 @@ from ._layout import ActiveIndex as _ActiveIndex
 from ._layout import cells_in_hierarchy, load_layout, select_top_cells
 from ._layout import region as _region
 from ._layout import texts as _texts
-from ._paths import (
-    load_spec_json,
-    reject_unknown_keys,
-)
+from ._paths import load_spec_json, reject_unknown_keys
 from ._provenance import content_hash
 from ._report_verify import (
     build_check_result,
@@ -2689,6 +2686,9 @@ def run_erc(
         "findings_only": findings_only,
         "gate_role": gate_role,
         "gate_count": len(gates),
+        # (issue #10423) What that count is a count of: extracted nets, and the
+        # geometry that qualifies one. Spec-derived; grades nothing.
+        erc_gate_population.FIELD: erc_gate_population.gate_population(stackup[0]),
         # (issues #3011, #10216) `--omit-antenna-tables` drops the ungraded per-gate
         # table, or a `--pdk` run's passing rows; every count came from the full list.
         "antenna_tables_omitted": omit_antenna_tables,
@@ -2803,9 +2803,9 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 def rerun_erc_report(report_path: str) -> dict[str, Any]:
     """Rerun the saved file, spec, PDK, top, deck and report options (#3060).
 
-    Reports written before #7022 use automatic top selection. They can
-    replay a single-top stream and omit the new top field from their diff.
-    Missing inputs and cell lookup failures raise :class:`ErcError`.
+    Reports written before #7022 use automatic top selection and can replay
+    a single-top stream. A top-level field a report predates is left out of
+    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`.
     """
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
@@ -2831,5 +2831,5 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
         report_path,
         committed=committed,
         fresh=fresh,
-        extra_exclude=() if "top" in committed else (("top",),),
+        extra_exclude=erc_gate_population.fields_predating(committed),
     )

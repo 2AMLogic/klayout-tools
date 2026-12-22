@@ -206,6 +206,55 @@ all, but is indistinguishable from a real transistor gate by layer alone
 identification to `poly ∩ diff` instead, correctly excluding these —
 see "Gate area: `poly ∩ diff` vs. raw poly area" below.
 
+### `gate_count` counts extracted nets, so joining geometry changes it (issue #10423)
+
+`gate_count` is the number of `gates[]` entries, and each entry is one
+extracted net. It is not a count of placed transistors or of logical
+instances, so geometry that joins two gate nets lowers it while every placed
+gate stays where it was. Two copies of the public ASAP7 RVT inverter
+`INVxp33`, two rows apart, and then the same two placements with one `FILLER`
+in the row between them (gate role `7/0`, no `active_layer`, `--deck asap7`,
+klt 0.10.9 / KLayout 0.30.14):
+
+| Layout | `gate_count` | `erc.floating_gate` | `erc.unconnected_net` |
+| --- | ---: | ---: | ---: |
+| Two inverters | 6 | 4 | 1 |
+| Same two inverters plus one filler | 4 | 3 | 1 |
+
+Each inverter draws three separate gate stripes, so the first layout has six
+gate nets. The filler's own two stripes overlap the stripes above and below
+them, and two of the three columns become one net spanning all three rows:
+four nets. No transistor was added, moved or removed, and both runs exit `3`.
+`erc.floating_gate` is graded once per gate net, so its count moves with the
+population: one finding fewer is here one net fewer, not one gate repaired.
+The `erc.unconnected_net` finding is the unrouted fixture's and is the same
+in both.
+
+The join is in the drawn `7/0` shapes, which is all the spec declares. ASAP7
+separates the rows with a gate cut (`10/0`) that a spec cannot subtract (see
+"ASAP7: `erc.floating_gate` and `erc.unconnected_net` are not meaningful yet"
+below), so the count describes the declared gate layer as drawn.
+
+When comparing floating-gate counts across two layouts, compare them against
+each report's own `gate_count`, and read `gate_population` to confirm the two
+counts were taken the same way. It names the unit (`"extracted_net"`), the
+rule a net qualified under, and the layers that rule read:
+
+```json
+"gate_population": {
+  "unit": "extracted_net",
+  "membership": "positive_gate_layer_area",
+  "gate_layer": "7/0",
+  "active_layer": null
+}
+```
+
+Both layouts above report exactly this block; only `gate_count` differs.
+Supplying `stackup[0].active_layer` changes `membership` to
+`"positive_gate_active_overlap_area"` and names that layer, which narrows
+*which* nets qualify. It does not un-join a net: with `active_layer` set to
+ASAP7's `11/0`, the same two layouts report `2` and `1`.
+
 ## Spec file
 
 The spec file is a JSON object:
@@ -3839,6 +3888,12 @@ the shared envelope (`schema_version`, error shape, exit codes).
   "pdk": "sky130",
   "gate_role": "poly",
   "gate_count": 1,
+  "gate_population": {
+    "unit": "extracted_net",
+    "membership": "positive_gate_layer_area",
+    "gate_layer": "66/20",
+    "active_layer": null
+  },
   "gates": [
     {
       "gate_id": "gate0",
@@ -4023,7 +4078,12 @@ forward regardless (a `diode_insertion` remedy):
 | `findings_only`  | boolean         | (issue #2219) Whether `--findings-only` was passed — i.e. whether the per-gate antenna accumulation was skipped. `false` for every ordinary run. When `true`, `levels[].step_area_um2`/`cumulative_area_um2`/`antenna_ratio` are `null` and every level is in `coverage.skipped` for reason `findings_only` — see "Findings-only runs" above. |
 | `compact`        | object          | (issue #2965) Present **only** with `--findings-only --compact`: counts replacing the omitted per-gate rows — see "Compact findings-only reports" above. Absent otherwise. |
 | `gate_role`      | string          | The `stackup[0].name` value — the gate-role layer's own name.                                    |
-| `gate_count`     | integer         | The number of gates; `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
+| `gate_count`     | integer         | The number of gate **nets**: one per extracted net that qualifies under `gate_population`, not one per placed transistor, so geometry that joins two gate nets lowers it — two ASAP7 inverters report `6`, and `4` once a filler between them bridges their gate stripes (issue #10423, see "`gate_count` counts extracted nets, so joining geometry changes it" above). `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
+| `gate_population` | object         | (issue #10423) What `gate_count` counts and how a net qualified in this run. Always present, derived from the spec alone: it is not an input to any count, finding, roll-up or exit code. |
+| `gate_population.unit` | string     | Always `"extracted_net"`: one `gates[]` entry, and one unit of `gate_count`, is one net of the extracted connectivity graph. `erc.floating_gate` is graded once per such net. |
+| `gate_population.membership` | string | The rule that made a net a gate: `"positive_gate_layer_area"` — any positive area on `gate_layer` — when `stackup[0].active_layer` is omitted; `"positive_gate_active_overlap_area"` — a positive area of overlap between the net's `gate_layer` geometry and `active_layer` — when it is supplied (issue #1979). The area is measured on the gate role as the connectivity graph holds it, after any `devices[]` / `--deck` body carve-out on that role (`provenance.devices`). |
+| `gate_population.gate_layer` | string | `stackup[0].layer` as `"<layer>/<datatype>"`. |
+| `gate_population.active_layer` | string \| null | `stackup[0].active_layer` as `"<layer>/<datatype>"`; `null` when the spec omits it. |
 | `antenna_tables_omitted` | boolean | (issue #3011) Whether `--omit-antenna-tables` was passed: the all-ungraded `gates` is `[]` and the antenna `coverage` entries are collapsed; on a `--pdk` run (issue #10216) `gates` keeps the non-passing rows, `antenna_summary` is added and `coverage` is unchanged. `false` for every other run — see "Findings-only runs" and "Committing a graded report" above. |
 | `gates`          | array\<object\> | One entry per net with nonzero area on the gate-role layer — see below.                          |
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
@@ -4450,6 +4510,12 @@ reports that change even when the antenna verdicts agree.
 Earlier reports without `top` replay using automatic cell selection.
 A single-top stream can still match. Replaying an older report against a
 multi-top stream requires a new report that records the selected cell.
+
+A report written before `gate_population` existed (issue #10423) replays as
+before: the field is left out of its diff, so the fresh report carrying it
+is not drift. A report that does carry it is diffed on it. The reverse
+direction is the cross-build case above: a build that predates the field
+replaying a report that has it reads `gate_population` as drifted.
 
 **Exit codes:** `0` — `status: "match"`; `3` — `status: "drifted"`; `1` —
 failed to verify (missing/invalid report, or the rerun itself errored); `2` —
