@@ -164,7 +164,10 @@ def attach_shard_stamps(
     worker's launch configuration, ``threads_per_worker`` and
     ``ngspice_init`` (issue #9908), is copied the same way and is ``None``
     without a collected report: one shard may pin where another did not, so
-    the merged report has no single value and keeps each shard's own."""
+    the merged report has no single value and keeps each shard's own. The
+    capacity each shard's job was selected for (issue #10198) -- the
+    persisted one under ``--attach`` -- is copied the same way, ``None``
+    for a shard whose job left no environment."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
@@ -172,6 +175,7 @@ def attach_shard_stamps(
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
         shard["threads_per_worker"] = worker.get("threads_per_worker")
         shard["ngspice_init"] = worker.get("ngspice_init")
+        shard["capacity"] = remote.get("capacity")
         if "capacity_wait" in remote:
             shard["capacity_wait"] = remote["capacity_wait"]
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
