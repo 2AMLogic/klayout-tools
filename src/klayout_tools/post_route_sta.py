@@ -122,7 +122,10 @@ structured ``sta::check_timing_cmd`` query, one check per call -- and every
 response/``corners[]`` entry carries the parsed ``constraint_completeness``
 block (:func:`_parse_constraint_completeness`): counts, a bounded identity
 sample with explicit truncation, and ``unavailable``/``unknown`` (never a
-fabricated zero) when the query could not run.
+fabricated zero) when the query could not run. The query and parser live in
+:mod:`.post_route_sta_completeness`; an output port carrying a generated
+clock (issue #10193) is removed from ``unconstrained_endpoints`` and named
+in that record's ``clock_ports``.
 
 **Pre-route DEFs (issue #1826).** Nothing about this module's OpenSTA session
 construction (``read_lef`` x2, ``read_def`` -- no ``-floorplan_initialize``,
@@ -257,7 +260,7 @@ import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -350,6 +353,7 @@ from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
+from .output_lock import owns_run
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
 from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
@@ -362,6 +366,14 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
     _clock_latency_lines,
     _clock_sink_count_lines,
     _parse_clock_latency,
+)
+from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
+    _COMPLETENESS_BEGIN,
+    _COMPLETENESS_CHECKS,
+    _COMPLETENESS_END,
+    _COMPLETENESS_SAMPLE_LIMIT,
+    _constraint_completeness_lines,
+    _parse_constraint_completeness,
 )
 from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _ELECTRICAL_UNSUPPORTED,
@@ -545,30 +557,6 @@ _GEOMETRY_SOURCES = ("routed", "placement_estimate")
 #: section).
 _WIRE_LOAD_MODES = ("top", "enclosed", "segmented")
 
-#: Issue #2780: brackets the per-session constraint-completeness query
-#: (:func:`_constraint_completeness_lines`). One ``CHECK\t<check>\t<total>``
-#: row per check, followed by at most :data:`_COMPLETENESS_SAMPLE_LIMIT`
-#: ``ITEM\t<check>\t<pin>`` rows naming that check's offending pins, or a
-#: single ``ERROR\t<check>\t<message>`` row when the engine query itself
-#: failed. Parsed by :func:`_parse_constraint_completeness`.
-_COMPLETENESS_BEGIN = "===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN==="
-_COMPLETENESS_END = "===KLT_STA_CONSTRAINT_COMPLETENESS_END==="
-#: Upper bound on how many offending pin names each completeness check
-#: echoes into its ``sample`` -- the ``count`` is always the engine's full
-#: total, and ``truncated`` says when the sample is shorter than it.
-_COMPLETENESS_SAMPLE_LIMIT = 20
-#: ``check name -> sta::check_timing_cmd`` positional flags, in the engine's
-#: own argument order (``no_input_delay no_output_delay reg_multiple_clks
-#: reg_no_clks unconstrained_endpoints loops generated_clks``, verified on
-#: OpenROAD ``26Q3-1510-g6cb3f2b704``). Exactly one flag is set per call so
-#: every returned record belongs to that one check -- the engine's
-#: human-readable message (the record's first element) is never parsed;
-#: only the pin names after it are used.
-_COMPLETENESS_CHECKS = (
-    ("unconstrained_endpoints", "0 0 0 0 1 0 0"),
-    ("unclocked_registers", "0 0 0 1 0 0 0"),
-)
-
 
 def load_request(request_path: str) -> dict[str, Any]:
     """Read the request as written and validate its shape for later hashing.
@@ -590,27 +578,25 @@ def load_request(request_path: str) -> dict[str, Any]:
     return request
 
 
+@owns_run
 def run_sta(
     request_path: str,
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     work_dir: str | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
-    """Run OpenSTA timing and power analysis on one DEF or structural Verilog input.
+    """Run OpenSTA timing and power analysis on a DEF or structural Verilog input.
 
-    ``pdk_variant`` and ``pdk_root`` optionally pin PDK discovery, as with the
-    CLI flags.
+    ``pdk_variant`` and ``pdk_root`` pin PDK discovery. The response follows
+    ``docs/cli/sta.md``. Invalid requests and engine failures raise
+    :class:`PostRouteStaError`.
 
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/sta.md``). Raises :class:`PostRouteStaError` for anything
-    that prevents the analysis from completing.
-
-    Generated Tcl scripts and the raw OpenROAD ``-metrics`` JSON dump are
-    written to ``.klt/sta/`` next to the request file (mirroring ``klt
-    place-and-route``'s own ``.klt/place-and-route/`` convention) and kept
-    as debuggable artifacts, never deleted. ``work_dir`` (``--work-dir``, issue
-    #10184) replaces that directory -- see :func:`._sta_work_dir.resolve_work_dir`.
+    Scripts, metrics and logs stay in ``work_dir`` (default: ``.klt/sta/`` beside
+    the request). The run owns this directory from before creation until return.
+    A concurrent run with an overlapping directory raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError` before writing.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -669,9 +655,6 @@ def run_sta(
     ) = _validate_constraints(request["constraints"])
     clock_extras = _validate_clock_extras(request["constraints"])
     check_period_maps(clock_period_ns, clock_extras, clock_port, requested_corners)
-    # Issue #7399: an entry-level `clock` may name any declared clock -- the
-    # primary plus every secondary `constraints.clocks` port and (issue
-    # #10192) every `constraints.virtual_clocks` name.
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
         request["constraints"], clock_port, declared_clocks
@@ -747,7 +730,8 @@ def run_sta(
         has_spef_map=spef_map is not None,
     )
 
-    output_dir = resolve_work_dir(request_dir, work_dir)
+    assert _ownership is not None
+    output_dir = resolve_work_dir(request_dir, work_dir, ownership=_ownership)
 
     # Issue #10185: an `artifact:<key>` input is still its URI up to here.
     # Fetch it, sha256-verified, now that the scratch directory exists.
@@ -2564,49 +2548,6 @@ def _port_path_lines(report_ports: list[str] | None) -> list[str]:
     return lines
 
 
-def _constraint_completeness_lines() -> list[str]:
-    """Per-session constraint-completeness query, marker-delimited (issue
-    #2780).
-
-    Calls OpenSTA's own ``sta::check_timing_cmd`` -- the structured engine
-    query behind ``check_setup`` -- once per check in
-    :data:`_COMPLETENESS_CHECKS`, with exactly that one check enabled. The
-    command returns a list of records, each ``{message pin pin ...}``; this
-    script discards the message and emits the pin names, so identities come
-    from the engine's own object list, never from scraping a warning line.
-    ``count`` is the full number of pins the engine returned; only the
-    sample is capped at :data:`_COMPLETENESS_SAMPLE_LIMIT`.
-
-    Each check is ``catch``-wrapped on its own: an engine whose
-    ``check_timing_cmd`` is missing or takes a different argument list
-    yields an ``ERROR`` row for that check (reported as ``status:
-    "unavailable"``), never a fabricated zero. Tabs/newlines inside a pin
-    name or an error message are flattened to spaces so every row stays one
-    tab-separated line."""
-    checks = " ".join(f"{name} {{{flags}}}" for name, flags in _COMPLETENESS_CHECKS)
-    last = _COMPLETENESS_SAMPLE_LIMIT - 1
-    return [
-        f'puts "{_COMPLETENESS_BEGIN}"',
-        f"foreach {{klt_cc_check klt_cc_flags}} {{{checks}}} {{",
-        "    if {[catch {",
-        "        set klt_cc_pins {}",
-        "        foreach klt_cc_record [sta::check_timing_cmd {*}$klt_cc_flags] {",
-        "            lappend klt_cc_pins {*}[lrange $klt_cc_record 1 end]",
-        "        }",
-        '        puts "CHECK\\t$klt_cc_check\\t[llength $klt_cc_pins]"',
-        f"        foreach klt_cc_pin [lrange $klt_cc_pins 0 {last}] {{",
-        '            puts "ITEM\\t$klt_cc_check\\t'
-        '[string map [list \\n { } \\t { }] $klt_cc_pin]"',
-        "        }",
-        "    } klt_cc_error]} {",
-        '        puts "ERROR\\t$klt_cc_check\\t'
-        '[string map [list \\n { } \\t { }] $klt_cc_error]"',
-        "    }",
-        "}",
-        f'puts "{_COMPLETENESS_END}"',
-    ]
-
-
 def _spef_net_check_lines(net_names: list[str]) -> list[str]:
     """Correlate SPEF names with the linked design before reading parasitics.
 
@@ -2960,7 +2901,9 @@ def _build_sta_session_lines(
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()
     lines += _generated.evidence_lines(clock_extras)
-    lines += _constraint_completeness_lines()
+    lines += _constraint_completeness_lines(
+        _generated.session_clock_ports(clock_extras)
+    )
     return lines
 
 
@@ -3255,120 +3198,3 @@ def _driver_detail(
             }
         )
     return detail
-
-
-def _unavailable_completeness_check(reason: str) -> dict[str, Any]:
-    return {
-        "status": "unavailable",
-        "count": None,
-        "sample": [],
-        "truncated": None,
-        "reason": reason,
-    }
-
-
-def _parse_constraint_completeness(stdout: str) -> dict[str, Any]:
-    """The ``constraint_completeness`` block for one session (issue #2780),
-    parsed from :func:`_constraint_completeness_lines`' marker-delimited
-    output.
-
-    Each check in :data:`_COMPLETENESS_CHECKS` becomes
-    ``{status, count, sample, truncated, reason}``:
-
-    - ``"ok"`` -- the engine query ran: ``count`` is the engine's full
-      total (``0`` only when the engine returned no offending pin),
-      ``sample`` the first :data:`_COMPLETENESS_SAMPLE_LIMIT` pin names in
-      engine order, ``truncated`` whether ``sample`` is shorter than
-      ``count``.
-    - ``"unavailable"`` -- the block is absent, the engine query failed
-      (``ERROR`` row), or the rows are malformed (missing/duplicate
-      ``CHECK`` row, non-integer count, an ``ITEM`` count that disagrees
-      with the total and the sample cap). ``count``/``truncated`` are
-      ``null`` and ``reason`` says why -- a check that did not run never
-      reports ``0``.
-
-    Lines that are not ``CHECK``/``ITEM``/``ERROR`` rows (stray engine
-    warnings interleaved in stdout) are ignored; they can never become an
-    identity.
-
-    The roll-up ``status`` is ``"incomplete"`` when any check that ran
-    reported at least one offending pin, ``"complete"`` when every check ran
-    and reported none, and ``"unknown"`` otherwise (no check found a gap
-    but at least one could not run)."""
-    names = [name for name, _flags in _COMPLETENESS_CHECKS]
-    block = _extract_block(stdout, _COMPLETENESS_BEGIN, _COMPLETENESS_END)
-    checks: dict[str, dict[str, Any]]
-    if block is None:
-        reason = "constraint-completeness records absent from engine output"
-        checks = {name: _unavailable_completeness_check(reason) for name in names}
-    else:
-        checks = {name: _parse_completeness_check(block, name) for name in names}
-
-    statuses = [check["status"] for check in checks.values()]
-    if any(check["status"] == "ok" and check["count"] > 0 for check in checks.values()):
-        overall = "incomplete"
-    elif all(status == "ok" for status in statuses):
-        overall = "complete"
-    else:
-        overall = "unknown"
-    return {
-        "status": overall,
-        **checks,
-        "sample_limit": _COMPLETENESS_SAMPLE_LIMIT,
-    }
-
-
-def _completeness_rows(
-    block: str, name: str
-) -> tuple[list[str], list[str], str | None]:
-    """``(totals, items, error)`` -- the ``CHECK`` totals and ``ITEM`` pin
-    names the completeness block carries for check ``name``, or a non-null
-    ``error`` reason on an engine ``ERROR`` row or a malformed row. Rows of
-    any other kind or check are ignored."""
-    totals: list[str] = []
-    items: list[str] = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2 or parts[1] != name:
-            continue
-        if parts[0] == "ERROR":
-            message = "\t".join(parts[2:]).strip()
-            return totals, items, f"engine {name} query failed: {message}"
-        if parts[0] not in ("CHECK", "ITEM"):
-            continue
-        if len(parts) != 3 or not parts[2]:
-            return totals, items, f"malformed {name} record: {line!r}"
-        (totals if parts[0] == "CHECK" else items).append(parts[2])
-    return totals, items, None
-
-
-def _parse_completeness_check(block: str, name: str) -> dict[str, Any]:
-    """One check's record from the completeness block -- see
-    :func:`_parse_constraint_completeness`."""
-    totals, items, error = _completeness_rows(block, name)
-    if error is not None:
-        return _unavailable_completeness_check(error)
-    if not totals:
-        return _unavailable_completeness_check(f"no {name} total in engine output")
-    if len(totals) > 1:
-        return _unavailable_completeness_check(
-            f"duplicate {name} totals in engine output: {totals!r}"
-        )
-    total_text = totals[0]
-    if re.fullmatch(r"[0-9]+", total_text) is None:
-        return _unavailable_completeness_check(
-            f"malformed {name} total: {total_text!r}"
-        )
-    count = int(total_text)
-    if len(items) != min(count, _COMPLETENESS_SAMPLE_LIMIT):
-        return _unavailable_completeness_check(
-            f"{name} sample has {len(items)} pin(s) for a total of {count} "
-            f"(sample limit {_COMPLETENESS_SAMPLE_LIMIT})"
-        )
-    return {
-        "status": "ok",
-        "count": count,
-        "sample": items,
-        "truncated": count > len(items),
-        "reason": None,
-    }

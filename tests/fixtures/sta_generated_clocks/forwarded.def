@@ -1,0 +1,28 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN forwarded ;
+UNITS DISTANCE MICRONS 1000 ;
+COMPONENTS 4 ;
+    - fb_ff sky130_fd_sc_hd__dfxtp_1 ;
+    - ff sky130_fd_sc_hd__dfxtp_1 ;
+    - ff_buf sky130_fd_sc_hd__buf_1 ;
+    - fwd_buf sky130_fd_sc_hd__dlygate4sd3_1 ;
+END COMPONENTS
+PINS 6 ;
+    - clk + NET clk + DIRECTION INPUT + USE SIGNAL ;
+    - d + NET d + DIRECTION INPUT + USE SIGNAL ;
+    - fb + NET fb + DIRECTION INPUT + USE SIGNAL ;
+    - clk_out + NET fwd_clk + DIRECTION OUTPUT + USE SIGNAL ;
+    - q + NET q + DIRECTION OUTPUT + USE SIGNAL ;
+    - u + NET d + DIRECTION OUTPUT + USE SIGNAL ;
+END PINS
+NETS 6 ;
+    - clk ( PIN clk ) ( ff_buf A ) ( fwd_buf A ) + USE SIGNAL ;
+    - fwd_clk ( fwd_buf X ) ( PIN clk_out ) + USE SIGNAL ;
+    - ff_clk ( ff_buf X ) ( ff CLK ) ( fb_ff CLK ) + USE SIGNAL ;
+    - d ( PIN d ) ( ff D ) ( PIN u ) + USE SIGNAL ;
+    - fb ( PIN fb ) ( fb_ff D ) + USE SIGNAL ;
+    - q ( ff Q ) ( PIN q ) + USE SIGNAL ;
+END NETS
+END DESIGN

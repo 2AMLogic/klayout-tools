@@ -32,6 +32,7 @@ import shlex
 import sys
 
 from .. import pex_async, pex_runset
+from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputDirLockedError, OutputLockError
@@ -440,7 +441,7 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     if report["status"] in {"error", "not_checked"}:
         summary = _errored_rows_summary(report)
         if summary:
-            print(summary, file=sys.stderr)
+            print_diagnostic(summary)
         return EXIT_ROW_ERRORED
     if report["status"] == "fail":
         return EXIT_ROW_FAILED

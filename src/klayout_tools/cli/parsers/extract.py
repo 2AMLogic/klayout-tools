@@ -303,7 +303,10 @@ def add_extract_parser(
             "whole layout unconditionally, the way vertical-overlap "
             "coupling (issue #760) already is. Requires --parasitics. A "
             "name matching no net in this layout is not an error -- it is "
-            "reported in `warnings` instead. Off by default -- "
+            "reported in `warnings` instead. 'probe:<name>' selects the net "
+            "a --probe of that name found on this run, the one way to name "
+            "an unlabelled net (issue #10207; 'literal:' prefixes a net "
+            "literally spelled that way). Off by default -- "
             "byte-identical to today's behavior. See docs/cli/extract.md's "
             "'--critical-net' section."
         ),
@@ -322,7 +325,10 @@ def add_extract_parser(
             "with it, only the named nets are measured (and only a pair of "
             "named nets can couple). Requires --parasitics. A name matching "
             "no net in this layout is not an error -- it is reported in "
-            "`warnings` instead, same as --critical-net. Off by default -- "
+            "`warnings` instead, same as --critical-net. 'probe:<name>' "
+            "selects the net a --probe of that name found on this run, the "
+            "one way to name an unlabelled net (issue #10207; 'literal:' "
+            "prefixes a net literally spelled that way). Off by default -- "
             "byte-identical to today's behavior. See docs/cli/extract.md's "
             "'--parasitics-net' section."
         ),

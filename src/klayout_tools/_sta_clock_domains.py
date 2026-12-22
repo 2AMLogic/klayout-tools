@@ -1,6 +1,6 @@
 """Clock domains beyond the primary port clock for ``klt sta``: port-less
 (virtual) clocks (issue #10192) and the asynchronous ``constraints.
-clock_groups`` over every declared clock name (issue #4241).
+clock_groups`` over port and virtual clocks (issue #4241).
 
 Every ``constraints.clocks`` entry names a top-level port, so before #10192
 a clock that never enters the block could not be declared and an input
@@ -124,15 +124,13 @@ def virtual_clock_lines(rows: Collection[dict[str, Any]]) -> list[str]:
 def declared_clock_names(
     clock_port: str, clock_extras: dict[str, Any] | None
 ) -> set[str]:
-    """Every clock an I/O delay entry's ``clock`` may name (issue #7399 for
-    port clocks, #10192 for virtual ones): the primary, each secondary
-    ``constraints.clocks`` port clock and each ``virtual_clocks`` name.
-    Generated clocks are absent, as before: they are engine-created."""
+    """I/O delays may reference port, virtual and generated clocks by name."""
     extras = clock_extras or {}
     return (
         {clock_port}
         | {clock["port"] for clock in extras.get("clocks", [])}
         | {clock["name"] for clock in extras.get("virtual_clocks", [])}
+        | {clock["name"] for clock in extras.get("generated_clocks", [])}
     )
 
 

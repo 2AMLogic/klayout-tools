@@ -161,18 +161,21 @@ def test_virtual_clock_name_may_not_collide_with_a_port_clock(overrides):
         )
 
 
-def test_virtual_clock_name_may_not_collide_with_a_generated_clock():
+@pytest.mark.parametrize(
+    ("overrides", "name"), [({}, "klt_gen_clk_0"), ({"name": "forwarded"}, "forwarded")]
+)
+def test_virtual_clock_name_may_not_collide_with_a_generated_clock(overrides, name):
     with pytest.raises(
         PostRouteStaError,
-        match=r"virtual_clocks\[0\]\.name 'klt_gen_clk_0' is already a declared clock",
+        match=rf"virtual_clocks\[0\]\.name '{name}' is already a declared clock",
     ):
         post_route_sta._validate_clock_extras(
             {
                 "clock_port": "clk",
                 "generated_clocks": [
-                    {"source": "clk", "pin": "div_ff/Q", "divide_by": 2}
+                    {"source": "clk", "pin": "div_ff/Q", "divide_by": 2, **overrides}
                 ],
-                "virtual_clocks": [_EXT | {"name": "klt_gen_clk_0"}],
+                "virtual_clocks": [_EXT | {"name": name}],
             }
         )
 
@@ -312,6 +315,28 @@ def test_delays_use_the_named_clock_and_clk_stays_the_default(tmp_path, monkeypa
     for line in lines:
         if "$klt_ports_by_name d]" in line or "$klt_ports_by_name q]" in line:
             assert "-clock ext" in line, line
+
+
+def test_delays_reference_virtual_and_generated_clocks_together(tmp_path, monkeypatch):
+    constraints = _constraints(
+        generated_clocks=[
+            {"source": "clk", "port": "clk_out", "divide_by": 1, "name": "forwarded"}
+        ],
+        output_delays={"q": {"clock": "forwarded", "max_ns": 0.2}},
+    )
+    request_path = _setup_success_env(tmp_path, monkeypatch, constraints=constraints)
+    _stub_openroad_success(monkeypatch)
+    run_sta(request_path)
+    lines = _sta_script_text(tmp_path).splitlines()
+    assert lines.index(_VIRTUAL_CREATE) < lines.index(_GROUPS) < lines.index(_D_MIN)
+    generated = next(
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("create_generated_clock -name forwarded ")
+    )
+    assert generated < lines.index(
+        "set_output_delay -max 0.2 -clock forwarded [dict get $klt_ports_by_name q]"
+    )
 
 
 @pytest.mark.parametrize("mode", ["def", "verilog"])

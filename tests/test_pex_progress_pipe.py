@@ -1,5 +1,6 @@
 """The stderr relay bounds its writes and its queued progress."""
 
+import errno
 import io
 import os
 import sys
@@ -81,3 +82,34 @@ def test_stalled_sender_keeps_only_the_first_batches(monkeypatch):
         assert reader.read() == "".join([*lines[:limit], "diagnostic\n"]).replace(
             "\n", os.linesep
         ).encode("utf-8-sig")
+
+
+class _Unreadable:
+    """A stream every write to fails with the given error."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def write(self, text):
+        raise self.error
+
+
+def test_interrupted_progress_separator_is_dropped_once_the_reader_has_gone():
+    # Regression test for #10317: a relay klt had to kill leaves a line
+    # separator owed, written ahead of the error envelope. Best effort like the
+    # forwarding, a reader that has gone away takes it along instead of raising
+    # ahead of the diagnostic it was to introduce.
+    sink = _Unreadable(BrokenPipeError(errno.EPIPE, "Broken pipe"))
+    pex_progress_pipe._interrupted[id(sink)] = sink
+
+    pex_progress_pipe.finish_progress_line(sink)
+
+    assert id(sink) not in pex_progress_pipe._interrupted
+
+
+def test_interrupted_progress_separator_still_raises_any_other_write_error():
+    sink = _Unreadable(OSError(errno.EIO, "I/O error"))
+    pex_progress_pipe._interrupted[id(sink)] = sink
+
+    with pytest.raises(OSError, match="I/O error"):
+        pex_progress_pipe.finish_progress_line(sink)

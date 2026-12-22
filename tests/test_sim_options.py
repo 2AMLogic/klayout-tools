@@ -478,9 +478,9 @@ def test_monte_carlo_expansion_refuses_only_a_swept_seed():
 
 @_SKIP_NO_NGSPICE
 def test_real_ngspice_swept_seed_pins_the_random_stream(tmp_path):
-    """Measured, not assumed: ngspice seeds `agauss` from the process id
-    unless a seed card is in force, so two unseeded runs disagree while the
-    swept card replays each corner's own stream run after run."""
+    """Measured, not assumed: the swept card replays each corner's own
+    stream run after run, and two fixed seeds disagree for this fixture.
+    Unseeded draws are not compared: two of them may coincide (#10351)."""
     measurement = [{"name": "i1", "expr": "i(v1)", "unit": "A"}]
 
     def draws(name: str, **extra) -> list:
@@ -494,4 +494,3 @@ def test_real_ngspice_swept_seed_pins_the_random_stream(tmp_path):
     first = draws("a1", **seeded)
     assert first == draws("a2", **seeded)
     assert first[0] != first[1]
-    assert draws("u1") != draws("u2")

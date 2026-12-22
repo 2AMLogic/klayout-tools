@@ -62,7 +62,8 @@ from .gen_layer_tables import (  # noqa: F401
 from .gen_res_head import (
     _res_body_masks,  # noqa: F401 -- re-exported
     _res_end_contact_um,
-    _res_mask_head_enclosure_um,
+    _res_flavor_head_implant_layers,
+    _res_flavor_slot_params,
     _res_unit_head_len_um,
 )
 from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
@@ -73,7 +74,11 @@ from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
     _check_metal_res_variant,
     _metal_res_landing_floors_um,
 )
-from .gen_res_sab import _PDK_RES_SAB_UM, _res_sab_geometry_um
+from .gen_res_sab import (
+    _PDK_RES_SAB_UM,
+    _res_sab_end_extension_um,
+    _res_sab_geometry_um,
+)
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -693,9 +698,10 @@ _PDK_RES_FLAVOR_LAYERS: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
         # drawn layer (see `ResistorDevice(name="ppolyf_u_1k",
         # flavour_option="poly_res", ...)` in
         # `klayout_tools.decks.gf180mcu`). Each requires exactly SAB + the
-        # Resistor high-sheet-rho marker -- no Pplus, matching that device's
-        # own `requires` tuple precisely (Pplus is neither required nor
-        # excluded there, so omitting it keeps this entry minimal).
+        # Resistor high-sheet-rho marker, matching that device's own
+        # `requires` tuple precisely; the head Pplus the native HRES deck
+        # selects by (issue #10214) is `gen_res_head`'s contacted-head
+        # implant, not a `requires` mask, so the body itself carries none.
         "1k": (
             (49, 0),  # SAB      -- unsalicided, same as generic
             (62, 0),  # Resistor -- high-sheet-rho marker
@@ -797,19 +803,18 @@ _PDK_RES_FLAVOR_LAYERS: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     },
 }
 
-#: The widest flavour in :data:`_PDK_RES_FLAVOR_LAYERS` -- how many
+#: The widest flavour in :data:`_PDK_RES_FLAVOR_LAYERS` -- its ``requires``
+#: masks plus its contacted-head implant masks
+#: (:data:`~.gen_res_head._PDK_RES_FLAVOR_HEAD_IMPLANT_UM`) -- how many
 #: ``requires``-mask slots ``_ResArrayPCell`` declares (a KLayout PCell's
 #: parameter list is static, so the slot count has to be fixed at class-
 #: declaration time). Derived from the table rather than hard-coded, so
 #: adding a flavour with more masks than any current one needs no PCell
 #: change: today ``4`` (sg13g2's ``rhigh``).
 _MAX_RES_FLAVOR_LAYERS = max(
-    (
-        len(layers)
-        for family in _PDK_RES_FLAVOR_LAYERS.values()
-        for layers in family.values()
-    ),
-    default=0,
+    len(layers) + len(_res_flavor_head_implant_layers(family, flavor))
+    for family, table in _PDK_RES_FLAVOR_LAYERS.items()
+    for flavor, layers in table.items()
 )
 
 #: ``res_array``'s flavour mask slots (``res_flavor_<i>_*``) are generated
@@ -1897,13 +1902,16 @@ def _resistor_layer_params(
     (#369). ``flavor`` selects additional masks from :data:`_PDK_RES_FLAVOR_LAYERS`.
     The IHP implant and EXTBlock masks enclose the contacted heads as well
     as the body. SalBlock covers the body with the specified contact clearance.
+    A flavour's contacted-head implant (gf180mcu high-sheet Pplus, issue
+    #10214) takes the slots after its ``requires`` masks.
 
     The resolved masks are handed to the PCell positionally, as
     :data:`_MAX_RES_FLAVOR_LAYERS` ``res_flavor_<i>_layer``/
     ``res_flavor_<i>_present`` slot pairs -- one static slot per mask the
     *widest* flavour in the table needs, with the tail slots of a narrower
-    flavour left absent. Absence follows the `well_present`/`bjt_mark_present`
-    precedent (the generator omits that layer entirely).
+    flavour left absent (:func:`~.gen_res_head._res_flavor_slot_params`).
+    Absence follows the `well_present`/`bjt_mark_present` precedent (the
+    generator omits that layer entirely).
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491), the same
     optional PDK dummy-device marker :func:`_device_layer_params` resolves --
@@ -1938,6 +1946,7 @@ def _resistor_layer_params(
         "dummy_present": dummy is not None,
     }
 
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
     metal_level = params.get("metal_level", 0)
     if metal_level:
         levels = _metal_res_layers(family, metal_level)
@@ -1952,13 +1961,9 @@ def _resistor_layer_params(
             "metal_layer": kdb.LayerInfo(*levels["landing"]),
             "res_mark_layer": kdb.LayerInfo(*levels["marker"]),
             "res_mark_present": True,
+            **_res_flavor_slot_params(family, flavor, (), None, (0.0, 0.0)),
             **dummy_params,
         }
-        for i in range(_MAX_RES_FLAVOR_LAYERS):
-            resolved[f"res_flavor_{i}_layer"] = kdb.LayerInfo(0, 0)
-            resolved[f"res_flavor_{i}_present"] = False
-            resolved[f"res_flavor_{i}_head_enclosure_um"] = 0.0
-            resolved[f"res_flavor_{i}_side_extension_um"] = 0.0
         resolved["metal_res_landing_min_um"] = floors["landing_min_um"]
         resolved["metal_res_landing_grid_um"] = floors["landing_grid_um"]
         resolved["metal_res_via_min_w_um"] = floors["via_min_w_um"]
@@ -1966,8 +1971,9 @@ def _resistor_layer_params(
         resolved["metal_res_via_space_min_um"] = floors["via_space_min_um"]
         return resolved
 
-    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
-    flavor_layers = _res_flavor_layers(family, flavor)
+    masks = _res_flavor_layers(family, flavor) + _res_flavor_head_implant_layers(
+        family, flavor
+    )
     min_width_um = _res_flavor_min_width_um(family, flavor)
     if params["width_um"] < min_width_um:
         raise GenError(
@@ -1984,6 +1990,7 @@ def _resistor_layer_params(
         length_um=params["length_um"],
         width_um=params["width_um"],
     )
+    sab_end_ext_um = _res_sab_end_extension_um(family, flavor)
     resolved = {
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
@@ -1999,23 +2006,16 @@ def _resistor_layer_params(
         "res_poly_heads_only": family in _PDK_RES_POLY_HEADS_ONLY,
         **dummy_params,
     }
-    for i in range(_MAX_RES_FLAVOR_LAYERS):
-        pair = flavor_layers[i] if i < len(flavor_layers) else None
-        resolved[f"res_flavor_{i}_layer"] = (
-            kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
+    # Issues #2449/#9799/#3000/#10214: where each mask sits on the unit.
+    resolved.update(
+        _res_flavor_slot_params(
+            family,
+            flavor,
+            masks,
+            _PDK_RES_SAB_UM.get(family, {}).get("layer"),
+            (sab_side_ext_um, sab_end_ext_um),
         )
-        resolved[f"res_flavor_{i}_present"] = pair is not None
-        # Issues #2449/#9799: precision-resistor masks cover the end heads too.
-        resolved[f"res_flavor_{i}_head_enclosure_um"] = _res_mask_head_enclosure_um(
-            family, pair
-        )
-        # Issue #3000: the SAB runs past the poly body's long edges, by
-        # enough for SB.13's minimum area (#9085).
-        resolved[f"res_flavor_{i}_side_extension_um"] = (
-            sab_side_ext_um
-            if pair is not None and pair == _PDK_RES_SAB_UM.get(family, {}).get("layer")
-            else 0.0
-        )
+    )
     resolved["res_contact_space_um"] = sab_contact_space_um
     # Issues #5704/#9799: sky130 high/xhigh end-head length (licon.1c + li.5)
     # and the IHP SalBlock-to-contact clearance (Sal.e / Rppd.c / Rhi.d).
