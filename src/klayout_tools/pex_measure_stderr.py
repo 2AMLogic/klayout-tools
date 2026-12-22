@@ -34,6 +34,7 @@ import threading
 from collections import deque
 from typing import BinaryIO, TextIO
 
+from ._broken_pipe import silence
 from .pex_progress_pipe import ProgressPipe
 
 #: The file a measure command's stderr is kept in, inside its
@@ -240,7 +241,7 @@ class StderrForwarder:
         with self._write_lock:
             if self._pipe is not None:
                 if self._pipe.close() and self._sink is not None:
-                    _silence(self._sink)
+                    silence(self._sink)
                 self._pipe = None
             self._sink = None
 
@@ -304,7 +305,7 @@ class StderrForwarder:
                     self._sink.flush()
             except BrokenPipeError:
                 if self._use_relay:
-                    _silence(self._sink)
+                    silence(self._sink)
                 self._sink = None
             except Exception:
                 # Progress is optional, and a custom sink can raise its own
@@ -320,20 +321,3 @@ def _plain_text_stream(stream: TextIO) -> bool:
     if type(buffer) in (io.BufferedWriter, io.BufferedRandom):
         buffer = buffer.raw
     return type(buffer) is io.FileIO
-
-
-def _silence(stream: TextIO) -> None:
-    """Point a stream whose reader has gone at the null device, as the Python
-    docs advise for ``SIGPIPE``, so its buffered remainder flushes harmlessly."""
-    try:
-        fd = stream.fileno()
-        devnull = os.open(os.devnull, os.O_WRONLY)
-    except (OSError, ValueError):
-        return
-    try:
-        os.dup2(devnull, fd)
-        stream.flush()
-    except (OSError, ValueError):
-        pass
-    finally:
-        os.close(devnull)
