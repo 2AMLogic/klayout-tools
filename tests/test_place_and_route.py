@@ -2589,8 +2589,7 @@ def _stub_openroad_success(
             # `openroad -version` prints a *bare* version token on its own
             # stdout line -- confirmed live for issue #425's own worked
             # example -- distinct from the `OpenROAD <version>` banner a
-            # script invocation prints; see `openroad_version`'s own
-            # docstring.
+            # script invocation prints; see `openroad_version`'s own docstring.
             return fake_completed(stdout=f"{version} \n")
         assert cmd[0] == "openroad"
         metrics_path = cmd[-2]
@@ -2956,6 +2955,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "tapless": False,
         "endcap_master": None,
         "tapcell_distance_um": None,
+        "row_cut_halo_um": None,
         "filler_masters": [],
         "straps": [],
         "connects": [],
@@ -3182,6 +3182,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
         "tapless": False,
         "endcap_master": None,
         "tapcell_distance_um": 14,
+        "row_cut_halo_um": None,
         "filler_masters": [
             "sky130_fd_sc_hd__fill_1",
             "sky130_fd_sc_hd__fill_2",
@@ -3280,8 +3281,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
     assert "add_pdn_connect -grid {grid} -layers {met4 met5}" in floorplan_lines
     assert "pdngen" in floorplan_lines
     # PDN Tcl must come after `make_tracks` and before `write_db` -- the
-    # same "end of floorplan stage" insertion point OpenROAD-flow-scripts
-    # itself uses.
+    # same "end of floorplan stage" insertion point OpenROAD-flow-scripts itself uses.
     assert floorplan_lines.index("make_tracks") < floorplan_lines.index(
         "tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1"
     )
