@@ -1,0 +1,1 @@
+- `klt pex --extract-only` with no `-o` writes its netlist to `<outdir>/<layout-stem>_pex.spice` (default `.klt/pex/` beside the layout) instead of `<layout>.spice`, so an extraction-only pass no longer overwrites a committed `klt extract` signoff netlist or drops its label-promoted pins. An explicit `-o` is unchanged (#10369).

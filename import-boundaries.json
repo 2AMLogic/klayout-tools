@@ -1041,7 +1041,8 @@
         "klayout_tools.pex_dry_run",
         "klayout_tools.pex_multi_top",
         "klayout_tools.pex_multi_top_flags",
-        "klayout_tools.pex_multi_top_report"
+        "klayout_tools.pex_multi_top_report",
+        "klayout_tools.pex_artifact_root"
       ]
     },
     "place_and_route": {
