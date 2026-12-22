@@ -320,8 +320,10 @@ def test_attach_lifts_the_job_s_own_runner_diagnostic(tmp_path, monkeypatch):
 
 
 #: The keys of a deck-list ``--dry-run`` report with nothing to report: the
-#: shape every caller read before #9040 (no ``batch`` key: none of these
-#: requests states ``batch.max_launch_attempts``).
+#: shape every caller read before #9040. A ``batch`` dry run adds ``batch``
+#: (issue #10198: the resolved ``capacity``, with ``max_launch_attempts``
+#: only when the request states one); a ``local`` one resolves no batch
+#: config and gains no key.
 DRY_RUN_KEYS = {
     "schema_version",
     "mode",
@@ -334,6 +336,7 @@ DRY_RUN_KEYS = {
     "staged_files",
     "warnings",
 }
+BATCH_DRY_RUN_KEYS = DRY_RUN_KEYS | {"batch"}
 
 
 def _no_fleet(monkeypatch) -> list[str]:
@@ -376,7 +379,7 @@ def test_deck_dry_run_report_carries_the_prelaunch_diagnostic(tmp_path, monkeypa
     assert diagnostic["runner_klt_version"] == IMAGE
     assert diagnostic["client_klt_version"] == CLIENT
     assert PROBE in diagnostic["message"]
-    assert set(report) == DRY_RUN_KEYS | {"diagnostics"}
+    assert set(report) == BATCH_DRY_RUN_KEYS | {"diagnostics"}
     assert calls == []
 
 
@@ -402,7 +405,8 @@ def test_deck_dry_run_report_has_no_diagnostics_key_without_a_finding(
     report = _dry_run(tmp_path, request)
 
     assert report["status"] == "valid"
-    assert set(report) == DRY_RUN_KEYS
+    assert set(report) == BATCH_DRY_RUN_KEYS
+    assert report["batch"] == {"capacity": "spot"}
 
 
 def test_local_deck_dry_run_report_keeps_its_shape(tmp_path, monkeypatch):
