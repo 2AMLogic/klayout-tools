@@ -23,8 +23,20 @@ class VendorImportConflict(ImportError):
     """Python resolved a vendor module outside the selected PDK package."""
 
 
+class MissingLoginUser(LookupError):
+    """A vendor package read ``USER`` while none was set and none could be supplied."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "KeyError: 'USER' -- the package reads the USER environment variable "
+            "when it is imported, USER is unset, and no account name could be "
+            "looked up for this process to supply one; set USER to the local "
+            "service account name and retry"
+        )
+
+
 @contextmanager
-def login_user() -> Iterator[None]:
+def login_user() -> Iterator[bool]:
     """Supply the ``USER`` a login shell sets while a vendor package loads.
 
     open_pdks gf180mcu's ``draw_efuse`` reads ``os.environ["USER"]`` when it is
@@ -32,15 +44,20 @@ def login_user() -> Iterator[None]:
     library (issue #10500). The value is this process's account name. A
     caller's own ``USER`` is never replaced, and a supplied one is removed
     again so the caller's environment is unchanged.
+
+    Yields whether the package loads with no ``USER`` at all: the caller set
+    none and no account name resolved. Only the load knows that. Once a
+    supplied value is removed, the environment reads the same either way.
     """
-    supplied = "USER" not in os.environ
-    if supplied:
+    unset = "USER" not in os.environ
+    supplied = unset
+    if unset:
         try:
             os.environ["USER"] = getpass.getuser()
         except (ImportError, KeyError, OSError):  # this uid has no account entry
-            supplied = False  # a load that needs USER gets diagnosed_reason()
+            supplied = False
     try:
-        yield
+        yield unset and not supplied
     finally:
         if supplied:
             os.environ.pop("USER", None)
@@ -48,15 +65,8 @@ def login_user() -> Iterator[None]:
 
 def diagnosed_reason(exc: BaseException) -> str | None:
     """The ``unavailable`` reason for a load failure whose fix klt can name."""
-    if isinstance(exc, VendorImportConflict):
+    if isinstance(exc, (VendorImportConflict, MissingLoginUser)):
         return str(exc)
-    if isinstance(exc, KeyError) and exc.args == ("USER",) and "USER" not in os.environ:
-        return (
-            "KeyError: 'USER' -- the package reads the USER environment variable "
-            "when it is imported, USER is unset, and no account name could be "
-            "looked up for this process to supply one; set USER to the local "
-            "service account name and retry"
-        )
     return None
 
 
@@ -188,8 +198,38 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
         sys.path_importer_cache[directory] = finder
 
 
-@login_user()
+def _reads_user(failure: BaseException | None) -> bool:
+    return isinstance(failure, KeyError) and failure.args == ("USER",)
+
+
 def load_package(
+    package: str,
+    directory: str,
+    kdb: Any,
+    imported_ids: set[int],
+    preloaded: Sequence[Any],
+) -> BaseException | None:
+    """Load a vendor package under :func:`login_user`.
+
+    A failed import raises; a failed library constructor is returned. Either
+    becomes :class:`MissingLoginUser` when it is a ``USER`` read made with no
+    ``USER`` in the environment. With one in place, the caller's or the
+    supplied one, ``KeyError('USER')`` comes from some other mapping of the
+    vendor's and is reported as it is.
+    """
+    with login_user() as without_user:
+        try:
+            failure = _load_package(package, directory, kdb, imported_ids, preloaded)
+        except KeyError as exc:
+            if without_user and _reads_user(exc):
+                raise MissingLoginUser from exc
+            raise
+    if without_user and _reads_user(failure):
+        return MissingLoginUser()
+    return failure
+
+
+def _load_package(
     package: str,
     directory: str,
     kdb: Any,

@@ -27,10 +27,15 @@ from test_gen_pdk_pcell import (
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 _REMEDY = "set USER to the local service account name"
+_SEEN = "KLT_TEST_SEEN_USER_10500"
 
 
-def _user_reading_pdk(tmp_path, read='os.environ["USER"]'):
-    """A toy install whose package evaluates ``read`` in an imported submodule.
+def _user_reading_pdk(tmp_path, read='os.environ["USER"]', *, when="import"):
+    """A toy install whose package evaluates ``read`` while klt loads it.
+
+    ``when`` picks which loader path the failure takes: ``"import"`` evaluates
+    it in an imported submodule, as the vendor does, and ``"construct"`` in the
+    constructor of a library class klt has to construct itself.
 
     Returns ``(root, package, library)``.
     """
@@ -44,8 +49,15 @@ def _user_reading_pdk(tmp_path, read='os.environ["USER"]'):
         libklass=libklass,
         library=library,
         cell="ToyBox",
-        registration=f"{libklass}()",
+        registration=f"{libklass}()" if when == "import" else "",
     )
+    if when == "construct":
+        register = "        self.layout().register_pcell"
+        body = "import os\n" + body.replace(
+            register, f"        USER = {read}\n{register}"
+        )
+        _write_package(variant_dir, package, body)
+        return root, package, library
     package_dir = _write_package(
         variant_dir, package, "from .draw_efuse import USER\n" + body
     )
@@ -95,6 +107,19 @@ def no_account(request, monkeypatch):
     monkeypatch.setattr(getpass, "getuser", getuser)
 
 
+@pytest.fixture(params=["import", "construct"])
+def when(request):
+    """The loader path a failure takes: a raised import or a returned constructor."""
+    return request.param
+
+
+@pytest.fixture
+def own_mapping(monkeypatch):
+    """Source that records the ``USER`` it was given, then fails on its own mapping."""
+    monkeypatch.setenv(_SEEN, "")  # teardown then removes what the package records
+    return f'os.environ.update({_SEEN}=os.environ["USER"]) or {{}}["USER"]'
+
+
 def test_list_loads_a_package_that_reads_user_on_import(tmp_path, capsys, seen_user):
     root, package, library = _user_reading_pdk(tmp_path)
     before = os.environ.get("USER")
@@ -130,9 +155,9 @@ def test_generate_loads_a_package_that_reads_user_on_import(
 
 
 def test_list_names_the_user_remedy_when_no_account_resolves(
-    tmp_path, capsys, no_account
+    tmp_path, capsys, no_account, when
 ):
-    root, package, _library = _user_reading_pdk(tmp_path)
+    root, package, _library = _user_reading_pdk(tmp_path, when=when)
 
     exit_code, report = _list(root, capsys)
 
@@ -146,9 +171,9 @@ def test_list_names_the_user_remedy_when_no_account_resolves(
 
 
 def test_generate_names_the_user_remedy_when_no_account_resolves(
-    tmp_path, capsys, no_account
+    tmp_path, capsys, no_account, when
 ):
-    root, package, library = _user_reading_pdk(tmp_path)
+    root, package, library = _user_reading_pdk(tmp_path, when=when)
     output = tmp_path / "toy.gds"
 
     exit_code, report = _generate(root, library, output, capsys)
@@ -158,6 +183,44 @@ def test_generate_names_the_user_remedy_when_no_account_resolves(
     assert package in message
     assert _REMEDY in message
     assert "Traceback" not in message
+    assert not output.exists()
+
+
+def test_list_keeps_the_vendor_error_when_user_was_in_place(
+    tmp_path, capsys, seen_user, own_mapping, when
+):
+    """``KeyError('USER')`` from the vendor's own mapping is not a missing ``USER``.
+
+    With the caller's ``USER`` or the one klt looked up in place, setting
+    ``USER`` cannot help, so the remedy would send the caller round in a circle.
+    """
+    root, package, _library = _user_reading_pdk(tmp_path, own_mapping, when=when)
+    before = os.environ.get("USER")
+
+    exit_code, report = _list(root, capsys)
+
+    assert exit_code == 0
+    assert os.environ[_SEEN] == seen_user
+    assert report["libraries"] == []
+    assert report["unavailable"] == [
+        {"package": package, "missing_dependency": None, "reason": "KeyError: 'USER'"}
+    ]
+    assert os.environ.get("USER") == before
+
+
+def test_generate_keeps_the_vendor_error_when_user_was_in_place(
+    tmp_path, capsys, seen_user, own_mapping, when
+):
+    root, package, library = _user_reading_pdk(tmp_path, own_mapping, when=when)
+    output = tmp_path / "toy.gds"
+
+    exit_code, report = _generate(root, library, output, capsys)
+
+    assert exit_code == 1
+    assert os.environ[_SEEN] == seen_user
+    message = report["error"]["message"]
+    assert f"{package} (KeyError: 'USER')" in message
+    assert _REMEDY not in message
     assert not output.exists()
 
 
