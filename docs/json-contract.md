@@ -2658,7 +2658,10 @@ and the two coexist deliberately rather than by oversight:
   `"repo"` path must be joined to *the invoking repo's* root (the cwd `klt`
   was run from), except for the request-anchored fields whose table rows
   below name their own resolution root (#6762, #6764) — those join to that
-  root instead; `"external"`/`"absent"` carry no usable path at all.
+  root instead; `"external"`/`"absent"` carry no usable path at all. One
+  field can carry a fourth value, and only on request: `"repo-ignored"` in
+  `klt sim`'s `environment.netlist_closure[]` (#10246; see "`scope:
+  "repo-ignored"`" below).
 - **Plain string** — a bare absolute filesystem path (or `null` before the
   artifact exists), with no `scope` alongside it. The historical shape every
   path field used before the envelope existed.
@@ -2861,6 +2864,40 @@ and `--check --rerun` rewrites its own fresh report by the same rule.
 No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will
 not resolve in the committed checkout.
+
+**`scope: "repo-ignored"` (issue #10246).** The rule above stays the default
+for every field of every verb. `klt sim --closure-ignored-paths` is the one
+opt-in exception, and it touches one field: a hashed
+`environment.netlist_closure[]` entry whose file is inside the checkout root
+and excluded by git is recorded as `{"path": "<repo-relative POSIX path>",
+"scope": "repo-ignored", "sha256": ...}` instead of `{"path": null, "scope":
+"external", ...}`.
+
+- The path is relative to the same root as a `repo` path, and the value is
+  never `repo`. `repo` promises that the path resolves in any clone of the
+  committed checkout; `repo-ignored` says git does not carry the file, so a
+  clone may not have it.
+- A path outside the root is still `external` with no path, a tracked or
+  un-ignored one still `repo`, and everything git cannot answer for is
+  unchanged. Order and every `sha256` are the default report's. The
+  top-level `netlist`, `models_lib`, `param_file`, the model files and every
+  other verb never carry the value.
+- From the `.git`-less sandbox copy above, the excluded path is relative to
+  the *enclosing* repository, so it carries the sandbox prefix
+  (`loom-nt/<id>/<run>/baseline/...`). That is the disclosure the default
+  prevents and the reason the value is written only when the caller asks.
+- Readers: `klt sim --check` joins the path to the report's own checkout (or
+  `--root`) as it does for `repo` and re-hashes the file, reporting it
+  missing by name where it is absent. `klt signoff --manifest` does not read
+  it; the include is `unverifiable` (`reason: "ignored"`).
+
+No `schema_version` bump: the entry's shape is unchanged, and the value is
+additive and opt-in (see "Pre-1.0 caveat: value sets within an unchanged
+shape can grow"). A report written without the flag is byte-identical to
+before, so a consumer meets the value only when the report's producer asked
+for it. A reader that does not know the value should treat the entry as it
+treats `external` — a path it cannot rely on — which is what `klt` readers
+that predate it do.
 
 **The layout-anchored verbs ask the same question of the layout (issue
 #9457).** `klt drc`/`extract`/`lvs`/`erc`/`pex`/`array-check` anchor their
