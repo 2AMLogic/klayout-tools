@@ -46,11 +46,11 @@ CORPUS = (
 #: `_PDK_ROLE_LAYERS` to `PDK_ROLE_LAYERS` (the deck identity covers its bytes),
 #: on issue #9037 when `decks/sky130_tap.py` added `difftap.10`, and on
 #: issue #9295 when the SKY130 deck docstring explained the MiM capacitance estimate,
-#: and on issue #10032 when the unmodeled MiM rule inventory was reconciled with
-#: the native decks, and on issue #10366 when li.5 / licon.7 / m1.5 and the
-#: diff/tap x.2 angle split were added.
+#: on issue #10032 when the unmodeled MiM rule inventory was reconciled with
+#: the native decks, on issue #10072 when the inductor definitions joined the
+#: deck identity, and on issue #10366 for li.5 / licon.7 / m1.5 and diff/tap x.2.
 SKY130_DECK_HASH = (
-    "sha256:addf954ae85c09c02e108975cb77e5193c326ee009163bab056701f326c87f83"
+    "sha256:ad77be88f1683dbc44f7d142a5c2d625db0ffb26ceb3a2aa8a06235947f017ce"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 
