@@ -271,7 +271,7 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import sdf_time_unit as _sdf_unit
-from ._jsonnum import is_finite_number, is_number
+from ._jsonnum import is_finite_number
 from ._openroad_engine import (
     OpenRoadResult,
     container_runtime_hint,
@@ -301,6 +301,7 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
+from ._sta_artifact_inputs import StoredInputs, resolve_geometry
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
@@ -737,6 +738,14 @@ def run_sta(
 
     output_dir = resolve_work_dir(request_dir, work_dir)
 
+    # Issue #10185: an `artifact:<key>` input is still its URI up to here.
+    # Fetch it, sha256-verified, now that the scratch directory exists.
+    stored = StoredInputs(output_dir)
+    def_path = stored.fetch("def", def_path)
+    verilog_path = stored.fetch("verilog", verilog_path)
+    spef_path = stored.fetch("spef", spef_path)
+    spef_map = stored.fetch_map("spef", spef_map)
+
     input_path = def_path if has_def else verilog_path
     assert input_path is not None
     basename = os.path.splitext(os.path.basename(input_path))[0]
@@ -747,6 +756,7 @@ def run_sta(
         spef_path=spef_path,
         spef_map=spef_map,
         repo_root=env_provenance.find_checkout_root(request_dir),
+        stored=stored,
     )
     bindings = bind_macro_lefs(
         macros,
@@ -831,7 +841,9 @@ class _ReportPaths:
     "scope": "external"}`` for an input outside any repository -- never an
     absolute host path), or plain ``None`` when this request does not use
     that input at all (``def_path`` in ``verilog`` mode, ``verilog_path`` in
-    ``def`` mode, ``spef_path`` with no ``request.spef``). ``None`` rather
+    ``def`` mode, ``spef_path`` with no ``request.spef``). An input the request
+    named by ``artifact:`` URI (issue #10185) is ``scope: "repo"`` with that
+    URI as its ``path``, whatever scratch file it was fetched to. ``None`` rather
     than ``scope: "absent"`` keeps the schema-1 "not applicable" value, and
     is what lets ``klt signoff`` fall through from ``def_path`` to
     ``verilog_path`` when choosing which artifact to re-hash.
@@ -877,6 +889,7 @@ class _ReportPaths:
         spef_path: str | None,
         repo_root: str | None,
         spef_map: dict[str, str] | None = None,
+        stored: StoredInputs | None = None,
     ) -> _ReportPaths:
         envelopes: dict[str, dict[str, Any] | None] = {}
         labels: dict[str, str] = {}
@@ -892,9 +905,12 @@ class _ReportPaths:
             if engine_path is None:
                 envelopes[field] = None
                 continue
-            envelope = env_provenance.repo_relative_path(
-                engine_path, repo_root=repo_root
-            )
+            # Issue #10185: a stored input is its `artifact:` URI, not its copy.
+            envelope = stored.envelope(field) if stored is not None else None
+            if envelope is None:
+                envelope = env_provenance.repo_relative_path(
+                    engine_path, repo_root=repo_root
+                )
             envelopes[field] = envelope
             label = (
                 envelope["path"]
@@ -1803,46 +1819,17 @@ def _spef_annotation_block(
 
 
 def _resolve_def(def_field: Any, request_dir: str) -> str:
-    if not isinstance(def_field, str) or not def_field:
-        raise PostRouteStaError("request.def must be a non-empty string")
-    path = (
-        def_field if os.path.isabs(def_field) else os.path.join(request_dir, def_field)
-    )
-    if not os.path.isfile(path):
-        raise PostRouteStaError(f"def not found: {def_field}")
-    try:
-        with open(path, "rb"):
-            pass
-    except OSError as exc:
-        raise PostRouteStaError(f"could not read def '{def_field}': {exc}") from exc
-    return os.path.abspath(path)
+    """Resolve ``request.def`` -- :func:`._sta_artifact_inputs.resolve_geometry`,
+    the one rule both geometry sources share: a path relative to the request
+    file's own directory, or (issue #10185) an ``artifact:`` URI."""
+    return resolve_geometry("def", def_field, request_dir)
 
 
 def _resolve_verilog(verilog_field: Any, request_dir: str) -> str:
     """Resolve ``request.verilog`` (issue #1825) -- the mutually-exclusive
     counterpart to :func:`_resolve_def` for a from-scratch, netlist-input
-    request. Deliberately mirrors that function's own validation/resolution
-    shape byte-for-byte (non-empty string, resolve relative to the request
-    file's own directory, must exist and be readable) -- the two geometry
-    sources differ in what they feed the OpenSTA session, not in how a
-    caller-supplied path is resolved."""
-    if not isinstance(verilog_field, str) or not verilog_field:
-        raise PostRouteStaError("request.verilog must be a non-empty string")
-    path = (
-        verilog_field
-        if os.path.isabs(verilog_field)
-        else os.path.join(request_dir, verilog_field)
-    )
-    if not os.path.isfile(path):
-        raise PostRouteStaError(f"verilog not found: {verilog_field}")
-    try:
-        with open(path, "rb"):
-            pass
-    except OSError as exc:
-        raise PostRouteStaError(
-            f"could not read verilog '{verilog_field}': {exc}"
-        ) from exc
-    return os.path.abspath(path)
+    request, resolved by the same rule."""
+    return resolve_geometry("verilog", verilog_field, request_dir)
 
 
 def _validate_constraints(
@@ -1881,7 +1868,7 @@ def _validate_constraints(
         clock_period_ns = validate_period(  # values reach create_clock -period
             clock_period_ns, "request.constraints", "clock_period_ns"
         )
-    elif not is_number(clock_period_ns) or clock_period_ns <= 0:
+    elif not is_finite_number(clock_period_ns) or clock_period_ns <= 0:
         raise PostRouteStaError(
             "request.constraints.clock_period_ns must be a positive number"
         )

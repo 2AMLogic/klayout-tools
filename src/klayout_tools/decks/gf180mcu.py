@@ -541,7 +541,7 @@ from .gf180mcu_lvs_provenance import (
 )
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_sab import sab_rules
-from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES
+from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES, UNMODELED_NATIVE_RULES
 from .gf180mcu_unsalicided_resistors import UNSALICIDED_RESISTORS
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 
@@ -2459,9 +2459,8 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (108, 5): "SramCore",
 }
 
-#: Everything this deck knowingly does not transcribe (`coverage.unmodeled_rules`):
-#: ESD/guard-ring #3792, 10V LDMOS #4569, MT/MSLOT #3796, Metal1-5 EOL #3968,
-#: Dualgate #3791, DRM 9.2 bond-pad guidelines #4001 (see `decks.get_unmodeled_rules`).
+#: Everything the deck does not transcribe, as `coverage.unmodeled_rules` -- the family
+#: notes above and `UNMODELED_NATIVE_RULES` (the runset remainder, #10165) each say why.
 UNMODELED_RULES: tuple[str, ...] = tuple(
     sorted(
         (
@@ -2470,6 +2469,7 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
             *_MT_MSLOT_UNMODELED_RULES,
             *_METAL_EOL_UNMODELED_RULES,
             *UNMODELED_DUALGATE_RULES,
+            *UNMODELED_NATIVE_RULES,
             *BOND_PAD_GUIDELINE_UNMODELED_RULES,
         )
     )

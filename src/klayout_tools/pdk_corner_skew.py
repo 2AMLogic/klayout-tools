@@ -14,7 +14,12 @@ What lives here:
   ``.lib '<file>' <name>`` include tokens by device flavour;
 * :func:`_flavour_devices` -- the per-flavour ``{flavour, section, skew}``
   classification behind ``klt pdk corners``' ``devices`` list (issue #3794),
-  extended by issue #5663.
+  extended by issue #5663;
+* :func:`_parse_named_lib_blocks` and :func:`_finish_corner` -- the deck
+  block parser and the ``corners[]`` entry assembler every family scanner
+  shares, moved here (issue #10180) so
+  :mod:`klayout_tools.pdk_corners_sg13g2` can use them without importing
+  ``pdk.py`` back.
 
 The ``devices[].skew`` values a flavour can take:
 
@@ -257,3 +262,71 @@ def _flavour_devices(
             }
         )
     return devices
+
+
+_LIB_BLOCK_HEADER_RE = re.compile(r"^\s*\.lib\s+([A-Za-z0-9_]+)\s*$", re.IGNORECASE)
+_LIB_BLOCK_END_RE = re.compile(r"^\s*\.endl\b", re.IGNORECASE)
+
+
+def _parse_named_lib_blocks(text: str) -> dict[str, str]:
+    """Return ``{block_name: block_body_text}`` for every top-level
+    ``.lib``/``.LIB <name> ... .endl``/``.ENDL`` block in an ngspice model
+    deck.
+
+    Only a **bare-name** header (``.lib <name>``, no quoted filename) starts
+    a block -- an *include* reference (``.lib '<file>' <name>``, always
+    quoted-filename-first) is never mistaken for one, since
+    ``[A-Za-z0-9_]+`` cannot match a leading ``'``. Blocks are flat (no
+    nesting occurs in any scanned deck), so a single linear scan suffices.
+    A block whose terminator is missing (malformed input) runs to end of
+    file rather than raising. Later duplicate block names overwrite earlier
+    ones (never observed in a real deck; deterministic rather than
+    ambiguous if it ever occurred).
+    """
+    blocks: dict[str, str] = {}
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        header = _LIB_BLOCK_HEADER_RE.match(lines[index])
+        if header is None:
+            index += 1
+            continue
+        name = header.group(1)
+        index += 1
+        body_start = index
+        while index < len(lines) and not _LIB_BLOCK_END_RE.match(lines[index]):
+            index += 1
+        blocks[name] = "\n".join(lines[body_start:index])
+        index += 1
+    return blocks
+
+
+def _finish_corner(
+    corner: str, sections: list[dict[str, Any]], is_typical_corner: bool
+) -> dict[str, Any]:
+    """Assemble one ``corners[]`` entry from its already-classified sections.
+
+    ``complete`` is the acceptance-critical field (issue #538): for the
+    typical corner itself, every family reporting ``skew: "typical"`` is
+    correct (that *is* the baseline), so completeness there only requires
+    every family to have a section at all. For every other corner,
+    ``complete`` additionally requires every family to have actually moved
+    off ``"typical"`` (``"skewed"`` or ``"param"``) -- a family that is
+    *present* but still resolves to ``skew: "typical"`` at a non-typical
+    corner is exactly the silent-typical bug the issue reports (e.g.
+    sky130's own `ss` corner leaves its `resistor_cap` family at the
+    typical R/C section while skewing MOSFETs -- see
+    ``tests/test_pdk.py``), not merely a family with no section at all.
+    A section that could not be classified (``skew: None``, issue #10180)
+    has not been shown to move either, so it does not count as moved.
+    """
+    if is_typical_corner:
+        complete = all(section["section"] is not None for section in sections)
+    else:
+        complete = all(section["skew"] in ("skewed", "param") for section in sections)
+    return {
+        "corner": corner,
+        "sections": sections,
+        "family_count": len(sections),
+        "complete": complete,
+    }

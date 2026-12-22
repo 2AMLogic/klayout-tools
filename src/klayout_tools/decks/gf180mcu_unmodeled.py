@@ -6,6 +6,9 @@ ceiling; ``gf180mcu.UNMODELED_RULES`` folds this tuple in.
 
 from __future__ import annotations
 
+from .gf180mcu_unmodeled_beol import UNMODELED_BEOL_RULES
+from .gf180mcu_unmodeled_feol import UNMODELED_FEOL_RULES
+
 #: Official gf180mcu rule ids this curated deck knowingly does *not*
 #: transcribe (issue #3791): the Dualgate (`dualgate.drc`) rules that need
 #: compound/cross-layer expressions `DrcRule` cannot evaluate (DV.1, DV.3,
@@ -55,4 +58,16 @@ UNMODELED_DUALGATE_RULES: tuple[str, ...] = (
     "PL.5a_MV",
     "PL.5b_MV",
     "PL.7_MV",
+)
+
+#: Every other native runset id the deck does not transcribe (issue #10165):
+#: the per-file tables of :mod:`.gf180mcu_unmodeled_beol` and
+#: :mod:`.gf180mcu_unmodeled_feol`, flattened. ``tests/fixtures/
+#: gf180mcu_native_rule_ids.txt`` is the runset snapshot the drift test
+#: diffs this list against; remove an id when its rule is added.
+UNMODELED_NATIVE_RULES: tuple[str, ...] = tuple(
+    rule
+    for by_file in (UNMODELED_BEOL_RULES, UNMODELED_FEOL_RULES)
+    for rules in by_file.values()
+    for rule in rules
 )

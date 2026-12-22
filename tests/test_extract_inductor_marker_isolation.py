@@ -78,7 +78,9 @@ def test_markers_on_different_layers_are_both_recognised(offset):
         top.shapes(layout.layer(*TOPMETAL2))
     )
 
-    _, recognitions = cut_inductor_windings(layout, top, deck, metals)
+    _, _, recognitions = cut_inductor_windings(
+        layout, top, deck, metals, [kdb.Region() for _ in deck.vias]
+    )
 
     assert [recognition.markers.count() for recognition in recognitions] == [1, 1]
     assert not any(recognition.warnings for recognition in recognitions)

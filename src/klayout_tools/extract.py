@@ -5457,10 +5457,10 @@ def _extract_netlist(
     ) = _resolve_resistors(layout, top_cell, deck, poly, active, metals, dummy)
     dummy_devices_dropped += resistor_dummy_dropped
 
-    # Spiral-inductor windings (issue #6726): a recognised winding is cut out
-    # of its conductor layers before `metals` is registered, so its two port
-    # nets are not joined through the spiral (`extract_inductors.py`).
-    metals, inductors = cut_inductor_windings(layout, top_cell, deck, metals)
+    # Recognised spiral windings (#6726) and their own vias (#10235) are cut first.
+    metals, vias, inductors = cut_inductor_windings(
+        layout, top_cell, deck, metals, vias
+    )
 
     # MiM top-plate-via / bottom-plate overlap exclusion (issue #364): must
     # run before `vias` is registered into the netlist graph below and

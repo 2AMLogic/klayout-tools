@@ -236,8 +236,8 @@ def _missing_deck_globals_warning(
 
 def _scan_deck_host_commands(deck_file: str) -> dict[str, str]:
     """Every host executable the deck script (and every file it includes,
-    Ruby-literal or ``# %include``) shells out to, mapped to the
-    ``<file>:<line>`` where it was first seen (issue #2333).
+    Ruby-literal, ``# %include`` or a loaded ``Dir`` glob) shells out to,
+    mapped to the ``<file>:<line>`` where it was first seen (issue #2333).
 
     A static, deliberately shallow scan -- see
     :func:`_missing_deck_host_commands` for what that means for the caller.
@@ -298,15 +298,17 @@ def _deck_tree_identity(deck_file: str) -> dict[str, Any] | None:
     """Additive identity for a deck that is a *tree* of files (issue #3076).
 
     ``provenance.deck.content_hash`` pins only the entry script; a vendor
-    deck that pulls in sibling files via literal ``require``/``load`` or
-    KLayout's ``# %include`` is not pinned by it. Returns ``None`` for a
+    deck that pulls in sibling files via literal ``require``/``load``,
+    KLayout's ``# %include`` or a ``__dir__``-relative ``Dir`` glob it loads
+    element-wise (issue #10169) is not pinned by it. Returns ``None`` for a
     single-file deck (its identity is unchanged), else ``{"file_count",
     "content_hash", "release"}`` where ``content_hash`` is a sha256 over the
     sorted ``(relative path, file hash)`` pairs of the entry script plus
-    every literal include reachable from it, and ``release`` is ``git
-    describe --tags --always --dirty`` of the deck's checkout (``None`` when
-    it is not a git checkout or git is unavailable). Computed-path includes
-    are not followed (see :func:`_deck_script_files`).
+    every literal include and followed glob match reachable from it, and
+    ``release`` is ``git describe --tags --always --dirty`` of the deck's
+    checkout (``None`` when it is not a git checkout or git is unavailable).
+    Computed-path includes and every other glob spelling are not followed
+    (see :func:`_deck_script_files`).
     """
     deck_file = gf180_main_path(deck_file) or deck_file
     files = _deck_script_files(deck_file)
