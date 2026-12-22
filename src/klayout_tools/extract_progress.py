@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import Any, TextIO
 
+from ._broken_pipe import print_best_effort
+
 # Seconds between "still running" lines while one stage is open.
 HEARTBEAT_INTERVAL_S = 30.0
 
@@ -74,11 +76,8 @@ class StageTimer:
     def _emit(self, message: str) -> None:
         if not self._progress:
             return
-        try:
-            print(f"klt extract: {message}", file=self._stream, flush=True)
-        except (OSError, ValueError):
-            # A closed/broken stderr must never fail an extraction.
-            pass
+        # A closed/broken stderr must never fail an extraction.
+        print_best_effort(f"klt extract: {message}", self._stream)
 
     def _elapsed(self) -> float:
         return time.monotonic() - self._t0

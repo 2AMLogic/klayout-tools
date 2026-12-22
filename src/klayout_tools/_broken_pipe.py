@@ -25,12 +25,12 @@ def silence(stream: TextIO) -> None:
     """Point a stream whose reader has gone at the null device, as the Python
     docs advise for ``SIGPIPE``, so its buffered remainder flushes harmlessly.
 
-    A stream without a descriptor (a test's capture, an in-memory sink) is
-    left alone: it has no reader to lose."""
+    A stream without a descriptor (a test's capture, an in-memory sink, a
+    stand-in with no ``fileno``) is left alone: it has no reader to lose."""
     try:
         fd = stream.fileno()
         devnull = os.open(os.devnull, os.O_WRONLY)
-    except (OSError, ValueError):
+    except (AttributeError, OSError, ValueError):
         return
     try:
         os.dup2(devnull, fd)
@@ -39,6 +39,25 @@ def silence(stream: TextIO) -> None:
         pass
     finally:
         os.close(devnull)
+
+
+def print_best_effort(message: str, stream: TextIO | None = None) -> None:
+    """Write a line that must never fail the run to ``stream`` (stderr when
+    omitted), flushed.
+
+    For progress a run can do without: whatever the write raises -- a closed
+    stream object, a full disk -- is dropped. A reader that has gone is
+    dropped the same way, and the stream is silenced as well: catching the
+    error alone leaves the line buffered for the shutdown flush to fail on."""
+    if stream is None:
+        stream = sys.stderr
+    try:
+        print(message, file=stream, flush=True)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            silence(stream)
+    except ValueError:
+        pass
 
 
 @contextmanager

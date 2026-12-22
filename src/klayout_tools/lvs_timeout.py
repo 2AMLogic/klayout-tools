@@ -29,12 +29,12 @@ time, which is why the option is opt-in.
 from __future__ import annotations
 
 import multiprocessing
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._broken_pipe import print_diagnostic
 from ._jsonnum import is_finite_number
 from .lvs_base import LvsError
 
@@ -151,11 +151,9 @@ def _describe(context: Mapping[str, Any]) -> str:
 
 
 def _beat(started: float, context: Mapping[str, Any]) -> None:
-    print(
+    print_diagnostic(
         f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
-        f"({_describe(context)})",
-        file=sys.stderr,
-        flush=True,
+        f"({_describe(context)})"
     )
 
 

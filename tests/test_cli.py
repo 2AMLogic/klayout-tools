@@ -97,16 +97,15 @@ def test_cli_kb_validate_reports_broken_jsonschema_as_structured_error():
     assert "jsonschema" in payload["error"]["message"]
 
 
-def run_klt_with_and_without_a_stderr_reader(
-    argv: list[str], cwd, env: dict[str, str] | None = None
+def run_with_and_without_a_stderr_reader(
+    cmd: list[str], cwd, env: dict[str, str] | None = None
 ) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
-    """Run ``klt <argv>`` twice, each in a fresh interpreter: once with its
-    stderr read to the end, once with a stderr whose reader closed before
-    launch. Returns ``(connected, deserted)``.
+    """Run ``cmd`` twice, each in a fresh process: once with its stderr read
+    to the end, once with a stderr whose reader closed before launch. Returns
+    ``(connected, deserted)``.
 
     Only a process shows the exit status the interpreter's shutdown flush of
     stderr leaves behind; an in-process ``main()`` return value cannot."""
-    cmd = [sys.executable, "-m", "klayout_tools.cli", *argv]
     connected = subprocess.run(cmd, capture_output=True, cwd=cwd, env=env, timeout=120)
     read_end, write_end = os.pipe()
     os.close(read_end)  # whoever read klt's stderr has gone away
@@ -122,6 +121,15 @@ def run_klt_with_and_without_a_stderr_reader(
     finally:
         os.close(write_end)
     return connected, deserted
+
+
+def run_klt_with_and_without_a_stderr_reader(
+    argv: list[str], cwd, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """:func:`run_with_and_without_a_stderr_reader` for ``klt <argv>``."""
+    return run_with_and_without_a_stderr_reader(
+        [sys.executable, "-m", "klayout_tools.cli", *argv], cwd, env
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")

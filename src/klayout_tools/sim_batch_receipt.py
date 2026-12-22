@@ -6,13 +6,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import sim_staging
+from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
@@ -469,9 +469,8 @@ def resumable_job(
         accepted.update(_legacy_digests(request))
     if receipt.get("request_sha256") not in accepted:
         return None
-    sys.stderr.write(
-        f"klt sim: --resume re-attaching to batch job {job_id} instead of "
-        "resubmitting\n"
+    print_diagnostic(
+        f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
     return ResumableJob(job_id, _records_closure(receipt, netlist_closure))
 

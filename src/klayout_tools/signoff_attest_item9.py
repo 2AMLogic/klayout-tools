@@ -22,12 +22,12 @@ functions below are thin delegations kept for their callers.
 
 from __future__ import annotations
 
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import signoff_attest_gaprows as gaprows
+from ._broken_pipe import print_diagnostic
 from .signoff_attest_item9_depends_on import (
     bench_depends_on_map,
     dependency_binding_checks,
@@ -398,7 +398,7 @@ def with_progress(
         if silent_for is not None and silent_for(spec):
             return run(spec, role, **identity)
         label = label_of(role, identity)
-        print(f"attest item 9: running {label} ...", file=sys.stderr, flush=True)
+        print_diagnostic(f"attest item 9: running {label} ...")
         started = time.monotonic()
         check = run(spec, role, **identity)
         outcome = (
@@ -406,10 +406,8 @@ def with_progress(
             if check.get("skipped")
             else ("ok" if check["passed"] else "FAILED")
         )
-        print(
-            f"attest item 9: {label} {outcome} in {time.monotonic() - started:.1f}s",
-            file=sys.stderr,
-            flush=True,
+        print_diagnostic(
+            f"attest item 9: {label} {outcome} in {time.monotonic() - started:.1f}s"
         )
         return check
 

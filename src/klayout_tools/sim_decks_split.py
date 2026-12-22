@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import math
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, cast
@@ -52,6 +51,7 @@ from . import (
     sim_decks_resume,
     sim_remote,
 )
+from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
@@ -239,12 +239,11 @@ def run_split(
         ]
     for index, ids, *_rest in prepared:
         manifest.record(index, sim_batch.new_job_id(), units_digest(ids))
-    print(
+    print_diagnostic(
         f"klt sim: notice: splitting {len(pending_request[sim_decks.DECKS_FIELD])} "
         f"decks into {len(slices)} batch jobs of at most "
         f"{max(len(ids) for _i, ids, *_r in prepared)} decks each "
-        f"(batch.max_units_per_job; shard map: {manifest.path})",
-        file=sys.stderr,
+        f"(batch.max_units_per_job; shard map: {manifest.path})"
     )
 
     refusal = RunnerVersionRefusal()
