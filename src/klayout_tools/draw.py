@@ -21,6 +21,7 @@ import json
 import os
 from typing import Any
 
+from ._c_stdout import stream_format
 from ._jsonnum import is_finite_number, is_int, is_number, require_finite_number
 from ._layout import write_layout
 from .draw_base import (
@@ -32,9 +33,9 @@ from .draw_base import (
 from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
 from .draw_validation import (
     DrawError,
+    _oasis_bounds,
     _reject_unknown_keys,
-    _require_gds2_encodable_dbu,
-    _require_oasis_readable_dbu,
+    _validate_stream_dbu,
 )
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
@@ -208,8 +209,8 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     # import cost -- same posture as the read-side verbs (see _layout.py).
     import klayout.db as kdb
 
-    _require_gds2_encodable_dbu(params, dbu_um, output_path, kdb)
-    _require_oasis_readable_dbu(params, dbu_um, output_path, kdb)
+    output_format = stream_format(output_path, kdb.SaveLayoutOptions())
+    _validate_stream_dbu(params, dbu_um, output_format)
 
     layout = kdb.Layout()
     top, base_name, dbu_um = _seed_layout(
@@ -243,27 +244,22 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
         top, layout, erase_windows, _to_dbu, kdb, layer_order, layer_counts, layer_names
     )
 
+    bounds = _oasis_bounds(output_format, layout, top)
     for i, shape in enumerate(shapes):
         pair, name = _shape_layer(shape, i)
         idx = _layer_index(pair, name)
         geom = _build_shape_geometry(shape, i, _to_dbu, kdb)
         array_spec = _parse_array(shape, i, _to_dbu)
-        target = top.shapes(idx)
-        if array_spec is None:
-            target.insert(geom)
-            layer_counts[pair] += 1
-        else:
-            (pitch_x_dbu, pitch_y_dbu), (count_x, count_y) = array_spec
-            for xi in range(count_x):
-                for yi in range(count_y):
-                    offset = kdb.Vector(xi * pitch_x_dbu, yi * pitch_y_dbu)
-                    target.insert(geom.moved(offset))
-            layer_counts[pair] += count_x * count_y
+        layer_counts[pair] += _insert_shape(
+            top.shapes(idx), geom, array_spec, i, bounds, kdb
+        )
 
     for i, label in enumerate(labels):
         pair, name = _shape_layer(label, i, kind="label")
         idx = _layer_index(pair, name)
         text = _build_label(label, i, _to_dbu, kdb)
+        if bounds is not None:
+            bounds.include_geometry(text.bbox(), f"label[{i}]")
         top.shapes(idx).insert(text)
 
     write_layout(layout, output_path, DrawError)
@@ -305,6 +301,25 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
         _base_report_fields(base_gds, base_name, erased_shapes, erased_labels)
     )
     return report
+
+
+def _insert_shape(target, geom, array_spec, index, bounds, kdb):
+    (pitch_x, pitch_y), (count_x, count_y) = array_spec or ((0, 0), (1, 1))
+    if bounds is not None:
+        bounds.include_geometry(
+            geom.bbox(),
+            f"shape[{index}]",
+            (count_x - 1) * pitch_x,
+            (count_y - 1) * pitch_y,
+        )
+    if array_spec is None:
+        target.insert(geom)
+        return 1
+    for xi in range(count_x):
+        for yi in range(count_y):
+            offset = kdb.Vector(xi * pitch_x, yi * pitch_y)
+            target.insert(geom.moved(offset))
+    return count_x * count_y
 
 
 def _resolve_shapes(params: dict[str, Any], base_gds: Any, erase_windows: list) -> list:

@@ -5,8 +5,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from ._c_stdout import stream_format
-
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
 #: fixture whose dimensions must stay "wrong") has nowhere to record *why* it is
@@ -67,18 +65,11 @@ def _gds2_real_encodable(value: float) -> bool:
     return exponent < 64 and value < 16.0**exponent
 
 
-def _require_gds2_encodable_dbu(
-    params: dict[str, Any], dbu_um: float, output_path: str, kdb: Any
-) -> None:
+def _require_gds2_encodable_dbu(dbu_um: float) -> None:
     """Validate an explicit database unit when the writer selects GDS2.
 
     The UNITS record stores the unit in both micrometres and metres.
     """
-    if params.get("dbu_um") is None:
-        return
-    options = kdb.SaveLayoutOptions()
-    if stream_format(output_path, options) != "GDS2":
-        return
     if not (_gds2_real_encodable(dbu_um) and _gds2_real_encodable(dbu_um * 1e-6)):
         raise DrawError(
             f"params.dbu_um ({dbu_um!r}) cannot be encoded in the GDS2 UNITS record"
@@ -97,9 +88,7 @@ OASIS_RESOLUTION_MIN = 1e-6
 OASIS_DBU_UM_MAX = 1.0 / OASIS_RESOLUTION_MIN
 
 
-def _require_oasis_readable_dbu(
-    params: dict[str, Any], dbu_um: float, output_path: str, kdb: Any
-) -> None:
+def _require_oasis_readable_dbu(dbu_um: float) -> None:
     """Refuse an explicit ``params.dbu_um`` that OASIS output could not be
     read back with (issue #10325).
 
@@ -113,11 +102,6 @@ def _require_oasis_readable_dbu(
     output name exactly as the write selects it. An omitted ``dbu_um`` (the
     default, or a base layout's unit) is left alone.
     """
-    if params.get("dbu_um") is None:
-        return
-    options = kdb.SaveLayoutOptions()
-    if stream_format(output_path, options) != "OASIS":
-        return
     resolution = 1.0 / dbu_um
     if math.isfinite(resolution) and resolution >= OASIS_RESOLUTION_MIN:
         return
@@ -126,3 +110,80 @@ def _require_oasis_readable_dbu(
         f"its resolution, 1 / dbu_um ({resolution!r}), must be finite and at "
         f"least {OASIS_RESOLUTION_MIN:g} database units per micron"
     )
+
+
+def _validate_stream_dbu(
+    params: dict[str, Any], dbu_um: float, output_format: str
+) -> None:
+    if params.get("dbu_um") is not None:
+        if output_format == "GDS2":
+            _require_gds2_encodable_dbu(dbu_um)
+        elif output_format == "OASIS":
+            _require_oasis_readable_dbu(dbu_um)
+
+
+_OASIS_MAX_SPAN = 2**31 - 1
+
+
+class _OasisBounds:
+    """Keep absolute positions, dimensions and relative offsets within INT_MAX."""
+
+    def __init__(self) -> None:
+        # OASIS can encode the first position relative to the cell origin.
+        self.left = self.bottom = self.right = self.top = 0
+
+    def include(
+        self, left: int, bottom: int, right: int, top: int, source: str
+    ) -> None:
+        self.left = min(self.left, left)
+        self.bottom = min(self.bottom, bottom)
+        self.right = max(self.right, right)
+        self.top = max(self.top, top)
+        # KLayout Box.width()/height() would wrap here. Subtract Python ints.
+        for axis, span in (
+            ("x", self.right - self.left),
+            ("y", self.top - self.bottom),
+        ):
+            if span > _OASIS_MAX_SPAN:
+                raise DrawError(
+                    f"{source} makes the OASIS {axis} span {span} database units "
+                    f"(maximum {_OASIS_MAX_SPAN}, including the cell origin)"
+                )
+
+    def include_geometry(self, box, source: str, dx: int = 0, dy: int = 0) -> None:
+        """Include every copy in an axis-aligned array, before native translation."""
+        if not box.empty():
+            self.include(
+                box.left + min(0, dx),
+                box.bottom + min(0, dy),
+                box.right + max(0, dx),
+                box.top + max(0, dy),
+                source,
+            )
+
+
+def _oasis_bounds(output_format: str, layout, top) -> _OasisBounds | None:
+    """Seed cell-local span checks from the surviving base geometry."""
+    if output_format != "OASIS":
+        return None
+    top_bounds = _OasisBounds()
+    for cell in layout.each_cell():
+        bounds = top_bounds if cell == top else _OasisBounds()
+        source = f"base cell '{cell.name}'"
+        for layer in layout.layer_indexes():
+            layer_source = f"{source} layer {layout.get_info(layer)}"
+            for i, shape in enumerate(cell.shapes(layer).each()):
+                bounds.include_geometry(shape.bbox(), f"{layer_source} shape[{i}]")
+        for i, inst in enumerate(cell.each_inst()):
+            # Placement records encode origins, even for an off-centre child.
+            anchor = inst.cplx_trans.disp
+            ax, ay = inst.a.x * (inst.na - 1), inst.a.y * (inst.na - 1)
+            bx, by = inst.b.x * (inst.nb - 1), inst.b.y * (inst.nb - 1)
+            bounds.include(
+                anchor.x + min(0, ax) + min(0, bx),
+                anchor.y + min(0, ay) + min(0, by),
+                anchor.x + max(0, ax) + max(0, bx),
+                anchor.y + max(0, ay) + max(0, by),
+                f"{source} instance[{i}]",
+            )
+    return top_bounds
