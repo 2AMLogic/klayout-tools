@@ -1700,6 +1700,7 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools._sta_artifact_inputs",
+        "klayout_tools._sta_clock_domains",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
         "klayout_tools._sta_false_paths",
