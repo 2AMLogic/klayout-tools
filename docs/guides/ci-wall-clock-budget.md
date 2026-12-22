@@ -42,7 +42,12 @@ Read the `basis` column in the job's step summary first, then:
    exists for.)
 3. **`fixed ceiling`** — that job has fewer than `min_samples` runs of history
    (it is new, or was renamed) and is on the committed fallback. Those numbers
-   *are* editable, and a first estimate for a new job belongs there.
+   *are* editable, and a first estimate for a new job belongs there. A job
+   that has been *failing* in the merge queue can land here too, because a
+   run it failed in is not a sample of it (see
+   [A rolling baseline](#1-a-rolling-baseline)). That one is not fixed by
+   editing a number: the job is back on its rolling basis as soon as
+   `min_samples` runs in which it passed are in the window.
 4. **`queue` breach** — never fails the build. It is runner-pool contention,
    not the code (issue #1971); see "Compute breaches vs. queue breaches" below.
 
@@ -258,6 +263,48 @@ The fixed ceilings were not re-derived in that change: no post-2026-09-30
 hosted-runner re-measure was taken, and the file's own comment forbids
 hand-tuning them to turn a run green.
 
+**Only a job that passed is a sample (#10454).** The window is chosen by
+*run*, and a run that concluded `failure` is in it on purpose: keeping only
+green runs would drop every run this check itself reddened. A sample is taken
+by *job*. Within a baseline run, a job that concluded `failure` (or
+`timed_out`) is not a sample of that job, because its duration is how long it
+took to fail. The same run is still a sample of every job that passed in it.
+It has no *total*, though: the sum of the jobs that did finish is not what
+the run cost. This is the job-level filter the [re-measuring](#re-measuring)
+recipe applies by hand (`select(.conclusion == "success")`).
+
+The incident behind the rule: on 2026-12-22, 14 of the 15 newest
+`merge_group` runs failed `ASAP7 DRC deck fixtures (klayout binary)` at
+pytest collection after 26-46 s. Counted as samples, they put that job's
+median at 26 s and its allowance at 254 s (the 180 s floor × a 1.41 pool
+factor), and a healthy 308 s run of it failed the gate on an unrelated PR.
+
+Dropping those samples must not leave the job with no baseline, so two more
+rules go with it:
+
+- **`min_samples` places in the window are kept for the newest *successful*
+  runs**, however far behind a streak of failures they sit. The window is
+  still `baseline_runs` runs; the oldest failed runs in it give up their
+  places. A job that failed all through the streak is then judged against the
+  last `min_samples` runs in which it passed. Replayed against the 2026-12-22
+  run, that is a 255 s median and a 580 s allowance for the ASAP7 job.
+- **With fewer than `min_samples` successful runs** inside `max_age_days` /
+  `history_not_before`, a job that failed in the others is short of samples
+  and is on its committed fixed ceiling, like a new job. The total is on
+  `total_job_budget_seconds` in the same case.
+
+The first rule is what makes the second one rare, and it has to be: the fixed
+ceilings are still owed their hosted re-measure. The same replay without the
+kept places leaves all five `Tests` legs (1807-2482 s) on their 700 s
+ceilings and the 11651 s total on 3700 s, which is six breaches instead of
+one.
+
+A failed job's seconds are kept in the history payload and named in its
+`failed_jobs`. The check reads them as a **lower bound**, the way it reads a
+still-running job's elapsed time: they can show that the pool was slow, never
+that the job was fast. [`scripts/ci_wall_clock_samples.py`](../../scripts/ci_wall_clock_samples.py)
+holds that rule for the fetcher and the check alike.
+
 ### 2. A pool-contention factor
 
 Runs whose window **overlapped this one's** by at least
@@ -280,6 +327,8 @@ peer, its ratios against the same rolling baselines are reduced to their
   jobs contribute elapsed-so-far, which is a **lower bound** — such a job can
   prove the pool was slow, never that it was fast, so one that has not yet
   passed its own baseline is ignored.
+- A peer job that *failed* is a lower bound in the same way (#10454): it
+  votes only if it had already run past its baseline when it failed.
 
 On the 19:39-20:03 episode this measures a **4.1x** factor; on the 17:09
 episode, **2.6-3.2x**; on run `36003284901`, which had nothing else on the
@@ -292,6 +341,10 @@ warning, exit 0 — when another run of the *same commit* measured the same
 subject inside a **quiet-pool** threshold (the same allowance with the pool
 factor forced to 1.0). Same code, two verdicts, means the slow one measured
 the pool.
+
+A job that failed on that other run, or is still running there, is not such a
+measurement (#10454): it stopped, or has not finished. Nor does a run with
+one corroborate the *total*, whose sum would be missing that job.
 
 This is the "require the breach to repeat" half of #2615, kept as a filter
 rather than as the whole model: it costs a run of latency, so it is not used
