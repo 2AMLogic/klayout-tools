@@ -31,6 +31,6 @@ def warn_over_serial_bound_once(
         f"{assessment['max_job_seconds']:g}s whole-job ceiling (bound = "
         "options.timeout_s x units, not a runtime estimate; lower "
         "options.timeout_s to tighten it); a job still running at the "
-        "ceiling is killed and every unit is reported batch_job_timeout "
+        "ceiling is killed and unverified units are reported batch_job_timeout "
         "(shown once per run)"
     )

@@ -1139,8 +1139,11 @@ the instance cap and the daily budget still are -- exactly as the job's
 is the pool width after every clamp (`1` on `local`); with the option it adds
 `mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
 when memory was unreadable). Off-host, the worker's own report carries it.
-`environment.remote.concurrency` is jobs per instance
-(`$EDA_JOB_CONCURRENCY`), not pool width.
+For batch corners, each job’s `environment.remote` block (or its `fleet[]`
+entry) reports `requested_max_workers` from the submitted options and
+`worker_max_workers` from the worker report or a verified completion record.
+An absent or null worker observation means the effective width is unknown.
+`concurrency` comes from the fleet harness and counts jobs per instance.
 
 **Memory-kill classification** ([#8357](https://github.com/2AMLogic/klayout-tools/issues/8357)).
 When a unit is killed by `SIGKILL`, its `engine_killed` diagnostic names the
@@ -1702,7 +1705,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
-| `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. **The trade-off is the bound's honesty**: a stated bound that turns out too low kills the whole job at that age, and units that had finished inside it are lost with it, exactly like a fleet-ceiling kill -- state the wall you actually want the job killed at. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
+| `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. Choose a bound that gives the whole job time to finish. At a ceiling kill, only units with verified completion records retain their results. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
 | `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
 
@@ -3103,7 +3106,7 @@ the fleet's own, and that one is the limit that loses results when it is hit
 | --- | --- | --- | --- |
 | `options.timeout_s` (default `120`) | The request | **One unit** (one corner or Monte Carlo sample) on the job instance | That unit is killed and reported with its own timeout diagnostic. The other units still run. |
 | `options.wall_clock_budget_s` | The request | The **in-worker dispatch loop**: the job's own `klt sim --backend local-parallel` stops starting units once the budget is spent, and writes a complete report with the rest marked `budget_exceeded` | Only applies if the worker reaches that point. It does **not** save a report when the fleet kills the enclosing job first. `--budget-s` overrides it and is written into the request the job receives ([#3167](https://github.com/2AMLogic/klayout-tools/issues/3167)). |
-| Fleet whole-job ceiling (reported as `max_job_seconds`) | 2am's fleet: the selected `batch.image_profile`'s `MaxJobSeconds` (`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`; `3600` when the tag is absent) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The interrupted `report.json` is not a complete report, so **every** unit of the job comes back `batch_job_timeout`. Units that had finished are not recovered (see "Failed jobs" below) — for corners; a deck list reports the decks whose completion record verifies (see "Recovering finished decks after a whole-job timeout"). |
+| Fleet whole-job ceiling (reported as `max_job_seconds`) | 2am's fleet: the selected `batch.image_profile`'s `MaxJobSeconds` (`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`; `3600` when the tag is absent) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The client recovers graded corners, Monte Carlo samples and decks whose completion records verify. Other units receive `batch_job_timeout`. See “Failed jobs” below. |
 
 **The request field is the client's budget; the fleet's profile is the kill.**
 `batch.max_job_seconds` only changes the number the pre-submit check compares
@@ -3300,11 +3303,9 @@ splitting cannot help, because every shard would carry the same
 over-ceiling bound. A cap combined with `"enforce"` is still rejected with
 `batch_max_units_per_job_invalid`, as always.
 
-**The trade-off is the bound's honesty.** A stated bound that turns out too
-low kills the whole job at that age, and units that had already finished are
-lost with it, exactly like a fleet-ceiling kill (the harness never writes an
-incremental report). State the wall you actually want the job killed at --
-the point of the key is an honest kill age, not a bigger one.
+Choose a stated bound that gives the whole job time to finish. A job killed
+at its stated bound has the same recovery rules as a fleet-ceiling kill.
+Updated workers preserve the results of units whose completion records verify.
 
 **The mitigation is the existing shard path.** Worked example: the report
 in #2833 had 63 corners at the default `options.timeout_s: 120`, so the bound
@@ -4655,7 +4656,7 @@ the same way whichever file it came from:
 
 | Collected `report.json` / `stderr.log` envelope | Result |
 |---|---|
-| klt error envelope (`{"schema_version": 1, "error": {"command", "message"[, "code"]}}`, see [json-contract](../json-contract.md)) | Every requested corner is reported with the job's `batch_job_failed`/`batch_job_timeout` diagnostic whose `message` carries the runner's own `error.message`; `error.code`, when present, is attached as `runner_code`. |
+| klt error envelope (`{"schema_version": 1, "error": {"command", "message"[, "code"]}}`, see [json-contract](../json-contract.md)) | Each unrecovered corner receives the job's `batch_job_failed` or `batch_job_timeout` diagnostic. It includes the runner's `error.message` and, when available, its `error.code` as `runner_code`. |
 | Missing, invalid JSON, non-object, unrelated object, empty/invalid `corners`, or an ordinary report on a non-sim exit code — and no envelope in `stderr.log` | Existing fallback (`... without a usable report`), with a short `[output recovery: ...]` note saying why recovery found nothing and pointing at `harness.log`. |
 | Download itself fails | Same fallback, the collection error is noted; the primary job failure is never replaced. |
 
@@ -4679,18 +4680,27 @@ as `batch_poll_timeout` saying it never started, instead of waiting out the
 serial `batch.poll_timeout_s` budget; a job whose `status.json` appeared
 keeps that budget.
 
-A job killed at the fleet's whole-job ceiling is the common `timeout` case.
-Its `report.json` is truncated or missing, so every unit stays
-`batch_job_timeout`. The client never parses a partial report, and it never
-infers that a unit completed from status timing. To avoid this, size the job
-before submitting it; see "Three budgets, and the fleet's whole-job ceiling"
-above. A `decks` request is the one exception: each finished deck's own
-completion record is evidence, so the decks whose record verifies are
-reported — see [Recovering finished decks after a whole-job
-timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412) — and a
-deck still running at the kill keeps its transcript, flagged partial — see
-[Partial streams of a unit cut off
-mid-run](#partial-streams-of-a-unit-cut-off-mid-run-10199).
+When a whole-job timeout cuts off `report.json`, an updated batch client and
+worker can recover individual corners and Monte Carlo samples. After grading a
+unit, the worker atomically publishes its verdict, measurements, diagnostics,
+measured runtime and retained-file hashes. Blocking collection and `--attach`
+read those records from the job’s fresh download. Both check the submission,
+request and staged netlist identity, the expected corner, and its files. With
+`options.keep_artifacts`, verified logs and decks are installed under the
+client’s artifact directory with the usual local path rewrites.
+
+Recovered corners appear in request order with their original verdicts.
+Each unit with missing or invalid evidence receives `batch_job_timeout`.
+With workers predating completion records (including 0.10.0), every corner
+receives that fallback. When units were recovered, the job entry’s
+`recovered_corners` gives their count. Even if all corners finished, the
+job keeps `state: "timeout"` and the overall report has `status: "error"`
+(exit 4). To refuse an over-ceiling bound before upload, set
+`"batch": {"job_ceiling_check": "enforce"}` in the request.
+
+For deck lists, see [Recovering finished decks after a whole-job
+timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412) and
+[Partial streams of a unit cut off mid-run](#partial-streams-of-a-unit-cut-off-mid-run-10199).
 
 **Note.** Only an envelope's structured `message`/`code` reach the JSON; raw
 `stderr.log` text never does, except the bounded, character-sanitized tail
@@ -13778,7 +13788,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `lost_shard`       | The corner's `hosts > 1` shard never returned (Epic #375). A batch capacity refusal also carries `cause_code` (`batch_no_capacity` or `batch_concurrency_cap`), including after shard retry passes are exhausted. See "Fleet sharding" above. |
 | `batch_launch_credentials` | AWS credential resolution failed during a batch upload, lookup, or provisioner launch. The message identifies the operation and gives recovery guidance. On a sharded run, healthy siblings can finish and affected corners stay outstanding for `--resume`. See “Waiting, job id, and re-attaching” for retry bounds and “Fleet sharding” for metadata settings. |
 | `batch_job_failed` | The corner never started, or its report was never written: the `batch` backend's fleet job reached a terminal `failed` state with an exit code outside `klt sim`'s own `0`/`3`/`4` (see "Batch backend" above). |
-| `batch_job_timeout` | The corner never completed: the `batch` job exceeded its own `timeout_seconds` on the fleet instance and was killed by 2am's harness. |
+| `batch_job_timeout` | The client could not verify a completed corner after the `batch` job exceeded its `timeout_seconds` on the fleet instance and was killed by 2am's harness. |
 | `all_units_at_timeout` | Report-level only (`environment.job_diagnostic`, never on a corner): every unit of a ≥2-unit run hit the time budget — see "Timeout-budget hint". |
 | `ngspice_model_selection_init_hint` | Warning on a local, remote, or batch ngspice model-selection abort with no request-declared init lines. Appears in report diagnostics for corners or in the affected raw deck unit. Gives the request setting for a library-specific compatibility mode. |
 | `batch_ngspice_init_unverified` | Report-level warning. Corner-mode batch workers lack simulator acknowledgement for explicit `options.ngspice_init`. See the per-job request identities in `diagnostics[].jobs`. |
