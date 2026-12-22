@@ -312,12 +312,12 @@ def test_split_lib_card_is_read_across_its_plus_lines(tmp_path, monkeypatch, car
         '.lib "{lib}"\n+ fast',
         ".lib {lib} ; c\n* note\n+ fast",
         ".lib corners.lib\n+ fast",
+        ".lib corners.lib\n+ ; note\n* gap\n+ $ note\n+ fast",
         ".lib\n+ {lib} fast",
     ],
 )
 def test_split_lib_in_a_staged_model_is_refused_at_its_line(tmp_path, backend, card):
-    """In a model file a one-token `.lib` is a section definition only when
-    no `+` line continues it; the split reference must not ship verbatim."""
+    """A continuation that supplies arguments makes this a split reference."""
     netlist = _model_tree(tmp_path)
     card = card.format(lib=tmp_path / "models/corners.lib")
     top = _write(tmp_path, "models/top.lib", f".lib tt\n{card}\n.endl tt\n")
@@ -363,12 +363,11 @@ def test_one_token_lib_that_is_not_a_submit_host_path_stays_verbatim(
     assert _stage(rooted, roots=(str(pdk_root),)).netlist.content is None
 
 
-def test_uncontinued_absolute_lib_token_is_not_a_split_reference(tmp_path, monkeypatch):
-    """Without a ``+`` line after it the token is a section definition, and
-    as the last line of a file there is nothing that could continue it."""
+def test_lib_without_continued_arguments_stays_verbatim(tmp_path, monkeypatch):
+    """An empty continuation supplies no section argument to a file reference."""
     monkeypatch.delenv("PDK_ROOT", raising=False)
     models = _write(tmp_path / "elsewhere", "local.lib", "* lib\n")
-    followed = _write(tmp_path, "tb.spice", f".lib {models}\n.lib tt\n")
+    followed = _write(tmp_path, "tb.spice", f".lib {models}\n+ ; note\n.lib tt\n")
     last = _write(tmp_path, "last.spice", f"* tb\n.lib {models}")
 
     for netlist in (followed, last):
@@ -409,24 +408,28 @@ def test_stage_sim_job_surfaces_backend_file_and_line_before_upload(
     )
 
 
-def test_model_closure_reads_commented_directives_like_their_plain_forms(tmp_path):
+@pytest.mark.parametrize("backend", ["remote", "batch"])
+@pytest.mark.parametrize("continuation", ["", "+\n", "+ ; note\n", "+ $ note\n"])
+def test_model_closure_reads_commented_directives_like_their_plain_forms(
+    tmp_path, backend, continuation
+):
     netlist = _model_tree(tmp_path)
     _write(
         tmp_path,
         "models/top.lib",
         "* top\n"
-        ".lib tt ; typical\n"
+        f".lib tt ; typical\n{continuation}"
         ".include sub/nested.spice $ shared params\n"
         '.lib "corners.lib" fast ; fast corner\n'
         ".endl tt\n",
     )
 
-    job = _job(_model_request(), netlist, tmp_path)
+    job = _job(_model_request(), netlist, tmp_path, backend=backend)
 
     names = _by_name(job)
     assert names["top.lib"].content == (
         "* top\n"
-        ".lib tt ; typical\n"
+        f".lib tt ; typical\n{continuation}"
         '.include "nested.spice" $ shared params\n'
         '.lib "corners.lib" fast ; fast corner\n'
         ".endl tt\n"

@@ -327,10 +327,9 @@ class _DirectiveRewriter:
     def _refuse_split_model_lib(
         target: str, *, item: _Pending, index: int, lines: Sequence[str]
     ) -> None:
-        """Refuse a one-token ``.lib`` of a staged model file that a ``+``
-        line continues: a section definition takes only its name, so this is
-        a ``<file> <section>`` reference split across lines, whose file the
-        model closure would not ship."""
+        """Refuse a one-token ``.lib`` in a staged model when a continuation
+        adds arguments. A section definition takes only its name, so the
+        extra arguments indicate a split reference the closure cannot ship."""
         if _continuation(lines, index) is None:
             return
         raise ModelStagingError(
@@ -441,17 +440,19 @@ def _directive_text(body: str) -> str:
 
 
 def _continuation(lines: Sequence[str], index: int) -> str | None:
-    """What the ``+`` lines following 1-based line ``index`` of ``lines`` add
-    to its card, without their comments, or ``None`` when no ``+`` line
-    follows. ngspice keeps folding across blank and ``*`` comment lines
-    (verified on ngspice 47), and a line that is only an inline comment is
-    blank by the shared rule, so all of those are skipped."""
+    """Return the arguments added to the card at 1-based line ``index``.
+
+    Skip blank and comment lines and keep scanning after a ``+`` line that
+    contributes only whitespace or a comment. Return ``None`` if the whole
+    continuation supplies no arguments.
+    """
     added: list[str] = []
-    for line in lines[index:]:
-        text = _directive_text(line).strip()
-        if not text or text.startswith("*"):
-            continue
-        if not text.startswith("+"):
+    for line_index in range(index, len(lines)):
+        line = lines[line_index].lstrip()
+        if line.startswith("+"):
+            arguments = _directive_text(line[1:]).strip()
+            if arguments:
+                added.append(arguments)
+        elif not line.startswith("*") and _directive_text(line).strip():
             break
-        added.append(text[1:])
     return " ".join(added) if added else None
