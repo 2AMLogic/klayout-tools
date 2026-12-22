@@ -280,15 +280,14 @@ from .signoff_na import (
 # and its item-7 parasitics gate (#6606), split out for the size-ratchet ceiling.
 from .signoff_pex_disclosure import (
     DIGITAL_IN_PLACE_OPTION,
-    HINT_DIGITAL_IN_PLACE,
-    REASON_DIGITAL_NOT_IN_PLACE,
+    REFUSAL_HINTS,
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
     _pex_schematic_inputs,
     digital_in_place_refusal,
+    pex_leg_refusal,
 )
-from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
 # #9559) -- and the report-list route it leaves.
@@ -2263,7 +2262,8 @@ def _kind_gated_check(
     Checks on accepted kinds (:func:`_kind_is_accepted`) run in this order:
 
     - :data:`_REASON_NOTHING_CHECKED` for vacuous coverage (issue #1996).
-    - Item 7 refuses a pex leg that carried no parasitics.
+    - Item 7 refuses a pex leg with no parasitics, then one whose own
+      ``model_mismatch`` names a ``model_set`` (issue #10462).
     - Item 7 refuses, under the ``require_digital_in_place`` opt-in, a pex
       leg that makes no digital-in-place statement (issue #10244).
     - :func:`check_runset` -- the pinned-runset check for LVS evidence.
@@ -2283,7 +2283,7 @@ def _kind_gated_check(
     refusal = _coverage_refusal(check_kind, envelope)
     if refusal is not None:
         return refusal, False
-    if item_id == 7 and check_kind == "pex" and (refusal := _parasitic_free(envelope)):
+    if item_id == 7 and check_kind == "pex" and (refusal := pex_leg_refusal(envelope)):
         return refusal, False
     if (
         item_id == 7
@@ -4322,14 +4322,14 @@ def _kind_gated_failure_detail(
     Malformed coverage also names the cited artifact and the validator's error (#5643).
 
     Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
-    carries :mod:`.signoff_sdf_delay`'s own detail. Issue #10244: the
-    ``digital_not_in_place`` refusal carries the remedy as ``detail.hint``.
+    carries :mod:`.signoff_sdf_delay`'s own detail. Issues #10244 and #10462: the
+    ``digital_not_in_place`` and ``model_set_mismatch`` refusals carry ``detail.hint``.
     """
     if kind_gated == _REASON_CHECK_FAILED:
         refusal = sdf_delay_refusal(check_kind, spec, envelope)
         return refusal[3] if refusal is not None else {}
-    if kind_gated == REASON_DIGITAL_NOT_IN_PLACE:
-        return {"hint": HINT_DIGITAL_IN_PLACE}
+    if kind_gated in REFUSAL_HINTS:
+        return {"hint": REFUSAL_HINTS[kind_gated]}
     if kind_gated == _REASON_NOTHING_CHECKED:
         return vacuous.nothing_checked_item_detail(
             envelope, _citation(dict(resolution))
