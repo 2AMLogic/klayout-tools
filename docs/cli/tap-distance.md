@@ -27,11 +27,11 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 - `--subject` / `--taps` / `--island` -- layer expressions: `<layer>/<datatype>`
   terms joined by `+` (union), `&` (intersection), `-` (difference), applied
   left to right (`65/20 & 125/44`). Hierarchy is flattened.
-- `--max-distance-um` -- the allowed Euclidean subject-to-tap distance,
-  applied to **every point of the subject**. The verb reads only the layers
-  the expressions (and `--net-spec`) name, so no marker changes the bound: a
-  waiver drawn in the stream, such as sky130's `areaid.ld` (81/14), is ignored
-  unless an expression names it. See
+- `--max-distance-um` -- the allowed Euclidean subject-to-tap distance: **one
+  limit for all the geometry `--subject` selects**. No marker layer overrides
+  it automatically. The verb reads only the layers the expressions (and
+  `--net-spec`) name, so a waiver drawn in the stream, such as sky130's
+  `areaid.ld` (81/14), has an effect only where an expression names it. See
   [One bound, whatever the stream marks](#one-bound-whatever-the-stream-marks).
 - `--island` -- optional partition region (e.g. a well layer). Each merged
   polygon is an island: the subject is restricted to it and only taps that
@@ -70,7 +70,7 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
   "file", "input_hash": "sha256:...", "cell",
   "subject", "taps", "island", "tap_nets", "net_spec",
   "max_distance_um", "region_um", "dbu_um",
-  "max_distance_scope": "all_subject_geometry",   // no marker layer is read
+  "max_distance_scope": "all_subject_geometry",   // the configured scope; see below
   "status": "pass" | "fail" | "unsupported",
   "reason": null | "subject_empty" | "taps_empty" | "island_empty"
           | "subject_outside_islands" | "net_not_found" | "no_extraction",
@@ -99,20 +99,29 @@ The `violations[]` entries follow the `rule`/`check`/`description`/`cell`/
 them. `unsupported` reuses the "no verdict reached" meaning of exit `4` from
 `docs/json-contract.md`; it is never graded as a pass.
 
-`max_distance_scope` (issue #10385) is on every report, `unsupported`
-included, and always `"all_subject_geometry"`: `max_distance_um` was applied
-to all of the selected subject. Additive; `schema_version` stays `1`. The text
-form prints it on the `max_distance_um:` line.
+`max_distance_scope` (issue #10385) is the **configured scope** of
+`max_distance_um`, on every report and always `"all_subject_geometry"`: one
+limit for all the geometry `--subject` selects, which no marker layer
+overrides automatically. It describes the policy, not a measurement. On an
+`unsupported` run it is still the configured scope and nothing was measured,
+as `status` and `reason` say. A marker named in an expression changes which
+geometry is selected, never this value. Additive; `schema_version` stays `1`.
+The text form states the same policy on the `max_distance_um:` line:
+
+```
+max_distance_um: 6.0 (one limit for the selected subject geometry; no marker layer overrides it automatically)
+```
 
 ## One bound, whatever the stream marks
 
 A PDK may select a tap-distance limit with a marker layer. sky130's published
 layer table documents a 6 um tap-to-diffusion rule that "will not be checked"
 inside `areaid.ld` (81/14); the PDK's Magic tech file checks 15 um instead.
-This verb knows no PDK and reads no marker: the same `--max-distance-um`
-applies inside and outside `areaid.ld`. A diffusion 8 to 9 um from the
-supplied tap therefore fails at `--max-distance-um 6` and passes at `15`, and
-drawing 81/14 over it changes neither result nor any measured distance.
+This verb knows no PDK and never switches the limit on a marker. With a
+`--subject` that does not name it, the same `--max-distance-um` applies inside
+and outside `areaid.ld`: a diffusion 8 to 9 um from the supplied tap fails at
+`--max-distance-um 6` and passes at `15`, and drawing 81/14 over it changes
+neither result nor any measured distance.
 
 To apply a different bound inside and outside a marker, say so in `--subject`
 and run once per bound:
@@ -121,6 +130,11 @@ and run once per bound:
 klt tap-distance chip.gds --subject '65/20 - 81/14' --taps 65/44 --max-distance-um 6
 klt tap-distance chip.gds --subject '65/20 & 81/14' --taps 65/44 --max-distance-um 15
 ```
+
+In those two runs the marker **is** read: it selects the geometry each run
+measures, so it can change the result. Each report still carries
+`max_distance_scope: "all_subject_geometry"`, because each limit covers all of
+the geometry its own `--subject` selected.
 
 A subject expression that selects no geometry reports `unsupported`
 (`subject_empty`, exit `4`), not a pass. Those two runs measure what they are

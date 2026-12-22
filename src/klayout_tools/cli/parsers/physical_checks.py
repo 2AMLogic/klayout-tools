@@ -270,9 +270,9 @@ def add_tap_distance_parser(
         required=True,
         type=float,
         help=(
-            "maximum allowed Euclidean subject-to-tap distance in micrometres, "
-            "applied to every point of the subject; no marker layer changes it "
-            "(a waiver such as sky130 areaid.ld, 81/14, is not read)"
+            "maximum allowed Euclidean subject-to-tap distance in micrometres: one "
+            "limit for the geometry --subject selects. No marker layer overrides it "
+            "automatically (sky130 areaid.ld, 81/14, counts only where named)"
         ),
     )
     tap_parser.add_argument(

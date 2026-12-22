@@ -772,7 +772,8 @@ Issue #10385 adds five sky130 latch-up and ESD area markers (`81/6`, `81/7`,
 `hvntm.7`. Two further `coverage.unmodeled_notes` entries have empty `rules`
 arrays and the optional string fields `disposition` and `reason`, plus string
 arrays `missing` and `markers`. `klt tap-distance` adds the top-level string
-`max_distance_scope`. These additions keep the current `schema_version`.
+`max_distance_scope`, the configured scope of its limit, reported on
+`unsupported` runs too. These additions keep the current `schema_version`.
 See `docs/cli/drc.md` and `docs/cli/tap-distance.md`.
 
 Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`

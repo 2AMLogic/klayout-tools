@@ -51,7 +51,7 @@ CORPUS = (
 #: deck identity, and on issue #10385 when the deck recorded the latch-up and ESD
 #: notes, the published hvntm.7 id and five area markers.
 SKY130_DECK_HASH = (
-    "sha256:dd741359c6b1c8dcb7fc7fe5f3fdbe41b0d5ebf7582ab7b1e8042a8cf81c1a08"
+    "sha256:21a6cb82ff530dfba3c59b5b5f970a5c5ea40f8a6fda05b544ea03970ae188c7"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

@@ -102,9 +102,9 @@ LATCHUP_MARKER_NAMES: dict[tuple[int, int], str] = {
 #: (L2362), so no Magic rule reads the marker and 15 um is applied everywhere.
 #: A transcription of that check would therefore report nothing for diffusion
 #: 6 to 15 um from a tap outside `areaid.ld`, which the published rule
-#: forbids; and a 6 um limit chosen here would be a guess that fails every
-#: block drawn without the marker. Neither is shipped. `klt tap-distance`
-#: measures the distance for a caller who supplies the bound.
+#: forbids; and a 6 um limit chosen here would be a guess at those three
+#: details. Neither is shipped. `klt tap-distance` measures the distance for
+#: a caller who supplies the bound.
 #:
 #: ``guard_ring_esd`` -- **blocked on source**. `table-c3-device-lvs-other.csv`
 #: defines twelve device classes whose use is "Latch up rules", several of

@@ -6088,9 +6088,9 @@ exactly at the limit passes (its **boundary inequality**). Magic cannot stand
 in for it: its full DRC variant ignores the marker and applies 15 um everywhere, so
 a transcription of that check alone would report nothing for diffusion between
 6 and 15 um from a tap outside `areaid.ld`, which the published rule forbids.
-A 6 um limit chosen here would be a guess, and one that fails every block
-drawn without the marker. The deck ships neither; the three `missing` entries
-are the open question against the manual.
+A 6 um limit chosen here would be a guess at those three details. The deck
+ships neither; the three `missing` entries are the open question against the
+manual.
 
 **`guard_ring_esd` — blocked on source.** `markers` is `81/6`, `81/7`, `81/8`
 and `81/19` (`areaid.sf`, `areaid.sl`, `areaid.sr`, `areaid.ed`). The open

@@ -431,18 +431,45 @@ def test_marker_changes_nothing_unless_an_expression_names_it(tmp_path):
     assert inside["status"] == "pass"
 
 
-def test_cli_text_and_help_say_the_bound_is_uniform(tmp_path, capsys):
-    path = _waiver_fixture(tmp_path, marker=True)
-    argv = ["tap-distance", path, "--subject", "65/20", "--taps", "65/44"]
-    code, out = _cli([*argv, "--max-distance-um", "6", "--format", "text"], capsys)
-    assert code == 3
-    assert (
-        "max_distance_um: 6.0 (applied to all subject geometry; "
-        "no marker layer is read)"
-    ) in out.out
+_POLICY_LINE = (
+    "max_distance_um: 6.0 (one limit for the selected subject geometry; "
+    "no marker layer overrides it automatically)"
+)
 
+
+@pytest.mark.parametrize(
+    ("subject", "taps", "code", "expected"),
+    [
+        ("65/20", "65/44", 3, "status: fail"),
+        # A marker an expression names is read: it selects what is measured.
+        ("65/20 & 81/14", "65/44", 0, "status: pass"),
+        ("65/20 - 81/14", "65/44", 3, "status: fail"),
+        # Nothing is measured here, so the line must not say a limit was applied.
+        ("65/20", "99/0", 4, "reason: taps_empty"),
+    ],
+    ids=["plain", "inside_marker", "outside_marker", "unsupported"],
+)
+def test_cli_text_states_the_configured_policy(
+    tmp_path, capsys, subject, taps, code, expected
+):
+    # Two diffusions, a tap beside the first, and the marker over the first only.
+    layers = {
+        _SKY130_DIFF: [_box(0, 0, 1, 1), _box(20, 0, 21, 1)],
+        _SKY130_TAP: [_box(2, 0, 3, 1)],
+        _SKY130_AREAID_LD: [_box(-1, -1, 1.5, 2)],
+    }
+    path = _write(tmp_path / "scope.gds", layers)
+    argv = ["tap-distance", path, "--subject", subject, "--taps", taps]
+    got, out = _cli([*argv, "--max-distance-um", "6", "--format", "text"], capsys)
+    assert got == code and expected in out.out
+    assert _POLICY_LINE in out.out
+    assert "marker layer is read" not in out.out and "applied" not in out.out
+
+
+def test_cli_help_states_the_configured_policy(capsys):
     with pytest.raises(SystemExit):
         main(["tap-distance", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "applied to every point of the subject" in help_text
+    assert "one limit for the geometry --subject selects" in help_text
+    assert "No marker layer overrides it automatically" in help_text
     assert "areaid.ld" in help_text
