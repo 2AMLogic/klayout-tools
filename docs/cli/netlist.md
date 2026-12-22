@@ -78,7 +78,10 @@ Directory export checks every delivered deck for unresolved symbols and
 unevaluated `expr(...)` before replacing any destination file. A child error
 identifies its filename and line. With `--allow-unevaluated-expr`, the
 warning for a child includes its basename in `file` and its bytes are
-preserved. Unresolved symbols still prevent publication.
+preserved. Unresolved symbols still prevent publication. xschem's stderr
+report of a missing symbol is read after those deck checks, so a deck with an
+`IS MISSING` marker is reported by name. A run with no marker in any deck
+fails on the stderr report and replaces nothing.
 
 With `--output FILE`, local generation still post-processes the top-level
 netlist. If xschem also writes split siblings, the `split_netlists_omitted`

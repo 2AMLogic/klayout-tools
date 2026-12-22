@@ -12,9 +12,10 @@ Two content gates then read the exported SPICE itself, because xschem writes
 a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_expr`
 (issue #3482; downgraded to a ``warnings`` entry by
 ``--allow-unevaluated-expr``, issue #4305) and
-:func:`_check_no_unresolved_symbol` (issue #3964), which also reads stderr
-when a custom format hides the SPICE marker. Each raises
-:class:`NetlistError` with a machine-readable ``code``.
+:func:`_check_no_unresolved_symbol` (issue #3964). A custom format can hide
+that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
+stderr for the run as a whole. Each raises :class:`NetlistError` with a
+machine-readable ``code``.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -25,6 +26,7 @@ import from ``.netlist`` existed only to dodge a cycle (issue #8678).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from .netlist_export import NetlistError
@@ -163,32 +165,74 @@ def _unevaluated_expr_warnings(
     ]
 
 
-def _check_no_unresolved_symbol(
-    data: bytes,
-    rcfile: str | None = None,
-    exported_pdk_env: dict[str, str] | None = None,
-    *,
-    stderr: str = "",
-) -> None:
-    """Fail on a SPICE missing-symbol marker or xschem's lookup diagnostic.
-
-    An instance-level format can replace the marker with a device card whose
-    pins are missing. In that case only stderr identifies the missing symbol.
-    """
-    for number, line in enumerate(data.split(b"\n"), start=1):
-        if _UNRESOLVED_SYMBOL_RE.search(line):
-            snippet = line.decode("utf-8", errors="replace").strip()
-            detail = f"at line {number}: {snippet!r}"
-            break
-    else:
-        missing = _SYMBOL_NOT_FOUND_RE.search(stderr)
-        if missing is None:
-            return
-        detail = f"reported by xschem: {missing.group(1)!r}"
-
-    raise NetlistError(
+def _unresolved_symbol_error(
+    detail: str, rcfile: str | None, exported_pdk_env: dict[str, str] | None
+) -> NetlistError:
+    return NetlistError(
         f"the netlist has an unresolved symbol {detail}. "
         "xschem could not netlist the instance correctly, so nothing was written. "
         f"{_pdk_env_note(rcfile, exported_pdk_env)}Fix the symbol path or library.",
         code=UNRESOLVED_SYMBOL_CODE,
     )
+
+
+def _check_no_unresolved_symbol(
+    data: bytes,
+    rcfile: str | None = None,
+    exported_pdk_env: dict[str, str] | None = None,
+) -> None:
+    """Fail on the missing-symbol marker in one SPICE deck (issue #3964).
+
+    The marker is a comment such as ``*  E1 -  no_such_device  IS MISSING !!!!``,
+    so unlike the expr gate this one reads comment lines.
+    """
+    for number, line in enumerate(data.split(b"\n"), start=1):
+        if _UNRESOLVED_SYMBOL_RE.search(line):
+            snippet = line.decode("utf-8", errors="replace").strip()
+            raise _unresolved_symbol_error(
+                f"at line {number}: {snippet!r}", rcfile, exported_pdk_env
+            )
+
+
+def _check_no_symbol_lookup_failure(
+    stderr: str,
+    rcfile: str | None = None,
+    exported_pdk_env: dict[str, str] | None = None,
+) -> None:
+    """Fail on xschem's stderr diagnostic for a symbol it could not load.
+
+    An instance-level format can replace the SPICE marker with a device card
+    whose pins are missing, so only stderr identifies the missing symbol. The
+    diagnostic describes the whole run and names no deck. Call this after
+    :func:`_check_no_unresolved_symbol` has read every deck being delivered,
+    so that a marked deck reports its own line.
+    """
+    missing = _SYMBOL_NOT_FOUND_RE.search(stderr)
+    if missing is not None:
+        raise _unresolved_symbol_error(
+            f"reported by xschem: {missing.group(1)!r}", rcfile, exported_pdk_env
+        )
+
+
+def content_gates(
+    version: str | None,
+    allow_unevaluated_expr: bool,
+    rcfile: str | None,
+    exported_pdk_env: dict[str, str] | None,
+    stderr: str,
+) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
+    """Return the gate for one delivered deck and the gate for the xschem run.
+
+    The deck gate returns that deck's ``warnings`` entries. Call the run gate
+    once the deck gate has read every deck being delivered.
+    """
+
+    def check_content(data: bytes) -> list[dict[str, Any]]:
+        warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
+        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+        return warnings
+
+    def check_run() -> None:
+        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env)
+
+    return check_content, check_run

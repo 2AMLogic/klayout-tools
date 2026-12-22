@@ -34,6 +34,13 @@ touch -t 200001010000 "$out_dir/stale.spice"
 exit 10
 """
 )
+MISSING_SYMBOL = "no_such_lib/no_such_device.sym"
+
+
+def _reporting_missing_symbol(stub: str) -> str:
+    """Add the stderr line xschem prints for a symbol it cannot load."""
+    line = f"echo 'l_s_d(): Symbol not found: {MISSING_SYMBOL}' >&2"
+    return stub.replace("exit 10", f"{line}\nexit 10")
 
 
 @pytest.fixture
@@ -254,6 +261,9 @@ def test_child_content_gate_preserves_destination(
 ):
     schematic, _ = inputs
     stub = SPLIT.replace("* child A", "clean first line\\n" + body)
+    if code == "unresolved_symbol":
+        # xschem reports the lookup on stderr as well; the marked deck still wins.
+        stub = _reporting_missing_symbol(stub)
     destination = tmp_path / "decks"
     destination.mkdir()
     (destination / "a.spice").write_bytes(b"previous")
@@ -274,6 +284,34 @@ def test_child_content_gate_preserves_destination(
     assert captured.out == ""
     assert error["code"] == code
     assert "a.spice" in error["message"] and "line 2" in error["message"]
+    assert {p.name: p.read_bytes() for p in destination.iterdir()} == {
+        "a.spice": b"previous"
+    }
+
+
+def test_symbol_diagnostic_without_marker_preserves_destination(
+    tmp_path, inputs, capsys
+):
+    schematic, _ = inputs
+    destination = tmp_path / "decks"
+    destination.mkdir()
+    (destination / "a.spice").write_bytes(b"previous")
+    args = [
+        "netlist",
+        schematic,
+        "--output-dir",
+        str(destination),
+        "--xschem-binary",
+        _write_stub(tmp_path, _reporting_missing_symbol(SPLIT)),
+        "--format",
+        "json",
+    ]
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    error = json.loads(captured.err)["error"]
+    assert captured.out == ""
+    assert error["code"] == "unresolved_symbol"
+    assert MISSING_SYMBOL in error["message"]
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == {
         "a.spice": b"previous"
     }
