@@ -1671,6 +1671,18 @@ starts at the netlist's own directory. The off-host stager, the
 resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
 request load the same files.
 
+The same holds when the engine runs a **copy** of the netlist: the
+include-expanded copy (a `$VAR`/`~` include in the body), the
+`supply_waveforms` copy and the gated copy all sit outside the netlist's
+directory. The copy's relative `.include` and `.lib` file references are made
+absolute. A file below it is referenced where it lies unless the move could
+change what it loads (its target is not simply beside it, or another searched
+directory holds the same name); such a file, and each file including it, is
+copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
+are followed too, as is a `$VAR` include in the netlist body. The stager reads
+no `$VAR`-named file and the gated copy none under `$PDK_ROOT`, so a relative
+include *inside* one is not checked against the netlist's directory there.
+
 **PDK-root includes resolve on the runner.** A `.include` in the
 netlist body that resolves under the forwarded `models.pdk_root` is **not**
 staged or rewritten: the PDK is baked into the runner image, so the same
@@ -4632,8 +4644,9 @@ finishes, so they can be committed as the raw record of a run:
 Where roots nest, the earlier row wins (so a model file under `$PDK_ROOT` is
 `$PDK_ROOT/<rel>`); a root is replaced only as a whole path prefix, and its
 symlink-resolved form is replaced too. The same substitution is applied to
-`netlist.expanded.cir` (the include-expanded netlist copy) and `.spiceinit`
-in the corner directory. Paths outside every root are left as written.
+`netlist.expanded.cir` (the include-expanded netlist copy),
+`netlist.supply_waveforms.cir`, the closure files copied beside either and
+`.spiceinit` in the corner directory. Paths outside every root are left as written.
 
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
 does not expand `$VAR` in include paths, so klt executes the real-path deck
@@ -11612,7 +11625,8 @@ a corner grid. A stock ngspice without the module still produces the
   **every** unit, see [Explicit unit list](#explicit-unit-list-cornersunits));
   no `alter` is emitted for it. The corner runs
   against a per-corner copy of the netlist (`netlist.supply_waveforms.cir`
-  in the corner directory; relative `.include` targets are made absolute) in
+  in the corner directory; it loads the files the netlist would, see "A nested
+  relative include follows ngspice's search order") in
   which the source's voltage levels are multiplied by `supply / peak`, where
   `peak` is the signed nominal level of largest magnitude: **the rail's peak equals the
   swept supply value** and every other level moves proportionally (a
@@ -12276,8 +12290,8 @@ hand-written netlist wrapper:
 randomised when it matches `include` (or `include` is empty) and does not match
 `exclude`. At least one list must be non-empty. The netlist you wrote is not
 modified; a gated copy runs. The copy is written to a scratch directory, so
-every relative `.include` of its closure is re-pointed at the file ngspice
-loads for it, by the search order under "A nested relative include follows
+its include closure is re-pointed where needed to keep loading what ngspice
+loads for your netlist, by the search order under "A nested relative include follows
 ngspice's search order" ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)):
 the gated run reads the same files as an ungated one. A relative target in
 the closure that resolves nowhere is refused before any corner runs.

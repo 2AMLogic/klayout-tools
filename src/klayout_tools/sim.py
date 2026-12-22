@@ -351,9 +351,6 @@ from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
 from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
 from .sim_netlist_includes import absolutize_closure as _absolutize_closure
-from .sim_netlist_includes import (
-    absolutize_relative_include as _absolutize_relative_include,
-)
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
@@ -4814,10 +4811,9 @@ def scale_supply_waveforms(
 ) -> tuple[str, dict[str, Any]]:
     """Write the corner's netlist copy with each ``point.supply_waveforms``
     source rescaled to its ``supply_v`` value (issue #2902); returns
-    ``(copy_path, disclosure)``. Relative ``.include`` targets that resolve
-    beside the original netlist are made absolute, as in
-    :func:`_expand_netlist_includes`. A corner with no waveform sources
-    passes the netlist through untouched with an empty disclosure."""
+    ``(copy_path, disclosure)``. The copy loads what the original netlist
+    would, as in :func:`_expand_netlist_includes`. A corner with no waveform
+    sources passes the netlist through untouched with an empty disclosure."""
     if not point.supply_waveforms:
         return run_netlist_path, {}
     with open(run_netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -4825,11 +4821,13 @@ def scale_supply_waveforms(
     scaled, disclosure = sim_supply_waveform.scale_netlist(
         text, point.supply_v, point.supply_waveforms, error_cls=SimError
     )
-    base = os.path.dirname(os.path.abspath(original_path))
-    final = [_absolutize_relative_include(line, base) for line in scaled.split("\n")]
-    out_path = os.path.join(corner_dir, "netlist.supply_waveforms.cir")
-    with open(out_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write("\n".join(final))
+    out_path = _absolutize_closure(
+        original_path,
+        scaled,
+        corner_dir,
+        top_name="netlist.supply_waveforms.cir",
+        strict=False,
+    )
     return out_path, disclosure
 
 
@@ -6097,16 +6095,6 @@ def _runner_work_dir(
     path = os.path.join(artifacts_dir, name)
     os.makedirs(path, exist_ok=True)
     return contextlib.nullcontext(path)
-
-
-def _tmp_work_dir() -> str:
-    return tempfile.mkdtemp(prefix="klt-sim-")
-
-
-def _cleanup_dir(path: str) -> None:
-    import shutil
-
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def _write_corner_deck(

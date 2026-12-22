@@ -17,27 +17,18 @@ the stager's own output materialised into a job directory.
 
 from __future__ import annotations
 
-import os
-import re
-import subprocess
-
 import pytest
 
-from helpers.sim_include_search_fixtures import _siblings, _stage, _tree
+from helpers.sim_include_search_fixtures import (
+    _loaded_closure,
+    _op_current,
+    _siblings,
+    _stage_deck,
+    _tree,
+)
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from klayout_tools import sim_netlist_includes as ni
-
-
-def _materialize(files, job_dir):
-    """The executing host's job directory after the upload."""
-    for item in files:
-        data = (
-            item.content.encode("utf-8")
-            if item.content is not None
-            else open(item.local_path, "rb").read()
-        )
-        (job_dir / item.staged_name).write_bytes(data)
 
 
 def _gated(body, exclude="xm1"):
@@ -52,59 +43,12 @@ def _gated(body, exclude="xm1"):
     )[0]
 
 
-def _loaded_closure(deck: str) -> list[str]:
-    """Every file ngspice loads for ``deck``, in read order, as the circuit
-    it carries (directive lines dropped: a relocated or staged copy carries
-    other spellings of them). The rule is the engine's, written out again
-    here: a directory joins the search list when a file in it is read, an
-    include is read as its directive is met, and the working directory and
-    the klt-owned corner deck's directory hold no netlist file."""
-    loaded: list[str] = []
-    read: list[str] = []
-
-    def walk(path: str) -> None:
-        text = open(path, encoding="utf-8", errors="surrogateescape").read()
-        directory = os.path.dirname(os.path.abspath(path))
-        if directory not in read:
-            read.append(directory)
-        loaded.append(
-            "".join(
-                line + "\n"
-                for line in text.split("\n")
-                if not re.match(r"^\s*\.inc(?:lude)?\s", line, re.IGNORECASE)
-            )
-        )
-        for line in text.split("\n"):
-            match = re.match(r"^\s*\.inc(?:lude)?\s+(\S+)", line, re.IGNORECASE)
-            if match is None:
-                continue
-            target = match.group(1).strip("\"'")
-            if os.path.isabs(target):
-                hit = target
-            else:
-                hit = next(
-                    os.path.join(d, target)
-                    for d in read
-                    if os.path.isfile(os.path.join(d, target))
-                )
-            walk(os.path.abspath(hit))
-
-    walk(deck)
-    return loaded
-
-
-def _staged_deck(netlist, job_dir):
-    job_dir.mkdir()
-    _materialize(_stage(netlist).files, job_dir)
-    return str(job_dir / "netlist.cir")
-
-
 def test_ungated_gated_and_staged_decks_load_the_same_files(tmp_path):
     body = _tree(tmp_path)
 
     ungated = _loaded_closure(str(body))
     gated = _loaded_closure(_gated(body))
-    staged = _loaded_closure(_staged_deck(body, tmp_path / "job"))
+    staged = _loaded_closure(_stage_deck(body, tmp_path / "job"))
 
     assert gated[1:] == staged[1:] == ungated[1:]
     assert any("RVAL=1k" in text for text in ungated[1:])
@@ -127,7 +71,7 @@ def test_ungated_gated_and_staged_decks_agree_on_an_earlier_siblings_directory(
 
     closures = [
         _loaded_closure(deck)
-        for deck in (str(netlist), relocated, _staged_deck(netlist, tmp_path / "job"))
+        for deck in (str(netlist), relocated, _stage_deck(netlist, tmp_path / "job"))
     ]
 
     assert closures[0][1:] == closures[1][1:] == closures[2][1:]
@@ -146,29 +90,6 @@ def test_gated_copy_is_refused_when_the_closure_cannot_be_loaded(tmp_path):
     assert "'vanished.cir'" in message and "sub/frag.cir" in message
 
 
-def _op_current(deck: str, corner_dir, seed: int, source: str = "vd") -> float:
-    """``i(<source>)`` of one sample: the engine's own deck for the corner,
-    run as ``klt sim`` runs it (``cwd=corner_dir``, the deck in
-    ``corner_dir``)."""
-    corner_dir.mkdir(parents=True, exist_ok=True)
-    (corner_dir / "corner.cir").write_text(
-        f"* corner\n.options seed={seed}\n.include {deck}\n.op\n"
-        f".print op i({source})\n.end\n"
-    )
-    result = subprocess.run(
-        ["ngspice", "-b", "corner.cir", "-o", "out.txt"],
-        cwd=corner_dir,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    output = (corner_dir / "out.txt").read_text()
-    assert result.returncode == 0, output
-    match = re.search(rf"{source}#branch\s+([-+0-9.eE]+)", output)
-    assert match is not None, output
-    return float(match.group(1))
-
-
 @requires_ngspice(min_major=46)
 @pytest.mark.parametrize("seed", [1, 2])
 def test_ungated_gated_and_staged_runs_measure_the_same_sample(tmp_path, seed):
@@ -179,7 +100,7 @@ def test_ungated_gated_and_staged_runs_measure_the_same_sample(tmp_path, seed):
     decks = {
         "ungated": str(body),
         "gated": _gated(body),
-        "staged": _staged_deck(body, tmp_path / "job"),
+        "staged": _stage_deck(body, tmp_path / "job"),
     }
 
     currents = {
@@ -220,7 +141,7 @@ def test_the_engine_searches_an_earlier_siblings_directory_first(tmp_path):
     decks = {
         "ungated": str(first),
         "gated": _gated(first, exclude="xr1"),
-        "staged": _staged_deck(first, tmp_path / "job"),
+        "staged": _stage_deck(first, tmp_path / "job"),
     }
     currents = {
         name: _op_current(deck, tmp_path / f"corner-{name}", 1, source="v1")

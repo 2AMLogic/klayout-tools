@@ -6,18 +6,25 @@ shared by the off-host stager (:mod:`klayout_tools.sim_staging`) and by
 :func:`absolutize_closure`, so a local, a gated and a staged run of one
 request load the same files. The rest of the module is the executing
 corner's own netlist-body work: ``$VAR``/``~`` expansion (issue #2926) and
-the ``.include`` re-pointing a deck copy written elsewhere needs.
+the re-pointing a deck copy written elsewhere needs.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
 _NETLIST_INCLUDE_RE = re.compile(
     r"^(?P<lead>\s*\.inc(?:lude)?\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>.*)$",
+    re.IGNORECASE,
+)
+
+# `.lib <file> <section>`; the one-token `.lib <section>` opens a section.
+_NETLIST_LIB_RE = re.compile(
+    r"^(?P<lead>\s*\.lib\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>\s+[^\s$;].*)$",
     re.IGNORECASE,
 )
 
@@ -127,37 +134,10 @@ def _expand_include_line(
     )
 
 
-def absolutize_relative_include(line: str, base: str) -> str:
-    """Rewrite a relative ``.include`` target that resolves beside the
-    original netlist (``base``) to its absolute path."""
-    match = _NETLIST_INCLUDE_RE.match(line)
-    if match is None:
-        return line
-    quote, target = _split_include_target(match)
-    if not target or os.path.isabs(target):
-        return line
-    candidate = os.path.join(base, target)
-    if not os.path.isfile(candidate):
-        return line
-    q = quote or ('"' if any(c.isspace() for c in candidate) else "")
-    return f"{match.group('lead')}{q}{candidate}{q}{match.group('tail')}"
-
-
 class IncludeRelocationError(ValueError):
     """A relative ``.include``/``.inc`` in a netlist's closure resolves to no
     file in any directory ngspice searches, so a rewritten copy of the
     netlist cannot keep the original's meaning from another directory."""
-
-
-def _relocatable_target(match: re.Match[str]) -> tuple[str, str] | None:
-    """``(quote, target)`` when the directive names a plain relative path;
-    ``None`` for an absolute path, a ``$VAR``/``~`` target the executing
-    corner expands itself (:func:`expand_netlist_includes`), or none at
-    all."""
-    quote, target = _split_include_target(match)
-    if not target or "$" in target or target.startswith("~") or os.path.isabs(target):
-        return None
-    return quote, target
 
 
 def _quote(path: str, quote: str) -> str:
@@ -173,74 +153,202 @@ def _read(path: str) -> str:
         return handle.read().decode("utf-8", errors="surrogateescape")
 
 
+@dataclass
+class _Reference:
+    """One directive naming a file: its line, spelling and resolved file."""
+
+    index: int
+    match: re.Match[str]
+    quote: str
+    target: str
+    hit: str
+    lib: bool = False
+
+    @property
+    def relative(self) -> bool:
+        return not (self.target.startswith("~") or os.path.isabs(self.target))
+
+
+@dataclass
+class _Source:
+    """One file of a closure, as read."""
+
+    path: str
+    lines: list[str]
+    refs: list[_Reference]
+
+
+class _ClosureWalk:
+    """A closure read in the engine's order: ``sources`` by real path, the top
+    netlist first. ``.lib`` files are resolved but not read: the engine
+    searches their directories only after the deck."""
+
+    def __init__(self, netlist_path: str) -> None:
+        self.netlist_path = netlist_path
+        self.search = IncludeSearchPath()
+        self.sources: dict[str, _Source] = {}
+        self._libs: list[tuple[_Source, int, re.Match[str]]] = []
+
+    def read(self, path: str, text: str, *, strict: bool) -> None:
+        """Read ``text`` as the file ``path`` and follow its includes."""
+        self.search.visit(path)
+        source = _Source(path, text.split("\n"), [])
+        self.sources[os.path.realpath(path)] = source
+        for index, line in enumerate(source.lines):
+            include = _NETLIST_INCLUDE_RE.match(line)
+            if include is not None:
+                self._follow(source, index, include, strict=strict)
+                continue
+            lib = _NETLIST_LIB_RE.match(line)
+            if lib is not None:
+                self._libs.append((source, index, lib))
+
+    def resolve_libs(self) -> None:
+        """Resolve the ``.lib`` references, once every include has been read."""
+        for source, index, match in self._libs:
+            ref = self._reference(source, index, match)
+            if ref is not None and os.path.isfile(ref.hit):
+                ref.lib = True
+                source.refs.append(ref)
+
+    def _reference(
+        self, source: _Source, index: int, match: re.Match[str]
+    ) -> _Reference | None:
+        """The file the directive names, or ``None`` when it is not klt's to
+        resolve."""
+        quote, target = _split_include_target(match)
+        # The executing corner expands the netlist body's own `$VAR` targets;
+        # ngspice expands none below it. A run may pin PDK_ROOT, so that tree
+        # is not guessed at here.
+        if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
+            target = os.path.expandvars(target)
+        if not target or "$" in target:
+            return None
+        hit = self.search.resolve(target, source.path)
+        return _Reference(index, match, quote, target, hit)
+
+    def _follow(
+        self, source: _Source, index: int, match: re.Match[str], *, strict: bool
+    ) -> None:
+        ref = self._reference(source, index, match)
+        if ref is None:
+            return
+        # Never newly refuse a netlist over what an absolute include holds.
+        strict = strict and ref.relative
+        if not os.path.isfile(ref.hit):
+            if strict:
+                raise IncludeRelocationError(
+                    f"netlist '{source.path}' line {index + 1}: .include target "
+                    f"{ref.target!r} does not resolve to a readable file in any "
+                    "directory ngspice searches (" + ", ".join(self.search.dirs) + ")"
+                )
+            return
+        source.refs.append(ref)
+        if os.path.realpath(ref.hit) in self.sources:
+            return
+        try:
+            text = _read(ref.hit)
+        except OSError:
+            if strict:
+                raise
+            return
+        self.read(ref.hit, text, strict=strict)
+
+
+def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
+    """Whether ``ref`` could name another file once the netlist has moved: only
+    a target found beside its carrier, and in no other searched directory,
+    resolves the same from any deck."""
+    if not ref.relative:
+        return False
+    own = os.path.abspath(os.path.join(os.path.dirname(source.path), ref.target))
+    if ref.hit != own:
+        return True
+    others = (os.path.join(directory, ref.target) for directory in dirs)
+    return any(
+        os.path.isfile(other) and not os.path.samefile(other, own) for other in others
+    )
+
+
+def _files_to_copy(sources: dict[str, _Source], dirs: list[str]) -> set[str]:
+    """Keys of the files that cannot be read where they lie: one with a
+    reference that :func:`_moves`, or one that includes such a file."""
+    copied = {
+        key
+        for key, source in sources.items()
+        if any(_moves(source, ref, dirs) for ref in source.refs)
+    }
+    while True:
+        parents = {
+            key
+            for key, source in sources.items()
+            if key not in copied
+            and any(
+                not ref.lib and os.path.realpath(ref.hit) in copied
+                for ref in source.refs
+            )
+        }
+        if not parents:
+            return copied
+        copied |= parents
+
+
 def absolutize_closure(
-    netlist_path: str, top_text: str, dest_dir: str, *, top_name: str
+    netlist_path: str,
+    top_text: str,
+    dest_dir: str,
+    *,
+    top_name: str,
+    strict: bool = True,
 ) -> str:
     """Write ``top_text`` -- a rewrite of the netlist at ``netlist_path``
     that will run from ``dest_dir`` instead of its own directory -- to
-    ``dest_dir/top_name`` with every relative ``.include``/``.inc`` of its
-    closure, at every nesting level, replaced by the absolute path of the
-    file ngspice loads for it (:class:`IncludeSearchPath`, walked in the
-    engine's read order). The per-instance mismatch gated copy is the
-    caller (issue #10229).
+    ``dest_dir/top_name`` so that it loads the files ngspice loads for the
+    netlist where it lies (:class:`IncludeSearchPath`, walked in the engine's
+    read order, absolute and ``~`` includes too). Every deck copy of a netlist
+    goes through here (issue #10229): the executing corner's and the
+    per-instance mismatch gated one.
 
-    A closure file that itself carries such a directive is written beside
-    the top as a rewritten copy and referenced by that copy; every other
-    file is referenced where it lies, and the user's files are never
-    written. Absolute, ``$VAR`` and ``~`` targets stay as written. Returns
-    ``dest_dir/top_name``. Raises :class:`IncludeRelocationError` for a
-    relative target that resolves nowhere (a deck ngspice cannot load
-    either) and ``OSError`` for a file that cannot be read or written."""
+    The top's relative ``.include``/``.inc``/``.lib`` file references become
+    absolute. A file below it is referenced where it lies unless the move
+    could change what it loads, in which case it is written beside the top as
+    a rewritten copy, ``<top stem>.<n>_<name>``. The user's files are never
+    written. A ``$VAR`` target stays as written unless the file it names has
+    to be copied; one below the netlist body, or through ``$PDK_ROOT``, is not
+    read.
+
+    A relative target that resolves nowhere raises
+    :class:`IncludeRelocationError` when ``strict`` (and an unreadable file
+    ``OSError``); otherwise the line is left for the engine to report.
+    Returns ``dest_dir/top_name``."""
     netlist_path = os.path.abspath(netlist_path)
+    top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
-    referenced: dict[str, str] = {os.path.realpath(netlist_path): top_path}
-    search = IncludeSearchPath()
-    copies = 0
+    walk = _ClosureWalk(netlist_path)
+    walk.read(netlist_path, top_text, strict=strict)
+    walk.resolve_libs()
+    sources = walk.sources
+    copied = _files_to_copy(sources, walk.search.dirs) - {top_key}
 
-    def rewrite(text: str, path: str) -> str | None:
-        nonlocal copies
-        search.visit(path)
-        out: list[str] = []
-        changed = False
-        for number, line in enumerate(text.split("\n"), start=1):
-            match = _NETLIST_INCLUDE_RE.match(line)
-            relocatable = None if match is None else _relocatable_target(match)
-            if match is None or relocatable is None:
-                out.append(line)
+    stem = os.path.splitext(top_name)[0]
+    placed = {top_key: top_path}
+    for number, key in enumerate((k for k in sources if k in copied), start=1):
+        name = f"{stem}.{number}_{os.path.basename(sources[key].path)}"
+        placed[key] = os.path.join(dest_dir, name)
+
+    for key, destination in placed.items():
+        source = sources[key]
+        lines = list(source.lines)
+        for ref in source.refs:
+            moved = None if ref.lib else placed.get(os.path.realpath(ref.hit))
+            if moved is None and not ref.relative:
                 continue
-            quote, target = relocatable
-            hit = search.resolve(target, path)
-            if not os.path.isfile(hit):
-                raise IncludeRelocationError(
-                    f"netlist '{path}' line {number}: .include target "
-                    f"{target!r} does not resolve to a readable file in any "
-                    "directory ngspice searches (" + ", ".join(search.dirs) + ")"
-                )
-            key = os.path.realpath(hit)
-            if key not in referenced:
-                # Reserve before recursing: a cycle then points back at the
-                # original, which reads exactly as the uncopied deck does.
-                referenced[key] = hit
-                inner = rewrite(_read(hit), hit)
-                if inner is not None:
-                    copies += 1
-                    copy_path = os.path.join(
-                        dest_dir, f"{copies}_{os.path.basename(hit)}"
-                    )
-                    with open(copy_path, "wb") as handle:
-                        handle.write(inner.encode("utf-8", errors="surrogateescape"))
-                    referenced[key] = copy_path
-            out.append(
-                f"{match.group('lead')}{_quote(referenced[key], quote)}"
-                f"{match.group('tail')}"
+            lines[ref.index] = (
+                f"{ref.match.group('lead')}{_quote(moved or ref.hit, ref.quote)}"
+                f"{ref.match.group('tail')}"
             )
-            changed = True
-        return "\n".join(out) if changed else None
-
-    rewritten = rewrite(top_text, netlist_path)
-    with open(top_path, "wb") as handle:
-        text = top_text if rewritten is None else rewritten
-        handle.write(text.encode("utf-8", errors="surrogateescape"))
+        with open(destination, "wb") as handle:
+            handle.write("\n".join(lines).encode("utf-8", errors="surrogateescape"))
     return top_path
 
 
@@ -257,10 +365,10 @@ def expand_netlist_includes(
     ``sim_staging`` (an unset variable stays as ``$``). Returns
     ``(netlist_path_to_include, diagnostics)``: the original path unchanged
     when no include needs expanding; otherwise a rewritten copy under
-    ``corner_dir`` (relative targets that resolve beside the original
-    netlist are made absolute so the copy keeps their meaning). A target
-    whose variable is unset is left as written and yields a
-    ``missing_include`` diagnostic naming the file, line and variable.
+    ``corner_dir`` that loads what the original would
+    (:func:`absolutize_closure`). A target whose variable is unset is left as
+    written and yields a ``missing_include`` diagnostic naming the file, line
+    and variable.
     """
     try:
         with open(netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -285,10 +393,11 @@ def expand_netlist_includes(
         changed = True
     if not changed:
         return netlist_path, diagnostics
-    # Keep other relative includes meaning what they meant beside the original.
-    base = os.path.dirname(os.path.abspath(netlist_path))
-    final = [absolutize_relative_include(line, base) for line in out]
-    rewritten = os.path.join(corner_dir, "netlist.expanded.cir")
-    with open(rewritten, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write("\n".join(final))
+    rewritten = absolutize_closure(
+        netlist_path,
+        "\n".join(out),
+        corner_dir,
+        top_name="netlist.expanded.cir",
+        strict=False,
+    )
     return rewritten, diagnostics

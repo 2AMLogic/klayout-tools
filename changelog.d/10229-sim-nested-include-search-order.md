@@ -10,8 +10,12 @@
   and a gated run simulated a different circuit than the same request without
   a selection -- or failed on every sample when the target existed only beside
   the netlist. All three now share the one search and walk the closure in the
-  engine's read order: the gated copy re-points every relative include of its
-  closure at the file ngspice loads, and a gated request whose closure has a
+  engine's read order: the gated copy loads the files ngspice loads for the
+  netlist where it lies, and a gated request whose closure has a
   relative target that resolves nowhere is refused before any corner runs.
   `sim_mismatch_closure.flatten` (open #10215) is not on main yet and picks
   the rule up when it lands.
+  The corner's own netlist copies (a `$VAR`/`~` include in the body, or
+  `supply_waveforms`) keep the netlist's directory in that search too: a
+  closure file is copied beside the deck only when reading it from where it
+  lies would load something else.

@@ -11460,7 +11460,7 @@ def test_run_corner_cwd_is_the_keep_artifacts_corner_dir(tmp_path, monkeypatch):
 def test_run_corner_cwd_is_a_scratch_dir_when_not_keeping_artifacts(
     tmp_path, monkeypatch
 ):
-    """`keep_artifacts=False` corners run from a `_tmp_work_dir()` scratch
+    """`keep_artifacts=False` corners run from a temporary scratch
     directory, not `artifacts_dir` -- the `cwd=` fix must anchor to *that*
     directory too, not just the `keep_artifacts=True` branch (see the
     issue's own implementation guidance)."""
