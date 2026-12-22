@@ -550,14 +550,24 @@ written to every block.
       digital partition in place: the analog partition's spec suite re-run
       on parasitics extracted with the routed digital partition placed,
       while the digital logic switches. A `klt pex` of the analog cell alone
-      does not make that claim. Until a tool can, a block manifest records
-      the shortfall as a declared gap beside its `klt pex` citation (a
-      `spec_rows."7"` row in the gap forms item 5 uses), and `klt signoff`
-      keeps item 7 `unmet` / `partial_coverage`, naming both the cited
-      report and the gap. The declaration **records** the missing claim and
-      never satisfies it (#9559; see
-      [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a declared gap
-      records the claim it cannot make" section).
+      does not make that claim. `klt pex --digital-in-place` (#10244) does:
+      one enclosing top holding both blocks, a testbench that switches the
+      digital inputs, and a report whose `digital_in_place` block states the
+      placement, the stimulus and which boundary paths the model covered
+      (neither a shared supply or ground path between the blocks nor the
+      substrate is modelled) — a declaration with a static check on the
+      source cards, not a measurement that the logic toggled.
+      `klt signoff` quotes that block on an analog item-7 citation and,
+      under the entry's `require_digital_in_place`, grades the coupled
+      report `met` and an analog-only one `unmet` /
+      `digital_not_in_place`. A block whose stream does not yet have the
+      digital neighbour placed records the shortfall as a declared gap
+      beside its `klt pex` citation (a `spec_rows."7"` row in the gap forms
+      item 5 uses), and `klt signoff` keeps item 7 `unmet` /
+      `partial_coverage`, naming both the cited report and the gap. The
+      declaration **records** the missing claim and never satisfies it
+      (#9559; see [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a
+      declared gap records the claim it cannot make" section).
 8. **Characterization report** — one aggregated, current artifact
    summarizing per-spec-row performance across conditions, with the
    evidence record each verdict rests on (#309 tracks the aggregation

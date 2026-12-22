@@ -4126,6 +4126,17 @@ changes name, type or meaning — `reference_netlist` and
 `testbenches[].schematic_netlist*` still name the caller's own DUT — so
 **no `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
 
+### `klt pex --digital-in-place` (issue #10244)
+
+`klt pex` adds the always-present `digital_in_place` field: `null` unless
+`--digital-in-place CELL` with `--digital-switch-source NAME` is given;
+otherwise `{top, cell, instance_count, stimulus, boundary_paths}`. A declared
+run also adds `extraction.top`. Passing runs carry `stimulus.legs`.
+Failed or incomplete runs use `stimulus.planned_legs` to identify the
+requested legs, including any skipped in preflight. `klt signoff` quotes the block as
+`citation.digital_in_place` on a `pex` citation. All are additive, so **no
+`schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,

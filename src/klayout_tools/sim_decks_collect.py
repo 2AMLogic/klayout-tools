@@ -69,6 +69,7 @@ from . import (
     sim_decks_resume,
 )
 from .sim_batch_capacity import CapacityWaitObserved
+from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -408,7 +409,9 @@ def collect(
     the job ended; ``None`` (a job this client only collected) omits the
     key, as it does for a corner job. The worker's launch configuration
     (issue #9908) reaches ``environment.remote.worker_environment`` from the
-    collected report."""
+    collected report. A job selected for on-demand capacity that its status
+    observed on Spot is reported once collected (issue #10282). For a split
+    run, the merge compares the capacity of each slice."""
     units = worker_request[sim_decks.DECKS_FIELD]
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
@@ -462,4 +465,6 @@ def collect(
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+    if shard_map is None:
+        _annotate_capacity(report)
     return report
