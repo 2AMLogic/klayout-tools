@@ -192,17 +192,19 @@ def _assert_mask_grid(gds, layer, *, merged_count=None):
 
 
 @pytest.mark.parametrize(
-    ("flavor", "spacing", "num", "rows", "length"),
+    ("flavor", "spacing", "num", "rows", "length", "width"),
     [
-        *((f, 0.405, 1, 1, 80) for f in ("1k", "2k", "3k")),
-        *((f, 0.445, 4, 1, 80) for f in ("1k", "2k", "3k")),
-        ("1k", 0.395, 16, 2, 80),
-        ("1k", 0.805, 1, 1, 20),
-        ("generic", 0.605, 4, 2, 20),
+        *((f, 0.405, 1, 1, 80, 1) for f in ("1k", "2k", "3k")),
+        *((f, 0.445, 4, 1, 80, 1) for f in ("1k", "2k", "3k")),
+        ("1k", 0.395, 16, 2, 80, 1),
+        ("1k", 0.805, 1, 1, 20, 1),
+        ("generic", 0.605, 4, 2, 20, 1),
+        # Odd grid-step dimensions expose a 5 nm gap in Pplus with nearest rounding.
+        ("generic", 0.605, 4, 1, 20.005, 1.005),
     ],
 )
 def test_gf180_masks_on_grid_across_column_gap(
-    tmp_path, both_pdk_root, flavor, spacing, num, rows, length
+    tmp_path, both_pdk_root, flavor, spacing, num, rows, length, width
 ):
     from klayout_tools.drc import run_drc
 
@@ -216,7 +218,7 @@ def test_gf180_masks_on_grid_across_column_gap(
                 "spacing_um": spacing,
                 "num": num,
                 "rows": rows,
-                "width_um": 1,
+                "width_um": width,
                 "length_um": length,
                 "dummy": 0,
             },
