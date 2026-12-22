@@ -15,6 +15,17 @@ owns the unencodable characters in the values a renderer prints under
 ``surrogateescape`` and nothing else. Any other handler -- including one a
 caller registered, which would run an extra time here and show it -- is left
 for ``print`` to apply, once.
+
+:func:`escaped` answers a different question: not what the stream can hold,
+but what a terminal should be given (issue #10302). ``klt signoff --attest -o
+ENVELOPE --skip-local-only`` prints strings carried from ``ENVELOPE`` -- a
+committed file, so one a contributor's PR can shape -- and written raw, an
+ESC in a carried ``error`` drives the terminal and a CR in a carried output
+tail forges an output row. So each control character in such a value is shown
+as the escape ``repr`` gives it, before ``print`` and whatever the stream's
+handler is; the renderer is ``klt signoff --attest``'s generate-mode text
+report. #10263 / PR #10287 propose this same helper for the ``--check`` text
+paths.
 """
 
 from __future__ import annotations
@@ -25,6 +36,12 @@ from typing import cast
 
 #: The one handler this module fits a value for; see the module docstring.
 _FITTED_HANDLER = "surrogateescape"
+
+#: Every Unicode ``Cc`` character -- C0, DEL, then C1 -- as the escape ``repr``
+#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issue #10302).
+_CONTROL_ESCAPES: dict[int, str] = {
+    code: repr(chr(code))[1:-1] for code in (*range(0x20), 0x7F, *range(0x80, 0xA0))
+}
 
 
 def encodable_on_stdout(text: str) -> str:
@@ -69,3 +86,25 @@ def encodable_on_stdout(text: str) -> str:
             parts.append(rest)
             break
     return "".join(parts)
+
+
+def escaped(value: object) -> str:
+    """``value`` as ``str`` shows it, each control character as a visible
+    escape (issue #10302).
+
+    Exactly the C0, DEL and C1 characters (Unicode ``Cc``) are replaced, by
+    the escape ``repr`` gives them: a carried ``error`` holding an ANSI
+    sequence shows ``gone \\x1b[31m``, a carried output tail's CR shows
+    ``\\r`` on the row it was printed on. Every other character is left as it
+    is, printable non-ASCII included, so ``café.gds`` stays ``café.gds``. The
+    escapes are ASCII, so they pass a strict legacy stdout and any handler
+    unchanged, and they compose with :func:`encodable_on_stdout`, which is
+    about what the stream can encode rather than what a terminal should be
+    given.
+
+    A renderer fits each carried value's row on its own, as here, never the
+    line it prints: the line breaks ``klt`` itself writes stay line breaks.
+    A value printed through ``repr()`` needs no fitting -- ``repr`` escapes a
+    control character itself, and would only show this escape's backslash
+    doubled."""
+    return str(value).translate(_CONTROL_ESCAPES)

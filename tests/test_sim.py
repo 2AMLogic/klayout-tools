@@ -10735,6 +10735,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
+_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields,)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -10948,7 +10949,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     assert {"batch_job_failed", "batch_job_timeout", "batch_poll_timeout"} <= emittable
 
     assert emittable - sim._GRADING_MARKER_CODES <= sim.DIAGNOSTIC_CODES
-    # Codes emitted during or after grading are outside the selectable vocabulary.
     assert sim._GRADING_MARKER_CODES <= emittable
     assert not (sim._GRADING_MARKER_CODES & sim.DIAGNOSTIC_CODES)
 
