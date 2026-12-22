@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -140,20 +141,39 @@ def test_clean_first_stale_second_is_disclosed(tmp_path, capsys):
     )
 
 
-def test_stale_first_is_disclosed_by_both_lines(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("filename", "display_name"),
+    [
+        ("primary.json", "primary.json"),
+        pytest.param(
+            "café\nrun.json",
+            r"café\nrun.json",
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Windows forbids LF in filenames"
+            ),
+        ),
+    ],
+)
+def test_stale_first_is_disclosed_by_both_lines(
+    tmp_path, capsys, filename, display_name
+):
     """Order no longer matters: the stale primary keeps its own CHANGED
     ``input:`` line and is also counted as a member -- repeated on purpose,
     so the member lines alone give the full count in any order."""
-    a, b = _sim_member(tmp_path, "sim_a"), _sim_member(tmp_path, "sim_b")
+    a = _sim_member(tmp_path, "sim_a").rename(tmp_path / filename)
+    b = _sim_member(tmp_path, "sim_b")
     _edit_include(tmp_path, "sim_a")
     evidence = [str(a), str(b)]
 
-    graded = _item5(tmp_path, evidence, capsys)["citations_graded"]
-    assert [g["input_verified"] for g in graded] == [False, True]
+    item = _item5(tmp_path, evidence, capsys)
+    assert item["citation"]["file"] == str(a)
+    assert [g["input_verified"] for g in item["citations_graded"]] == [False, True]
 
     out, _ = _signoff(tmp_path, evidence, "text", capsys)
     block = _item5_text(out)
-    assert [line for line in block if MEMBER_LINE in line] == [_flag(1, 2, a)]
+    label = tmp_path / display_name
+    assert [line for line in block if MEMBER_LINE in line] == [_flag(1, 2, label)]
+    assert any(line.startswith(f"        cite: {label} (kind=sim,") for line in block)
     assert any(
         line.startswith("        input: CHANGED") and "sim_a_sub.spice" in line
         for line in block
