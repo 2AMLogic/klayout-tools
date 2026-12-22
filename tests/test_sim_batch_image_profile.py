@@ -112,16 +112,36 @@ PROFILE_CEILINGS = [
     ("simlong", 7200, "BATCH_SIMLONG_MAX_JOB_SECONDS"),
 ]
 
+#: The two sources a caller can state a budget in, and how an error names each.
+BUDGET_SOURCES = {
+    "request": "request.batch.max_job_seconds",
+    "env": f"${sb.MAX_JOB_SECONDS_ENV}",
+}
+
+
+#: Fleet-key values that state no usable limit: nothing is compared with them.
+UNUSABLE = ("abc", "0", "-5", "inf")
+
+
+def set_budget(source, value, batch, monkeypatch):
+    if source == "request":
+        batch["max_job_seconds"] = value
+    else:
+        monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, str(value))
+
 
 def test_profile_ceiling_is_required_even_with_override(
     request_on_fleet, tmp_path, monkeypatch
 ):
     batch = request_on_fleet["batch"]
     batch["image_profile"] = "simlong"
-    # The environment fallback keeps its override behaviour (issue #10328).
+    # The environment fallback is held to the profile's limit (issue #10357).
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7400")
+    with pytest.raises(sim.SimError, match=r"\$KLT_BATCH_MAX_JOB_SECONDS 7400s"):
+        resolve(request_on_fleet)
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7100")
     config = resolve(request_on_fleet)
-    assert (config.max_job_seconds, config.max_job_seconds_source) == (7400, "env")
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (7100, "env")
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV)
     batch["max_job_seconds"] = 7000
     config = resolve(request_on_fleet)
@@ -133,19 +153,21 @@ def test_profile_ceiling_is_required_even_with_override(
         sb.dry_run_runner_check(request_on_fleet, corner_count=1, timeout_s=4000)
 
 
+@pytest.mark.parametrize("source", BUDGET_SOURCES)
 @pytest.mark.parametrize(("profile", "ceiling", "fleet_key"), PROFILE_CEILINGS)
 @pytest.mark.parametrize("check", ["warn", "enforce", "split"])
-def test_request_above_the_profile_ceiling_is_refused_before_upload(
-    tmp_path, request_on_fleet, monkeypatch, profile, ceiling, fleet_key, check
+def test_budget_above_the_profile_ceiling_is_refused_before_upload(
+    tmp_path, request_on_fleet, monkeypatch, profile, ceiling, fleet_key, check, source
 ):
     batch = request_on_fleet["batch"]
     batch.update(image_profile=profile, job_ceiling_check=check)
-    batch["max_job_seconds"] = ceiling + 300
+    set_budget(source, ceiling + 300, batch, monkeypatch)
     with pytest.raises(sim.SimError) as exc:
         resolve(request_on_fleet)
     assert exc.value.code == "batch_image_profile_invalid"
     message = str(exc.value)
-    for part in (f"{ceiling + 300:g}s", repr(profile), f"{ceiling:g}s", fleet_key):
+    assert message.startswith(f"{BUDGET_SOURCES[source]} {ceiling + 300:g}s is above")
+    for part in (repr(profile), f"{ceiling:g}s", fleet_key):
         assert part in message
 
     calls = []
@@ -191,27 +213,58 @@ def test_ceiling_error_preserves_fractional_seconds(request_on_fleet, tmp_path):
     assert "use at most 7200.000000000001s" in message
 
 
+@pytest.mark.parametrize("source", BUDGET_SOURCES)
 @pytest.mark.parametrize(("profile", "ceiling"), [row[:2] for row in PROFILE_CEILINGS])
 @pytest.mark.parametrize("below_by", [0, 600], ids=["equal", "lower"])
-def test_request_at_or_below_the_profile_ceiling_is_the_pre_submit_budget(
-    request_on_fleet, profile, ceiling, below_by
+def test_budget_at_or_below_the_profile_ceiling_is_the_pre_submit_budget(
+    request_on_fleet, monkeypatch, profile, ceiling, below_by, source
 ):
     value = ceiling - below_by
-    request_on_fleet["batch"].update(
-        image_profile=profile, max_job_seconds=value, job_ceiling_check="enforce"
-    )
+    batch = request_on_fleet["batch"]
+    batch.update(image_profile=profile, job_ceiling_check="enforce")
+    set_budget(source, value, batch, monkeypatch)
     config = resolve(request_on_fleet)
-    assert (config.max_job_seconds, config.max_job_seconds_source) == (value, "request")
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (value, source)
     assert json.loads(uploaded_job(config))["cmd"] == "true"
     bound, _ = plan_batch_job(config, unit_count=1, timeout_s=value - 120)
     assert (
         bound["max_job_seconds"],
         bound["max_job_seconds_source"],
         bound["exceeds_ceiling"],
-    ) == (value, "request", False)
+    ) == (value, source, False)
     with pytest.raises(sim.SimError) as exc:
         plan_batch_job(config, unit_count=1, timeout_s=value - 119)
     assert exc.value.code == "batch_job_ceiling_exceeded"
+
+
+def test_valid_request_wins_over_an_environment_budget_above_the_ceiling(
+    request_on_fleet, monkeypatch
+):
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7400")
+    request_on_fleet["batch"].update(image_profile="simlong", max_job_seconds=7000)
+    config = resolve(request_on_fleet)
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (7000, "request")
+
+
+@pytest.mark.parametrize("source", BUDGET_SOURCES)
+@pytest.mark.parametrize(
+    ("profile", "fleet_env"),
+    [
+        *(("simlong", f"BATCH_SIMLONG_MAX_JOB_SECONDS={bad}\n") for bad in UNUSABLE),
+        *(("sim", f"BATCH_MAX_JOB_SECONDS={bad}\n") for bad in UNUSABLE),
+        ("sim", "BATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"),
+    ],
+    ids=[*(f"simlong-{bad}" for bad in UNUSABLE), *UNUSABLE, "sim-absent"],
+)
+def test_budget_is_compared_only_with_a_usable_fleet_limit(
+    request_on_fleet, tmp_path, monkeypatch, profile, fleet_env, source
+):
+    (tmp_path / "batch-fleet.env").write_text(fleet_env)
+    batch = request_on_fleet["batch"]
+    batch["image_profile"] = profile
+    set_budget(source, 9999, batch, monkeypatch)
+    config = resolve(request_on_fleet)
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (9999, source)
 
 
 def test_dry_run_exercises_the_selected_fleet_profile(tmp_path, request_on_fleet):
@@ -250,15 +303,23 @@ def test_dry_run_exercises_the_selected_fleet_profile(tmp_path, request_on_fleet
     assert result["job_ceiling"]["image_profile"] == "simlong"
 
 
-def test_other_batch_verbs_keep_their_fleet_ceiling(request_on_fleet):
+def test_other_batch_verbs_keep_their_fleet_ceiling(request_on_fleet, monkeypatch):
     request_on_fleet["batch"]["image_profile"] = "simlong"
-    config = sb.resolve_batch_config(
-        request_on_fleet,
-        corner_count=1,
-        timeout_s=4000,
-        check_runner=False,
-        image_profiles=None,
-    )
+
+    def other_verb():
+        return sb.resolve_batch_config(
+            request_on_fleet,
+            corner_count=1,
+            timeout_s=4000,
+            check_runner=False,
+            image_profiles=None,
+        )
+
+    config = other_verb()
     assert config.max_job_seconds == 3600
     assert "image_profile" not in json.loads(uploaded_job(config))
     assert "image_profile" not in sb.batch_environment(config, "fixture", {})
+    # No profile is selected, so the environment budget is compared with none.
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7400")
+    config = other_verb()
+    assert (config.max_job_seconds, config.max_job_seconds_source) == (7400, "env")
