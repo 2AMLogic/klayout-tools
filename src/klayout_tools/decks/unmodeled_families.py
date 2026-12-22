@@ -111,9 +111,9 @@ _HVI = _family(
 )
 
 # `capm` (89/44) is the met3 MiM-capacitor top plate. The deck transcribes
-# sky130A_mr.drc's `capm.1`/`.2a`/`.3`/`.4`/`.5`; the compound checks
-# stay unmodeled, as do sky130A.lydrc's distinct m2/via2 definitions of
-# capm.3/.4/.5.
+# sky130A_mr.drc's `capm.1`/`.2a`/`.3`/`.4`/`.5` and sky130A.lydrc's
+# `capm.8` (#10367); the compound checks stay unmodeled, as do
+# sky130A.lydrc's distinct m2/via2 definitions of capm.3/.4/.5.
 _CAPM = _family(
     family_id="capm",
     marker=(89, 44),
@@ -121,7 +121,8 @@ _CAPM = _family(
     prefixes=("capm.",),
     description=(
         "A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, "
-        "capm.4 and capm.5 from sky130A_mr.drc are transcribed. "
+        "capm.4 and capm.5 from sky130A_mr.drc and capm.8 from "
+        "sky130A.lydrc are transcribed. "
         "The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from "
         f"sky130A.lydrc are among the missing checks. {_SKY130_NATIVE_DECKS}"
     ),

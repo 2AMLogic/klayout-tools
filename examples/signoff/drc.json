@@ -90,6 +90,7 @@
     "rules_skipped": [
       "areaid_re.ongrid.1",
       "capm.enclosing.via3.1",
+      "capm.separation.via.1",
       "capm.separation.via3.1",
       "capm.space.1",
       "capm.width.1",
@@ -179,6 +180,7 @@
       "pad.angle.1",
       "pad.ongrid.1",
       "poly.enclosing.licon.1",
+      "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
       "psdm.space.1",
@@ -191,6 +193,7 @@
       "pwell_rs.ongrid.1",
       "rpm.angle.1",
       "rpm.ongrid.1",
+      "rpm.separation.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.enclosed.nwell.1",
@@ -272,7 +275,6 @@
       "capm.5 (sky130A.lydrc)",
       "capm.6",
       "capm.7",
-      "capm.8",
       "ct.1",
       "ct.3",
       "ct.3_a",
@@ -518,11 +520,9 @@
       "rfdiode.2",
       "rpm.10",
       "rpm.2",
-      "rpm.3",
       "rpm.4",
       "rpm.5",
       "rpm.6",
-      "rpm.7",
       "rpm.8",
       "rpm.9",
       "thkox.1",
@@ -648,6 +648,10 @@
       },
       {
         "id": "capm.enclosing.via3.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "capm.separation.via.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1007,6 +1011,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.rpm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "psdm.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -1052,6 +1060,10 @@
       },
       {
         "id": "rpm.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.separation.poly.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1195,7 +1207,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:293a797ec83ffe99843aefb706a2af006bb4a99ebb918687cc7f4ada0c7fa257",
+      "content_hash": "sha256:34ee242497d844e555b9b935d23f3f48c9fdbad28c5eed2c1028162494f35fc9",
       "released": null
     },
     "input": {

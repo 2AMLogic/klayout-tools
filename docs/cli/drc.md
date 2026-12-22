@@ -382,7 +382,7 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 154,
+  "rule_count": 157,
   "groups": {
     "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 5, "poly": 1, "...": 0 }
@@ -576,7 +576,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 154,
+  "deck_rule_count": 157,
   "subset": true
 }
 ```
@@ -616,7 +616,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 9 of 154 rules (145 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 9 of 157 rules (148 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2920,9 +2920,10 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 154
+design rule manual (which spans hundreds of rules). It currently covers 157
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
-`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030),
+`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030) and the
+`rpm.3`/`rpm.7` resistor rules (issue #10367),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
 `nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
@@ -2948,13 +2949,13 @@ Broken down by check kind:
 | `space`      |    16 |
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
-| `enclosed`   |     3 |
+| `enclosed`   |     4 |
 | `enclosing_adjacent` | 4 |
-| `separation` |     2 |
+| `separation` |     4 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
 | `angle`      |    37 |
-| **total**    |**154**|
+| **total**    |**157**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -2972,7 +2973,7 @@ five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936, and `tap.enclosed.nwell.1`, issue #9037 — see below.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `capm.8` and `rpm.7`.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -3032,6 +3033,34 @@ heads meet `licon.1b/c` — the deck has no such rule;
 `klt drc --engine klayout` (the PDK's own `sky130A_mr.drc`) is the
 independent check. This gap is documentation-only: no field of the JSON
 `coverage` object changes.
+
+**Three more `sky130A.lydrc` rules are checked; three stay disclosed (issue
+#10367).** `capm.8` (`capm.separation.via.1`, 0.14 µm), `rpm.7`
+(`rpm.separation.poly.1`, 0.2 µm) and `rpm.3` (`poly_rs.enclosed.rpm.1`,
+0.2 µm) are built in `decks/sky130_resistor_capm.py`. The two separations
+are plain two-layer checks: a via a plate covers, or poly that `rpm` covers
+or shares an edge with, has no edge facing the other layer and is clean here
+as in the source. `capm.8` is strict on one point: the source's
+`.polygons.without_area(0)` drops the zero-area pair of a via abutting the
+plate, which this deck reports. `rpm.3` is written from the resistor's
+side — the checked region is `poly_rs & psdm`, kept whole for the polygons
+that touch `poly` —
+because `DerivedLayer` derives the checked side, never `other_layer`. The
+source clips its operand to `poly & poly_rs & psdm`, so a `poly_rs` shape
+reaching past its `poly` is measured whole: strict, and declared in
+`coverage.approximated_rules` as `whole_polygon_selection`. The `psdm` term
+is load-bearing — the n+ ESD resistors of `sky130_fd_io` draw `poly_rs`
+without it and are outside the operand — and the rule reads `rpm` only, so
+an `xhigh` resistor under `urpm` is not checked. `poly.9`, `licon.1b/c` and
+`hvnwell.8` remain in `coverage.unmodeled_rules`: `poly.9` needs an AND with
+a three-layer union on one side and a three-layer union on the other,
+`licon.1b/c` a whole-polygon selection by the polygon's own edge lengths plus
+two rectangular bounds, and `hvnwell.8` the "different nets" condition on an
+hvi-scoped derived region. The legacy `poly.9` and `hvnwell.8` expressions
+also report nothing on their textbook violations: the clipped fragment's
+edges coincide with its parent shape's, and KLayout's default edge shielding
+suppresses every pair (KLayout 0.30.12, open_pdks `f6eeac7d`, measured
+2026-12-22). A literal transcription would have enforced nothing.
 
 Nine of these rules approximate official rules our engine cannot transcribe
 literally. `diff.width.1` and `tap.width.1` (issue #2321) are the two
@@ -6057,7 +6086,7 @@ checked work and zero findings is `clean_partial` (exit 0), never `clean`, and
   "id": "drc.unmodeled_family:[\"capm\"]",
   "reason": "unmodeled_rule_family",
   "count": 10,
-  "missing": ["A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, capm.4 and capm.5 from sky130A_mr.drc are transcribed. The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from sky130A.lydrc are among the missing checks. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.3 (sky130A.lydrc), capm.4 (sky130A.lydrc), capm.5 (sky130A.lydrc), capm.6, capm.7, capm.8."]
+  "missing": ["A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, capm.4 and capm.5 from sky130A_mr.drc and capm.8 from sky130A.lydrc are transcribed. The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from sky130A.lydrc are among the missing checks. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.3 (sky130A.lydrc), capm.4 (sky130A.lydrc), capm.5 (sky130A.lydrc), capm.6, capm.7."]
 }
 ```
 
@@ -6069,7 +6098,7 @@ beneath it.
 What does **not** move the verdict:
 
 - **The deck-wide inventory alone.** A 2 × 2 µm diffusion square with no
-  marker is still `clean`, with all 348 entries in `unmodeled_rules`.
+  marker is still `clean`, with all 345 entries in `unmodeled_rules`.
 - **A marker with no positive-area overlap with its context geometry.**
   Edge or corner contact alone does not add a family record. Ordinary rule
   findings (such as inadequate MiM enclosure) may still be reported.
@@ -6089,7 +6118,7 @@ non-`clean` report is rejected there as before.
 
 A family's rules are read from the deck's live `UNMODELED_RULES` — `hvi`: the
 `hvi.`, `hvdifftap.`, `hvpoly.` and `hv.` prefixes plus `hvnwel.9` and
-`hvnwell.8` (30 rules); `capm` and `cap2m`: their own prefixes (10 and 4) — so a
+`hvnwell.8` (30 rules); `capm` and `cap2m`: their own prefixes (9 and 4) — so a
 rule that is transcribed leaves its family by itself. In the MiM inventory,
 `cap2m.3` is the untranscribed compound enclosure check, while the plain
 `cap2m.3_a` and via4 separation `cap2m.5` are transcribed.
@@ -6115,7 +6144,7 @@ Checked 2026-12-20 against open_pdks `f6eeac7d` (the deck's own pin, KLayout
 `capm.1`/`capm.2a`/`capm.3`/`capm.4`/`capm.5`, `capm.2b`, `capm.2b_a`,
 `capm.11` and the whole `cap2m` family; `hvdifftap.*`, `hvpoly.*`,
 `hv.diff.*`, `hv.poly.*`, `hv.nwell.1`, `hvnwel.9`, `hvnwell.8` and
-`capm.6`–`capm.8`/`capm.10` and the distinct met2/via2 definitions of
+`capm.6`/`capm.7`/`capm.10` and the distinct met2/via2 definitions of
 `capm.3`–`capm.5` exist only in `sky130A.lydrc`'s disabled `FEOL` block, so
 they need that deck with `FEOL = true` or the foundry signoff flow.
 

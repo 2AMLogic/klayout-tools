@@ -5846,23 +5846,23 @@ def test_sky130_deck_check_kind_breakdown():
     `enclosed` rule; #3031 adds `nwell.enclosed.hvi.1`; #3316 adds the 4
     `enclosing_adjacent` rules; #2934 adds npc/nsdm/psdm width + isolated
     spacing; #4282 adds `poly.space.1`/`diff.space.1`/`tap.space.1`; #9037 adds
-    `tap.enclosed.nwell.1`): 154 rules total -- 23 `width`, 16 `space`,
-    4 `isolated`, 17 `enclosing`, 3 `enclosed`, 4 `enclosing_adjacent`,
-    2 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly (at the
-    exact number that changed) if a future rule addition/removal drifts from
-    that table without updating it."""
+    `tap.enclosed.nwell.1`; #10367 `capm.separation.via.1`, `rpm.separation.poly.1`
+    and `poly_rs.enclosed.rpm.1`): 157 rules total -- 23 `width`, 16 `space`,
+    4 `isolated`, 17 `enclosing`, 4 `enclosed`, 4 `enclosing_adjacent`,
+    4 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly if a rule
+    addition/removal drifts from that table without updating it."""
     deck = get_deck("sky130")
 
-    assert len(deck) == 154
+    assert len(deck) == 157
     counts = Counter(rule.check for rule in deck)
     assert counts == {
         "width": 23,
         "space": 16,
         "isolated": 4,
         "enclosing": 17,
-        "enclosed": 3,
+        "enclosed": 4,
         "enclosing_adjacent": 4,
-        "separation": 2,
+        "separation": 4,
         "area": 10,
         "ongrid": 38,
         "angle": 37,
