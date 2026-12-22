@@ -2823,6 +2823,9 @@ where only the corner bound ran, including on clean layouts. In open_pdks
 to `allactive` and `*locali,rli`. The KLayout `sky130A_mr.drc` runset uses
 polygon corner bounds on diffusion and tap (90° outside `areaid_en & uhvi`,
 45° inside), and a 45° corner bound on local interconnect (`x.3a`).
+The curated deck keeps these rules comparable to the KLayout corner checks
+and discloses Magic's separate edge-direction requirement. The current
+curated corner bound is 45° everywhere on all three layers.
 
 ### `"both"` — cross-check the two engines (issue #3973)
 

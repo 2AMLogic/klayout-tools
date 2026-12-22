@@ -3119,20 +3119,20 @@ def _run_boundary_check(region: Any, rule: DrcRule, dbu: float) -> Any:
 
 def _run_edge_orientation_check(region: Any, rule: DrcRule) -> Any:
     """One segment marker for each merged boundary edge off the allowed axes."""
-    import klayout.db as kdb
+    from klayout.db import EdgePair, Edges
 
-    if rule.orientation_step_deg not in (45, 90):
+    step = rule.orientation_step_deg
+    if step not in (45, 90):
         raise DrcError(
             f"rule '{rule.id}': check 'edge_orientation' requires "
-            f"orientation_step_deg of 45 or 90, got {rule.orientation_step_deg}"
+            f"orientation_step_deg of 45 or 90, got {step!r}"
         )
-    allowed = (
-        kdb.Edges.OrthoEdges
-        if rule.orientation_step_deg == 90
-        else kdb.Edges.OrthoDiagonalEdges
-    )
-    off_axis = region.merged().edges().with_angle(allowed, True)
-    return (kdb.EdgePair(edge, edge) for edge in off_axis.each())
+    allowed = Edges.OrthoEdges if step == 90 else Edges.OrthoDiagonalEdges
+    boundary = region.merged().edges()
+    # Merging edges again can cancel opposite sides of a narrow polygon.
+    boundary.merged_semantics = False
+    off_axis = boundary.with_angle(allowed, True)
+    return (EdgePair(edge, edge) for edge in off_axis.each())
 
 
 def _run_grid_check(region: Any, rule: DrcRule, dbu: float) -> Any:

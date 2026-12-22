@@ -19,6 +19,7 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import drc
 from klayout_tools.decks import get_deck
 from klayout_tools.decks.history import deck_rules
 from klayout_tools.decks.rules import DrcRule
@@ -107,6 +108,41 @@ def test_edge_orientation_reports_merged_boundary_segments(tmp_path, monkeypatch
     assert {v["check"] for v in report["violations"]} == {"edge_orientation"}
 
 
+def test_edge_orientation_clips_an_edge_covered_by_an_overlapping_box():
+    region = kdb.Region(_chamfer())
+    region.insert(kdb.Box(2500, 3500, 4000, 4000))
+    region.merged_semantics = False  # Supply the two original polygons.
+    (marker,) = drc._run_edge_orientation_check(region, _orientation_rule(90))
+    assert {marker.first.p1, marker.first.p2} == {
+        kdb.Point(3500, 3500),
+        kdb.Point(4000, 3000),
+    }
+
+
+@pytest.mark.parametrize("step", [45, 90])
+def test_edge_orientation_preserves_narrow_tip(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    # The sides meet at the tip but are only one database unit apart at the base.
+    outline = [
+        (0, 0),
+        (4000, 0),
+        (4000, 1000),
+        (2000, 1000),
+        (3340, 2829),
+        (1999, 1000),
+        (0, 1000),
+    ]
+    polygon = kdb.Polygon([kdb.Point(x, y) for x, y in outline])
+    path = _write(tmp_path / "tip.gds", {rule.layer: [polygon]})
+
+    report = run_drc(path, "sky130")
+    assert sorted(sorted(v["polygon"]) for v in report["violations"]) == [
+        [[1999, 1000], [3340, 2829]],
+        [[2000, 1000], [3340, 2829]],
+    ]
+
+
 def test_edge_orientation_catalog_reports_a_step_in_degrees(monkeypatch):
     step = 45
     rule = _orientation_rule(step)
@@ -118,12 +154,14 @@ def test_edge_orientation_catalog_reports_a_step_in_degrees(monkeypatch):
     assert list_deck_rules("sky130")["rules"][0]["threshold_um"] is None
 
 
-@pytest.mark.parametrize("step", [None, 30])
+@pytest.mark.parametrize("step", [None, 30, "90"])
 def test_edge_orientation_rejects_invalid_step(tmp_path, monkeypatch, step):
     rule = _orientation_rule(step)
     monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
     path = _write(tmp_path / "bad_step.gds", _met1_wire(1500))
-    with pytest.raises(DrcError, match=r"metal\.direction.*orientation_step_deg"):
+    with pytest.raises(
+        DrcError, match=rf"metal\.direction.*orientation_step_deg.*got {step!r}$"
+    ):
         run_drc(path, "sky130")
 
 
@@ -146,7 +184,7 @@ def test_sky130_clean_angle_rule_discloses_unchecked_direction(tmp_path, stem, l
     (note,) = report["coverage"]["approximated_rules"]
     assert note["rule"] == rule_id
     assert note["class"] == "edge_orientation"
-    for term in ("x.2", stem, f"{layer[0]}/{layer[1]}", "90", "corner"):
+    for term in ("x.2", stem, f"{layer[0]}/{layer[1]}", "90", "45-degree corner bound"):
         assert term in note["description"]
     if stem != "li1":
         assert "outside areaid_en & uhvi" in note["description"]

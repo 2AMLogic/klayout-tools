@@ -197,7 +197,9 @@ OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
 }
 
 
-def _orientation_gap(stem: str, layer: tuple[int, int]) -> list[dict[str, str]] | None:
+def _orientation_gap(
+    stem: str, layer: tuple[int, int], angle_limit_deg: float
+) -> list[dict[str, str]] | None:
     """Disclose the Magic x.2 rules whose KLayout transcription checks corners."""
     if stem in ("diff", "tap"):
         klayout_rule = "x.2 outside areaid_en & uhvi and x.2c inside"
@@ -211,7 +213,8 @@ def _orientation_gap(stem: str, layer: tuple[int, int]) -> list[dict[str, str]] 
         {
             "class": "edge_orientation",
             "description": (
-                f"Only the corner bound ran on {stem} ({layer[0]}/{layer[1]}). "
+                f"Only the {angle_limit_deg:g}-degree corner bound ran on "
+                f"{stem} ({layer[0]}/{layer[1]}). "
                 f"sky130A_mr.drc uses polygon corner checks for {klayout_rule}. "
                 "Magic sky130A.tech x.2 checks 90-degree edge directions "
                 f"(`angles {magic_layers} 90`), which this rule leaves unchecked."
@@ -266,7 +269,7 @@ def offgrid_rules(
                 check="angle",
                 threshold_dbu=0,  # unused by "angle" -- see angle_limit_deg
                 angle_limit_deg=angle_limit_deg,
-                approximations=_orientation_gap(stem, layer),
+                approximations=_orientation_gap(stem, layer, angle_limit_deg),
                 # sky130.lydrc OFFGRID block:
                 # `<layer>.with_angle(0 .. <limit>)`
                 # -> "<rule id> : non <limit> degree angle <layer>"
