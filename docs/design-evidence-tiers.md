@@ -1214,7 +1214,10 @@ than the disclosure. The rule binds the writer, from now on.
   is graded (issues #9705, #10181, #10212): a layout that no longer matches
   (`false`) renders the item `unmet` with `stale_evidence`, the
   stale-evidence case this rule names, while `true` and `null` keep the
-  grade. For every other kind it is disclosure only. A `null` there means the
+  grade. The digital-flow reports are graded the same way (issue #10460), on
+  items 5 and 7: a `klt sta` report whose DEF or netlist changed, and a `klt
+  functional-verification` report one of whose recorded sources changed. For
+  every other kind it is disclosure only. A `null` there means the
   freshness claim was only ever compared to another claim: two statements
   about a revision, neither of which is the revision. Committing evidence
   beside the artifact it names (so the path resolves from the repo) is what

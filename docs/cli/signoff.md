@@ -1237,7 +1237,8 @@ citation gains `sim_closure`:
 | `not_recorded` | The report carries no closure (it predates #2799) or `netlist_closure_error` is set; `reason` says which. Top-deck-only, as before. | unchanged |
 
 This is disclosure, as `input_verified` is for every kind but the
-layout-stream reports ("A pinned hash is checked against the artifact" above):
+layout-stream and digital-flow reports ("A pinned hash is checked against the
+artifact" above):
 a stale include leaves the item `met` (no `input_changed` reason exists), and
 `false` still requires
 having genuinely read a named file and found it different — an include that is
@@ -1249,7 +1250,21 @@ set, so existing citations grade exactly as before. `input_verified: true` on a
 absent on every other kind, and `klt sim` reports and the meaning of
 `provenance.input.content_hash` are unchanged.
 
-Every other kind reports `null`: `functional-verification`, `power` and
+**`klt functional-verification` sources (issue #10460).** A
+`functional-verification` report names no single input artifact. It records
+one `{path, scope, sha256}` per file it built under `environment.sources[]`
+([`functional-verification.md`](functional-verification.md#what-was-simulated-environmentsources)),
+so signoff re-hashes every source that resolves to a readable file against
+that entry's own digest, under the path-resolution and git-index rules below.
+A source that was read and differs makes `input_verified` `false`. Nothing
+else moves the field: with every source matching, missing or untracked it
+stays what it was — `null`, or `true` on a report pinned by its own file bytes
+(`content_hash_basis: "evidence_file"`). See
+"[Input freshness of a digital-flow citation](#input-freshness-of-a-digital-flow-citation-issue-10460)"
+below for the grading rule, the per-input statuses and the optional request
+check.
+
+Every other kind reports `null`: `power` and
 `place-and-route` either populate no `provenance.input` at all or echo only
 their outputs, and an `error` envelope carries no verdict to anchor. A
 `generic` envelope's author chooses their own field names by definition, so
@@ -1335,15 +1350,15 @@ engine re-run. A path that does not resolve costs a `stat`.
 
 **No verdict changes for most kinds** — this is disclosure, matching the
 precedent set by `coverage` (#2002) and `body_bias` (#1983). For every kind but
-the layout-stream reports below, `input_verified` is consulted by no grading
-rule: an item that is `met` under the self-reported-hash comparison stays `met`
+the layout-stream and digital-flow reports below, `input_verified` is consulted
+by no grading rule: an item that is `met` under the self-reported-hash comparison stays `met`
 with `input_verified: false` beside it. What changes is that the unverified
 case is *visible*: a freshness claim checked against a file and one checked
 only against another claim were previously indistinguishable. The key is
 always present, `null` included, for exactly that reason — an omitted key
 would leave the silent case silent. A verdict-changing remedy (a distinct
 `input_changed` reason, failing the item when a re-hash disagrees) was left as
-a follow-up when the field landed; the exception below is how it was
+a follow-up when the field landed; the exceptions below are how it was
 delivered, and no `input_changed` reason exists.
 
 **Exception: layout-stream citations (issues #9705, #10181, #10212).** A cited
@@ -1380,7 +1395,19 @@ four (kind, item) pairs, so a `drc` report cited for item 2, and item 11's
 `lvs` part, stayed `met` with `input_verified: false` inside the approved
 citation. A citation the item does not accept is still `wrong_kind` when its
 layout drifts: the kind gate comes first, since the wrong artifact was cited,
-whatever its layout now hashes to. Every other kind stays disclosure-only, as
+whatever its layout now hashes to.
+
+**Digital-flow citations refuse the same way (issue #10460).** A cited `sta`
+or `functional-verification` report whose input was re-hashed and differs
+(`input_verified: false`) is `unmet` with `reason: stale_evidence` on every
+item that accepts it — item 5's digital citations and item 7's
+`functional-verification` — behind the same `wrong_kind` gate and on an
+explicit `false` only. Unlike a layout-stream refusal it carries a `detail`
+naming the report and the changed input; see
+"[Input freshness of a digital-flow citation](#input-freshness-of-a-digital-flow-citation-issue-10460)"
+below.
+
+Every other kind stays disclosure-only, as
 above. Two of those kinds carry an `input_verified` that can read like a
 layout verdict, and neither refuses on an explicit `false`:
 
@@ -1499,7 +1526,7 @@ envelope's own verdict produces):
 | Key | Carried on | Value |
 | --- | ---------- | ----- |
 | `detail.nothing_checked_reasons` | `nothing_checked` only | The envelope's own stable reason codes, e.g. `["no_delta_rows"]` — the same list the `checks[]` path reports, through the same accessor, so an unrecognised code from a newer producer survives here too |
-| `detail.cited_evidence` | `nothing_checked`, **`check_failed`**, `partial_coverage`, `undersized_sample` (its `insufficient_evidence` status route only), `runset_unrecognised_device` and `runset_inductor_terminal_order` | The block a `"met"` citation would have carried: `file`/`command`, `kind`, `check_status` (the envelope's own token), `content_hash`, `input_verified`, `exit_status`, plus the same per-kind passthroughs — a `drc` report's `coverage`, a `pex` report's `body_bias` (issue #1983) |
+| `detail.cited_evidence` | `nothing_checked`, **`check_failed`**, `partial_coverage`, `undersized_sample` (its `insufficient_evidence` status route only), `runset_unrecognised_device`, `runset_inductor_terminal_order`, and the input-freshness refusal of an `sta` or `functional-verification` citation (`stale_evidence`, or `unverifiable_provenance` for a named request; issue #10460) | The block a `"met"` citation would have carried: `file`/`command`, `kind`, `check_status` (the envelope's own token), `content_hash`, `input_verified`, `exit_status`, plus the same per-kind passthroughs — a `drc` report's `coverage`, a `pex` report's `body_bias` (issue #1983) |
 
 `cited_evidence` is present on **either** route into `nothing_checked` and on
 a failing or partial run, and neither key is consulted by any grading rule.
@@ -6183,17 +6210,17 @@ integer). Semantics:
 The key and both `detail` fields are additive: no existing field changes
 meaning, so `schema_version` is unchanged.
 
-This verb carries **no shared `provenance` block at all** (its verdict
-depends on no PDK and no rule deck — see
-[`../json-contract.md`](../json-contract.md)), so a citation of one has
-`content_hash: null`. A manifest that pins an expected `content_hash` on a
-`functional-verification` entry therefore always renders
-`unverifiable_provenance` — the same documented caveat an unprovenanced
-`generic` envelope already carries. This is deliberately distinct from
-`stale_evidence`: no input hash was ever recorded to compare against, so the
-remedy is to re-produce the evidence with a producer that records
-provenance, not to re-run this verb again. Pin no `content_hash` on such an
-entry unless and until that verb grows a `provenance` block.
+**What a `content_hash` pin on a `functional-verification` entry binds**
+depends on the report. One that records `provenance.input` pins its RTL digest
+(`provenance.input.content_hash`, role `source`; issue #5550). A legacy report
+with no `provenance` block, and an `options.from_synthesize` one whose
+`provenance.input` is `null`, record no input hash: a file-backed pin of
+either binds the report file's own bytes (`content_hash_basis:
+"evidence_file"`, issue #4893), and a command-backed pin renders
+`unverifiable_provenance`. See "Pin-basis change for `functional-verification`"
+above. Neither pin reads the files the run simulated; that is the check
+"Input freshness of a digital-flow citation" below adds, and it leaves both
+pins as they are.
 
 **Item 5 stayed unrestricted through this phase.** It widened what `klt
 signoff` *recognises*; it did not tighten what item 5 *accepts*. Issue #2044
@@ -6208,6 +6235,151 @@ to preserve (see "Generic evidence" below): a hand-rolled "yep,
 it's fine" JSON record must not stand in for corner or post-layout evidence
 it never proved. A `generic` citation for items 5 or 7 still renders
 `wrong_kind`, for every block kind.
+
+#### Input freshness of a digital-flow citation (issue #10460)
+
+A passing `klt sta` or `klt functional-verification` report is a statement
+about the files it read. Before issue #10460 nothing here refused when those
+files were edited afterwards: an `sta` citation stayed `met` beside its own
+`input_verified: false`, and a `functional-verification` report's inputs were
+never re-hashed, so item 5 of a digital partition kept its grade over a
+changed netlist, source or request while `klt sta --check` and
+`klt functional-verification --check` on the same tree exited `3`. Both kinds
+now grade as the layout-stream reports do ("A pinned hash is checked against
+the artifact" above): a citation whose `input_verified` is `false` is `unmet`
+with `reason: stale_evidence`, whether or not the manifest pins the report.
+
+| Kind | What is re-hashed | Compared with |
+| --- | --- | --- |
+| `sta` | `def_path`, else `verilog_path` | `provenance.input.content_hash` |
+| `functional-verification` | each `environment.sources[]` file | that entry's own `sha256` |
+| `functional-verification`, when the entry names a `request` | the request document's canonical JSON | `provenance.request_sha256` |
+
+- **Resolution is the one every re-hash uses** ("Path resolution is
+  best-effort" and "The grading basis is the git index" above): a
+  `scope: "repo"` path resolves against the graded checkout, a file inside it
+  that its git index does not track is never read, and a match on any
+  candidate wins over a mismatch on another.
+- **Only a file that was read and differs refuses.** A missing, untracked or
+  `scope: "external"` input, and an entry that records no digest, were not
+  compared, so the citation keeps its grade, as one with an unverifiable
+  layout does. The one exception is a request the manifest names (below).
+- **A passing citation renders as it did before.** No key is added to a `met`
+  citation, and the source re-hash only ever moves `input_verified` to
+  `false`. A `functional-verification` citation whose sources all match keeps
+  `null` (or the `true` of a report pinned by its own file bytes), so `null`
+  there still means "no single input artifact", not "a source failed to
+  verify". The per-input statuses appear on a refusal only.
+- **The check follows the report kind**: item 5's digital `sta` and
+  `functional-verification` citations, and item 7's `functional-verification`
+  one. A citation the item does not accept keeps `wrong_kind`, and a report
+  that failed on its own terms keeps that reason.
+- **Each list member is judged on its own.** The stale member reads
+  `unmet`/`stale_evidence` with `input_verified: false` in
+  `citations_graded[]`, the other members keep their grades, and the item is
+  `unmet` with `detail.failed_citations` naming the stale one. Restoring the
+  file's bytes restores the grade; nothing is cached between runs.
+- **Pins are unchanged.** A `content_hash` pin still compares the manifest
+  with the report (or, for a legacy or `options.from_synthesize` report, with
+  the report file's bytes); the source re-hash runs beside it. Such a report
+  that carries `environment.sources[]` has those files re-hashed too, the
+  synthesized netlist among them; one with no echo is graded as before.
+
+**The refusal names the report and the input.** Unlike a layout-stream
+refusal, the item's `detail` carries `cited_evidence` (the block a `met`
+citation would have carried, with the `input_verified: false` the refusal
+read) and, for a `functional-verification` citation, `fv_inputs`: one entry
+per input, in the report's source order, a named request last.
+
+```json
+{
+  "id": 5, "partition": "digital", "status": "unmet", "reason": "stale_evidence",
+  "citation": null,
+  "citations_graded": [
+    {"citation": "evidence/sta.json", "status": "met", "reason": null,
+     "content_hash": "sha256:bbfc...", "input_verified": true},
+    {"citation": "evidence/fv.json", "status": "unmet", "reason": "stale_evidence",
+     "content_hash": "sha256:af34...", "input_verified": false}
+  ],
+  "detail": {
+    "cited_evidence": {"file": "evidence/fv.json", "command": null,
+                       "kind": "functional-verification", "check_status": "pass",
+                       "content_hash": "sha256:af34...", "input_verified": false,
+                       "exit_status": 0},
+    "fv_inputs": [
+      {"role": "source", "path": "rtl/gcd.v", "sha256": "ab5c...", "status": "verified"},
+      {"role": "source", "path": "rtl/gcd_ctrl.v", "sha256": "0a99...", "status": "stale"},
+      {"role": "request", "path": "evidence/fv-request.json", "sha256": "52d4...", "status": "verified"}
+    ],
+    "failed_citations": ["evidence/fv.json"]
+  }
+}
+```
+
+| `fv_inputs[]` field | Value |
+| --- | --- |
+| `role` | `"source"` for an `environment.sources[]` entry, `"request"` for the named request. |
+| `path` | The source's echoed `path` (`null` for a `scope: "external"` one), or the `request` value as the manifest wrote it. |
+| `sha256` | The digest the report recorded for that input, as bare hex; `null` when it recorded none. |
+| `status` | `verified` (a readable file digests to `sha256`), `stale` (files were read and none does) or `unverifiable` (nothing readable and tracked to compare, or no recorded digest). |
+
+`--format text` prints one line per input that did not verify, under the
+existing `input CHANGED (member i of n)` line of a list-form item:
+
+```
+[UNMET] T1 #5 [digital] Full corner verification vs a ratified spec
+        input CHANGED (member 2 of 2): evidence/fv.json -- recorded hash no longer matches
+        input CHANGED (source): rtl/gcd_ctrl.v -- recorded hash no longer matches
+        reason: stale_evidence
+```
+
+An `sta` refusal carries `cited_evidence` alone;
+`klt sta <request> --check <report>` (exit `3`) names the changed hash.
+
+**Checking the request: the `request` entry key.** A
+`functional-verification` report records its request's digest
+(`provenance.request_sha256`) but not its path, so the grader can compare the
+request only when the evidence entry names it:
+
+```json
+{"file": "evidence/fv.json", "content_hash": "sha256:af34...",
+ "request": "evidence/fv-request.json"}
+```
+
+- The document is parsed and digested as `klt functional-verification` does:
+  SHA-256 of its compact JSON with sorted object keys. Reformatting it or
+  reordering its keys still matches; changing any value (a seed, a plusarg, a
+  source list) is `stale`, and the citation is `unmet`/`stale_evidence`.
+- The path resolves as an input path a report names does, including the
+  git-index basis, for a file- or command-backed entry alike.
+- Naming a request asks for the comparison, so it does not fail open: a
+  request that is missing, not JSON or untracked, and a report that records no
+  `request_sha256`, grade `unmet` with reason `unverifiable_provenance` and
+  the request's `fv_inputs` entry `unverifiable` (text: `input NOT COMPARED
+  (request): <path>`). A stale source takes precedence and reads
+  `stale_evidence`.
+- The value must be a non-empty string; anything else makes the entry
+  malformed (`invalid_evidence`). It has no effect on a citation of any other
+  kind.
+
+**A file-only citation does not see a request edit.** With no `request` key
+the grader has no path to read, so an edited request leaves the citation
+`met`. Check it with the verb itself, which needs no simulator:
+
+```sh
+klt functional-verification evidence/fv-request.json --check evidence/fv.json
+```
+
+It exits `0` when the request, every source and the recorded hashes still
+match, and `3` on drift, naming each changed field
+([`functional-verification.md`](functional-verification.md#checking-a-committed-report)).
+Run it beside `klt signoff --manifest` in CI, or add the `request` key and
+let the manifest grade it.
+
+The `request` key, `detail.fv_inputs` and the digital refusal's
+`detail.cited_evidence` are additive, and no `met` citation changes shape, so
+`schema_version` is unchanged. Items that graded `met` over a drifted input
+now grade `unmet`.
 
 ### Items 5, 6 and 8 are kind-restricted too
 
@@ -8371,7 +8543,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `kind`          | string          | `"drc"`, `"lvs"`, `"extract"`, `"sim"`, `"yield"`, `"pex"`, `"sta"`, `"functional-verification"`, `"erc"`, `"place-and-route"`, `"socket-check"`, `"lef-abstract"`, `"synthesize"`, or `"generic"` — the resolved envelope's classified kind. For item 11's compound citation this is the **leading** part's kind (always `"erc"`); see `parts` below. |
 | `check_status`  | string \| null  | The resolved envelope's own `status` field.                                           |
 | `content_hash`  | string \| null  | The resolved envelope's `provenance.input.content_hash`, when populated; for a `yield` envelope (which populates no `provenance` block), the hash of the samples document it names instead — see "`klt yield` evidence and content hashing" above. |
-| `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Never consulted by any grading rule — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
+| `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Graded for six kinds only: an explicit `false` on a `drc`, `lvs`, `extract`, `erc`, `sta` or `functional-verification` citation refuses `met` (`stale_evidence`); `true` and `null` never change a verdict there, and no value does for any other kind — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
 | `runset_rehash_status` | string | **PDK-runset LVS citations only** (items 4 and 11). `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. `"not_recorded"` appears instead under `--reproducible` (issue #10106), whether the runset matched its pin or could not be read, so the record does not depend on the grading host; the live re-hash is still attempted, and a drifted runset still yields `runset_hash_mismatch`. See "Reproducible records: `--reproducible`" above. On a `met` citation it is absent otherwise: the file was re-hashed and matched its pin. |
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
@@ -8414,8 +8586,8 @@ actually ran and failed):
 | `"command_failed"`        | yes | A command-backed entry's subprocess could not be launched, or exited nonzero — a timeout is `"command_timeout"` above. Distinct from `"check_errored"` below, which requires the command to have actually produced a readable `klt` `error` envelope. |
 | `"check_errored"`         | no  | The evidence resolved to a `klt` `error` envelope — the underlying command itself failed to run to completion. |
 | `"check_failed"`          | no  | The evidence resolved to a recognised, non-error envelope, but that check's own verdict did not pass (e.g. DRC violations, an LVS mismatch, a failed sim corner). A single citation carries `detail.cited_evidence` naming the artifact read, including a `pex` report's `body_bias` (issue #5692); `citation` itself stays `null`. For item 11's compound citation this covers a failing `lvs` part beside an ERC half that proves nothing about power delivery either; a failing `lvs` part beside a *complete, continuous* supply spec renders `"lvs_did_not_pass"` below instead (issue #2495). |
-| `"stale_evidence"`        | no  | The check passed, but its `provenance.input.content_hash` did not match the manifest's pinned `content_hash` — it ran against a different layout revision than the one being claimed. **Item 11 only** (issue #2496): also rendered when the cited `erc` part's own **spec** document — read separately, since the envelope echoes the spec's path but not its declarations — no longer matches that run's own `provenance.spec.content_hash` (issue #2049): the spec was edited after `klt erc` ran, so the declarations item 11 is grading are not the ones the cited run actually checked. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the pin matches the envelope but the audited artifact itself no longer re-hashes to that value (`input_verified: false`), meaning the artifact was edited after it was attested. **Every item that accepts a `drc`, `lvs`, `extract` or `erc` citation** (issues #9705, #10181, #10212): also rendered when the cited report's layout stream — its `file` for `drc`, `extract` and `erc`, its `layout` netlist for `lvs` — no longer re-hashes to the hash the report ran on (`input_verified: false`), pinned or not: item 3's `drc`, item 4's `lvs`, item 2's `drc`, `lvs` or `extract`, and item 11's `erc` and `lvs` parts. An unverifiable layout (`input_verified: null`) keeps its grade, a list-form item or a grouped item 11 names the stale member under `detail.failed_citations`, and a citation the item does not accept keeps `wrong_kind`. |
-| `"unverifiable_provenance"` | no  | The check passed, and the manifest pins a `content_hash`, but the resolved envelope carries no input hash at all (`null`) — a command-backed `functional-verification` citation of a **legacy** report (from a `klt` predating the `provenance` block, issue #5550) or an `options.from_synthesize` one (`provenance.input` is `null` by design), where a command's stdout is not a stable file to re-hash (a *file-backed* one of either is re-hashed by the grader, issue #4893), or an unprovenanced `generic` envelope. Distinct from `"stale_evidence"`: no revision was ever recorded to compare against, so the remedy is to re-produce the evidence with a producer that records provenance, not to re-run the same one again. The item carries `detail.content_hash_pin: "unverifiable"` and a `detail.content_hash_pin_note` naming the envelope kind (issue #3747). **Item 11 only** (issue #2496): also rendered when the cited `erc` part's spec document could not be verified at all — the envelope carries no `provenance.spec.content_hash` (it predates issue #2049), or the document could no longer be hashed on this second read. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the artifact `provenance.input.path` names cannot be found or read from the grading context (`input_verified: null`), so the binding is only the envelope's own claim. That row's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why nothing was re-hashed (issue #9471), with `detail.hint` the remedy it implies — `reason` being: `untracked` — the candidate lies inside the graded checkout and is not tracked by its git index, the grading basis since issue #5857 (never committed, gitignored, or reached through a local symlink), read from the index rather than the working tree so a never-committed file is as `untracked` in a fresh clone, where it is absent, as on the host that has it; `git add` and commit it. `not_found` — nothing is on disk from this grading context and no index dropped it: a tracked file deleted from the working tree (`git checkout -- <path>`), a tree with no index to ask, or a candidate outside the graded checkout, which is asked of no index whatever repository sits above it on the grading host (issue #9327) — a legacy absolute host path (issue #2340) that is absent reads `not_found` here, not `untracked`. `unreadable` — something is there but is not a file the grader can hash. `unresolvable_scope` — a `scope: "repo"` path with no repo root to resolve against: pass [`--repo-root`](#grading-outside-a-git-checkout---repo-root) or grade from inside the checkout. `no_recorded_hash` — `provenance.input.content_hash` is empty, so nothing was compared; re-produce the envelope. An envelope that records no hash *key* at all never gets this far — it is the `content_hash_pin: "unverifiable"` case above, with no `artifact_binding` — and a set binding keeps its per-member `status` list without a `reason`. The verdict, `citation: null` and the exit code are unchanged; text output lists `member <path>: unverifiable (<reason>)`. |
+| `"stale_evidence"`        | no  | The check passed, but its `provenance.input.content_hash` did not match the manifest's pinned `content_hash` — it ran against a different layout revision than the one being claimed. **Item 11 only** (issue #2496): also rendered when the cited `erc` part's own **spec** document — read separately, since the envelope echoes the spec's path but not its declarations — no longer matches that run's own `provenance.spec.content_hash` (issue #2049): the spec was edited after `klt erc` ran, so the declarations item 11 is grading are not the ones the cited run actually checked. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the pin matches the envelope but the audited artifact itself no longer re-hashes to that value (`input_verified: false`), meaning the artifact was edited after it was attested. **Every item that accepts a `drc`, `lvs`, `extract` or `erc` citation** (issues #9705, #10181, #10212): also rendered when the cited report's layout stream — its `file` for `drc`, `extract` and `erc`, its `layout` netlist for `lvs` — no longer re-hashes to the hash the report ran on (`input_verified: false`), pinned or not: item 3's `drc`, item 4's `lvs`, item 2's `drc`, `lvs` or `extract`, and item 11's `erc` and `lvs` parts. An unverifiable layout (`input_verified: null`) keeps its grade, a list-form item or a grouped item 11 names the stale member under `detail.failed_citations`, and a citation the item does not accept keeps `wrong_kind`. **Every item that accepts an `sta` or `functional-verification` citation** (issue #10460): also rendered, pinned or not, when an input the report ran on was re-hashed and differs (`input_verified: false`) — the `sta` report's DEF or netlist, a `functional-verification` report's `environment.sources[]` file, or the request document its entry names with `request`. The item carries `detail.cited_evidence`, and `detail.fv_inputs` names each functional input with its `status`; an input that could not be compared keeps the grade. See "Input freshness of a digital-flow citation". |
+| `"unverifiable_provenance"` | no  | The check passed, and the manifest pins a `content_hash`, but the resolved envelope carries no input hash at all (`null`) — a command-backed `functional-verification` citation of a **legacy** report (from a `klt` predating the `provenance` block, issue #5550) or an `options.from_synthesize` one (`provenance.input` is `null` by design), where a command's stdout is not a stable file to re-hash (a *file-backed* one of either is re-hashed by the grader, issue #4893), or an unprovenanced `generic` envelope. Distinct from `"stale_evidence"`: no revision was ever recorded to compare against, so the remedy is to re-produce the evidence with a producer that records provenance, not to re-run the same one again. The item carries `detail.content_hash_pin: "unverifiable"` and a `detail.content_hash_pin_note` naming the envelope kind (issue #3747). **Item 11 only** (issue #2496): also rendered when the cited `erc` part's spec document could not be verified at all — the envelope carries no `provenance.spec.content_hash` (it predates issue #2049), or the document could no longer be hashed on this second read. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the artifact `provenance.input.path` names cannot be found or read from the grading context (`input_verified: null`), so the binding is only the envelope's own claim. That row's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why nothing was re-hashed (issue #9471), with `detail.hint` the remedy it implies — `reason` being: `untracked` — the candidate lies inside the graded checkout and is not tracked by its git index, the grading basis since issue #5857 (never committed, gitignored, or reached through a local symlink), read from the index rather than the working tree so a never-committed file is as `untracked` in a fresh clone, where it is absent, as on the host that has it; `git add` and commit it. `not_found` — nothing is on disk from this grading context and no index dropped it: a tracked file deleted from the working tree (`git checkout -- <path>`), a tree with no index to ask, or a candidate outside the graded checkout, which is asked of no index whatever repository sits above it on the grading host (issue #9327) — a legacy absolute host path (issue #2340) that is absent reads `not_found` here, not `untracked`. `unreadable` — something is there but is not a file the grader can hash. `unresolvable_scope` — a `scope: "repo"` path with no repo root to resolve against: pass [`--repo-root`](#grading-outside-a-git-checkout---repo-root) or grade from inside the checkout. `no_recorded_hash` — `provenance.input.content_hash` is empty, so nothing was compared; re-produce the envelope. An envelope that records no hash *key* at all never gets this far — it is the `content_hash_pin: "unverifiable"` case above, with no `artifact_binding` — and a set binding keeps its per-member `status` list without a `reason`. The verdict, `citation: null` and the exit code are unchanged; text output lists `member <path>: unverifiable (<reason>)`. **A `functional-verification` citation whose entry names a `request`** (issue #10460): also rendered when that request could not be compared with the report's `provenance.request_sha256` — the document is missing, not JSON or untracked, or the report records no such digest — so the comparison the entry asked for never ran. `detail.fv_inputs` carries the request with `status: "unverifiable"`; a stale source or request reads `stale_evidence` instead. |
 | `"wrong_kind"`            | yes | The evidence resolved to a recognised, *passing* envelope, but its classified kind is not one this item accepts — item 3 requires `"drc"` and item 4 requires `"lvs"` (issue #1987: a `klt extract` report, which cannot fail, no longer satisfies either), item 5 requires `"sim"` for an analog partition and `"sta"`/`"functional-verification"`/`"sim"` for a digital one, item 6 requires `"yield"`, and item 8 requires `"generic"` (issue #2044 — see "Items 5, 6 and 8 are kind-restricted too" above), item 7 requires `"pex"` for an analog partition and `"pex"` or `"functional-verification"` for a digital one (see "Item 7 is kind-restricted, per block kind" above), items 3-7 and 11 reject a `"generic"` citation (see "Generic evidence (opt-in, non-`klt`-native)" above; items 1, 2, 9 and 10 refuse a bare one as `"unanchored_evidence"` instead), every item other than item 11 rejects an `"erc"`, `"place-and-route"`, `"socket-check"` or `"lef-abstract"` citation (see "Item 11 is compound" above), and **every** item rejects a `"power"` citation. (A cited item-11 *set* that is merely missing the `erc` or `lvs` part renders `"power_delivery_parts_missing"` instead, issue #4193.) The cited check did not fail on its own terms; it simply does not prove what this item requires. |
 | `"unanchored_evidence"`   | yes | **(issue #2718)** **Items 1, 2, 9 and 10 only.** The evidence resolved to a *passing* `generic` envelope, but it is not bound to an audited artifact. Either the envelope declares no `t1_item` (or a non-integer one), or it names no usable `provenance.input.path`, or the manifest entry pins no `content_hash`. The envelope's `status` is then only its author's word. Add the binding; there is nothing to re-run. A non-integer `t1_item` renders this for item 8 too. See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
 | `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure` or `require_full_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states — three fields under the former, five (adding `unmodeled_rules` and `approximated_rules` by rule id) under the latter: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all, or `reason: "malformed_coverage_field"` with `fields` naming each compared coverage field that is present but not a list (issue #10243 — evidence that cannot be read as written is never shown disclosed, whatever the declaration says). The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |

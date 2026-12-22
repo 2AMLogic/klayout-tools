@@ -286,6 +286,41 @@ def test_changed_request_option_refuses(tmp_path):
     assert after["t1_met_count"] == before["t1_met_count"] - 1
 
 
+@pytest.mark.parametrize("named", [REQUEST, "fv-request.json"])
+def test_relative_request_resolves_from_the_evidence_checkout(
+    tmp_path, monkeypatch, named
+):
+    """Named relative to the checkout root, or to the report beside it, the
+    request is found from any working directory, as a report's inputs are."""
+    repo = _checkout(tmp_path)
+    pins = _pins(repo)
+    monkeypatch.chdir(tmp_path)
+    assert _grade(repo, pins=pins, request=named)[1]["status"] == "met"
+    (repo / REQUEST).write_text(json.dumps({**REQUEST_DOC, "hdl_toplevel": "lcm"}))
+
+    _, item = _grade(repo, pins=pins, request=named)
+
+    assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
+    assert item["detail"]["fv_inputs"][-1]["path"] == named
+
+
+def test_command_backed_citation_compares_its_named_request(tmp_path):
+    """A command-backed entry resolves the request against its ``cwd``."""
+    repo = _checkout(tmp_path)
+    manifest = _manifest(repo, request=REQUEST)
+    entry = manifest["evidence"]["5.digital"][1]
+    del entry["file"]
+    entry["command"] = ["python3", "-c", f"print(open({str(repo / FV)!r}).read())"]
+    entry["cwd"] = str(repo)
+    assert _digital_5(build_tier_report(manifest))["status"] == "met"
+    (repo / REQUEST).write_text(json.dumps({**REQUEST_DOC, "hdl_toplevel": "lcm"}))
+
+    item = _digital_5(build_tier_report(manifest))
+
+    assert (item["status"], item["reason"]) == ("unmet", "stale_evidence")
+    assert item["detail"]["fv_inputs"][-1]["status"] == "stale"
+
+
 def test_file_only_citation_does_not_see_a_request_edit(tmp_path):
     """Without a named request there is no document to compare: the grade is
     unchanged, and `klt functional-verification <request> --check <report>`

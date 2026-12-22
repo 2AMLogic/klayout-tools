@@ -103,6 +103,14 @@ the same shape rules a run applies — including `testbench.plusargs` and its
 here too, and any edit to the plusargs (like any request edit) surfaces as
 `provenance.request_sha256` drift.
 
+`klt signoff --manifest` makes the per-source comparison itself when it grades
+a cited report (issue #10460): an `environment.sources[]` file that no longer
+matches its recorded `sha256` makes the citation `unmet` with
+`stale_evidence`. The report records the request's digest but not its path,
+so signoff compares the request only when the manifest entry names it with
+`request`; for an entry that does not, this command is the request check. See
+[`signoff.md`](signoff.md#input-freshness-of-a-digital-flow-citation-issue-10460).
+
 ## Archived requests: `--base-dir`
 
 The request-file default is the right one when the request lives beside the
