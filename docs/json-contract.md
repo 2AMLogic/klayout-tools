@@ -1330,6 +1330,22 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Deck-list unit content hashes (issue #10397).** Each unit result in a
+`klt sim` deck report carries five additive fields in `schema_version: 4`.
+`output_sha256` maps every declared unit-relative output path to its raw-byte
+SHA-256 or `null` for missing or unrecorded content. `stdout_sha256` and
+`stderr_sha256` identify the captured stream bytes. `input_sha256` and
+`include_sha256` map staged names to the declared input and include digests
+from the completion key. A known empty map is `{}`.
+
+Resume and recovery report the runner's recorded evidence. An older version
+1 completion record supplies the output and closure digests and leaves the
+stream digests `null`. For a unit without completion evidence or a collected
+report from an older runner, both stream digests and closure maps are `null`,
+and each declared output maps to `null`. This includes partial streams
+recovered after interruption. See [deck-list response](cli/sim.md#response)
+for the field definitions.
+
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
 corner report does:
