@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import Any, cast
 
 from . import (
@@ -106,6 +107,30 @@ def assess_deck_list(
     return config, sim_batch_plan.plan_deck_job(
         config, largest, request=request, quiet=not check_runner, advisory_units=units
     )
+
+
+def preflight_deck_member(
+    request: dict[str, Any],
+    request_path: str,
+    *,
+    for_launch: bool,
+    plan_out: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Check the image and each planned job for a deck-list ``--batch-set``
+    member. A dry run's ``plan_out`` receives the member's plan."""
+    from .sim_set_dry_run import deck_plan
+
+    units = sim_decks.plan_deck_units(
+        request,
+        request_dir=os.path.dirname(os.path.abspath(request_path)),
+        allow_worker_form=False,
+    )
+    config, largest = assess_deck_list(
+        request, units, check_runner=False, for_launch=for_launch
+    )
+    if plan_out is not None:
+        plan_out.update(deck_plan(units, config, largest))
+    return largest
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:

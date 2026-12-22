@@ -77,8 +77,8 @@ def _declare_request_params(pcell: Any) -> None:
     pcell.param(
         "recognition_marker",
         pcell.TypeBoolean,
-        "Draw the PDK's spiral-inductor device-recognition marker, pins and "
-        "device text (sg13g2 inductor2 only)",
+        "Draw the deck's spiral-inductor device-recognition marker, pins "
+        "and device text (sg13g2, sg13cmos5l, sky130 and gf180mcu)",
         default=False,
     )
 

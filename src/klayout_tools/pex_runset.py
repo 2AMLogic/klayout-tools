@@ -270,6 +270,7 @@ def refuse_unsupported(
     device_only_leg: bool,
     tie_nets: Sequence[tuple[str, str]] | None,
     resistance_network: bool = False,
+    digital_in_place: bool = False,
 ) -> None:
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
@@ -278,9 +279,11 @@ def refuse_unsupported(
     nets the curated deck reports as unbiased PMOS bodies, which this engine
     never computes), plus ``--resistance-network`` (issue #6899): both runset
     shapes re-emit lumped per-net networks, so a reduced terminal network
-    the curated extraction wrote would be silently dropped. Silence would be
-    worse than refusal: a caller who believes any of these is in force
-    would read the report as if it were.
+    the curated extraction wrote would be silently dropped. And
+    ``--digital-in-place`` (issue #10244): its boundary-path disclosure
+    quotes the curated parasitic model's own scope, which this engine does
+    not run. Silence would be worse than refusal: a caller who believes any
+    of these is in force would read the report as if it were.
     """
     if runset is None:
         return
@@ -290,6 +293,7 @@ def refuse_unsupported(
             ("--device-only-leg", device_only_leg),
             ("--tie-net", tie_nets),
             ("--resistance-network", resistance_network),
+            ("--digital-in-place", digital_in_place),
         )
         if given
     ]

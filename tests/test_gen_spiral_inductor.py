@@ -450,7 +450,7 @@ def test_sg13g2_recognition_marker_extracts_an_inductor(tmp_path, pdk_root, shap
     ]
 
 
-def test_without_the_marker_nothing_is_recognised_and_other_families_refuse_it(
+def test_without_the_marker_nothing_is_recognised_and_unsupported_pairs_refuse_it(
     tmp_path, pdk_root
 ):
     _, gds = _gen(tmp_path, pdk_root, "ihp-sg13g2")
@@ -458,8 +458,8 @@ def test_without_the_marker_nothing_is_recognised_and_other_families_refuse_it(
     assert _region(layout, (27, 0)).is_empty() and _texts(layout, (63, 0)).is_empty()
     report = run_extract(gds, "sg13g2", output=str(tmp_path / "plain.spice"))
     assert report["device_counts"] == {}
-    with pytest.raises(GenError, match="recognition_marker is only drawn.*not sky130"):
-        _gen(tmp_path, pdk_root, "sky130A", recognition_marker=True)
+    with pytest.raises(GenError, match="requires the met5 winding and met4 underpass"):
+        _gen(tmp_path, pdk_root, "sky130A", winding_metal=5, recognition_marker=True)
 
 
 @pytest.mark.parametrize(

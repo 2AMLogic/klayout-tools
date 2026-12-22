@@ -30,10 +30,10 @@ gate-level netlist and liberty and compare against the recorded
 """
 
 import argparse
-import sys
 from collections.abc import Collection
 
 from .. import _warn
+from .._broken_pipe import print_diagnostic
 from ..output_lock import OutputLockError
 from ..place_and_route import (
     PlaceAndRouteError,
@@ -218,7 +218,7 @@ def _emit_fresh_run_report(
         for warning in run.get("warnings", ()):
             line = format_warning_line(warning, corner)
             if line not in announced:
-                print(line, file=sys.stderr)
+                print_diagnostic(line)
 
     return 0 if report["status"] == "ok" else 1
 
