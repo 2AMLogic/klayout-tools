@@ -29,6 +29,14 @@ _REPORTED_RECORD = (
     "\tbbox = (23.4600, 192.4620) - (23.6600, 192.7300) on Layer Metal2\n"
 )
 
+_PIN_ACCESS = {
+    "via_access_layer": "met2",
+    "via_in_pin_bottom_layer": "met1",
+    "via_in_pin_top_layer": "met2",
+    "min_access_points": 2,
+    "no_pin_access": True,
+}
+
 
 @pytest.mark.parametrize(
     "other",
@@ -127,11 +135,17 @@ def _append_route_outputs(lines, metrics_path, final_records):
 
 @pytest.mark.parametrize("repairs", [0, 1, 3])
 @pytest.mark.parametrize("final_count", [0, 2])
+@pytest.mark.parametrize("pin_access", [{}, _PIN_ACCESS])
 def test_final_route_artifacts_and_metrics_are_authoritative(
-    tmp_path, monkeypatch, repairs, final_count
+    tmp_path, monkeypatch, repairs, final_count, pin_access
 ):
+    """Pin-access arguments (issue #10349) follow the seed, so the report
+    and maze paths stay where the pass parsing reads them."""
     request = _setup_success_env(
-        tmp_path, monkeypatch, max_antenna_repair_iterations=repairs
+        tmp_path,
+        monkeypatch,
+        max_antenna_repair_iterations=repairs,
+        route_pin_access=pin_access,
     )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)

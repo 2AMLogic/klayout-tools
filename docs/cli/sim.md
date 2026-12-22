@@ -2769,8 +2769,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   refused with a structured request-shape error.
 - **`--dry-run`** ([#5012](https://github.com/2AMLogic/klayout-tools/issues/5012)).
   `klt sim --batch-set ... --dry-run` runs only the all-or-nothing preflight
-  above and exits `0` with `dry_run: true`, `submitted: 0` and one
-  `status: "dry_run"` entry per member. It never contacts the fleet and writes
+  above and exits `0` with `status: "pass"`, `dry_run: true`, `submitted: 0` and one
+  `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
+  counts the expanded corners, decks or command units. `plan.shard_count` is the
+  number of planned batch jobs, including a single job for a command list.
+  `plan.warnings` lists the member's ceiling advisories and is empty when there
+  are none. Text output shows the counts and warnings below each member.
+  It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
 - **Per-member sharding and capacity wait.** `--max-units-per-job`,
@@ -5152,10 +5157,17 @@ cannot be combined with `--resume`.
   `host_resolved`, absolute elsewhere → named error before launch, relative →
   staged at its declared path (shipped, not scanned).
   `--dry-run` on an off-host backend stages the netlist the same way, so it
-  reports these refusals before any run directory exists. A one-token
-  `.lib <section>` … `.endl` *definition* names no
-  file and is left alone; any other `.lib` shape (no arguments, more than
-  two, unbalanced quotes) is rejected by name.
+  reports these refusals before any run directory exists.
+
+  The deck-list scan ignores trailing comments on `.include`, `.inc` and
+  `.lib <file> <section>` references. Outside quotes, `;` or a standalone
+  `$` starts a comment. For example, `.include x.inc $ models` stages
+  `x.inc`, and `.lib $PDK_ROOT/x.lib tt ; corner` records `$PDK_ROOT/x.lib`
+  in `host_resolved`. The shipped deck keeps its original bytes.
+  A `.lib <section>` … `.endl` definition names no file. Deck-list requests
+  reject a trailing comment on the opening `.lib <section>` line by name.
+  Put that comment on a separate `*` line. Other unsupported `.lib` forms
+  (no arguments, more than two, or unbalanced quotes) are also rejected by name.
 - **Identical staged files are uploaded once per job.** A grid sweeps
   corners against one model set, so every unit stages the same closure.
   On `remote` and `batch`, files whose bytes are identical (sha256) are
