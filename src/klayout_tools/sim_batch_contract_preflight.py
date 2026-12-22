@@ -271,6 +271,21 @@ KLT_PULSE_WIDTH_PROBE
     klt sim "$probe/probe.json" --backend local --dry-run --format json
 )"""
 
+# A development image can share the transition floor yet predate the form.
+_TRANSITION_PROBE = """(
+    probe=$(mktemp -d) || exit 1
+    trap 'rm -f "$probe/deck.spice" "$probe/probe.json"; rmdir "$probe"' EXIT
+    echo 'V1 out 0 1' > "$probe/deck.spice" || exit 1
+    cat > "$probe/probe.json" <<'KLT_TRANSITION_PROBE' || exit 1
+{"netlist":"deck.spice","analysis":{"kind":"tran","args":"1n 4n"},
+ "measurements":[{"name":"tr","transition":{"signal":"v(out)","edge":"rise",
+ "from":"1n","to":"3n","start_level":{"from":0,"to":"1n"},
+ "end_level":{"from":"3n","to":"4n"}}}]}
+KLT_TRANSITION_PROBE
+    klt sim "$probe/probe.json" --backend local --dry-run --format json
+)"""
+
+
 # The first supported release segment also identifies development images built
 # before phase selection and stepped eyes. Exercise the installed worker CLI.
 _EYE_STEP_PROBE = """(
@@ -383,6 +398,7 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         ("crossings_value_from", _CROSSINGS_VALUE_FROM_PROBE),
         ("crossings_pulse_width", _CROSSINGS_PULSE_WIDTH_PROBE),
         ("eye_step_or_phase", _EYE_STEP_PROBE),
+        ("transition", _TRANSITION_PROBE),
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
     ):
         if name in features:
