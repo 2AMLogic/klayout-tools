@@ -296,6 +296,9 @@ def test_the_native_boundary_validates_the_stack_itself():
         )
     with pytest.raises(ValueError, match="at least one layer"):
         solve([])
+    for z0, z1 in [(1, 1), (2, 1)]:
+        with pytest.raises(ValueError, match=r"layers\[0\] must have z1_um > z0_um"):
+            solve([{"z0_um": z0, "z1_um": z1, "permittivity": 3.9}])
     with pytest.raises(ValueError, match="finite and positive"):
         solve([{"z0_um": 0, "z1_um": 1, "permittivity": -3.9}])
     with pytest.raises(ValueError, match="unknown field.*conductivity_S_per_m"):
@@ -315,6 +318,32 @@ def test_the_native_boundary_validates_the_stack_itself():
     # Without a stack the request solves exactly as before, without the warning.
     legacy = json.loads(native.solve_mom_json(json.dumps(base)))
     assert legacy["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    ("shape", "z0", "z1"),
+    [("box", -1, -1), ("box", 2, -1), ("box", 0, 2), ("polygon", 2, -1)],
+)
+def test_native_rejects_conductor_geometry_at_or_below_ground(shape, z0, z1):
+    box = {"x0_um": 0, "y0_um": 0, "x1_um": 1, "y1_um": 1, "z0_um": 1, "z1_um": 2}
+    conductor = {"name": "pad", "boxes": [box]}
+    if shape == "box":
+        box.update(z0_um=z0, z1_um=z1)
+    else:
+        conductor["polygons"] = [
+            {"points_um": [[0, 0], [1, 0], [0, 1]], "z0_um": z0, "z1_um": z1}
+        ]
+    request = {
+        "background_permittivity": 1,
+        "conductors": [conductor],
+        "dielectric_stack": {
+            "layers": [
+                {"z0_um": 0, "z1_um": 1, "permittivity": 3.9, "ground_plane": True}
+            ]
+        },
+    }
+    with pytest.raises(ValueError, match="pad.*at or below the ground plane"):
+        mom._load_native().solve_mom_json(json.dumps(request))
 
 
 def test_cli_json_and_text_output_carry_the_stack_and_the_warning(

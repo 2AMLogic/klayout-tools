@@ -244,11 +244,16 @@ def test_invalid_or_ambiguous_layer_definitions_are_rejected(tmp_path, layers, m
         _resolve(tmp_path, layers)
 
 
-def test_a_conductor_at_or_below_the_ground_plane_is_rejected(tmp_path):
-    with pytest.raises(MomError, match=r"conductor\(s\) \['top'\] lie at or below"):
+@pytest.mark.parametrize(
+    ("name", "z0", "z1"),
+    [("top", 0, 0), ("top", -1, 2), ("top", 2, -1), ("top", "2", "-1"), (7, -1, 2)],
+)
+def test_a_conductor_at_or_below_the_ground_plane_is_rejected(tmp_path, name, z0, z1):
+    with pytest.raises(MomError, match=rf"conductor\(s\) \['{name}'\] lie at or below"):
         _resolve(
             tmp_path,
-            [{"z0_um": 2.0, "z1_um": 3.0, "permittivity": 11.9, "ground_plane": True}],
+            [{"z0_um": 0, "z1_um": 3, "permittivity": 11.9, "ground_plane": True}],
+            conductors=[{**CONDUCTOR, "conductor": name, "z0_um": z0, "z1_um": z1}],
         )
 
 
@@ -256,7 +261,14 @@ def test_a_ground_plane_below_every_conductor_is_accepted(tmp_path):
     layers = _resolve(
         tmp_path,
         [{"z0_um": -1.0, "z1_um": 0.0, "permittivity": 11.9, "ground_plane": True}],
+        conductors=[{**CONDUCTOR, "conductor": 7, "z0_um": "2", "z1_um": "1"}],
     )[3]
 
     assert layers[0]["ground_plane"] is True
     assert layers[0]["z0_um"] == -1.0
+
+
+@pytest.mark.parametrize("height", ["bad", "nan", None, 10**400])
+def test_ground_plane_check_reports_an_invalid_conductor_height(tmp_path, height):
+    with pytest.raises(MomError, match="conductor 'top' needs a finite z1_um"):
+        _resolve(tmp_path, WAFER, conductors=[{**CONDUCTOR, "z1_um": height}])

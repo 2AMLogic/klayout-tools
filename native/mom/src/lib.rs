@@ -19,7 +19,7 @@
 mod contract;
 mod fullwave;
 mod geometry;
-mod layered;
+pub mod layered;
 mod peec;
 mod solver;
 
@@ -47,12 +47,13 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     // Phase 1 of #10058 validates the stack at this boundary but does not
     // solve with it: the homogeneous solve below is unchanged, and the
     // warning tells the caller so.
-    let layered_medium = request
-        .dielectric_stack
-        .as_ref()
-        .map(|stack| layered::LayeredMedium::from_request(stack, request.background_permittivity))
-        .transpose()
-        .map_err(PyValueError::new_err)?;
+    if let Some(stack) = &request.dielectric_stack {
+        let medium = layered::LayeredMedium::from_request(stack, request.background_permittivity)
+            .map_err(PyValueError::new_err)?;
+        medium
+            .validate_conductors(&request.conductors)
+            .map_err(PyValueError::new_err)?;
+    }
 
     let panel_size_um = request.panel_size_um.unwrap_or(DEFAULT_PANEL_SIZE_UM);
     let panels =
@@ -110,7 +111,7 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
-    if layered_medium.is_some() {
+    if request.dielectric_stack.is_some() {
         warnings.push(format!(
             "the request's dielectric_stack is not used by this solve: the capacitance \
              still assumes one homogeneous dielectric (background_permittivity = {}) and \

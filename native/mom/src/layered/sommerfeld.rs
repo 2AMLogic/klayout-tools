@@ -114,8 +114,9 @@ const J0_FIRST_ZERO: f64 = 2.404_825_557_695_773;
 
 impl LayeredMedium {
     /// The quasi-static Green's function between `source` and `field`
-    /// (um) at an explicit positive `frequency_hz`, on the validated
-    /// [`Quadrature::DEFAULT`] grid.
+    /// (um) at an explicit positive `frequency_hz`, on the validated default
+    /// quadrature grid. Both points must be distinct, finite and above any
+    /// ground plane.
     pub fn greens_function(
         &self,
         frequency_hz: f64,
@@ -132,7 +133,7 @@ impl LayeredMedium {
     /// and finite even for an all-lossless stack (where the result does
     /// not depend on it). Points on or below the ground plane, and the
     /// coincident source/field point, are errors.
-    pub fn greens_function_with(
+    pub(super) fn greens_function_with(
         &self,
         quadrature: &Quadrature,
         frequency_hz: f64,

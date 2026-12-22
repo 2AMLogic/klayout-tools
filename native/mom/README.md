@@ -37,8 +37,11 @@ the full CLI/JSON reference):
   (`mod.rs`), the numerical Sommerfeld integration (`sommerfeld.rs`), and
   the closed-form, interface-condition and finite-volume cross-checks that
   validate it (issue #10058, phase 1 of the layered-substrate epic #10057).
-  Native callers only so far — the production solve starts using it with
-  #10059.
+  Rust crates can import `Layer`, `LayeredMedium` and `LayeredGreen` from
+  `klt_mom_native::layered`. Construct the medium with `LayeredMedium::new`
+  and call `greens_function(frequency_hz, source_um, field_um)` to obtain
+  the direct, image and remainder contributions. The production capacitance
+  solver starts using the kernel with #10059.
 - `fullwave.rs` — frequency-domain, full-wave partial-impedance solve with a
   retarded free-space Green's function: extends the quasi-static/PEEC cores
   to a genuine frequency sweep, plus derived characteristic impedance and

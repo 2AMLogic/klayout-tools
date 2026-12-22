@@ -1,7 +1,7 @@
 //! Quasi-static Green's function of a stratified (layered) medium (issue
 //! #10058, phase 1 of the layered-substrate epic #10057).
 //!
-//! The homogeneous [`crate::solver`] kernel is `1/(4 pi eps0 eps_r r)`. This
+//! The homogeneous solver's kernel is `1/(4 pi eps0 eps_r r)`. This
 //! module replaces the single `eps_r` with a stack of planar layers, each a
 //! dielectric of relative permittivity `eps_r` and conductivity `sigma`, with
 //! an optional perfect electric conductor (PEC) plane under the bottom layer
@@ -30,7 +30,7 @@
 //! direct + single + double reflection is the quasi-static complex-image
 //! starting point of Chow, Yang & Howard, "Complex images for electrostatic
 //! field computation in multilayered media", IEEE Trans. MTT 39(7), 1991 --
-//! which fits the Sommerfeld tail to images; [`sommerfeld`] integrates it
+//! which fits the Sommerfeld tail to images; this kernel integrates it
 //! numerically instead, so there is no fit to validate.
 //!
 //! ## Reflection coefficients
@@ -52,14 +52,9 @@
 //! solve of the interface conditions -- a different statement of the same
 //! physics -- across ground planes at either end and five-layer stacks.
 
-// Phase 1 validates the kernel and exposes it to native callers; the
-// production solve starts using it with #10059, so in a non-test build only
-// `from_request` has a caller today.
-#![allow(dead_code)]
-
 use num_complex::Complex64;
 
-use crate::contract::DielectricStackRequest;
+use crate::contract::{ConductorRequest, DielectricStackRequest};
 use crate::solver::EPS0_SI;
 
 #[cfg(test)]
@@ -91,6 +86,17 @@ pub struct Layer {
 impl Layer {
     fn thickness_um(&self) -> f64 {
         self.z1_um - self.z0_um
+    }
+
+    fn validate_thickness(&self, index: usize) -> Result<(), String> {
+        if self.z1_um > self.z0_um {
+            return Ok(());
+        }
+        Err(format!(
+            "dielectric stack: layers[{index}] must have z1_um > z0_um, got z0_um = {} \
+             and z1_um = {}",
+            self.z0_um, self.z1_um
+        ))
     }
 }
 
@@ -199,13 +205,7 @@ impl LayeredMedium {
                     layer.conductivity_s_per_m
                 ));
             }
-            if layer.thickness_um().is_nan() || layer.thickness_um() <= 0.0 {
-                return Err(format!(
-                    "dielectric stack: layers[{index}] must have z1_um > z0_um, got z0_um = {} \
-                     and z1_um = {}",
-                    layer.z0_um, layer.z1_um
-                ));
-            }
+            layer.validate_thickness(index)?;
             if index > 0 {
                 if let Some(error) = contiguity_error(&layers[index - 1], index, layer) {
                     return Err(error);
@@ -240,7 +240,7 @@ impl LayeredMedium {
 
     /// Build the medium a `klt mom` request describes: the stack's layers
     /// plus the `background_permittivity` half-space above them.
-    pub fn from_request(
+    pub(crate) fn from_request(
         stack: &DielectricStackRequest,
         background_permittivity: f64,
     ) -> Result<Self, String> {
@@ -261,24 +261,21 @@ impl LayeredMedium {
         }
         let ground_plane = stack.layers[0].ground_plane;
         let top = stack.layers.last().expect("non-empty").z1_um;
-        // Without a ground plane the bottom layer's material continues
-        // downward indefinitely: its z0_um is only the contiguity anchor.
-        let bottom_z0 = if ground_plane {
-            stack.layers[0].z0_um
-        } else {
-            f64::NEG_INFINITY
-        };
         let mut layers: Vec<Layer> = stack
             .layers
             .iter()
-            .enumerate()
-            .map(|(index, layer)| Layer {
-                z0_um: if index == 0 { bottom_z0 } else { layer.z0_um },
+            .map(|layer| Layer {
+                z0_um: layer.z0_um,
                 z1_um: layer.z1_um,
                 permittivity: layer.permittivity,
                 conductivity_s_per_m: layer.conductivity_s_per_m,
             })
             .collect();
+        if !ground_plane {
+            // Validate the supplied slab before extending its material downwards.
+            layers[0].validate_thickness(0)?;
+            layers[0].z0_um = f64::NEG_INFINITY;
+        }
         layers.push(Layer {
             z0_um: top,
             z1_um: f64::INFINITY,
@@ -286,6 +283,28 @@ impl LayeredMedium {
             conductivity_s_per_m: 0.0,
         });
         Self::new(layers, ground_plane)
+    }
+
+    /// Every part of a conductor, including any exact winding outline, must
+    /// lie strictly above the optional ground plane.
+    pub(crate) fn validate_conductors(
+        &self,
+        conductors: &[ConductorRequest],
+    ) -> Result<(), String> {
+        let Some(ground) = self.ground_z_um else {
+            return Ok(());
+        };
+        for conductor in conductors {
+            let boxes = conductor.boxes.iter().map(|b| b.z0_um.min(b.z1_um));
+            let outlines = conductor.polygons.iter().map(|p| p.z0_um.min(p.z1_um));
+            if boxes.chain(outlines).any(|z| z <= ground) {
+                return Err(format!(
+                    "conductor {:?} lies at or below the ground plane at z = {ground} um",
+                    conductor.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The layer containing `z`; a point exactly on an interface belongs to
@@ -299,6 +318,7 @@ impl LayeredMedium {
     }
 
     /// The real relative permittivity of the layer containing `z`.
+    #[cfg(test)]
     pub(crate) fn permittivity_at(&self, z: f64) -> f64 {
         self.layers[self.layer_of(z)].permittivity
     }

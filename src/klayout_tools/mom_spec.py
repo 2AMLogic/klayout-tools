@@ -382,29 +382,31 @@ def _check_conductors_above_ground(
     entries: list[Any], ground_z: float, spec_path: str
 ) -> None:
     """No conductor may lie at or below the ground plane it would sit in."""
-    below = sorted(
-        {
-            str(entry["conductor"])
-            for entry in entries
-            if isinstance(entry, dict)
-            and isinstance(entry.get("conductor"), str)
-            and isinstance(entry.get("z0_um"), (int, float))
-            and float(entry["z0_um"]) <= ground_z
-        }
-    )
+    below = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or "conductor" not in entry:
+            continue
+        name = str(entry["conductor"])
+        for face in ("z0_um", "z1_um"):
+            try:
+                z = float(entry[face])
+                if not is_finite_number(z):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise MomError(
+                    f"spec '{spec_path}': conductor {name!r} needs a finite {face}"
+                ) from exc
+            if z <= ground_z:
+                below.add(name)
     if below:
         raise MomError(
-            f"spec '{spec_path}': conductor(s) {below!r} lie at or below the ground "
-            f"plane at z = {ground_z!r} um"
+            f"spec '{spec_path}': conductor(s) {sorted(below)!r} lie at or below "
+            f"the ground plane at z = {ground_z!r} um"
         )
 
 
 def _dielectric_layers(entries: list[Any], spec_path: str) -> list[dict[str, Any]]:
-    """The dielectric entries of a ``stackup`` as native-request layers.
-
-    Returns the ``layers`` of the native request's ``dielectric_stack``, bottom
-    to top; raises :class:`MomError` for an invalid or ambiguous definition.
-    """
+    """Return the validated dielectric layers of the native request, bottom to top."""
     layers = [
         _dielectric_layer(entry, f"stackup[{i}]", spec_path)
         for i, entry in enumerate(entries)
