@@ -2895,9 +2895,18 @@ leg before it must be at least `width_um + spacing_um` long), a reversed leg,
 or a final leg too short to enclose a multi-cut landing.
 
 **Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
-levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
-`met5` = 6; sg13g2 `Metal1` = 1 … `TopMetal2` = 7); `0`, the default, is the
-top metal and the level directly below it. The two must be adjacent: one via
+levels in the resolved variant's own run of its family's extraction-deck
+metal ladder (sky130 `li1` = 1 … `met5` = 6; sg13g2 `Metal1` = 1 …
+`TopMetal2` = 7; gf180mcuD `Metal1` = 1 … `Metal5` = 5, while gf180mcuB stops
+at `Metal4` = 4 and gf180mcuA at `Metal3` = 3); `0`, the default, is the top
+metal of that stack and the level directly below it. A level the variant's
+stack does not have is rejected naming the variant and the stack, and
+gf180mcuA's Metal3 is refused outright: it is that variant's thick 30K
+MetalTop, whose native `MT30.*` rules (`MT30.1a` 1.8 µm width, `MT30.2`
+1.8 µm spacing, the `MT30.5`/`MT30.6` via enclosure and `MT30.8`'s 2 × 2 via
+array) the curated deck does not carry, so neither this check nor `klt drc`
+can hold a winding on it to them. On gf180mcuA name `winding_metal` 2 with
+`underpass_metal` 1. The two must be adjacent: one via
 layer joins them and no via stack is drawn. The landing is the largest
 `n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
 by the largest `enclosing` or `enclosing_adjacent` rule either metal declares
@@ -2982,7 +2991,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
 | `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm; on gf180mcuC and gf180mcuD also the native Metal5 `MT.2a`, 0.46 µm) and a multiple of the grid. |
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
-| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
+| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
 

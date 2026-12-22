@@ -1232,6 +1232,7 @@
         "klayout_tools._native",
         "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
+        "klayout_tools._openroad_input_mounts",
         "klayout_tools._openroad_io",
         "klayout_tools._openroad_io_delay",
         "klayout_tools._openroad_logs",
