@@ -436,6 +436,7 @@ request.spef.max: cannot use artifact:evidence/<owner>__<repo>/9f/9f86d081… (h
 | `broker_refused` | The broker refused the fetch; its own error and message follow, e.g. `not_found` for a key the store does not hold. |
 | `hash_mismatch` / `key_mismatch` | The fetched bytes do not hash to the digest in the key, or the broker answered a different key. Nothing is written. |
 | `transfer_failed` | The download from the store failed. |
+| `write_failed` | The scratch copy could not be written while the object was downloading: a full disk or a file-size limit. The message names the file and the OS reason. |
 
 **`--check`.** Both modes resolve a stored input the same way, so both need
 the broker. `--check` alone fetches each object into a temporary directory,
