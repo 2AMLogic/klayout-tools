@@ -255,6 +255,38 @@ def test_underpass_via_is_a_multi_cut_landing_inside_both_metals(
     assert inductor["via_layer"] == {"layer": via[0], "datatype": via[1], "name": None}
 
 
+#: (``width_um``, cuts per side, cut spacing) of a gf180mcu landing: the
+#: native ``Vn.2b`` asks 0.36 um inside a 4x4 or larger array, ``Vn.2a`` the
+#: ordinary 0.26 um below that.
+_GF180_LANDINGS = [(5.0, 8, 0.36), (1.9, 3, 0.26)]
+
+
+@pytest.mark.parametrize(("width", "count", "space"), _GF180_LANDINGS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_gf180_landing_meets_the_native_via_array_spacing(
+    tmp_path, pdk_root, shape, width, count, space
+):
+    # The curated deck checks only V4.2a (0.26 um), so a clean klt drc proves
+    # nothing here: measure the written cuts against the native rules.
+    report, gds = _gen(tmp_path, pdk_root, "gf180mcuD", shape=shape, width_um=width)
+    layout = _layout(gds)
+    cuts = _region(layout, (41, 0))
+    inductor = report["inductor"]
+    assert inductor["via_cuts_per_side"] == count and cuts.count() == count**2
+    assert cuts.space_check(round(space / layout.dbu)).is_empty()
+    # The gap between two neighbouring cuts, from the array's own box.
+    side = cuts.bbox().width() * layout.dbu - count * inductor["via_cut_um"]
+    assert side / (count - 1) == pytest.approx(space)
+
+
+@pytest.mark.parametrize("variant", ("sky130A", "ihp-sg13g2", "ihp-sg13cmos5l"))
+def test_the_large_array_via_pitch_is_gf180mcu_alone(variant):
+    params = {"width_um": 5.0, "spacing_um": 5.0, "outer_diameter_um": 100.0}
+    rules, _, _ = check_request(variant, params)
+    assert rules.via_large_array_space_um == 0.0
+    assert rules.via_spacing(8) == rules.via_space_um
+
+
 @pytest.mark.parametrize(
     ("params"),
     [

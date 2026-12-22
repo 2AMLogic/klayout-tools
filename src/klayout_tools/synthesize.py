@@ -201,6 +201,14 @@ instances separately (``macros``, ``macro_instance_counts_by_type``,
 ``warnings`` entry) -- a blackboxed macro contributes ``0`` to ``area_um2``
 by construction, and that used to be silent. See
 :func:`_macro_blackbox_inputs` / :func:`_cells_without_area`.
+
+``sensitivity`` (issue #10226; opt-in ``--order-sensitivity N [--seed S]``)
+is the noise floor of ``instance_count``/``area_um2``, which also depend on
+the **order** of the source's ``reg`` declarations: the same mapping is
+re-run on ``N`` seeded permutations of the eligible lines and their
+``min``/``median``/``max`` reported beside the as-written control. The
+top-level figures always stay the as-written run's. Absent without the
+flag. See :mod:`klayout_tools.synthesize_order_sensitivity`.
 """
 
 from __future__ import annotations
@@ -219,6 +227,7 @@ from typing import Any, NamedTuple
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
+from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
 from ._digest import (
@@ -227,7 +236,7 @@ from ._digest import (
     netlist_digest_fields,
 )
 from ._engine_proc import run_in_group
-from ._jsonnum import is_finite_number, is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._provenance import (
     INPUT_ROLE_SOURCE,
@@ -294,12 +303,13 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_constrained_timing import (
-    _resolve_clocks as _resolve_clocks,
-)
-from .synthesize_constrained_timing import (
+    _period_to_ps,
     constrained_timing_fields,
     mapped_sta_constraints,
     mapped_sta_macros,
+)
+from .synthesize_constrained_timing import (
+    _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
     ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
@@ -328,25 +338,26 @@ from .synthesize_library_hint import (
 # `synthesize_memory.py` imports this module's helpers at call time only.
 from .synthesize_memory import collect_memory_evidence
 from .synthesize_netlist_normalize import rewrite_netlist
+from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
-# Re-exported from `synthesize_script` (issue #7010's split): the names
-# below stay importable from this module for existing callers -- the lazy
-# `from .synthesize import ...` sites in `synthesize_abc_stages`/
-# `synthesize_memory` and the test suite's `synthesize.<name>` references.
+# `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
+# three plain names are what this module's own code calls. #10226 moved the
+# sibling writer (`_publish_script`) there too, under this file's size
+# ratchet. The two `X as X` re-exports stay importable from this module for
+# the test suite's `synthesize.<name>` references.
 from .synthesize_script import (
-    _COMMIT_RUNNABLE_HEADER,
-    _COMMIT_SCRIPT_HEADER,
-    _RUN_ABSOLUTE_HEADER,
-    _RUN_SCRIPT_HEADER,
-    PDK_ROOT_TOKEN,
     _script_liberty_text,
     _write_script_lines,
-    rehydrate_script_text,
-    run_script_path,
+    _write_script_text,
 )
-from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 from .synthesize_script import (
     _script_path_text as _script_path_text,
+)
+from .synthesize_script import (
+    rehydrate_script_text as rehydrate_script_text,
+)
+from .synthesize_script import (
+    run_script_path as run_script_path,
 )
 from .synthesize_x_scan import netlist_warnings
 
@@ -845,6 +856,8 @@ def run_synthesize(
     yosys_timeout_s: str | float | None = None,
     restructure_timing: bool = False,
     restructure_max_iterations: int | None = None,
+    order_sensitivity: int | None = None,
+    order_seed: int | None = None,
     _scratch_run_dir: bool = False,
 ) -> dict[str, Any]:
     """Run the Yosys synthesis declared by the request at ``request_path``.
@@ -903,6 +916,13 @@ def run_synthesize(
     (default) leaves that default in effect.
     ``yosys_timeout_s`` (``--yosys-timeout-s``, #5773): see ``bind_yosys_timeout``.
 
+    ``order_sensitivity`` (``--order-sensitivity N``; issue #10226) re-runs
+    this run's own mapping on ``N`` seeded permutations of the top module's
+    single-line ``reg`` declarations and adds a ``sensitivity`` block with
+    the ``min``/``median``/``max`` band of both figures beside the as-written
+    run; ``order_seed`` (``--seed``) picks them, and ``None`` adds no key.
+    See :mod:`klayout_tools.synthesize_order_sensitivity`.
+
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/synthesize.md`` / ``docs/design/digital-flow-contracts-spike.md``
     section 4). Raises :class:`SynthesizeError` for anything that prevents a
@@ -956,6 +976,7 @@ def run_synthesize(
 
     sv_frontend = validate_sv_frontend(request.get("sv_frontend"), SynthesizeError)
     budget_s = ytimeout.bind_yosys_timeout(request, SynthesizeError, yosys_timeout_s)
+    order_n, order_seed = decl_order.resolve(order_sensitivity, order_seed)
 
     pdk_spec = request["pdk"]
     if not isinstance(pdk_spec, dict):
@@ -1200,6 +1221,7 @@ def run_synthesize(
             arithmetic=arithmetic,
             verify_equivalence=verify_equivalence,
             restructure_timing=restructure_timing,
+            order_sensitivity=order_n is not None,
         )
 
     # Issues #1973, #4872, #5594: drop `signed` qualifiers and host source dirs
@@ -1508,6 +1530,27 @@ def run_synthesize(
         hdl_toplevel=hdl_toplevel,
         output_dir=output_dir,
         repo_root=repo_root,
+    )
+    response.update(
+        decl_order.response_fields(
+            n=order_n,
+            seed=order_seed,
+            as_written=response,
+            context=decl_order.MappingContext(
+                sources=tuple(elab_sources),
+                hdl_toplevel=hdl_toplevel,
+                engine_options=engine_options,
+                adder_sources=adder_sources,
+                adder_techmap_path=adder_techmap_path,
+                latch_techmap_path=latch_techmap_path,
+                macro_inputs=tuple(macro_inputs),
+                parameters=parameters,
+                defines=defines,
+                output_dir=output_dir,
+                repo_root=repo_root,
+                out_root=out_root,
+            ),
+        )
     )
     _assert_inputs_unchanged(input_state)
     return response
@@ -2107,9 +2150,8 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
     exactly as they did before issue #807. Only the *target* is caller-
     supplied.
 
-    Raises :class:`SynthesizeError` for a non-numeric or non-positive value
-    -- a request that means to constrain the run but expresses it wrongly
-    must not be silently downgraded to "unconstrained".
+    Raises :class:`SynthesizeError` for a non-numeric, non-finite, non-positive
+    or picosecond-overflowing period: never silently downgraded to unconstrained.
     """
     if not constraints:
         return None
@@ -2119,7 +2161,7 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
         if clocks:
             return int(round(min(c["period_ns"] for c in clocks) * 1000))
         return None
-    if not is_number(clock_period_ns):
+    if not is_finite_number(clock_period_ns):
         raise SynthesizeError(
             "request.constraints.clock_period_ns must be a positive number "
             "(nanoseconds) or null"
@@ -2128,7 +2170,7 @@ def _resolve_delay_target_ps(constraints: dict[str, Any] | None) -> int | None:
         raise SynthesizeError(
             "request.constraints.clock_period_ns must be greater than zero"
         )
-    return int(round(clock_period_ns * 1000))
+    return _period_to_ps(clock_period_ns, "request.constraints.clock_period_ns")
 
 
 def _describe_clock_targets(
@@ -2484,6 +2526,7 @@ def _write_script(
     pdk_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    include_dirs: tuple[str, ...] = (),
     abc_fast: synthesize_abc.FastMode = None,
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
@@ -2656,6 +2699,13 @@ def _write_script(
     Otherwise return the path of the script to execute (``script_path``, or its
     rehydrated sibling) -- never the artifact to commit, which is always
     ``script_path``.
+
+    ``include_dirs`` (issue #10226) adds one ``-I<dir>`` per entry to every
+    ``read_verilog`` line: extra `` `include `` search directories for a
+    source read from a copy staged outside its own directory. Yosys searches
+    the copy's own directory first (verified live on 0.67), so these only
+    resolve an include that directory could not. Empty emits the identical
+    line.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2683,6 +2733,7 @@ def _write_script(
         hdl_toplevel=hdl_toplevel,
         parameters=parameters,
         defines=defines,
+        include_dirs=include_dirs,
         abc_fast=abc_fast,
         pdk_root=pdk_root,
     )
@@ -2702,62 +2753,6 @@ def _write_script(
         run_frontend=run_frontend,
         run_tail=run_tail,
     )
-
-
-def _publish_script(
-    script_path: str,
-    lines: list[str],
-    pdk_root: str | None,
-    run_lines: list[str] | None = None,
-) -> str:
-    script_text = "\n".join(lines) + "\n"
-    if pdk_root is None or PDK_ROOT_TOKEN not in script_text:
-        # Issue #7010: without a token there is normally nothing to
-        # rehydrate, so no sibling -- unless the statistics-dump capture
-        # needs a runnable form whose paths are absolute (`run_lines`).
-        if run_lines is None:
-            _write_script_text(script_path, script_text)
-            return script_path
-        run_path = run_script_path(script_path)
-        _write_script_text(
-            script_path,
-            _COMMIT_RUNNABLE_HEADER.format(run_script=os.path.basename(run_path))
-            + script_text,
-        )
-        _write_script_text(
-            run_path,
-            _RUN_ABSOLUTE_HEADER.format(script=os.path.basename(script_path))
-            + "\n".join(run_lines)
-            + "\n",
-        )
-        return run_path
-
-    run_path = run_script_path(script_path)
-    run_text = "\n".join(run_lines) + "\n" if run_lines is not None else script_text
-    _write_script_text(
-        script_path,
-        _COMMIT_SCRIPT_HEADER.format(run_script=os.path.basename(run_path))
-        + script_text,
-    )
-    _write_script_text(
-        run_path,
-        _RUN_SCRIPT_HEADER.format(script=os.path.basename(script_path))
-        + rehydrate_script_text(run_text, pdk_root=pdk_root),
-    )
-    return run_path
-
-
-def _write_script_text(script_path: str, text: str) -> None:
-    """Write one generated ``.ys`` file, raising :class:`SynthesizeError` on
-    any I/O failure -- shared by the commit-safe script and its rehydrated
-    sibling (issue #1870) so both report a write failure identically."""
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    except OSError as exc:
-        raise SynthesizeError(
-            f"could not write synthesis script '{script_path}': {exc}"
-        ) from exc
 
 
 DEFAULT_YOSYS_TIMEOUT_S = ytimeout.DEFAULT_YOSYS_TIMEOUT_S  # see that module
@@ -3928,6 +3923,8 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         # the diff -- a committed report whose macro declaration changed
         # *should* fail the rerun check.
         "blackbox_path",
+        # Issue #10226: `--rerun` never replays `--order-sensitivity`.
+        "sensitivity",
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
 )
