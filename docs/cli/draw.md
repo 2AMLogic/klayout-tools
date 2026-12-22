@@ -97,6 +97,16 @@ annotations — see ["Unrecognised keys"](#unrecognised-keys) below.
   - `count` (**required**) — `[nx, ny]` number of *instances* per axis (not
     gaps), each a positive integer. `[1, 1]` is equivalent to omitting `array`
     entirely — output is unchanged.
+  - **Limit:** `nx * ny` may be at most **1,000,000** placements per array.
+    The limit is inclusive, so exactly 1,000,000 is accepted. It applies to
+    each `array` on its own, to rectangles and polygons alike, at any pitch:
+    every placement is written as its own shape, so the cost follows the
+    count and not the area covered. A larger array is an application error
+    naming `shape[i].array.count` (exit 1). Every array is checked before any
+    geometry is drawn, so nothing is written and an existing file at the
+    output path is left as it was.
+  - A zero `pitch_um` component is allowed. The placements along that axis
+    are then coincident, and each one is still written and counted.
   - Instance `(i, j)` is placed at `unit_geometry + (i * pitch_x, j *
     pitch_y)`, computed in **integer database units after the unit shape (and
     the pitch) are snapped to `dbu_um`** — not by accumulating
@@ -284,7 +294,7 @@ this one.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | The stream was written; the success payload is on stdout. |
-| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
+| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, an [unrecognised key](#unrecognised-keys), empty `shapes`, an `array.count` above the [per-array placement limit](#shape-entry), an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
 | `2`  | Usage error (bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
