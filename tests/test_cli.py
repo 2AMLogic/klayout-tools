@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from importlib.metadata import version
@@ -94,6 +95,44 @@ def test_cli_kb_validate_reports_broken_jsonschema_as_structured_error():
     payload = json.loads(result.stderr)
     assert payload["error"]["command"] == "kb validate"
     assert "jsonschema" in payload["error"]["message"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize(
+    ("argv", "exit_code"),
+    [
+        (["pex", "missing.gds", "--deck", "sky130", "-o", "x.spice"], 1),
+        (["pex"], 2),
+    ],
+)
+def test_cli_failing_command_keeps_its_exit_code_without_a_stderr_reader(
+    tmp_path, argv, exit_code
+):
+    # Regression test for #10317: `klt pex ... 2>&1 | head -1`, or a
+    # supervisor that stops reading, closes klt's stderr ahead of the error.
+    # The envelope is then undeliverable, but the exit code -- which the JSON
+    # contract makes authoritative -- must be the one a connected reader gets.
+    # Before the fix the write raised BrokenPipeError and the interpreter's
+    # shutdown flush failed in turn, which CPython reports as exit 120.
+    argv = [sys.executable, "-m", "klayout_tools.cli", *argv, "--format", "json"]
+    connected = subprocess.run(argv, capture_output=True, cwd=tmp_path, timeout=120)
+    read_end, write_end = os.pipe()
+    os.close(read_end)  # whoever read klt's stderr has gone away
+    try:
+        deserted = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            cwd=tmp_path,
+            timeout=120,
+        )
+    finally:
+        os.close(write_end)
+
+    assert deserted.returncode == connected.returncode == exit_code
+    assert deserted.stdout == connected.stdout == b""
+    # With a reader, the envelope arrives -- never a traceback in its place.
+    assert json.loads(connected.stderr)["error"]["command"] == "pex"
 
 
 def test_gen_help_does_not_claim_stale_pdk_family_restriction():

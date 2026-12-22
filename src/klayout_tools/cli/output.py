@@ -34,6 +34,10 @@ Design notes (additive envelope, not a wrapping one):
   caller the documented envelope, so :func:`emit_error` takes an optional
   ``exit_code`` for that case (issue #2029). The envelope shape and the exit
   code are independent: this module owns the former, the caller the latter.
+- An envelope whose reader has gone (``klt pex ... 2>&1 | head -1``, a
+  supervisor that stopped reading) is undeliverable, and does not take the
+  exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
+  which points stderr at the null device, and ``exit_code`` still comes back.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout
 
 #: Application-level error exit code (as opposed to argparse's usage-error 2).
@@ -459,24 +464,12 @@ def emit_error(
     ``details`` is an optional mapping of extra structured fields merged into
     ``error`` (after the standard keys, which it cannot override); like
     ``code`` it appears only in the JSON envelope and only when set.
+
+    A stderr whose reader has gone makes the envelope undeliverable, nothing
+    more: ``exit_code`` is returned as for any other error (issue #10317, see
+    :mod:`._error_envelope`).
     """
-    if format == "json":
-        # Issue #6935: stderr belongs to this one document -- warnings
-        # deferred for the invocation are dropped, never prefixed to it.
-        _warn.discard()
-        error: dict[str, Any] = {"command": command, "message": message}
-        if code is not None:
-            error["code"] = code
-        for key, value in (details or {}).items():
-            error.setdefault(key, value)
-        error_payload = {"schema_version": 1, "error": error}
-        json.dump(error_payload, sys.stderr, indent=2)
-        print(file=sys.stderr)
-    else:
-        # Text is not the contract, but the advisory stays visible ahead of
-        # the plain-text error line (issue #6935).
-        _warn.flush()
-        print(f"klt {command}: {message}", file=sys.stderr)
+    write_error(command, message, format, code, details)
     return exit_code
 
 

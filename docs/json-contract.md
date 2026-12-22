@@ -3679,7 +3679,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
 Under `--format json`, errors are also JSON — not a plain-text line — written
 to **stderr**, with **stdout left empty**. This means a caller never needs to
 inspect stdout content to tell success from failure under `--format json`;
-the exit code alone is authoritative.
+the exit code alone is authoritative. That holds when nobody is reading
+stderr: if the reader of a failing command's stderr has gone away
+(`klt pex ... 2>&1 | head -1`, a supervisor that stopped reading), the
+envelope cannot be delivered and klt still exits with the code it would exit
+with for a connected reader (issue #10317), never the interpreter's
+shutdown-flush status `120`.
 
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
