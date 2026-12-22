@@ -55,6 +55,8 @@ def test_commented_include_is_staged_like_its_plain_form(tmp_path, line, rewritt
         ('.include "weird dir/a b;c.spice"', "a b;c.spice"),
         ('.include "weird dir/a b;c.spice" $ c', "a b;c.spice"),
         ('.include "weird dir/a b.spice" ; c', "a b.spice"),
+        ('.include "weird dir/O\'Brien; b.spice" $ c', "O'Brien; b.spice"),
+        (".include 'weird dir/a'b;c.spice' $ c", "a'b;c.spice"),
     ],
 )
 def test_quoted_filename_keeps_its_own_comment_markers(tmp_path, line, name):
@@ -68,6 +70,23 @@ def test_quoted_filename_keeps_its_own_comment_markers(tmp_path, line, name):
     assert [item.local_path for item in staged.includes] == [
         str(tmp_path / "weird dir" / name)
     ]
+    assert staged.host_resolved_detail == ()
+
+
+@pytest.mark.parametrize("comment", ["", " $ note", " ; note", " $ it's"])
+def test_apostrophe_in_a_bare_filename_does_not_hide_the_comment(tmp_path, comment):
+    """A quote opens a quoted argument only where an argument starts. The
+    one in `O'Brien.inc` belongs to the name, as ngspice reads it."""
+    _write(tmp_path, "O'Brien.inc", ".param res=1k\n")
+    netlist = _write(tmp_path, "tb.spice", f".include O'Brien.inc{comment}\n")
+
+    staged = _stage(netlist)
+
+    assert [item.local_path for item in staged.includes] == [
+        str(tmp_path / "O'Brien.inc")
+    ]
+    name = staged.includes[0].staged_name
+    assert staged.netlist.content == f'.include "{name}"{comment}\n'
     assert staged.host_resolved_detail == ()
 
 
@@ -268,6 +287,47 @@ def test_split_lib_is_refused_at_its_starting_line(tmp_path, monkeypatch, gap, t
     message = str(excinfo.value)
     assert message.startswith(f"netlist '{netlist}' line 2: `.lib` names the file")
     assert str(models) in message and "`+` continuation" in message
+
+
+@pytest.mark.parametrize("card", [".lib\n+\n+ {lib} tt ; c", ".lib {lib}\n+ tt'"])
+def test_split_lib_card_is_read_across_its_plus_lines(tmp_path, monkeypatch, card):
+    """The file may itself sit on a ``+`` line, and an unbalanced quote on one
+    does not excuse the path already read."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdks"))
+    models = _write(tmp_path / "elsewhere", "local.lib", "* lib\n")
+    netlist = _write(tmp_path, "tb.spice", f"* tb\n{card.format(lib=models)}\n")
+
+    with pytest.raises(st.IncludeStagingError) as excinfo:
+        _stage(netlist)
+
+    assert str(excinfo.value).startswith(
+        f"netlist '{netlist}' line 2: `.lib` names the file '{models}'"
+    )
+
+
+@pytest.mark.parametrize("backend", ["remote", "batch"])
+@pytest.mark.parametrize(
+    "card",
+    [
+        '.lib "{lib}"\n+ fast',
+        ".lib {lib} ; c\n* note\n+ fast",
+        ".lib corners.lib\n+ fast",
+        ".lib\n+ {lib} fast",
+    ],
+)
+def test_split_lib_in_a_staged_model_is_refused_at_its_line(tmp_path, backend, card):
+    """In a model file a one-token `.lib` is a section definition only when
+    no `+` line continues it; the split reference must not ship verbatim."""
+    netlist = _model_tree(tmp_path)
+    card = card.format(lib=tmp_path / "models/corners.lib")
+    top = _write(tmp_path, "models/top.lib", f".lib tt\n{card}\n.endl tt\n")
+
+    with pytest.raises(sim.SimError) as excinfo:
+        _job(_model_request(), netlist, tmp_path, backend=backend)
+
+    message = str(excinfo.value)
+    assert message.startswith(f"backend '{backend}': models.lib: ")
+    assert f"'{top}' line 2" in message and "`.lib`" in message
 
 
 def test_split_lib_inside_a_staged_include_names_that_file_and_line(

@@ -40,10 +40,11 @@ _INCLUDE_RE = re.compile(
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
 _LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
 
-#: A quoted span of a directive line: a quote, then everything up to its
-#: closing quote or the end of the line. :func:`_directive_text` masks these
-#: before applying the package's shared comment rule, which is quote-blind.
-_QUOTED_SPAN = re.compile(r'"[^"]*"?' + r"|'[^']*'?")
+#: A quoted argument of a directive line: a quote that starts an argument, up
+#: to the first matching quote that ends one. A quote inside a bare filename
+#: (``O'Brien.inc``) opens nothing. :func:`_directive_text` masks these before
+#: applying the package's shared comment rule, which is quote-blind.
+_QUOTED_SPAN = re.compile(r"""(?<!\S)(["']).*?\1(?=[\s;$]|$)""")
 
 _MODE_NETLIST = "netlist"
 _MODE_MODEL = "model"
@@ -142,6 +143,9 @@ class _DirectiveRewriter:
                 )
             tokens = self._parse_lib(rest, item=item, index=index)
             if len(tokens) == 1:
+                self._refuse_split_model_lib(
+                    tokens[0], item=item, index=index, lines=lines
+                )
                 return None  # `.lib <section>` -- a section definition, kept intact
             target, section = tokens
             resolved = self._resolve_model_target(
@@ -239,9 +243,8 @@ class _DirectiveRewriter:
         becomes ``$PDK_ROOT/<rel>``; an absolute submitter-local path outside
         every PDK root is refused, since the runner cannot read it. One-token
         ``.lib <section>``, ``$VAR`` and relative targets stay verbatim --
-        except a one-token line whose absolute path is continued by a ``+``
-        line: that is the same reference split across lines, refused where it
-        starts (issue #10268). ``prefix`` is the line's ``.lib`` keyword,
+        except such a path on a card split across ``+`` lines, refused where
+        it starts (issue #10268). ``prefix`` is the line's ``.lib`` keyword,
         ``rest`` its arguments without a trailing comment, and ``comment`` is
         appended again after a rewrite."""
         try:
@@ -249,8 +252,7 @@ class _DirectiveRewriter:
         except ValueError:
             return None
         if len(tokens) != 2:
-            if tokens:
-                self._refuse_split_lib(tokens[0], item=item, index=index, lines=lines)
+            self._refuse_split_lib(tokens, item=item, index=index, lines=lines)
             return None
         target, section = tokens
         env_form = self._client_pdk_root_form(target, origin=item.local_path)
@@ -283,33 +285,60 @@ class _DirectiveRewriter:
         )
 
     def _refuse_split_lib(
-        self, target: str, *, item: _Pending, index: int, lines: Sequence[str]
+        self,
+        tokens: Sequence[str],
+        *,
+        item: _Pending,
+        index: int,
+        lines: Sequence[str],
     ) -> None:
-        """Refuse a file-bearing ``.lib <file>`` whose ``<section>`` sits on a
-        ``+`` continuation line (issue #10268), at the line the directive
-        starts on.
+        """Refuse a netlist's file-bearing ``.lib`` split across ``+`` lines
+        (issue #10268), at the line the directive starts on. ``tokens`` are
+        the arguments on that line.
 
-        A one-token ``.lib`` is a section definition, which is why the
-        physical line alone cannot tell the two apart; a ``+`` line following
-        an absolute path makes it the reference split across lines. Only the
-        one-line form is rewritten or refused, so the split form would
-        otherwise ship with the submitting host's path and die on the runner
-        (ngspice does not load a ``.lib`` written this way either -- verified
-        on ngspice 47). A path the executing host owns -- under a forwarded
-        root, or ``$VAR`` for it to expand -- is left alone exactly as its
-        one-line form is."""
-        if not os.path.isabs(os.path.expanduser(target)):
+        The physical line alone cannot tell a section definition from a file
+        whose ``<section>`` follows on a ``+`` line, or show a file that is
+        itself on the ``+`` line. Only the one-line form is rewritten or
+        refused, so the split form would otherwise ship with the submitting
+        host's path and die on the runner (ngspice does not load a ``.lib``
+        written this way either -- verified on ngspice 47). A path the
+        executing host owns -- under a forwarded root, or ``$VAR`` for it to
+        expand -- is left alone exactly as its one-line form is."""
+        continuation = _continuation(lines, index)
+        if continuation is None:
             return
-        if self._resolve(target, origin=item.local_path) is None:
+        try:
+            card = [*tokens, *shlex.split(continuation)]
+        except ValueError:
+            card = list(tokens)
+        if not card or not os.path.isabs(os.path.expanduser(card[0])):
             return
-        if not _continued_by(lines, index):
+        if self._resolve(card[0], origin=item.local_path) is None:
             return
         raise IncludeStagingError(
             f"netlist '{item.local_path}' line {index}: `.lib` names the file "
-            f"{target!r} but its section is on a following `+` continuation "
-            "line. An off-host backend rewrites or refuses only a one-line "
+            f"{card[0]!r} on a card split by a `+` continuation line. An "
+            "off-host backend rewrites or refuses only a one-line "
             "`.lib <file> <section>`, and ngspice does not load a `.lib` split "
             "across lines -- write the directive on one line"
+        )
+
+    @staticmethod
+    def _refuse_split_model_lib(
+        target: str, *, item: _Pending, index: int, lines: Sequence[str]
+    ) -> None:
+        """Refuse a one-token ``.lib`` of a staged model file that a ``+``
+        line continues: a section definition takes only its name, so this is
+        a ``<file> <section>`` reference split across lines, whose file the
+        model closure would not ship."""
+        if _continuation(lines, index) is None:
+            return
+        raise ModelStagingError(
+            f"{item.field}: `.lib` in '{item.local_path}' line {index} names "
+            f"{target!r} and is continued by a `+` line. ngspice does not "
+            "load a `.lib <file> <section>` split across lines, and "
+            "options.stage_model_inputs stages only the one-line form -- "
+            "write the directive on one line"
         )
 
     @staticmethod
@@ -411,14 +440,18 @@ def _directive_text(body: str) -> str:
     return body[: len(stripped)]
 
 
-def _continued_by(lines: Sequence[str], index: int) -> bool:
-    """Whether the card on 1-based line ``index`` of ``lines`` is continued by
-    a ``+`` line. ngspice keeps folding across blank and ``*`` comment lines
+def _continuation(lines: Sequence[str], index: int) -> str | None:
+    """What the ``+`` lines following 1-based line ``index`` of ``lines`` add
+    to its card, without their comments, or ``None`` when no ``+`` line
+    follows. ngspice keeps folding across blank and ``*`` comment lines
     (verified on ngspice 47), and a line that is only an inline comment is
     blank by the shared rule, so all of those are skipped."""
+    added: list[str] = []
     for line in lines[index:]:
-        text = strip_spice_inline_comment(line).strip()
+        text = _directive_text(line).strip()
         if not text or text.startswith("*"):
             continue
-        return text.startswith("+")
-    return False
+        if not text.startswith("+"):
+            break
+        added.append(text[1:])
+    return " ".join(added) if added else None

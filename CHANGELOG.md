@@ -21,11 +21,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   target. `.include dut.spice $ the DUT` stages the file like the plain line
   (it was left for the runner to resolve as a `$` variable and never
   shipped), a commented `.lib <file> <section>` gets its uncommented form's
-  rewrite or named refusal, and a `.lib <file>` whose section is on a `+`
-  continuation line is refused at the `.lib` line before upload instead of
-  shipping the submitting host's absolute path. A quoted filename keeps a
-  `;`, `$` or space of its own, and the local resume key reads the same
-  lines the same way.
+  rewrite or named refusal, and a file-bearing `.lib` split across `+`
+  continuation lines, in the netlist or a staged model file, is refused at the
+  `.lib` line before upload instead of shipping the submitting host's absolute
+  path. A quoted filename keeps a `;`, `$` or space of its own, a quote inside
+  a bare filename no longer hides the comment, and the local resume key reads
+  the same lines the same way.
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
   (#10170). The cross-check records native stability and the retained file
   manifest under `reports.native`. Native run 1 supplies the comparison and

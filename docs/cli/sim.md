@@ -13192,12 +13192,13 @@ refused at staging (`IncludeStagingError`) instead of dying on the runner with
 stay verbatim.
 
 A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
-comment, not as part of the target (a quoted filename keeps its own), so
-`.include dut.spice $ the DUT` stages like the plain line. A `.lib <file>`
-whose `<section>` is on a `+` continuation line is refused at the `.lib`
-line ([#10268](https://github.com/2AMLogic/klayout-tools/issues/10268)): only
-the one-line form is rewritten or refused, and ngspice does not load a `.lib`
-split across lines.
+comment, not as part of the target (a quoted filename keeps its own; a quote
+inside a bare filename such as `O'Brien.inc` does not open one), so
+`.include dut.spice $ the DUT` stages like the plain line. A file-bearing
+`.lib` split across `+` continuation lines is refused at the `.lib` line
+([#10268](https://github.com/2AMLogic/klayout-tools/issues/10268)), in the
+netlist and in a staged model closure: only the one-line form is rewritten,
+staged or refused, and ngspice does not load a `.lib` split across lines.
 
 `models.pdk_root` that is an existing directory on the submitting host is
 **refused** on the `batch` backend before any S3 write: exit `1`, `error.code`
