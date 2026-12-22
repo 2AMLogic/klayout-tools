@@ -53,8 +53,9 @@ _IHP_RES_SAB_UM = {
 #:   GatPoly, 0.20um) is the ``side_extension_um``.
 #:
 #: Values are from the open GF180MCU DRM / ``sab.drc`` (SB.4: 0.15um,
-#: SB.9/SB.10: 0.22um) and IHP-Open-PDK 0.3.0's ``sg13g2_maximal.drc``. A
-#: family absent here draws the body-only SAB.
+#: SB.9/SB.10: 0.22um), ``pres.rb`` (PRES.6: 0.28um, PRES.7: 0.22um) and
+#: IHP-Open-PDK 0.3.0's ``sg13g2_maximal.drc``. A family absent here draws the
+#: body-only SAB.
 _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
     "gf180mcu": {
         "layer": (49, 0),
@@ -74,13 +75,17 @@ _PDK_RES_SAB_UM: dict[str, dict[str, Any]] = {
 #:   into the contacted heads (:func:`_res_sab_end_extension_um`). Absent, or
 #:   0.0, keeps it flush with the body.
 #:
+#: gf180mcu generic (issue #10168): ``PRES.6`` needs 0.28um across the
+#: width, and ``PRES.7`` needs 0.22um between SAB and contact. Its whole-unit
+#: Pplus covers the body and heads; SAB still ends at the body edge.
+#:
 #: gf180mcu's high-sheet flavours, as the native runset's ``rule_decks/hres.rb``
 #: checks them (open_pdks ``f6eeac7d``; the foundry's own
 #: ``draw_ppolyf_u_high_Rs_res`` draws the same stack):
 #:
 #: - ``contact_space_um``: ``HRES.8``, SAB to contact >= 0.22um, where the
-#:   generic flavour keeps ``SB.4``'s 0.15um. Measured from the body edge, so
-#:   it includes the ``end_extension_um`` the SAB runs into the head.
+#:   generic flavour uses the same clearance for PRES.7. Measured from the
+#:   body edge, so it includes the ``end_extension_um`` into the head.
 #: - ``side_extension_um``: ``HRES.9``, SAB overlap of the resistor poly in
 #:   width >= 0.28um (over ``SB.9``/``SB.10``'s 0.22um). Still a minimum: the
 #:   ``SB.13`` area floor (:func:`_sab_area_side_extension_um`) widens it
@@ -95,7 +100,10 @@ _GF180MCU_HRES_SAB_UM: dict[str, Any] = {
     "end_extension_um": 0.1,
 }
 _PDK_RES_FLAVOR_SAB_UM: dict[str, dict[str, dict[str, Any]]] = {
-    "gf180mcu": {flavor: _GF180MCU_HRES_SAB_UM for flavor in ("1k", "2k", "3k")},
+    "gf180mcu": {
+        "generic": {"contact_space_um": 0.22, "side_extension_um": 0.28},
+        **{flavor: _GF180MCU_HRES_SAB_UM for flavor in ("1k", "2k", "3k")},
+    },
 }
 
 
@@ -144,13 +152,14 @@ def _res_sab_geometry_um(
     entry = _sab_entry(family, flavor, metal_level)
     if entry is None:
         return (0.0, 0.0)
+    contact_space_um = entry.get("contact_space_um", 0.0)
     side_extension_um = entry["side_extension_um"]
     if length_um:
         side_extension_um = max(
             side_extension_um,
             _sab_area_side_extension_um(family, entry["layer"], length_um, width_um),
         )
-    return (entry.get("contact_space_um", 0.0), side_extension_um)
+    return (contact_space_um, side_extension_um)
 
 
 def _res_sab_head_len_um(family: str, flavor: str, metal_level: int = 0) -> float:

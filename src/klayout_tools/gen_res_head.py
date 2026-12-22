@@ -117,6 +117,12 @@ _IHP_RES_MASK_ENCLOSURE_UM = {
 #: also how the foundry's ``draw_ppolyf_u_high_Rs_res`` draws it
 #: (``resistor_poly_enc``). Neighbouring units' markers merge, as ``HRES.1``
 #: allows ("merge if the spacing is less than 0.4um").
+#:
+#: gf180mcu (issue #10168): the runset measures the resistor as ``Poly2 & Pplus``
+#: that interacts with SAB and ``RES_MK``, so Pplus decides what ``PRES.*`` see.
+#: ``PRES.5`` wants Pplus 0.3um past that poly on every side, heads included
+#: (``PP.9``'s 0.18um is then met too); drawn over the body alone, Pplus was
+#: flush with the poly's long edges and stopped on the SAB ends.
 _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
     "sky130": {
         (86, 20): 0.2,  # rpm  -- rpm.3
@@ -124,9 +130,12 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
         (94, 20): 0.11,  # psdm -- rpm.4
         (95, 20): 0.095,  # npc  -- sky130A.tech cifoutput "xpc surrounds ... 0.095um"
     },
+    "gf180mcu": {
+        (31, 0): 0.3,  # Pplus -- PRES.5 (generic whole-unit implant)
+        (62, 0): 0.4,  # Resistor -- HRES.4
+    },
     "sg13g2": _IHP_RES_MASK_ENCLOSURE_UM,
     "sg13cmos5l": _IHP_RES_MASK_ENCLOSURE_UM,
-    "gf180mcu": {(62, 0): 0.4},  # Resistor -- HRES.4
 }
 
 

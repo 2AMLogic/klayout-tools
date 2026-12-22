@@ -1348,32 +1348,53 @@ recognised poly-resistor classes (issue #1451), each drawing that class's own
 On gf180mcu the `SAB` salicide block is not the body-only marker box (issue
 #3000). The PDK runset's `sab.drc` needs it `0.15` µm from every contact
 (`SB.4`) and running `0.22` µm past the poly body's long edges (`SB.9`/
-`SB.10`), so the end heads are lengthened to `0.52` µm (contact edge to body
-`0.15` µm) and the `SAB` is drawn at least `0.22` µm wider than the body on
-each side. At least, because `SB.13` also needs every `SAB` polygon to be
-`2` µm² or larger (issue #9085), and a unit's `SAB` is `length_um` by
+`SB.10`). Both the generic and high-sheet native resistor rules increase
+these clearances to `0.22` µm from the contact and `0.28` µm across the width
+(see below). `SB.13` also needs every `SAB` polygon to be `2` µm² or larger
+(issue #9085), and each unit meets that area on the body alone, `length_um` by
 `width_um + 2 ×` the side extension. The generator therefore widens the side
 extension, per request, to `(2 / length_um − width_um) / 2` µm plus one
 `0.005` µm manufacturing-grid step, rounded up to that grid, wherever that
-exceeds `0.22` µm; the minimum area itself is read from the deck's
+exceeds `0.28` µm; the minimum area itself is read from the deck's
 `sab.area.1` rule. At the defaults (`length_um=2.0`, `width_um=0.42`) the
-`SAB` is `2.0` µm by `1.01` µm (`2.02` µm²), `0.295` µm past the body on each
-side. A longer or wider body needs less, down to the plain `0.22` µm. The
-body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
-`klt extract` still reads the same `L`. Folded rows are `0.4` µm apart, so
-neighbouring rows' `SAB` overlap and merge. A gf180mcu `res_array` cell is
-therefore taller on each side by the side extension and `0.20` µm longer than
-before. Against the PDK's own deck (`klt drc --engine klayout --pdk
+`SAB` of `1k`/`2k`/`3k` is `2.2` µm by `1.01` µm (`2.02` µm²
+on the body), `0.295` µm past the body on each side. A longer or wider
+body needs less, down to `0.28` µm. The body and `RES_MK` marker keep the
+requested `length_um` along the current flow, so `klt extract` still reads
+the same `L`. The high-sheet SAB extends a further `0.1` µm into each head.
+Folded rows are `0.4` µm apart, so neighbouring rows' `SAB` overlap and merge. Against the PDK's own deck (`klt drc --engine klayout --pdk
 gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12, run 2026-12-06) the default
 cell of every flavour (`generic`, `1k`, `2k`, `3k`) reports no `SB.*`
 violation at `rows` 1 or 3. That run covers `SB.1`–`SB.16`; the rules with a
 say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
 `SB.9`/`SB.10`, `SB.12` (SAB-to-poly overlap) and `SB.13`. `klt drc --deck
-gf180mcu` reports `clean` on the same cells. (`generic` still reports
-`PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
-every flavour the deck's die-level density rules, as any bare cell does.)
-sky130 output is unchanged; sg13g2's `SalBlock` follows rules of its own,
-described under the sg13g2 flavour table below.
+gf180mcu` reports `clean` on the same cells. (Every flavour still reports the
+deck's die-level density rules, as any bare cell does.) sky130 output is
+unchanged; sg13g2's `SalBlock` follows rules of its own, described under the
+sg13g2 flavour table below.
+
+`generic` (`ppolyf_u`) draws `Pplus` over the whole unit, and the runset's
+`PRES.*` rules measure the `Pplus`-covered poly (`pres.rb`: `Poly2 & Pplus` that interacts with `SAB` and `RES_MK`), so what `Pplus` covers decides
+them. Issue #10168: the default cell failed `PRES.1`, `PRES.5`, `PRES.6` and
+`PP.9`, and `PRES.7` was hidden because the heads carried no `Pplus`. It is now
+drawn with:
+
+| Rule | Needs | `generic` draws |
+| ---- | ----- | --------------- |
+| `PRES.1` | resistor poly at least `0.8` µm wide | `width_um` defaults to `0.8` (below) |
+| `PRES.5` | `Pplus` `0.3` µm past the resistor poly | `Pplus` `0.3` µm past the whole unit on every side, contacted heads included |
+| `PP.9` | `Pplus` `0.18` µm past unsalicided poly | met by the same `Pplus` |
+| `PRES.6` | `SAB` `0.28` µm past the poly across the width | `SAB` `0.28` µm past the long edges (more where `SB.13`'s area needs it); along the current flow it still ends where the marked body does, so the heads stay outside it |
+| `PRES.7` | contacts `0.22` µm from the `SAB` | heads `0.66` µm long (was `0.52`), contact edge to body `0.22` µm |
+
+`1k`/`2k`/`3k` use the high-sheet `HRES` geometry below and keep the
+`0.42` µm default width. Against the PDK's own deck (`klt drc --engine klayout --pdk gf180mcuD`, open_pdks
+`f6eeac7d`, KLayout 0.30.12, run 2026-12-21, `--deck-var threads=2`) the
+default `generic` cell (width omitted; six units; also at `rows` 3), the folded
+`length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell report
+no `PRES.*`, `PP.9` or `SB.*` violation. A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
+drawn as requested, `warnings[]` names `PRES.1`, and the deck reports `PRES.1`
+once per unit.
 
 **gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
 The `1k`/`2k`/`3k` body above used to carry no `Pplus` at all, and the PDK's
@@ -1393,11 +1414,10 @@ generator's end-contacted unit:
 | `SAB` `(49, 0)` | the body, `0.28` µm past its long edges and `0.1` µm into each head | `HRES.9`, `HRES.10` |
 | `RES_MK` `(110, 5)` | the body alone: `poly AND NOT pplus AND sab` is exactly the `RES_MK` box | `HRES.12a` |
 
-`HRES.8` wants the SAB `0.22` µm from every contact (the generic flavour
-keeps `SB.4`'s `0.15` µm), so the head is `0.86` µm long — `0.22 + 2 × 0.32`,
-the clearance plus the SAB's `0.1` µm into the head — where the generic
-flavour's is `0.52` µm. A unit is therefore `0.68` µm longer than before;
-the body, `RES_MK` and so the extracted `L` and the `poly_res` class are
+`HRES.8` wants the SAB `0.22` µm from every contact, so the head is
+`0.86` µm long — `0.22 + 2 × 0.32`, the clearance plus the SAB's
+`0.1` µm into the head. The generic flavour's head is `0.66` µm. A high-sheet
+unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
 unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
 the larger of the table value and half the gap, including at the array
 boundary and on a single unit. This lets neighbouring masks merge and clears
@@ -1627,7 +1647,7 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
 | `length_um`    | double | `2.0`   | Unit resistor body length (µm). Must be `> 0`. |
-| `width_um`     | double | `0.42`  | Unit resistor width (µm). Must be `>= 0.42` (the smallest width that fits an end contact enclosed by the generic `ENCLOSURE_MARGIN_UM` -- a generator-side structural floor, not a target PDK's own poly-width minimum), **except** sky130's `flavor` `"high"`/`"xhigh"`, which accept `>= 0.35` to reach those classes' own narrowest PDK-native primitive (issue #2407) — see the per-flavour floor table above. Never auto-widened. |
+| `width_um`     | double | `0.42` (`0.8` on gf180mcu `flavor` `"generic"`) | Unit resistor width (µm). Left out, gf180mcu's `"generic"` draws `0.8`, the runset's `PRES.1` minimum (issue #10168); every other family and flavour draws `0.42`. An explicit value below `0.8` there is still drawn and `warnings[]` names `PRES.1`. Must be `>= 0.42` (the smallest width that fits an end contact enclosed by the generic `ENCLOSURE_MARGIN_UM` -- a generator-side structural floor, not a target PDK's own poly-width minimum), **except** sky130's `flavor` `"high"`/`"xhigh"`, which accept `>= 0.35` to reach those classes' own narrowest PDK-native primitive (issue #2407) — see the per-flavour floor table above. Never auto-widened. |
 | `spacing_um`   | double | `0.5`   | Spacing between unit resistors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected) — floored under `metal_level`'s own minimum on sky130's `met5` (see above). This is an **intra-array pitch**, reported as `drc_hints.min_spacing_um`; the clearance the array needs from foreign geometry is `drc_hints.foreign_clearance_um` (#2638). A `spacing_um` that is not a whole multiple of the layout dbu is rounded **up** to it (issue #9076): the column pitch snaps up so every unit starts on the dbu grid — an on-dbu `length_um` then draws exactly on every unit — and the drawn gap is never narrower than requested; `drc_hints.min_spacing_um` reports the drawn value and `drc_hints.notes` names the widening. |
 | `num`          | int    | `4`     | Number of matched unit resistors. Must be `>= 1`. |
 | `dummy`        | int    | `1`     | Dummy unit resistors added at each end. Must be `>= 0`. |
@@ -2932,6 +2952,19 @@ reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 `false`.
 
+**GF180MCU rules (both topologies).** Two native rules the curated `gf180mcu`
+deck only approximates apply to every winding, single-ended or symmetric. A
+via landing of 4 × 4 cuts or larger spaces its cuts 0.36 µm apart, the
+foundry's large-array rule `Vn.2b`; smaller landings keep the ordinary
+0.26 µm (`Vn.2a`). `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
+so a clean run does not prove the wider one. The wider pitch holds fewer
+cuts in a narrow `width_um` -- at 1.9 µm the single-ended landing drops
+from 4 × 4 to 3 × 3 -- while the default 5 µm width still draws 8 × 8. On
+gf180mcuC and gf180mcuD the default winding sits on Metal5, the top metal,
+where the native `MT.2a` asks 0.46 µm between traces: a `spacing_um` below
+it is rejected naming `MT.2a`, because the winding's own turns are separate
+traces.
+
 **Ports** are `PLUS` (the winding's outer end, on the winding layer) and
 `MINUS` (the underpass exit, on the underpass layer), both on `y = 0`,
 `width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
@@ -2980,7 +3013,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `shape` | string | `"square"` | `"square"` or `"octagonal"`. |
 | `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
-| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
+| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm; on gf180mcuC and gf180mcuD also the native Metal5 `MT.2a`, 0.46 µm) and a multiple of the grid. |
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
@@ -3099,10 +3132,9 @@ the only crossovers: on each metal the three shapes are separate polygons
 joined only through the five via landings, and the two terminal-to-tap paths
 are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
-On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
-(`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
-On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
-least 0.46 µm between traces under the native top-metal rule `MT.2a`.
+The GF180MCU large-array cut spacing (`Vn.2b`) and the `MT.2a` top-metal
+spacing of the [single-ended section](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068)
+apply to the symmetric winding as they do to the single-ended one.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has

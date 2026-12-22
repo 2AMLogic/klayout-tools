@@ -2858,6 +2858,7 @@ its handle in an ordinary checkout.
 | Command | Field(s) | `SCHEMA_VERSION` | Originating issue |
 |---|---|---|---|
 | `synthesize` | `partial.netlist_path`, `partial.stats_path`, `netlist_path`, `script_path`, `run_script_path`, `restructuring.restructured_netlist_path`, `arithmetic.candidates[].measured.{netlist_path,script_path}` | 2 | #1844 |
+| `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed) | 2 | #10226 |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
 | `size` | `models_lib` | 2 | #1274 |
@@ -3714,12 +3715,14 @@ narration print as they happen (they are progress, not one-shot warnings),
 and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
-and this one is not rare: `klt pex` forwards each line to its stderr as
+and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (and keeps the exact bytes as
 `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log`), so **under `--format json`
 a failed measure run's stderr is the harness's forwarded lines followed by
 the error envelope**, and nearly every failing harness prints something
-first. This is a deliberate contract change: before #10124 that stderr was
+first. Live progress is best effort when the stderr reader falls behind
+(#10134). The per-side log still records the full byte stream.
+This is a deliberate contract change: before #10124 that stderr was
 the envelope alone. Stdout is untouched and no report field changes. To find
 the envelope in any of these cases, take the trailing JSON object that starts
 at column 0: the envelope is printed last, as an indented object whose first

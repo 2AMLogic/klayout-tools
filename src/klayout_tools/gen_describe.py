@@ -113,6 +113,7 @@ from .gen_res_serpentine import (
     _res_serpentine_describe,
     _res_serpentine_validate,
 )
+from .gen_res_width import _res_narrow_width_warnings
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
@@ -1130,6 +1131,7 @@ def _res_array_describe(
                 "res_array", family, params, checks=(("length_um", "poly"),)
             )
             + _res_short_length_warnings(family, params)
+            + _res_narrow_width_warnings(family, params)
             + _res_hres_width_warnings(family, params)
         ),
     }

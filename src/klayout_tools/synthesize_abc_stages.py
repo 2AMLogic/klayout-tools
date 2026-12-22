@@ -60,6 +60,7 @@ class AbcTimeout(SynthesizeError):
         arithmetic: dict[str, Any] | None,
         verify_equivalence: bool,
         restructure_timing: bool,
+        order_sensitivity: bool = False,
     ) -> dict[str, Any]:
         from .synthesize import (
             SCHEMA_VERSION,
@@ -106,6 +107,10 @@ class AbcTimeout(SynthesizeError):
         }
         if "yosys_timeout_s" in provenance:
             response["yosys_timeout_s"] = provenance["yosys_timeout_s"]
+        # Issue #10226: the `sensitivity` key exists exactly when the run
+        # asked for it, so the inconclusive response says it was not run.
+        if order_sensitivity:
+            response["sensitivity"] = dict(skipped)
         record_mapping(mapping, response, provenance)
         return response
 
@@ -123,7 +128,7 @@ def write_mapping(
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
 ) -> str | StagedMapping:
-    from .synthesize import _publish_script, _script_path_text
+    from .synthesize_script import _publish_script, _script_path_text
 
     if timeout_s is None:
         run_lines = None

@@ -277,14 +277,14 @@ def test_narrow_body_is_warned_about_hres2(tmp_path, gf180mcu_root, flavor):
     assert not any("HRES.2" in warning for warning in wide["warnings"])
 
 
-def test_generic_flavour_keeps_its_body_masks(tmp_path, gf180mcu_root):
-    """`generic` (`ppolyf_u`) is unchanged: Pplus and SAB on the body segment
-    alone, no RESISTOR, so the HRES selector never sees it -- the `PRES.*`
-    deck is that flavour's own (issue #10168)."""
+def test_generic_flavour_keeps_its_pres_masks(tmp_path, gf180mcu_root):
+    """`generic` (`ppolyf_u`) keeps whole-unit Pplus and body-only SAB.
+    With no RESISTOR, the HRES selector excludes it (issue #10168)."""
     gds = _generate(tmp_path, gf180mcu_root, "generic", **ROW)
     regions = _regions(gds)
 
-    assert _same(regions[PPLUS], regions[RES_MK])
+    layout, _ = _open(gds)
+    assert (regions[POLY2].sized(round(0.3 / layout.dbu)) - regions[PPLUS]).is_empty()
     assert RESISTOR not in regions
     assert _selector_count(regions) == 0
     for x0, _, x1, _ in _unit_boxes(gds, SAB):

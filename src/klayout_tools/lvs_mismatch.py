@@ -1839,10 +1839,9 @@ def _classify_net_mismatch_pool(
     return entries
 
 
-def _sort_key(mismatch: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
-    """``(category, side, device.layout, device.reference, net.layout,
-    net.reference)`` per spike section 2b, with ``None``/absent fields
-    sorted first (empty string) for a total order."""
+def _sort_key(mismatch: dict[str, Any]) -> tuple[str, str, str, str, str, str, str]:
+    """``(category, side, device.layout, device.reference, net.layout, net.reference,
+    device.class)`` (issue #10234; spike 2b); ``None``/absent fields sort first."""
     device = mismatch["device"] or {}
     net = mismatch["net"] or {}
     return (
@@ -1852,4 +1851,5 @@ def _sort_key(mismatch: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
         device.get("reference") or "",
         net.get("layout") or "",
         net.get("reference") or "",
+        device.get("class") or "",
     )

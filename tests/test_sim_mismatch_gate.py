@@ -128,6 +128,70 @@ def test_invalid_specs_are_rejected(spec):
         gate.validate_instances_spec(spec)
 
 
+@pytest.mark.parametrize(
+    ("pdk", "expected"),
+    [
+        ("sky130A", ("mc_mm_switch", None)),
+        ("gf180mcuD", ("sw_stat_mismatch", None)),
+        ("ihp-sg13g2", (None, "mm_ok")),
+    ],
+)
+def test_resolve_gate_names_the_familys_mechanism(pdk, expected):
+    """Wrapper mode is gated on the orchestrating host for every backend
+    (#10175); instance-parameter mode stays local-only."""
+    offhost = pdk != "ihp-sg13g2"
+    assert (
+        gate.resolve_gate(
+            pdk,
+            backend="batch" if offhost else "local",
+            offhost=offhost,
+            explicit_points=False,
+        )
+        == expected
+    )
+
+
+def test_resolve_gate_keeps_the_instance_parameter_mode_local():
+    with pytest.raises(gate.GateError, match="only supported on local backends"):
+        gate.resolve_gate(
+            "ihp-sg13g2", backend="remote", offhost=True, explicit_points=False
+        )
+
+
+@pytest.mark.parametrize("pdk", [None, "not_a_real_pdk"])
+def test_resolve_gate_refuses_a_pdk_without_a_gate(pdk):
+    with pytest.raises(gate.GateError, match="known mismatch switch"):
+        gate.resolve_gate(pdk, backend="local", offhost=False, explicit_points=False)
+
+
+def test_resolve_gate_refuses_a_shard_request_carrying_a_selection():
+    with pytest.raises(gate.GateError, match="only supported on local backends"):
+        gate.resolve_gate(
+            "sky130A", backend="local-parallel", offhost=False, explicit_points=True
+        )
+
+
+def test_worker_request_drops_only_the_selection():
+    request = {
+        "netlist": "body.spice",
+        "monte_carlo": {"n": 2, "vary": "mismatch", "instances": {"include": ["xm1"]}},
+    }
+
+    worker = gate.worker_request(request)
+
+    assert worker["monte_carlo"] == {"n": 2, "vary": "mismatch"}
+    assert worker["netlist"] == "body.spice"
+    assert "instances" in request["monte_carlo"]  # the caller's request is untouched
+
+
+@pytest.mark.parametrize(
+    "document",
+    [{"netlist": "b.spice"}, {"monte_carlo": {"n": 2}}, {"monte_carlo": None}],
+)
+def test_worker_request_is_the_request_itself_without_a_selection(document):
+    assert gate.worker_request(document) is document
+
+
 def _request(tmp_path, **mc_extra):
     import json
 
@@ -166,11 +230,167 @@ def test_run_sim_rejects_process_only_vary(tmp_path):
         sim.run_sim(str(request))
 
 
-def test_run_sim_rejects_offhost_backend(tmp_path):
+def test_run_sim_no_longer_refuses_the_offhost_backends(tmp_path):
+    """Issue #10175: wrapper mode (sky130, gf180mcu) gates on the
+    orchestrating host and ships the gated closure, so the off-host backends
+    are no longer refused up front. The instance-parameter mode (sg13g2)
+    keeps its refusal, see ``test_sim_mismatch_gate_sg13g2``."""
     request = _request(tmp_path, instances={"exclude": ["xm1"]})
 
-    with pytest.raises(sim.SimError, match="only supported on local backends"):
-        sim.run_sim(str(request), backend="batch")
+    for backend in ("batch", "remote"):
+        report = sim.run_sim(str(request), backend=backend, dry_run=True)
+
+        assert report["backend"] == backend
+        # the dry run, like the report, names the request's own netlist
+        assert report["netlist"] == str(tmp_path / "body.spice")
+        gating = report["monte_carlo"]["instance_mismatch"]
+        assert {r["instance"]: r["randomised"] for r in gating["instances"]} == {
+            "XM1": False,
+            "XM2": True,
+        }
+
+
+def _capture_included(monkeypatch) -> list[str]:
+    """Stub ngspice, recording the text of the netlist each deck includes."""
+    import re
+    import subprocess
+
+    included: list[str] = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, capture_output, text, timeout, cwd=None, **kw):
+        if "-o" not in cmd:
+            # `**kw` forwards `pdk._git_run`'s `check=False` (issue #5512).
+            return real_run(
+                cmd,
+                capture_output=capture_output,
+                text=text,
+                timeout=timeout,
+                cwd=cwd,
+                **kw,
+            )
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
+            handle.write("")
+        deck = next(c for c in cmd if str(c).endswith(".cir"))
+        match = re.search(r"^\.include (\S+)", open(deck).read(), re.MULTILINE)
+        included.append(open(match.group(1)).read())
+        return subprocess.CompletedProcess(cmd, 0, "** ngspice-99\n", "")
+
+    monkeypatch.setattr(sim.subprocess, "run", fake_run)
+    return included
+
+
+def _included_request(tmp_path, entry: str, fragment: str, **mc_extra):
+    import json
+
+    (tmp_path / "body.spice").write_text(entry)
+    (tmp_path / "dut.spice").write_text(fragment)
+    mc = {"n": 2, "seed": 1, "vary": "mismatch", **mc_extra}
+    path = tmp_path / "request.json"
+    path.write_text(
+        json.dumps(
+            {
+                "netlist": "body.spice",
+                "models": {"pdk": "sky130A"},
+                "monte_carlo": mc,
+                "analysis": {"kind": "tran", "args": "1n 1u"},
+            }
+        )
+    )
+    return path
+
+
+#: A circuit body that keeps its DUT in a flat, design-owned include
+#: (issue #10175): the "circuit body" convention of docs/cli/sim.md.
+FLAT_ENTRY = '.param vdd=1.8\n.include "dut.spice"\nVdd vdd 0 DC {vdd}\n'
+FLAT_DUT = (
+    "XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n"
+    "+ m=4\n"
+    "XM2 d2 g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n"
+)
+
+
+def test_run_sim_gates_an_instance_that_lives_in_a_flat_include(tmp_path, monkeypatch):
+    included = _capture_included(monkeypatch)
+    request = _included_request(
+        tmp_path, FLAT_ENTRY, FLAT_DUT, instances={"include": ["xm1"]}
+    )
+
+    report = sim.run_sim(str(request))
+
+    gating = report["environment"]["monte_carlo"]["instance_mismatch"]
+    assert {r["instance"]: r["randomised"] for r in gating["instances"]} == {
+        "XM1": True,
+        "XM2": False,
+    }
+    assert gating["negative_control"] is False
+    (text,) = set(included)
+    # the kept instance, its `+` continuation included, is byte-identical
+    assert "XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n+ m=4" in text
+    assert text.count(".param mc_mm_switch=0") == 1
+    assert "XM2 d2 g s b klt_mmoff_XM2" in text
+    # the sources are never modified: a gated copy runs
+    assert (tmp_path / "dut.spice").read_text() == FLAT_DUT
+    assert (tmp_path / "body.spice").read_text() == FLAT_ENTRY
+
+
+def test_run_sim_globs_reach_both_the_entry_and_the_flat_include(tmp_path, monkeypatch):
+    """One selection, applied case-insensitively across the closure."""
+    included = _capture_included(monkeypatch)
+    entry = "XM0 d0 g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n" + FLAT_ENTRY
+    request = _included_request(
+        tmp_path, entry, FLAT_DUT, instances={"include": ["XM*[12]"]}
+    )
+
+    report = sim.run_sim(str(request))
+
+    gating = report["environment"]["monte_carlo"]["instance_mismatch"]
+    assert {r["instance"]: r["randomised"] for r in gating["instances"]} == {
+        "XM0": False,
+        "XM1": True,
+        "XM2": True,
+    }
+    (text,) = set(included)
+    assert "XM0 d0 g s b klt_mmoff_XM0" in text
+    assert "XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n+ m=4" in text
+    assert "XM2 d2 g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1" in text
+
+
+def test_run_sim_still_refuses_a_glob_matching_nothing_in_the_closure(tmp_path):
+    request = _included_request(
+        tmp_path, FLAT_ENTRY, FLAT_DUT, instances={"include": ["xq*"]}
+    )
+
+    with pytest.raises(sim.SimError, match="matches no top-level X instance"):
+        sim.run_sim(str(request))
+
+
+def test_run_sim_leaves_subckt_internals_of_a_fragment_alone(tmp_path, monkeypatch):
+    """Only top-level instances are gated: an ``X`` inside a ``.subckt``
+    body -- here one defined by the fragment -- stays as written."""
+    included = _capture_included(monkeypatch)
+    fragment = FLAT_DUT + (
+        ".subckt pair a b\n"
+        "XM3 a b s b sky130_fd_pr__nfet_01v8 L=0.15 W=1\n"
+        ".ends pair\n"
+        "XU1 d g pair\n"
+    )
+    request = _included_request(
+        tmp_path, FLAT_ENTRY, fragment, instances={"include": ["xm1"]}
+    )
+
+    report = sim.run_sim(str(request))
+
+    gating = report["environment"]["monte_carlo"]["instance_mismatch"]
+    assert {r["instance"]: r["randomised"] for r in gating["instances"]} == {
+        "XM1": True,
+        "XM2": False,
+        "XU1": False,
+    }
+    (text,) = set(included)
+    assert "XM3 a b s b sky130_fd_pr__nfet_01v8 L=0.15 W=1" in text
+    assert "klt_mmoff_XM3" not in text
+    assert "XU1 d g klt_mmoff_XU1" in text
 
 
 def test_run_sim_reports_instances_and_runs_gated_netlist(tmp_path, monkeypatch):
