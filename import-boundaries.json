@@ -433,6 +433,7 @@
         "klayout_tools.extract_mom_capacitor",
         "klayout_tools.extract_mom_capacitor_class",
         "klayout_tools.extract_passive_regions",
+        "klayout_tools.extract_probes",
         "klayout_tools.extract_progress",
         "klayout_tools.extract_dead_metal",
         "klayout_tools.extract_label_scope",
