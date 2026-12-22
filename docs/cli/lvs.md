@@ -2802,7 +2802,7 @@ convention instead: sky130's standard cells ship `w=420000u l=150000u` and
 rely on an ambient `.option scale=1.0u`, which ngspice applies to every
 geometry value after parsing it, whatever its spelling. `form: "subckt-call"`
 does the same **when the reference netlist itself carries the directive**:
-each geometry literal on a device card — bare, suffixed or exponent — is read
+with a non-unit scale, each geometry literal on a device card is read
 as `value * scale` in SI units, so `w=420000u l=150000u` is 0.42 µm × 0.15 µm
 and `w=0.42 l=0.15` gives the same device. A length-style parameter (`l`, `w`,
 `perim`, `r_length`, ...) scales by `scale` and an `area=` by `scale²`, the
@@ -2810,7 +2810,9 @@ rule ngspice applies to a MOS card's `l`/`w` and `ad`/`as`. The directive is
 deck-independent and read wherever its line appears in the reference file —
 top level or inside a `.subckt`, before or after the device cards; equal
 repeats are one declaration. This also applies to multiple assignments on
-one options card, including its `+` continuation lines.
+one options card, including its `+` continuation lines. With an explicit
+`.option scale=1`, a valued sky130 metal-resistor card under its PDK model
+name still reads bare `L=` and `W=` in micrometres.
 
 ```spice
 .option scale=1.0u
