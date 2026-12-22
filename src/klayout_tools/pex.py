@@ -42,7 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
-from .pex_artifact_root import _extract_only_netlist_path, _own_pex_root
+from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
     with_fidelity_warnings,
@@ -1953,13 +1953,13 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
-    if extract_only and output is None:
-        output = _extract_only_netlist_path(artifacts_dir, layout_path)
     extract_report, per_top_reports = extract_every_top(
         layout_path,
         deck_name,
         tops,
-        output=output,
+        output=_netlist_output(
+            output, artifacts_dir, layout_path, extract_only=extract_only
+        ),
         artifacts_dir=artifacts_dir,
         runset=runset,
         options=options,
