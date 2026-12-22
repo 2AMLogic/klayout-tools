@@ -2,13 +2,15 @@
 # test-classify-ac-verification.sh - tests for classify-ac-verification.sh,
 # Champion's out-of-band acceptance-criteria gate (#6883).
 #
-# Covers the five exit states (0 CLEAR / 10 NO-AC / 11 SATISFIED / 12 UNVERIFIED
-# / 13 STALE-MARKER), the extraction scope (AC headings only -- Test Plan and
-# Dependencies checklists are deliberately NOT swept), wrapped-bullet joining,
+# Covers all exit states (0 CLEAR / 1 ERROR / 10 NO-AC / 11 SATISFIED /
+# 12 UNVERIFIED / 13 STALE-MARKER), the extraction scope (AC headings only),
+# wrapped-bullet joining,
 # "a checked box is not evidence", the `loom:ac-verified` marker's anchoring and
 # abbreviation-tolerant SHA comparison, the #4840-style prose-quoting false-
 # positive guard, the bare-word false-positive discipline the vocabulary is
-# built around, and the whole-item `out-of-band: none` declaration exemption.
+# built around, the whole-item `out-of-band` absence declarations, and the
+# word-boundary / mention-scoping rules that keep a phrase from holding an
+# item that only mentions it (#17510).
 #
 # Hermetic: drives the script purely through --body-file / --evidence-file, so
 # no forge, network, or token is touched.
@@ -539,6 +541,387 @@ assert_eq "12" "$CAP_RC" "a bare declaration beside a scheduled-run bullet still
 assert_contains "Confirm delivery on the next scheduled run" "$CAP_OUT" "the mixed checklist reports the scheduled-run bullet"
 assert_not_contains "Out-of-band" "$CAP_OUT" "the mixed checklist does not quote the declaration"
 assert_eq "1" "$(printf '%s\n' "$CAP_OUT" | grep -c .)" "the mixed checklist reports exactly one criterion"
+
+# -------- Test 28: #17510 regression rows -- a mention is not a verification step --------
+echo "Test 28: #17510 regression rows: mentions and absence declarations do not hold"
+# Rows of #17510's reproduction table, each as a single AC bullet with no
+# evidence marker. Every row here wrongly exited 12 before #17510 (the first
+# already cleared and is repeated to keep the table whole).
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable or reproducible with the command in the issue."
+assert_eq "0" "$CAP_RC" "sg13g2-serdes#411: the declaration with its reproducibility clause exits 0"
+assert_eq "" "$CAP_OUT" "sg13g2-serdes#411: nothing is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] Keep the change scoped to the Antigravity test fixture. Production runtime resolution and the separate installed-parity failure are outside this issue's scope."
+assert_eq "0" "$CAP_RC" "squad#406: 'production run' inside 'Production runtime' is not a match"
+assert_eq "" "$CAP_OUT" "squad#406: nothing is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] The scratch-commit demonstration covers both an item-1 file and an item-9 file, run with xschem absent from PATH (or on the real runner), and shows exit 3 with the [SKIP] … local_only lines."
+assert_eq "0" "$CAP_RC" "sky130-temp-por#303: 'real run' inside 'the real runner' is not a match"
+assert_eq "" "$CAP_OUT" "sky130-temp-por#303: nothing is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] posts the audit comment on real runs."
+assert_eq "0" "$CAP_RC" "loom#17273: a behavioural assertion on a bare plural is not a verification step"
+assert_eq "" "$CAP_OUT" "loom#17273: nothing is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment and blocks/README.md (\"Adding a canary…\", currently \"manual trigger only … no schedule\" and \"do not auto-discover repos\") are updated to say the scheduled run proposes manifest changes as a PR and a human still reviews/merges."
+assert_eq "0" "$CAP_RC" "klayout-tools#7882: reported documentation wording is not a verification step"
+assert_eq "" "$CAP_OUT" "klayout-tools#7882: nothing is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: n/a"
+assert_eq "0" "$CAP_RC" "'Out-of-band: n/a' is an absence declaration"
+assert_eq "" "$CAP_OUT" "'Out-of-band: n/a' reports nothing"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: not applicable"
+assert_eq "0" "$CAP_RC" "'Out-of-band: not applicable' is an absence declaration"
+assert_eq "" "$CAP_OUT" "'Out-of-band: not applicable' reports nothing"
+# The same criteria as their issues carry them: code spans, emphasis and an
+# identifier with an instruction word inside it (`..._checks.rs`) must not
+# change the verdict.
+run_classify "## Acceptance Criteria
+
+- [ ] The scratch-commit demonstration covers **both** an item-1 file and an item-9 file, run with \`xschem\` absent from \`PATH\` (or on the real runner), and shows exit 3 with the \`[SKIP] … local_only\` lines."
+assert_eq "0" "$CAP_RC" "sky130-temp-por#303 as written (code spans, bold) exits 0"
+assert_eq "" "$CAP_OUT" "sky130-temp-por#303 as written reports nothing"
+run_classify "## Acceptance Criteria
+
+- [ ] \`loom-daemon/src/cli/merge_pr_required_checks.rs\` exposes repeatable \`--allow-missing-required <CONTEXT>\`, prints \`LOOM-REQUIRED-CHECKS-BYPASSED …\` naming the flag(s) and overridden context(s), and posts the audit comment on real runs."
+assert_eq "0" "$CAP_RC" "loom#17273 as written (a \`_checks.rs\` identifier is prose-free of cues) exits 0"
+assert_eq "" "$CAP_OUT" "loom#17273 as written reports nothing"
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment and \`blocks/README.md\` (\"Adding a canary…\", currently \"manual trigger only … no schedule\" and \"do not auto-discover repos\") are updated to say the scheduled run proposes manifest changes as a PR and a human still reviews/merges."
+assert_eq "0" "$CAP_RC" "klayout-tools#7882 as written exits 0"
+assert_eq "" "$CAP_OUT" "klayout-tools#7882 as written reports nothing"
+
+# -------- Test 29: word boundaries on both sides; an explicit plural still matches --------
+echo "Test 29: a phrase inside a longer word does not match; an explicit plural does"
+run_classify "## Acceptance Criteria
+
+- [ ] the real runners are provisioned by CI and the Production runtime config is covered by a unit test
+- [ ] a reproduction runs of the bug is added to the regression suite"
+assert_eq "0" "$CAP_RC" "'real runners' / 'Production runtime' / 'reproduction runs' are CI-checkable"
+assert_eq "" "$CAP_OUT" "no longer-word match is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] confirm the real pages render on the next runs of the nightly job"
+assert_eq "12" "$CAP_RC" "'real pages' / 'next runs' (explicit plurals) still match"
+assert_contains "real page	" "$CAP_OUT" "a plural occurrence reports its singular phrase"
+run_classify "## Acceptance Criteria
+
+- [ ] observe drift on scheduled runs, the canary on cron runs, the banner on live runs and delivery on production runs"
+assert_eq "12" "$CAP_RC" "plural run phrases of every family still match"
+assert_contains "live run	" "$CAP_OUT" "the first plural phrase in declared order is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] the fixture must not be rebuilt against live sources or exercised against real responses"
+assert_eq "12" "$CAP_RC" "plural 'live sources' / 'real responses' still match"
+run_classify "## Acceptance Criteria
+
+- [ ] xreal run of the job is archived"
+assert_eq "0" "$CAP_RC" "a phrase glued to the word before it is not a match either"
+run_classify "## Acceptance Criteria
+
+- [ ] confirm the export lands on the _next runs_ of the nightly job"
+assert_eq "12" "$CAP_RC" "_next runs_ underscore emphasis keeps a boundary on both sides"
+
+# -------- Test 30: #17510 positive controls and their paired instructions --------
+echo "Test 30: genuine verification instructions still hold, plural or wrapped in the same vocabulary"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm deliveries on the next real runs."
+assert_eq "12" "$CAP_RC" "plural control: 'on the next real runs' exits 12"
+assert_contains "real run	Confirm deliveries on the next real runs." "$CAP_OUT" "the plural control reports its phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable; confirm delivery on the next scheduled run"
+assert_eq "12" "$CAP_RC" "mixed control: a declaration plus an instruction in the SAME item exits 12"
+assert_contains "scheduled run	Out-of-band: none; all criteria are CI-checkable; confirm delivery" "$CAP_OUT" "the mixed control reports its phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: after merge, one workflow_dispatch run is observed against the live forge (confirm a run with no drift is green and a run with drift opens exactly one PR) — this cannot be proven by CI."
+assert_eq "12" "$CAP_RC" "klayout-tools#7882 sibling: 'against the live forge' exits 12"
+assert_contains "against the live	Out-of-band: after merge" "$CAP_OUT" "the live-forge sibling reports its phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none yet"
+assert_eq "12" "$CAP_RC" "ambiguous qualifier control: 'none yet' exits 12"
+assert_contains "out-of-band	Out-of-band: none yet" "$CAP_OUT" "the qualified declaration reports its phrase and text"
+# Paired with the two contextual fixtures: the same nouns, as instructions.
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm the audit comment is posted on the next real runs."
+assert_eq "12" "$CAP_RC" "audit comment, specific runs: exits 12"
+assert_contains "real run	Confirm the audit comment is posted on the next real runs." "$CAP_OUT" "the specific-runs instruction reports its phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm on the next real runs that the merge path posts the audit comment."
+assert_eq "12" "$CAP_RC" "audit comment, plural instruction: exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm the audit comment is posted on real runs."
+assert_eq "12" "$CAP_RC" "audit comment, passive voice: the behavioural shape does not reach it"
+run_classify "## Acceptance Criteria
+
+- [ ] Post the audit comment on real runs."
+assert_eq "12" "$CAP_RC" "audit comment, imperative: the behavioural shape does not reach it"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm the tool posts the audit comment on real runs."
+assert_eq "12" "$CAP_RC" "audit comment behind an instruction cue: ambiguous, holds"
+run_classify "## Acceptance Criteria
+
+- [ ] After merge, confirm the scheduled run proposes manifest changes as a PR."
+assert_eq "12" "$CAP_RC" "scheduled run, specific runs: exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm deliveries on the next scheduled runs."
+assert_eq "12" "$CAP_RC" "scheduled run, plural instruction: exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Confirm the README says the scheduled run opens exactly one PR."
+assert_eq "12" "$CAP_RC" "documentation wording without a change verb is not the reported-wording shape"
+run_classify "## Acceptance Criteria
+
+- [ ] The README is updated for the next real run to say the banner is green."
+assert_eq "12" "$CAP_RC" "a run named before the report verb is not reported wording"
+assert_contains "real run	The README is updated for the next real run" "$CAP_OUT" "the run before 'to say' reports its phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] The README is updated to say \"the scheduled run opens a PR.\" Confirm on the next scheduled run that it does."
+assert_eq "12" "$CAP_RC" "a quoted sentence ends the reported wording; the instruction after it holds"
+assert_contains "scheduled run	The README is updated to say" "$CAP_OUT" "the instruction after the quoted wording reports its phrase and text"
+
+# -------- Test 31: the absence declarations (#16385, #16871, #17510) --------
+echo "Test 31: 'none', 'n/a' and 'not applicable' declare absence; anything else in the item still holds"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable or reproducible with the command in the issue"
+assert_eq "0" "$CAP_RC" "the reproducibility clause without a trailing '.' is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] **Out-of-band: n/a; all criteria are CI-checkable.**"
+assert_eq "0" "$CAP_RC" "'n/a' takes the clause and survives bold wrapping"
+run_classify "## Acceptance Criteria
+
+- [x] OUT-OF-BAND: NOT APPLICABLE."
+assert_eq "0" "$CAP_RC" "'not applicable' is case-folded and exempt in a checked box"
+run_classify "## Acceptance Criteria
+
+- [ ] \`out-of-band:\`
+      n/a"
+assert_eq "0" "$CAP_RC" "'n/a' survives a code span and a wrapped line"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: n/a;"
+assert_eq "0" "$CAP_RC" "'n/a' with one trailing ';' is exempt"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: n/a to this item"
+assert_eq "12" "$CAP_RC" "'n/a' plus more text still exits 12"
+assert_contains "out-of-band	Out-of-band: n/a to this item" "$CAP_OUT" "the qualified 'n/a' reports its group-4 phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none needed"
+assert_eq "12" "$CAP_RC" "'none needed' is not a listed absence term"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: not applicable yet"
+assert_eq "12" "$CAP_RC" "'not applicable yet' carries a qualifier and still exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable or reproducible with a command in the PR"
+assert_eq "12" "$CAP_RC" "a changed reproducibility clause is not the declaration"
+assert_contains "out-of-band	Out-of-band: none; all criteria are CI-checkable or reproducible with a command in the PR" "$CAP_OUT" "the changed clause reports its group-4 phrase and text"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable or reproducible with the command in the issue, except item 9"
+assert_eq "12" "$CAP_RC" "the reproducibility clause plus a trailing exception still exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] Out-of-band: none; all criteria are CI-checkable and reproducible with the command in the issue"
+assert_eq "12" "$CAP_RC" "'and reproducible' is not 'or reproducible'"
+
+# -------- Test 32: exempt items beside a genuine one in the same body --------
+echo "Test 32: an exempt declaration or wording item beside a genuine criterion: only the genuine one is reported"
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment and \`blocks/README.md\` are updated to say the scheduled run proposes manifest changes as a PR and a human still reviews/merges.
+- [ ] Out-of-band: none
+- [ ] Out-of-band: after merge, one \`workflow_dispatch\` run is observed against the live forge (confirm a run with no drift is green and a run with drift opens exactly one PR) — this cannot be proven by CI."
+assert_eq "12" "$CAP_RC" "klayout-tools#7882 shape: wording item + declaration + live-forge sibling exits 12"
+assert_eq "1" "$(printf '%s\n' "$CAP_OUT" | grep -c .)" "exactly one criterion is reported"
+assert_contains "against the live	Out-of-band: after merge" "$CAP_OUT" "the live-forge sibling is the one reported"
+assert_not_contains "updated to say" "$CAP_OUT" "the wording item is not reported"
+assert_not_contains "Out-of-band: none" "$CAP_OUT" "the declaration is not reported"
+# A contradictory requirement in the SAME item stays eligible: the reported
+# wording ends at the clause boundary, and the instruction after it holds.
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment is updated to say the scheduled run proposes manifest changes as a PR; confirm on the next scheduled run that a run with drift opens exactly one PR"
+assert_eq "12" "$CAP_RC" "reported wording then an instruction after ';' exits 12"
+assert_contains "scheduled run	The workflow header comment is updated to say" "$CAP_OUT" "the contradictory item reports its phrase and full text"
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment is updated to say the scheduled run proposes manifest changes as a PR. Confirm on the next scheduled run that a run with drift opens exactly one PR."
+assert_eq "12" "$CAP_RC" "reported wording then an instruction in a new sentence exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] The workflow header comment is updated to say the scheduled run proposes manifest changes as a PR, and confirm on the next scheduled run that a run with drift opens exactly one PR"
+assert_eq "12" "$CAP_RC" "reported wording then an instruction after ',' exits 12"
+run_classify "## Acceptance Criteria
+
+- [ ] The merge path posts the audit comment on real runs; confirm delivery on the next real run."
+assert_eq "12" "$CAP_RC" "a behavioural mention then an instruction in the same item exits 12"
+assert_contains "real run	The merge path posts the audit comment on real runs; confirm delivery" "$CAP_OUT" "the item is reported with its full text"
+run_classify "## Acceptance Criteria
+
+- [ ] \`loom-daemon/src/cli/merge_pr_required_checks.rs\` exposes repeatable \`--allow-missing-required <CONTEXT>\`, prints \`LOOM-REQUIRED-CHECKS-BYPASSED …\` naming the flag(s) and overridden context(s), and posts the audit comment on real runs.
+- [ ] Confirm delivery on the next real run."
+assert_eq "12" "$CAP_RC" "the loom#17273 bullet beside a real-run bullet exits 12"
+assert_eq "1" "$(printf '%s\n' "$CAP_OUT" | grep -c .)" "exactly one criterion is reported beside the behavioural mention"
+assert_contains "real run	Confirm delivery on the next real run." "$CAP_OUT" "only the real-run bullet is reported"
+assert_not_contains "audit comment" "$CAP_OUT" "the behavioural mention is not reported"
+
+# -------- Test 33: the audit-comment exemption is limited to the run phrase --------
+echo "Test 33: the audit-comment assertion clears while other vocabulary survives"
+run_classify "## Acceptance Criteria
+
+- [ ] The merge path posts the audit comment on real runs."
+assert_eq "0" "$CAP_RC" "the complete merge-path behavior assertion clears"
+assert_eq "" "$CAP_OUT" "the behavior assertion alone produces no report"
+
+criterion="\`merge.rs\` exposes repeatable \`--allow-missing-required\`, prints \`live run summary\` naming the flag(s) and overridden context(s), and posts the audit comment on real runs."
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "a vocabulary phrase in a different part of the assertion still holds"
+assert_eq "live run"$'\t'"$criterion" "$CAP_OUT" "the report preserves the other phrase and the full criterion"
+
+# -------- Test 34: keep verification outside the reported wording --------
+echo "Test 34: quoted wording ends at the closing quote; ambiguous unquoted text still holds"
+criterion='The README is updated to say "enabled" and the release engineer must then verify delivery on the next scheduled run.'
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "an instruction immediately after a closing quote still holds"
+assert_eq "scheduled run"$'\t'"$criterion" "$CAP_OUT" "the report preserves the full criterion and its scheduled-run match"
+
+criterion='The README is updated to say "the production run opens a PR." and someone must sign the release ticket on the next scheduled run.'
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "a separate instruction holds even when the quote also mentions a run"
+assert_eq "scheduled run"$'\t'"$criterion" "$CAP_OUT" "only the phrase outside the quote is eligible"
+
+run_classify '## Acceptance Criteria
+
+- [ ] The README is updated to say "the scheduled run opens a PR."'
+assert_eq "0" "$CAP_RC" "a run wholly within quoted README wording clears"
+assert_eq "" "$CAP_OUT" "quoted wording alone produces no report"
+
+criterion="The README is updated to say \`the production run opens a PR\` and the release engineer must verify delivery on the next scheduled run."
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "an instruction after backtick-delimited wording still holds"
+assert_eq "scheduled run"$'\t'"$criterion" "$CAP_OUT" "backticks confine the exemption to their contents"
+
+criterion='The README is updated to say the scheduled run opens a PR and the release engineer must verify delivery on the next scheduled run.'
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "unquoted wording followed by an instruction without punctuation still holds"
+assert_eq "scheduled run"$'\t'"$criterion" "$CAP_OUT" "the report includes the unquoted instruction"
+
+# -------- Test 35: human actions and dependent clauses still hold --------
+echo "Test 35: an actor collecting evidence or a waiting instruction still requires verification"
+for criterion in \
+    'A release engineer attaches a screenshot from production runs to the release ticket.' \
+    'Wait until the service posts an audit comment on production runs before closing this issue.'; do
+    run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+    assert_eq "12" "$CAP_RC" "production verification holds: $criterion"
+    assert_eq "production run"$'\t'"$criterion" "$CAP_OUT" "the report preserves the production-run match and criterion"
+done
+
+criterion='A release engineer posts the audit comment on real runs.'
+run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+assert_eq "12" "$CAP_RC" "the same audit-comment action by a person still holds"
+assert_eq "real run"$'\t'"$criterion" "$CAP_OUT" "the person collecting evidence appears in the report"
+
+# -------- Test 36: processing failure is a retryable error --------
+echo "Test 36: an unavailable text processor returns ERROR"
+mkdir "$WORK_DIR/failing-tools"
+cat >"$WORK_DIR/failing-tools/sed" <<'STUB'
+#!/usr/bin/env bash
+exit 2
+STUB
+chmod +x "$WORK_DIR/failing-tools/sed"
+PATH="$WORK_DIR/failing-tools:$PATH" run_classify "## Acceptance Criteria
+
+- [ ] Confirm delivery on the next scheduled run."
+assert_eq "1" "$CAP_RC" "a failed sed substitution exits 1 (ERROR)"
+assert_eq "" "$CAP_OUT" "a processing failure produces no criterion report"
+
+mv "$WORK_DIR/failing-tools/sed" "$WORK_DIR/failing-tools/grep"
+PATH="$WORK_DIR/failing-tools:$PATH" run_classify "## Acceptance Criteria
+
+- [ ] Confirm delivery on the next scheduled run."
+assert_eq "1" "$CAP_RC" "a failed evidence lookup exits 1 instead of reporting no marker"
+assert_eq "" "$CAP_OUT" "an evidence-processing failure produces no partial report"
+
+# -------- Test 37: verb phrases keep their inflections past the trailing boundary --------
+echo "Test 37: inflected verb phrases still hold; longer words still do not"
+# The four #17511 review rows matched at the pre-#17510 base (leading-only
+# boundary) and must keep holding; the rest cover the remaining forms of every
+# verb phrase in the vocabulary.
+while IFS='|' read -r expected_phrase criterion; do
+    run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+    assert_eq "12" "$CAP_RC" "inflected verb phrase holds: $criterion"
+    assert_eq "$expected_phrase"$'\t'"$criterion" "$CAP_OUT" "reports '$expected_phrase': $criterion"
+done <<'ROWS'
+manually confirm|Delivery is manually confirmed after merge.
+manually confirm|The operator manually confirming delivery on staging.
+manually confirm|The operator manually confirms delivery on staging.
+manually verify|The operator is manually verifying the deploy after merge.
+manually verify|The deploy is manually verified after merge.
+manually verify|The operator manually verifies the deploy after merge.
+verify manually|The deploy is verified manually after merge.
+verify manually|The operator is verifying manually after merge.
+live run|Confirmed during live running of the service.
+scheduled run|The canary is checked during scheduled running of the job.
+real run|The banner is checked during real running of the service.
+observe over|The operator is observing over a week that no drift appears.
+ROWS
+
+# The trailing boundary still rejects longer words; `running` is accepted only
+# as the whole word.
+for criterion in \
+    'The live runner image is built by CI.' \
+    'The scheduled runtime config is covered by a unit test.' \
+    'The real runners are provisioned by CI.' \
+    'The next runnable job is picked by the scheduler unit test.' \
+    'A manually confirmable flag is parsed by the CLI.' \
+    'The cron runningtotal field is covered by a unit test.'; do
+    run_classify "## Acceptance Criteria
+
+- [ ] $criterion"
+    assert_eq "0" "$CAP_RC" "a longer word is not an inflection: $criterion"
+    assert_eq "" "$CAP_OUT" "nothing is reported: $criterion"
+done
 
 # -------- Summary --------
 echo ""

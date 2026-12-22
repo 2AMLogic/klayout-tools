@@ -299,6 +299,10 @@ echo "Testing the merge-pr floor covers every fail-closed sub-subcommand (#8967)
 # tree-checks (#10026) is `open` BY CONSTRUCTION: _check_tree_checks only calls it when .loom/config.json
 # declares merge.treeChecks (opt-in), so no repo that has not opted in is gated on a daemon carrying it; an
 # opted-in repo on an older binary is refused (fail closed) and told to roll the host.
+# pre-merge-guards (#8191 orchestrator slice) is `open`: a binary without the verb, or one that
+# is dispatched and gives no result, hands the merge-ordering, version-policy and workflow-scope
+# guards back to their retained shell functions -- each of which already failed open on a fault
+# of its own -- so no merge is refused for a daemon one release behind.
 MERGE_PR_VERB_TABLE="verdict-contradiction closed 0.19.172
 required-checks open -
 tree-checks open -
@@ -320,7 +324,8 @@ merge-exec open -
 merge-route open -
 workflow-scope open -
 post-merge-cleanup open -
-release-hold open -"
+release-hold open -
+pre-merge-guards open -"
 # post-merge-bookkeeping (#15714) is `open`: it runs only on a host with no
 # live daemon, after the merge, and a binary without the verb changes no
 # issue and names the manual remedy.
