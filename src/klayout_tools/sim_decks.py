@@ -842,12 +842,12 @@ def run_deck_unit(
     keeps whatever the engine emitted before it was killed; a spawn failure
     leaves empty stream files so the result shape is uniform. Never raises
     for anything the *engine* did -- only evidence, statuses, and
-    diagnostics.
+    diagnostics. Raises ``SimError`` if the unit directory cannot be created.
     """
     from .sim import _probe_engine_version
 
     shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir, exist_ok=True)
+    ensure_outdir(unit_dir)
     for relative in unit.get("outputs", ()):
         parent = os.path.dirname(os.path.join(unit_dir, relative))
         if parent:

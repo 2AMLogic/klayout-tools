@@ -16,7 +16,12 @@ from typing import Any, BinaryIO
 from . import output_lock
 from ._jsonnum import is_number
 from .pex_errors import PexError
-from .pex_measure_stderr import STDERR_LOG_NAME, StderrForwarder, tee_stderr
+from .pex_measure_stderr import (
+    STDERR_LOG_NAME,
+    StderrForwarder,
+    StderrRecord,
+    tee_stderr,
+)
 
 _MEASUREMENT_STATUSES = ("pass", "fail", "error")
 
@@ -152,10 +157,12 @@ def run_measure_command(
 ) -> tuple[dict[str, Any], int]:
     """Run one netlist and return its normalized measurements and exit status.
 
-    Progress is forwarded live as ``[<side>] <line>`` when stderr keeps up.
-    The command's stderr is kept byte for byte as
-    ``<artifacts_dir>/klt-measure-stderr.log``; only a tail of it goes into an
-    error message (issue #10124, see :mod:`.pex_measure_stderr`).
+    Progress is forwarded live to this process's own stderr as
+    ``[<side>] <line>`` when that stderr keeps up, an overlong line in
+    prefixed pieces. The command's stderr is kept byte for byte as
+    ``<artifacts_dir>/klt-measure-stderr.log``; of it only a tail is held in
+    memory, and only a tail of that goes into an error message (issues #10124
+    and #10150, see :mod:`.pex_measure_stderr`).
     """
     argv = [*command, netlist_path]
     command_label = shlex.join(command)
@@ -186,18 +193,13 @@ def run_measure_command(
         ) from exc
 
     stdout: list[bytes] = []
-    stderr_chunks: list[bytes] = []
+    record = StderrRecord(os.path.join(artifacts_dir, STDERR_LOG_NAME))
     forward = StderrForwarder(side)
     readers = [
         threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
         threading.Thread(
             target=tee_stderr,
-            args=(
-                proc.stderr,
-                forward,
-                os.path.join(artifacts_dir, STDERR_LOG_NAME),
-                stderr_chunks,
-            ),
+            args=(proc.stderr, forward, record),
             daemon=True,
         ),
     ]
@@ -218,11 +220,10 @@ def run_measure_command(
         raise
     forward.stop()
 
-    stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if proc.returncode != 0:
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited "
-            f"{proc.returncode}{_stderr_tail(stderr)}"
+            f"{proc.returncode}{_stderr_tail(record)}"
         )
 
     try:
@@ -231,7 +232,7 @@ def run_measure_command(
         raise PexError(
             f"--measure-command `{command_label}` ({side} side) exited 0 but "
             f"its stdout is not valid JSON: {exc}"
-            f"{_stderr_tail(stderr)}"
+            f"{_stderr_tail(record)}"
         ) from exc
 
     return (
@@ -297,11 +298,9 @@ def _as_text(raw: bytes) -> str:
     return io.TextIOWrapper(io.BytesIO(raw)).read()
 
 
-def _stderr_tail(stderr: str | None, *, lines: int = 10) -> str:
+def _stderr_tail(record: StderrRecord, *, lines: int = 10) -> str:
     """Format the last nonblank stderr lines for a command failure."""
-    if not stderr:
-        return ""
-    tail = [line for line in stderr.splitlines() if line.strip()][-lines:]
+    tail = record.last_lines(lines)
     if not tail:
         return ""
     return " -- stderr tail:\n" + "\n".join(tail)

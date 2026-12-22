@@ -9,10 +9,7 @@ import typing
 
 import pytest
 
-from klayout_tools.cli._stdout_encoding import (
-    encodable_on_stdout,
-    escaped,
-)
+from klayout_tools.cli._stdout_encoding import encodable_on_stdout
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
     EXIT_USAGE_ERROR,
@@ -326,24 +323,6 @@ def test_encodable_on_stdout_ignores_a_stream_without_an_encoding(monkeypatch):
     assert encodable_on_stdout("é") == "é"
 
 
-#: Every Unicode ``Cc`` character: C0, DEL, then C1.
-_CONTROLS = "".join(map(chr, (*range(0x20), 0x7F, *range(0x80, 0xA0))))
-
-
-def test_escaped_shows_each_control_character_as_a_visible_escape():
-    """Issue #10263: a control character a report recorded prints as the escape
-    ``repr`` gives it, on any stdout; everything else is left as it is."""
-    assert (
-        escaped("a\tb\nc\r\x1b[0md\x7f\x85\x9b")
-        == "a\\tb\\nc\\r\\x1b[0md\\x7f\\x85\\x9b"
-    )
-    assert escaped(_CONTROLS) == "".join(repr(char)[1:-1] for char in _CONTROLS)
-    assert escaped(_CONTROLS).isascii()
-    assert escaped("café.gds 👩\u200d💻") == "café.gds 👩\u200d💻"
-    assert escaped("") == ""
-    assert escaped(None) == "None"
-
-
 def test_emit_error_json_shape_and_exit_code(capsys):
     exit_code = emit_error("layers", "file not found: missing.gds", "json")
 
@@ -474,3 +453,48 @@ def test_render_check_text_input_not_found_and_advisories(capsys):
     assert "actual:   None (input not found: /cwd/a.gds)" in out
     assert "exists relative to the report's own directory (/rep/a.gds)" in out
     assert "  [DRIFT] engine: 1 (report) vs 2 (current)" in out
+
+
+@pytest.mark.parametrize(
+    ("hint", "shown"), [("repo-scoped", "repo-scoped"), ("two\nlines", r"two\nlines")]
+)
+def test_render_check_text_input_not_found_hint_without_a_report_copy(
+    capsys, hint, shown
+):
+    """Issue #10218: an entry with no report-relative copy to point at (a
+    repo-scoped echo outside every checkout, a plain path missing at its cwd
+    anchor) prints the entry's own ``hint`` as the note; without a ``hint``
+    the line set is exactly what it was."""
+
+    def render(entry):
+        capsys.readouterr()
+        render_check_text(
+            {
+                "report": "r.json",
+                "status": "drifted",
+                "checks": [
+                    {
+                        "field": "layout_sha",
+                        "match": False,
+                        "expected": "x",
+                        "actual": None,
+                        "input_not_found": entry,
+                    }
+                ],
+            }
+        )
+        return capsys.readouterr().out
+
+    out = render(
+        {
+            "resolved": "top.gds",
+            "found_relative_to_report": None,
+            "hint": hint,
+        }
+    )
+    assert "actual:   None (input not found: top.gds)" in out
+    assert f"      note:     {shown}\n" in out
+
+    bare = render({"resolved": "/gone/a.gds", "found_relative_to_report": None})
+    assert "actual:   None (input not found: /gone/a.gds)" in bare
+    assert "note:" not in bare

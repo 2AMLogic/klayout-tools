@@ -1,10 +1,7 @@
 """Control characters recorded in a committed report never reach the terminal
 raw from a ``--check`` text render (issue #10263).
 
-A report read from an evidence store or a contributor's PR is untrusted input,
-and ``--check`` is the command run on exactly those reports. The helper's own
-unit tests sit beside ``encodable_on_stdout``'s in ``tests/test_output.py``,
-which is close to the 500-line size ratchet; these are the renderer cases.
+These tests cover value escaping and its use by the report renderers.
 """
 
 from __future__ import annotations
@@ -19,6 +16,7 @@ import pytest
 from helpers.sim_report_check import _edit_report, _write
 from helpers.sim_report_check import tree as tree
 from klayout_tools.cli import main, sim_check_cmd
+from klayout_tools.cli._stdout_encoding import escaped
 from klayout_tools.cli.output import emit_success, render_check_text, render_rerun_drift
 from klayout_tools.cli.signoff_attest_cmd import _print_attestation_check_text
 from klayout_tools.signoff_attest import build_attestation, render_envelope
@@ -31,6 +29,22 @@ _SHOWN = "\\x1b[31m"
 #: The sequence that ends the colour, and its shown form.
 _RESET = "\x1b[0m"
 _RESET_SHOWN = "\\x1b[0m"
+#: Every Unicode ``Cc`` character: C0, DEL, then C1.
+_CONTROLS = "".join(map(chr, (*range(0x20), 0x7F, *range(0x80, 0xA0))))
+
+
+def test_escaped_shows_each_control_character_as_a_visible_escape():
+    """Issue #10263: a control character a report recorded prints as the escape
+    ``repr`` gives it, on any stdout; everything else is left as it is."""
+    assert (
+        escaped("a\tb\nc\r\x1b[0md\x7f\x85\x9b")
+        == "a\\tb\\nc\\r\\x1b[0md\\x7f\\x85\\x9b"
+    )
+    assert escaped(_CONTROLS) == "".join(repr(char)[1:-1] for char in _CONTROLS)
+    assert escaped(_CONTROLS).isascii()
+    assert escaped("café.gds 👩\u200d💻") == "café.gds 👩\u200d💻"
+    assert escaped("") == ""
+    assert escaped(None) == "None"
 
 
 def _assert_no_control_characters(text: str) -> None:
