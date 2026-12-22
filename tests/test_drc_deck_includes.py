@@ -268,3 +268,158 @@ def test_quoted_include_with_trailing_content_over_includes(tmp_path):
     assert str(tmp_path / "rule_decks" / "a.drc") in engine_module._deck_script_files(
         deck
     )
+
+
+# --- `Dir[...]` directory glob (issue #10169) -------------------------------- #
+#
+# The gf180mcu runset names none of its rule files by a string literal: it
+# lists them with a `__dir__`-relative glob and `load`s each one, so the
+# `# %include` / literal-`require` walk above saw the entry script and its
+# helpers only. The glob forms below were cross-checked against KLayout
+# 0.30.12 (`klayout -b -r`): `__dir__` is the deck's own directory, the
+# braces expand (`*.{rb}` matches `a.rb`), `*` skips dotfiles, and the
+# matches come back sorted.
+
+#: The gf180mcu load form, verbatim but for the variable name.
+_GF180_LOAD_FORM = (
+    "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]\n"
+    "deck_paths.each { |p| load p }\n"
+)
+
+
+def _dir_glob_deck(tmp_path: Path, load_form: str = _GF180_LOAD_FORM) -> str:
+    """A deck shaped like the gf180mcu runset: a thin entry script whose rule
+    files all arrive through a directory glob over ``rule_decks/``."""
+    (tmp_path / "rule_decks").mkdir(exist_ok=True)
+    for name in ("a.rb", "b.rb"):
+        (tmp_path / "rule_decks" / name).write_text("# rule\n", encoding="utf-8")
+    return _write_deck_file(tmp_path / "deck.drc", load_form)
+
+
+def test_dir_glob_deck_records_tree_identity_that_tracks_rule_files(tmp_path):
+    deck = _dir_glob_deck(tmp_path)
+    # Not matched by `*.{rb}`: another suffix, and a dotfile.
+    (tmp_path / "rule_decks" / "c.drc").write_text("# rule\n", encoding="utf-8")
+    (tmp_path / "rule_decks" / ".hidden.rb").write_text("# rule\n", encoding="utf-8")
+
+    first = engine_module._deck_tree_identity(deck)
+    again = engine_module._deck_tree_identity(deck)
+    (tmp_path / "rule_decks" / "b.rb").write_text("# changed\n", encoding="utf-8")
+    changed = engine_module._deck_tree_identity(deck)
+
+    assert first == again
+    assert first["file_count"] == 3
+    assert first["content_hash"].startswith("sha256:")
+    assert changed["content_hash"] != first["content_hash"]
+
+
+def test_dir_glob_deck_provenance_and_check_detect_rule_file_drift(
+    tmp_path, monkeypatch, capsys
+):
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    gds = _write_gds(tmp_path / "test.gds")
+    deck = _dir_glob_deck(tmp_path)
+
+    _stub_klayout_passing_git_through(monkeypatch)
+    report = run_drc_klayout_engine(gds, deck)
+    assert report["provenance"]["deck"]["tree"]["file_count"] == 3
+
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report), encoding="utf-8")
+    assert main(["drc", "--check", str(saved), "--format", "json"]) == 0
+    capsys.readouterr()
+
+    (tmp_path / "rule_decks" / "a.rb").write_text("# drifted\n", encoding="utf-8")
+    assert main(["drc", "--check", str(saved), "--format", "json"]) != 0
+    by_field = {c["field"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert by_field["provenance.deck.content_hash"]["match"] is True
+    assert by_field["provenance.deck.tree.content_hash"]["match"] is False
+
+
+@pytest.mark.parametrize(
+    ("load_form", "expected"),
+    [
+        (_GF180_LOAD_FORM, {"a.rb"}),
+        # Chained straight onto the call, with no variable in between.
+        (
+            "Dir[File.join(__dir__, 'rule_decks', '*.{rb}')].each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        (
+            "deck_paths = Dir.glob(File.join(__dir__, 'rule_decks', '*.{rb}'))\n"
+            "deck_paths.each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        (
+            'deck_paths = Dir[File.join(__dir__, "rule_decks", "*.{rb}")]\n'
+            "deck_paths.each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        (
+            "deck_paths = Dir[File.join(File.dirname(__FILE__), 'rule_decks', "
+            "'*.{rb}')]\n"
+            "deck_paths.each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        (
+            "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.rb')]\n"
+            "deck_paths.each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        (
+            "deck_paths = Dir[File.join(__dir__, 'rule_decks', '..', 'rule_decks', "
+            "'*.{rb}')]\n"
+            "deck_paths.each { |p| load p }\n",
+            {"a.rb"},
+        ),
+        # A `do` block, `require` instead of `load`, and both alternatives.
+        (
+            "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb,drc}')]\n"
+            "deck_paths.each do |p|\n"
+            "  require p\n"
+            "end\n",
+            {"a.rb", "b.drc"},
+        ),
+    ],
+)
+def test_dir_glob_forms_klayout_follows_are_followed(tmp_path, load_form, expected):
+    (tmp_path / "rule_decks").mkdir()
+    (tmp_path / "rule_decks" / "a.rb").write_text("# rule\n")
+    (tmp_path / "rule_decks" / "b.drc").write_text("# rule\n")
+    deck = _write_deck_file(tmp_path / "deck.drc", load_form)
+
+    names = {Path(f).name for f in engine_module._deck_script_files(deck)}
+
+    assert names == {"deck.drc"} | expected
+
+
+@pytest.mark.parametrize(
+    "load_form",
+    [
+        # Ruby resolves a bare pattern against the host's working directory,
+        # not the deck's, so where it points is not statically knowable.
+        "deck_paths = Dir['rule_decks/*.{rb}']\ndeck_paths.each { |p| load p }\n",
+        # An interpolated segment.
+        'deck_paths = Dir[File.join(__dir__, "rule_decks", "*.#{ext}")]\n'
+        "deck_paths.each { |p| load p }\n",
+        # A non-literal segment.
+        "deck_paths = Dir[File.join(__dir__, 'rule_decks', dir_name)]\n"
+        "deck_paths.each { |p| load p }\n",
+        # The matches are listed but never loaded.
+        "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]\n"
+        "puts deck_paths\n",
+        # Something else is loaded element-wise.
+        "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]\n"
+        "other_paths.each { |p| load p }\n",
+        # An unclosed brace names no alternative and matches no file.
+        "deck_paths = Dir[File.join(__dir__, 'rule_decks', '*.{rb')]\n"
+        "deck_paths.each { |p| load p }\n",
+    ],
+)
+def test_dir_glob_forms_that_are_not_statically_resolvable_are_not_followed(
+    tmp_path, load_form
+):
+    deck = _dir_glob_deck(tmp_path, load_form)
+
+    assert engine_module._deck_script_files(deck) == [str(tmp_path / "deck.drc")]
+    assert engine_module._deck_tree_identity(deck) is None

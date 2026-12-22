@@ -27,6 +27,8 @@ _NON_DRC = {
         "gf180mcu_lvs_provenance",
         "gf180mcu_parasitics",
         "gf180mcu_unmodeled",
+        "gf180mcu_unmodeled_beol",
+        "gf180mcu_unmodeled_feol",
         "gf180mcu_untranscribed",
     },
     "sg13g2": {

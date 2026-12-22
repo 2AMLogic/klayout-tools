@@ -152,8 +152,8 @@ def run_measure_command(
 ) -> tuple[dict[str, Any], int]:
     """Run one netlist and return its normalized measurements and exit status.
 
-    The command's stderr reaches this process's own stderr as it is written,
-    one ``[<side>] <line>`` per line, and is kept byte for byte as
+    Progress is forwarded live as ``[<side>] <line>`` when stderr keeps up.
+    The command's stderr is kept byte for byte as
     ``<artifacts_dir>/klt-measure-stderr.log``; only a tail of it goes into an
     error message (issue #10124, see :mod:`.pex_measure_stderr`).
     """
@@ -216,6 +216,7 @@ def run_measure_command(
     except BaseException:
         _stop_command(proc, readers[1], forward)
         raise
+    forward.stop()
 
     stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if proc.returncode != 0:
