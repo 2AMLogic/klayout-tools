@@ -2458,6 +2458,11 @@
     },
     {
       "consumer": "shared-core",
+      "exporter": "netlist",
+      "reason": "The shared native SPICE read checks device cards using the netlist scanner's existing include and library selection (#10554)."
+    },
+    {
+      "consumer": "shared-core",
       "exporter": "sim",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },

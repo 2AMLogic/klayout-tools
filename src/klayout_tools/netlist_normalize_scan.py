@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from urllib.parse import unquote_to_bytes
 
 from ._spice_text import fold_spice_continuations
+from ._spice_tokens import reader_parameter_error
 
 # KLayout reads a quoted word or a bare name before parsing header arguments.
 # In particular, gate(rail) declares GATE with a port (RAIL), while
@@ -223,6 +224,15 @@ def read_subckt_headers(path: str) -> Iterator[tuple[str, str]]:
     text = _read_spice_text(path)
     if text is not None:
         yield from iter_subckt_headers(text, path)
+
+
+def check_spice_reader_parameters(path: str) -> None:
+    """Reject unsupported device parameters before KLayout reads the netlist."""
+    text = read_spice_text(path)
+    for line in _iter_active_spice_lines(text, path, unique_sources=True):
+        card = line.lstrip()
+        if card[:1].isalpha() and (error := reader_parameter_error(card)):
+            raise ValueError(f"{error} on card: {card}")
 
 
 def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]]:

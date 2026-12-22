@@ -1,0 +1,1 @@
+- `klt lvs` reports the offending SPICE device card when a comma separates parameters or an assignment follows a trailing `*` comment (#10554).
