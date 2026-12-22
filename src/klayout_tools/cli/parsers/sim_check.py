@@ -7,6 +7,37 @@ import argparse
 
 def add_sim_check_args(sim_parser: argparse.ArgumentParser) -> None:
     sim_parser.add_argument(
+        "--check-models",
+        dest="check_models",
+        metavar="NETLIST",
+        default=None,
+        help=(
+            "instead of simulating, check a SPICE netlist's device models "
+            "against the PDK variant's own LVS option selection (issue "
+            "#10314): warn for every model the netlist instantiates that the "
+            "resolved variant does not build -- read from the variant's LVS "
+            "runner bindings and its option-controlled extraction "
+            "declarations, never from a table in klt (e.g. gf180mcuD selects "
+            "poly_res=1k, so a 2k poly resistor simulates and cannot be "
+            "built). Needs --pdk (and optionally --pdk-root); no request, no "
+            "engine, no backend. Emits mode 'check_models' with status "
+            "'clean', 'findings' (exit 0) or 'not_checked' (exit 4: the "
+            "variant's runset cannot be read, so nothing was judged), one "
+            "model_option_excluded warning per excluded model, and the "
+            "capability evidence. --fail-on-diagnostic model_option_excluded "
+            "promotes an emitted warning to exit 1. See docs/cli/sim.md "
+            "'Checking a netlist's models against the variant options'."
+        ),
+    )
+    sim_parser.add_argument(
+        "--pdk",
+        default=None,
+        help=(
+            "with --check-models: the PDK variant whose LVS option selection "
+            "the netlist is checked against (e.g. gf180mcuD); overrides $PDK"
+        ),
+    )
+    sim_parser.add_argument(
         "--check",
         dest="check",
         metavar="REPORT",

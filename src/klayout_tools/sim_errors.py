@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import errno
 import os
+from typing import Any
 
 
 class SimError(Exception):
@@ -21,11 +22,22 @@ class SimError(Exception):
     the CLI emits as the error envelope's ``error.code`` -- e.g.
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
+
+    ``details`` (issue #10314) is an optional mapping of extra structured
+    evidence the CLI merges into the envelope's ``error`` object beside
+    ``code`` -- e.g. the ``diagnostics`` a selected pre-flight code emitted.
+    ``None`` adds nothing, so every other error envelope is unchanged.
     """
 
-    def __init__(self, *args: object, code: str | None = None) -> None:
+    def __init__(
+        self,
+        *args: object,
+        code: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(*args)
         self.code = code
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):

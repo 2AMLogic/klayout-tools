@@ -6,6 +6,7 @@ report per-corner measurement pass/fail as structured data.
 ```
 klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
+klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
 ```
 
 This is the build carried by the accepted spike,
@@ -173,14 +174,20 @@ this document (and the code) win.
   a `--format text` dry run prints a `batch plan:` line with the unit count
   and planned job count. `exclude` is a top-level request key, not a `corners` key: nested
   under `corners` it is ignored (and warned about), so the full crossed
-  matrix runs.
+  matrix runs. A top-level `diagnostics[]` carries the report-level pre-flight
+  warnings the real run would report (`model_bin_range_preflight`,
+  `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`), each
+  printed as a `diagnostic:` line by the text rendering; it is absent when
+  there is none (issue #10314).
 - `--fail-on-diagnostic` — grade any corner that emitted this diagnostic
   `code` as `status: "inconclusive"` rather than `pass`/`fail` ("the solve
   did not convincingly converge", reported as a distinct claim from "the
   circuit missed its spec"), overriding the request's own
   `options.fail_on_diagnostic` when given. Repeatable. Matches on the code
   even when the recovered-stepping rule downgraded that diagnostic to
-  `severity: "warning"` — which is the point. See "Grading a recovered
+  `severity: "warning"` — which is the point. One pre-flight code,
+  `model_option_excluded` (issue #10314), instead fails the request before
+  anything runs, on every backend. See "Grading a recovered
   diagnostic as inconclusive" below.
 - `--report-out` — also write the report envelope to this path
   ([#2975](https://github.com/2AMLogic/klayout-tools/issues/2975)),
@@ -213,6 +220,16 @@ this document (and the code) win.
   off/triode region, wiring smells, and netlist hygiene. Run it first when a
   measurement misses. `--op-lint-corner` picks which corner to bias at (`all` tabulates the worst margin per corner). See
   "Operating-point lint" below.
+- `--check-models <netlist.spice>` (issue #10314) — **check a SPICE netlist's
+  device models against the PDK variant's own LVS option selection, without a
+  request or a simulation**: warn for every model the netlist instantiates
+  that the resolved variant does not build (gf180mcuD selects `poly_res=1k`,
+  so a 2k poly resistor simulates and cannot be built). `--pdk` names the
+  variant (the only `klt sim` mode that takes it) and `--pdk-root` pins the
+  install. Emits `mode: "check_models"` with `status` `clean`/`findings`
+  (exit `0`) or `not_checked` (exit `4`: the variant's runset cannot be
+  read); `--fail-on-diagnostic model_option_excluded` promotes an emitted
+  warning to exit `1`. See "Models the variant's options exclude" below.
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
   each `environment.netlist_closure` entry's recorded raw `sha256` against the
@@ -13248,6 +13265,184 @@ identity** rather than by location: its SHA-256 is in
 `provenance.deck`, so a stored result can be checked against the exact model
 file that produced it.
 
+## Models the variant's options exclude (`model_option_excluded`, issue #10314)
+
+An open PDK's SPICE library ships every model the process family defines;
+a variant's physical design kit is written for one set of mutually exclusive
+process options. gf180mcuD is the worked example:
+`libs.tech/ngspice/sm141064.ngspice` defines `ppolyf_u_1k_6p0`,
+`ppolyf_u_2k_6p0` and `ppolyf_u_3k_6p0` side by side (and the thin MiM
+capacitors beside the 2 fF/µm² one), but the variant's own LVS runner binds
+`poly_res=1k` / `mim_cap=2`, and its rule decks extract the other classes
+only under the other option values. A netlist that instantiates an
+out-of-option model simulates correctly and cannot be built in that variant
+— the simulator accepting the model is not evidence the build has it — and
+the mismatch otherwise surfaces much later, as an LVS device-class mismatch
+on a design already sized and verified against the model.
+
+`klt sim` answers the question before anything runs. While it prepares a
+corner-grid request (every backend: the check runs on the client), it reads
+what the resolved `models.pdk` variant builds, scans the request's own
+`netlist` file, and emits one **`model_option_excluded`** report-level
+warning per excluded model the netlist instantiates:
+
+```json
+{
+  "severity": "warning",
+  "code": "model_option_excluded",
+  "variant": "gf180mcuD",
+  "model": "ppolyf_u_2k_6p0",
+  "instances": ["Xr"],
+  "option": "poly_res",
+  "selected": "1k",
+  "required": ["2k"],
+  "evidence": [
+    "libs.tech/klayout/tech/lvs/run_lvs.py",
+    "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs"
+  ],
+  "source": "pdk_lvs_runset",
+  "message": "netlist instance 'Xr' instantiates 'ppolyf_u_2k_6p0', which PDK variant gf180mcuD does not build: ..."
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `variant` | The resolved PDK variant the judgement is about (`provenance.pdk.name`). |
+| `model` | The excluded model, as the variant's LVS deck names it. |
+| `instances` | The netlist's instance names (its own spelling) that instantiate it, in file order. |
+| `option` / `selected` / `required` | The deck option that decides the model (`poly_res`), the value the variant selects (`1k`) and the value(s) that build the model (`["2k"]`). |
+| `evidence` | The variant-owned artifacts the judgement rests on, relative to the variant directory (never a host path): the file that selects the option value, then each rule deck that declares the model's `extract_devices` entry. |
+| `source` | Always `pdk_lvs_runset`: the evidence is the variant's LVS runset, not a table in `klt`. |
+
+The warning rides the request's resolved form into **`--dry-run`** (JSON
+`diagnostics[]`; the text rendering prints a `diagnostic:` line) and into
+the **real report's top-level `diagnostics[]`**, on `local`,
+`local-parallel`, `remote` and `batch` alike — it describes the netlist, not
+a corner, so no `corners[].diagnostics` entry carries it and it never
+changes a corner's `status` or the exit code. A `--batch-set` member gets
+the same treatment in its own report.
+
+**Where the evidence comes from.** Two variant-owned artifacts are read,
+both statically, as text — never imported, executed or evaluated:
+
+1. The **LVS runner** beside the runset (`run_lvs.py`): its per-variant `-rd`
+   switch bindings select the option values
+   (`switches["poly_res"] = "1k"` under `if arguments["--variant"] == "D":`;
+   a variant is matched by its name or its trailing suite letter). A runner
+   that binds nothing for the variant leaves the deck's own default
+   (`POLY_RES = $poly_res || '1k'`) as the selection, reported through the
+   deck file instead.
+2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
+   option constants with their defaults, and every `case <CONST>` whose
+   `when 'value'` branches carry `extract_devices(...('<model>', ...))`
+   declarations map each option value to the device classes it builds.
+
+A model is excluded when the deck extracts it under some value of an option
+but not under the selected one. A class the deck extracts unconditionally
+(`rm1`), an `else` branch's classes, or a name the deck never declares (the
+SPICE library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never
+excluded. Nothing is hardcoded per PDK: the installed gf180mcuD runset
+yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
+resistors), and a changed runner binding in the variant's own files changes
+which models warn.
+
+**When the check cannot know, it says nothing.** A request without a
+resolvable `models.pdk` (no variant, or one this host cannot resolve — the
+variant is never inferred from another installation), a variant without a
+readable LVS runset (sky130A declares no option-controlled families), a
+`when` clause that is not a literal list, or a selection the deck does not
+list all leave the capability *unknown*: no warning is emitted and nothing is
+asserted either way. An absent warning is therefore "nothing was found",
+never "the netlist is compatible"; `--check-models` (below) is the form that
+reports the distinction.
+
+**Scope of the netlist scan.** Lexical, over the request's own `netlist`
+file with the shared SPICE handling: `+` continuations folded, comments
+dropped (a model named only in a `*` line or an inline `$`/`;` comment is
+not an instantiation), `.control` blocks and every dot-card skipped (a
+`.subckt` or `.model` *declaration* is not an instantiation), and instance
+names matched case-insensitively. Only the token at a card's model position
+is judged: the last positional token of an `X` call (after its nodes, before
+the `key=value` parameters — `w = 1` and a quoted expression are single
+tokens), the slot after the nodes of an `M`/`D`/`Q`/`J`/`Z` card, and the
+slot before a bare `R`/`C` value when one follows. Not followed: the
+`.include`/`.lib` closure (a model library is never the design — an
+instance inside an included sub-block file is not seen), a model name given
+as a parameter or expression, and whether a `.subckt` body in the file is
+ever instantiated (its instance cards are scanned as part of the design).
+
+**Promoting the warning.** `model_option_excluded` is in the
+`options.fail_on_diagnostic` vocabulary, but unlike the corner-graded codes
+it never sits on a corner: selecting it (`--fail-on-diagnostic
+model_option_excluded`, or `options.fail_on_diagnostic:
+["model_option_excluded"]`) turns an **emitted** warning into an application
+error — exit `1`, the error envelope carrying `error.code:
+"model_option_excluded"` and the warning records under
+`error.diagnostics[]` — raised while the request is prepared, before any
+engine runs or any batch job is submitted, on every backend and for a
+`--dry-run` too. A selected code with no finding is a no-op and the run
+proceeds unchanged; every other code keeps grading corners as before.
+
+### Checking a netlist without a request (`--check-models`)
+
+```
+klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
+```
+
+The same check without a request document, an engine or a backend, so a
+schematic can be checked before any request is written. `--pdk` names the
+variant (it overrides `$PDK`; this is the only `klt sim` mode that takes
+`--pdk` — a sweep reads its variant from `models.pdk`) and `--pdk-root` pins
+the install exactly as on the graded path. Nothing is simulated, written or
+submitted.
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check_models",
+  "status": "findings",
+  "netlist": { "path": "examples/x.spice", "scope": "repo" },
+  "capability": {
+    "status": "known",
+    "reason": null,
+    "variant": "gf180mcuD",
+    "sources": { "runner": "libs.tech/klayout/tech/lvs/run_lvs.py", "deck": "libs.tech/klayout/tech/lvs/gf180mcu.lvs" },
+    "options": [
+      {
+        "option": "poly_res", "constant": "POLY_RES",
+        "selected": "1k", "selected_from": "runner", "deck_default": "1k",
+        "status": "known", "reason": null,
+        "values": { "1k": ["ppolyf_u_1k", "..."], "2k": ["..."], "3k": ["..."] },
+        "excluded": { "ppolyf_u_2k": ["2k"], "...": ["..."] },
+        "rule_decks": ["libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs"]
+      }
+    ]
+  },
+  "instance_count": 3,
+  "diagnostics": [ { "severity": "warning", "code": "model_option_excluded", "...": "..." } ],
+  "provenance": { "pdk": { "name": "gf180mcuD", "source": "search root: ~/.ciel", "version": "open_pdks f6eeac7d..." } }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `instance_count` | Instance cards that name a model position, as scanned. |
+| `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
+| `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |
+
+`--fail-on-diagnostic model_option_excluded` applies here with the same
+convention: an emitted warning becomes exit `1` with the error envelope
+described above; with no finding it is a no-op. An unknown selected code is
+an error (exit `1`), as for a sweep. An unresolvable `--pdk` variant or a
+missing/non-UTF-8 netlist is an error (exit `1`), and combining
+`--check-models` with a request, `--check`, `--regrade`, `--batch-set`,
+`--op-lint`, `--submit-only`, `--attach`, `--job-status`, `--cancel` or
+`--list-jobs` is a usage error (exit `2`). `--format text` prints one
+`diagnostic:` line per warning after a `capability:` line naming the
+selections read.
+
 ## Plausibility bounds (`options.node_voltage_bounds` / `measurements[].plausible_range`)
 
 Issue #2493. ngspice's Newton solve can converge onto a numerically valid but
@@ -13416,6 +13611,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
 | `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
+| `model_option_excluded` | Issue #10314. Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: the netlist instantiates a model the resolved `models.pdk` variant's own LVS option selection does not build (a gf180mcuD 2k poly resistor under `poly_res=1k`). One entry per excluded model; `variant`, `model`, `instances`, `option`, `selected`, `required` and the variant-relative `evidence` name the finding and its source (the variant's LVS runner bindings and option-controlled extraction declarations — never a table in `klt`). Read while the request is prepared, so it is in `--dry-run` and the real report on every backend; it never changes a corner's status. An unreadable variant capability emits nothing and asserts nothing. Selecting it in `options.fail_on_diagnostic` fails the request outright (exit `1`, `error.code` of the same name, before any engine or batch dispatch) instead of grading a corner. See "Models the variant's options exclude" above. |
 | `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, and the ngspice log reports an unavailable vector that matches a selector or contains `no writable vector found`. The warning lists the matching selectors when available and the whole selection otherwise. Always `severity: "warning"`. Measurements and `status` are unaffected. See "Exporting a subset" above. |
 | `waveform_vectors_unsupported_worker` | **Emitted, never selectable.** Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | **Emitted, never selectable.** `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. Attached after the corner is graded (and only under `keep_artifacts: true`), so it cannot disqualify a corner: naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Waveform size guard" above. |
@@ -14763,6 +14959,14 @@ mode's own verdict: `0` ran with no `error`-severity finding (a
 warnings-only run still exits `0`), `3` at least one `error`-severity
 finding, `4` the operating point itself produced no trustworthy result. See
 "Operating-point lint" above.
+
+Under `--check-models` (issue #10314): `0` is `clean` or `findings` — the
+`model_option_excluded` warning is not a failure unless
+`--fail-on-diagnostic model_option_excluded` promotes it to `1` — `4` is
+`not_checked` (the variant's runset cannot be read, so nothing was judged),
+`1` an unresolvable `--pdk` variant, an unreadable netlist or a promoted
+warning, and `2` a usage error. See "Models the variant's options exclude"
+above.
 
 This resolves the open question the spike flagged (a pass/fail/error
 trichotomy doesn't fit `klt drc`'s two-way clean/violations split): rather

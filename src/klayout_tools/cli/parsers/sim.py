@@ -366,19 +366,19 @@ def add_sim_parser(
         metavar="CODE",
         default=None,
         help=(
-            "grade any corner that emitted this diagnostic code "
-            "`inconclusive` rather than pass/fail -- 'the solve did not "
-            "convincingly converge' reported as a distinct claim from 'the "
-            "circuit missed its spec' (issue #2492). Repeatable. Matches on "
-            "the code even when the recovered-stepping rule downgraded that "
-            "diagnostic to severity `warning`, which is the point: it is how "
-            "a caller says they do not trust a solve that needed "
-            "gmin/source stepping to converge (`--fail-on-diagnostic "
-            "singular_matrix`). Overrides the request's own "
-            "`options.fail_on_diagnostic` when given; an unknown code is an "
+            "grade any corner that emitted this diagnostic code `inconclusive` "
+            "rather than pass/fail -- 'the solve did not convincingly converge' "
+            "reported as a distinct claim from 'the circuit missed its spec' "
+            "(issue #2492). Repeatable. Matches on the code even when the "
+            "recovered-stepping rule downgraded that diagnostic to severity "
+            "`warning`, which is the point: it is how a caller says they do not "
+            "trust a solve that needed gmin/source stepping to converge "
+            "(`--fail-on-diagnostic singular_matrix`). Overrides the request's "
+            "own `options.fail_on_diagnostic` when given; an unknown code is an "
             "error. Applies to the `local`/`local-parallel` backends -- an "
-            "off-host shard reads the request's own option instead. See "
-            "docs/cli/sim.md."
+            "off-host shard reads the request's own option instead. The "
+            "pre-flight code `model_option_excluded` (issue #10314) instead fails "
+            "the request before anything runs, on every backend. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

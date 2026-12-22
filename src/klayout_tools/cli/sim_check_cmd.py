@@ -67,50 +67,17 @@ def _render(result: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    netlist_at = getattr(args, "netlist_at", None)
+    if (misuse := _mode_misuse(args)) is not None:
+        return misuse
     if getattr(args, "regrade", None) is not None:
-        if args.check is not None:
-            return emit_error(
-                "sim",
-                "--check cannot be combined with --regrade",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
-        if netlist_at is not None:
-            return emit_error(
-                "sim",
-                _NETLIST_AT_ONLY_WITH_CHECK,
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
         return sim_regrade_cmd.run(args)
     if args.check is None:
-        if args.root is not None:
-            return emit_error(
-                "sim",
-                "--root only applies with --check",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
-        if netlist_at is not None:
-            return emit_error(
-                "sim",
-                _NETLIST_AT_ONLY_WITH_CHECK,
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
         return sim_cmd.run(args)
-    if args.request is not None or getattr(args, "batch_set", None) is not None:
-        return emit_error(
-            "sim",
-            "--check takes its report as its own argument and "
-            "cannot be combined with a request or --batch-set",
-            args.format,
-            exit_code=EXIT_USAGE_ERROR,
-        )
     try:
         result = check_sim_report(
-            args.check, root=args.root, netlist_at=parse_netlist_at(netlist_at)
+            args.check,
+            root=args.root,
+            netlist_at=parse_netlist_at(getattr(args, "netlist_at", None)),
         )
     except SimCheckUsageError as exc:
         return emit_error("sim", str(exc), args.format, exit_code=EXIT_USAGE_ERROR)
@@ -118,3 +85,49 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("sim", str(exc), args.format)
     emit_success(result, args.format, _render)
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+
+
+def _mode_misuse(args: argparse.Namespace) -> int | None:
+    """The usage error of a flag that does not belong to the selected mode
+    (``None`` = the arguments are fine), in the order ``run`` reaches them."""
+    if getattr(args, "regrade", None) is not None:
+        return _regrade_misuse(args, args.check, getattr(args, "check_models", None))
+    if args.check is None:
+        return _no_check_misuse(args)
+    return _check_misuse(args, getattr(args, "check_models", None))
+
+
+def _emit_usage(message: str, args: argparse.Namespace) -> int:
+    return emit_error("sim", message, args.format, exit_code=EXIT_USAGE_ERROR)
+
+
+def _regrade_misuse(
+    args: argparse.Namespace, check: str | None, check_models: str | None
+) -> int | None:
+    if check_models is not None:
+        return _emit_usage("--check-models cannot be combined with --regrade", args)
+    if check is not None:
+        return _emit_usage("--check cannot be combined with --regrade", args)
+    if getattr(args, "netlist_at", None) is not None:
+        return _emit_usage(_NETLIST_AT_ONLY_WITH_CHECK, args)
+    return None
+
+
+def _no_check_misuse(args: argparse.Namespace) -> int | None:
+    if args.root is not None:
+        return _emit_usage("--root only applies with --check", args)
+    if getattr(args, "netlist_at", None) is not None:
+        return _emit_usage(_NETLIST_AT_ONLY_WITH_CHECK, args)
+    return None
+
+
+def _check_misuse(args: argparse.Namespace, check_models: str | None) -> int | None:
+    if args.request is not None or getattr(args, "batch_set", None) is not None:
+        return _emit_usage(
+            "--check takes its report as its own argument and "
+            "cannot be combined with a request or --batch-set",
+            args,
+        )
+    if check_models is not None:
+        return _emit_usage("--check-models cannot be combined with --check", args)
+    return None
