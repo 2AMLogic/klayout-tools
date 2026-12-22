@@ -26,7 +26,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import _openroad_engine, sim, synthesize
+from klayout_tools import _openroad_engine, sim, sim_batch, synthesize
 
 
 def fake_completed(
@@ -331,8 +331,59 @@ def uploaded_request_of(argv: list[str]) -> tuple[dict, str] | None:
     document = Path(source, "request.json")
     if not document.is_file():
         return None
-    job_id = destination.partition("/jobs/")[2].split("/")[0]
+    job_id = job_id_of(destination)
     return json.loads(document.read_text()), job_id
+
+
+def job_id_of(s3_uri: str) -> str:
+    """The ``<job-id>`` segment of an ``s3://<bucket>/<jobs>/<job-id>/...``
+    key -- how a fake tells one job apart from another's."""
+    return s3_uri.partition("/jobs/")[2].split("/")[0]
+
+
+def fail_shard_uploads(
+    monkeypatch,
+    *,
+    fail_units: tuple[int, ...],
+    failed_status: str,
+    first_units: tuple[int, ...] | None = None,
+) -> list[tuple[str, tuple[int, ...]]]:
+    """Fail one shard of a concurrent batch-fleet dispatch, identified by its
+    units: the job whose upload carries ``fail_units`` (its explicit points'
+    temperatures) answers every ``status.json`` read with ``failed_status``
+    for the rest of the test, so the run leaves its shard map behind and a
+    ``--resume`` finds that same job terminally failed. Never "whichever
+    shard uploaded second": that flips with the dispatch schedule (issue
+    #10345). Given ``first_units``, that shard uploads first and every other
+    shard waits for it, fixing the arrival order while dispatch stays
+    concurrent. Returns ``(job id, its units)`` per upload, in arrival order.
+    """
+    inner = sim_batch._run_subprocess
+    uploads: list[tuple[str, tuple[int, ...]]] = []
+    failed: list[str] = []
+    first_uploaded = threading.Event()
+
+    def failing(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+        captured = uploaded_request_of(argv)
+        if captured is None:
+            if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+                if job_id_of(argv[-2]) in failed:
+                    return fake_completed(failed_status)
+            return inner(argv, timeout_s)
+        document, job_id = captured
+        points = document["_explicit_points"]
+        units = tuple(sorted(int(point["temperature_c"]) for point in points))
+        if first_units is not None and units != first_units:
+            assert first_uploaded.wait(timeout=20), "the first shard never uploaded"
+        uploads.append((job_id, units))
+        if units == fail_units:
+            failed.append(job_id)
+        if units == first_units:
+            first_uploaded.set()
+        return inner(argv, timeout_s)
+
+    monkeypatch.setattr(sim_batch, "_run_subprocess", failing)
+    return uploads
 
 
 def _patch_yosys_run(monkeypatch, fake) -> None:
