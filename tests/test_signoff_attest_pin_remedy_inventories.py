@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -228,23 +229,22 @@ def test_replay_scoped_remedies_for_literal_and_reference_pins(
     assert json.loads(Path(literal).read_text())["pins"]["tools"]["klt"] == RUNNING
 
 
-def _bash_argv(command: str) -> list[str]:
-    """``command``'s words as bash reads them; ``shlex`` has no ``$'...'``."""
+def _dash_argv(command: str) -> list[str]:
+    """Capture the arguments the printed command passes to klt under dash."""
     script = "klt() { printf '%s\\0' \"$@\"; }\n" + command
-    out = subprocess.run(["bash", "-c", script], check=True, capture_output=True)
+    out = subprocess.run(["dash", "-c", script], check=True, capture_output=True)
     return out.stdout.decode().split("\0")[:-1]
 
 
-def test_check_text_remedy_replays_a_path_holding_a_control_character(
+@pytest.mark.skipif(shutil.which("dash") is None, reason="dash is unavailable")
+def test_check_text_remedy_routes_control_paths_to_json_and_replays_other_paths(
     tmp_path, capsys, monkeypatch
 ):
-    """A tab and the two characters ``\\t`` are different files: the ``--check``
-    text names both, and its commands reach each one (issue #10263)."""
     repo = _checkout(tmp_path)
     _set_version(monkeypatch, RUNNING)
     _lookup(monkeypatch, False)
     args = _attest_args(repo, PIN)
-    paths = {"attest/a\tb.json": "tab.json", "attest/a\\tb.json": "plain.json"}
+    paths = {"attest/a\tb.json": "owner\ttab.json", "attest/a\\tb.json": "plain.json"}
     document = json.loads(Path(args[-1]).read_text())
     for path, owner in paths.items():
         _write(repo, owner, json.dumps({"versions": {"klt": PIN}}))
@@ -265,25 +265,41 @@ def test_check_text_remedy_replays_a_path_holding_a_control_character(
     assert not any("\t" in line for line in lines)
     tail = f"to {RUNNING}."
     for shown, owner in (
-        (r"$'attest/a\tb.json'", "tab.json"),
+        (r"'attest/a\tb.json'", r"'owner\ttab.json'"),
         (r"attest/a\tb.json", "plain.json"),
     ):
         edit = f"  Before re-minting {shown}, set versions.klt in {owner} {tail}"
         assert edit in lines
-        assert f"  {shown}" in lines
+    assert (
+        r"  'attest/a\tb.json' contains a control character. "
+        "See pin_remedy.commands in --format json."
+    ) in lines
+    assert r"  attest/a\tb.json" in lines
+
+    assert main([*check[:-1], "json"]) == 3
+    diagnostic = json.loads(capsys.readouterr().out)["pin_remedy"]
+    assert diagnostic["inventories"] == sorted(["attest/item9.json", *paths])
+    assert diagnostic["pin_owners"] == {
+        path: {"from": owner, "key": "versions.klt"} for path, owner in paths.items()
+    }
+    for path, command in zip(
+        diagnostic["inventories"], diagnostic["commands"], strict=True
+    ):
+        argv = shlex.split(command)
+        assert argv[argv.index("--inventory") + 1] == path
 
     for owner in paths.values():
         _write(repo, owner, json.dumps({"versions": {"klt": RUNNING}}))
+    commands = [line for line in lines if line.startswith("  klt ")]
+    assert len(commands) == 2
     replayed = []
-    for line in lines:
-        if not line.startswith("  klt "):
-            continue
-        argv = _bash_argv(line.replace("<ENVELOPE>", "replayed.json"))
+    for command in commands:
+        argv = _dash_argv(command.replace("<ENVELOPE>", "replayed.json"))
         assert main(argv) == 0
         envelope = json.loads((repo / "replayed.json").read_text())
         assert envelope["source"] == argv[argv.index("--inventory") + 1]
         replayed.append(envelope["source"])
-    assert sorted(replayed) == sorted(["attest/item9.json", *paths])
+    assert sorted(replayed) == [r"attest/a\tb.json", "attest/item9.json"]
 
 
 # --------------------------------------------------------------------------- #

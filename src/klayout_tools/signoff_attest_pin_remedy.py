@@ -155,14 +155,12 @@ def inventories_sharing_pin(
     return dict(sorted(sharing.items()))
 
 
-def remedy_command(
-    inventory: str, *, update_pin: bool, quote: Callable[[str], str] = shlex.quote
-) -> str:
+def remedy_command(inventory: str, *, update_pin: bool) -> str:
     """A shell command to re-mint from the checkout root after any owner edit."""
     path = f"./{inventory}" if inventory.startswith("-") else inventory
     bump = " --update-tool-pin" if update_pin else ""
     return (
-        f"klt signoff --attest 9 --inventory {quote(path)}{bump} "
+        f"klt signoff --attest 9 --inventory {shlex.quote(path)}{bump} "
         f"-o {ENVELOPE_PLACEHOLDER}"
     )
 
@@ -217,20 +215,18 @@ def attach_pin_remedy(result: dict[str, Any], args: Any, inventory: str | None) 
 
 
 def pin_remedy_lines(
-    remedy: Mapping[str, Any] | None, quote: Callable[[str], str] = shlex.quote
+    remedy: Mapping[str, Any] | None, show: Callable[[str], str] = str
 ) -> list[str]:
     """``--format text`` for one ``pin_remedy``; nothing when there is none.
 
-    The commands are built from the recorded paths with ``quote``. A path it
-    quotes differently from ``shlex.quote`` (``--check``'s quoting of a control
-    character, issue #10263) is shown in that form in the prose lines too, so
-    it reads apart from a path holding the literal escape."""
+    In ``--check``, ``show`` escapes controls. Display such paths with ``repr``
+    to distinguish them from literal escape sequences, and direct readers
+    to JSON for the exact commands. The other commands use POSIX quoting."""
     if not remedy:
         return []
 
     def shown(path: str) -> str:
-        word = quote(path)
-        return path if word == shlex.quote(path) else word
+        return repr(path) if show(path) != path else path
 
     owners = remedy.get("pin_owners", {})
     pin = f"pin {remedy['tool']} {remedy['pinned']}"
@@ -252,19 +248,29 @@ def pin_remedy_lines(
             "if it cannot be installed, bump and re-mint each with the "
             "current fleet klt"
         )
-    return [
+    inventory_lines = []
+    commands = []
+    for path in remedy["inventories"]:
+        if show(path) != path:
+            inventory_lines.append(
+                f"  {path!r} contains a control character. "
+                "See pin_remedy.commands in --format json."
+            )
+        else:
+            inventory_lines.append(f"  {path}")
+            commands.append(f"  {remedy_command(path, update_pin=path not in owners)}")
+
+    lines = [
         opening,
         f"inventories sharing the pin ({len(remedy['inventories'])}):",
-        *(f"  {shown(path)}" for path in remedy["inventories"]),
+        *inventory_lines,
         f"{lead} (the bump pins the running version, {remedy['running']}):",
         *(
             f"  Before re-minting {shown(path)}, set {owner['key']} in "
             f"{shown(owner['from'])} to {remedy['running']}."
             for path, owner in owners.items()
         ),
-        "Run from the inventory's checkout root:",
-        *(
-            f"  {remedy_command(path, update_pin=path not in owners, quote=quote)}"
-            for path in remedy["inventories"]
-        ),
     ]
+    if commands:
+        lines.extend(["Run from the inventory's checkout root:", *commands])
+    return lines

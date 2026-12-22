@@ -8,14 +8,15 @@
   a legacy or C-locale stdout a C1 character in a recorded value also ended
   the render with `UnicodeEncodeError`. Every report-derived value a text
   render prints now shows each C0, DEL or C1 character as the escape `repr`
-  gives it (`\x1b`, `\n`, `\x9b`), so the line reads
+  gives it (`\x1b`, `\n`, `\x9b`) and preserves existing backslashes, so
+  the line reads
   `actual:   None (input not found: \x1b[31mRED\x1b[0m.gds)` and stays one
   line; the `error`, `diagnosis` and `note` lines of `klt sim --check`
   likewise, as do the note, failed-check, skipped-check and pin-remedy lines
   of `klt signoff --attest --check` (a failed command's output tail keeps one
   `|` row per line, broken at `\n` alone, so a recorded vertical tab or NEL
-  shows as an escape). A pin-remedy path holding a control character is shown,
-  in the commands and the owner-edit lines, as a `$'...'` word (bash, zsh, ksh)
-  that the shell reads back as the recorded path. Text for a value without a
-  control character, printable non-ASCII included, is unchanged, and so are
-  `--format json` and the exit codes.
+  shows as an escape). The pin remedy quotes paths containing control
+  characters for display and points to `pin_remedy.commands` in
+  `--format json` for the corresponding commands. Text for values without
+  control characters, printable non-ASCII included, keeps its previous form.
+  JSON output and exit codes stay the same.

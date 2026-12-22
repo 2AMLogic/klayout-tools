@@ -27,16 +27,11 @@ renderers are :func:`klayout_tools.cli.output.render_check_text`,
 :func:`klayout_tools.cli.output.render_rerun_drift`, ``klt sim --check``'s
 own ``error`` / ``diagnosis`` / ``note`` lines and the lines
 ``klt signoff --attest --check`` adds after the drift render.
-
-A command that render prints for the user to run is the one case escaping
-cannot serve: :func:`shell_word` quotes a recorded value so the line holds no
-control character and the shell still gets the value back.
 """
 
 from __future__ import annotations
 
 import codecs
-import shlex
 import sys
 from typing import cast
 
@@ -113,25 +108,3 @@ def escaped(value: object) -> str:
     control character itself, and would only show this escape's backslash
     doubled."""
     return str(value).translate(_CONTROL_ESCAPES)
-
-
-def shell_word(value: str) -> str:
-    """``value`` as one shell word holding no raw control character (issue
-    #10263): ``shlex.quote``'s form for a value without one, else ``$'...'``
-    (bash, zsh, ksh), from which the shell rebuilds the recorded value.
-    :func:`escaped` cannot be applied to an already quoted word -- inside
-    ``'...'`` the escape stays literal and names a different file."""
-    if escaped(value) == value:
-        return shlex.quote(value)
-    return "$'" + "".join(map(_ansi_c_quoted, value)) + "'"
-
-
-def _ansi_c_quoted(char: str) -> str:
-    """One character of a ``$'...'`` word."""
-    code = ord(char)
-    if 0x80 <= code < 0xA0:
-        # The shell reads ``\x9b`` as one byte: spell out both UTF-8 bytes.
-        return f"\\xc2\\x{code:02x}"
-    if char in "\\'":
-        return "\\" + char
-    return _CONTROL_ESCAPES.get(code, char)

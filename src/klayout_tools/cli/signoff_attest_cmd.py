@@ -15,7 +15,6 @@ the module boundary; later changes are dated by their issue numbers.
 from __future__ import annotations
 
 import argparse
-import shlex
 from collections.abc import Callable
 
 from ..signoff import SignoffError
@@ -31,7 +30,7 @@ from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
-from ._stdout_encoding import encodable_on_stdout, escaped, shell_word
+from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
 from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
@@ -250,14 +249,10 @@ def _print_attestation_text(result: dict) -> None:
     _print_pin_remedy(result)
 
 
-def _print_pin_remedy(
-    result: dict,
-    show: Callable[[str], str] = str,
-    quote: Callable[[str], str] = shlex.quote,
-) -> None:
+def _print_pin_remedy(result: dict, show: Callable[[str], str] = str) -> None:
     """The pin-bump re-mint path for a klt pin that cannot be installed
     (issue #9158), set off from the check lines; nothing without one."""
-    lines = pin_remedy_lines(result.get("pin_remedy"), quote)
+    lines = pin_remedy_lines(result.get("pin_remedy"), show)
     if lines:
         print()
         _say("\n".join(map(show, lines)))
@@ -278,4 +273,4 @@ def _print_attestation_check_text(result: dict) -> None:
             _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
         _say(escaped(line))
-    _print_pin_remedy(result, escaped, shell_word)
+    _print_pin_remedy(result, escaped)

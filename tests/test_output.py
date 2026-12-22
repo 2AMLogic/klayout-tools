@@ -4,7 +4,6 @@ import codecs
 import collections.abc
 import io
 import json
-import subprocess
 import sys
 import typing
 
@@ -13,7 +12,6 @@ import pytest
 from klayout_tools.cli._stdout_encoding import (
     encodable_on_stdout,
     escaped,
-    shell_word,
 )
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
@@ -344,18 +342,6 @@ def test_escaped_shows_each_control_character_as_a_visible_escape():
     assert escaped("café.gds 👩\u200d💻") == "café.gds 👩\u200d💻"
     assert escaped("") == ""
     assert escaped(None) == "None"
-
-
-def test_shell_word_hands_bash_the_value_back_without_a_control_character():
-    """C1 is spelled as its two UTF-8 bytes; a quote and a backslash in a
-    ``$'...'`` word are escaped; a hex digit after ``\\x1b`` stays literal."""
-    value = "a b\t'c\\t\x1bf\x85\x9b café.json"
-    word = shell_word(value)
-    assert escaped(word) == word
-    script = f"printf %s {word}"
-    out = subprocess.run(["bash", "-c", script], check=True, capture_output=True)
-    assert out.stdout == value.encode()
-    assert shell_word("a b.json") == "'a b.json'"
 
 
 def test_emit_error_json_shape_and_exit_code(capsys):

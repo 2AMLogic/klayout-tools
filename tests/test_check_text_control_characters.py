@@ -19,7 +19,6 @@ import pytest
 from helpers.sim_report_check import _edit_report, _write
 from helpers.sim_report_check import tree as tree
 from klayout_tools.cli import main, sim_check_cmd
-from klayout_tools.cli._stdout_encoding import shell_word
 from klayout_tools.cli.output import emit_success, render_check_text, render_rerun_drift
 from klayout_tools.cli.signoff_attest_cmd import _print_attestation_check_text
 from klayout_tools.signoff_attest import build_attestation, render_envelope
@@ -454,9 +453,11 @@ def test_attest_check_text_escapes_notes_and_pin_remedy(capsys):
     lines = out.splitlines()
     assert f"[NOTE] n{_SHOWN}.yml: raw bytes differ" in lines
     assert f"pin klt 1.0{_SHOWN}: installability was not checked (--offline)" in lines
-    assert "  $'i\\n.json'" in lines
-    command = remedy_command("i\n.json", update_pin=True, quote=shell_word)
-    assert f"  {command}" in lines
+    assert (
+        r"  'i\n.json' contains a control character. "
+        "See pin_remedy.commands in --format json."
+    ) in lines
+    assert not any(line.startswith("  klt ") for line in lines)
     assert json.dumps(result) == before
 
 
