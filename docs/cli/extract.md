@@ -7298,12 +7298,15 @@ klt extract cell.gds --deck sky130 --parasitics \
 
   Because a probe selector is strict by itself, `--strict-net-patterns` does
   not apply to it and still requires a pattern selector.
-- **A net literally named like a selector.** `literal:` escapes the rest of
-  the entry: a net labelled `probe:clk` is `--parasitics-net
-  literal:probe:clk`, and `literal:literal:x` names `literal:x`. Only these
-  two prefixes are syntax; a `probe:` in `--critical-net-pattern` /
-  `--parasitics-net-pattern` is an ordinary glob, matching nets spelled that
-  way.
+- **Migrating existing exact names.** `--parasitics-net` and `--critical-net`
+  now reserve the `probe:` and `literal:` prefixes, as do `parasitics_nets`
+  and `critical_nets` in request documents. If an existing entry names a net
+  labelled `probe:clk`, change it to `literal:probe:clk`. For a net labelled
+  `literal:foo`, use `literal:literal:foo`. A bare `literal:foo` now selects
+  `foo` if that net exists. The report echoes the resolved name, so add the
+  escape again when copying a name with either prefix into a new request.
+  In `--critical-net-pattern` and `--parasitics-net-pattern`, both prefixes
+  are ordinary glob text.
 - **Same-named islands.** Selection is by spelling, so a probe on one of
   several un-strapped islands that share a label selects all of them, exactly
   as naming the label would; a `warnings` entry says how many nets share it.
@@ -7314,8 +7317,9 @@ klt extract cell.gds --deck sky130 --parasitics \
   spelling. `klt pex` forwards `--critical-net` but not `--probe`, so a
   `probe:` selector there is refused by name. FinFET decks refuse `--probe`.
 
-Additive fields only: `schema_version` is unchanged, and a run with no
-`probe:` selector is byte-identical to before this feature.
+Requests whose exact-name entries use neither prefix keep their previous
+selection and report behavior. The optional probe association fields use the
+existing `schema_version`.
 
 ### Distributed (multi-segment) RC ladder for critical nets (`--distributed-rc`, issue #977)
 
