@@ -4375,7 +4375,9 @@ def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
             circuit.connect_pin(pin, net)
 
 
-def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
+def _purge_preserving_named_nets(
+    netlist: kdb.Netlist, *, keep_subcircuit_only_nets: bool = False
+) -> None:
     """Run ``Netlist.purge()`` without discarding named/labelled nets that
     are currently exposed as a pin but have no device terminal and no
     subcircuit pin attached (issue #539).
@@ -4402,6 +4404,10 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
     ``NetlistSpiceWriter``/``NetlistSpiceReader`` (as `klt lvs`'s
     pre-extracted-reference path does) can actually reproduce. Restricting
     this guard to pinned nets keeps every consumer's view consistent.
+
+    ``keep_subcircuit_only_nets`` (issue #10321) snapshots such a net even
+    with subcircuit pins, which anchor it only while their chain reaches a
+    device: only the FinFET ``--def-net-names`` run passes it.
 
     Restores whatever ``purge()`` removed from the pinned survivors:
     recreating the owning circuit if it was dropped entirely, the net if
@@ -4453,7 +4459,9 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
         for net in circuit.each_net():
             if not net.name or net.pin_count() == 0:
                 continue
-            if net.terminal_count() or net.subcircuit_pin_count():
+            if net.terminal_count() or (
+                net.subcircuit_pin_count() and not keep_subcircuit_only_nets
+            ):
                 continue
             survivors.append(
                 (circuit.name, circuit.cell_index, net.name, net.cluster_id)
@@ -4476,19 +4484,11 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             circuit.cell_index = cell_index
             netlist.add(circuit)
 
-        # Matched by `cluster_id` when it is a real (non-zero) identity,
-        # falling back to the pre-#1540 by-`name` match only for the
-        # `cluster_id == 0` sentinel (issue #1540) -- see this function's own
-        # docstring for why a name-keyed match silently collapses distinct
-        # same-named survivors onto one recreated net. `cluster_id == 0`
-        # means "never tied to a real `LayoutToNetlist` cluster" (see
-        # `_compute_parasitics`'s own `cluster_id == 0` guard) -- true for
-        # every net a hand-built `kdb.Netlist` creates directly (as opposed
-        # to one `l2n.extract_netlist()` produced), where several genuinely
-        # distinct nets can share that same `0` default; matching those by
-        # `cluster_id` alone would reintroduce the identical "several
-        # distinct nets collapse onto one" bug this fix exists to close, just
-        # keyed on `0` instead of on a name string.
+        # By `cluster_id` when non-zero, by `name` only for the `0` sentinel
+        # (issue #1540; the docstring says why a name key collapses distinct
+        # same-named survivors). `0` -- what `_compute_parasitics` guards too --
+        # is never tied to a real `LayoutToNetlist` cluster: every net of a
+        # hand-built `kdb.Netlist`, which all share it, so key on `name` there.
         if cluster_id != 0:
             net = next(
                 (n for n in circuit.each_net() if n.cluster_id == cluster_id), None
