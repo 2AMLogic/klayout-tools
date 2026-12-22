@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from ._jsonnum import require_finite_number
@@ -14,10 +14,22 @@ from .post_route_sta_errors import PostRouteStaError
 
 _BEGIN = "===KLT_STA_GENERATED_CLOCKS_BEGIN==="
 _END = "===KLT_STA_GENERATED_CLOCKS_END==="
-# Numeric indices are literal pin-name characters. Other bracket expressions
-# would be selectors, and the request names exactly one linked pin.
+# Numeric indices are literal pin- and port-name characters. Other bracket
+# expressions would be selectors, and the request names exactly one linked
+# pin or top-level port.
 _PIN = re.compile(r'(?:[^\s\x00-\x1f\x7f\\{};$"*?\[\]]|\[[0-9]+\])+')
-_KEYS = {"source", "pin", "divide_by", "edges", "source_latency_ns"}
+# A caller-supplied clock name is also a ``get_clocks`` pattern argument, so
+# unlike a pin or port name it cannot carry a bracket at all.
+_NAME = re.compile(r'[^\s\x00-\x1f\x7f\\{};$"*?\[\]]+')
+_KEYS = {
+    "source",
+    "pin",
+    "port",
+    "name",
+    "divide_by",
+    "edges",
+    "source_latency_ns",
+}
 
 _MISSING_PATH_CODE = "STA-1062"
 _MISSING_PATH_RE = re.compile(r"\[WARNING STA-1062\]\s*(.*)")
@@ -29,8 +41,8 @@ def _ratio(entry: dict[str, Any], where: str) -> dict[str, Any]:
         raise PostRouteStaError(f"{where} requires exactly one of divide_by or edges")
     if "divide_by" in entry:
         n = entry["divide_by"]
-        if type(n) is not int or n < 2:
-            raise PostRouteStaError(f"{where}.divide_by must be an integer >= 2")
+        if type(n) is not int or n < 1:
+            raise PostRouteStaError(f"{where}.divide_by must be an integer >= 1")
         return {"divide_by": n}
     edges = entry["edges"]
     if not (
@@ -45,7 +57,55 @@ def _ratio(entry: dict[str, Any], where: str) -> dict[str, Any]:
     return {"edges": list(edges)}
 
 
-def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, Any]:
+def _target(value: dict[str, Any], where: str) -> tuple[str, str]:
+    """``(field, literal)`` of the declaration's target: exactly one of a
+    linked instance ``pin`` or a top-level ``port``."""
+    given = [field for field in ("pin", "port") if field in value]
+    if len(given) != 1:
+        raise PostRouteStaError(f"{where} requires exactly one of pin or port")
+    field = given[0]
+    target = value[field]
+    kind = "top-level port" if field == "port" else "linked pin"
+    if (
+        not isinstance(target, str)
+        or target.startswith("-")
+        or not _PIN.fullmatch(target)
+    ):
+        raise PostRouteStaError(f"{where}.{field} must name a single literal {kind}")
+    return field, target
+
+
+def _target_field(row: dict[str, Any]) -> str:
+    """``"port"`` or ``"pin"``: the key a validated row carries its target under."""
+    return "port" if "port" in row else "pin"
+
+
+def _name(
+    value: dict[str, Any], index: int, where: str, declared: Collection[object]
+) -> str:
+    """The clock's name: ``name`` when given, else ``klt_gen_clk_<index>``."""
+    if "name" not in value:
+        name = f"klt_gen_clk_{index}"
+    else:
+        name = value["name"]
+        if (
+            not isinstance(name, str)
+            or name.startswith("-")
+            or not _NAME.fullmatch(name)
+        ):
+            raise PostRouteStaError(
+                f"{where}.name must be a literal clock name (no whitespace, "
+                "wildcards, brackets, braces, backslashes, quotes, semicolons, "
+                "dollar signs or leading dash)"
+            )
+    if name in declared:
+        raise PostRouteStaError(f"{where}: generated name '{name}' is a declared clock")
+    return name
+
+
+def _entry(
+    value: Any, index: int, declared: Collection[object], port_targets: bool
+) -> dict[str, Any]:
     """One declaration as its response row. An optional ``source_latency_ns``
     is any finite number, stored as a float and absent when omitted; the
     engine applies a negative insertion exactly as ``set_clock_latency
@@ -53,6 +113,10 @@ def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, An
     where = f"request.constraints.generated_clocks[{index}]"
     if not isinstance(value, dict):
         raise PostRouteStaError(f"{where} must be an object")
+    if "port" in value and not port_targets:
+        raise PostRouteStaError(
+            f"{where}.port is accepted by klt sta only -- name a linked pin in 'pin'"
+        )
     unknown = value.keys() - _KEYS
     if unknown:
         raise PostRouteStaError(
@@ -61,17 +125,12 @@ def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, An
     source = value.get("source")
     if not isinstance(source, str) or source not in declared:
         raise PostRouteStaError(f"{where}.source must name a declared clock port")
-    pin = value.get("pin")
-    if not isinstance(pin, str) or pin.startswith("-") or not _PIN.fullmatch(pin):
-        raise PostRouteStaError(f"{where}.pin must name a single literal linked pin")
-    name = f"klt_gen_clk_{index}"
-    if name in declared:
-        raise PostRouteStaError(f"{where}: generated name '{name}' is a declared clock")
+    field, target = _target(value, where)
     entry: dict[str, Any] = {
         "index": index,
-        "name": name,
+        "name": _name(value, index, where, declared),
         "source": source,
-        "pin": pin,
+        field: target,
         **_ratio(value, where),
     }
     if "source_latency_ns" in value:
@@ -85,23 +144,53 @@ def _entry(value: Any, index: int, declared: Collection[object]) -> dict[str, An
 
 
 def validate(
-    constraints: dict[str, Any], declared: Collection[object]
+    constraints: dict[str, Any],
+    declared: Collection[object],
+    *,
+    port_targets: bool = True,
 ) -> list[dict[str, Any]]:
+    """The request's ``generated_clocks`` rows, in array order.
+
+    ``port_targets`` (issue #10193) accepts a top-level ``port`` target, for
+    a block that forwards its clock out of the design. ``klt
+    place-and-route`` passes ``False``: its generated clocks are CTS roots
+    at linked pins, and a port there has no tree to build.
+    """
     raw = constraints.get("generated_clocks", [])
     if not isinstance(raw, list):
         raise PostRouteStaError("request.constraints.generated_clocks must be an array")
     rows = []
-    seen = set()
+    targets: set[str] = set()
+    names: dict[str, int] = {}
     for index, value in enumerate(raw):
-        row = _entry(value, index, declared)
-        if row["pin"] in seen:
+        row = _entry(value, index, declared, port_targets)
+        field = _target_field(row)
+        if row[field] in targets:
             raise PostRouteStaError(
-                f"request.constraints.generated_clocks[{index}].pin "
-                f"'{row['pin']}' is duplicated"
+                f"request.constraints.generated_clocks[{index}].{field} "
+                f"'{row[field]}' is duplicated"
             )
-        seen.add(row["pin"])
+        targets.add(row[field])
+        first = names.setdefault(row["name"], index)
+        if first != index:
+            raise PostRouteStaError(
+                f"request.constraints.generated_clocks[{index}]: generated name "
+                f"'{row['name']}' is already the name of generated_clocks[{first}]"
+            )
         rows.append(row)
     return rows
+
+
+def clock_ports(rows: Sequence[dict[str, Any]]) -> tuple[str, ...]:
+    """The top-level ports carrying a generated clock, in declaration order
+    (issue #10193) -- the ports a completeness check leaves out of its
+    unconstrained endpoints, since each is a clock and not a data endpoint."""
+    return tuple(row["port"] for row in rows if "port" in row)
+
+
+def session_clock_ports(extras: dict[str, Any] | None) -> tuple[str, ...]:
+    """:func:`clock_ports` of one session's ``clock_extras``."""
+    return clock_ports((extras or {}).get("generated_clocks", []))
 
 
 def constraint_lines(
@@ -119,7 +208,8 @@ def constraint_lines(
     lines = []
     for row in rows:
         index = row["index"]
-        for field, kind in (("source", "ports"), ("pin", "pins")):
+        target = _target_field(row)
+        for field, kind in (("source", "ports"), (target, target + "s")):
             word = tcl_literal(row[field])
             var = f"klt_gen_{field}_{index}"
             lines.extend(
@@ -137,19 +227,20 @@ def constraint_lines(
             )
     for row in rows:
         index = row["index"]
+        target = _target_field(row)
         ratio = (
             f"-divide_by {row['divide_by']}"
             if "divide_by" in row
             else "-edges {" + " ".join(map(str, row["edges"])) + "}"
         )
         lines.append(
-            f"create_generated_clock -name {row['name']} "
-            f"-source $klt_gen_source_{index} {ratio} $klt_gen_pin_{index}"
+            f"create_generated_clock -name {tcl_literal(row['name'])} "
+            f"-source $klt_gen_source_{index} {ratio} $klt_gen_{target}_{index}"
         )
         if "source_latency_ns" in row:
             lines.append(
                 f"set_clock_latency -source {row['source_latency_ns']} "
-                f"[get_clocks {row['name']}]"
+                f"[get_clocks {tcl_literal(row['name'])}]"
             )
     return lines
 
