@@ -25,7 +25,10 @@ def _drc_coverage_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The coverage disclosure carried by every ``"met"`` ``drc``-kind
     citation in one block's rendered items (issue #2002), one row per
     citation: ``{"item", "partition", "layers_in_stream_without_rules",
-    "rules_skipped", "deck_scope"}``.
+    "rules_skipped", "deck_scope"}`` -- plus ``unmodeled_rules`` and
+    ``approximated_rules`` for a block ratcheted by
+    ``require_full_coverage_disclosure`` (issue #10182), whose citations
+    carry them; every ``citation.coverage`` key is copied as it stands.
 
     A list rather than a single object because a mixed-signal block renders
     item 3 once per partition, and because a row is identified by the item it
