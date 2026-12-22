@@ -85,10 +85,19 @@ def _refusal_message(tmp_path, monkeypatch, capsys, stderr: str, check: bool) ->
 
 
 @pytest.mark.parametrize("check", [False, True], ids=["generate", "check"])
+@pytest.mark.parametrize(
+    "report",
+    [
+        f"generating{_REPORT}",
+        "generatingl_s_d(): unable to open file to read schematic: ",
+    ],
+    ids=["symbol-not-found", "schematic-read"],
+)
 def test_cli_rejects_symbol_diagnostic_before_the_stderr_tail(
-    tmp_path, monkeypatch, capsys, check
+    tmp_path, monkeypatch, capsys, check, report
 ):
-    stderr = f"{_REPORT}{_MISSING}\n" + "x" * DIAGNOSTICS_TAIL_BYTES
+    # A generator wrote to stderr without a trailing newline before xschem.
+    stderr = f"{report}{_MISSING}\n" + "x" * DIAGNOSTICS_TAIL_BYTES
     message = _refusal_message(tmp_path, monkeypatch, capsys, stderr, check)
     assert f"could not load {_MISSING!r}" in message
     assert _NO_NAME not in message
@@ -256,6 +265,35 @@ def test_real_xschem_missing_symbol_changes_a_shorted_instance(tmp_path, mode):
     assert exc.value.code == "unresolved_symbol"
     assert "extra/res2.sym" in str(exc.value)
     assert not output.exists()
+
+
+@pytest.mark.usefixtures("stock_library")
+def test_real_xschem_missing_pin_in_a_schematic_used_as_a_symbol(tmp_path):
+    top = tmp_path / "top.sch"
+    top.write_text(_HEAD + "C {child.sch} 0 0 0 0 {name=x1}\n")
+    child = tmp_path / "child.sch"
+    primitive = _HEAD.replace(
+        "K {}", 'K {type=primitive format="@name @pinlist sub" template="name=x1"}'
+    )
+    sheet = (
+        primitive
+        + "C {devices/ipin.sym} 0 0 0 0 {name=p1 lab=A}\n"
+        + "C {devices/opin.sym} 100 0 0 0 {name=p2 lab=B}\n"
+    )
+    child.write_text(sheet)
+    rc = tmp_path / "xschemrc"
+    rc.write_text(f"set XSCHEM_LIBRARY_PATH {{{tmp_path}}}\n")
+    output = tmp_path / "top.spice"
+    run_netlist(str(top), str(output), rcfile=str(rc))
+    good_deck = output.read_bytes()
+    assert b"x1 net1 net2 sub" in good_deck.splitlines()
+
+    child.write_text(sheet.replace("devices/opin.sym", "missing/opin.sym"))
+    with pytest.raises(NetlistError) as exc:
+        run_netlist(str(top), str(output), rcfile=str(rc))
+    assert exc.value.code == "unresolved_symbol"
+    assert "missing/opin.sym" in str(exc.value)
+    assert output.read_bytes() == good_deck
 
 
 @pytest.mark.usefixtures("stock_library")

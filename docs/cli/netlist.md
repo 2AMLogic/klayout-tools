@@ -228,10 +228,14 @@ behaviour only `drift.inputs.changed` gains `pdk_variant`.
 When xschem cannot find an instance's symbol, it usually writes a SPICE comment
 such as `*  E1 -  no_such_device  IS MISSING !!!!`. If the instance has its own
 `format`, xschem can emit a device card with no terminal nodes. It still reports
-`l_s_d(): Symbol not found: <symbol>` on stderr.
+`l_s_d(): Symbol not found: <symbol>` on stderr. When a schematic serves as
+a symbol, xschem builds its terminal list from the pin symbols inside it.
+A missing pin can silently drop a terminal from the device card. In that case
+xschem reports `l_s_d(): unable to open file to read schematic: <path>`.
 
 `klt netlist` checks the exported SPICE for `IS MISSING` and xschem's full
-stderr for that lookup diagnostic. Either triggers exit `1` with
+stderr for either lookup diagnostic, even after other text on the same line.
+A marker or diagnostic triggers exit `1` with
 `error.code: "unresolved_symbol"` before writing output or comparing a
 committed netlist with `--check`. The message gives the first marked SPICE line
 and its number when present, or the symbol name from stderr when xschem printed
@@ -254,6 +258,10 @@ resistors in series, the middle one ignored:
 | --- | --- |
 | `spice_ignore=true` or `open` | Identical to the netlist with the symbol loaded. |
 | `spice_ignore=short` | Wrong. The outer resistors are no longer connected: a symbol that did not load has no pins to short together. No `IS MISSING` marker is written. |
+
+A missing instance used only for drawing inside a `.sym` file can produce the
+same file-read diagnostic as a missing pin. The export fails in both cases,
+even when the drawing has no effect on the netlist.
 
 **The stderr report can carry no symbol name.** xschem prints the reference
 after expanding the `@` tokens in it. That, or a line break at the start of

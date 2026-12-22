@@ -59,9 +59,11 @@ _ERC_LINE_RE = re.compile(r"^\s*Error:", re.MULTILINE)
 
 _UNEVALUATED_EXPR_RE = re.compile(rb"\bexpr\s*\(")
 _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
-#: xschem's ``"l_s_d(): Symbol not found: %s\n"``. The name can be empty, so the
-#: group must match nothing: see :func:`_check_no_symbol_lookup_failure`.
-_SYMBOL_NOT_FOUND_RE = re.compile(r"^l_s_d\(\): Symbol not found: (.*)", re.MULTILINE)
+# A generator or rc file can leave stderr mid-line before xschem's report.
+# Keep the name on that line, including an empty name after token expansion.
+_SYMBOL_LOOKUP_FAILURE_RE = re.compile(
+    r"l_s_d\(\): (?:Symbol not found|unable to open file to read schematic): (.*)"
+)
 
 
 def _tail(text: str, limit: int = DIAGNOSTICS_TAIL_BYTES) -> dict[str, Any]:
@@ -212,8 +214,9 @@ def _check_no_symbol_lookup_failure(
     """Fail on xschem's stderr diagnostic for a symbol it could not load.
 
     An instance-level format can replace the SPICE marker with a device card
-    whose pins are missing, so only stderr identifies the missing symbol. The
-    diagnostic describes the whole run and names no deck. Call this after
+    whose pins are missing. A schematic used as a symbol can also lose a pin
+    when xschem reports that it could not open the pin's symbol file. Both
+    diagnostics describe the whole run and name no deck. Call this after
     :func:`_check_no_unresolved_symbol` has read every deck being delivered,
     so that a marked deck reports its own line.
 
@@ -233,7 +236,7 @@ def _check_no_symbol_lookup_failure(
     message gives the first name that any report carries. When no report
     carries one, it says that xschem printed no name.
     """
-    names = _SYMBOL_NOT_FOUND_RE.findall(stderr)
+    names = _SYMBOL_LOOKUP_FAILURE_RE.findall(stderr)
     if not names:
         return
     named = [name for name in names if name.strip()]

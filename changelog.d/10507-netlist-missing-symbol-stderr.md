@@ -5,6 +5,9 @@
   stderr report, before anything is written or compared with `--check`.
   The report counts when xschem prints it without a symbol name, as it does
   for a reference such as `@lib/nfet.sym`.
+  A missing pin symbol inside a schematic used as a symbol also fails the
+  export, preventing a device card with a lost terminal. A missing instance
+  used only for drawing inside a symbol triggers the same error.
   This also fails a schematic whose only user of the missing symbol has
   `spice_ignore` set, which generated before: make the symbol resolvable or
   remove the instance.
