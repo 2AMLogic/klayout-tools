@@ -1944,8 +1944,10 @@ run as untimed-in-propagated-mode rather than trust them. A failed,
 malformed or incomplete sink-count query produces `clock_sinks: null`
 (unknown), including when the latency report shows only a clock header.
 Older captures with neither sink-count marker retain their original
-behavior. A header for the requested clock with no latency rows yields
-zero. Other legacy captures yield an unknown count.
+behavior. A header for the primary clock with no latency rows yields
+zero. Other legacy captures yield an unknown count, and so does every
+later clock under `by_clock`: such a capture never counted it, and the
+latency report can print a bare header for a clock that reaches registers.
 
 Note the honest middle case: a **pre-CTS** DEF whose clock port connects
 straight to the flops through plain wires *does* propagate (sinks ≥ 1) —

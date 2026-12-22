@@ -169,7 +169,9 @@ def response_block(stdout: str, clock_ports: list[str]) -> dict[str, Any]:
     :func:`_parse_clock_latency` evidence, ``clock`` names the primary clock,
     and the three original fields repeat ``by_clock[clock]`` -- what they
     have always described. Reordering the request's clocks changes ``clock``
-    and those three fields, never a ``by_clock`` entry."""
+    and those three fields, never a ``by_clock`` entry of a session that ran
+    the count queries; on a stdout with none, only the primary clock keeps
+    the marker-less zero (:func:`_parse_clock_latency`)."""
     by_clock = {
         name: _parse_clock_latency(stdout, name, index)
         for index, name in enumerate(clock_ports)
@@ -199,10 +201,12 @@ def _parse_clock_latency(
       real tree and is never used for this field). ``0`` is the explicit
       "propagation could not be established" signal -- the count query
       returned zero (a clock reaching no clock pin), or, on a
-      count-marker-less stdout (an older capture), the section header
-      printed with no ``network latency`` row under it. ``None`` means
-      unknown. A failed or incomplete count query yields ``None`` even
-      when the latency section consists only of its header.
+      count-marker-less stdout (an older capture), the primary clock's
+      section header printed with no ``network latency`` row under it.
+      ``None`` means unknown. A failed or incomplete count query yields
+      ``None`` even when the latency section consists only of its header,
+      and so does a later clock (*index* > 0) on a marker-less stdout: the
+      engine can print a bare header for a clock that does reach registers.
     - ``max_network_latency_ns`` -- the worst ``network latency`` value the
       section reports (the max-column continuation values included);
       ``None`` when there are no sinks (or the section is absent).
@@ -230,10 +234,12 @@ def _parse_clock_latency(
                 sample.append(pin)
     max_latency = _max_network_latency(rows)
     clock_sinks = _parse_clock_sink_count(stdout, index)
-    # The marker-less fallback is for a stdout with no count query at all;
-    # one that counted any clock leaves an uncounted clock unknown.
+    # The marker-less fallback is the primary clock's reading of a stdout
+    # with no count query at all. Such a session never counted a later
+    # clock, and one that counted any clock leaves an uncounted clock unknown.
     if (
         clock_sinks is None
+        and index == 0
         and section_seen
         and not rows
         and _CLOCK_SINK_COUNT_STEM not in stdout

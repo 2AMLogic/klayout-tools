@@ -457,3 +457,30 @@ def test_response_block_legacy_stdout_keeps_the_marker_less_fallback(rows, clock
 
     assert block["clock_sinks"] == clock_sinks
     assert block["by_clock"]["clk"]["clock_sinks"] == clock_sinks
+
+
+@pytest.mark.parametrize(
+    ("sections", "clocks", "expected"),
+    [
+        ({"clk_a": [], "clk_b": []}, ["clk_a", "clk_b"], {"clk_a": 0, "clk_b": None}),
+        ({"clk_a": [], "clk_b": []}, ["clk_b", "clk_a"], {"clk_b": 0, "clk_a": None}),
+        (
+            {"clk_a": _TWO_TREES["clk_a"], "clk_b": []},
+            ["clk_a", "clk_b"],
+            {"clk_a": None, "clk_b": None},
+        ),
+    ],
+    ids=["bare-headers", "bare-headers-swapped", "later-bare-header"],
+)
+def test_response_block_legacy_stdout_leaves_a_later_clock_unknown(
+    sections, clocks, expected
+):
+    """No count block at all: the marker-less reading of a bare header as
+    zero sinks is the primary clock's alone. Such a session never counted a
+    later clock, and the engine can print a bare header for a clock that
+    does reach registers, so a later clock's count is unknown, never zero."""
+    block = clock_propagation.response_block(_session_stdout(sections, {}), clocks)
+
+    counts = {name: entry["clock_sinks"] for name, entry in block["by_clock"].items()}
+    assert counts == expected
+    assert block["clock_sinks"] == expected[clocks[0]]
