@@ -85,7 +85,10 @@ def _ensure_klayout() -> None:
     try:
         import klayout.db  # noqa: F401
     except ImportError:
-        pass
+        if os.environ.get("KLT_BENCH_REEXEC") == "1":
+            raise SystemExit(
+                f"klt interpreter {sys.executable} cannot import klayout.db"
+            ) from None
     else:
         return
     klt = shutil.which("klt")
@@ -100,6 +103,7 @@ def _ensure_klayout() -> None:
     os.environ["PYTHONPATH"] = os.pathsep.join(
         [source_root, os.environ.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
+    os.environ["KLT_BENCH_REEXEC"] = "1"
     os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
 
 
@@ -447,7 +451,7 @@ def _fixture_options(target: argparse.ArgumentParser) -> None:
         "--jog",
         type=int,
         default=0,
-        help="y offset of the via segments (0: straight wire)",
+        help="y offset in DBU of contact segments after the first (0: straight wire)",
     )
     target.add_argument("--seed", type=int, default=9785)
 

@@ -25,10 +25,10 @@ alternates a contact segment -- `--contacts-per-segment` Contact (`33/0`)
 squares at `--contact-pitch`, `--contact-enclosure` on every side -- with a
 via segment -- `--vias-per-segment` Via1 (`35/0`) squares at `--via-pitch`
 under `--via-enclosure` of Metal1 and a Metal2 (`36/0`) landing of
-`--metal2-enclosure`. Segment counts draw from `--seed`, `--jog` offsets the
-via segments, and the stream carries no timestamps, so the same arguments give
-the same bytes. Every default is legal for the deck's own rules at these
-layers: the default fixture is `clean`.
+`--metal2-enclosure`. Segment counts draw from `--seed`. On each wire, `--jog`
+sets the y offset (in DBU) of all contact segments after the first. The stream
+carries no timestamps, so the same arguments give the same bytes. Every default
+is legal for the deck's own rules at these layers: the default fixture is `clean`.
 
 The record on stdout holds the parameters, the output sha256 and size, the
 top cell, the DBU, the tile extent and the shape counts per layer, both per
