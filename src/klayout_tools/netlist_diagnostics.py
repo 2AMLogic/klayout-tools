@@ -14,8 +14,10 @@ a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_exp
 ``--allow-unevaluated-expr``, issue #4305) and
 :func:`_check_no_unresolved_symbol` (issue #3964). A custom format can hide
 that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
-stderr for the run as a whole. Each raises :class:`NetlistError` with a
-machine-readable ``code``.
+stderr for the run as a whole. That report also fails a run whose only user
+of the symbol is an instance xschem leaves out of the netlist
+(``spice_ignore``); the function's docstring says why. Each raises
+:class:`NetlistError` with a machine-readable ``code``.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -166,12 +168,13 @@ def _unevaluated_expr_warnings(
 
 
 def _unresolved_symbol_error(
-    detail: str, rcfile: str | None, exported_pdk_env: dict[str, str] | None
+    finding: str,
+    remedy: str,
+    rcfile: str | None,
+    exported_pdk_env: dict[str, str] | None,
 ) -> NetlistError:
     return NetlistError(
-        f"the netlist has an unresolved symbol {detail}. "
-        "xschem could not netlist the instance correctly, so nothing was written. "
-        f"{_pdk_env_note(rcfile, exported_pdk_env)}Fix the symbol path or library.",
+        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}{remedy}",
         code=UNRESOLVED_SYMBOL_CODE,
     )
 
@@ -190,7 +193,12 @@ def _check_no_unresolved_symbol(
         if _UNRESOLVED_SYMBOL_RE.search(line):
             snippet = line.decode("utf-8", errors="replace").strip()
             raise _unresolved_symbol_error(
-                f"at line {number}: {snippet!r}", rcfile, exported_pdk_env
+                f"the netlist has an unresolved symbol at line {number}: "
+                f"{snippet!r}. xschem could not netlist the instance correctly, "
+                "so nothing was written.",
+                "Fix the symbol path or library.",
+                rcfile,
+                exported_pdk_env,
             )
 
 
@@ -206,11 +214,27 @@ def _check_no_symbol_lookup_failure(
     diagnostic describes the whole run and names no deck. Call this after
     :func:`_check_no_unresolved_symbol` has read every deck being delivered,
     so that a marked deck reports its own line.
+
+    xschem prints the diagnostic while it loads a schematic, before it decides
+    which instances to netlist, and the text is the same whether or not the
+    instance has ``spice_ignore`` set. So this fails a run even when every
+    instance that uses the symbol is left out of the netlist, and the message
+    says so. Measured on xschem 3.4.7: with ``spice_ignore=true`` or ``open``
+    the netlist is the one a loaded symbol gives, but with
+    ``spice_ignore=short`` it is not, because a symbol that did not load has
+    no pins for xschem to short together.
     """
     missing = _SYMBOL_NOT_FOUND_RE.search(stderr)
     if missing is not None:
         raise _unresolved_symbol_error(
-            f"reported by xschem: {missing.group(1)!r}", rcfile, exported_pdk_env
+            "the schematic has an unresolved symbol: xschem could not load "
+            f"{missing.group(1)!r}, so nothing was written. An instance that "
+            "xschem leaves out of the netlist (spice_ignore) counts too, "
+            "because xschem's report does not say which instances use the "
+            "symbol.",
+            "Fix the symbol path or library, or remove the instance.",
+            rcfile,
+            exported_pdk_env,
         )
 
 

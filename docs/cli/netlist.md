@@ -240,6 +240,20 @@ batch runner. The batch client also checks the collected SPICE for the marker.
 For xschem's stock `devices/` symbols, see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
+**An instance left out of the netlist counts too.** The stderr report fails
+the run even when the only instance that uses the missing symbol has
+`spice_ignore` set, with or without `--check`. There is no flag to accept it:
+make the symbol resolvable or remove the instance. xschem prints the report
+while it loads the schematic, before it decides which instances to netlist, so
+the report is the same for an ignored instance and for one that is netlisted,
+and it does not name the instance. Measured on xschem 3.4.7 with three
+resistors in series, the middle one ignored:
+
+| Middle instance | Netlist when its symbol is missing |
+| --- | --- |
+| `spice_ignore=true` or `open` | Identical to the netlist with the symbol loaded. |
+| `spice_ignore=short` | Wrong. The outer resistors are no longer connected: a symbol that did not load has no pins to short together. No `IS MISSING` marker is written. |
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
@@ -470,7 +484,7 @@ envelope's `error.code` classifies it:
 | `batch_job_timeout` | The harness stopped the job at its `timeout_seconds`. |
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
-| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. Also returned by the local backend. |
+| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot
