@@ -75,6 +75,7 @@ from typing import Any, NamedTuple
 
 from ._jsonnum import is_finite_number, is_number
 from .signoff_base import _citation_label as citation_label
+from .signoff_digital_in_place import misplaced_digital_in_place_problem
 from .signoff_grid_axes import GRID_AXIS_KEYS, grid_axes_problem
 from .signoff_joint_rows import _envelope_corners as envelope_corners
 from .signoff_joint_rows import has_mc_corners, missing_grid_points
@@ -122,22 +123,28 @@ def _carries_requires(raw: Any) -> bool:
 
 
 def pre_grading_refusal(
-    item_id: int, raw: Any, graded_by_build: bool
+    item_id: int, raw: Any, graded_by_build: bool, partition: str | None
 ) -> tuple[str, dict[str, Any]] | None:
     """The ``(reason, detail)`` of a cited item refused before any citation is
     normalized, resolved or run, or ``None`` when it goes on to be graded.
 
-    Two refusals share this slot, both decided ahead of the evidence: an item
-    this build has no rules for (``ungradeable_by_build``, issue #2176 --
-    never run a command-backed entry whose answer this build could not
-    interpret) and a ``requires`` on any item but 5 (issue #7807,
-    :func:`misplaced_requires_problem`). An uncited item (``raw is None``) is
-    refused by neither."""
+    Three refusals share this slot, all decided ahead of the evidence: an
+    item this build has no rules for (``ungradeable_by_build``, issue #2176
+    -- never run a command-backed entry whose answer this build could not
+    interpret), a ``requires`` on any item but 5 (issue #7807,
+    :func:`misplaced_requires_problem`), and ``require_digital_in_place`` on
+    item 7 of a block that is not ``mixed-signal`` (issue #10301,
+    :func:`.signoff_digital_in_place.misplaced_digital_in_place_problem`;
+    ``partition`` is the row's rendered partition, ``None`` on such a
+    block). An uncited item (``raw is None``) is refused by none."""
     if raw is None:
         return None
     if not graded_by_build:
         return _REASON_UNGRADEABLE_BY_BUILD, {}
-    if (problem := misplaced_requires_problem(item_id, raw)) is not None:
+    problem = misplaced_requires_problem(item_id, raw)
+    if problem is None:
+        problem = misplaced_digital_in_place_problem(item_id, raw, partition)
+    if problem is not None:
         return _REASON_INVALID_EVIDENCE, {"problem": problem}
     return None
 
