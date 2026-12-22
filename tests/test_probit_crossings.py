@@ -244,6 +244,26 @@ def test_link_consistent_tests_the_p_value_against_one_minus_confidence():
     assert rejected["p_value"] == p
 
 
+@pytest.mark.parametrize("confidence", [0.9, 0.95, 0.99])
+def test_link_consistent_holds_at_a_p_value_exactly_one_minus_confidence(
+    monkeypatch, confidence
+):
+    """Equality is not a rejection: the verdict is ``p_value >= 1 - confidence``.
+
+    ``chi2_sf`` is stubbed to the *computed* boundary because the decimal does
+    not round-trip: at ``confidence = 0.95`` the verdict compares against
+    ``0.050000000000000044``, so a literal ``0.05`` is below it and rejects.
+    """
+    fit = probit.fit_probit(ISSUE_LEVELS)
+    assert fit["status"] == "ok"
+    boundary = 1.0 - confidence
+    monkeypatch.setattr(probit, "chi2_sf", lambda pearson, dof: boundary)
+    gof = probit.goodness_of_fit(ISSUE_LEVELS, fit["mu"], fit["sigma"], confidence)
+    assert gof["dof"] > 0
+    assert gof["p_value"] == boundary
+    assert gof["link_consistent"] is True
+
+
 def test_link_consistent_is_null_when_there_is_no_p_value():
     levels = [(0.0, 50, 10), (1.0, 50, 40)]
     fit = probit.fit_probit(levels)
