@@ -97,29 +97,26 @@ def test_layout_stream_conflict_stays_on_its_line(capsys, value, shown):
         "citation": value,
         "pointer": f"/cells/{value}",
         "cwd": f"/wd/{value}",
-        "content_hash": RUNNING,
+        # The cited report's own ``provenance.input.content_hash``, as recorded.
+        "content_hash": f"sha256:{value}",
     }
-    item = {
-        "detail": {
-            _REASON_LAYOUT_STREAM_MISMATCH: {
-                "attested": [ATTESTED],
-                "conflicts": [conflict],
-            }
-        }
-    }
+    block = {"attested": [ATTESTED, f"sha256:{value}"], "conflicts": [conflict]}
+    item = {"detail": {_REASON_LAYOUT_STREAM_MISMATCH: block}}
 
     print_layout_stream_mismatch(item)
 
     assert capsys.readouterr().out == (
-        f"        layout stream: item 2 attests {ATTESTED}\n"
+        f"        layout stream: item 2 attests {ATTESTED}, sha256:{shown}\n"
         f"        layout stream: item 3 drc ({shown}#/cells/{shown} "
-        f"[cwd=/wd/{shown}]) hashed {RUNNING}, which item 2 did not attest\n"
+        f"[cwd=/wd/{shown}]) hashed sha256:{shown}, which item 2 did not attest\n"
     )
     assert conflict["citation"] == value
     assert (conflict["pointer"], conflict["cwd"]) == (
         f"/cells/{value}",
         f"/wd/{value}",
     )
+    assert conflict["content_hash"] == f"sha256:{value}"
+    assert block["attested"] == [ATTESTED, f"sha256:{value}"]
 
 
 @pytest.mark.parametrize(("value", "shown"), VALUES)
