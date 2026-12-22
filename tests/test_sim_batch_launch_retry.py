@@ -214,7 +214,7 @@ def test_terminal_reservation_refusal_omits_provider_output(
 ):
     stderr = (
         f"{_IMDS_TIMEOUT} X-aws-ec2-metadata-token={_FAKE_IMDS_TOKEN}\n"
-        f"{_FAKE_ACCESS_KEY} {refusal} AWS_SECRET_ACCESS_KEY={_FAKE_SECRET}\n"
+        f"{_FAKE_ACCESS_KEY}\n{refusal} AWS_SECRET_ACCESS_KEY={_FAKE_SECRET}\n"
         f"AWS_SESSION_TOKEN={_FAKE_SESSION}"
     )
     runner = _RefusingRunner(refusals=attempts, stderr=stderr)
@@ -231,7 +231,12 @@ def test_terminal_reservation_refusal_omits_provider_output(
 
 def test_unfamiliar_reservation_path_is_omitted_from_public_detail(tmp_path):
     marker = "cannot confirm this launch's vCPU reservation"
-    runner = _RefusingRunner(refusals=1, stderr=f"{marker} under {_FAKE_SECRET}/")
+    # The refusal with a budget description the client does not know by heart.
+    sliced = (
+        f"error: {marker} under {_FAKE_SECRET}/ — refusing to launch under "
+        "BATCH_MAX_VCPU=224 and the heavy slice BATCH_HEAVY_MAX_VCPU=64"
+    )
+    runner = _RefusingRunner(refusals=1, stderr=sliced)
     error, _, _ = _launch(tmp_path, runner, wait_s=0)
     assert isinstance(error, sb.BatchError) and error.code == _CODE
     assert marker in error.detail and _FAKE_SECRET not in str(error)

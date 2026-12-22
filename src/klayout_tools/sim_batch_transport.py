@@ -51,6 +51,24 @@ _RESERVATION_DIAGNOSTIC = re.compile(
     r"refusing to launch: the instance cap refuses in both budget modes)?)?"
 )
 
+#: Appended when reservation text arrives without the launcher's own refusal.
+RESERVATION_OUTCOME_UNKNOWN = (
+    "(not the launcher's own refusal, so this launch may have requested an "
+    "instance and is not repeated; check the job with `klt sim --job-status` "
+    "before launching it again. Other launcher output is omitted)"
+)
+
+
+def _reservation_detail(detail: str, code: str | None) -> str:
+    """The public detail of a launch failure that mentions the reservation:
+    the recognized text only, never the provider output around it. Without the
+    refusal's code the launch outcome is unknown, and the detail says so."""
+    found = _RESERVATION_DIAGNOSTIC.search(detail)
+    if code == BATCH_RESERVATION_UNCONFIRMED_CODE:
+        return found[0] if found else "unconfirmed launch reservation"
+    return f"{found[0]} {RESERVATION_OUTCOME_UNKNOWN}" if found else detail
+
+
 DEFAULT_AWS_METADATA_SERVICE_TIMEOUT = "10"
 DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS = "10"
 BATCH_METADATA_ENV_DEFAULTS: dict[str, str] = {
@@ -445,9 +463,8 @@ def _run_checked(
                 result.returncode,
                 _classify_credential_reason(detail) or "unresolvable",
             )
-        if code == BATCH_RESERVATION_UNCONFIRMED_CODE:
-            refusal = _RESERVATION_DIAGNOSTIC.search(detail)
-            detail = refusal[0] if refusal else "unconfirmed launch reservation"
+        if classify is not None and code in (None, BATCH_RESERVATION_UNCONFIRMED_CODE):
+            detail = _reservation_detail(detail, code)
         if redact:
             detail = detail.replace(redact, "<bucket>")
         raise BatchError(

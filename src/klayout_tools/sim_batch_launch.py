@@ -21,7 +21,6 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_transport import (
-    _RESERVATION_DIAGNOSTIC,
     _RETRYABLE_LAUNCH_CODES,
     _TRANSIENT_CREDENTIAL_REASONS,
     BATCH_LAUNCH_CREDENTIALS_CODE,
@@ -56,6 +55,19 @@ _CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
 #: (issue #4103).
 _VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
 
+#: The launcher's own reservation refusal: its ``fail`` prints ``error: <text>``
+#: on a line of its own and exits 1, and the reservation is written before any
+#: fleet request. Only that line with that exit shows that the launch stopped
+#: before asking for an instance. The same words as a warning, quoted inside a
+#: later error, or beside any other exit (a signal included) leave the outcome
+#: unknown, and a launch whose outcome is unknown is never made again.
+_RESERVATION_REFUSAL_LINE = re.compile(
+    r"^error: cannot confirm this launch's (?:vCPU )?reservation under "
+    r"[^\n]*refusing to launch",
+    re.MULTILINE,
+)
+_RESERVATION_REFUSAL_EXIT = 1
+
 #: Re-launches of one job after unconfirmed reservations, per ``launch_job``
 #: call. The script discards the failed write's own error, so the refusal
 #: cannot tell a lookup that timed out from a write that will never be
@@ -73,6 +85,14 @@ RESERVATION_HINT = (
 )
 
 
+def _reservation_refused(stderr: str, returncode: int) -> bool:
+    """Whether the launcher ended on its own reservation refusal, which is the
+    only evidence that this launch requested no instance."""
+    return returncode == _RESERVATION_REFUSAL_EXIT and bool(
+        _RESERVATION_REFUSAL_LINE.search(stderr)
+    )
+
+
 def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     """Exit 76 is terminal. Known refusals keep their stderr-based codes,
     exit 75 covers temporary capacity refusals with unfamiliar wording, and
@@ -81,7 +101,10 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     An unconfirmed reservation is :data:`BATCH_RESERVATION_UNCONFIRMED_CODE`
     even beside a credential lookup that timed out, because the refusal itself
     places the stop before any fleet request. A permanent credential error
-    beside it stays a credential failure: launching again cannot clear it."""
+    beside it stays a credential failure: launching again cannot clear it.
+    Reservation text that is not the launcher's own refusal
+    (:func:`_reservation_refused`) gets no code of its own, so it is classified
+    as it was before issue #10485 and is not launched again."""
     if returncode == 76:
         return LAUNCH_LIMIT_EXHAUSTED
     if _CAPACITY_REFUSAL_MARKER in stderr:
@@ -91,7 +114,7 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
         return BATCH_NO_CAPACITY_CODE
     reason = _classify_credential_reason(stderr)
-    if _RESERVATION_DIAGNOSTIC.search(stderr) and (
+    if _reservation_refused(stderr, returncode) and (
         reason is None or reason in _TRANSIENT_CREDENTIAL_REASONS
     ):
         return BATCH_RESERVATION_UNCONFIRMED_CODE

@@ -2417,7 +2417,17 @@ asks for an instance, the fleet's launcher writes a reservation record so that
 concurrent launches count each other against `BATCH_MAX_VCPU`, and it refuses
 with `cannot confirm this launch's vCPU reservation ...` when that one write
 fails. The refusal happens before any instance request, so the submitted job
-is intact and merely unlaunched. With a positive `batch.capacity_wait_s` the
+is intact and merely unlaunched. The client reads a failed launch as this
+refusal only when the launcher exits with the refusal's own status `1` and a
+line of its stderr starts with `error: cannot confirm this launch's` and says
+`refusing to launch`. The same words printed as a warning, quoted inside a
+later error, or followed by any other exit status or a signal do not show
+that nothing was requested. Such a launch is **not** repeated: it gets the
+classification it would have had without those words
+(`batch_launch_credentials` beside a failed credential lookup, otherwise no
+code), and its message keeps the recognized reservation text, says the launch
+may have requested an instance, and omits the other launcher output. With a
+positive `batch.capacity_wait_s` the
 client launches the **same job id** again with the backoff described below,
 at most **3** more times per `launch` call and never past the remaining
 budget; with no budget it is one attempt, as for a capacity refusal. Nothing
