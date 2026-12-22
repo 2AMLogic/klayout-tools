@@ -36,6 +36,7 @@ from .draw_validation import (
     _reject_unknown_keys,
     _require_array_counts_within_limit,
     _require_gds2_encodable_dbu,
+    _require_oasis_readable_dbu,
 )
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
@@ -211,6 +212,7 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     import klayout.db as kdb
 
     _require_gds2_encodable_dbu(params, dbu_um, output_path, kdb)
+    _require_oasis_readable_dbu(params, dbu_um, output_path, kdb)
 
     layout = kdb.Layout()
     top, base_name, dbu_um = _seed_layout(

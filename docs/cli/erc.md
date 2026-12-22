@@ -663,9 +663,11 @@ draws that the spec never declared" below.
     the well/tub diffusion layer; each of its physically distinct (merged)
     shapes is checked independently. `null` (issue #2255) declares that
     this block draws **no** well/tub layer for this tie at all — the
-    native-substrate case. Supply one region source: `well_boxes` to name
-    its coordinates, or `well_complement_of` to derive it from drawn layers. The key itself is always required: the absence of a
-    drawn well must be declared, never inferred from an omitted key. A
+    native-substrate case. Supply a region source: `well_boxes` to name
+    its coordinates, `well_complement_of` to derive it from drawn layers, or
+    both for the boxes minus those layers. The key itself is always required:
+    the absence of a drawn well must be declared, never inferred from an
+    omitted key. A
     non-`null` value that draws **no geometry at all** in the stream (a
     typo'd layer/datatype, a PDK whose tub layer number changed, a GDS
     written without the tub layer) is not an error — same convention as
@@ -681,19 +683,23 @@ draws that the spec never declared" below.
     the selected top cell's own bounding box, so a cell checked on its own
     can gain a substrate strip its parent does not have — see "A row
     boundary that clips the substrate complement" below. Valid **only**
-    with `well_layer: null` and mutually exclusive with `well_boxes` (either
-    combination, or a drawn `well_layer`, is a spec error naming both keys).
+    with `well_layer: null` (beside a drawn `well_layer` it is a spec error).
     Graded like `well_boxes`: listed in `erc_coverage.checked_by_well_assertion`,
-    and skipped as `degenerate_well_assertion` when the named layers draw
-    nothing (the "substrate" would be the whole die) or cover the whole die
-    (nothing left to check). It emits no `well_assertion_coverage` entry, as
-    the region cannot go stale. Additive: no `schema_version` bump.
+    and, when used without `well_boxes`, skipped as
+    `degenerate_well_assertion` when the named layers draw nothing (the
+    "substrate" would be the whole die) or cover the whole die (nothing left
+    to check). Used alone it emits no `well_assertion_coverage` entry, as the
+    region cannot go stale. Additive: no `schema_version` bump.
+    With `well_boxes` too (issue #10379), the region is the union of the
+    boxes **minus** the union of these layers — see "Asserted boxes minus
+    drawn layers" below.
   - `well_boxes` (optional array of `[left, bottom, right, top]` micrometre
     boxes, default `[]`, issue #2255) — a caller **assertion** of the
     substrate region this tie covers, for a block that draws no well/tub
-    layer to name. A null `well_layer` accepts either nonempty `well_boxes` or
-    `well_complement_of`. An entry with both region sources, neither source,
-    or asserted substrate geometry alongside a drawn `well_layer` is invalid.
+    layer to name. A null `well_layer` accepts nonempty `well_boxes`,
+    `well_complement_of`, or both (the boxes minus those layers). An entry
+    with neither source, or either source alongside a drawn `well_layer`, is
+    invalid.
     Use `tap_boxes` to narrow a drawn well’s taps and `well_requires_boxes` /
     `well_excludes_boxes` to select its shapes. A substrate assertion has its own
     coverage classification (`erc_coverage.checked_by_well_assertion`,
@@ -1355,10 +1361,11 @@ conductors, so `erc.missing_tie` will report the well as tied whenever any
 of them happens to reach the declared supply.
 
 For a native substrate without a drawn tub, set `well_layer: null` and
-supply one region source. `well_complement_of` computes the top-cell extent
+supply a region source. `well_complement_of` computes the top-cell extent
 minus the union of the specified drawn layers (issue #3750). `well_boxes`
-asserts a caller-supplied region (issue #2255). See “A block with no drawn
-well at all” for the coverage and skipped-work rules for both sources.
+asserts a caller-supplied region (issue #2255). Supplying both subtracts the
+layers from the boxes (issue #10379). See “A block with no drawn well at all”
+for the coverage and skipped-work rules.
 
 One drawn well layer holding two differently-biased well **classes** — a
 device-body well beside a vertical bipolar's base tub, ordinary on any PDK
@@ -1844,10 +1851,11 @@ layers with `well_complement_of` in place of the coordinate list.
 `tap_boxes` narrows a drawn tap layer. In the example, `well_boxes`
 provides the well-side coordinates. The stream supplies the tap geometry.
 
-- **Choose one substrate source.** With `well_layer: null`, supply nonempty
-  `well_boxes` or `well_complement_of`. A tie with both sources or neither
-  source is a spec error. To disclose an undeclared tie, omit its entry
-  and record the reason in `ties_disclosure`.
+- **Name a substrate source.** With `well_layer: null`, supply nonempty
+  `well_boxes`, `well_complement_of`, or both (see "Asserted boxes minus
+  drawn layers" below). A tie with neither source is a spec error. To
+  disclose an undeclared tie, omit its entry and record the reason in
+  `ties_disclosure`.
 - **It has its own coverage bucket**, `erc_coverage.checked_by_well_assertion`
   — a list of the same `erc.missing_tie` work identities that also appear in
   `checked`, parallel to but separate from `tap_boxes`' own
@@ -1906,6 +1914,52 @@ missing-tie verdict. The citation's
 asserted well, so the weaker provenance is stated in the verdict of record
 rather than reachable only by re-opening the ERC envelope — see
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11.
+
+#### Asserted boxes minus drawn layers (`well_boxes` + `well_complement_of`, issue #10379)
+
+Use both when each of several regions must hold its own substrate tap outside
+every well. `well_boxes` alone never looks at the well layers: an n-well that
+later grows over a tap inside a box leaves the tie clean.
+`well_complement_of` alone follows the wells but cannot be partitioned. Give
+both, and list no precomputed `boxes - well` rectangles:
+
+```json
+{
+  "ties": [
+    {
+      "name": "substrate_tie",
+      "well_layer": null,
+      "well_boxes": [
+        [-10.7, -74.5, 191.3, -60.0],
+        [-10.7, -45.0, 191.3, -31.7]
+      ],
+      "well_complement_of": ["31/0"],
+      "tap_layer": "22/0",
+      "tap_requires": ["32/0"],
+      "connect_to": "metal1",
+      "net": "vss"
+    }
+  ]
+}
+```
+
+- **The graded region** is the union of the boxes minus the union of the named
+  layers, read from the stream on every run. `well_complement_of` takes the
+  same string or array form as when used alone.
+- **Each merged polygon needs its own tap.** A well that cuts a box in two
+  leaves two polygons, and a connected tap in one does not clear the other. A
+  tap inside a subtracted layer counts for neither.
+- **The boxes are not clipped to the top cell.** A part of a box outside the
+  cell's extent is graded too, so a well that separates it from the rest
+  reports it as untapped.
+- **Skipped as `degenerate_well_assertion`** when the layers consume the whole
+  assertion. When they cut nothing out of the boxes (including a layer that
+  draws nothing), the boxes are held to the `well_boxes` test above: skipped
+  if they cover the top-cell extent to within 1%.
+- **Coverage** lists the tie in `checked_by_well_assertion`, and emits a
+  `well_assertion_coverage` entry because the boxes can still go stale. The
+  named layers are left out of its drawn tap area, and
+  `extent_uncovered_fraction` is measured outside the graded region.
 
 #### A substrate assertion beside a drawn well (issue #9344)
 
@@ -2303,10 +2357,11 @@ owns. The coverage list records these cases.
 | `well_layer` + `well_requires_boxes`/`well_excludes_boxes` | Yes | the well is drawn and measured; the partition is the caller's |
 | `well_layer: null` + `well_boxes` | Yes | the caller supplies the substrate coordinates |
 | `well_layer: null` + `well_complement_of` | Yes | the caller names the layers to subtract from the drawn extent |
+| `well_layer: null` + both | Yes | the caller supplies the coordinates and names the layers to subtract from them |
 
 The spec records which source the caller selected. Literal `well_boxes` also
 produce a `well_assertion_coverage` entry that compares their area to the layout
-extent. A substrate complement has no such entry.
+extent. A substrate complement without boxes has no such entry.
 
 **The falsifiability test is unchanged and shared**, reusing
 `degenerate_well_selection` rather than adding a token: a declared box selection
@@ -4246,8 +4301,8 @@ any other checked, non-degenerate tie:
 - `checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) — the
   work identities whose **well side** depends on a region or bias-class
   selection declared by the caller. For `ties[].well_layer: null`, the caller
-  either supplies coordinates in `ties[].well_boxes` or names the drawn layers
-  in `ties[].well_complement_of`. For a drawn well, the caller can select the
+  supplies coordinates in `ties[].well_boxes`, names the drawn layers in
+  `ties[].well_complement_of`, or both. For a drawn well, the caller can select the
   bias class with `ties[].well_requires_boxes` or `ties[].well_excludes_boxes`.
   The spec identifies which form was used. A tie can also appear in
   `checked_by_assertion` when its tap was caller-named.
@@ -4270,7 +4325,8 @@ any other checked, non-degenerate tie:
   `id` (the tie's `erc.missing_tie` work identity), `tap_layer`
   (`"<layer>/<datatype>"`), `drawn_tap_area_um2` (merged drawn area of that
   layer outside every drawn well a sibling `ties[]` entry names — the
-  substrate side, issue #9344 — before any `tap_requires`/`tap_boxes`
+  substrate side, issue #9344 — and outside this tie's own
+  `well_complement_of` layers, before any `tap_requires`/`tap_boxes`
   narrowing), `uncovered_tap_area_um2` (the part of it outside every asserted
   polygon), `uncovered_tap_fraction` (their ratio, `null` when no such tap
   geometry is drawn) and `extent_uncovered_fraction` (the share of the

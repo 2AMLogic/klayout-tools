@@ -6955,6 +6955,7 @@ def test_run_sim_orphaned_parent_stops_dispatch(tmp_path, monkeypatch):
     assert report["environment"]["orphaned"] is True
 
 
+@pytest.mark.usefixtures("stub_sim_build")
 def test_run_sim_resume_persists_and_skips_completed_corners(tmp_path, monkeypatch):
     _write_body(tmp_path)
     request_path = _write_request(
@@ -6980,8 +6981,7 @@ def test_run_sim_resume_persists_and_skips_completed_corners(tmp_path, monkeypat
     checkpoint_path = os.path.join(tmp_path, ".klt", "sim", "checkpoint.json")
     assert os.path.isfile(checkpoint_path)
 
-    # A second invocation of the *same* request, budget lifted: only the
-    # corners the checkpoint doesn't already have get dispatched.
+    # Lifting the budget lets the same request finish its two outstanding corners.
     request_doc = json.loads(request_path.read_text())
     del request_doc["options"]["wall_clock_budget_s"]
     request_path.write_text(json.dumps(request_doc))
@@ -10734,6 +10734,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
+_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
 _DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields,)
 
@@ -10941,7 +10942,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     it exists to prevent.
     """
     emittable = _emittable_diagnostic_codes()
-
     # Sanity-check the derivation itself: the codes we know are synthesized
     # outside any pattern table must actually be found by it, or the scan has
     # silently stopped seeing anything and the assertion below is vacuous.

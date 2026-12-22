@@ -2324,14 +2324,20 @@ the same figure `klt extract` writes for the drawn resistor. A bare `0` in the
 fourth slot, `R1 a b 0 sky130_fd_pr__res_generic_m1 W=1 L=6`, is the explicit
 value zero on a class with no bulk terminal (the metal resistors above, and
 sg13g2's `res_metal1`/`res_metal2`): the card is already valued and is read
-two-terminal, as written. On a class that a `.subckt` can give a bulk pin
-(`res_high_po`, every gf180mcu class) the same `0` is a grounded bulk node and
-the card is rewritten with three terminals. If the request already carries
-`form: "subckt-call"` and `deck` and a valueless card still fails to parse, the
-error names the model of the card KLayout rejected, located by the line the
-reader reports, and says it is not covered by the rewrite, rather than
-recommending settings the request already has. A card the rewrite already
-fixed is never named.
+two-terminal, as written. A *valued* card under that model name — what `klt
+extract --deck sky130 --pdk` writes for a marked metal resistor, `R$1 RA RB
+0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U` (issue #10380) — is likewise read
+as `res_generic_m1`, on the layout side and the reference side alike, so a
+`--pdk` layout netlist reaches `match` against a reference that spells the
+device either way, valueless or valued; `options.compare_parameters` then
+compares `R`/`L`/`W` as for any other resistor. On a class that a `.subckt` can
+give a bulk pin (`res_high_po`, every gf180mcu class) the same `0` is a
+grounded bulk node and the card is rewritten with three terminals. If the
+request already carries `form: "subckt-call"` and `deck` and a valueless card
+still fails to parse, the error names the model of the card KLayout rejected,
+located by the line the reader reports, and says it is not covered by the
+rewrite, rather than recommending settings the request already has. A card
+the rewrite already fixed is never named.
 
 A foundry-style `C` card with no value token, such as
 `C_X1 n1 n2 cap_nmos_03v3 W=50u L=50u M=2`, is read the same way (issue
@@ -3028,8 +3034,9 @@ class belongs to `reference.deck` is refused with an error (exit 1) naming
 reported as a spurious `mismatch`. Add `layout.deck` to read it as a resistor
 device.
 
-**Inductor `X` cards (issues #6726, #10071).** `sg13g2`'s spiral inductors
-extract as devices with no SPICE element letter and write `X` cards:
+**Inductor `X` cards (issues #6726, #10071, #10072).** The spiral inductors of
+every curated deck that declares them (`sg13g2`, `sg13cmos5l`, `sky130`,
+`gf180mcu`) extract as devices with no SPICE element letter and write `X` cards:
 `XD_$1 a b vsubs inductor PARAMS:` for a two-terminal `inductor2` winding,
 `XD_$1 a b tap vsubs inductor3 PARAMS:` for a centre-tapped `inductor3`. With
 `layout.deck`/`reference.deck` set, such a card in a pre-extracted

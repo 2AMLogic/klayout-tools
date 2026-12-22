@@ -2586,16 +2586,17 @@ so a cmos5l instance can only populate `m1p`..`m4p`. For `sg13cmos5l` this
 is the deck's *only* capacitor family — its forbidden-layer rule blocks the
 MiM stack outright, so `ExtractionDeck.capacitors` stays empty there.
 
-### Spiral inductor devices (issue #6726)
+### Spiral inductor devices (issues #6726, #10071, #10072)
 
 IHP's `inductor2` and `inductor3` PyCells are plain TopMetal1/TopMetal2 under an
 `IND` marker, so an extractor that ignores them shorts each winding's terminals
 through the spiral. Before #6726 a layout with one two-terminal winding and two
 differently named pin labels reported `merged_net_labels` `a|b`, no device, and
 no warning; before #10071 a centre-tapped winding was rejected the same way, as
-"a different inductor family". The `sg13g2` deck now recognises both families
+"a different inductor family". The `sg13g2` deck recognises both families
 and extracts each winding as one device whose signal terminals are its labelled
-ports, plus `SUB`:
+ports, plus `SUB`; since #10072 the `sg13cmos5l`, `sky130` and `gf180mcu` decks
+recognise the same two families on the layers the table further down names.
 
 | Device text on TEXT (63/0) | `devices[].class` | Terminals | Written card |
 |---|---|---|---|
@@ -2627,9 +2628,38 @@ markers its text claims:
 - `inductor2*` (`inductor`): exactly one `LA` and one `LB` pin, and no `LC`
   pin.
 - `inductor3*` (`inductor3`): exactly one `LA`, one `LB` and one `LC` pin,
-  where the `LA`/`LB` pins lie on TopMetal1 (the symmetric winding's outer
-  ends) and the `LC` pin on TopMetal2 (the tap brought out under the winding)
-  -- the PDK's `ind_la_tm1`, `ind_lb_tm1` and `ind_lc_tm2`.
+  where the `LA`/`LB` pins lie on the crossing metal (the symmetric winding's
+  outer ends) and the `LC` pin on the winding metal (the tap brought out
+  under the winding) -- sg13g2's `ind_la_tm1`, `ind_lb_tm1` and `ind_lc_tm2`.
+
+**Decks and layers (issue #10072).** Every curated deck except `asap7`
+declares both families, `device_classes` listing `inductor` and `inductor3`.
+Each entry names its own marker, pin, label and device-text layers and its
+winding, underpass and port metal:
+
+| Deck | Marker | Pin | Labels and device text | Winding / port metal | Recognised by |
+| ---- | ------ | --- | ---------------------- | -------------------- | ------------- |
+| `sg13g2` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal2 134/0 winding, TopMetal1 126/0 underpass; `inductor2` ports on TopMetal2, `inductor3` on TopMetal1 | the PDK's `ind_derivations.lvs`/`ind_connections.lvs` |
+| `sg13cmos5l` | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25; text on `TEXT.drawing` 63/0 | TopMetal1 126/0 winding, Metal4 50/0 and Metal3 30/0 crossings; `inductor2` ports on TopMetal1, `inductor3` on Metal4 | the PDK's own rule: the same `ind_*.lvs` files, with `sg13cmos5l.lvs` rebinding the coil to `topmetal1` over `metal4.join(metal3)` |
+| `sky130` | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25, both | met5 72/20 winding, met4 71/20 underpass; `inductor2` ports on met5, `inductor3` on met4 | **klt's convention**, not a sky130 device rule |
+| `gf180mcu` | `IND_MK` 151/5 | 151/6 | 151/10, both | Metal5 81/0 winding, Metal4 46/0 underpass; `inductor2` ports on Metal5, `inductor3` on Metal4 | **klt's convention**, not a gf180mcu device rule |
+
+On the two IHP decks the rule is the PDK's own: `ind_cross` lists Metal4 and
+Metal3 on cmos5l, and `klt` recognises `inductor3`'s outer ends on Metal4
+(the level under TopMetal1), so a coil whose outer ends leave on Metal3 is
+reported as not recognised. sky130 and gf180mcu have no LVS rule for a
+spiral -- `sky130.lvs` names its three characterized `sky130_fd_pr__ind_*`
+coils by geometry and has their extraction commented out, and
+`gf180mcu.lvs` reads `ind_mk` without deriving anything from it -- so there
+the marker/pin/label rule above is klt's convention on the PDK's inductor
+layers, and a winding recognised this way is **not** a characterized PDK
+device. Two choices on those decks are klt's own: sky130's single pin layer
+(`inductor.term1`; `term2`/`term3` are left to the PDK's cells, the labels
+tell the terminals apart) and the family text on the pin label layer, and
+gf180mcu's pin and label datatypes, 6 and 10 on the `IND_MK` layer number,
+which the PDK layer map assigns only at datatype 5. `klt gen spiral_inductor`
+with `recognition_marker: true` draws exactly these shapes
+([`gen.md`](gen.md)); its defaults are the winding and underpass of the table.
 
 **Terminals.** Each pin is conductor in its own right: external routing joins
 it by touching the pin on the family's port metal -- TopMetal2 for
@@ -2641,10 +2671,11 @@ share a net through external routing. A port the recognition rule ties to one
 winding layer joins routing on that layer too, which is what makes the
 `inductor3` tap reachable on TopMetal2, where the PCell declares its pin
 (`TopMetal2.pin`), as well as on TopMetal1. The winding itself is *cut out* of
-TopMetal1 and TopMetal2 (the PDK's `topmetal*_con` excludes `IND`), which is
+every winding and crossing layer of its entry (the PDK's `topmetal*_con`
+excludes `IND`), which is
 what keeps the terminals apart; only recognised windings are cut, so ordinary
 unmarked top-metal routing is untouched. The vias that join a recognised
-winding's two layers go with it (issue #10235): on the `vias` layer between
+winding's layers go with it (issue #10235): on the `vias` layer between
 two adjacent `windings` levels, the footprint lying on the cut metal at
 *both* levels is cut too -- left in, it would land on nothing and
 `dead_metal[]` would report the device's own spiral-to-underpass array as a
@@ -2661,10 +2692,11 @@ naming no recognised family -- leaves its winding as plain wire (the
 terminals stay merged, as before) and adds exactly one `warnings[]` entry
 naming why, from the rule whose family the label names. A layout mixing both
 families earns no diagnostic: a recognised `inductor3` is not second-guessed
-by the `inductor2` rule. An `IND` marker with no `inductor*` label (27/0 is
-also an exclusion layer in both MiM capacitor flavours, `mimcap_exclude` and
-`rfmimcap_exc`, so a bare marker is not an inductor claim) or no winding metal
-under it (an isolated label) is silent.
+by the `inductor2` rule. A marker with no `inductor*` label (on sg13g2, 27/0
+is also an exclusion layer in both MiM capacitor flavours, `mimcap_exclude`
+and `rfmimcap_exc`, so a bare marker is not an inductor claim) or no winding
+metal under it (an isolated label) is silent -- which is also why a sky130
+`inductor.drawing` or gf180mcu `IND_MK` shape of the PDK's own changes nothing.
 
 **Not modelled.** No `w`/`s`/`d`/turns parameters are measured (so a
 reference's `w=`/`s=`/`d=`/`nr_r=` are not compared) and nothing computes
@@ -2906,8 +2938,12 @@ with the two-stack `klt components` recipe in
 
 sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
-sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
-bare `R`-card form, never a guessed `X` subcircuit call; see "SPICE model
+sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` never turns them into a
+guessed `X` subcircuit call. They keep the plain `R`-card form, and under
+`--pdk` the card's model token is that `.model` name (issue #10380):
+`R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, which the PDK's own
+`sky130.lib.spice` corner sections resolve. Without `--pdk` the token is the
+bare class name (`res_generic_m1`), as before; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
 flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
 `tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
@@ -6191,7 +6227,7 @@ recognised analog device classes):
 | Device class | sky130 | gf180mcu | sg13g2 | Geometry on the `X` card |
 |---|---|---|---|---|
 | MOS (`nfet`/`pfet`) | ✅ (plus `hvi`-scoped `g5v0d10v5` flavour, issue #1369) | ✅ (plus `Dualgate`-scoped `06v0` flavour, issue #1111) | ✅ `sg13_lv_*` (plus `ThickGateOx`-scoped `sg13_hv_*` flavour, issue #1231) | `L`/`W`/`AS`/`AD`/`PS`/`PD`, read off the device (issue #695) |
-| Resistor | ✅ poly flavours; ❌ `res_generic_m1`..`res_generic_m5` (verified carve-out, issue #1621 — no real subcircuit exists) | ✅ (all flavours) | ✅ `rsil`/`rppd`/`rhigh` (issue #1457); ❌ `res_metal1`/`res_metal2` (verified carve-out — no real subcircuit exists) | `l`/`w` (sky130 or sg13g2) or `r_length`/`r_width` (gf180mcu), read off the device |
+| Resistor | ✅ poly flavours; `res_generic_m1`..`res_generic_m5` keep their `R` card under the PDK's `.model` name `sky130_fd_pr__res_generic_mN` (issue #10380; no `.subckt` exists, #1621) | ✅ (all flavours) | ✅ `rsil`/`rppd`/`rhigh` (issue #1457); ❌ `res_metal1`/`res_metal2` (verified carve-out — no real subcircuit or model exists) | `l`/`w` (sky130 or sg13g2) or `r_length`/`r_width` (gf180mcu), read off the device |
 | Capacitor (MiM) | ✅ | ✅ | ✅ `cap_cmim`/`rfcmim` (issue #1470) | `l`/`w` (sky130 or sg13g2) or `c_length`/`c_width` (gf180mcu), derived from the extracted plate area+perimeter |
 | Capacitor (MoM) | — (no MoM recognition in that deck) | — (no MoM recognition in that deck) | ❌ (bare, unmodelled-value card — `cap_cmomi`/`cap_cmomf` are recognised as of issue #1466, on `sg13g2` **and** `sg13cmos5l`, with no `C` at all to bind; a curated `--pdk` model table is out of scope until this device gets a real compact model to bind against) | n/a |
 | Bipolar | ✅ (`pnp`) | ❌ (carve-out) | — (no bipolar recognition in that deck yet) | none — a geometry-named variant selected by emitter area |
@@ -6493,11 +6529,23 @@ future epic):
   `res_generic_po` (its base poly flavour) but defines **only** a bare
   `.model sky130_fd_pr__res_generic_mN r ...` card for every metal flavour
   — no `.subckt` at all — so there is no real subcircuit for this binding to
-  call. They stay bare `R` cards under `--pdk`, the same discipline as
+  call. They keep the plain `R` card under `--pdk`, the same discipline as
   sg13g2's `res_metal1`/`res_metal2` immediately above; see
   `decks/sky130.py`'s provenance comment on these five entries for the full
   verification (including the milliohm/ohm unit-convention mismatch between
-  `sky130.lvs`'s metal- and poly-resistor blocks).
+  `sky130.lvs`'s metal- and poly-resistor blocks). **The card's model token
+  is that `.model` name** (issue #10380): `R$1 RA RB 0.72
+  sky130_fd_pr__res_generic_m1 L=6U W=1U` — value, nodes and `L=`/`W=` are
+  the same card the bare form writes, and `devices[].class` and
+  `device_counts` still report `res_generic_m1`. Before #10380 the token was
+  the bare class name, which nothing under `libs.tech/ngspice` defines, so
+  `klt sim` stopped at netlist load on every `sky130.lib.spice` corner with
+  `unknown parameter (res_generic_m1)`. sg13g2's `res_metal1`/`res_metal2`
+  are unchanged: their install defines no model to name, so the bare class
+  token stays. A `--pdk` deck still reads back as its class in `klt lvs`, so
+  the extracted layout compares against a schematic that spells the device
+  either way (see [`docs/cli/lvs.md`](lvs.md), the foundry-style `R` card
+  note under `reference.form: "subckt-call"`).
 - **Three curated decks** (`sky130`, `gf180mcu`, `sg13g2` — the last as of
   issue #1231, resolved from the `ihp-sg13g2` variant name IHP-Open-PDK
   installs use); a resolved PDK whose
@@ -10506,7 +10554,15 @@ pre-extracted `layout.netlist` stays a faithful serialization of the same
 testbench adds a matching `.model res_generic_po r`. (Unrelated to
 `--parasitics`, whose injected R/C elements are deliberately emitted as
 *bare* `R`/`C` cards with no model token and no `L=`/`W=` — see "Drawn
-resistors" below for the scope of the geometry suffix.)
+resistors" below for the scope of the geometry suffix.) **One family needs no
+testbench model under `--pdk`** (issue #10380): a sky130 drawn metal resistor
+is written as `R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, the
+`.model` name the PDK's own `sky130_fd_pr__model__r+c.model.spice` defines,
+so a testbench that `.lib`s `sky130.lib.spice` resolves it directly; the bare
+class token it used to carry (`res_generic_m1`) is defined nowhere in that
+library, and ngspice stopped at load with `unknown parameter
+(res_generic_m1)`. Without `--pdk` the token is still the class name, and
+the testbench supplies the `.model` as for any other class above.
 
 **Three-terminal (bulk-bearing) resistor classes are written as `X` calls,
 not `R` cards (issue #1157).** A drawn-resistor class whose recognised
