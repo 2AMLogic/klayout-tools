@@ -577,17 +577,22 @@ def _scan_deck_closure(
     must resolve to a readable file here and is staged at its declared
     destination. Included files are followed recursively, resolving their
     own targets relative to the *including file's* directory, exactly as
-    ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
+    ngspice will on the worker. A one-token ``.lib <section>`` is a
+    section definition, read with its trailing comment, in a file reached
+    through a ``.lib <file> <section>`` reference (``library`` in the
+    queue, #10374); the context comes from that reference alone, so a
+    file reached by ``.include`` -- even from inside a library section
+    -- is read like the deck. Bounded by ``sim_staging``'s per-closure
     file/byte caps.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
     seen: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str]] = [(deck_path, deck_name)]
+    queue: list[tuple[str, str, bool]] = [(deck_path, deck_name, False)]
     file_count = 0
     total_bytes = 0
     while queue:
-        path, dest = queue.pop(0)
+        path, dest, library = queue.pop(0)
         raw = _read_closure_file(path, where=where)
         total_bytes += len(raw)
         if total_bytes > sim_staging.MAX_STAGED_BYTES:
@@ -601,7 +606,7 @@ def _scan_deck_closure(
         text = raw.decode("utf-8", errors="replace")
         for index, line in enumerate(text.splitlines(), start=1):
             directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}"
+                line, where=f"{where} line {index}", library=library
             )
             if directive_target is None:
                 continue
@@ -636,7 +641,7 @@ def _scan_deck_closure(
             )
             includes.append({"staged": resolved, "name": rel_dest})
             if directive != "`pre_osdi`":  # a binary library holds no directives
-                queue.append((resolved, rel_dest))
+                queue.append((resolved, rel_dest, directive == "`.lib`"))
     return includes, host_resolved
 
 

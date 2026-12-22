@@ -109,6 +109,77 @@ def test_commented_lib_section_definition_is_still_refused(tmp_path, comment):
         sd.plan_deck_units(request, request_dir=str(tmp_path))
 
 
+@pytest.mark.parametrize("comment", [" $ c", " ; c", " $", " ;"])
+def test_commented_lib_section_definition_inside_a_library_stages_the_library(
+    tmp_path, comment
+):
+    (tmp_path / "x.lib").write_text(
+        f"* lib\n.lib tt{comment}\n.param pv=7\n.endl tt\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "x.lib"), "name": "x.lib"}]
+    assert unit["host_resolved"] == []
+
+
+def test_references_inside_a_library_with_a_commented_header_are_followed(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    host = "$PDK_ROOT/sky130A/libs.tech/models.spice"
+    (tmp_path / "x.lib").write_text(
+        "* lib\n"
+        ".lib tt ; c\n"
+        ".include tt.spice $ models\n"
+        f".include {host}\n"
+        ".lib nested.lib ss ; nested\n"
+        ".endl tt\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tt.spice").write_text("* tt\n", encoding="utf-8")
+    (tmp_path / "nested.lib").write_text(
+        "* nested\n.lib ss $ c\n.param pv=7\n.endl ss\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert [entry["name"] for entry in unit["includes"]] == [
+        "x.lib",
+        "tt.spice",
+        "nested.lib",
+    ]
+    assert unit["host_resolved"] == [host]
+
+
+@pytest.mark.parametrize("comment", [" $ c", " ; c"])
+def test_commented_lib_section_definition_in_an_included_file_is_still_refused(
+    tmp_path, comment
+):
+    (tmp_path / "x.lib").write_text(
+        "* lib\n.lib tt\n.include z.inc\n.endl tt\n", encoding="utf-8"
+    )
+    (tmp_path / "z.inc").write_text(
+        f"* z\n.lib qq{comment}\n.param pv=7\n.endl qq\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    with pytest.raises(sim.SimError, match=r"`\.lib qq` section definition"):
+        sd.plan_deck_units(request, request_dir=str(tmp_path))
+
+
+def test_commented_section_header_leaves_the_shipped_library_bytes_alone(tmp_path):
+    request = deck_request(tmp_path, decks=[{"id": "u0", "deck": "deck.spice"}])
+    library = b"* lib\n.lib tt ; c\n.param pv=7\n.endl tt\n"
+    (tmp_path / "x.lib").write_bytes(library)
+    (tmp_path / "deck.spice").write_bytes(b"* deck\n.lib x.lib tt\n")
+    files, worker = sd.stage_deck_job(request, request_dir=str(tmp_path))
+    (shipped,) = worker["decks"][0]["includes"]
+    assert shipped["name"] == "x.lib"
+    assert worker["decks"][0]["host_resolved"] == []
+    staged = next(item for item in files if item.staged_name == shipped["staged"])
+    with open(staged.local_path, "rb") as handle:
+        assert handle.read() == library
+    assert (tmp_path / "x.lib").read_bytes() == library
+
+
 @pytest.mark.parametrize("comment", [" $ c", " ; c"])
 def test_commented_include_leaves_the_shipped_deck_bytes_alone(tmp_path, comment):
     request = deck_request(tmp_path, decks=[{"id": "u0", "deck": "deck.spice"}])
