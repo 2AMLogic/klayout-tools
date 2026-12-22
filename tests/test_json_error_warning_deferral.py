@@ -15,6 +15,7 @@ run, text mode, an unarmed library call).
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -248,6 +249,14 @@ def test_two_warnings_one_json_error_then_report_flush(capsys):
         "klt sim: warning: second flushes on success",
     ]
     assert json.loads(captured.out)["status"] == "ok"
+
+
+def test_deferred_warning_reaches_stderr_when_stdout_is_absent(monkeypatch, capsys):
+    _warn.arm()
+    _warn.warn("klt: warning: report advisory")
+    monkeypatch.setattr(sys, "stdout", None)
+    emit_success({}, "json", lambda payload: None)
+    assert capsys.readouterr().err == "klt: warning: report advisory\n"
 
 
 @pytest.mark.parametrize("emitter_name", sorted(EMITTERS))

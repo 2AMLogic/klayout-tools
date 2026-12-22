@@ -107,14 +107,16 @@ def emit_success(
     which is responsible for printing whatever human-readable rendering the
     command defines; ``text_renderer`` is not part of the JSON contract. A
     character stdout cannot encode prints as a ``\\uXXXX`` escape rather than
-    aborting the render (:func:`_printable_stdout`). A stdout whose reader
-    has gone is silenced rather than raised from: the report is
-    undeliverable, and the caller's verdict code stands (issue #10424).
+    aborting the render (:func:`_printable_stdout`). If stdout is absent or
+    its reader has gone, skip delivery and preserve the caller's verdict
+    code (issue #10424).
     """
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
     _warn.flush()
+    if sys.stdout is None:
+        return
     with ignore_closed_stdout():
         if format == "json":
             json.dump(payload, sys.stdout, indent=2)

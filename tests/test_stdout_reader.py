@@ -164,6 +164,13 @@ def test_cli_check_keeps_its_verdict_without_a_stdout_reader(format):
         format,
     ]
     connected = subprocess.run(cmd, capture_output=True, cwd=_REPO_ROOT, timeout=120)
+    # Closing fd 1 before Python starts gives it sys.stdout = None.
+    closed = subprocess.run(
+        ["sh", "-c", 'exec "$@" >&-', "sh", *cmd],
+        capture_output=True,
+        cwd=_REPO_ROOT,
+        timeout=120,
+    )
     read_end, write_end = os.pipe()
     os.close(read_end)  # whoever read klt's report has gone away
     try:
@@ -173,8 +180,9 @@ def test_cli_check_keeps_its_verdict_without_a_stdout_reader(format):
     finally:
         os.close(write_end)
 
+    assert closed.returncode == _EXIT_DRIFTED, closed.stderr
     assert deserted.returncode == connected.returncode == _EXIT_DRIFTED
-    assert deserted.stderr == connected.stderr == b""
+    assert closed.stderr == deserted.stderr == connected.stderr == b""
     report = connected.stdout.decode()
     if format == "json":
         assert json.loads(report)["status"] == "drifted"
