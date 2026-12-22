@@ -1527,6 +1527,7 @@
         "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
+        "klayout_tools.sim_mismatch_closure",
         "klayout_tools.sim_mismatch_declarations",
         "klayout_tools.sim_mismatch_gate",
         "klayout_tools.sim_mismatch_scale",
@@ -1822,7 +1823,8 @@
       "modules": [
         "klayout_tools.cli.yield_threshold_cmd",
         "klayout_tools.probit",
-        "klayout_tools.probit_document"
+        "klayout_tools.probit_document",
+        "klayout_tools.probit_empirical"
       ]
     }
   },
