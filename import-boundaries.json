@@ -1181,6 +1181,15 @@
         "klayout_tools.report_tables"
       ]
     },
+    "rescale": {
+      "kind": "verb",
+      "description": "`klt rescale` implementation: core module plus CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.rescale_cmd",
+        "klayout_tools.cli.parsers.rescale",
+        "klayout_tools.rescale"
+      ]
+    },
     "ring_check": {
       "kind": "verb",
       "description": "`klt ring_check` implementation: core modules plus CLI adapter.",
@@ -2402,6 +2411,16 @@
       "consumer": "reset_coverage",
       "exporter": "cli-infra",
       "reason": "Verb CLI adapter uses the shared output envelope helpers, as every other verb does."
+    },
+    {
+      "consumer": "rescale",
+      "exporter": "cli-infra",
+      "reason": "Issue #10340: the verb's adapter uses the shared output envelope, as every verb does."
+    },
+    {
+      "consumer": "rescale",
+      "exporter": "gen_compose",
+      "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
     },
     {
       "consumer": "ring_check",

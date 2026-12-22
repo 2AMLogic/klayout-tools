@@ -2788,6 +2788,11 @@ response's `warnings[]` naming the block, its own original `dbu`, the
   offending coordinate, and **no output stream is written** — geometry is
   never silently rounded.
 
+For a stream that already exists rather than a block being composed,
+[`klt rescale`](rescale.md) applies the same measurement to every cell of
+the stream and rewrites its unit. Both commands check a path's stored
+parameters and its outline when moving to a coarser unit.
+
 A `dbu` mismatch that is **not** an exact integer ratio still raises
 `GenComposeError` — that is a genuine composition mistake (e.g. two blocks
 built against different, unrelated PDK families), not a reconcilable grid
