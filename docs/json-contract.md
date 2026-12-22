@@ -766,12 +766,14 @@ Issue #3815 likewise adds, with no `schema_version` bump, `klt drc`'s
 not model rule-switching for. Informational only; `status` and the exit code
 are unchanged. See `docs/cli/drc.md` and `docs/cli/deck.md`.
 
-Issue #10385 likewise adds, with no `schema_version` bump: five sky130
-latch-up / ESD area markers (`81/6`, `81/7`, `81/8`, `81/14`, `81/19`) to that
-deck's `layer_table` and `marker_blind_layers`; two `coverage.unmodeled_notes`
-entries with empty `rules` and the new optional keys `disposition`, `reason`,
-`missing` and `markers`; and `klt tap-distance`'s top-level
-`max_distance_scope`. See `docs/cli/drc.md` and `docs/cli/tap-distance.md`.
+Issue #10385 adds five sky130 latch-up and ESD area markers (`81/6`, `81/7`,
+`81/8`, `81/14`, `81/19`) to `layer_table` and `marker_blind_layers`.
+`unmodeled_rules` and the `esd_nwell_tap_enclosure` note list the published
+`hvntm.7`. Two further `coverage.unmodeled_notes` entries have empty `rules`
+arrays and the optional string fields `disposition` and `reason`, plus string
+arrays `missing` and `markers`. `klt tap-distance` adds the top-level string
+`max_distance_scope`. These additions keep the current `schema_version`.
+See `docs/cli/drc.md` and `docs/cli/tap-distance.md`.
 
 Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
 key to `klt drc`'s `negative_control` block (both engines): present only

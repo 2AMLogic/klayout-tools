@@ -2,11 +2,10 @@
 
 The open sky130 sources publish Magic's 15 um tap-reach check and a 6 um
 tap-to-diffusion rule waived inside ``areaid.ld`` (81/14), but not the 6 um
-rule's reference geometry, distance metric or boundary inequality; guard-ring
-and ESD layout limits are not published at all. The curated deck therefore
-names the five latch-up / ESD markers, declares that it does not model them,
-and records both gaps in ``coverage.unmodeled_notes``. It checks no
-tap-distance, guard-ring or ESD rule.
+rule's reference geometry, distance metric or boundary inequality. W11
+publishes the hvntm.7 ESD tap enclosure. The curated deck names the five
+latch-up / ESD markers and records what it leaves unchecked in
+``coverage.unmodeled_notes``.
 """
 
 from __future__ import annotations
@@ -171,17 +170,37 @@ def test_guard_ring_and_esd_gap_is_recorded_with_the_outstanding_sources():
         "latchup_run",
     ]
     description = note["description"]
-    assert "guard-ring construction rule" in description
-    assert "ESD layout rule" in description
+    assert "Guard-ring dimensions" in description
+    assert "remaining ESD criteria" in description
     assert "clean verdict" in description
     # Marker presence alone establishes neither.
-    assert "neither checks nor establishes" in description
+    assert (
+        "establishes neither guard-ring construction nor ESD compliance" in description
+    )
     reason = note["reason"]
     assert "design-rule manual" in reason
     assert "latch-up run" in reason
 
 
-def test_drc_json_carries_both_notes_whatever_the_stream_draws(tmp_path):
+def test_hvntm7_is_published_but_unchecked(capsys):
+    report = _json(capsys, ["deck", "rules", "--deck", "sky130", "--format", "json"])
+    assert "hvntm.7" in report["unmodeled_rules"]
+    assert all(
+        r.id != "hvntm.7"
+        and (r.provenance is None or r.provenance.rule_id != "hvntm.7")
+        for r in get_deck("sky130")
+    )
+    description = _note("esd_nwell_tap_enclosure")["description"]
+    assert "W10 defines ESD_nwell_tap within areaid.ed" in description
+    assert "n+ tap coincident with its n-well" in description
+    assert "n+ diffusion abutting both along every edge" in description
+    assert "W11 requires at least 0.000 um of hvntm enclosure" in description
+    assert "inside hvi" in description
+    assert "coincident edges pass" in description
+    assert "fails if any part of the tap protrudes outside hvntm" in description
+
+
+def test_drc_json_carries_the_notes_whatever_the_stream_draws(tmp_path):
     plain = run_drc(
         _untapped_diffusion(tmp_path / "plain.gds", markers=False), "sky130"
     )
@@ -193,7 +212,11 @@ def test_drc_json_carries_both_notes_whatever_the_stream_draws(tmp_path):
     by_topic = {n["topic"]: n for n in plain["coverage"]["unmodeled_notes"]}
     assert by_topic["latchup_tap_distance"] == _note("latchup_tap_distance")
     assert by_topic["guard_ring_esd"] == _note("guard_ring_esd")
-    # Deck-static disclosure only: nothing here is an unmodeled rule id.
+    esd = by_topic["esd_nwell_tap_enclosure"]
+    assert esd["rules"] == ["hvntm.7"]
+    for report in (plain, marked):
+        assert "hvntm.7" in report["coverage"]["unmodeled_rules"]
+    # Magic's labels do not identify published tap-distance rules.
     assert not set(plain["coverage"]["unmodeled_rules"]) & {"LU.2", "LU.2.1", "LU.3"}
 
 
@@ -208,6 +231,7 @@ def test_drc_text_states_both_gaps_without_an_empty_rule_list(tmp_path, capsys):
         (line,) = [ln for ln in out.splitlines() if description in ln]
         assert line.startswith("warning: ")
         assert line.endswith("(no rule id is published; see coverage.unmodeled_notes)")
+    assert "(rules: hvntm.7; see coverage.unmodeled_notes)" in out
     assert "(rules: ;" not in out
 
 

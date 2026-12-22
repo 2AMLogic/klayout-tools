@@ -44,8 +44,8 @@ def native_output_id(stem: str, suffix: str, fallback: str) -> str:
 #: deck gives only ongrid/angle rules. A layout can be ``klt drc --deck
 #: sky130`` clean yet fail the foundry runset on exactly these, so
 #: ``coverage.unmodeled_rules`` lists them rather than let a clean verdict read
-#: as full coverage. The open ``sky130A_mr.drc`` defines no latch-up or ESD
-#: rules, so there is no id to list for those (``sky130_tap.LATCHUP_NOTES``).
+#: as full coverage. See ``sky130_tap.LATCHUP_NOTES`` for the published W11
+#: enclosure and the remaining latch-up and ESD source gaps.
 #: Remove an id here when its rule is added.
 _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # Sorted (tests/test_drc_sky130_spacing.py enforces it), so per-group
@@ -456,7 +456,8 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
 )
 
 UNMODELED_RULES: tuple[str, ...] = tuple(
-    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES)
+    # W11 periphery table, hvntm row 7. Neither open KLayout runset emits this id.
+    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES + ("hvntm.7",))
 )
 
 

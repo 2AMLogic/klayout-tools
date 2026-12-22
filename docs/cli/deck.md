@@ -363,7 +363,8 @@ The example uses a placeholder hash and shows selected device classes.
   `coverage.unmodeled_rules`; `[]` for a deck that declares none. Sky130
   qualifies the legacy MiM checks `capm.3`–`capm.5` with `(sky130A.lydrc)`
   because their met2/via2 definitions differ from the transcribed met3/via3
-  checks in `sky130A_mr.drc`. For gf180mcu
+  checks in `sky130A_mr.drc`. It also lists the published W11 ESD tap enclosure
+  `hvntm.7`, which neither open KLayout runset checks. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
   families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
   end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.3d`/`Vn.4b`/`Vn.4c` ids (issue #3968) (the example above is abbreviated). A clean `klt drc` result covers only the

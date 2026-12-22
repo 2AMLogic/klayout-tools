@@ -5645,10 +5645,10 @@ for which skipped rules make a run partial and which do not.
 | `implant_warnings` | array of objects, optional | On SG13G2, names each selected cell with gate-crossed source/drain Activ inside NWell that lacks both drawn implants. Inspect pSD (14/0) and nSD (7/0) before relying on the well checks. Each entry gives `cell` and `description`. This advisory leaves the DRC violation count unchanged. |
 | `unchecked_rules`                  | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "description": string}` — foundry rules the deck knows about but cannot evaluate (issue #3012; `sg13cmos5l`'s net-aware `NW.b1` was the first, now checked by `net_space`, #3572, so that deck's map is currently empty; sg13g2 still lists its own net-aware `NW.b1` whenever NWell is drawn, an id that is also in the deck-static `unmodeled_rules`, #9998), listed only when the rule's layer is in the stream, so a `clean` is not read as covering them. Purely informational: does not change `status`. Sorted by rule id. Additive; `[]` for decks that declare none. |
 | `isolation_only_rules`             | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "reason": "isolation_only", "description": string}` — `--engine klayout` with the packaged `asap7.drc` only (issue #4029): boundary-sensitive rules (`FIN.W.2`, `GATE.S.3`, `NSELECT.W.1`, `PSELECT.W.1`, `WELL.W.1`) whose layer is in the stream. `klt drc` judges the top cell in free space, so a shape ending at the cell outline can trip them for a cell built to be abutted; see "Checking abutment-designed cells". Describes the check, not the outcome: listed on `clean` and `violations` runs alike, and purely informational (does not change `status`, violations or the exit code). Sorted by rule id; `[]` for any other deck or a byte-different deck file. Additive. |
-| `marker_blind_layers_in_stream`    | array\<string\> | `"<layer>/<datatype>"` area-marker layers present in the stream that the selected deck declares it does **not** model rule-switching for (issue #3815; sky130: `81/2` `areaid.ce` and, since issue #10385, the latch-up / ESD markers `81/6` `areaid.sf`, `81/7` `areaid.sl`, `81/8` `areaid.sr`, `81/14` `areaid.ld` and `81/19` `areaid.ed`). The curated deck evaluates every rule uniformly, so the marker changes no result — a `clean` or an identical violation set with and without the marker is not marker-aware evidence. Purely informational: does not change `status`, violations or the exit code. Sorted; `[]` when none is present or the deck declares none. Curated engine only. Additive. Deck-static counterpart: `klt deck rules` `marker_blind_layers`. |
+| `marker_blind_layers_in_stream`    | array\<string\> | `"<layer>/<datatype>"` area-marker layers present in the stream that the selected deck declares it does **not** model rule-switching for (issue #3815; sky130: `81/2` `areaid.ce` and, since issue #10385, the latch-up / ESD markers `81/6` `areaid.sf`, `81/7` `areaid.sl`, `81/8` `areaid.sr`, `81/14` `areaid.ld` and `81/19` `areaid.ed`). The curated deck evaluates every rule uniformly, so the marker changes no result — a `clean` or an identical violation set with and without the marker is not marker-aware evidence. Purely informational: does not change `status`, violations or the exit code. Sorted as strings; `[]` when none is present or the deck declares none. Curated engine only. Additive. Deck-static counterpart: `klt deck rules` `marker_blind_layers`. |
 | `deck_scope`                       | array\<string\> | Every distinct DRM section / official rule-id prefix the selected deck's rules claim to implement — a static property of the deck, independent of the input stream (issue #566). Sorted alphabetically. |
-| `unmodeled_rules`                  | array\<string\> | Official foundry-runset rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998); gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`–`V4.4c` ids (issue #3968), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`HRES.*`, `LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (744 ids in all). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
-| `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers; it is `[]` for a family the open runsets give no rule id, whose note is then its only disclosure. Such a note also records the deck's decision (issue #10385): `disposition` (string), `reason` (string), `missing` (array\<string\>, the inputs that would reopen it) and `markers` (array\<string\>, `"<layer>/<datatype>"`). Curated sky130 only, three notes: `implant_enclosure_overlap` says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`); `latchup_tap_distance` and `guard_ring_esd` say it checks no latch-up tap-distance rule and no guard-ring or ESD layout rule. A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap, either implant or any marker. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
+| `unmodeled_rules`                  | array\<string\> | Published foundry rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the W11 ESD tap enclosure (`hvntm.7`), the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998); gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`–`V4.4c` ids (issue #3968), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`HRES.*`, `LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (744 ids in all). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
+| `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers; it is `[]` for a family without a published rule id, whose note is then its only disclosure. Such a note also records the deck's decision (issue #10385): `disposition` (string), `reason` (string), `missing` (array\<string\>, the inputs that would reopen it) and `markers` (array\<string\>, `"<layer>/<datatype>"`). Curated sky130 only, four notes: `implant_enclosure_overlap` says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`); `latchup_tap_distance` and `guard_ring_esd` say it checks no latch-up tap-distance rule and no guard-ring or ESD layout rule. `esd_nwell_tap_enclosure` describes the published, unchecked `hvntm.7`. A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap, either implant or any marker. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
 | `approximated_rules`               | array\<object\> | `{"rule": string, "class": string, "description": string}` — one entry per approximation a **checked** rule declares (`DrcRule.approximations`, issue #5805; gf180mcu's four `comp.tap_distance.*` rules are the first, disclosing the deck's D1 whole-polygon selection — a count of 0 is not the DRM `DF.13`/`DF.14` universal form — and D3 non-complement voltage selection). Describes the rule's fidelity, not the outcome: disclosed on `clean` and `violations` runs alike, so it is populated on exactly the zero-violation runs the caveat matters for. Skipped/inapplicable rules contribute nothing. The key is **absent** (not `[]`) when no checked rule declares any, so decks without approximations emit an unchanged `coverage` block. Purely informational: does not change `status`, violations or the exit code. Sorted by rule id, declaration order within a rule. Additive. Curated engine only. |
 | `rule_categories`                  | array\<string\> | KLayout engine only: declared RDB categories, never execution proof. |
 | `nothing_checked`                  | boolean         | Whether this run checked *nothing at all*, so its `status` says nothing about the layout — the shared convention in [`../json-contract.md`](../json-contract.md). See below. |
@@ -5874,16 +5874,15 @@ exception since issue #10032: it reports `clean_partial` — see
 and deck-static (identical across inputs); re-check those rules with the
 PDK's own `sky130A_mr.drc` before signoff.
 
-**Latch-up and ESD are not covered, and have no id to list.** The open
-`sky130A_mr.drc` and `sky130A.lydrc` runsets define no latch-up (tap distance,
-guard ring) and no ESD rules, so a clean `klt drc --deck sky130` says nothing
-about either, and `unmodeled_rules` cannot name them. Since issue #10385 the
-report says so itself: `coverage.unmodeled_notes` carries a
-`latchup_tap_distance` and a `guard_ring_esd` note with the deck's decision
-and the missing sources (see
-"[`coverage.unmodeled_notes`](#coverageunmodeled_notes)" below), and the five
-latch-up / ESD area markers are named and listed in
-`coverage.marker_blind_layers_in_stream` when a stream draws them. Use the
+**The curated sky130 deck checks no latch-up or ESD layout rule.**
+The open KLayout runsets omit these checks. The published W11 periphery
+table does give one ESD tap enclosure rule, `hvntm.7`. It appears in
+`unmodeled_rules`, and the `esd_nwell_tap_enclosure` note describes the
+geometry it covers. The `latchup_tap_distance` and `guard_ring_esd` notes
+record the remaining gaps and missing sources.
+See [`coverage.unmodeled_notes`](#coverageunmodeled_notes) below.
+When a stream draws any of the five latch-up or ESD area markers,
+`coverage.marker_blind_layers_in_stream` lists their layer pairs. Use the
 PDK design-rule manual and the foundry signoff flow for those checks;
 [`klt tap-distance`](tap-distance.md) measures a tap distance against a bound
 you supply.
@@ -5998,7 +5997,7 @@ fails on an id in none of the three sets.
 `unmodeled_rules` lists ids, and `klt drc`'s text output abbreviates that list
 after eight of them, so a `clean` verdict gives no hint that a whole family of
 checks is absent. A deck can therefore declare a **note** per family. The
-curated sky130 deck declares three. The first (issue #8663) is there because
+curated sky130 deck declares four. The first (issue #8663) is there because
 the deck checks only the implant layers' own angle, ongrid, space and width
 rules:
 
@@ -6036,11 +6035,18 @@ wording. `status`, `violations`, `rule_counts` and the exit code are unchanged.
 The note's `rules` must stay a subset of the deck's `UNMODELED_RULES`, so when a
 rule is implemented the note has to be revisited.
 
-##### Latch-up and ESD: notes without a rule id (issue #10385)
+##### Latch-up and ESD coverage (issue #10385)
 
-The other two notes cover rule classes the open runsets give no id at all, so
-`rules` is `[]` and the note is the only place the report names the class.
-Each also records what the deck decided and what would reopen the decision:
+**`esd_nwell_tap_enclosure`** lists `hvntm.7` as published and unchecked.
+Within `areaid.ed`, W10 defines `ESD_nwell_tap` as an n+ tap coincident with
+its n-well, both abutted by n+ diffusion on every edge. Inside `hvi`, W11
+requires at least 0.000 µm of `hvntm` enclosure of that tap. Coincident
+edges pass the published rule. Any part of the qualifying tap protruding
+outside `hvntm` fails it. [W10 device class table](https://github.com/fossi-foundation/skywater-pdk/blob/56e133c2c87ced478c3a7299f6b31d133cf99701/docs/rules/layers/table-c3-device-lvs-other.csv#L12),
+[W11 periphery table](https://github.com/fossi-foundation/skywater-pdk/blob/9039be3779b9d27bae1aa20a29c6543b354067c0/docs/rules/periphery/periphery.csv#L1356).
+
+The tap-distance note and the note about the remaining guard-ring and ESD
+criteria have empty `rules` arrays. Each records what sources are missing.
 
 ```json
 {
@@ -6050,13 +6056,13 @@ Each also records what the deck decided and what would reopen the decision:
   "markers": ["81/14"],
   "missing": ["reference_geometry", "distance_metric", "boundary_inequality"],
   "description": "The curated sky130 deck checks no latch-up tap-distance rule. A clean verdict says nothing about how far diffusion is from a tap, and areaid.ld (81/14) changes no result.",
-  "reason": "Deferred. The published layer table documents a 6 um tap-to-diffusion rule that is not checked inside areaid.ld, but no open source gives that rule's reference geometry, distance metric or boundary inequality. Magic's tech file, the only executable open check, applies 15 um everywhere and ignores the marker, so transcribing it alone would report nothing for diffusion between 6 and 15 um from a tap outside areaid.ld. Use klt tap-distance to measure against a bound you supply."
+  "reason": "Deferred. The published layer table documents a 6 um tap-to-diffusion rule that is not checked inside areaid.ld, but no open source gives that rule's reference geometry, distance metric or boundary inequality. Magic's tech file, the only executable open check, applies 15 um throughout the layout in its full DRC variant and ignores the marker, so transcribing it alone would report nothing for diffusion between 6 and 15 um from a tap outside areaid.ld. Use klt tap-distance to measure against a bound you supply."
 }
 ```
 
 | Field | Meaning |
 | ----- | ------- |
-| `disposition` | `"deferred"`: the open sources describe the rule but leave out something a check needs. `"blocked_on_source"`: no open source gives a limit to check. |
+| `disposition` | `"deferred"`: the open sources describe the rule but leave out something a check needs. `"blocked_on_source"`: the required source for the remaining checks is unavailable. These are the values currently emitted. |
 | `reason` | The grounds, in plain language. |
 | `missing` | The inputs that would reopen the decision. |
 | `markers` | The area markers of the class, `"<layer>/<datatype>"`. All are in `marker_blind_layers`, so `coverage.marker_blind_layers_in_stream` says which a stream draws. |
@@ -6065,7 +6071,7 @@ Each also records what the deck decided and what would reopen the decision:
 open. What is open, read at open_pdks `f6eeac7d` and at the
 `fossi-foundation/skywater-pdk` documentation:
 
-- Magic's tech file checks three rules (its labels `LU.2`, `LU.2.1`, `LU.3`,
+- Magic's full DRC variant checks three rules (its labels `LU.2`, `LU.2.1`, `LU.3`,
   not published ids): n-diffusion must lie inside a reach grown from a
   contacted p-tap, on the substrate or inside a deep n-well, and p-diffusion
   inside a reach grown from a contacted n-tap in its n-well. Each reach is
@@ -6079,7 +6085,7 @@ open. What is open, read at open_pdks `f6eeac7d` and at the
 Nothing published gives the 6 um rule's **reference geometry** (tap edge,
 contact edge or contact centre), its **distance metric**, or whether a subject
 exactly at the limit passes (its **boundary inequality**). Magic cannot stand
-in for it: it lists the marker under `ignore` and applies 15 um everywhere, so
+in for it: its full DRC variant ignores the marker and applies 15 um everywhere, so
 a transcription of that check alone would report nothing for diffusion between
 6 and 15 um from a tap outside `areaid.ld`, which the published rule forbids.
 A 6 um limit chosen here would be a guess, and one that fails every block
@@ -6145,7 +6151,7 @@ beneath it.
 What does **not** move the verdict:
 
 - **The deck-wide inventory alone.** A 2 × 2 µm diffusion square with no
-  marker is still `clean`, with all 348 entries in `unmodeled_rules`.
+  marker is still `clean`, with the full deck-wide `unmodeled_rules` list.
 - **A marker with no positive-area overlap with its context geometry.**
   Edge or corner contact alone does not add a family record. Ordinary rule
   findings (such as inadequate MiM enclosure) may still be reported.

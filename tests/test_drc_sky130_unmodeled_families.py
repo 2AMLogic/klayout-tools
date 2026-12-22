@@ -1,7 +1,7 @@
 """Geometry-scoped unmodeled rule families in the curated sky130 deck
 (issue #10032).
 
-`coverage.unmodeled_rules` lists 348 official ids on every sky130 report, so
+`coverage.unmodeled_rules` lists official ids on every sky130 report, so
 it cannot say whether the stream in hand draws anything those rules govern,
 and it never changes `status`. A stream whose only devices were thick-oxide
 FETs inside `hvi` (75/20), or MiM capacitors (`capm` over `met3`, `capm2` over
@@ -164,8 +164,7 @@ def test_families_are_recorded_independently(tmp_path):
 
 def test_marker_free_diffusion_control_stays_clean(tmp_path):
     """The control from the issue: a diffusion square with no marker is an
-    unconditional `clean`, although the deck-wide inventory lists 348
-    unmodeled ids."""
+    unconditional `clean`, although the deck-wide inventory lists unmodeled ids."""
     report = _run(
         tmp_path, "diff", {"TOP": [(DIFF, kdb.Box(0, 0, 2000, 2000))]}, top="TOP"
     )

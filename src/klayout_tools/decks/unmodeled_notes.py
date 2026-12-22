@@ -10,7 +10,7 @@ A note describes what the deck can and cannot check, for any input. It makes
 no claim about whether a particular shape violates a foundry rule, and it is
 emitted whether or not the layers it names are drawn in the stream.
 
-A family the open runsets give no rule id (sky130 latch-up and ESD, issue
+A family without a published rule id (such as sky130 tap distance, issue
 #10385) has a note with empty ``rules``: the note is then its only disclosure,
 and it also carries the deck's decision -- ``disposition``, ``reason``,
 ``missing`` and ``markers`` (see :data:`.sky130_tap.LATCHUP_NOTES`).
@@ -54,7 +54,7 @@ SKY130_UNMODELED_NOTES: tuple[dict[str, Any], ...] = (
             "whether diffusion or tap has implant over it."
         ),
     },
-    # Latch-up tap distance; guard ring and ESD (issue #10385). No rule ids.
+    # Latch-up tap distance; guard ring and ESD (issue #10385).
     *LATCHUP_NOTES,
 )
 

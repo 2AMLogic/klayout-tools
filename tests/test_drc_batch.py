@@ -48,9 +48,9 @@ CORPUS = (
 #: issue #9295 when the SKY130 deck docstring explained the MiM capacitance estimate,
 #: and on issue #10032 when the unmodeled MiM rule inventory was reconciled with
 #: the native decks, and on issue #10385 when `decks/sky130_tap.py` recorded the
-#: latch-up and ESD gap notes and the layer table named five `areaid` markers.
+#: latch-up and ESD notes, the published hvntm.7 id and five area markers.
 SKY130_DECK_HASH = (
-    "sha256:7152d928f239786845e60e66a26114bb6f6df7092d5847cd69268854aff8e485"
+    "sha256:f0df72f9594f2e0486596096d5a5c4ba3e08b27e2ae5ca6e584ff00ea8ba7974"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

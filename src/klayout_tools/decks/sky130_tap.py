@@ -42,8 +42,8 @@ from . import DerivedLayer, DrcRule, RuleProvenance
 #
 # The open runsets `sky130A_mr.drc` and `sky130A.lydrc` of the same install
 # declare the five marker layers below and read none of them in a rule, and
-# contain no latch-up or ESD rule at all, so `UNMODELED_RULES` has no id to
-# list for this class. Everything was read on 2026-12-22.
+# contain no latch-up or ESD rule. The published W11 table separately gives
+# the ESD tap enclosure rule hvntm.7 (periphery.csv line 1356).
 
 #: The latch-up and ESD area markers, named as the published layer table
 #: (`table-c4b-layer-description.csv`) names them, so `klt layers --deck
@@ -74,8 +74,8 @@ LATCHUP_MARKER_NAMES: dict[tuple[int, int], str] = {
 
 #: The deck's recorded decisions on the latch-up and ESD rule classes,
 #: surfaced on every sky130 report as ``coverage.unmodeled_notes`` (see
-#: :mod:`.unmodeled_notes`). ``rules`` is empty because no rule id is
-#: published for either class. ``disposition`` is the decision, ``reason`` its
+#: :mod:`.unmodeled_notes`). The W11 note lists the published rule id.
+#: For the gaps without an id, ``disposition`` is the decision, ``reason`` its
 #: grounds, ``missing`` the inputs that would reopen it and ``markers`` the
 #: marker layers of the class, as ``"<layer>/<datatype>"``.
 #:
@@ -131,8 +131,9 @@ LATCHUP_NOTES: tuple[dict[str, Any], ...] = (
             "tap-to-diffusion rule that is not checked inside areaid.ld, but "
             "no open source gives that rule's reference geometry, distance "
             "metric or boundary inequality. Magic's tech file, the only "
-            "executable open check, applies 15 um everywhere and ignores the "
-            "marker, so transcribing it alone would report nothing for "
+            "executable open check, applies 15 um throughout the layout in "
+            "its full DRC variant and ignores the marker, so transcribing "
+            "it alone would report nothing for "
             "diffusion between 6 and 15 um from a tap outside areaid.ld. Use "
             "klt tap-distance to measure against a bound you supply."
         ),
@@ -148,19 +149,29 @@ LATCHUP_NOTES: tuple[dict[str, Any], ...] = (
             "latchup_run",
         ),
         "description": (
-            "The curated sky130 deck checks no guard-ring construction rule "
-            "and no ESD layout rule. A clean verdict says nothing about "
-            "either, and drawing areaid.sf (81/6), areaid.sl (81/7), "
-            "areaid.sr (81/8) or areaid.ed (81/19) neither checks nor "
-            "establishes guard-ring construction or ESD compliance."
+            "Guard-ring dimensions and the remaining ESD criteria lack published "
+            "checks. A clean verdict with areaid.sf (81/6), areaid.sl (81/7), "
+            "areaid.sr (81/8) or areaid.ed (81/19) establishes neither "
+            "guard-ring construction nor ESD compliance."
         ),
         "reason": (
-            "Blocked on source. The open documentation defines the latch-up "
-            "device classes and the pad-connected markers but gives no ring "
-            "width, contact pitch or clearance, and no rule that applies its "
-            "latch-up and ESD criteria. The outstanding inputs are the "
+            "Guard-ring width, contact pitch and clearance are unpublished. "
+            "The open sources do not specify how to apply NPNWLU, XNWESD "
+            "or XNWPTS. The outstanding inputs for these checks are the "
             "latch-up and ESD sections of the design-rule manual and the "
             "latch-up run the periphery rules refer to."
+        ),
+    },
+    {
+        "topic": "esd_nwell_tap_enclosure",
+        "rules": ("hvntm.7",),
+        "description": (
+            "The curated sky130 deck does not check hvntm.7. W10 defines "
+            "ESD_nwell_tap within areaid.ed as an n+ tap coincident with its n-well, "
+            "with n+ diffusion abutting both along every edge. W11 requires "
+            "at least 0.000 um of hvntm enclosure of that tap inside hvi: "
+            "coincident edges pass, and the rule fails if any part of the "
+            "tap protrudes outside hvntm."
         ),
     },
 )

@@ -56,7 +56,7 @@ def _print_coverage_gaps(coverage: dict) -> None:
         )
     # Issue #8663: the abbreviated list above can elide a whole family of
     # checks, so each deck-declared note states that family in words. A family
-    # the open runsets give no id (issue #10385) is named by its note alone.
+    # without a published id (issue #10385) is named by its note alone.
     for note in coverage.get("unmodeled_notes") or []:
         rules = ", ".join(note["rules"])
         ids = f"rules: {rules}" if rules else "no rule id is published"
