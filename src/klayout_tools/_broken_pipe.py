@@ -1,0 +1,57 @@
+"""Point a standard stream whose reader has gone at the null device.
+
+Whatever reads a ``klt`` process's stderr may close its end of the pipe
+early -- ``klt pex ... 2>&1 | head -1``, a supervisor that stops reading.
+Python ignores ``SIGPIPE``, so a later write raises ``BrokenPipeError``
+instead of ending the process, and the bytes stay buffered: every later
+flush fails too, including the interpreter's own at shutdown, which CPython
+reports as exit ``120``. As the Python docs advise for ``SIGPIPE``, pointing
+the descriptor at the null device lets that remainder flush harmlessly.
+
+The CLI's stderr diagnostics and the PEX measure forwarder share this remedy.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import TextIO
+
+
+def silence(stream: TextIO) -> None:
+    """Point a stream whose reader has gone at the null device, as the Python
+    docs advise for ``SIGPIPE``, so its buffered remainder flushes harmlessly.
+
+    A stream without a descriptor (a test's capture, an in-memory sink) is
+    left alone: it has no reader to lose."""
+    try:
+        fd = stream.fileno()
+        devnull = os.open(os.devnull, os.O_WRONLY)
+    except (OSError, ValueError):
+        return
+    try:
+        os.dup2(devnull, fd)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+    finally:
+        os.close(devnull)
+
+
+@contextmanager
+def ignore_closed_stderr() -> Iterator[None]:
+    """Guard a stderr write or flush at the point where it can safely be dropped."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno != errno.EPIPE or sys.stderr is None:
+            raise
+        silence(sys.stderr)
+
+
+def print_diagnostic(message: str) -> None:
+    with ignore_closed_stderr():
+        print(message, file=sys.stderr, flush=True)
