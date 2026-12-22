@@ -1340,6 +1340,22 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Deck-list unit content hashes (issue #10397).** Each unit result in a
+`klt sim` deck report carries five additive fields in `schema_version: 4`.
+`output_sha256` maps every declared unit-relative output path to its raw-byte
+SHA-256 or `null` for missing or unrecorded content. `stdout_sha256` and
+`stderr_sha256` identify the captured stream bytes. `input_sha256` and
+`include_sha256` map staged names to the declared input and include digests
+from the completion key. A known empty map is `{}`.
+
+Resume and recovery report the runner's recorded evidence. An older version
+1 completion record supplies the output and closure digests and leaves the
+stream digests `null`. For a unit without completion evidence or a collected
+report from an older runner, both stream digests and closure maps are `null`,
+and each declared output maps to `null`. This includes partial streams
+recovered after interruption. See [deck-list response](cli/sim.md#response)
+for the field definitions.
+
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
 corner report does:
@@ -3708,6 +3724,9 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+The same holds for a diagnostic line that follows a report: `klt version
+--require` still emits its report and exits `3` for a missing command, and
+`klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 

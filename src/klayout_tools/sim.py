@@ -167,6 +167,7 @@ from . import remote_fleet as remote_fleet
 from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
 from . import sim_analysis_overrides as _sao
+from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
@@ -3377,7 +3378,11 @@ def _run_sim_corners(
     failed = graded["failed"]
     errored = graded["errored"]
     inconclusive = graded["inconclusive"]
-    status = graded["status"]
+    status = (
+        "error"
+        if corner_recovery.recovered_timeout(remote_environment)
+        else graded["status"]
+    )
 
     engine_build = _engine_build_with_comparison(
         ngspice_binary,
@@ -4437,21 +4442,9 @@ def _run_local(
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
 
-    The per-sweep values are bound **once** here, into ``run_corner(point)``
-    -- the single keyword forwarding into :func:`_run_corner_with_retry`, so
-    adding a simulator option is one forwarding change for both local
-    modes. ``parallel=False`` (the default) runs each corner sequentially
-    on the calling thread via :func:`_run_local_corners_sequentially`;
-    ``parallel=True`` (forwarded by :func:`_run_local_parallel`) fans them
-    across a bounded local pool via :func:`_run_local_corners_pooled`.
-
-    This is the unit a backend implements: given the expanded corner list
-    plus the resolved netlist/model paths and run options, return
-    ``(per_corner_reports, engine_version, remote_environment)``. A calibration
-    probe can cancel the sweep before scheduling. In that case each pending
-    corner receives the probe diagnostic in input order. Otherwise the scheduler
-    tracks the engine version from the last corner that reports one. ``request``
-    is read only for ``options.mem_per_worker_mb`` (issue #8357).
+    Both schedulers call the same runner with the resolved options. A batch
+    worker publishes each graded result after its convergence retries finish.
+    A calibration probe may cancel the sweep before scheduling.
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     if probe_abort is not None:
@@ -4471,8 +4464,10 @@ def _run_local(
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
 
+    identity = os.environ.get(corner_recovery.IDENTITY_ENV)
+
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
-        return _run_corner_with_retry(
+        result, version = _run_corner_with_retry(
             point=point,
             measure_peak_rss=measure_peak_rss,
             memory_kill_context=memory_kill_context,
@@ -4503,6 +4498,11 @@ def _run_local(
             threads_per_worker=threads_per_worker,
             pdk_root=pdk_root,
         )
+        if identity:
+            corner_recovery.publish(
+                identity, point, result, version, artifacts_dir, workers
+            )
+        return result, version
 
     schedule = (
         _run_local_corners_pooled if parallel else _run_local_corners_sequentially
