@@ -29,8 +29,6 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..drc_check_kinds import _NON_DISTANCE_CHECKS
-
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .rules import DrcRule
 
@@ -401,6 +399,22 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
     return {"schema_version": 1, "decks": decks}
 
 
+#: Rules with a kind-specific limit instead of a distance in ``threshold_dbu``.
+#: Their catalog entries expose ``value_um: null`` and the relevant ``limits``.
+_NON_DISTANCE_CHECKS = frozenset(
+    {
+        "area",
+        "density",
+        "antenna",
+        "ongrid",
+        "angle",
+        "edge_orientation",
+        "comp_coverage",
+        "tap_distance",
+    }
+)
+
+
 def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
     """The *numbers* a built-in DRC deck enforces, as structured data --
     without running a check against any layout (issue #2308).
@@ -447,16 +461,10 @@ def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
       reads (``"poly.drawing"``; ``"<layer>/<datatype>"`` when the deck
       publishes no name for the pair), and its DRM scope (``None`` when
       unscoped).
-    - ``value_um`` / ``value_dbu`` -- the rule's distance threshold in
-      micrometres and in the deck's nominal dbu. Both are ``None`` for the
-      check kinds that do not use ``threshold_dbu`` (``area``, ``density``,
-      ``antenna``) rather than reporting the unused ``0`` those rules author
-      as a placeholder.
-    - ``limits`` -- the kind-specific numerics for exactly those kinds
-      (``area_min_um2``/``area_max_um2``, ``density_window_um``/
-      ``density_min``/``density_max``, ``antenna_ratio_max``). Always
-      present; empty (``{}``) for a plain distance check, whose number is
-      ``value_um``.
+    - ``value_um`` / ``value_dbu`` -- the distance threshold in micrometres
+      and nominal dbu, both ``None`` for non-distance checks.
+    - ``limits`` -- kind-specific values such as ``orientation_step_deg``
+      for ``edge_orientation``. A plain distance check reports ``{}``.
     - ``provenance`` -- the rule's structured upstream citation
       (:class:`~klayout_tools.decks.rules.RuleProvenance` as a dict), or
       ``None`` when the rule carries no structured provenance yet (its
