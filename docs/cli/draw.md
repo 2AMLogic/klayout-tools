@@ -52,7 +52,11 @@ in CI.
 
 - `dbu_um` (number, optional, default `0.001`) — the database unit in microns.
   Every coordinate below is given in microns and converted to integer database
-  units by rounding to the nearest `dbu_um`.
+  units by rounding to the nearest `dbu_um`. For OASIS output (a `.oas` or
+  `.oas.gz` name) an explicit `dbu_um` must be at most `1000000` (one metre):
+  KLayout's OASIS reader rejects a stream whose resolution — `1 / dbu_um`
+  database units per micron — is below `1e-6`, so such a request fails before
+  anything is written.
 - `shapes` (array, **required, non-empty**) — an empty or missing `shapes` is an
   error; `klt draw` will not write an empty layout. Exception: with `base_gds`
   set, `shapes` may be empty if `erase_um` is non-empty (see
@@ -279,7 +283,7 @@ this one.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | The stream was written; the success payload is on stdout. |
-| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
+| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a `dbu_um` above what OASIS output can resolve, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
 | `2`  | Usage error (bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
