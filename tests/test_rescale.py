@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gzip
 import math
 
 import klayout.db as kdb
@@ -119,6 +120,12 @@ def test_every_stored_value_is_divided_and_the_micron_geometry_unchanged(
     after = read(out_path)
     assert integer_values(after) == _halved(integer_values(before))
     assert boxes_um(after) == _approx_boxes(source)
+    for top in before.top_cells():
+        before_region = kdb.Region(top.begin_shapes_rec(before.layer(*METAL)))
+        after_region = kdb.Region(
+            after.cell(top.name).begin_shapes_rec(after.layer(*METAL))
+        ).transformed(kdb.ICplxTrans(report["factor"]))
+        assert (before_region ^ after_region).is_empty(), top.name
     assert sorted(cell.name for cell in after.top_cells()) == sorted(
         cell.name for cell in before.top_cells()
     )
@@ -143,21 +150,24 @@ def test_cells_under_a_second_top_cell_are_rescaled_like_the_first(tmp_path):
     assert _drawn(out_path, "TOP2")[0] == [(4, 4, 40, 60)]
 
 
-def test_a_path_is_measured_by_its_stored_values_not_its_outline(tmp_path):
-    """A path 10 dbu wide on even points divides exactly -- width 5, points
-    halved -- although the vertices of its outline sit 5 dbu off those
-    points. Only the stored values are the stream's to divide."""
-    source, out_path = tmp_path / "source.gds", tmp_path / "out.gds"
+@pytest.mark.parametrize("factor", [2, 3, 4, 5])
+@pytest.mark.parametrize("extension", [".gds", ".oas"])
+def test_a_path_with_an_odd_target_width_is_refused(tmp_path, factor, extension):
+    """The stored width divides, but the wire's edges would round."""
+    source, out_path = tmp_path / "source.gds", tmp_path / f"out{extension}"
     layout = kdb.Layout()
     layout.dbu = SOURCE_DBU
     layout.create_cell("TOP").shapes(layout.layer(*METAL)).insert(
-        kdb.Path([kdb.Point(200, 300), kdb.Point(400, 300)], 10)
+        kdb.Path([kdb.Point(0, 0), kdb.Point(100 * factor, 0)], 3 * factor)
     )
     write_layout(layout, str(source), RuntimeError)
 
-    run_rescale(str(source), str(out_path), target_dbu=TARGET_DBU)
+    with pytest.raises(
+        RescaleError, match="a shape vertex on layer 68/20 in cell 'TOP'"
+    ):
+        run_rescale(str(source), str(out_path), target_dbu=factor * SOURCE_DBU)
 
-    assert _drawn(out_path, "TOP")[1] == [(5, [(100, 150), (200, 150)], 0, 0)]
+    assert not out_path.exists()
 
 
 @pytest.mark.parametrize("displacement", [(10, 20), (11, 21)], ids=["even", "odd"])
@@ -210,7 +220,7 @@ def test_a_larger_whole_factor_divides_every_value_by_it(tmp_path):
     top = layout.create_cell("TOP")
     metal = layout.layer(*METAL)
     top.shapes(metal).insert(kdb.Box(0, 0, 16, 8))
-    top.shapes(metal).insert(kdb.Path([kdb.Point(40, 40), kdb.Point(80, 40)], 4, 8, 12))
+    top.shapes(metal).insert(kdb.Path([kdb.Point(40, 40), kdb.Point(80, 40)], 8, 8, 12))
     write_layout(layout, str(source), RuntimeError)
 
     report = run_rescale(str(source), str(out_path), target_dbu=0.002)
@@ -224,7 +234,7 @@ def test_a_larger_whole_factor_divides_every_value_by_it(tmp_path):
     assert out.dbu == 0.002
     assert _drawn(out_path, "TOP") == (
         [(0, 0, 4, 2)],
-        [(1, [(10, 10), (20, 10)], 2, 3)],
+        [(2, [(10, 10), (20, 10)], 2, 3)],
     )
 
 
@@ -358,6 +368,55 @@ def test_an_output_equal_to_the_input_is_refused(tmp_path):
 
     with pytest.raises(RescaleError, match="--output must differ from the input"):
         run_rescale(str(source), str(source), target_dbu=TARGET_DBU)
+
+
+def test_a_hard_link_to_the_input_is_refused(tmp_path):
+    source, out_path = tmp_path / "source.gds", tmp_path / "linked.gds"
+    build_fixture(source)
+    out_path.hardlink_to(source)
+    original = source.read_bytes()
+
+    with pytest.raises(RescaleError, match="--output must differ from the input"):
+        run_rescale(str(source), str(out_path), target_dbu=TARGET_DBU)
+
+    assert out_path.samefile(source)
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_a_writer_failure_leaves_the_output_path_untouched(tmp_path, existing_output):
+    source, out_path = tmp_path / "source.gds", tmp_path / "out.oas"
+    layout = kdb.Layout()
+    layout.dbu = SOURCE_DBU
+    layout.create_cell("TOP").shapes(layout.layer(*METAL)).insert(
+        kdb.Path([kdb.Point(0, 0), kdb.Point(100, 0)], 3)
+    )
+    write_layout(layout, str(source), RuntimeError)
+    if existing_output:
+        out_path.write_bytes(b"earlier output")
+    original_entries = set(tmp_path.iterdir())
+
+    # Factor 1 keeps the original path width, which the OASIS writer rejects.
+    with pytest.raises(RescaleError, match="Paths with odd width"):
+        run_rescale(str(source), str(out_path), target_dbu=SOURCE_DBU)
+
+    assert set(tmp_path.iterdir()) == original_entries
+    if existing_output:
+        assert out_path.read_bytes() == b"earlier output"
+
+
+def test_a_compressed_output_through_a_symlink_uses_the_requested_format(tmp_path):
+    source, target = tmp_path / "source.gds", tmp_path / "destination"
+    out_path = tmp_path / "out.oas.gz"
+    build_fixture(source)
+    target.write_bytes(b"earlier output")
+    out_path.symlink_to(target.name)
+
+    run_rescale(str(source), str(out_path), target_dbu=TARGET_DBU)
+
+    assert out_path.is_symlink()
+    assert gzip.decompress(target.read_bytes()).startswith(b"%SEMI-OASIS")
+    assert read(out_path).dbu == TARGET_DBU
 
 
 @pytest.mark.parametrize(

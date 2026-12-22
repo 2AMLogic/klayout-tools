@@ -18,12 +18,10 @@ or by editing GDS records by hand.
 What it does: every stored database value -- each coordinate, a path's width
 and extensions, a text's anchor and size, an instance's displacement and
 array vectors -- is divided by one whole ``factor``, the target unit over the
-stream's own, and the unit itself is rewritten. When every value divides
-evenly the micrometre geometry is unchanged and the output is byte-for-byte
-the same layout written natively at the target unit. A target that is finer
-than the stream's unit or not a whole multiple of it, and any single value
-the division would round, are refused: exit without an output file, rather
-than a silently lossy stream. The measurement and the rescale are
+stream's own, and the unit itself is rewritten. Stored values and cell-local
+shape outlines must both fit the target grid. A finer or nonmultiple target
+and any off-grid coordinate are refused before writing. Grid checks and
+unit conversion use
 :func:`klayout_tools.gen_compose_dbu.rescale_stream`, the whole-stream form
 of what ``klt gen-compose`` takes per block.
 
@@ -41,6 +39,7 @@ API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 from __future__ import annotations
 
 import os
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ._jsonnum import is_finite_number
@@ -68,9 +67,8 @@ def run_rescale(
     unit divides a whole number of times: the ``factor`` every stored value is
     divided by. A finer target, or one that is not a whole multiple, raises
     :class:`RescaleError`; so does a stream carrying any value the factor does
-    not divide -- an odd vertex, path point, path width or extension, text
-    anchor or size, instance displacement or array vector, in **any** cell of
-    the stream. Every check runs before anything is written. A target equal
+    not divide, including an off-grid outline vertex even if its path's
+    stored width divides. Every cell is checked before writing. A target equal
     to the stream's own unit is ``factor`` ``1``: the stream is copied as it
     is, its unit written back exactly as given.
 
@@ -91,14 +89,24 @@ def run_rescale(
 
     Raises :class:`RescaleError` for a missing/unreadable input layout, a bad
     ``target_dbu``, an ``output_path`` that is ``layout_path``, a lossy
-    request, or a write failure. Nothing is written except on success.
+    request, or a write failure. The output path is updated atomically after
+    a successful write.
     """
     if not is_finite_number(target_dbu) or target_dbu <= 0:
         raise RescaleError(
             "target_dbu must be a positive finite number of micrometres, "
             f"got {target_dbu!r}"
         )
-    if os.path.realpath(output_path) == os.path.realpath(layout_path):
+    destination = (
+        os.path.realpath(output_path) if os.path.islink(output_path) else output_path
+    )
+    try:
+        same_file = os.path.samefile(layout_path, destination)
+    except (FileNotFoundError, NotADirectoryError):
+        same_file = os.path.realpath(destination) == os.path.realpath(layout_path)
+    except OSError as exc:
+        raise RescaleError(f"could not compare input and output paths: {exc}") from exc
+    if same_file:
         raise RescaleError(
             "--output must differ from the input: klt rescale writes a copy, "
             "it never edits a stream in place"
@@ -112,7 +120,17 @@ def run_rescale(
         raise RescaleError(f"'{layout_path}' {exc}") from exc
 
     cell_count = layout.cells()
-    write_layout(layout, output_path, RescaleError)
+    try:
+        with TemporaryDirectory(
+            dir=os.path.dirname(destination) or ".", prefix=".klt-rescale-"
+        ) as staging_dir:
+            # The requested name selects both the stream format and compression.
+            staged_path = os.path.join(staging_dir, os.path.basename(output_path))
+            write_layout(layout, staged_path, RescaleError)
+            os.replace(staged_path, destination)
+    except (OSError, RescaleError) as exc:
+        detail = exc.__cause__ or exc
+        raise RescaleError(f"could not write output '{output_path}': {detail}") from exc
 
     return {
         "schema_version": 1,

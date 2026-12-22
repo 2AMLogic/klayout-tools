@@ -18,9 +18,8 @@ lossless, so no measurement is taken there.
 
 :func:`rescale_stream` is the whole-stream form, for a stream that already
 exists rather than a block being composed: ``klt rescale`` (issue #10340)
-runs the same path, text and instance measurement and the same coarsening
-over every cell of the layout, takes only that direction, and reads box and
-polygon vertices off the stored shapes (:func:`_vertex_offender`).
+runs the same stored-value and outline checks before coarsening every cell
+of the layout.
 """
 
 from __future__ import annotations
@@ -298,43 +297,6 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
     return ratio
 
 
-def _vertex_offender(
-    layout: Any, cells: list[Any], ratio: int
-) -> tuple[str, str] | None:
-    """Describe the first box corner or polygon vertex -- hull or hole --
-    in any of ``cells``' *own* shapes that the division by ``ratio`` would
-    round, or ``None`` when every one divides.
-
-    The stored points are read straight off each shape rather than through
-    :func:`_shape_vertex_offender`'s ``kdb.Region`` view. That view turns a
-    path into its outline, whose vertices sit half a width off the path's own
-    points, so a path whose points and width both divide exactly by
-    ``ratio`` can put an outline vertex off the grid: a false refusal where
-    a path is exactly its points, width and extensions, which
-    :func:`_path_off_grid` measures. A path is skipped here for that reason,
-    and a text because it has no outline; both are
-    :func:`_stored_shape_offender`'s to measure.
-    """
-    for cell in cells:
-        for layer_index in layout.layer_indexes():
-            info = layout.get_info(layer_index)
-            layer_name = f"layer {info.layer}/{info.datatype}"
-            for shape in cell.shapes(layer_index).each():
-                if not (shape.is_box() or shape.is_polygon()):
-                    continue
-                polygon = shape.polygon
-                points = list(polygon.each_point_hull())
-                for hole in range(polygon.holes()):
-                    points += list(polygon.each_point_hole(hole))
-                for point in points:
-                    if point.x % ratio or point.y % ratio:
-                        return (
-                            f"a shape vertex on {layer_name} in cell '{cell.name}'",
-                            f"coordinate ({point.x}, {point.y})",
-                        )
-    return None
-
-
 def rescale_stream(layout: Any, target_dbu: float) -> int:
     """Rescale **every** cell of ``layout`` onto the coarser ``target_dbu``
     exactly, in place, and return the integer ``factor`` the stored values
@@ -360,13 +322,11 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
     Every stored database value is then divided by ``factor`` through
     ``kdb.Layout.transform`` -- coordinates, path widths and extensions,
     text sizes, instance displacements and array vectors -- which rounds to
-    nearest. So the stored values are measured first over every cell:
-    :func:`_stored_shape_offender` (path and text fields),
-    :func:`_vertex_offender` (box and polygon points) and
-    :func:`_instance_vector_offender`. The first value the division would
-    round raises :class:`DbuReconcileError` naming it, and nothing is touched
-    before every check passes: when every value divides evenly the result is
-    byte-for-byte the same layout written natively at ``target_dbu``.
+    nearest. The checks measure stored path and text fields, instance
+    displacements and array vectors, and each cell's shape outlines. The
+    outline check catches edges that would round even when a path's stored
+    width divides evenly. The first off-grid value raises
+    :class:`DbuReconcileError` before the layout is modified.
     """
     source_dbu = layout.dbu
     if dbu_matches(source_dbu, target_dbu):
@@ -390,7 +350,7 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
     cells = [layout.cell(index) for index in range(layout.cells())]
     for check in (
         _stored_shape_offender,
-        _vertex_offender,
+        _shape_vertex_offender,
         _instance_vector_offender,
     ):
         offender = check(layout, cells, factor)

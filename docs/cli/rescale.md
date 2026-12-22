@@ -1,7 +1,7 @@
 # `klt rescale`
 
 Write a copy of a GDSII or OASIS layout stream with its database unit
-rewritten to a coarser one, exactly, and nothing else changed.
+rewritten to a coarser whole multiple while preserving its hierarchy.
 
 ```
 klt rescale <file> --dbu <um> -o <output> [--format text|json]
@@ -27,14 +27,15 @@ klt cells composed.gds                        # dbu_um: 0.001
   `0.001`. It must be a whole-number multiple of the stream's own unit —
   coarser than it, or equal to it.
 - `-o`/`--output` — **required.** Output path for the copy. It must differ
-  from `<file>`: this verb writes a copy and never edits a stream in place.
+  from `<file>`. The command also refuses a hard link, a symbolic link, or
+  a differently capitalized name that resolves to the input file.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## What is divided
 
 Every value the stream stores in database units is divided by one whole
 `factor`, the target unit over the stream's own, and the unit itself is
-rewritten. In micrometres nothing moves: a vertex at `100` units of
+rewritten. A vertex at `100` units of
 `0.0005` µm is the same `0.05` µm as `50` units of `0.001` µm.
 
 The stored values are, in **every cell of the stream** — under the first
@@ -53,18 +54,17 @@ stay as the input has them.
 
 ## What is refused
 
-A rescale that would round anything is refused: exit `1`, no output file,
-and a message naming the cell, the layer (or the text or instance) and the
-one offending value.
+A rescale that would round a checked value exits `1` with a message naming
+the cell, the layer (or the text or instance) and the offending value.
 
 ```bash
 $ klt rescale odd.gds --dbu 0.001 -o odd_1nm.gds
 klt rescale: 'odd.gds' cannot be rescaled onto dbu=0.001: a path on layer 68/20 in cell 'TOP' carries path width 11 dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written
 ```
 
-Every cell is measured before anything is written, so a refusal leaves no
-partial output, and an output path that already holds a file from an
-earlier run is left untouched.
+The command checks every cell before writing. It stages the stream in the
+destination directory and replaces the output only after the writer
+succeeds. A failed request leaves any existing output intact.
 
 A target that is not a whole multiple of the stream's own unit is refused
 the same way. That includes a **finer** target (`--dbu 0.00025` on a
@@ -73,22 +73,19 @@ asks for one here, so it is reported as the mistake it is rather than
 quietly writing a finer stream. A target **equal** to the stream's own unit
 is `factor` `1`: the stream is copied and its unit written back as given.
 
-A path is measured by its stored points, width and extensions, not by its
-outline. The outline KLayout derives from a path sits half a width off its
-points, so a path whose rescaled width is odd has an outline half a unit
-off the target grid even though every stored value divided exactly. The
-copy is then exactly the same path drawn natively at the target unit —
-which is the guarantee this verb makes. `klt gen-compose` measures a block
-through the `ongrid` primitive the DRC engine uses, which sees a path as
-that outline, so it refuses such a path where this verb rescales it (see
-[`klt gen-compose`](gen-compose.md), "Reconciling mismatched `dbu`s").
+The command checks each path's stored points, width and extensions, plus
+its outline using the same grid check as [`klt gen-compose`](gen-compose.md).
+A straight wire's edges sit half the width from its centreline. If the path
+would have an odd width in target units, the edges fall between grid lines
+and KLayout would round them when forming polygons for DRC or LVS.
 
-## What is guaranteed
+## Geometry after flattening
 
-When every stored value divides evenly the output is **byte-for-byte the
-same layout written natively at the target unit** by klt's writer — not a
-patch of the input's records, but the stream `klt` would have written had
-the layout been drawn at that unit from the start.
+The checks apply to each cell's own shapes. Fractional instance magnification
+and angles other than multiples of 90° can place vertices between grid lines
+after placement, so flattening those instances can round differently at the
+two units. KLayout's polygon approximations for round-ended and angled paths
+can also depend on the unit.
 
 ## Determinism
 
@@ -170,7 +167,7 @@ exit codes).
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
 | `0`  | Ran successfully — the rescaled copy was written.                                                      |
-| `1`  | Failed to run — bad layout file, a `--dbu` that is not a positive number, a target that is not a whole multiple of the stream's own unit, a stored value the factor does not divide, an `--output` that is the input, or an unwritable output path. |
+| `1`  | Invalid layout, invalid target unit, off-grid geometry or stored value, output path that aliases the input, or write failure. |
 | `2`  | Usage error (missing `--dbu` or `-o`, bad `--format` value) — from argparse.                          |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -205,7 +202,7 @@ The text after `klt rescale: ` on stderr, by cause:
 | `--dbu` not a positive number | `--dbu must be a positive number of micrometres, e.g. 0.001 (got 'abc')` |
 | Target not a whole multiple of the source unit | `'in.gds' has dbu=0.0005, which the target dbu=0.00075 is not an exact integer multiple of -- a stream can only be rescaled onto a whole multiple of its own dbu, so the request is refused and no output is written` |
 | Target finer than the source unit | `'in.gds' has dbu=0.0005, and the target dbu=0.00025 is finer still -- a stream is only rescaled onto a coarser unit, a whole multiple of its own dbu, so the request is refused and no output is written` |
-| A stored value the factor does not divide | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. The middle names what carries the value: `a shape vertex on layer L/D in cell 'C'` (a box corner or polygon vertex), `a path on layer L/D in cell 'C'`, `text 'T' in cell 'C' on layer L/D`, or `instance of cell 'X' in cell 'C''s displacement` / `array a-vector` / `array b-vector`; then `coordinate (x, y)`, `path point (x, y)`, `path width w`, `path begin extension w`, `path end extension w` or `text size w` |
+| An off-grid value or shape vertex | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. A shape vertex can be a box corner, a polygon vertex or a point on a path outline. Other errors name the path parameter, text position or size, instance displacement, or array vector. |
 | `--output` is the input | `--output must differ from the input: klt rescale writes a copy, it never edits a stream in place` |
 | Missing input | `file not found: in.gds` |
 | Unreadable input | `could not read layout 'in.gds': ...` |

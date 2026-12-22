@@ -4576,12 +4576,11 @@ existing command's JSON changes — and follows the rules above:
   `target_dbu_um / source_dbu_um` every stored value was divided by — `1`
   when the target equals the source unit. `cell_count` counts every cell of
   the output stream, which the copy preserves.
-- A rescale that would round any stored value — a vertex, path point, path
-  width or extension, text anchor or size, instance displacement or array
-  vector, in any cell — is an error, not a lossy success: exit `1`, empty
-  stdout, no output file. So is a target that is not a whole multiple of
-  the stream's own unit, a finer one included. Neither carries an
-  `error.code`.
+- An off-grid cell-local outline vertex or stored value (including path
+  parameters, text anchors and sizes, and instance and array vectors)
+  causes exit `1`. A target that is outside the supported whole multiples
+  of the source unit also causes exit `1`. On error stdout is empty, any
+  existing output file is preserved, and the envelope has no `error.code`.
 - As with every verb, KLayout's reader warnings for the stream go to stderr
   (issue #9530), so stdout is one JSON document whatever the stream.
 

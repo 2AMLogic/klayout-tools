@@ -1,11 +1,8 @@
-Write a copy of a GDSII or OASIS layout with its database unit rewritten from
-the stream's own to --dbu, and nothing else changed -- hierarchy, cell names
-and micrometre geometry preserved -- so a stream drawn at one unit can meet a
-deck that requires another (gf180mcu's runset rejects any unit but 0.001).
-Every stored value is divided by one whole factor, the target unit over the
-stream's own; a target the stream's unit does not divide a whole number of
-times, or any single value the factor does not divide, exits 1 without
-writing. See docs/cli/rescale.md.
+Write a copy of a GDSII or OASIS layout with its database unit rewritten to
+--dbu while preserving the hierarchy and cell names. The target unit must be a
+whole multiple of the source unit. During coarsening, stored values and cell-
+local shape outlines must fit the target grid. The output is updated only
+after a successful write. See docs/cli/rescale.md.
 
 positional arguments:
   file path to a GDSII or OASIS layout file

@@ -2790,9 +2790,8 @@ response's `warnings[]` naming the block, its own original `dbu`, the
 
 For a stream that already exists rather than a block being composed,
 [`klt rescale`](rescale.md) applies the same measurement to every cell of
-the stream and rewrites its unit. It measures a path by its stored points,
-width and extensions rather than by the outline `grid_check` sees, so a
-path whose rescaled width is odd is refused here and rescaled there.
+the stream and rewrites its unit. Both commands check a path's stored
+parameters and its outline when moving to a coarser unit.
 
 A `dbu` mismatch that is **not** an exact integer ratio still raises
 `GenComposeError` — that is a genuine composition mistake (e.g. two blocks
