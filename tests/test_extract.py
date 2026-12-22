@@ -4531,40 +4531,43 @@ def test_sky130_via_on_bottom_plate_outside_top_plate_stays_connected(tmp_path):
     assert bot_net["name"] in device["nets"].values()
 
 
-def _make_gf180mcu_mim_square_layout(side_um: float) -> kdb.Layout:
-    """A `side_um`x`side_um` `FuseTop`-over-`Metal4` MiM cap, marked with
+def _make_gf180mcu_mim_rect_layout(width_um: float, height_um: float) -> kdb.Layout:
+    """A `width_um`x`height_um` `FuseTop`-over-`Metal4` MiM cap, marked with
     `CAP_MK`/`MIM_L_MK` and drawn well clear of `Metal4`'s own edges so the
     "virtual bottom plate" derivation clips to `FuseTop`'s own footprint --
-    the parametrised sibling of `_make_gf180mcu_mim_layout`'s fixed 10x10um
-    case, used by `test_gf180mcu_mim_perimeter_correction_matches_pdk_model_card`
-    (issue #512) to exercise several plate sizes against the PDK's own
-    two-term `c_cox`/`c_capsw` law."""
+    the plate-size-parametrised generalisation of `_make_gf180mcu_mim_layout`'s
+    fixed 10x10um case. `_make_gf180mcu_mim_square_layout` is its square case;
+    a test that needs a plate which is *not* square (issue #10526) calls this
+    directly."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
 
     def draw(layer, datatype, box):
         top.shapes(layout.layer(layer, datatype)).insert(box)
 
-    margin = side_um + 20.0
+    margin = max(width_um, height_um) + 20.0
     draw(46, 0, _box_um(-margin, -margin, margin, margin))  # Metal4
-    draw(75, 0, _box_um(0, 0, side_um, side_um))  # FuseTop
+    draw(75, 0, _box_um(0, 0, width_um, height_um))  # FuseTop
     mark_margin = 5.0
-    draw(
-        117,
-        5,
-        _box_um(
-            -mark_margin, -mark_margin, side_um + mark_margin, side_um + mark_margin
-        ),
-    )  # CAP_MK
-    draw(
-        117,
-        10,
-        _box_um(
-            -mark_margin, -mark_margin, side_um + mark_margin, side_um + mark_margin
-        ),
-    )  # MIM_L_MK
+    mark = _box_um(
+        -mark_margin,
+        -mark_margin,
+        width_um + mark_margin,
+        height_um + mark_margin,
+    )
+    draw(117, 5, mark)  # CAP_MK
+    draw(117, 10, mark)  # MIM_L_MK
 
     return layout
+
+
+def _make_gf180mcu_mim_square_layout(side_um: float) -> kdb.Layout:
+    """A `side_um`x`side_um` square plate: `_make_gf180mcu_mim_rect_layout`
+    with `width_um == height_um`, used by
+    `test_gf180mcu_mim_perimeter_correction_matches_pdk_model_card` (issue
+    #512) to exercise several plate sizes against the PDK's own two-term
+    `c_cox`/`c_capsw` law."""
+    return _make_gf180mcu_mim_rect_layout(side_um, side_um)
 
 
 @pytest.mark.parametrize("side_um", [2.7, 5.0, 10.0, 20.0])
@@ -5668,6 +5671,54 @@ def test_pdk_resolved_binds_capacitor_gf180mcu(tmp_path):
     assert "c_length=10U" in card and "c_width=10U" in card
 
 
+@pytest.mark.parametrize("side_um, expected", [(63.3, "63.3U"), (50.005, "50.005U")])
+def test_pdk_bound_capacitor_card_states_a_square_plates_drawn_side(
+    tmp_path, side_um, expected
+):
+    """Issue #10526: a square MiM plate is written with the side that was
+    drawn. The card states the rectangle recovered from the extractor's
+    measured `A`/`P`, and for a square that quadratic's discriminant is zero
+    in exact arithmetic -- so its sign and size were decided by the last-bit
+    rounding the two doubles carry, which moved each recovered side ~1e-6 um
+    off the plate: these two sizes wrote `c_length=63.300001U
+    c_width=63.299999U` and `c_length=50.005001U c_width=50.004999U`. The
+    10um square of the test above never showed it, so that is no guard."""
+    path = _write_gds(_make_gf180mcu_mim_square_layout(side_um), tmp_path / "mim.gds")
+    out = str(tmp_path / "mim.spice")
+    run_extract(
+        path,
+        "gf180mcu",
+        pdk_variant="gf180mcuA",
+        pdk_root=_make_pdk_install(tmp_path, "gf180mcuA"),
+        output=out,
+    )
+    (card,) = _device_cards(out)
+    assert card.split()[4:] == [f"c_length={expected}", f"c_width={expected}"]
+
+
+@pytest.mark.parametrize("width_um, height_um", [(63.3, 63.301), (63.301, 63.3)])
+def test_pdk_bound_capacitor_card_keeps_a_plate_one_dbu_off_square(
+    tmp_path, width_um, height_um
+):
+    """Issue #10526: reading a rounding-noise discriminant as a square must
+    not swallow a plate that really is not one. Sides one database unit
+    (1 nm) apart keep both their values, the longer as `c_length` whichever
+    way round the plate was drawn."""
+    path = _write_gds(
+        _make_gf180mcu_mim_rect_layout(width_um, height_um), tmp_path / "mim.gds"
+    )
+    out = str(tmp_path / "mim.spice")
+    run_extract(
+        path,
+        "gf180mcu",
+        pdk_variant="gf180mcuA",
+        pdk_root=_make_pdk_install(tmp_path, "gf180mcuA"),
+        output=out,
+    )
+    (card,) = _device_cards(out)
+    assert card.split()[4:] == ["c_length=63.301U", "c_width=63.3U"]
+
+
 def test_pdk_resolved_binds_bipolar_sky130(tmp_path):
     """--pdk binds sky130's recognised `pnp` to a real `sky130_fd_pr__pnp_05v5`
     geometry-named variant chosen by measured emitter area (the small synthetic
@@ -5776,6 +5827,29 @@ def test_equivalent_rectangle_um_matches_n_squares_and_solves_geometry():
     # Degenerate inputs.
     assert equivalent_rectangle_um(0.0, 10.0) is None
     assert _n_squares(0.0, 10.0) == 0.0
+
+
+def test_equivalent_rectangle_um_reads_rounding_noise_as_an_exact_square():
+    """Issue #10526: for a square the discriminant is zero in exact
+    arithmetic, but `A` and `P` reach the solver as rounded doubles (the
+    extractor scales exact integer counts by the database unit), and the
+    cancellation leaves a discriminant of either sign a few epsilon from zero,
+    whose square root splits the recovered sides by ~1e-6 um. Both pairs here
+    are the 63.3um square plate's -- the first as the extractor itself
+    reports it, the second with `P` rounded to its decimal value -- and both
+    must read as the one square they are, with `_n_squares` seeing exactly one
+    square; a plate one database unit off square keeps its two distinct sides,
+    and a genuinely negative discriminant still has no rectangle."""
+    for area_um2, perimeter_um in ((4006.89, 253.20000000000002), (4006.89, 253.2)):
+        dims = equivalent_rectangle_um(area_um2, perimeter_um)
+        assert dims is not None and dims[0] == dims[1]
+        assert format_um(dims[0]) == format_um(dims[1]) == "63.3U"
+    assert _n_squares(4006.89, 253.20000000000002) == 1.0
+
+    dims = equivalent_rectangle_um(63.3 * 63.301, 2.0 * (63.3 + 63.301))
+    assert dims is not None and dims[0] > dims[1]
+    assert dims == pytest.approx((63.301, 63.3), rel=1e-9)
+    assert equivalent_rectangle_um(100.0, 20.0) is None
 
 
 # --------------------------------------------------------------------------- #
