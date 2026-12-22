@@ -3698,8 +3698,9 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
-For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
-reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
+If the stdout reader closes before a report is delivered (`klt drc --check
+report.json | head -1`), the command keeps its exit code in the same way:
+the report is undeliverable, and nothing more (issue #10424).
 
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`

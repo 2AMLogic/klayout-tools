@@ -38,6 +38,9 @@ Design notes (additive envelope, not a wrapping one):
   supervisor that stopped reading) is undeliverable, and does not take the
   exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
   which points stderr at the null device, and ``exit_code`` still comes back.
+- A report whose stdout reader has gone (``klt drc --check ... | head -1``)
+  is undeliverable the same way (issue #10424): :func:`emit_success` points
+  stdout at the null device, and the caller's verdict code still comes back.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from .._broken_pipe import ignore_closed_stdout
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout
 
@@ -103,18 +107,23 @@ def emit_success(
     which is responsible for printing whatever human-readable rendering the
     command defines; ``text_renderer`` is not part of the JSON contract. A
     character stdout cannot encode prints as a ``\\uXXXX`` escape rather than
-    aborting the render (:func:`_printable_stdout`).
+    aborting the render (:func:`_printable_stdout`). A stdout whose reader
+    has gone is silenced rather than raised from: the report is
+    undeliverable, and the caller's verdict code stands (issue #10424).
     """
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
     _warn.flush()
-    if format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
-    else:
-        with _printable_stdout():
-            text_renderer(payload)
+    with ignore_closed_stdout():
+        if format == "json":
+            json.dump(payload, sys.stdout, indent=2)
+            print()
+        else:
+            with _printable_stdout():
+                text_renderer(payload)
+        # Block-buffered on a pipe: a reader that left is only heard from here.
+        sys.stdout.flush()
 
 
 @contextlib.contextmanager
