@@ -5,9 +5,13 @@
 //! length and `c(k)` a rational function of the layer bounce factors
 //! `e^{-2 k h}`, so `c(k) -> c_inf` as `k -> inf`. The integral is split
 //! into the closed-form image charges `c_inf / sqrt(rho^2 + L^2)` and a
-//! remainder `Int (c(k) - c_inf) e^{-kL} J0(k rho) dk` that is bounded by
-//! `2 * n_terms * e^{-k Lambda}` with `Lambda = min(L) + 2 h_min` over the
-//! finite layers. The remainder is integrated with 16-point Gauss-Legendre
+//! remainder `Int (c(k) - c_inf) e^{-kL} J0(k rho) dk`. Reflections from the
+//! source's far face in a cross-layer pair have their own paths (additional
+//! length `2u` or `2v`), so the only exponentials in the coefficients are
+//! full-layer bounces. For a fixed stack the remainder integrand decays as
+//! `O(e^{-k Lambda})`, where `Lambda = min(L) + 2 h_min` over the finite
+//! layers. The prefactor depends on the permittivities and the coefficients.
+//! The remainder is integrated with 16-point Gauss-Legendre
 //! on
 //!
 //! - one panel on `[0, k_lo]`, where `k_lo = 1e-4 / (2 h_max)` is far below
@@ -22,7 +26,7 @@
 //!   `e^{-k Lambda}` fall-off is faster than any log panel once source and
 //!   field sit at different heights), and in the oscillatory region no
 //!   longer than a half-period of `J0(k rho)`, out to `k = 30 / Lambda`,
-//!   where the bound above is below round-off against the closed-form parts.
+//!   where the exponential decay factor is below `9e-14`.
 //!
 //! Convergence under refinement of all of these is pinned by
 //! `tests::the_remainder_is_converged_under_quadrature_refinement`.
@@ -46,7 +50,7 @@ pub struct Quadrature {
 }
 
 impl Quadrature {
-    /// `e^{-30} ~ 9e-14`: the truncated tail is below round-off.
+    /// `e^{-30} ~ 9e-14`: the exponential factor at the truncation point.
     pub const DEFAULT: Self = Self {
         log_panel: 2.0,
         decay_panel: 2.0,

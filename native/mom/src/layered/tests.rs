@@ -8,6 +8,8 @@ use super::LayeredGreen;
 use super::LayeredMedium;
 use crate::layered::Layer;
 
+mod cross_layer;
+
 const EPS_SI: f64 = 11.9;
 const EPS_OX: f64 = 3.9;
 const EPS_AIR: f64 = 1.0;
@@ -327,7 +329,7 @@ fn the_kernel_is_reciprocal_across_layers_and_continuous_on_interfaces() {
 
 #[test]
 fn the_remainder_is_converged_under_quadrature_refinement() {
-    // Halving every panel and doubling the truncation depth must not move
+    // Halving every panel and increasing the truncation depth must not move
     // the kernel: what the default quadrature reports is the integral, not
     // an artifact of its grid. A 750 um wafer under a 3.75 um epi and a
     // 2 um oxide is the scale separation the log-spaced grid exists for.

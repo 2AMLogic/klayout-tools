@@ -422,7 +422,8 @@ that names no `conductor` is a **dielectric layer**:
 - `z0_um`/`z1_um` (numbers, required) — the layer's z-extent in micrometres,
   on the same z axis as the conductor entries (z up, the wafer surface
   conventionally at 0). `z1_um > z0_um`.
-- `permittivity` (number, required) — relative permittivity, positive.
+- `permittivity` (number, required) — relative permittivity, finite and
+  positive. Values between 0 and 1 are accepted by the quasi-static model.
 - `conductivity_S_per_m` (number) **or** `resistivity_ohm_cm` (number) — the
   layer's conductivity in siemens per meter, or its resistivity in ohm
   centimetres (`sigma = 100 / rho`: 50 Ω·cm is 2 S/m). State at most one;
@@ -431,7 +432,9 @@ that names no `conductor` is a **dielectric layer**:
   different kinds of entry and neither key is accepted on the other.
 - `ground_plane` (boolean, default `false`) — a perfect-conductor plane at
   the layer's bottom face (`z0_um`). Only the bottom-most layer may carry
-  it; no conductor may lie at or below that plane.
+  it; no conductor may lie at or below that plane. Phase 1 also permits
+  conductors within layers, across interfaces and above the stack; phase 2
+  owns the rules for their placement in the layered solve.
 
 **Boundary conventions.** Layers may be listed in any order; they are sorted
 by `z0_um` and must then tile a contiguous slab — each layer's `z1_um` is the

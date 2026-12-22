@@ -128,7 +128,7 @@ impl LayeredGreen {
 }
 
 /// Up to four spectral terms `c_m(k) e^{-k L_m}` (direct, two single
-/// reflections, one double reflection).
+/// reflections, one double reflection), also for transmission between layers.
 #[derive(Debug, Clone, Copy)]
 struct Terms {
     len: usize,
@@ -150,6 +150,21 @@ impl Terms {
         self.coef[self.len] = coef;
         self.path_um[self.len] = path_um;
         self.len += 1;
+    }
+
+    /// Keep the reflection off the source's far face on its own geometric
+    /// path. Only full-layer bounces then remain in the coefficients.
+    fn push_transmitted(
+        &mut self,
+        coef: Complex64,
+        path_um: f64,
+        reflection: Complex64,
+        source_distance_um: f64,
+    ) {
+        self.push(coef, path_um);
+        if source_distance_um.is_finite() {
+            self.push(coef * reflection, path_um + 2.0 * source_distance_um);
+        }
     }
 }
 
@@ -229,6 +244,11 @@ impl LayeredMedium {
         stack: &DielectricStackRequest,
         background_permittivity: f64,
     ) -> Result<Self, String> {
+        if !(background_permittivity.is_finite() && background_permittivity > 0.0) {
+            return Err(format!(
+                "dielectric stack: background_permittivity must be finite and positive, got {background_permittivity}"
+            ));
+        }
         if stack.layers.is_empty() {
             return Err("dielectric stack needs at least one layer".to_string());
         }
@@ -347,15 +367,6 @@ impl LayeredMedium {
         let m = one - ru[s + 1] * rd[s] * bounce[s];
         let (dbot, dtop) = (self.layers[s].z0_um, self.layers[s].z1_um);
         let (u, v) = (zs - dbot, dtop - zs);
-        let (e_u, e_v) = match k {
-            Some(k) if u.is_finite() => ((-2.0 * k * u).exp(), (-2.0 * k * v).exp()),
-            // The k -> inf limit: e^{-2 k u} vanishes for a source strictly
-            // inside its layer and stays 1 for one exactly on the interface.
-            _ => (
-                if u == 0.0 { 1.0 } else { 0.0 },
-                if v == 0.0 { 1.0 } else { 0.0 },
-            ),
-        };
         let mut terms = Terms::new();
         if i == s {
             terms.push(p / m, (z - zs).abs());
@@ -372,24 +383,24 @@ impl LayeredMedium {
                 );
             }
         } else if i > s {
-            let mut amp = p * (one + rd[s] * e_u) / m;
+            let mut amp = p / m;
             for a in s + 1..=i {
                 amp = amp * (one + gamma[a]) / (one + gamma[a] * ru[a + 1] * bounce[a]);
             }
-            terms.push(amp, z - zs);
+            terms.push_transmitted(amp, z - zs, rd[s], u);
             if self.layers[i].thickness_um().is_finite() {
                 let d = self.layers[i].z1_um;
-                terms.push(amp * ru[i + 1], (d - zs) + (d - z));
+                terms.push_transmitted(amp * ru[i + 1], (d - zs) + (d - z), rd[s], u);
             }
         } else {
-            let mut amp = p * (one + ru[s + 1] * e_v) / m;
+            let mut amp = p / m;
             for a in (i + 1..=s).rev() {
                 amp = amp * (one - gamma[a]) / (one - gamma[a] * rd[a - 1] * bounce[a - 1]);
             }
-            terms.push(amp, zs - z);
+            terms.push_transmitted(amp, zs - z, ru[s + 1], v);
             if self.layers[i].thickness_um().is_finite() {
                 let d = self.layers[i].z0_um;
-                terms.push(amp * rd[i], (zs - d) + (z - d));
+                terms.push_transmitted(amp * rd[i], (zs - d) + (z - d), ru[s + 1], v);
             }
         }
         terms

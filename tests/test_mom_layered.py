@@ -275,9 +275,9 @@ def test_the_native_boundary_validates_the_stack_itself():
     }
     base = {"background_permittivity": 1.0, "conductors": [conductor]}
 
-    def solve(layers):
+    def solve(layers, **overrides):
         return native.solve_mom_json(
-            json.dumps({**base, "dielectric_stack": {"layers": layers}})
+            json.dumps({**base, **overrides, "dielectric_stack": {"layers": layers}})
         )
 
     with pytest.raises(ValueError, match="ground_plane belongs on the bottom layer"):
@@ -298,6 +298,16 @@ def test_the_native_boundary_validates_the_stack_itself():
         solve([])
     with pytest.raises(ValueError, match="finite and positive"):
         solve([{"z0_um": 0, "z1_um": 1, "permittivity": -3.9}])
+    with pytest.raises(ValueError, match="unknown field.*conductivity_S_per_m"):
+        solve(
+            [{"z0_um": 0, "z1_um": 1, "permittivity": 3.9, "conductivity_S_per_m": 1}]
+        )
+    with pytest.raises(
+        ValueError, match="background_permittivity must be finite and positive"
+    ):
+        solve(
+            [{"z0_um": 0, "z1_um": 1, "permittivity": 3.9}], background_permittivity=0
+        )
     # A valid stack passes the boundary (and warns that it is not solved).
     response = json.loads(solve([{"z0_um": 0, "z1_um": 1, "permittivity": 3.9}]))
     assert any("dielectric_stack" in w for w in response["warnings"])

@@ -863,12 +863,21 @@ images for electrostatic field computation in multilayered media", *IEEE
 Trans. MTT* **39**(7), 1991, start from. Where they fit the Sommerfeld tail
 to images, this kernel integrates it: each term `c(k) e^{−kL}` is split into
 its closed-form image `c(∞)/√(ρ² + L²)` and a remainder `∫ (c(k) − c(∞))
-e^{−kL} J₀(kρ) dk`, bounded by `2 n e^{−kΛ}` with `Λ = min L + 2 h_min`. The
-remainder is 16-point Gauss–Legendre on one flat panel, log-spaced panels
+e^{−kL} J₀(kρ) dk`. For cross-layer transmission, reflections from the
+source layer's far face are separate terms with path lengths `L + 2u`
+(upward, `u` the distance to the bottom face) or `L + 2v` (downward, `v`
+the distance to the top face). Their high-wavenumber limits contribute
+closed-form images even when the source lies very close to that face.
+Only full-layer bounces `e^{−2kh}` remain in the coefficients. For a fixed
+stack, the remainder integrand therefore decays as `O(e^{−kΛ})`, with
+`Λ = min L + 2 h_min` and a prefactor depending on the material
+contrasts and spectral coefficients. The remainder is 16-point Gauss–Legendre
+on one flat panel, log-spaced panels
 (width 2 in `ln k`) below the decay scale `1/Λ` — a 750 µm wafer's spectral
 transition at `k ≈ 7e−4 µm⁻¹` is what a uniform grid steps over — then
 panels no longer than two decay lengths and a half-period of `J₀(kρ)`, out
-to `k = 30/Λ` (tail below `9e−14`). `J₀` is its power series below 16 and
+to `k = 30/Λ` (exponential factor below `9e−14` at truncation). `J₀` is its
+power series below 16 and
 the Hankel asymptotic series beyond, both to round-off. **Phasor
 convention:** `1/ε̃ = (ε_r + j σ/ωε₀)/|ε̃|²` has a positive imaginary part,
 so the potential of a positive charge does too; the Maxwell capacitance, its
@@ -882,9 +891,9 @@ dissipative sign.
 | Homogeneous limit, kernel | identical lossless layers (ε_r = 3.9), no ground plane | `images = remainder = 0` exactly; `direct = 1/(ε_r r)` to the last bit | exact |
 | Homogeneous limit, same mesh | two 10 × 10 µm plates 1 µm apart, 0.5 µm panels — the fixture and tolerance of `iterative_solve_matches_direct_lu_solve_through_the_public_api` | potential matrix **bitwise identical** to the production fill; worst capacitance-entry movement `0.0` | `rel 1e-8` |
 | Grounded homogeneous limit, kernel | ground plane under ε_r = 3.9, as one layer and as three identical layers, 8 points | worst `2.1e-12` vs `(1/r − 1/r′)/ε_r` | `1e-11` |
-| Grounded, same mesh | the same two plates at 1.0 µm (one layer) and 2.5 µm (ground seen through a layer bounce) panels | worst entry movement vs the closed-form image-charge fill: `2.4e-14` and `4.1e-15` | `1e-9` |
+| Grounded, same mesh | the same two plates at 1.0 µm (one layer) and 2.5 µm (ground seen through a layer bounce) panels | worst entry movement vs the closed-form image-charge fill: `2.4e-14` and `1.3e-15` | `1e-9` |
 | Single interface | Si under oxide, source in the oxide, 4 lossless and 3 lossy (σ = 2 S/m, 1 GHz) points | `< 1e-13` vs `(1/r + K/r_image)/ε̃` with `K = (ε̃₊ − ε̃₋)/(ε̃₊ + ε̃₋)` | `1e-13` |
-| Reciprocity | a ground plane under Si (5 µm), oxide (1 µm) and air: four cross-layer pairs, and a point on an interface seen from both sides | `< 1e-9` | `1e-9` |
+| Reciprocity | a ground plane under Si (5 µm), oxide (1 µm) and air: four specified cross-layer pairs, and a point on an interface seen from both sides | `< 1e-9` | `1e-9` |
 | Quadrature refinement | 9 points incl. a 750 µm wafer under a 3.75 µm epi and a 2 µm oxide, and source/field at different heights | `< 1e-9` between the default grid and one with every panel halved, depth 32, tail `1e-6` | `1e-9` |
 
 The homogeneous-limit comparison uses the production solver as the
@@ -904,7 +913,21 @@ silicon half-space (11.9) and air: each geometric term of the slab's image
 series is one physical bounce path (`r = −γ₁γ₂ = −0.30`, so 40 terms are
 exact to `1e-21`). Source at the slab's bottom face, middle and top face;
 field in the slab, the substrate and the air; `ρ` from 0 to 30 µm — 29
-points. Worst relative error **`2.6e-10`** (tolerance `1e-8`).
+points. Worst relative error **`8.1e-14`** (tolerance `1e-8`).
+
+**Near a source layer's far face.** Two analytic transmitted-field image
+series check the cases in which a partial-layer bounce determines the
+near-interface field. A grounded oxide slab (ε_r = 3.9, 0..6 µm) under air
+has a source 0.01 or 0.1 µm above ground and a field at or above its top
+face, at ρ = 0 or 100 µm. The second fixture is a 2 µm oxide slab between
+lossy silicon (ε_r = 11.9, σ = 10 S/m) and air at 1 GHz, with the source
+0.001 µm below the top face and field 0.01 µm into the silicon at ρ = 0
+or 100 µm. Each reference sums 100 pairs of direct and reflected images
+(the round-trip ratio has magnitude below 0.6). Both fixture series and
+source/field reciprocity agree within relative tolerance 1e-8. Worst
+relative image-series errors are 6.0e-11 (grounded) and 3.5e-13 (lossy),
+and worst reciprocity errors are 1.1e-10 and 2.4e-15 respectively
+(`layered/tests/cross_layer.rs`).
 
 **Against the interface conditions, stated differently.** The reflection
 recursion is checked term by term against a plain linear solve of the
@@ -953,9 +976,9 @@ far probe). The gate (`the_kernel_matches_an_independent_finite_volume_solve`,
 
 ### What this does not yet validate
 
-- **Loss beyond the single interface.** The complex-`K` closed form and the
-  phasor-sign check are the only evidence for finite conductivity; a lossy
-  multi-layer stack has no analytic or independent oracle here.
+- **General lossy multi-layer stacks.** The complex-`K` closed form, the
+  lossy slab image series and the fixed-wavenumber interface solve validate
+  finite conductivity on their fixtures. The volumetric oracle is lossless.
 - **The production capacitance path.** The layered fill exists only as a test
   harness (`solver/tests/layered_limit.rs`); no `klt mom` output uses it
   until #10059.

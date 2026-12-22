@@ -136,6 +136,10 @@ def test_layers_may_differ_by_floating_point_noise_at_their_shared_face(tmp_path
         ([{"z0_um": 0, "z1_um": 1, "permittivity": "3.9"}], "must be a finite number"),
         ([{"z0_um": 0, "z1_um": 1, "permittivity": True}], "must be a finite number"),
         (
+            [{"z0_um": 0, "z1_um": 1, "permittivity": 10**400}],
+            "must be a finite number",
+        ),
+        (
             [{"z0_um": 0, "z1_um": 1, "permittivity": float("nan")}],
             "must be a finite number",
         ),

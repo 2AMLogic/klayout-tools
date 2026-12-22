@@ -114,6 +114,7 @@ pub struct MomRequest {
 /// `background_permittivity` medium; a `ground_plane` is a perfect conductor
 /// at the bottom face of the layer carrying it.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DielectricStackRequest {
     /// At least one layer; `layers[0]` may not be a bottom half-space when
     /// it carries the ground plane.
@@ -124,6 +125,7 @@ pub struct DielectricStackRequest {
 /// micrometres. Distinct from [`ConductorRequest`]'s own
 /// `conductivity_s_per_m`: that is the metal's, this is the medium's.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DielectricLayerRequest {
     pub z0_um: f64,
     pub z1_um: f64,

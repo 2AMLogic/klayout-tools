@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from . import pdk_stackup
+from ._jsonnum import is_finite_number
 from ._paths import load_spec_json, reject_unknown_keys
 
 #: Matches the default for ports without an explicit reference impedance in
@@ -284,11 +284,7 @@ def _resolve_stackup_from_pdk(
 def _finite_number(entry: dict[str, Any], key: str, path: str, spec_path: str) -> float:
     """``entry[key]`` as a finite float, or :class:`MomError` naming the field."""
     value = entry[key]
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-    ):
+    if not is_finite_number(value):
         raise MomError(
             f"spec '{spec_path}': {path}.{key} must be a finite number, got {value!r}"
         )
