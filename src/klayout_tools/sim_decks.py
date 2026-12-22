@@ -577,13 +577,8 @@ def _scan_deck_closure(
     must resolve to a readable file here and is staged at its declared
     destination. Included files are followed recursively, resolving their
     own targets relative to the *including file's* directory, exactly as
-    ngspice will on the worker. A one-token ``.lib <section>`` is a
-    section definition, read with its trailing comment, in a file reached
-    through a ``.lib <file> <section>`` reference (``library`` in the
-    queue, #10374); the context comes from that reference alone, so a
-    file reached by ``.include`` -- even from inside a library section
-    -- is read like the deck. Bounded by ``sim_staging``'s per-closure
-    file/byte caps.
+    ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
+    file/byte caps. ``library`` (#10374): the file was reached by ``.lib``.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
