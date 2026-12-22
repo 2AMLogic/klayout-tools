@@ -110,6 +110,33 @@ def test_transitive_include_edit_invalidates_a_partial_local_checkpoint(
 
 
 @needs_ngspice
+def test_host_include_edit_invalidates_a_partial_local_checkpoint(
+    tmp_path, monkeypatch
+):
+    _write_divider(tmp_path)
+    model = tmp_path / "model"
+    model.mkdir()
+    monkeypatch.setenv("MODEL", str(model))
+    (model / "parts.inc").write_text('.include "load.inc"\n')
+    (model / "load.inc").write_text("R2 out 0 2000\n")
+    (tmp_path / "body.spice").write_text(
+        BODY.replace('"parts.inc"', '"$MODEL/parts.inc"')
+    )
+    request = _local_request(tmp_path)
+    artifacts = tmp_path / "results"
+    with monkeypatch.context() as patch:
+        _interrupt_after_first_record(patch)
+        with pytest.raises(_Interrupted):
+            sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    fresh = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "fresh"))
+    assert resumed["environment"]["resume"]["resumed_corners"] == 0
+    assert _vout(resumed) == _vout(fresh)
+    assert resumed["status"] == fresh["status"] == "fail"
+
+
+@needs_ngspice
 def test_unchanged_closure_still_resumes_without_touching_inputs(tmp_path, monkeypatch):
     request, artifacts = _partial_checkpoint(tmp_path, monkeypatch)
     before = {p.name: p.read_bytes() for p in (request, tmp_path / "body.spice")}

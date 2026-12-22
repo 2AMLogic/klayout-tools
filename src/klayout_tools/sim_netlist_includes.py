@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
@@ -162,7 +163,6 @@ class _Reference:
     quote: str
     target: str
     hit: str
-    lib: bool = False
 
     @property
     def relative(self) -> bool:
@@ -178,38 +178,96 @@ class _Source:
     refs: list[_Reference]
 
 
+@dataclass
+class _LibraryReference:
+    source: _Source
+    index: int
+    match: re.Match[str]
+    section: str | None
+
+
 class _ClosureWalk:
-    """A closure read in the engine's order: ``sources`` by real path, the top
-    netlist first. ``.lib`` files are resolved but not read: the engine
-    searches their directories only after the deck."""
+    """Read includes inline, then expand the referenced library sections."""
 
     def __init__(self, netlist_path: str) -> None:
         self.netlist_path = netlist_path
         self.search = IncludeSearchPath()
         self.sources: dict[str, _Source] = {}
-        self._libs: list[tuple[_Source, int, re.Match[str]]] = []
 
-    def read(self, path: str, text: str, *, strict: bool) -> None:
-        """Read ``text`` as the file ``path`` and follow its includes."""
+    def read(
+        self, path: str, text: str, *, strict: bool, library: bool = False
+    ) -> list[_LibraryReference]:
+        """Scan a file and its inline includes with an explicit stack."""
+        libs: list[_LibraryReference] = []
+        stack = [self._scan(path, text, strict, libs, None, library)]
+        while stack:
+            child = next(stack[-1], None)
+            if child is None:
+                stack.pop()
+            else:
+                hit, content, child_strict, section = child
+                stack.append(self._scan(hit, content, child_strict, libs, section))
+        return libs
+
+    def _scan(
+        self,
+        path: str,
+        text: str,
+        strict: bool,
+        libs: list[_LibraryReference],
+        section: str | None,
+        library: bool = False,
+    ) -> Iterator[tuple[str, str, bool, str | None]]:
         self.search.visit(path)
         source = _Source(path, text.split("\n"), [])
         self.sources[os.path.realpath(path)] = source
         for index, line in enumerate(source.lines):
             include = _NETLIST_INCLUDE_RE.match(line)
             if include is not None:
-                self._follow(source, index, include, strict=strict)
+                child = self._follow(source, index, include, strict=strict)
+                if child is not None:
+                    hit, content, child_strict = child
+                    yield hit, content, child_strict, section
                 continue
             lib = _NETLIST_LIB_RE.match(line)
             if lib is not None:
-                self._libs.append((source, index, lib))
+                libs.append(_LibraryReference(source, index, lib, section))
+            elif library:
+                definition = re.match(r"^\s*\.lib\s+(\S+)", line, re.IGNORECASE)
+                if definition is not None:
+                    section = definition.group(1).lower()
+                elif re.match(r"^\s*\.endl\b", line, re.IGNORECASE):
+                    section = None
 
-    def resolve_libs(self) -> None:
-        """Resolve the ``.lib`` references, once every include has been read."""
-        for source, index, match in self._libs:
-            ref = self._reference(source, index, match)
-            if ref is not None and os.path.isfile(ref.hit):
-                ref.lib = True
-                source.refs.append(ref)
+    def resolve_libs(self, libs: list[_LibraryReference], *, strict: bool) -> None:
+        """Library files read their includes before expanding nested libraries."""
+        pending = list(reversed(libs))
+        libraries: dict[str, list[_LibraryReference]] = {}
+        expanded: set[tuple[str, str]] = set()
+        while pending:
+            entry = pending.pop()
+            ref = self._reference(entry.source, entry.index, entry.match)
+            if ref is None or not os.path.isfile(ref.hit):
+                continue
+            entry.source.refs.append(ref)
+            key = os.path.realpath(ref.hit)
+            section = entry.match.group("tail").split()[0].lower()
+            if (key, section) in expanded:
+                continue
+            expanded.add((key, section))
+            if key not in libraries:
+                try:
+                    content = _read(ref.hit)
+                except OSError:
+                    if strict and ref.relative:
+                        raise
+                    continue
+                libraries[key] = self.read(
+                    ref.hit, content, strict=strict, library=True
+                )
+            pending.extend(
+                child for child in reversed(libraries[key]) if child.section == section
+            )
 
     def _reference(
         self, source: _Source, index: int, match: re.Match[str]
@@ -229,10 +287,10 @@ class _ClosureWalk:
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
-    ) -> None:
+    ) -> tuple[str, str, bool] | None:
         ref = self._reference(source, index, match)
         if ref is None:
-            return
+            return None
         # Never newly refuse a netlist over what an absolute include holds.
         strict = strict and ref.relative
         if not os.path.isfile(ref.hit):
@@ -242,17 +300,17 @@ class _ClosureWalk:
                     f"{ref.target!r} does not resolve to a readable file in any "
                     "directory ngspice searches (" + ", ".join(self.search.dirs) + ")"
                 )
-            return
+            return None
         source.refs.append(ref)
         if os.path.realpath(ref.hit) in self.sources:
-            return
+            return None
         try:
             text = _read(ref.hit)
         except OSError:
             if strict:
                 raise
-            return
-        self.read(ref.hit, text, strict=strict)
+            return None
+        return ref.hit, text, strict
 
 
 def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
@@ -283,10 +341,7 @@ def _files_to_copy(sources: dict[str, _Source], dirs: list[str]) -> set[str]:
             key
             for key, source in sources.items()
             if key not in copied
-            and any(
-                not ref.lib and os.path.realpath(ref.hit) in copied
-                for ref in source.refs
-            )
+            and any(os.path.realpath(ref.hit) in copied for ref in source.refs)
         }
         if not parents:
             return copied
@@ -310,7 +365,8 @@ def absolutize_closure(
     per-instance mismatch gated one.
 
     The top's relative ``.include``/``.inc``/``.lib`` file references become
-    absolute. A file below it is referenced where it lies unless the move
+    absolute. Library sections and their include dependencies also follow the
+    original search order. A file below it is referenced where it lies unless the move
     could change what it loads, in which case it is written beside the top as
     a rewritten copy, ``<top stem>.<n>_<name>``. The user's files are never
     written. A ``$VAR`` target stays as written unless the file it names has
@@ -325,8 +381,8 @@ def absolutize_closure(
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
     walk = _ClosureWalk(netlist_path)
-    walk.read(netlist_path, top_text, strict=strict)
-    walk.resolve_libs()
+    libs = walk.read(netlist_path, top_text, strict=strict)
+    walk.resolve_libs(libs, strict=strict)
     sources = walk.sources
     copied = _files_to_copy(sources, walk.search.dirs) - {top_key}
 
@@ -340,7 +396,7 @@ def absolutize_closure(
         source = sources[key]
         lines = list(source.lines)
         for ref in source.refs:
-            moved = None if ref.lib else placed.get(os.path.realpath(ref.hit))
+            moved = placed.get(os.path.realpath(ref.hit))
             if moved is None and not ref.relative:
                 continue
             lines[ref.index] = (

@@ -23,8 +23,9 @@ builders cannot drift apart on include handling:
   rewritten to that name -- recursively, so an included file's own includes
   are staged too. A relative target is resolved as ngspice 46/47 load it
   (issue #10229: the working directory, then the directory of every file
-  read so far in textual depth-first order, first existing file wins; see
-  :class:`~klayout_tools.sim_netlist_includes.IncludeSearchPath`). Every
+  read so far in textual depth-first order, first existing file wins; model
+  libraries are read during the subsequent library expansion phase (see
+  :class:`~klayout_tools.sim_netlist_includes.IncludeSearchPath`)). Every
   staged file lands in the one job directory, so the rewritten directives
   resolve there with no absolute path baked in.
 - **Refuse what cannot.** An include that resolves nowhere on this host
@@ -228,6 +229,7 @@ class StagedNetlist:
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
+    search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -387,6 +389,7 @@ def _stage_netlist_with(
     return StagedNetlist(
         netlist=netlist,
         includes=tuple(includes),
+        search_dirs=tuple(stager.search.dirs),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -405,7 +408,7 @@ def netlist_closure(
     stage with (:func:`stage_netlist`), so a local report and a remote/batch
     report of one request describe the same file set.
 
-    Resolution order: the netlist first, then each include breadth-first.
+    Report order: the netlist first, then depth of first discovery, ties in read order.
     A hashed entry is ``{"path", "scope", "sha256"}`` (``path``/``scope`` as
     ``env_provenance.repo_relative_path``; digest of the original on-disk
     bytes, never the rewritten staged copy). A directive left to the
@@ -537,6 +540,7 @@ def stage_sim_job(
         else:
             netlist = captured_netlist
             # Model inputs share the flat filename namespace and staging caps.
+            stager.search.dirs.extend(netlist.search_dirs)
             stager.used_names.update(item.staged_name for item in netlist.includes)
             stager.total_files = len(netlist.includes)
             stager.total_bytes = sum(
@@ -824,6 +828,7 @@ class _Stager:
         self.roots = tuple(roots)
         self.name_by_key: dict[tuple[str, str], str] = {}
         self.pending: list[_Pending] = []
+        self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
         self.search = IncludeSearchPath()
         self.host_directives: list[tuple[str, str, str]] = []
@@ -924,45 +929,11 @@ class _Stager:
     # -- rewriting -------------------------------------------------------- #
 
     def process(self, item: _Pending, *, label: str) -> StagedFile:
-        """Read ``item``'s file, stage every dependency its directives name
-        (per its mode), and return the :class:`StagedFile` for it --
-        carrying rewritten ``content`` when at least one directive changed,
-        else the original ``local_path`` for a byte-for-byte upload. A
-        binary (``.osdi``) is never read here at all. Each read lands in ``read``
-        as ``(depth, read order, file, staged)``; sorting it is breadth-first."""
-        local_path = item.local_path
-        if item.mode == _MODE_BINARY:
-            staged = StagedFile(
-                staged_name=item.staged_name,
-                label=label,
-                local_path=local_path,
-                source_path=local_path,
-            )
-        else:
-            self.search.visit(local_path)
-            text, decodable, raw_bytes = _read_source(local_path)
-            lines = text.splitlines(keepends=True)
-            rewritten: list[str] = []
-            changed = False
-            for index, raw_line in enumerate(lines, start=1):
-                body = raw_line.rstrip("\r\n")
-                ending = raw_line[len(body) :]
-                new_body = self._rewrite_line(body, item, index, decodable)
-                if new_body is None:
-                    rewritten.append(raw_line)
-                    continue
-                rewritten.append(new_body + ending)
-                changed = True
-            staged = StagedFile(
-                staged_name=item.staged_name,
-                label=label,
-                content="".join(rewritten) if changed else None,
-                local_path=None if changed else local_path,
-                source_path=local_path,
-                source_bytes=raw_bytes if self.capture_bytes else None,
-            )
-        self.read.append((item.depth, len(self.read), item, staged))
-        return staged
+        """Read a file and its dependencies in engine order. The report sorts
+        the recorded reads by depth of first discovery, then read order."""
+        from .sim_staging_read import read_files
+
+        return read_files(self, item, label=label)
 
     def _rewrite_line(
         self, body: str, item: _Pending, index: int, decodable: bool
@@ -1030,12 +1001,13 @@ class _Stager:
         return f'{lib_match.group("prefix")} "{name}" {section}'
 
     def _read_include(self, item: _Pending, path: str, *, mode: str, where: str) -> str:
-        name = self.stage(  # read at once, as ngspice does (#10229)
+        name = self.stage(
             path, mode=mode, field=item.field, where=where, depth=item.depth + 1
         )
-        if self.pending and self.pending[-1].local_path == path:
-            kind = "model" if mode == _MODE_MODEL else "include"
-            self.process(self.pending.pop(), label=f"{kind} {name}")
+        for index, pending in enumerate(self.pending):
+            if pending.staged_name == name:
+                self.inline_pending = self.pending.pop(index)
+                break
         return name
 
     def _rewrite_netlist_lib(

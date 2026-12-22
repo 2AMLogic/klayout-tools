@@ -1,0 +1,160 @@
+"""Regression cases for include search-order consistency across sim paths."""
+
+from pathlib import Path
+
+import pytest
+
+from helpers.sim_include_search_fixtures import _materialize, _op_current, _write
+from helpers.tool_probes import requires_ngspice
+from klayout_tools import sim, sim_checkpoint
+from klayout_tools import sim_netlist_includes as ni
+from klayout_tools import sim_staging as st
+from klayout_tools.sim_batch_contract import BATCH_NETLIST_FILENAME
+from klayout_tools.sim_batch_netlist import BatchNetlist
+
+LOAD = "Vd d 0 1\nXR1 d 0 load\n.subckt load a b\nR1 a b {RVAL}\n.ends\n"
+
+
+def _key(body):
+    return sim_checkpoint.netlist_closure_key({}, str(body), local=True)
+
+
+def test_host_resolved_include_keeps_the_netlist_search_context(tmp_path, monkeypatch):
+    body = _write(tmp_path, "body.cir", '.include "$MODEL/parts.inc"\n')
+    _write(tmp_path, "model/parts.inc", ".include load.inc\n")
+    load = _write(tmp_path, "load.inc", "R1 d 0 1k\n")
+    _write(tmp_path, "model/load.inc", "R1 d 0 2k\n")
+    monkeypatch.setenv("MODEL", str(tmp_path / "model"))
+    key = _key(body)
+    assert len(key) == 2 and all(set(item) == {"sha256"} for item in key)
+    assert _key(body) == key
+    load.write_text("R1 d 0 900\n")
+    assert _key(body) != key
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("expanded", [False, True])
+def test_library_section_dependencies_survive_deck_copy(
+    tmp_path, monkeypatch, expanded
+):
+    body = _write(tmp_path, "body.cir", ".lib lib/switch.lib tt\n" + LOAD)
+    _write(tmp_path, "lib/switch.lib", ".lib tt\n.include inner.cir\n.endl tt\n")
+    _write(tmp_path, "inner.cir", ".param RVAL=1k\n")
+    _write(tmp_path, "lib/inner.cir", ".param RVAL=2k\n")
+    original = _op_current(str(body), tmp_path / "raw", 1)
+    if expanded:
+        env = _write(tmp_path, "env.cir", "* unrelated include\n")
+        monkeypatch.setenv("MODEL", str(env))
+        body.write_text(body.read_text() + '.include "$MODEL"\n')
+        dest = tmp_path / "copy"
+        dest.mkdir()
+        deck, diagnostics = ni.expand_netlist_includes(str(body), str(dest))
+        assert not diagnostics
+    else:
+        deck = sim._maybe_gate_instances(
+            str(body),
+            {"instances": {"exclude": ["xr1"]}},
+            {"vary": "mismatch"},
+            "sky130A",
+            backend="local",
+            explicit_points=False,
+            gate_context=([], None, lambda ref: None),
+        )[0]
+    assert original == pytest.approx(-1e-3)
+    assert _op_current(deck, tmp_path / "relocated", 1) == original
+
+
+def _model_job(body, root, *, captured):
+    request = {
+        "models": {"lib": "models/top.lib"},
+        "corners": {"process": ["tt"]},
+        "options": {"stage_model_inputs": True},
+    }
+    snapshot = (
+        BatchNetlist.capture(request, str(body)).require_staged() if captured else None
+    )
+    job = st.stage_sim_job(
+        request,
+        str(body),
+        request_dir=str(body.parent),
+        netlist_staged_name=BATCH_NETLIST_FILENAME,
+        backend="batch",
+        captured_netlist=snapshot,
+    )
+    root.mkdir()
+    _materialize(job.files, root)
+    staged = root / job.netlist.netlist.staged_name
+    # The generated corner references the request's model library. The library
+    # is expanded after the complete body include has been read.
+    staged.write_text(
+        staged.read_text() + f'\n.lib "{root / job.request["models"]["lib"]}" tt\n'
+    )
+    return staged
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_model_dependencies_keep_netlist_search_path(tmp_path, captured, nested):
+    text = LOAD
+    if nested:
+        # The deeper directory precedes a later shallow sibling in read order,
+        # although the report lists the sibling first.
+        text += ".include a/top.cir\n.include z/sibling.cir\n"
+        _write(tmp_path, "a/top.cir", ".include x/sibling.cir\n")
+        _write(tmp_path, "x/sibling.cir", "* earlier sibling\n")
+        _write(tmp_path, "x/common.cir", ".param RVAL=1k\n")
+        _write(tmp_path, "z/sibling.cir", "* later sibling\n")
+        _write(tmp_path, "z/common.cir", ".param RVAL=3k\n")
+    else:
+        _write(tmp_path, "common.cir", ".param RVAL=1k\n")
+    body = _write(tmp_path, "body.cir", text)
+    _write(tmp_path, "models/top.lib", ".lib tt\n.include common.cir\n.endl tt\n")
+    _write(tmp_path, "models/common.cir", ".param RVAL=2k\n")
+    raw = _write(tmp_path, "raw.cir", text + ".lib models/top.lib tt\n")
+    staged = _model_job(body, tmp_path / "job", captured=captured)
+    assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(-1e-3)
+    assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(-1e-3)
+
+
+@requires_ngspice(min_major=46)
+def test_model_library_expansion_follows_inline_includes(tmp_path):
+    body = _write(tmp_path, "body.cir", LOAD)
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib tt\n.lib x/other.lib ss\n.include a/frag.cir\n.endl tt\n",
+    )
+    _write(tmp_path, "models/x/other.lib", ".lib ss\n* nested library\n.endl ss\n")
+    _write(tmp_path, "models/a/frag.cir", ".include inner.cir\n")
+    _write(tmp_path, "models/x/inner.cir", ".param RVAL=1k\n")
+    _write(tmp_path, "models/a/inner.cir", ".param RVAL=2k\n")
+    raw = _write(tmp_path, "raw.cir", LOAD + ".lib models/top.lib tt\n")
+    staged = _model_job(body, tmp_path / "job", captured=False)
+    assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(-0.5e-3)
+    assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(-0.5e-3)
+    relocated_dir = tmp_path / "relocated"
+    relocated_dir.mkdir()
+    relocated = ni.absolutize_closure(
+        str(raw), raw.read_text(), str(relocated_dir), top_name="deck.cir"
+    )
+    assert _op_current(relocated, tmp_path / "relocated-op", 1) == pytest.approx(
+        -0.5e-3
+    )
+
+
+def test_deep_include_chain_can_resume_and_relocate(tmp_path):
+    body = _write(tmp_path, "body.cir", ".include chain/0.inc\n" + LOAD)
+    for index in range(550):
+        _write(tmp_path, f"chain/{index}.inc", f".include {index + 1}.inc\n")
+    leaf = _write(tmp_path, "chain/550.inc", ".param RVAL=1k\n")
+    key = _key(body)
+    assert len(key) == 551 and all(set(item) == {"sha256"} for item in key)
+    destination = tmp_path / "dest"
+    destination.mkdir()
+    deck = ni.absolutize_closure(
+        str(body), body.read_text(), str(destination), top_name="deck.cir"
+    )
+    assert str(tmp_path / "chain/0.inc") in Path(deck).read_text()
+    leaf.write_text(".param RVAL=900\n")
+    assert _key(body) != key
