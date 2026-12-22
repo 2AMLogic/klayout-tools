@@ -153,6 +153,16 @@ corner-invariant echo appears only when the field was given, and a
 same entry keys through the shared validator. See
 [`docs/cli/sta.md`](cli/sta.md)'s "Multicycle paths" and "Timing exceptions".
 
+`klt sta`'s virtual clocks are a third case (issue #10192): the additive
+request key `constraints.virtual_clocks` (`[{name, period_ns}]`, port-less
+clocks that `input_delays[].clock`, `output_delays[].clock` and
+`clock_groups` may name), again with no `schema_version` bump. Every request
+without the key generates byte-identical Tcl and an unchanged response; on
+the response side `clock_targets` gains `virtual_clocks` only when the key
+was given. An older `klt` silently ignores the key the same way, since
+`constraints` has no unknown-key check, so that echo is how a caller confirms
+the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
@@ -4119,6 +4129,17 @@ changes name, type or meaning — `reference_netlist` and
 `testbenches[].schematic_netlist*` still name the caller's own DUT — so
 **no `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
 
+### `klt pex --digital-in-place` (issue #10244)
+
+`klt pex` adds the always-present `digital_in_place` field: `null` unless
+`--digital-in-place CELL` with `--digital-switch-source NAME` is given;
+otherwise `{top, cell, instance_count, stimulus, boundary_paths}`. A declared
+run also adds `extraction.top`. Passing runs carry `stimulus.legs`.
+Failed or incomplete runs use `stimulus.planned_legs` to identify the
+requested legs, including any skipped in preflight. `klt signoff` quotes the block as
+`citation.digital_in_place` on a `pex` citation. All are additive, so **no
+`schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,
@@ -4580,6 +4601,30 @@ JSON changes — and follows the rules above:
   (issue #9530), so stdout is one JSON document whatever the stream.
 
 See [`cli/cut.md`](cli/cut.md).
+
+### `klt rescale` (issue #10340)
+
+`klt rescale` is a new stream-writing verb: it copies a GDSII/OASIS layout
+with its database unit rewritten to a coarser whole multiple of the
+stream's own, exactly, and reports the two units and the factor, in the
+shared envelope at `schema_version: 1`. Its contract is additive-only — no
+existing command's JSON changes — and follows the rules above:
+
+- `source_dbu_um` is the input stream's database unit in micrometres as
+  KLayout read it (same semantics as `klt cells`' `dbu_um`), `target_dbu_um`
+  the `--dbu` value as given, and `factor` the whole number
+  `target_dbu_um / source_dbu_um` every stored value was divided by — `1`
+  when the target equals the source unit. `cell_count` counts every cell of
+  the output stream, which the copy preserves.
+- An off-grid cell-local outline vertex or stored value (including path
+  parameters, text anchors and sizes, and instance and array vectors)
+  causes exit `1`. A target that is outside the supported whole multiples
+  of the source unit also causes exit `1`. On error stdout is empty, any
+  existing output file is preserved, and the envelope has no `error.code`.
+- As with every verb, KLayout's reader warnings for the stream go to stderr
+  (issue #9530), so stdout is one JSON document whatever the stream.
+
+See [`cli/rescale.md`](cli/rescale.md).
 
 ## Static typing of the envelope
 
