@@ -80,6 +80,7 @@ PARAMETERS = (
     ("metal2-enclosure", 10, "Metal2 around every via, DBU"),
     ("contacts-per-segment", 10, "nominal contacts per contact segment"),
     ("vias-per-segment", 6, "nominal vias per via segment"),
+    ("jog", 0, "y offset in DBU of contact segments after the first (0: straight)"),
 )
 TOP_CELL, TILE_CELL = "dense_routed_top", "dense_routed_tile"
 
@@ -91,7 +92,10 @@ def _ensure_klayout() -> None:
     try:
         import klayout.db  # noqa: F401
     except ImportError:
-        pass
+        if os.environ.get("KLT_BENCH_REEXEC") == "1":
+            raise SystemExit(
+                f"klt interpreter {sys.executable} cannot import klayout.db"
+            ) from None
     else:
         return
     klt = shutil.which("klt")
@@ -106,6 +110,7 @@ def _ensure_klayout() -> None:
     os.environ["PYTHONPATH"] = os.pathsep.join(
         [source_root, os.environ.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
+    os.environ["KLT_BENCH_REEXEC"] = "1"
     os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
 
 
@@ -115,7 +120,7 @@ def _generator_values(args: argparse.Namespace) -> dict[str, int]:
         flag.replace("-", "_"): getattr(args, flag.replace("-", "_"))
         for flag, _, _ in PARAMETERS
     }
-    return {**values, "jog": args.jog, "seed": args.seed}
+    return {**values, "seed": args.seed}
 
 
 def _wire_shapes(p: dict[str, int], rng: random.Random) -> tuple[dict[str, Any], int]:
@@ -433,12 +438,6 @@ def _fixture_options(target: argparse.ArgumentParser) -> None:
     """The generator parameters ``generate`` and ``run`` both accept."""
     for flag, default, help_text in PARAMETERS:
         target.add_argument(f"--{flag}", type=int, default=default, help=help_text)
-    target.add_argument(
-        "--jog",
-        type=int,
-        default=0,
-        help="y offset of the via segments (0: straight wire)",
-    )
     target.add_argument("--seed", type=int, default=9785)
     source_options(target)
 

@@ -338,7 +338,7 @@ def test_env_selected_resume_keeps_a_single_outstanding_unit_on_batch(
 
 
 def test_checkpoint_only_resume_stays_local_under_a_batch_host_default(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stub_sim_build
 ):
     """Issue #8915's control: only retained *batch* state selects the batch
     recovery path. An output directory that holds a local checkpoint and no

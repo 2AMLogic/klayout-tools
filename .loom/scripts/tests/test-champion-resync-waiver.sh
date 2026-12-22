@@ -124,6 +124,16 @@ assert_doc "$CHAMPION_MD" "Step 3b: Close Superseded Resync PRs" "champion-pr-me
 assert_doc "$CHAMPION_MD" 'hold under the kept set and cite' "the hold bullet is told to cite the waiver reason"
 assert_doc "$CHAMPION_MD" '$RESYNC_WAIVER_REASON` verbatim in the hold bullet' "the reason is cited verbatim, not restated as a bare exit (#15867)"
 assert_doc "$CHAMPION_MD" "not a resync PR" "the doc names the reason an ineligible title gets (#15867)"
+assert_doc "$CHAMPION_MD" '.agents/skills/repo/references/X   <- skills/repo/references/X' "the generated .agents reference directory maps to its .claude twin's source (#17467)"
+assert_doc "$CHAMPION_MD" "operator ruling on #17479" "a byte-identical reference guide keeps the protected review (#17479)"
+# A backticked `.md` path in prose is a link `verify-install.sh check-links` resolves in every
+# fresh Loom install, which ships no Repo Skills file: the mapping must stay fenced.
+if awk '/^[[:space:]]*(```|~~~)/{f=!f;next} !f' "$CHAMPION_MD" \
+    | grep -qE '`\.claude/skills/repo/[A-Za-z0-9_./-]*\.md`'; then
+    fail "a Repo Skills .md path is backticked outside a fence in champion-pr-merge.md"
+else
+    pass "no Repo Skills .md path is backticked outside a fence (#17467)"
+fi
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

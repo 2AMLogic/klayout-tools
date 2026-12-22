@@ -152,6 +152,9 @@ def test_missing_include_is_never_answered_from_recorded_measurements(
     ],
 )
 def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
+    """A pre-#10329 record names no executable, so it would be rerun for
+    that alone (test_sim_resume_engine_identity.py); each fixture is stamped
+    with this run's to leave the fingerprint as the only thing under test."""
     _write_divider(tmp_path, load_ohms or 1000)
     if load_ohms is None:
         (tmp_path / "body.spice").write_text(
@@ -161,6 +164,11 @@ def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
     artifacts = tmp_path / "results"
     artifacts.mkdir()
     shutil.copy(FIXTURES / f"{fixture}.checkpoint.json", artifacts / "checkpoint.json")
+    document = json.loads((artifacts / "checkpoint.json").read_text())
+    document["engine_identity"] = sim.local_engine_identity(
+        sim._resolve_ngspice_binary({}, str(tmp_path))
+    )
+    (artifacts / "checkpoint.json").write_text(json.dumps(document))
 
     resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
 

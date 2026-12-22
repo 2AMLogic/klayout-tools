@@ -25,7 +25,9 @@ came out of tracing and measuring it:
    same account, **1.4%** when it did not.
 
 The actionable levers are therefore elsewhere and are tracked separately:
-**#8146** (cache-affinity in token selection — the 65%/1.4% gap) and **#8147**
+**#8146** (cache-affinity in token selection — the 65%/1.4% gap; removed by
+**#17518**, which found the preference granted on 0 of 2,381 fleet draws and a
+5-minute cache TTL that 97% of consecutive same-role launches outlive) and **#8147**
 (`CLAUDE.md`'s `**Loom Version**` stamp, which invalidated every downstream
 cached byte on each bump — **fixed**, see
 [§9](#9-resolution-of-8147--the-version-stamp-is-gone)). This doc records the

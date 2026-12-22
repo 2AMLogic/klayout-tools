@@ -14,6 +14,7 @@ from typing import Any
 from ... import pex
 from .. import pex_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from .pex_digital_in_place import add_pex_digital_in_place_args
 from .pex_extract import add_pex_extraction_args
 
 
@@ -266,6 +267,7 @@ def add_pex_parser(
             "the exit code are unchanged by any of them. Off by default."
         ),
     )
+    add_pex_digital_in_place_args(pex_parser)
     pex_parser.add_argument(
         "--deck",
         default=None,

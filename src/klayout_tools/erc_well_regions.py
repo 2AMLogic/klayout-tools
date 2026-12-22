@@ -163,6 +163,14 @@ def _sibling_well_region(
     return wells
 
 
+def _complement_wells(kdb: Any, layout: Any, top_cell: Any, tie: dict[str, Any]) -> Any:
+    """The drawn layers ``well_complement_of`` names, as one region."""
+    wells = kdb.Region()
+    for well_layer in tie["well_complement_of"]:
+        wells += _region(layout, top_cell, well_layer)
+    return wells
+
+
 def _well_assertion_coverage_entry(
     kdb: Any,
     layout: Any,
@@ -185,7 +193,8 @@ def _well_assertion_coverage_entry(
     ``tap_layer`` (before any ``tap_requires``/``tap_boxes`` narrowing -- the
     drawn device-contact geometry, independent of the caller's claims)
     **outside every drawn well the sibling ``ties[]`` entries name** (issue
-    #9344, :func:`_sibling_well_region`). A block with a drawn n-well beside
+    #9344, :func:`_sibling_well_region`) and outside this tie's own
+    ``well_complement_of`` layers (issue #10379). A block with a drawn n-well beside
     its asserted substrate draws that well's taps and diffusion on the same
     layer, and no substrate box can ever cover them; counted, they were a
     permanent offset a reader had to re-derive from the layout before the
@@ -199,8 +208,9 @@ def _well_assertion_coverage_entry(
     context.
     """
     scale = layout.dbu * layout.dbu
-    sibling_wells = _sibling_well_region(kdb, layout, top_cell, ties)
-    drawn = _region(layout, top_cell, tie["tap_layer"]).merged() - sibling_wells
+    wells = _sibling_well_region(kdb, layout, top_cell, ties)
+    wells += _complement_wells(kdb, layout, top_cell, tie)
+    drawn = _region(layout, top_cell, tie["tap_layer"]).merged() - wells
     drawn_area = drawn.area()
     uncovered_area = (drawn - asserted).area()
     extent = kdb.Region(top_cell.bbox())
@@ -345,6 +355,10 @@ def _tie_well_region(
       within :data:`_WELL_ASSERTION_MIN_UNCOVERED_FRACTION`, i.e. when the
       claim is indistinguishable from "the whole die".
 
+    The last two compose (issue #10379): the region is the boxes minus the
+    named layers. It is degenerate when nothing is left, or when the layers
+    cut nothing out of the boxes and the boxes alone fail the test above.
+
     The assertion is measured against ``top_cell.bbox()`` rather than against
     the die/frame or a caller-supplied extent because that bounding box is
     the one bound this module can derive from the stream itself -- the same
@@ -354,29 +368,35 @@ def _tie_well_region(
     Split out of :func:`_extract_connectivity` to keep that function under
     the repo's C901 complexity ratchet.
     """
-    if tie["well_complement_of"]:
+    wells = _complement_wells(kdb, layout, top_cell, tie)
+    if not tie["well_boxes"]:
+        if not tie["well_complement_of"]:
+            return _region(layout, top_cell, tie["well_layer"]).merged(), False
         # Issue #3750: the substrate is everything outside the named well
         # layers. Derived from the stream, so it follows the layout.
         extent = kdb.Region(top_cell.bbox())
-        wells = kdb.Region()
-        for well_layer in tie["well_complement_of"]:
-            wells += _region(layout, top_cell, well_layer)
         covered = extent & wells
         substrate = (extent - covered).merged()
         return substrate, covered.is_empty() or substrate.is_empty()
-    if not tie["well_boxes"]:
-        return _region(layout, top_cell, tie["well_layer"]).merged(), False
 
     asserted = _boxes_region(kdb, layout, tie["well_boxes"])
+    # Issue #10379: the named layers (none, for a boxes-only tie) are cut out.
+    substrate = (asserted - wells).merged()
+    if tie["well_complement_of"]:
+        if substrate.is_empty():
+            return substrate, True
+        if not (asserted & wells).is_empty():
+            # A drawn boundary inside the claim, as for the complement alone.
+            return substrate, False
     extent = kdb.Region(top_cell.bbox())
     extent_area = extent.area()
     if extent_area <= 0:
         # A top cell with no geometry at all: there is no extent to be
         # distinguishable from, so no assertion about it can be falsified.
-        return asserted, True
+        return substrate, True
     uncovered = (extent - asserted).area()
     degenerate = uncovered <= _WELL_ASSERTION_MIN_UNCOVERED_FRACTION * extent_area
-    return asserted, degenerate
+    return substrate, degenerate
 
 
 def _select_well_class(

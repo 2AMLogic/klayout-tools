@@ -1787,6 +1787,21 @@ cannot reclaim
   selected for the job. What the run met is still the observed record:
   `lifecycle` and `spot` in `environment.remote`, the launch and status
   fields, and any interruption information describe what happened to it.
+  The two are compared once a job is collected
+  ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a job
+  selected for `"on-demand"` whose status was observed on Spot (`spot: true`
+  or exactly `lifecycle: "spot"`) is reported with one `klt sim: warning:` line
+  and one report-level `diagnostics[]` entry, code `batch_capacity_not_honoured`,
+  `severity: "warning"`, whose `jobs[]` names each affected job (`job_id`;
+  `index`, its position in `fleet[]` or `shards[]`, `null` for a single job;
+  and the observed `lifecycle` and `spot`). It covers corner and deck-list
+  reports, one job or sharded, from a blocking run, `--attach` or a
+  `--resume`d run's newly collected jobs, and never changes `status`, the
+  exit code or `schema_version`. A failed read of `capacity` from `job.json`
+  or a fleet that predates the key can lead to this warning. Spot selections
+  are silent regardless of where they run. An on-demand selection with no
+  Spot observation is also silent. A `commands[]` report has no report-level
+  `diagnostics[]` and emits neither.
 
 Other batch verbs (`klt drc`, `klt lvs`, `klt extract`, `klt netlist`,
 `klt place-and-route`, signoff) ignore `batch.capacity` and stage no
@@ -2754,8 +2769,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   refused with a structured request-shape error.
 - **`--dry-run`** ([#5012](https://github.com/2AMLogic/klayout-tools/issues/5012)).
   `klt sim --batch-set ... --dry-run` runs only the all-or-nothing preflight
-  above and exits `0` with `dry_run: true`, `submitted: 0` and one
-  `status: "dry_run"` entry per member. It never contacts the fleet and writes
+  above and exits `0` with `status: "pass"`, `dry_run: true`, `submitted: 0` and one
+  `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
+  counts the expanded corners, decks or command units. `plan.shard_count` is the
+  number of planned batch jobs, including a single job for a command list.
+  `plan.warnings` lists the member's ceiling advisories and is empty when there
+  are none. Text output shows the counts and warnings below each member.
+  It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
 - **Per-member sharding and capacity wait.** `--max-units-per-job`,
@@ -5143,10 +5163,17 @@ cannot be combined with `--resume`.
   `host_resolved`, absolute elsewhere → named error before launch, relative →
   staged at its declared path (shipped, not scanned).
   `--dry-run` on an off-host backend stages the netlist the same way, so it
-  reports these refusals before any run directory exists. A one-token
-  `.lib <section>` … `.endl` *definition* names no
-  file and is left alone; any other `.lib` shape (no arguments, more than
-  two, unbalanced quotes) is rejected by name.
+  reports these refusals before any run directory exists.
+
+  The deck-list scan ignores trailing comments on `.include`, `.inc` and
+  `.lib <file> <section>` references. Outside quotes, `;` or a standalone
+  `$` starts a comment. For example, `.include x.inc $ models` stages
+  `x.inc`, and `.lib $PDK_ROOT/x.lib tt ; corner` records `$PDK_ROOT/x.lib`
+  in `host_resolved`. The shipped deck keeps its original bytes.
+  A `.lib <section>` … `.endl` definition names no file. Deck-list requests
+  reject a trailing comment on the opening `.lib <section>` line by name.
+  Put that comment on a separate `*` line. Other unsupported `.lib` forms
+  (no arguments, more than two, or unbalanced quotes) are also rejected by name.
 - **Identical staged files are uploaded once per job.** A grid sweeps
   corners against one model set, so every unit stages the same closure.
   On `remote` and `batch`, files whose bytes are identical (sha256) are
@@ -6195,6 +6222,24 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   clear application error today (exit 1): a `remote` shard's dispatch loop
   runs on the provisioned box(es), outside this process, so there is no
   local checkpoint to write against.
+
+  A local `ngspice` checkpoint also records the executable that produced
+  its corners (#10329): the resolved `ngspice` path (`options.ngspice_binary`,
+  `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
+  The fingerprint covers the request, not the engine, so an upgraded,
+  rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
+  recorded corner only when all three are available and match. If a field
+  differs or is unavailable on either run, it reruns every corner. The report
+  shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
+  corner(s) ...`, naming the recorded executable and the resolved one.
+  A different spelling of the resolved path (such as a symlink) triggers
+  a full rerun even when both paths name the same file. If the executable
+  is an unchanged wrapper, switching the engine behind it goes undetected
+  when both engines return the same version banner.
+  A local checkpoint written before #10329 records none of the three, so it
+  is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
+  corner sweeps only: `xyce`, deck lists and off-host resumes are judged by
+  the fingerprint as before.
 
   ```json
   {
@@ -8516,7 +8561,11 @@ must be an object. Its `min` and `max` fields are each optional and take
 either a number or a supply-relative object such as
 `{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
 `limits`, `min`, or `max`. String and boolean bounds are also invalid
-(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+(use `3e-6` for `"3u"`). A numeric bound must also be finite: the `NaN`,
+`Infinity` and `-Infinity` literals are not standard JSON but the request
+loader accepts them, and a `NaN` bound would grade every value `pass`. They
+are refused like a string bound, as is an integer too large to convert to a
+float. Validation runs before any corner starts, including
 under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
 the measurement, the field and the value.
 
@@ -13700,7 +13749,9 @@ see [`eval.md`](eval.md)'s `gates[].exit_code` row.
 
 Both declarations are **validated up front**, before the first corner is
 dispatched: each must be an object declaring at least one of `min`/`max`,
-each bound must be a number (a JSON boolean is rejected), and `min <= max`.
+each bound must be a finite number (a JSON boolean and the `NaN`, `Infinity`
+and `-Infinity` literals are rejected, as is an integer too large to convert
+to a float), and `min <= max`.
 Unlike `limits` — which is read defensively and silently scores a typo'd key
 as no bound at all (see "`coverage`" below) — a malformed plausibility bound
 fails the whole request with exit `1`. A bound exists specifically to
@@ -13804,6 +13855,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_runner_request_feature_unverified` | Report-level warning. The batch image identity is unavailable for verifying the mandatory features listed in `features`. Worker-side enforcement still applies. |
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
+| `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
 | `expr_runner_may_predate` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)): a missing off-host expression value on an older or unidentified runner. `measurements` lists the affected names. |
 | `expr_no_value` | Report-level warning for missing off-host expression values when every identified runner supports expressions. Includes client and worker versions, affected names, and the first matching corner diagnostic for a step or top-level derived measurement. The warning appears in the report’s top-level `diagnostics[]`. Selecting `expr_no_value` in `options.fail_on_diagnostic` leaves corner verdicts unchanged. |
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
@@ -15123,7 +15175,7 @@ Full policy, library exceptions and platform scope:
 | ---- | ---------------------------------------------------------------------------- |
 | `0`  | Checked at least one measurement/bound and no corner or rollup failed. Aggregate `status` is `"pass"` (nothing requested was skipped) or `"pass_partial"` (issue #2109 — every executed check passed, but `coverage.skipped` is nonempty). For a **deck-list request** ("Pre-composed decks" above): every unit ran to completion with engine exit 0.                                                         |
 | `1`  | Failed to run at all — bad/malformed request, unresolvable netlist or model library, unsupported engine, unknown backend. |
-| `2`  | Usage error (missing argument, bad `--format` value) — from argparse.        |
+| `2`  | Usage error (missing argument, bad `--format` value) — from argparse. A missing request is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3`  | Ran successfully; at least one measurement failed a limit (aggregate `status: "fail"`), every corner produced a usable result. Includes a declared Monte Carlo `mean ± k*sigma` window falling outside the limits, even when every individual sample passed. Cannot arise for a deck-list request (no graded measurements). |
 | `4`  | No actual measurement/bound was checked (`status: "not_checked"`), at least one corner errored (aggregate `status: "error"`), or at least one corner was graded `"inconclusive"` (aggregate `status: "inconclusive"` — `options.fail_on_diagnostic` named a code the solve emitted, issue #2492, or a measured value fell outside a declared `options.node_voltage_bounds`/`measurements[].plausible_range`, issue #2493; see "Grading a recovered diagnostic as inconclusive" and "Plausibility bounds" above) — the sweep is incomplete or untrustworthy. Also covers a corner that never ran because `options.wall_clock_budget_s` was exceeded, the launching process exited, or `options.fail_fast_probe` aborted the grid (`budget_exceeded`/`orphaned`/`timeout_budget_unreachable` diagnostics) — those corners are `"error"` too, not silently omitted; see "Wall-clock budget, orphan safety, and resume" and "Timeout-budget preflight" above. For a **deck-list request**: at least one unit errored or timed out — per-unit exit codes, streams, and missing-output lists say which and why. |
 

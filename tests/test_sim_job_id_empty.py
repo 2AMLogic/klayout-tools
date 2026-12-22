@@ -39,10 +39,8 @@ def test_empty_job_id_without_request_is_batch_job_id_invalid(
 
 
 def test_request_is_still_required_without_a_job_id_flag(capsys):
-    """Unchanged: a bare ``klt sim`` and ``--op-lint`` with no request keep
-    the argparse-style usage failure (exit 2, same stderr message)."""
+    """Unchanged: a bare ``klt sim`` and ``--op-lint`` with no request are
+    still the usage error naming the missing request (exit 2)."""
     for argv in (["sim"], ["sim", "--op-lint"]):
-        with pytest.raises(SystemExit) as exc:
-            main(argv)
-        assert exc.value.code == 2
+        assert main(argv) == 2
         assert "arguments are required: request" in capsys.readouterr().err
