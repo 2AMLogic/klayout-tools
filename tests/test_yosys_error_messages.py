@@ -1,4 +1,5 @@
-"""Wasm-trap hint tests for the shared yosys error formatters (issue #5804).
+"""Wasm-trap hint tests for the shared yosys error formatters (issue #5804),
+plus the linked-input sandbox hint `equiv` appends (issue #10195).
 
 Moved out of ``test_equiv.py``/``test_provenance.py``/
 ``test_synthesize.py`` because those files are under the per-file size
@@ -7,6 +8,8 @@ ratchet; the formatters themselves now live in
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 
@@ -138,6 +141,121 @@ def test_yosys_error_message_empty_output_unchanged():
     message = yosys_error_message("", "", 1)
 
     assert message == "yosys exited with code 1: no output captured"
+
+
+# --------------------------------------------------------------------------- #
+# equiv's yosys_error_message: a linked input under a sandboxed build (#10195)
+# --------------------------------------------------------------------------- #
+#
+# A WASI-sandboxed yosys (e.g. yowasp-yosys) preopens each top-level host
+# directory and does not follow a link with an absolute target, so it reports
+# an input the host reads fine as `File `<path>' not found or is a directory`.
+# Like the WASI-sandbox script hint, this one needs no engine probe: it fires
+# on that line only when `<path>` is a regular file on the host whose
+# realpath differs from its abspath -- a native build follows the link, so a
+# run reporting this shape for such a path is the sandbox's.
+
+
+def _file_not_found_line(path) -> str:
+    return f"ERROR: File `{path}' not found or is a directory\n"
+
+
+def _stage_linked_file(tmp_path, layout: str):
+    """A readable ``cells.lib`` named through a link with an absolute target:
+    the file itself (``file_link``) or a directory above it (``directory_link``)."""
+    real_dir = tmp_path / "pdk"
+    real_dir.mkdir()
+    (real_dir / "cells.lib").write_text("library (mini) {};\n", encoding="utf-8")
+    if layout == "file_link":
+        link = tmp_path / "cells.lib"
+        link.symlink_to(real_dir / "cells.lib")
+    else:
+        linked_dir = tmp_path / "linked"
+        linked_dir.symlink_to(real_dir)
+        link = linked_dir / "cells.lib"
+    assert os.path.isfile(link)
+    assert os.path.realpath(str(link)) != os.path.abspath(str(link))
+    return link
+
+
+@pytest.mark.parametrize("layout", ["file_link", "directory_link"])
+def test_yosys_error_message_linked_input_sandbox_hint(tmp_path, layout):
+    """``File `<path>' not found or is a directory`` for a file the host can
+    read through a link appends the hint: it names the path, blames a
+    sandboxed build that does not follow the link, and gives both remedies."""
+    link = _stage_linked_file(tmp_path, layout)
+
+    message = yosys_error_message("", _file_not_found_line(link), 1)
+
+    bare = (
+        f"yosys equivalence check failed: ERROR: File `{link}' not found or is "
+        "a directory"
+    )
+    assert message.startswith(bare + "; ")
+    hint = message[len(bare) + 2 :]
+    assert str(link) in hint
+    assert "WASI-sandboxed build" in hint
+    assert "yowasp-yosys" in hint
+    assert "symbolic link" in hint
+    assert "copy" in hint
+    assert "request.yosys_binary" in hint
+    assert "KLT_YOSYS_BINARY" in hint
+    assert "native" in hint
+
+
+def test_yosys_error_message_linked_input_hint_qualifies_relative_target(tmp_path):
+    """A relative-target link is not a general workaround (it fails once it
+    leaves its top-level directory), so the hint may name it only together
+    with that condition."""
+    link = _stage_linked_file(tmp_path, "file_link")
+
+    message = yosys_error_message("", _file_not_found_line(link), 1)
+
+    if "relative" in message:
+        assert "top-level directory" in message
+
+
+def test_yosys_error_message_missing_input_file_no_hint(tmp_path):
+    """The same line for a path that genuinely does not exist is a different
+    failure and is left unchanged."""
+    missing = tmp_path / "nope" / "cells.lib"
+
+    message = yosys_error_message("", _file_not_found_line(missing), 1)
+
+    assert message == (
+        "yosys equivalence check failed: ERROR: File `"
+        f"{missing}' not found or is a directory"
+    )
+
+
+def test_yosys_error_message_unlinked_input_file_no_hint(tmp_path):
+    """An existing file with no link in its path gets no hint: a sandboxed
+    build reads it, so the engine's own message stands."""
+    plain = tmp_path / "cells.lib"
+    plain.write_text("library (mini) {};\n", encoding="utf-8")
+    assert os.path.realpath(str(plain)) == os.path.abspath(str(plain))
+
+    message = yosys_error_message("", _file_not_found_line(plain), 1)
+
+    assert message == (
+        f"yosys equivalence check failed: ERROR: File `{plain}' not found or is "
+        "a directory"
+    )
+
+
+def test_yosys_error_message_linked_directory_no_hint(tmp_path):
+    """A path that resolves to a directory is not a regular file: no hint."""
+    real_dir = tmp_path / "pdk"
+    real_dir.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(real_dir)
+
+    message = yosys_error_message("", _file_not_found_line(link), 1)
+
+    assert message == (
+        f"yosys equivalence check failed: ERROR: File `{link}' not found or is "
+        "a directory"
+    )
 
 
 # --------------------------------------------------------------------------- #

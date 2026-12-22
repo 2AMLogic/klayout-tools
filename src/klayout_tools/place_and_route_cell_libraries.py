@@ -355,6 +355,33 @@ _TAPCELL_CELLS: dict[str, tuple[str, str | None, int]] = {
 _NO_TAPCELL_LIBRARIES: frozenset[str] = frozenset({"sg13g2_stdcell"})
 
 
+def _tapcell_masters(
+    cell_library: str, library: dict[str, Any] | None = None
+) -> tuple[str | None, str | None, int | float | None]:
+    """``(tapcell_master, endcap_master, distance_um)`` for this library's
+    ``request.power`` ``tapcell`` call -- all ``None`` for a library with no
+    tap/endcap masters (:data:`_NO_TAPCELL_LIBRARIES`, or an explicit
+    ``request.library.tapcell: null``, issue #4127), which gets no
+    ``tapcell`` line at all (issue #2441). A supplied ``request.library.
+    tapcell`` takes precedence over the built-in tables; its validated
+    ``(master, endcap, distance_um, row_cut_halo)`` shape loses the halo
+    here (:func:`klayout_tools.place_and_route_row_cut_halo.
+    _effective_row_cut_halo` reads that member).
+
+    Only ever reached after the ``request.power`` validation has
+    established that the library is known, so the ``KeyError`` a third,
+    unverified library would raise here is unreachable -- deliberately a
+    hard failure rather than a silent all-``None`` that would look
+    identical to the verified no-tapcell case.
+    """
+    if library is not None and "tapcell" in library:
+        master, endcap, distance_um, _row_cut_halo = library["tapcell"]
+        return master, endcap, distance_um
+    if cell_library in _NO_TAPCELL_LIBRARIES:
+        return None, None, None
+    return _TAPCELL_CELLS[cell_library]
+
+
 #: Per-cell-library filler-cell masters for the optional `request.power`
 #: PDN stage's post-route `filler_placement` call (issue #1091). Same
 #: posture as the tables above; sourced 2026-08-17 from each platform's own
@@ -415,7 +442,7 @@ def _audit_tapcell_masters(
     tapcell`` (issue #4127), else the built-in table; ``(None, None)`` for a
     library with neither (the audit then skips those checks)."""
     if library is not None and "tapcell" in library:
-        tap, endcap, _distance_um = library["tapcell"]
+        tap, endcap, _distance_um, _row_cut_halo = library["tapcell"]
         return tap, endcap
     tap, endcap, _distance_um = _TAPCELL_CELLS.get(cell_library, (None, None, 0))
     return tap, endcap
