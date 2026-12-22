@@ -1,8 +1,9 @@
-"""Text-mode measurement header for ``klt sim`` (issue #5385)."""
+"""Text-mode unit and measurement rows for ``klt sim``."""
 
 from __future__ import annotations
 
 from ..sim_process_legs import print_value_table
+from ._stdout_encoding import escaped
 
 
 def print_measurement_head(m: dict, corners: list[dict]) -> None:
@@ -56,3 +57,23 @@ def print_monte_carlo(mc: dict | None) -> None:
             f"[{window['status']}] (margin={window['margin']!r})"
         )
     _print_population_limits(mc)
+
+
+def print_unit_rows(unit: dict, *, deck: bool) -> None:
+    """Print one deck or command unit, including its diagnostics and missing outputs."""
+    exit_code = "-" if unit["exit_code"] is None else escaped(unit["exit_code"])
+    resumed = " (resumed)" if deck and unit.get("resumed") else ""
+    duration = f" duration={escaped(unit['duration_s'])}s" if deck else ""
+    print(
+        f"  {escaped(unit['id'])} [{escaped(unit['status'])}]{resumed} "
+        f"exit={exit_code}{duration}  {escaped(unit['stdout'])}"
+    )
+    for diagnostic in unit["diagnostics"]:
+        print(
+            f"    diagnostic: {escaped(diagnostic['severity'])} "
+            f"{escaped(diagnostic['code'])} - {escaped(diagnostic['message'])}"
+        )
+    if unit["missing_outputs"]:
+        print(
+            f"    missing outputs: {', '.join(map(escaped, unit['missing_outputs']))}"
+        )

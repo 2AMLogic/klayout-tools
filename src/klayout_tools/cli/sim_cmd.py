@@ -55,7 +55,11 @@ from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
-from .sim_measurement_text import print_measurement_head, print_monte_carlo
+from .sim_measurement_text import (
+    print_measurement_head,
+    print_monte_carlo,
+    print_unit_rows,
+)
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
@@ -363,15 +367,7 @@ def _print_commands_text(report: dict, *, outdir: str) -> None:
             f"job {remote.get('job_id', '-')}"
         )
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        print(f"  {unit['id']} [{unit['status']}] exit={exit_desc}  {unit['stdout']}")
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=False)
 
 
 def _print_deck_text(report: dict, *, outdir: str) -> None:
@@ -401,19 +397,7 @@ def _print_deck_text(report: dict, *, outdir: str) -> None:
         instance = remote.get("instance_type") or "-"
         print(f"remote: {provider} {instance}")
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        resumed_tag = " (resumed)" if unit.get("resumed") else ""
-        print(
-            f"  {unit['id']} [{unit['status']}]{resumed_tag} exit={exit_desc} "
-            f"duration={unit['duration_s']}s  {unit['stdout']}"
-        )
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=True)
 
 
 def _print_text(report: dict) -> None:
