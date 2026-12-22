@@ -63,6 +63,18 @@ def read_layout(layout: Any, path: str) -> None:
         layout.read(path)
 
 
+def stream_format(path: str, options: Any) -> str:
+    """Select ``options``' stream format from the extension of ``path`` and
+    return the format name :func:`write_stream` then writes with.
+
+    A name whose format KLayout cannot resolve leaves ``options`` unchanged,
+    so the default (``"GDS2"``) is both reported here and used by the write.
+    """
+    with suppress(RuntimeError):
+        options.set_format_from_filename(path)
+    return options.format
+
+
 def write_stream(layout: Any, path: str, options: Any) -> None:
     """``layout.write(path, options)`` with the stream format taken from the
     extension of ``path`` and native stdout diagnostics sent to stderr for the
@@ -73,7 +85,6 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     so an ``x.oas`` path written with default options came out as GDS2 (#9578).
     A name whose format KLayout cannot resolve leaves ``options`` unchanged.
     """
-    with suppress(RuntimeError):
-        options.set_format_from_filename(path)
+    stream_format(path, options)
     with native_stdout_to_stderr():
         layout.write(path, options)

@@ -3168,15 +3168,29 @@ All eight share one contract:
   echo that names no path (`scope: "external"`/`"absent"`, or no field) and
   on a path that resolves to an existing file. An explicit input override
   (`klt drc <file> --check`, `klt lvs --layout`/`--reference`) still wins and
-  is the path diagnosed when *it* is missing. `hint` is `null` unless the
-  input sits beside the report. When set, it always names the report's
-  directory to run `--check` from, and adds an "or pass …" clause only
-  where the verb has an override: `lvs`'s layout and reference and `drc`'s
-  input. `lvs`'s runset-deck line (`--deck-file` is refused with `--check`)
-  and both `erc --check` lines (`--check` is mutually exclusive with ERC's
-  positional inputs) have none, so their hints name only the report's
-  directory. `klt drc --check`'s other echoed-path line,
-  `provenance.waivers.content_hash`, and `klt erc --check`'s deck line carry
+  is the path diagnosed when *it* is missing. With the input beside the
+  report, `hint` names the report's directory to run `--check` from, and
+  adds an "or pass …" clause only where the verb has an override: `lvs`'s
+  layout and reference and `drc`'s input. `lvs`'s runset-deck line
+  (`--deck-file` is refused with `--check`) and both `erc --check` lines
+  (`--check` is mutually exclusive with ERC's positional inputs) have none,
+  so their remedies name only the report's directory. The remedy is followed
+  by both roots (#10218): the current working directory a plain path was
+  resolved against, and the report's checkout root that a repo-scoped echo
+  uses (or an explanation naming the report directory if no checkout
+  contains it). A plain relative path missing everywhere gets that
+  explanation alone. A repo-scoped echo whose report sits outside every
+  checkout resolves to no
+  path at all and is diagnosed from what it recorded: `resolved` is the
+  recorded path, `resolved_against` is `null`, and the hint says to run
+  `--check` on a report kept inside the checkout. `hint` is `null` for an
+  absolute path that is not beside the report, for a `$PDK_ROOT/` token no
+  root could place, and for a repo-scoped echo whose checkout exists but
+  does not hold the recorded file: that file is looked for under the
+  checkout as an absolute path, which both `path` and `resolved` then carry
+  (`resolved_against` is `null`). `klt drc --check`'s other
+  echoed-path line, `provenance.waivers.content_hash`, and `klt erc
+  --check`'s deck line carry
   no such block (they are not routed through the same resolution; the deck
   line resolves packaged decks by name, and DRC's deck line has its own
   `deck_not_found` block). Additive by the envelope
@@ -3680,7 +3694,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
 Under `--format json`, errors are also JSON — not a plain-text line — written
 to **stderr**, with **stdout left empty**. This means a caller never needs to
 inspect stdout content to tell success from failure under `--format json`;
-the exit code alone is authoritative.
+the exit code alone is authoritative. If the stderr reader closes before the
+error envelope is delivered, the command keeps its exit code. An argparse
+usage error still exits `2`, and a PEX report with errored rows still reaches stdout
+and exits `4` if its stderr summary cannot be delivered (issue #10317).
+For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
+reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
@@ -3717,7 +3736,8 @@ and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
-`[<side>] <line>` while the command runs (and keeps the exact bytes as
+`[<side>] <line>` while the command runs (overlong lines are split into
+side-prefixed pieces, and klt keeps the exact bytes as
 `$KLT_PEX_ARTIFACTS_DIR/klt-measure-stderr.log`), so **under `--format json`
 a failed measure run's stderr is the harness's forwarded lines followed by
 the error envelope**, and nearly every failing harness prints something
@@ -3816,8 +3836,8 @@ attest`'s stream checks.
   | `drc` | `batch_job_failed`, `batch_job_timeout` | `--backend batch`: the job failed or the fleet stopped it, so no report came back. The fleet harness files the runner's own `timeout` (exit 124) under its `timeout` state, so a stopped run reports `batch_job_timeout` (`remote_state: timeout`, `remote_exit_code: 124`) whichever timer ended it. Nothing ran locally. When at least one rule had completed, `error` also carries `partial_report` (the path of a `klt.drc.partial/1` artifact holding the completed rules' findings, the pending rule ids and a `--rules` continuation) and `partial_rules` (`completed`, `skipped`, `pending` counts and the `interrupted` rule id), or `partial_report_error` when it could not be written. A stopped run with no recoverable checkpoint also carries `partial_report_error` when the runner image's klt predates the checkpoint (older than 0.10.2) (issue #9786, additive; absent otherwise). See [docs/cli/drc.md](cli/drc.md#partial-results-after-a-timeout). |
   | `lvs` | `batch_job_failed`, `batch_job_timeout` | `--backend batch` (issue #10076): the job failed -- the runner's own `timeout` killed `klt lvs` (exit 124), its `klt lvs` reported an error (carried in `error.message`), or the fleet stopped it -- so no report came back. Nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
   | `lvs` | `batch_report_input_mismatch` | `--backend batch`: the collected report's input digests (`provenance.input.content_hash` and its role, `environment.layout_sha256`, `environment.reference_sha256`, and the `sha256` of each staged pin-order source) are not those of the bytes the job was given, so the report is not evidence about those inputs; `error.input_mismatches[]` names each. Exit `1`, never a verdict; nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
 
 Under `--format text` (the default), errors remain the pre-existing
@@ -3827,11 +3847,11 @@ rendering, not the contract, so this shape is not versioned.
 
 ### Output-directory ownership (`outdir_locked`, issue #2770)
 
-`klt pex`, `klt sim` and `klt place-and-route` (and the `run_pex` /
-`run_sim` / `run_place_and_route` library entry points) take a non-blocking,
-OS-backed advisory lock on each persistent artifact root for the run's whole
-lifetime. A second cooperating run fails fast instead of interleaving
-artifacts:
+`klt pex`, `klt sim`, `klt place-and-route` and `klt sta` (and the `run_pex` /
+`run_sim` / `run_place_and_route` / `run_sta` library entry points) take a
+non-blocking, OS-backed advisory lock on each persistent artifact root for
+the run's whole lifetime. A second cooperating run fails fast instead of
+interleaving artifacts:
 
 ```json
 {
@@ -3868,6 +3888,11 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   (the plot directory), or the `remote`/`batch` backends that collect results
   locally); a temporary-only run takes no lock. `place-and-route`: the
   existing `.klt/place-and-route/` beside the request (no new flag).
+  `sta`: `--work-dir DIR` (default `.klt/sta/` beside the request), taken
+  before the directory is created (issue #10330). Every session's script,
+  metrics and SDF is named after the input stem and the corner, so without
+  that ownership two runs writing the same names at once had a session
+  execute whichever script was on disk when it started.
 - **Identity and policy.** Paths are canonicalised (relative, `..` and
   symlink aliases contend). Same root: exclusive. Ancestor and descendant
   exclude each other (a `klt sim` on `<pex outdir>/<testbench>/schematic`
@@ -3883,16 +3908,25 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   directory or a descendant is covered by the parent's ownership. Ancestors,
   siblings and unrelated roots are refused as usual; `error.code` values and
   `schema_version` are unchanged.
+
+  Existing components use their on-disk spelling when the parent can be
+  listed. On volumes macOS reports as case-insensitive, an additional lock
+  uses Unicode normalization and case folding, so aliases such as `Work`
+  and `work` contend even before creation. Each component follows its
+  parent's lookup rules, including across mount points. When case sensitivity
+  cannot be detected, use the same spelling for any components that are
+  missing or whose parent cannot be listed. The ordinary lock keys remain
+  compatible with older runs using the same canonical spelling.
 - **Scope and limits.** Cooperating `klt` writers on one host that resolve
   the same lock registry (`$KLT_LOCK_DIR`, default `/tmp/klt-locks-<uid>`)
   on a filesystem where `flock` works. Other tools, writers that do not use
   `klt`, and distributed remote writers are not covered; there is no
   cross-host lock service. Lock files live in the registry, never in the
   artifact root, and are never deleted (so all processes lock the same
-  inode). If `fcntl.flock` is unavailable (Windows) or the registry is
-  unusable, the run fails with `outdir_lock_unavailable` rather than running
-  unprotected. A `fork()` without `exec` shares the lock descriptor; such
-  workers outliving a killed owner keep the lock until they exit.
+  inode). The run fails with `outdir_lock_unavailable` if it cannot identify
+  the directory, use the registry, or obtain `fcntl.flock` (Windows).
+  A `fork()` without `exec` shares the lock descriptor, so workers that
+  outlive a killed owner keep the lock until they exit.
 
 ### Aggregate (set) envelopes: `klt sim --batch-set` (issue #2869)
 

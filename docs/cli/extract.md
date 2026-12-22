@@ -476,8 +476,8 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `mom_net` | string | `--mom-net` |
 | `spef` | string | `--spef` |
 | `report_parasitics` | string | `--report-parasitics` (issue #5816): `"full"` (the default) or `"slim"`; `"slim"` requires `spef` |
-| `critical_nets` | array\<string\> \| string | repeatable `--critical-net` |
-| `parasitics_nets` | array\<string\> \| string | repeatable `--parasitics-net` |
+| `critical_nets` | array\<string\> \| string | repeatable `--critical-net` (a `probe:<name>` entry selects the net a `probes` entry of that name found — "Selecting a net by probe") |
+| `parasitics_nets` | array\<string\> \| string | repeatable `--parasitics-net` (same `probe:<name>` selector) |
 | `critical_net_patterns` / `parasitics_net_patterns` | array\<string\> \| string | repeatable `--critical-net-pattern` / `--parasitics-net-pattern` (issue #2974) |
 | `critical_net_all` / `strict_net_patterns` | bool | `--critical-net-all` / `--strict-net-patterns` |
 | `fail_on_unmodelled` | bool | `--fail-on-unmodelled` (issue #5388) |
@@ -1123,6 +1123,38 @@ collector-less bipolar's collector, whose own geometry happens to sit
 inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
 follow-up.
+
+#### The #8337 binding can turn a matching design into a `mismatch` (issue #10304)
+
+The #8337 half of the sentence above changes what a `klt lvs` reference has
+to say, not only what extraction reports. Before `744c6095d` a flavoured
+NMOS inside `DNWELL` reported the deck-wide `substrate_net` (`vsubs`) as its
+body while its own P+ tie resolved to the island net, so a reference with
+those bulks on `vsubs` compared `match`. Under the binding above the same
+layout extracts the island's net instead, and the same reference reports
+`mismatch` with no layout change. On a reduced case (three 6 V NMOS, two in
+`DNWELL` islands with labelled ties and one outside; same GDS bytes, same
+reference) `0.9.2`, the last release before #8337, reports `match` and a
+current build reports `mismatch`, listing **every** nfet as
+`device.unmatched` — the one outside every island included, so the mismatch
+list does not point at the two devices whose bulk moved.
+
+**Reference-netlist change.** For each 5 V/6 V (`Dualgate`) NMOS inside a
+`DNWELL` island, put the body terminal on the net the island's P+ tie is
+actually connected to: the tie's label (`TIE0`/`TIE1` in the fixture), or
+`vsubs_iso<n>` when the tie is unlabelled — not `vsubs`, and not the main
+ground unless the tie is really on it. That is a reference change, not a
+layout change: with only those two bulks moved, the reduced case compares
+`match` again under the current build. If the tie's net is not the ground
+the device was meant to sit on, that is a layout finding: the reference is
+the side that was right.
+
+The deck's `content_hash` did not move across `744c6095d` — it covers the
+deck module and its rule sources, and the binding lives in the extraction
+code — so `klt lvs --expect-deck-hash` does not announce this change.
+[`lvs.md`](lvs.md#a-verdict-that-flipped-after-a-toolchain-bump-issue-10304)
+gives the procedure that separates a toolchain-caused flip from a layout
+change.
 
 ### Anonymous net numbering (`$N`) is NOT a stable cross-platform contract (issue #1063)
 
@@ -4818,6 +4850,10 @@ Probing inside `--abstract-cells` bodies is not a supported query: the body is
 a black box, and what comes back there is whatever the preserved cover and the
 parent's wiring resolve to.
 
+A probe's net can also be *selected* for the parasitics passes of the same
+run, with `--parasitics-net probe:<name>` / `--critical-net probe:<name>` —
+see "Selecting a net by probe" below.
+
 The field is additive, so `schema_version` does not move
 (`docs/json-contract.md`: only a non-additive change bumps it).
 
@@ -7056,7 +7092,9 @@ klt extract cell.gds --deck sky130 --parasitics --parasitics-net VOUT --parasiti
 - **Naming an anonymous net.** Matches against the same spelling
   `parasitics.nets[].net` reports (see "Anonymous nets are backslash-escaped"
   below) — an unlabelled net's placeholder must be given backslash-escaped
-  (`--parasitics-net '\$2'`), exactly as for `--critical-net`.
+  (`--parasitics-net '\$2'`), exactly as for `--critical-net`. To name one
+  without knowing its placeholder, select it by a `--probe` instead:
+  `--parasitics-net probe:<name>` ("Selecting a net by probe" below).
 - **Omitted is unchanged.** With the flag absent the full-layout pass runs
   exactly as before this flag existed.
 
@@ -7067,7 +7105,7 @@ whose other nets genuinely had no ground-eligible geometry:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.parasitics_nets` | The `--parasitics-net` request, echoed back verbatim. `[]` when the flag was never given (i.e. a full-layout pass). |
+| `parasitics.parasitics_nets` | The `--parasitics-net` request, echoed back verbatim. `[]` when the flag was never given (i.e. a full-layout pass). Once the list uses a selector (a glob, a `probe:` name or a `literal:` escape), the resolved concrete net names, sorted. |
 
 ### Dropping parasitic elements to attribute a failing delta (`--parasitic-variant`, issue #3056)
 
@@ -7175,7 +7213,9 @@ klt extract cell.gds --deck sky130 --parasitics --critical-net VOUT --critical-n
   (see "Anonymous nets are backslash-escaped" below) — an unlabelled net's
   KLayout-synthesized placeholder must be given backslash-escaped (e.g.
   `--critical-net '\$2'`), not bare (`--critical-net '$2'` matches no net,
-  issue #1162).
+  issue #1162). To name one without knowing its placeholder, select it by a
+  `--probe` instead: `--critical-net probe:<name>` ("Selecting a net by
+  probe" below).
 
 **Many nets: lists, globs, all-nets (issue #2974).** For a regular generated
 array (`bl_0 .. bl_N`) do not expand one flag per net:
@@ -7201,16 +7241,18 @@ array (`bl_0 .. bl_N`) do not expand one flag per net:
   "match no net with ground-eligible parasitics geometry" text). With
   `--strict-net-patterns` it is an error (exit 1) instead.
 - `--distributed-rc` accepts a pattern-resolved set; if it resolves empty,
-  the run errors.
+  the run errors. It also accepts a probe-resolved one (`--critical-net
+  probe:<name> --distributed-rc`).
 - Omitted, none of this changes anything: the report is byte-identical.
 
 Output, additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.critical_nets` | The `--critical-net` request, echoed back verbatim. `[]` when the flag was never given. When a pattern / `--critical-net-all` was given: the resolved concrete names, sorted (exact names included). |
+| `parasitics.critical_nets` | The `--critical-net` request, echoed back verbatim. `[]` when the flag was never given. When a pattern / `--critical-net-all` was given, or the list names a `probe:` selector or a `literal:` escape: the resolved concrete names, sorted (exact names included). |
 | `parasitics.lateral_coupling` | Capability signal for this pass (`"computed"` / `"unmodelled"`): `"computed"` when the deck curates at least one `metal_sidewalls` coefficient, `"unmodelled"` when it curates none (the pass reports zero lateral coupling for every requested net), `null` when no critical-net selection was requested. Lets a consumer distinguish "no coupling at this separation" from "this deck cannot model coupling" without string-matching `warnings` — the deck-level `warnings` entry below stays as back-compat; both read the same predicate, so neither can report a capability the other denies for a resolved selection. |
 | `parasitics.critical_net_patterns` / `.critical_net_all` / `.critical_net_excludes` / `.parasitics_net_patterns` | The requested selectors, present only when given. (`parasitics.parasitics_nets` likewise echoes the resolved sorted names when `--parasitics-net-pattern` was given.) |
+| `parasitics.critical_net_probes` / `.parasitics_net_probes` | Which net each `probe:` selector resolved to — present only when such a selector was given. See "Selecting a net by probe" below. |
 | `parasitics.nets[].coupled[].lateral_levels` | Per coupling counterpart, the sorted list of same-`metal_index` levels that contributed lateral coupling to that pair — `[]` unless one side was named `--critical-net`. |
 
 `sky130`, `gf180mcu` and `sg13g2` curate `metal_sidewalls`/its lookback
@@ -7221,6 +7263,102 @@ for every requested net, `parasitics.lateral_coupling` reads `"unmodelled"`,
 and a `warnings` entry names the gap (mirroring
 `overlap_pairs_without_coefficient`'s gap-reporting discipline rather than
 silently zeroing).
+
+### Selecting a net by probe (`probe:<name>`, issue #10207)
+
+`--parasitics-net` and `--critical-net` name nets by their spelling, which an
+unlabelled net does not have: its only name is the `\$N` placeholder the
+extractor assigns, which is unknown until an extraction has run and is not
+stable across tool versions. Scoping a pass to such a net therefore used to
+take two extractions and a hand-written join. A `--probe` already resolves
+"the net under this point" inside a run, so its name can be used as the
+selector, on that same extraction:
+
+```
+klt extract cell.gds --deck sky130 --parasitics \
+  --probe 'name=bit3,layer=metal2,x=12.4,y=-4.0' \
+  --parasitics-net probe:bit3 --critical-net probe:bit3
+```
+
+- **Syntax.** `probe:<name>` anywhere in a repeatable `--parasitics-net` /
+  `--critical-net` list selects the net the `--probe` called `<name>` found.
+  In a request document the same string goes in the `parasitics_nets` /
+  `critical_nets` array, beside the `probes` array that defines it:
+
+  ```json
+  {
+    "schema": "klt.extract.request/1",
+    "file": "routed.gds",
+    "deck": "sky130",
+    "parasitics": true,
+    "probes": [{"name": "bit3", "layer": "metal2", "x": 12.4, "y": -4.0}],
+    "parasitics_nets": ["probe:bit3", "VDD"],
+    "critical_nets": ["probe:bit3"]
+  }
+  ```
+
+- **What it selects.** The probed net object, resolved through its
+  `cluster_id` (the `probes[].cluster_id` / `nets[].net_id` this run reports)
+  to the same identity spelling every other selector compares against —
+  never through the displayed `probes[].net` alone, which can differ from it.
+  From there the net is treated exactly as if that spelling had been named:
+  the ground pass measures it, the lateral pass runs for it, and the results
+  are bit-for-bit those of naming the net directly.
+- **Merges with the other selectors.** Probe-resolved nets join the exact
+  names, `--critical-net-pattern` / `--parasitics-net-pattern` matches and
+  `--critical-net-all`, and the flag-combination rules are unchanged — a
+  probe-selected critical net still has to be inside the `--parasitics-net`
+  scope for lateral coupling to be measured, and `--distributed-rc` accepts a
+  probe-resolved `--critical-net`.
+- **Echo.** Once a list uses selector syntax, `parasitics.parasitics_nets` /
+  `parasitics.critical_nets` carry the resolved concrete names, sorted, as
+  for a pattern. The association itself is reported as
+  `parasitics.parasitics_net_probes` / `parasitics.critical_net_probes`,
+  present only when such a selector was given — `{<probe name>: {"net", "net_id"}}`,
+  where `net` is that selector's spelling and `net_id` the probed net's
+  `nets[].net_id`. It agrees with the same run's `probes[]` row by
+  construction: both are read from one probe evaluation.
+
+  ```json
+  "parasitics_nets": ["\\$3"],
+  "parasitics_net_probes": {"bit3": {"net": "\\$3", "net_id": 3}}
+  ```
+
+- **Errors, all before any parasitics is computed.** A `probe:` selector
+  never silently broadens the pass, picks a different net, or falls back to
+  a literal name; the run fails with the standard error envelope instead:
+  - the selector without `--parasitics`;
+  - `<name>` is not a `--probe` of this request (`--probe` names are listed)
+    — caught before the layout is opened;
+  - the probe is `found: false` (empty space, a black-box region, a wire the
+    extractor purged) — the error names the point and layer;
+  - the probe landed on a net the passes never select (the deck's substrate
+    net).
+
+  Because a probe selector is strict by itself, `--strict-net-patterns` does
+  not apply to it and still requires a pattern selector.
+- **Migrating existing exact names.** `--parasitics-net` and `--critical-net`
+  now reserve the `probe:` and `literal:` prefixes, as do `parasitics_nets`
+  and `critical_nets` in request documents. If an existing entry names a net
+  labelled `probe:clk`, change it to `literal:probe:clk`. For a net labelled
+  `literal:foo`, use `literal:literal:foo`. A bare `literal:foo` now selects
+  `foo` if that net exists. The report echoes the resolved name, so add the
+  escape again when copying a name with either prefix into a new request.
+  In `--critical-net-pattern` and `--parasitics-net-pattern`, both prefixes
+  are ordinary glob text.
+- **Same-named islands.** Selection is by spelling, so a probe on one of
+  several un-strapped islands that share a label selects all of them, exactly
+  as naming the label would; a `warnings` entry says how many nets share it.
+  An unlabelled net's `\$N` placeholder is unique, so this cannot happen to
+  the net the feature exists for.
+- **Scope.** The two selector lists only: `--mom-net`, `--mom-rlc-net`,
+  `--substrate-spreading` and `--parasitic-variant` keep naming nets by
+  spelling. `klt pex` forwards `--critical-net` but not `--probe`, so a
+  `probe:` selector there is refused by name. FinFET decks refuse `--probe`.
+
+Requests whose exact-name entries use neither prefix keep their previous
+selection and report behavior. The optional probe association fields use the
+existing `schema_version`.
 
 ### Distributed (multi-segment) RC ladder for critical nets (`--distributed-rc`, issue #977)
 
@@ -9180,8 +9318,10 @@ treat the key as optional.
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
-| `critical_nets`        | array\<string\> | The `--critical-net` request, echoed back verbatim (issue #976). `[]` when the flag was never given. |
-| `parasitics_nets`      | array\<string\> | The `--parasitics-net` request, echoed back verbatim (issue #1700) — the nets the ground R/C pass was scoped to. `[]` when the flag was never given, i.e. a full-layout pass. See "Scoping the ground R/C pass to named nets" above. |
+| `critical_nets`        | array\<string\> | The `--critical-net` request, echoed back verbatim (issue #976). `[]` when the flag was never given. Once the list uses a selector (a glob, `--critical-net-all`, a `probe:` name or a `literal:` escape): the resolved concrete names, sorted. |
+| `critical_net_probes`  | object          | Additive field (issue #10207), **present only when a `--critical-net probe:<name>` selector was given**: `{<probe name>: {"net": <that selector's spelling>, "net_id": <the probed net's `nets[].net_id`}}`. See "Selecting a net by probe" above. |
+| `parasitics_nets`      | array\<string\> | The `--parasitics-net` request, echoed back verbatim (issue #1700) — the nets the ground R/C pass was scoped to. `[]` when the flag was never given, i.e. a full-layout pass. Once the list uses a selector: the resolved concrete names, sorted. See "Scoping the ground R/C pass to named nets" above. |
+| `parasitics_net_probes` | object         | Additive field (issue #10207), **present only when a `--parasitics-net probe:<name>` selector was given**: the same `{<probe name>: {"net", "net_id"}}` shape as `critical_net_probes`. |
 | `distributed_rc`       | boolean         | `true` only when `--distributed-rc` was given (issue #977). `false` otherwise, `--critical-net`-only runs included. |
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int, is_number, require_finite_number
 from ._layout import load_layout, resolve_top_cell
 from .draw_validation import DrawError, _reject_unknown_keys
 
@@ -121,6 +121,8 @@ def _parse_erase(raw: Any) -> list[tuple[tuple[float, float, float, float], Any]
             raise DrawError(
                 f"erase_um[{i}].rect_um must be [x0, y0, x1, y1] of numbers"
             )
+        for k, v in enumerate(rect):
+            require_finite_number(v, DrawError, f"erase_um[{i}].rect_um[{k}]")
         layer = entry.get("layer")
         if layer is not None and (
             not isinstance(layer, list)

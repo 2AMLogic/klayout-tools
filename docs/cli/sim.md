@@ -5548,6 +5548,23 @@ job) marks every unit `error` with a diagnostic and **never** falls back to a
 local run. `--dry-run`, `--submit-only`, `--attach`, `--resume`,
 `--wait-for-capacity` and `--hosts` do not apply and are refused by name.
 
+An `--outdir` that cannot hold these unit directories -- it exists but is
+not a directory, the user cannot write into it, or a unit's path is taken by
+something that is not a directory -- is refused the way a deck list's is
+([#9320](https://github.com/2AMLogic/klayout-tools/issues/9320),
+[#10280](https://github.com/2AMLogic/klayout-tools/issues/10280)): exit `1`,
+empty stdout and the error envelope naming the path. On every backend, an
+`--outdir` that exists as a non-directory is refused before any step runs or
+batch job is submitted. On `local` and `local-parallel`, a unit whose directory
+cannot be created runs no steps, although other units may already have run.
+On `batch`,
+an unwritable existing `--outdir` or a blocked unit path can be reported when
+building the failed-unit report or installing collected results, after the
+job has run. Collected outputs that could not be installed are discarded
+when the temporary collection directory is removed. A local run or collected
+unit install requires a fresh unit directory: one that an earlier run left
+behind and could not have removed is refused by name.
+
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`
 (`pass`/`error`/`timeout`), `exit_code`, `timed_out`, `duration_s` (local
@@ -8370,6 +8387,15 @@ under `batch.runner_version_check: "enforce"` (see "Runner/client `klt`
 version skew"); passing that check does not establish mechanism support.
 
 ## Measurement limits
+
+Omit `limits` for a measurement with no bounds. When present, `limits`
+must be an object. Its `min` and `max` fields are each optional and take
+either a number or a supply-relative object such as
+`{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
+`limits`, `min`, or `max`. String and boolean bounds are also invalid
+(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
+the measurement, the field and the value.
 
 Both bounds include equality by default. Use `"limits": {"max": 0.9,
 "exclusive_max": true}` to require a value below 0.9. Use `exclusive_min`
@@ -12926,7 +12952,7 @@ runs (a typo is refused on every run, not discovered after a campaign):
   "corners": { "supply_v": { "vdd": [1.8, 1.62] } },
   "measurements": [
     { "name": "kvco", "expr": "slope(v(freq))", "unit": "Hz/V",
-      "limits": { "min": "1.2x nominal" } }
+      "limits": { "min": 1.2e9 } }
   ],
   "options": { "tightened_rerun": { "tmax": "25p", "reltol": 1e-4 } }
 }
@@ -13383,6 +13409,20 @@ an absolute path under the submitter's `$PDK_ROOT` is rewritten to
 refused at staging (`IncludeStagingError`) instead of dying on the runner with
 `Could not find library file`. `.lib <section>`, `$VAR` and relative targets
 stay verbatim.
+
+A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
+comment, not as part of the target (a quoted filename keeps its own; a quote
+inside a bare filename such as `O'Brien.inc` does not open one), so
+`.include dut.spice $ the DUT` stages like the plain line. In a netlist,
+ngspice does not load a file-bearing `.lib` split across `+` continuation
+lines. Staging refuses a submitter-local absolute path on such a card at
+the starting `.lib` line
+([#10268](https://github.com/2AMLogic/klayout-tools/issues/10268)).
+Inside a staged model closure, ngspice can load a split file reference,
+while `options.stage_model_inputs` stages only the one-line form. A
+continued `.lib` naming an absolute path or an existing file relative to
+the carrying model is refused at its starting line. Other one-token
+section definitions with continuations stay verbatim.
 
 `models.pdk_root` that is an existing directory on the submitting host is
 **refused** on the `batch` backend before any S3 write: exit `1`, `error.code`
@@ -14600,7 +14640,7 @@ the *response* echoes back.
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |
 | `analysis`               | object            | `kind` (e.g. `"op"`, `"dc"`, `"ac"`, `"tran"`) and `args`, the engine-syntax analysis-card arguments. One analysis per corner. `"op"` is a valid `kind`, but see `measurements[]` below — it cannot be paired with a `.meas op` card; measure an operating-point quantity with `measurements[].expr` instead. Required unless the request declares `analysis_steps` instead; declaring both is an application error (exit 1). |
 | `analysis_steps[]`       | array\<object\>   | Issue #2482. Additive alternative to `analysis`: an ordered, non-empty sequence of named solves run inside each corner's one deck — each step `{name, analysis: {kind, args}, alter?, reset?, measurements?}` (`alter` values are a finite number, or `{"pwl": [t0, v0, ...]}` for a `pwl`-declared source). With it, the top-level `measurements[]` are **derived** `expr`s over `<step>.<measurement>` results. ngspice only (refused for `engine: "xyce"`); refuses `options.waveforms`/`--plot`. See "Several solves per corner (`analysis_steps[]`)" above for the full rules. |
-| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{max_k_sigma, [quantization_variance]}`, a bound on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
+| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{max_k_sigma, [quantization_variance]}`, a bound on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
 | `options.node_voltage_bounds` | object       | Issue #2493. Run-wide plausibility default (`min`/`max`, either optional but at least one required) — see "Plausibility bounds" above. **Voltage-scoped**: only auto-applies to a measurement declaring `unit: "V"` that has no own `plausible_range`. Omit for no default (today's behaviour, unchanged). |
 | `options.timeout_s`      | number            | Per-corner wall-clock budget. Defaults to `120`. Exceeding it kills the process and yields an `error`-status corner.                                                    |
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
@@ -14935,10 +14975,10 @@ or crashed run releases ownership automatically; a leftover owner record
 never blocks the next run. `outdir_lock_unavailable` (same exit/streams)
 means locking itself is not possible here. An `--outdir` that exists but is
 not a directory -- a regular file, or a symlink whose target is missing --
-is refused for a deck-list request the same way (exit `1`, empty stdout, the
-error envelope naming the path, the path left untouched); a fresh path, or a
-symlink to an existing directory, is accepted (issue #9320). Full policy,
-library exceptions and platform scope:
+is refused for a deck-list or command-list request the same way (exit `1`,
+empty stdout, the error envelope naming the path, the path left untouched); a
+fresh path, or a symlink to an existing directory, is accepted (issue #9320).
+Full policy, library exceptions and platform scope:
 [json-contract.md](../json-contract.md) "Output-directory ownership".
 
 ## Exit codes
