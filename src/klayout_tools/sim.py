@@ -1257,7 +1257,8 @@ def _attach_meas_lint(
     for diag in lint:
         _warn.warn(f"warning: {diag['message']}")
     for corner in corners:
-        corner["diagnostics"].extend(dict(d) for d in lint)
+        diagnostics = corner["diagnostics"]
+        diagnostics.extend(dict(d) for d in lint if d not in diagnostics)
 
 
 def _resolve_convergence_retry(
@@ -3242,7 +3243,6 @@ def _run_sim_corners(
     # Issue #6778: a runner that predates `--regrade` ignores the request's
     # selection field and runs the whole matrix -- refuse that by id.
     sim_regrade.require_regrade_echo(request, dispatch_points, corners_new, backend)
-    _record_batch_checkpoint(checkpoint, backend, corners_new, backend_engine_version)
     remote_environment = sim_batch_resume.merge_resume_environment(
         harvested_env, remote_environment
     )
@@ -3255,9 +3255,6 @@ def _run_sim_corners(
         backend_engine_version
         if backend_engine_version is not None
         else loaded_engine_version
-    )
-    check_offhost_engine_version_pin(
-        engine_version_pin, backend, engine, engine_version
     )
 
     budget_exceeded = any(
@@ -3283,6 +3280,17 @@ def _run_sim_corners(
     # run. Kept out of `corners_skipped` (the reported
     # `environment.budget.corners_skipped`) to leave its meaning unchanged.
     corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
+    outstanding = corners_skipped + corners_lost
+    # On the final subset, keep the previous checkpoint paired with the last
+    # job's receipt until the completion record is durable. If writing it
+    # fails, a retry can collect that same job, including its timeout state.
+    if outstanding or not resume_subset:
+        _record_batch_checkpoint(
+            checkpoint, backend, corners_new, backend_engine_version
+        )
+    check_offhost_engine_version_pin(
+        engine_version_pin, backend, engine, engine_version
+    )
 
     # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`
     # entry -- including one downgraded to `severity: "warning"` by
@@ -3301,7 +3309,7 @@ def _run_sim_corners(
     )
     # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
     # its map. The record keeps the run's provenance too (#9356).
-    sim_batch_complete.finish(
+    completion_saved = sim_batch_complete.finish(
         artifacts_dir,
         shard_fingerprint,
         corner_points,
@@ -3309,24 +3317,19 @@ def _run_sim_corners(
         engine_version,
         sim_batch_complete.netlist_identity(report_netlist_digests),
         backend=backend,
+        request=request,
+        resume_subset=resume_subset,
         attach_job_id=attach_job_id,
-        outstanding=corners_skipped + corners_lost,
+        outstanding=outstanding,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
     )
 
-    if checkpoint is not None:
-        if corners_skipped == 0 and corners_lost == 0:
-            # Nothing left to resume -- remove the checkpoint rather than
-            # leave a stale file a future --resume could misread (its
-            # fingerprint guard makes that safe even if left behind, but a
-            # completed sweep has no reason to leave one).
-            checkpoint.clear()
-            checkpoint_retained = False
-        else:
-            checkpoint_retained = True
-    else:
-        checkpoint_retained = False
+    checkpoint_retained = checkpoint is not None and (
+        bool(outstanding) or not completion_saved
+    )
+    if checkpoint is not None and not checkpoint_retained:
+        checkpoint.clear()
 
     # Waveform plots (issue #1723): a post-processing step over the already-
     # assembled `corners`, independent of which backend produced them --

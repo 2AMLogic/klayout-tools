@@ -9,8 +9,9 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, inputs_upload_of, job_id_of
 from helpers.tool_probes import SKIP_NO_NGSPICE
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_complete
 from klayout_tools import sim_batch_corner_recovery as recovery
+from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -193,6 +194,96 @@ def test_blocking_timeout_after_every_unit_finished(tmp_path, monkeypatch):
     assert report["status"] == "error"
     assert report["environment"]["remote"]["state"] == "timeout"
     assert report["environment"]["engine_version"] == "47"
+
+
+@pytest.fixture
+def partial_unsharded_resume(tmp_path, monkeypatch):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    # The client adds a measurement warning to each corner. A cached report
+    # must keep it exactly once, including across repeated resumes.
+    spec = json.loads(request.read_bytes())
+    spec["analysis"] = {"kind": "dc", "args": "Vdd 0 1 0.1"}
+    spec["measurements"] = [{"name": "peak", "spice": ".meas dc peak FIND v(out) AT=2"}]
+    request.write_text(json.dumps(spec))
+    local = tmp_path / "client"
+
+    def resume():
+        assert main(["sim", str(request), "--resume", "-o", str(local)]) == 4
+        return json.loads((local / "report.json").read_bytes())
+
+    fleet.interrupt_at = 27
+    assert [c["status"] for c in resume()["corners"]] == [
+        "pass",
+        "pass",
+        "pass",
+        "error",
+    ]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 1
+    fleet.interrupt_at = None
+    fleet.grades.clear()
+    return fleet, request, local, resume
+
+
+def test_resume_rereports_unsharded_timeout_without_a_third_job(
+    partial_unsharded_resume,
+):
+    fleet, _, _, resume = partial_unsharded_resume
+    completed = resume()
+    assert completed["status"] == "error"
+    assert completed["passed"] == 4
+    assert list(fleet.grades) == [completed["corners"][-1]["corner_id"]]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+    fleet.grades.clear()
+    resumed = resume()
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+    assert not fleet.grades
+    assert resumed["corners"] == completed["corners"]
+    assert resumed["status"] == completed["status"]
+    assert resumed["environment"]["remote"] == completed["environment"]["remote"]
+    assert resumed["environment"]["resume"]["resumed_corners"] == 4
+
+
+@pytest.mark.parametrize("change", ["request", "netlist"])
+def test_unsharded_completion_refuses_changed_inputs(partial_unsharded_resume, change):
+    fleet, request, local, resume = partial_unsharded_resume
+    resume()
+    if change == "request":
+        spec = json.loads(request.read_bytes())
+        spec["options"]["ngspice_init"] = ["set numdgt=8"]
+        request.write_text(json.dumps(spec))
+    else:
+        netlist = request.with_name("body.spice")
+        netlist.write_text(netlist.read_text().replace("1k", "2k"))
+
+    with pytest.raises(sim.SimError) as exc:
+        sim.run_sim(str(request), artifacts_dir=str(local), resume=True)
+    assert exc.value.code == "resume_fingerprint_mismatch"
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_unsharded_record_write_failure_keeps_checkpoint_and_receipt(
+    partial_unsharded_resume, monkeypatch
+):
+    fleet, _, local, resume = partial_unsharded_resume
+    checkpoint = local / "checkpoint.json"
+    before = checkpoint.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(sim_batch_complete, "_write", lambda *_: False)
+        completed = resume()
+    assert checkpoint.read_bytes() == before
+    assert not (local / sim_batch_complete.COMPLETE_FILENAME).exists()
+
+    retried = resume()
+    assert retried["corners"] == completed["corners"]
+    assert (
+        retried["environment"]["remote"]["job_id"]
+        == completed["environment"]["remote"]["job_id"]
+    )
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+    assert (local / sim_batch_complete.COMPLETE_FILENAME).is_file()
+    assert not checkpoint.exists()
 
 
 def test_invalid_evidence_is_isolated(tmp_path, monkeypatch):

@@ -1,14 +1,11 @@
-"""The completion record of a finished sharded ``batch`` run (issue #8379).
+"""The completion record of a finished multi-job ``batch`` run.
 
-A sharded batch run that finishes with nothing outstanding used to delete its
-shard map and checkpoint, so a later ``--resume`` against the same ``-o`` (the
-loop a ``--batch-set`` campaign runs until every member is complete) found no
-state and re-submitted every unit. Re-harvesting a retained map instead would
-re-read the jobs' remote objects, which can expire.
-
-Instead, before the map is removed, the run's final corner reports are written
-to ``<artifacts_dir>/batch-complete.json`` together with the resume
-fingerprint and a digest of every unit's identity -- corner id, sample index
+A finished sharded run drops its shard map. An unsharded run that resumes
+across jobs has a submit receipt for only the last job's corners. Before
+clearing recovery state, both save the full sweep's corner reports in
+``<artifacts_dir>/batch-complete.json`` together with the resume fingerprint,
+the request digest used by single-job receipts and a digest of every unit's
+identity -- corner id, sample index
 and drawn seeds, checked on their own so a seed change is refused whichever
 of the two sees it first (corner ids carry no seeds; the fingerprint keys the
 drawn ones only via #8390). ``--resume`` reuses the record locally, before any
@@ -46,7 +43,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_observer, sim_batch_resume
+from . import sim_batch, sim_batch_observer, sim_batch_resume, sim_batch_shards
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
@@ -116,6 +113,7 @@ def load(
     fingerprint: str,
     corner_points: Sequence[Any],
     netlist_sha: str | None,
+    request: dict[str, Any],
 ) -> (
     tuple[
         dict[str, dict[str, Any]],
@@ -169,6 +167,10 @@ def load(
             "was written for a different request "
             f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
         )
+    if "request_sha256" in document and document["request_sha256"] != (
+        sim_batch_shards.receipt_request_sha256(request)
+    ):
+        raise _refuse(path, "was written for a different request (request_sha256)")
     if stored_netlist != netlist_sha:
         raise _refuse(
             path,
@@ -209,7 +211,7 @@ def _write(path: str, document: dict[str, Any]) -> bool:
     except OSError as exc:
         print(
             f"klt sim: warning: could not write completion record {path} "
-            f"({exc}); keeping the shard map for --resume",
+            f"({exc}); retaining recovery state for --resume",
             file=sys.stderr,
         )
         try:
@@ -229,38 +231,28 @@ def finish(
     netlist_sha: str | None,
     *,
     backend: str,
+    request: dict[str, Any],
+    resume_subset: bool,
     attach_job_id: str | None,
     outstanding: int,
     remote: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
-) -> None:
-    """A finished ``batch`` run's last state change, replacing the plain map
-    removal. A run on another backend, one with a unit ``outstanding``
-    (skipped or lost, so a later ``--resume`` still has work) or a sharded
-    ``--attach`` (which keeps its map, #3300) is left alone. A sharded run
-    (its map is present) or one re-reported from a record first writes the
-    record, then removes the map: a client killed between the two leaves
-    both, and ``--resume`` reads the record first. If the record cannot be
-    written the map is kept, so ``--resume`` can still harvest it rather than
-    re-submit. ``netlist_sha`` is the resolved netlist identity captured
-    before the run; with none, the record is still written (it is refused,
-    not reused, on resume). ``remote`` and ``history`` are the run's
-    provenance as this invocation reports it -- its ``environment.remote``
-    and :meth:`sim_batch_history.RunHistory.carried` -- kept so a later reuse
-    of the record reports the same shard jobs and run history (issue #9356)
-    without re-reading a remote object."""
-    if (
-        backend != "batch"
-        or outstanding
-        or (attach_job_id is not None and attach_job_id.endswith(".json"))
-    ):
-        return
+) -> bool:
+    """Save the complete reports and their provenance before removing any map.
+
+    A resume that reused earlier corners needs the whole sweep on disk even
+    without a map, since its last job receipt can cover only a subset.
+    Return False if the write failed so the caller retains its checkpoint.
+    """
+    if backend != "batch" or outstanding or attach_job_id is not None:
+        return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     path = record_path(artifacts_dir)
-    if os.path.isfile(map_path) or os.path.isfile(path):
+    if resume_subset or os.path.isfile(map_path) or os.path.isfile(path):
         document = {
             "schema_version": _SCHEMA_VERSION,
             "fingerprint": fingerprint(),
+            "request_sha256": sim_batch_shards.receipt_request_sha256(request),
             "units_sha256": units_sha256(corner_points),
             "netlist_sha256": netlist_sha,
             "engine_version": engine_version,
@@ -270,8 +262,9 @@ def finish(
             "history": history,
         }
         if not _write(path, document):
-            return
+            return False
     sim_batch._remove_shard_manifest(artifacts_dir)
+    return True
 
 
 def _discard(path: str) -> None:
@@ -335,7 +328,13 @@ def reuse_or_harvest(
             return version, {"fleet": fleet} if fleet else None, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
-            loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
+            loaded = load(
+                path,
+                checkpoint.fingerprint,
+                corner_points,
+                netlist_sha,
+                harvest_kwargs["request"],
+            )
             if loaded is not None:
                 corners, engine_version, remote, history = loaded
                 pre_completed.update(corners)
