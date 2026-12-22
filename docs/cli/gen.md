@@ -1265,6 +1265,12 @@ reporting it as a spurious unmatched device under `klt lvs`.
 `flavor` selects which recognised poly-resistor *device class* the array
 draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
+In a straight array, masks that enclose the whole unit or its contacted heads
+extend at least halfway across the column gap. The generator rounds their
+outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+`0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
+and overlap by `0.005` µm. The poly bars keep the requested spacing.
+
 `"generic"` (the default) is each family's base, lowest-sheet-rho flavour —
 sky130's `res_generic_po` (~48 Ω/□, marker only) and gf180mcu's `ppolyf_u`
 (marker + `Pplus` + `SAB`). On sky130, `"high"` (`res_high_po`, ~320 Ω/□)
@@ -1420,8 +1426,9 @@ generator's end-contacted unit:
 unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
 unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
 the larger of the table value and half the gap, including at the array
-boundary and on a single unit. This lets neighbouring masks merge and clears
-the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+boundary and on a single unit, with the outer edges rounded outward to the
+mask grid. This lets neighbouring masks merge and clears the `0.4` µm
+spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
 Against the PDK's own deck (`klt drc
 --engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
 run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,

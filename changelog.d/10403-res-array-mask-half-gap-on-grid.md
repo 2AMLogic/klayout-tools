@@ -1,0 +1,1 @@
+- `klt gen res_array` keeps gf180mcu and sky130 resistor flavour masks on their manufacturing grid when the column gap is an odd number of grid steps. Facing masks merge across the gap and the poly bars keep the requested spacing (#10403).

@@ -22,6 +22,7 @@ imports nothing from ``gen``.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .gen_res_sab import _res_sab_head_len_um
@@ -227,7 +228,7 @@ def _res_flavor_slot_params(
     every slot absent."""
     import klayout.db as kdb
 
-    from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS
+    from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS, mfg_grid_um
 
     side_ext_um, end_ext_um = sab_geometry_um
     resolved: dict[str, Any] = {}
@@ -239,6 +240,7 @@ def _res_flavor_slot_params(
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
         resolved[f"res_flavor_{i}_present"] = present
+        resolved[f"res_flavor_{i}_grid_um"] = mfg_grid_um(family, pair)
         resolved[f"res_flavor_{i}_head_implant_um"] = _res_mask_head_implant_um(
             family, flavor, pair
         )
@@ -312,7 +314,7 @@ def _res_head_note(head_len_um: float) -> str:
 
 
 def _res_flavor_mask_box_um(
-    info: dict[str, Any], enclosure_um: float
+    info: dict[str, Any], enclosure_um: float, grid_um: float
 ) -> tuple[float, float, float, float]:
     """Per-unit box (unit-local um) for a precision-resistor requires-mask
     that must cover the *whole* unit -- body plus contacted dogbone heads --
@@ -348,11 +350,22 @@ def _res_flavor_mask_box_um(
     pad_y1 = pad_y0 + unit["pad_height_um"]
     ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
     ext_y = max(enclosure_um, (info["row_pitch_um"] - unit["pad_height_um"]) / 2.0)
-    return (-ext_x, pad_y0 - ext_y, unit["total_len_um"] + ext_x, pad_y1 + ext_y)
+    x0, y0 = -ext_x, pad_y0 - ext_y
+    x1, y1 = unit["total_len_um"] + ext_x, pad_y1 + ext_y
+    if grid_um <= 0.0:
+        return (x0, y0, x1, y1)
+    # A gap of an odd number of grid steps has no on-grid midpoint.
+    # Round outward so facing masks overlap and the enclosure is always met.
+    return (
+        math.floor(x0 / grid_um + 1e-9) * grid_um,
+        math.floor(y0 / grid_um + 1e-9) * grid_um,
+        math.ceil(x1 / grid_um - 1e-9) * grid_um,
+        math.ceil(y1 / grid_um - 1e-9) * grid_um,
+    )
 
 
 def _res_head_implant_boxes_um(
-    info: dict[str, Any], enclosure_um: float
+    info: dict[str, Any], enclosure_um: float, grid_um: float
 ) -> list[tuple[float, float, float, float]]:
     """Per-unit boxes (unit-local um) of a contacted-head implant drawn at
     ``enclosure_um`` (see :data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`, issue
@@ -367,18 +380,13 @@ def _res_head_implant_boxes_um(
     implant 0.2um past a contact on the narrowest body, across the body axis.
     """
     unit = info["unit"]
-    pad_y0 = unit["pad_y0_um"]
-    pad_y1 = pad_y0 + unit["pad_height_um"]
-    total_len_um = unit["total_len_um"]
-    row_gap_um = info.get("row_pitch_um", unit["pad_height_um"]) - unit["pad_height_um"]
-    ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
-    ext_y = max(enclosure_um, row_gap_um / 2.0)
+    left, bottom, right, top = _res_flavor_mask_box_um(info, enclosure_um, grid_um)
     boxes = []
     for x0, _, x1, _ in unit["boxes_um"]["metal"]:
         if x0 <= 0.0:
-            boxes.append((x0 - ext_x, pad_y0 - ext_y, x1, pad_y1 + ext_y))
-        if x1 >= total_len_um:
-            boxes.append((x0, pad_y0 - ext_y, x1 + ext_x, pad_y1 + ext_y))
+            boxes.append((left, bottom, x1, top))
+        if x1 >= unit["total_len_um"]:
+            boxes.append((x0, bottom, right, top))
     return boxes
 
 
@@ -403,6 +411,7 @@ def _res_flavor_mask_boxes_um(
     head_enclosure_um: float,
     side_extension_um: float,
     end_extension_um: float,
+    grid_um: float,
 ) -> list[tuple[float, float, float, float]]:
     """The per-unit boxes (unit-local um) a requires-mask is drawn on, by the
     placement ``_resistor_layer_params`` resolved for its slot: over the two
@@ -413,9 +422,9 @@ def _res_flavor_mask_boxes_um(
     (the gf180mcu SAB, :data:`~.gen_res_sab._PDK_RES_FLAVOR_SAB_UM`).
     """
     if head_implant_um > 0.0:
-        return _res_head_implant_boxes_um(info, head_implant_um)
+        return _res_head_implant_boxes_um(info, head_implant_um, grid_um)
     if head_enclosure_um > 0.0:
-        boxes = [_res_flavor_mask_box_um(info, head_enclosure_um)]
+        boxes = [_res_flavor_mask_box_um(info, head_enclosure_um, grid_um)]
     else:
         boxes = marker_boxes
     return _grow_boxes_across_axis(
