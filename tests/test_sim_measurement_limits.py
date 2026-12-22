@@ -27,18 +27,17 @@ pytestmark = pytest.mark.usefixtures(
 
 _ABSENT = object()
 
-#: Bound values no ``_evaluate_limits`` comparison can honour: the strings
-#: raise there (after the simulation), and Python compares the booleans as
-#: ``0``/``1``.
-_BAD_BOUNDS = ["2", "3u", True, False, [2]]
+#: Strings and lists break comparison, booleans grade as integers, and a
+#: null bound would silently skip its comparison.
+_BAD_BOUNDS = ["2", "3u", True, False, [2], None]
 
 #: Bound values a request may declare. An int or float is left exactly as
-#: written, ``null`` is an undeclared bound, and a supply-relative object
+#: written, and a supply-relative object
 #: (#3918) is shape-checked by ``sim_supply_relative`` once supplies are known.
-_GOOD_BOUNDS = [2, 2.5, -1, 0, 1e-9, None, {"frac_of": "vdd", "fraction": 0.5}]
+_GOOD_BOUNDS = [2, 2.5, -1, 0, 1e-9, {"frac_of": "vdd", "fraction": 0.5}]
 
 #: ``limits`` values that are not an object at all.
-_NON_OBJECT_LIMITS = ["max 2", 2, 0.5, True, [1, 2]]
+_NON_OBJECT_LIMITS = ["max 2", 2, 0.5, True, [1, 2], None]
 
 #: A minimal body per form. The limits check runs before any form-body
 #: validator, so these only have to be non-``None``.
@@ -133,16 +132,12 @@ def test_declared_bound_passes_through_unchanged(key, bound):
 @pytest.mark.parametrize(
     "limits",
     [
-        None,
         {},
         {"exclusive_max": False},
         {"maximum": 1.8, "minimum": 1.6},
     ],
 )
-def test_null_empty_and_unrecognised_limits_stay_accepted(limits):
-    """``null`` is an undeclared ``limits`` (the report emits it for a
-    measurement without bounds); an unrecognised key keeps its own
-    ``coverage.unrecognized_limit_keys`` disclosure instead of a refusal."""
+def test_limits_without_numeric_bounds_stay_accepted(limits):
     spec = _spec(limits)
     sim._validate_measurement_forms([spec])
     assert spec["limits"] == limits
@@ -256,9 +251,13 @@ def test_non_boolean_exclusive_flag_is_refused_under_dry_run_before_dispatch(
         sim.run_sim(str(path), backend="local", dry_run=True)
 
 
+@pytest.mark.parametrize("stepped", [False, True], ids=["scalar", "steps"])
 @pytest.mark.parametrize(
     ("limits", "refusals"),
     [
+        (None, ["'limits' must be an object", "(got None)"]),
+        ({"min": None}, ["limits.min must be a number (got None)"]),
+        ({"max": None}, ["limits.max must be a number (got None)"]),
         ({"max": "2"}, ["limits.max must be a number (got '2')"]),
         ({"max": "3u"}, ["limits.max must be a number (got '3u')"]),
         ({"max": True}, ["limits.max must be a number (got True)"]),
@@ -267,11 +266,11 @@ def test_non_boolean_exclusive_flag_is_refused_under_dry_run_before_dispatch(
     ],
 )
 def test_cli_dry_run_exits_1_with_the_error_envelope(
-    tmp_path, capsys, limits, refusals
+    tmp_path, capsys, limits, refusals, stepped
 ):
     """The string bound is the one that used to pass ``--dry-run`` and then
     crash after the run with a bare traceback."""
-    path = _request(tmp_path, [_spec(limits)])
+    path = _request(tmp_path, [_spec(limits)], stepped=stepped)
     assert main(["sim", str(path), "--dry-run", "--format", "json"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""

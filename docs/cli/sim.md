@@ -8228,12 +8228,14 @@ version skew"); passing that check does not establish mechanism support.
 
 ## Measurement limits
 
-`limits` is an object with optional `min` and `max` numbers; any other shape
-is refused before any corner starts — under `--dry-run` too, and on
-`analysis_steps[].measurements[]` as well — with an error naming the
-measurement, the field and the value. That covers a bound written as a string
-(`"2"`, or a SPICE suffix such as `"3u"`; write `3e-6`) or a boolean, and a
-`limits` that is not an object. A `null` bound declares none.
+Omit `limits` for a measurement with no bounds. When present, `limits`
+must be an object. Its `min` and `max` fields are each optional and take
+either a number or a supply-relative object such as
+`{"frac_of": "vdd", "fraction": 0.9}`. An explicit `null` is invalid for
+`limits`, `min`, or `max`. String and boolean bounds are also invalid
+(use `3e-6` for `"3u"`). Validation runs before any corner starts, including
+under `--dry-run` and for `analysis_steps[].measurements[]`. The error names
+the measurement, the field and the value.
 
 Both bounds include equality by default. Use `"limits": {"max": 0.9,
 "exclusive_max": true}` to require a value below 0.9. Use `exclusive_min`

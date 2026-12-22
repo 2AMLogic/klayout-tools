@@ -34,9 +34,7 @@ def validate(name: Any, spec: dict[str, Any]) -> None:
     """Refuse a malformed ``spec["limits"]``, naming ``name``, the field and
     the value. Returns when ``limits`` is well formed or not declared.
 
-    - Absent or ``null`` means undeclared: the report itself emits
-      ``"limits": null`` for a measurement without bounds. Any other
-      non-object is refused.
+    - A request may omit ``limits``. If present, it must be an object.
     - ``min``/``max`` must be a number
       (:func:`~klayout_tools._jsonnum.is_number`) or a supply-relative
       ``{"frac_of", "fraction"}`` object (#3918), whose shape and rails
@@ -51,21 +49,19 @@ def validate(name: Any, spec: dict[str, Any]) -> None:
     validator returns past it and both of its callers -- the whole
     ``measurements[]`` list and a step-scoped single spec -- reach it.
     """
-    limits = spec.get("limits")
-    if limits is None:
+    if "limits" not in spec:
         return
+    limits = spec["limits"]
     if not isinstance(limits, dict):
         raise SimError(
             f"measurement '{name}': 'limits' must be an object, e.g. "
             f'{{"min": 0.45, "max": 0.55}} (got {limits!r})'
         )
     for key in BOUND_KEYS:
-        bound = limits.get(key)
-        if (
-            bound is None
-            or is_number(bound)
-            or sim_supply_relative.is_supply_relative(bound)
-        ):
+        if key not in limits:
+            continue
+        bound = limits[key]
+        if is_number(bound) or sim_supply_relative.is_supply_relative(bound):
             continue
         raise SimError(
             f"measurement '{name}': limits.{key} must be a number "

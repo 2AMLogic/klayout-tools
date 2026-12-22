@@ -150,9 +150,8 @@ def test_exclusive_limits_grade_and_cover_the_bound(
     [
         ({"max": 1, "exclusive_max": "true"}, "exclusive_(max|min)"),
         ({"exclusive_min": True}, "exclusive_(max|min)"),
-        ({"exclusive_max": True, "max": None}, "exclusive_(max|min)"),
-        # A boolean bound is refused as a bound (issue #10228), before the
-        # flag's own rule gets to ask for a finite one.
+        # Reject invalid bounds before checking the exclusive flag (#10228).
+        ({"exclusive_max": True, "max": None}, r"limits\.max must be a number"),
         ({"exclusive_min": True, "min": False}, r"limits\.min must be a number"),
     ],
 )
