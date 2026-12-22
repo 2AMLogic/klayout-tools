@@ -24,6 +24,26 @@ from test_sim_decks_partial_streams import (
 )
 
 
+def _start_runner(path, outdir, *, backend="local", cli=("-m", "klayout_tools.cli")):
+    return subprocess.Popen(
+        [
+            sys.executable,
+            *cli,
+            "sim",
+            str(path),
+            "--backend",
+            backend,
+            "--format",
+            "json",
+            "--outdir",
+            str(outdir),
+        ],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
 def test_a_missing_shebang_interpreter_is_still_a_launch_failure(tmp_path):
     request = _one_deck(tmp_path, "* caller deck\n", timeout_s=30)
     engine = Path(request["options"]["ngspice_binary"])
@@ -49,24 +69,7 @@ def test_a_runner_killed_from_outside_leaves_the_transcript_and_no_record(tmp_pa
     request = _one_deck(tmp_path, "* block\n", timeout_s=600)
     path = write_request(tmp_path, request)
     outdir = tmp_path / "out"
-    runner = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "klayout_tools.cli",
-            "sim",
-            str(path),
-            "--backend",
-            "local",
-            "--format",
-            "json",
-            "--outdir",
-            str(outdir),
-        ],
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    runner = _start_runner(path, outdir)
     unit_dir = outdir / "u0"
     try:
         deadline = time.monotonic() + 60
@@ -100,24 +103,7 @@ def test_runner_only_termination_stops_every_engine(tmp_path, signum, backend):
     path = write_request(tmp_path, request)
     outdir = tmp_path / "out"
     unit_dirs = [outdir / deck["id"] for deck in request["decks"]]
-    runner = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "klayout_tools.cli",
-            "sim",
-            str(path),
-            "--backend",
-            backend,
-            "--format",
-            "json",
-            "--outdir",
-            str(outdir),
-        ],
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    runner = _start_runner(path, outdir, backend=backend)
     try:
         deadline = time.monotonic() + 60
         while not all(
@@ -152,6 +138,63 @@ def _engine_is_alive(pid: int) -> bool:
         return False
     # A terminated child may be a zombie until its new parent reaps it.
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runner-only POSIX signals")
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGKILL])
+def test_runner_death_stops_a_writing_engine_on_non_linux_posix(tmp_path, signum):
+    request = _one_deck(tmp_path, "* transient\n", timeout_s=60)
+    Path(request["options"]["ngspice_binary"]).write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "Path('engine.pid').write_text(str(os.getpid()))\n"
+        "for _ in range(600):\n"
+        "    os.write(1, b'tick\\n')\n"
+        "    time.sleep(0.05)\n"
+    )
+    cli = ["-m", "klayout_tools.cli"]
+    if sys.platform == "linux":
+        # Exercise the portable spawn path in Linux CI as well as natively on macOS.
+        cli = [
+            "-c",
+            "from sys import executable\n"
+            "from types import SimpleNamespace\n"
+            "from klayout_tools import sim_decks_engine as engines\n"
+            "engines.sys = SimpleNamespace(platform='darwin', executable=executable)\n"
+            "from klayout_tools.cli import main\n"
+            "raise SystemExit(main())",
+        ]
+    unit_dir = tmp_path / "out" / "u0"
+    transcript = unit_dir / _STDOUT_NAME
+    runner = _start_runner(write_request(tmp_path, request), unit_dir.parent, cli=cli)
+    try:
+        deadline = time.monotonic() + 60
+        while not (transcript.exists() and transcript.stat().st_size):
+            assert runner.poll() is None, runner.communicate()
+            assert time.monotonic() < deadline, "engine did not write its first tick"
+            time.sleep(0.05)
+        pid = int((unit_dir / "engine.pid").read_text())
+        deadline = time.monotonic() + 5
+        runner.send_signal(signum)
+        assert runner.communicate(timeout=5) == (b"", b"")
+        assert runner.returncode == -signum
+        while time.monotonic() < deadline:
+            try:
+                # A zombie also stays visible until the supervisor reaps it.
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"engine {pid} survived {signum.name}")
+        size = transcript.stat().st_size
+        time.sleep(0.15)
+        assert transcript.stat().st_size == size
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(runner.pid, signal.SIGKILL)
+        runner.wait(timeout=5)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch handshake")
@@ -191,7 +234,7 @@ def test_interrupt_during_launch_handshake_reaps_the_child(tmp_path, monkeypatch
     assert len(processes) == 1 and processes[0].returncode == -signal.SIGKILL
 
 
-def test_other_platforms_use_the_direct_spawn(tmp_path, monkeypatch):
+def test_non_linux_engine_completes_normally(tmp_path, monkeypatch):
     from klayout_tools import sim_decks_engine
 
     monkeypatch.setattr(sim_decks_engine.sys, "platform", "darwin")
@@ -207,3 +250,58 @@ def test_other_platforms_use_the_direct_spawn(tmp_path, monkeypatch):
         )
         assert process.wait(timeout=10) == 0
     assert (tmp_path / _STDOUT_NAME).read_bytes() == b"engine\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="portable POSIX supervisor")
+def test_supervised_timeout_kills_reaps_and_reports_the_engine_signal(tmp_path):
+    from klayout_tools.sim_decks_engine import _spawn_supervised
+
+    with (
+        (tmp_path / _STDOUT_NAME).open("wb") as stdout,
+        (tmp_path / _STDERR_NAME).open("wb") as stderr,
+    ):
+        process = _spawn_supervised(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            cwd=str(tmp_path),
+            stdout=stdout,
+            stderr=stderr,
+        )
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                process.wait(timeout=0.01)
+        finally:
+            process.kill()
+            assert process.wait(timeout=5) == -signal.SIGKILL
+        assert process.wait() == -signal.SIGKILL
+
+
+@pytest.mark.skipif(os.name != "posix", reason="portable POSIX supervisor")
+def test_supervised_launch_reports_the_missing_engine(tmp_path):
+    from klayout_tools.sim_decks_engine import _spawn_supervised
+
+    missing = str(tmp_path / "missing-engine")
+    with (
+        (tmp_path / _STDOUT_NAME).open("wb") as stdout,
+        (tmp_path / _STDERR_NAME).open("wb") as stderr,
+        pytest.raises(FileNotFoundError) as exc,
+    ):
+        _spawn_supervised([missing], cwd=str(tmp_path), stdout=stdout, stderr=stderr)
+    assert exc.value.filename == missing
+    assert (tmp_path / _STDERR_NAME).read_bytes() == b""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="portable POSIX supervisor")
+def test_runner_death_before_the_supervisor_starts(tmp_path, capfdbinary):
+    from klayout_tools.sim_decks_engine import _supervise
+
+    # EOF can precede the launch handshake, before the runner has an engine
+    # handle to clean up. The supervisor must still find and reap its child.
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    with os.fdopen(read_fd, "rb"), (tmp_path / _STDOUT_NAME).open("wb") as stdout:
+        _supervise(
+            read_fd,
+            stdout.fileno(),
+            [sys.executable, "-c", "import time; time.sleep(8)"],
+        )
+    assert capfdbinary.readouterr().out == f"0\n{-signal.SIGKILL}\n".encode()

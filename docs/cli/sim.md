@@ -5538,9 +5538,10 @@ transcript, and the instance-hours could not be turned into evidence. The
 worker now redirects both streams into the unit's files as the engine prints
 ("Preservation and isolation"), so the tree the harness uploads on any exit
 path holds what the engine had flushed — the same `Reference value : <t>`
-progress trace a unit's own timeout leaves. On Linux, the engine also
-receives a kernel parent-death signal if the runner is killed on its own,
-so it cannot keep writing to the transcript after the runner dies.
+progress trace a unit's own timeout leaves. If a signal kills only the runner,
+Linux stops its deck engines with a kernel parent-death signal. On macOS and
+other POSIX systems, a supervisor kills each engine when its pipe from the
+runner closes. This also stops transcript writes after a runner-only SIGKILL.
 
 The client installs those streams, **flagged, never graded**. On the one
 download a job without a usable deck report already makes — a `timeout` or
