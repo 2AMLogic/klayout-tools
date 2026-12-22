@@ -4965,6 +4965,12 @@ run). No flag pins `klt_version`: a toolchain bump is a reviewed event by
 diffing that field against the last accepted report and reading the `[DRIFT]`
 line, never by trusting a new verdict because the deck hash held.
 
+To confirm that MOS bulks alone are the cause, re-run the same request with
+`options.ignore_mos_bulk: true` ("`device.bulk_ignored`" below): a verdict
+that becomes `match` says the two sides disagree on nothing but bulk
+connectivity. That is a diagnostic, not a repair — it disconnects every MOS
+bulk on both sides, so the `match` it reaches verifies G/D/S topology only.
+
 Once the toolchain is shown to be the cause, the fix is on the reference
 side; for the #8337 case it is the bulk of each isolated 5 V/6 V NMOS. If
 the corrected reference still reports `mismatch` under the new build, that
