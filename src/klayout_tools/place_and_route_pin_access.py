@@ -260,9 +260,10 @@ def _pin_access_count(raw: dict[str, Any]) -> int | None:
     value = raw.get("min_access_points")
     if value is None:
         return None
-    if not is_int(value) or value < 0:
+    # The Tcl wrapper requires a positive integer and SWIG passes a C++ int.
+    if not is_int(value) or not 1 <= value <= 2147483647:
         raise PlaceAndRouteError(
-            f"{_PIN_ACCESS_WHERE}.min_access_points must be a non-negative integer"
+            f"{_PIN_ACCESS_WHERE}.min_access_points must be an integer in 1..2147483647"
         )
     return value
 

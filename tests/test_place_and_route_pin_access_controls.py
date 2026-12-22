@@ -74,10 +74,18 @@ def test_omitted_block_emits_the_unchanged_detailed_route_lines(
     [
         (ALL, ALL_FLAGS),
         ({"via_access_layer": "li1"}, "-via_access_layer li1"),
-        ({"min_access_points": 0}, "-min_access_points 0"),
+        ({"min_access_points": 1}, "-min_access_points 1"),
+        ({"min_access_points": 2147483647}, "-min_access_points 2147483647"),
         ({"no_pin_access": False}, ""),
         ({}, ""),
-        ({"via_access_layer": None, "no_pin_access": None}, ""),
+        (
+            {
+                "via_access_layer": None,
+                "min_access_points": None,
+                "no_pin_access": None,
+            },
+            "",
+        ),
     ],
 )
 def test_set_options_reach_the_initial_and_every_reroute_pass(
@@ -104,9 +112,7 @@ def test_set_options_reach_the_initial_and_every_reroute_pass(
 
 
 _LAYER_NAME = r"request\.route_pin_access\.via_access_layer must be a layer name"
-_NOT_A_NUMBER = (
-    r"request\.route_pin_access\.min_access_points must be a non-negative integer"
-)
+_NOT_A_NUMBER = r"request\.route_pin_access\.min_access_points must be an integer in 1\.\.2147483647"
 _NOT_A_BOOLEAN = r"request\.route_pin_access\.no_pin_access must be a boolean"
 _STACK = r"\(bottom to top: li1, met1, met2, met3, met4, met5\)"
 MALFORMED = [
@@ -142,7 +148,10 @@ MALFORMED = [
         r"request\.route_pin_access\.via_in_pin_top_layer: unknown routing layer "
         r"'via1'",
     ),
-    *[({"min_access_points": value}, _NOT_A_NUMBER) for value in (-1, 1.5, "3", True)],
+    *[
+        ({"min_access_points": value}, _NOT_A_NUMBER)
+        for value in (-1, 0, 2147483648, 10**12, 1.5, "3", True)
+    ],
     *[({"no_pin_access": value}, _NOT_A_BOOLEAN) for value in ("yes", 0, 1)],
 ]
 
