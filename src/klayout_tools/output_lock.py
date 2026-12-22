@@ -1,4 +1,5 @@
-"""Advisory output-directory ownership for ``klt pex`` / ``sim`` / ``place-and-route``.
+"""Advisory output-directory ownership for ``klt pex``, ``sim``,
+``place-and-route`` and ``sta``.
 
 Issue #2770. With several agents driving ``klt`` at once, two runs pointed at
 the same persistent artifact root can interleave writes and leave mixed
