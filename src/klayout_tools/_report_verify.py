@@ -148,7 +148,7 @@ def load_committed_report(path: str, error_cls: type[Exception]) -> dict[str, An
             data = json.load(handle)
     except READ_ERRORS as exc:
         raise error_cls(f"could not read request '{path}': {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise error_cls(f"request '{path}' is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise error_cls(f"committed report must be a JSON object: {path}")
