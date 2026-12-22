@@ -6121,7 +6121,7 @@ fields, copied from the cited envelope:
 
 | Field | Value |
 |---|---|
-| `clock_targets` | The envelope's top-level `clock_targets` object, `{clocks, clock_groups}`. When a `period_ns` is a per-corner map the entry keeps the map form (`{"port": "clk", "period_ns": {"ss_100C_1v60": 5.0, "tt_025C_1v80": 2.0}}`). |
+| `clock_targets` | The envelope's top-level `clock_targets` object, `{clocks, clock_groups}`, plus `virtual_clocks` (`[{name, period_ns}]`) when the run declared port-less clocks. When a `period_ns` is a per-corner map the entry keeps the map form (`{"port": "clk", "period_ns": {"ss_100C_1v60": 5.0, "tt_025C_1v80": 2.0}}`). |
 | `corner_clock_targets` | `{<corner>: <that corner's clock_targets>}` with the periods resolved for the corner (`{"port": "clk", "period_ns": 5.0}`), for each `corners[]` entry that carries its own `clock_targets`. `klt sta` adds that entry only when a period map is in use, so a scalar-period run has no `corner_clock_targets`. |
 
 Both are **disclosed, never graded**: the verdict is unchanged by their
