@@ -2335,11 +2335,21 @@ is micrometres, the unit the model's own library sets with `.option
 scale=1.0u` (issue #10429): under the model name a literal with no unit
 suffix and no exponent reads as micrometres, and a suffixed or exponent one
 as absolute SI, so `L=6 W=1`, `L=6U W=1U` and `L=6e-6 W=1e-6` are all the
-6 µm × 1 µm bar and compare equal on `R`, `L` and `W`. The rule is tied to
-the model name and to a side that names `deck`: under the bare class token
+6 µm × 1 µm bar and compare equal on `R`, `L` and `W`. An unquoted semicolon ends
+the card, so assignments in its trailing comment have no effect.
+
+Braced and quoted expressions use their evaluated SI values. For example,
+`L={6}` and `L='6'` each mean six metres. In `L=6 W={L}`, KLayout evaluates
+the expression before the model's bare-literal conversion, giving a length
+of 6 µm and a width of six metres. Use `L=6U W={L}` for a 6 µm square.
+A netlist with a non-unit `.option scale` uses that scale for both dimensions.
+KLayout reports the same scale for `.option scale=1` and an omitted directive,
+so both use the model's bare-micrometre rule. To specify six metres under a
+unit scale, write `L=6e0`.
+
+The rule applies on a side that names `deck`. Under the bare class token
 (`res_generic_m1`, the card `klt extract` writes without `--pdk`) a bare
-number stays SI metres, and a netlist that declares its own `.option scale`
-is scaled by that directive alone. On a class that a `.subckt` can
+number stays SI metres. On a class that a `.subckt` can
 give a bulk pin (`res_high_po`, every gf180mcu class) the same `0` is a
 grounded bulk node and the card is rewritten with three terminals. If the
 request already carries `form: "subckt-call"` and `deck` and a valueless card

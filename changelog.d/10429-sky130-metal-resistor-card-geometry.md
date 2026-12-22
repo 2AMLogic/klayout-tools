@@ -11,8 +11,8 @@
   value, the nodes, `devices[]` and the simulated resistance are unchanged,
   and the unbound card (no `--pdk`) keeps `res_generic_m1 L=6U W=1U`.
   `klt lvs` reads a bare `L=`/`W=` under that model name as micrometres (a
-  suffixed or exponent literal stays absolute SI, and a netlist that declares
-  its own `.option scale` is scaled by it alone), so the new card, an older
+  suffixed or exponent literal stays absolute SI, and a non-unit `.option
+  scale` governs both dimensions), so the new card, an older
   `L=6U W=1U` deck and a hand-written unit-suffixed reference all recover
   0.72 Ω, 6 µm and 1 µm and match under `compare_parameters: ["R", "L",
   "W"]`. The value stays explicit because it is the figure LVS compares, so

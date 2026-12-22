@@ -25,8 +25,10 @@ comments, ``+`` continuation folding) runs *before* this one;
 
 from __future__ import annotations
 
+_DEPTH_CHANGE = {"{": 1, "(": 1, "}": -1, ")": -1}
 
-def _lex(line: str) -> list[str]:
+
+def _lex(line: str, *, semicolon_comments: bool) -> list[str]:
     """Whitespace split keeping quoted/braced/parenthesised expressions whole."""
     tokens: list[str] = []
     current: list[str] = []
@@ -41,10 +43,10 @@ def _lex(line: str) -> list[str]:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
-        elif ch in "{(":
-            depth += 1
-        elif ch in "})":
-            depth = max(depth - 1, 0)
+        elif semicolon_comments and ch == ";":
+            break
+        elif ch in _DEPTH_CHANGE:
+            depth = max(0, depth + _DEPTH_CHANGE[ch])
         elif ch.isspace() and depth == 0:
             if current:
                 tokens.append("".join(current))
@@ -56,10 +58,11 @@ def _lex(line: str) -> list[str]:
     return tokens
 
 
-def split_spice_tokens(line: str) -> list[str]:
+def split_spice_tokens(line: str, *, semicolon_comments: bool = False) -> list[str]:
     """:func:`_lex`, then re-join ``name = value`` / ``name= value`` /
-    ``name =value`` spellings into one ``name=value`` token."""
-    tokens = _lex(line)
+    ``name =value`` spellings into one ``name=value`` token. When reading a
+    raw KLayout card, ``semicolon_comments`` ends it at an unquoted ``;``."""
+    tokens = _lex(line, semicolon_comments=semicolon_comments)
     merged: list[str] = []
     index = 0
     while index < len(tokens):

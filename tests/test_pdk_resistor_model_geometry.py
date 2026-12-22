@@ -158,6 +158,9 @@ def test_the_vendor_deck_sees_one_bar_on_the_metal_card_and_the_poly_call(tmp_pa
         "L=6U W=1U",  # a hand-written, unit-suffixed card
         "l = 6 w = 1",
         "W=1 L=6",
+        "L=6U W=1U ; L=9 W=2",
+        "L=6 W=1 ; drawn L=6U W=1U",
+        "L=6 W=1; L=9U",
         "L=6e-6 W=1e-6",  # an exponent is absolute SI, like a suffix
         "L=6 W=1 l={l*1e-06} w={w*1e-06}",  # a consumed `.option scale=1u`
     ],
@@ -184,11 +187,34 @@ def test_bare_literal_reads_as_exactly_its_suffixed_spelling(tmp_path, length, w
     assert bare[2] == suffixed[2]
 
 
-def test_a_netlist_declaring_its_own_scale_is_not_scaled_twice(tmp_path):
-    # KLayout applies a declared `.option scale` itself.
-    text = (
-        f".option scale=1u\n.subckt RES RA RB\nR$1 RA RB 0.72 {MODEL} L=6 W=1\n.ends\n"
-    )
+def test_unevaluated_geometry_reports_the_parameter_and_model(tmp_path):
+    with pytest.raises(RuntimeError, match=rf"could not evaluate W on {MODEL.upper()}"):
+        _read(tmp_path, f"{METAL_CARD} * note", **SKY130)
+
+
+@pytest.mark.parametrize("node", ['"RA;1"', "'RA;1'", '"RA $ 1"'])
+def test_comment_markers_in_quoted_node_names_preserve_geometry(tmp_path, node):
+    card = f"R1 {node} RB 0.72 {MODEL} L=6 W=1; L=9U W=2U"
+    [(_, _, params)] = _read(tmp_path, card, **SKY130)
+    assert params[:3] == [0.72, 6.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("geometry", "dimensions"),
+    [("L={6} W='1'", [6e6, 1e6]), ("L=6 W={L}", [6.0, 6e6])],
+)
+def test_quoted_and_braced_geometry_use_evaluated_si_values(
+    tmp_path, geometry, dimensions
+):
+    [(_, _, params)] = _read(tmp_path, f"R1 a b 0.72 {MODEL} {geometry}", **SKY130)
+    assert params[1:3] == dimensions
+
+
+@pytest.mark.parametrize("scale", ["1u", "1"])
+def test_model_card_geometry_under_declared_scale(tmp_path, scale):
+    # KLayout applies 1u. An explicit 1 exposes the same scale as its default,
+    # so the model's bare-micrometre convention applies.
+    text = f".option scale={scale}\n.subckt RES RA RB\n{METAL_CARD}\n.ends\n"
     [(_, _, params)] = _read(tmp_path, text, **SKY130)
     assert params[:3] == pytest.approx([0.72, 6.0, 1.0])
 
@@ -244,6 +270,30 @@ def test_lvs_still_tells_a_different_bar_from_the_emitted_card(tmp_path, geometr
     )
     reference, _ = _reference(tmp_path, f"R1 RA RB 0.72 {MODEL} {geometry}")
     assert _lvs(tmp_path, layout, reference, R_L_W)["status"] != "match"
+
+
+@pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
+@pytest.mark.parametrize(
+    ("geometry", "dimensions", "status"),
+    [
+        ("L=6U W=1U", [6.0, 1.0], "match"),
+        ("L=6e6U W=1e6U", [6e6, 1e6], "mismatch"),
+    ],
+)
+def test_lvs_compares_dimensions_before_an_inline_comment(
+    tmp_path, form, geometry, dimensions, status
+):
+    layout = tmp_path / "layout.spice"
+    layout.write_text(f".subckt RES RA RB\n{METAL_CARD}\n.ends\n")
+    reference, written = _reference(
+        tmp_path, f"R1 RA RB 0.72 {MODEL} {geometry} ; L=6 W=1"
+    )
+    [(_, _, params)] = _read(tmp_path, written, **SKY130)
+    assert params[1:3] == dimensions
+    report = _lvs(tmp_path, str(layout), reference, R_L_W, form=form)
+    assert report["status"] == status
+    categories = {m["category"] for m in report["mismatches"]}
+    assert ("device.implausible_dimensions" in categories) == (status == "mismatch")
 
 
 def test_lvs_matches_a_bare_reference_that_declares_the_scale(tmp_path):
