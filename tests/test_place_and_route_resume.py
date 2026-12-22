@@ -11,8 +11,9 @@ import os
 import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
-from klayout_tools import place_and_route
+from klayout_tools import _digest, place_and_route
 from klayout_tools import place_and_route_resume as resume
+from klayout_tools.cli import main
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
 from test_place_and_route import (
@@ -408,3 +409,36 @@ def test_request_relative_def_is_tracked_from_the_request_directory(
     request_edit = run_place_and_route(request_path, resume=True)
     assert request_edit["resume"]["resumed_stages"] == []
     assert ran == STAGES
+
+
+@pytest.mark.parametrize("resume_run", [False, True], ids=["fresh", "resume"])
+def test_unreadable_floorplan_def_reports_cli_json_error(
+    tmp_path, monkeypatch, capsys, resume_run
+):
+    request_path, def_path = _def_request(tmp_path, monkeypatch, relative=True)
+    _write(def_path, _NARROW_DEF)
+    if resume_run:
+        run_place_and_route(request_path)
+        assert (tmp_path / "artifacts" / "gcd_floorplan.commit.json").is_file()
+    capsys.readouterr()
+
+    # Simulate a failed binary read even when pytest runs as root.
+    def unreadable_def(path, *args, **kwargs):
+        if path == str(def_path):
+            raise PermissionError("Permission denied")
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_digest, "open", unreadable_def, raising=False)
+    ran = _record_stage_runs(monkeypatch)
+    args = ["place-and-route", request_path, "--backend", "local", "--format", "json"]
+    if resume_run:
+        args.append("--resume")
+
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "place-and-route"
+    assert str(def_path) in error["message"]
+    assert "Permission denied" in error["message"]
+    assert not ran

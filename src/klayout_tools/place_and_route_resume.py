@@ -21,7 +21,7 @@ import os
 from typing import Any
 
 from ._provenance import sha256_file
-from .place_and_route_base import DETAILED_PLACEMENT_STAGES
+from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
 
@@ -93,7 +93,13 @@ def stage_input_hash(
     digest.update(json.dumps(trimmed, sort_keys=True, default=str).encode())
     digest.update("\n".join(script_lines).encode())
     for path in input_files:
-        digest.update((sha256_file(path) or "-").encode())
+        try:
+            file_hash = sha256_file(path)
+        except OSError as exc:
+            raise PlaceAndRouteError(
+                f"could not hash {stage} input '{path}': {exc}"
+            ) from exc
+        digest.update((file_hash or "-").encode())
     return digest.hexdigest()
 
 
