@@ -2132,7 +2132,7 @@ def run_pex(
         extracted_netlist=extracted_netlist_path,
         extracted_top=None if multi_top else extract_report["top"],
     )
-    model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
+    model_mismatch = _model_mismatch(**netlist_pair, multi_top=multi_top)
     instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
     device_delta = _device_delta(
         **netlist_pair,
@@ -2465,7 +2465,7 @@ def run_pex(
     graded = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
     # Issue #9443: two legs on different model sets cannot report a pass.
     status, model_warnings = _qualify_model_comparability(
-        graded, model_mismatch, schematic_netlist_path, delta_rows=len(delta)
+        graded, model_mismatch, schematic_netlist_path, len(delta), multi_top=multi_top
     )
 
     result: dict[str, Any] = {

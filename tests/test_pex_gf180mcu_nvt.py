@@ -405,6 +405,9 @@ def test_multi_top_run_is_qualified_the_same_way(tmp_path, monkeypatch):
     assert [row["status"] for row in report["delta"]] == ["pass"]
     assert report["status"] == "not_checked"
     assert "only in the reference netlist: hv_only" in report["warnings"][0]
+    # Flat reference: no hierarchy clause, so no rerun is named. The
+    # hierarchical two-top case is in test_pex_model_hierarchy_guidance.py.
+    assert "--flatten-schematic" not in report["warnings"][0]
 
 
 _MODEL_SET = {
