@@ -5959,7 +5959,21 @@ compared:
   for a non-`ok` `status`, an empty `corners` list or an opt-in below.
 
 `--format text` prints one `timing failed:` line per entry under the row's
-`reason:`. The key is additive, so `schema_version` is unchanged. Under
+`reason:`: the corner, the parts it failed, the three values as JSON, and the
+`[citation]` when the entry carries one:
+
+```text
+        reason: check_failed
+        timing failed: ss_100C_1v60 (setup): worst_slack_ns=-0.12, worst_hold_slack_ns=0.02011, timing_status="constrained"
+```
+
+The corner name comes from the cited report and the citation from the
+manifest, so a control character in either prints as its escape (`\x1b`,
+`\n`) and each entry stays on one line. A `null` or empty name prints as
+`(unnamed corner)`, or `(single corner)` for a flat envelope. A name that is
+not a string prints as its JSON.
+
+The key is additive, so `schema_version` is unchanged. Under
 `--check` a report committed without it still reads `match`
 ([exclusions](#verifying-a-committed-report---check-issue-2249)).
 

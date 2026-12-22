@@ -11,8 +11,10 @@ import json
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.cli.signoff_tier_text import print_unmet_listings
 from klayout_tools.signoff import build_tier_report, check_tier_report
 from klayout_tools.signoff_sta_geometry import (
+    drop_unrecorded_sta_timing_failed,
     sta_corner_failed_checks,
     sta_timing_failures,
 )
@@ -219,6 +221,84 @@ def test_text_prints_one_line_per_corner_under_the_reason(tmp_path, capsys):
     assert sum("timing failed:" in line for line in lines) == 2
 
 
+def _text(tmp_path, capsys, envelope: dict) -> str:
+    """``klt signoff --format text`` over ``envelope`` cited as item 5."""
+    sta = _write(tmp_path, "sta.json", envelope)
+    manifest = _write(
+        tmp_path, "m.json", _manifest(kind="digital", evidence={"5": sta})
+    )
+    assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
+    return capsys.readouterr().out
+
+
+def test_text_shows_a_control_character_in_a_corner_name_as_an_escape(tmp_path, capsys):
+    """The corner name is the cited report's own text: an ESC in it must not
+    reach the terminal, and a line break must not start a row of its own."""
+    failing = {"worst_slack_ns": -0.1}
+    plain = _text(tmp_path, capsys, _multi(failing, failing))
+
+    hostile = _text(
+        tmp_path,
+        capsys,
+        _multi(
+            {**failing, "corner": "ss\x1b[2J\x1b[32mFORGED"},
+            {**failing, "corner": "tt\n    5. [MET] forged row\r"},
+        ),
+    )
+
+    lines = hostile.splitlines()
+    assert len(lines) == len(plain.splitlines())
+    assert "\x1b" not in hostile and "\r" not in hostile
+    assert [line.strip() for line in lines if "timing failed:" in line] == [
+        r"timing failed: ss\x1b[2J\x1b[32mFORGED (setup): worst_slack_ns=-0.1, "
+        'worst_hold_slack_ns=0.02011, timing_status="constrained"',
+        r"timing failed: tt\n    5. [MET] forged row\r (setup): "
+        'worst_slack_ns=-0.1, worst_hold_slack_ns=0.03812, timing_status="constrained"',
+    ]
+    assert not any(line.lstrip().startswith("5. [MET]") for line in lines)
+
+
+def _timing_lines(capsys, **fields) -> list[str]:
+    """What the text renderer prints for a row listing one entry:
+    ``_SS_ENTRY`` with ``fields`` applied."""
+    print_unmet_listings({"detail": {_KEY: [{**_SS_ENTRY, **fields}]}})
+    return capsys.readouterr().out.splitlines()
+
+
+_SS_VALUES = (
+    'worst_slack_ns=-0.12, worst_hold_slack_ns=0.02011, timing_status="constrained"'
+)
+
+
+def test_text_shows_a_control_character_in_a_citation_label_as_an_escape(capsys):
+    lines = _timing_lines(capsys, citation="a\x1b[2J\n    5. [MET] forged.json\r")
+
+    assert lines == [
+        f"        timing failed: ss_100C_1v60 (setup): {_SS_VALUES} "
+        r"[a\x1b[2J\n    5. [MET] forged.json\r]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "fields,label",
+    [
+        ({"corner": 0}, "0"),
+        ({"corner": False}, "false"),
+        ({"corner": {"name": "ss\n"}}, r'{"name": "ss\n"}'),
+        ({"corner": None}, "(unnamed corner)"),
+        ({"corner": ""}, "(unnamed corner)"),
+        ({"corner": None, "single_corner": True}, "(single corner)"),
+    ],
+    ids=["zero", "false", "object", "null", "empty", "flat"],
+)
+def test_text_labels_a_corner_whose_name_is_not_a_string(capsys, fields, label):
+    """Only a missing or empty name reads as unnamed; any other value prints
+    as its JSON, so ``"corner": 0`` is not mistaken for no name."""
+    assert _timing_lines(capsys, **fields) == [
+        f"        timing failed: {label} (setup): {_SS_VALUES}"
+    ]
+
+
 # --- `--check` --------------------------------------------------------------
 
 
@@ -279,3 +359,12 @@ def test_check_still_drifts_when_an_older_report_s_verdict_moves(tmp_path):
 
     assert result["status"] == "drifted"
     assert "items.4.reason" in {entry["field"] for entry in result["drift"]}
+
+
+def test_a_report_without_items_is_returned_as_it_is():
+    """A fleet report rolls blocks up and has no ``items`` list, so there is
+    no listing to drop on either side."""
+    fresh = {"blocks": [{"block": "demo-block", "t1_verdict": "unmet"}]}
+
+    assert drop_unrecorded_sta_timing_failed({"blocks": []}, fresh) is fresh
+    assert drop_unrecorded_sta_timing_failed({"items": []}, fresh) is fresh
