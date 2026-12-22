@@ -39,6 +39,7 @@ from . import (
     device_multiplier_lint,
     env_provenance,
     env_provenance_repo,
+    sim_include_digest,
     sim_provenance,
 )
 from . import sim_staging as sim_staging
@@ -187,12 +188,15 @@ class NetlistDigests:
     def capture(
         cls, request: dict[str, Any], netlist_path: str, *, repo_root: str | None
     ) -> NetlistDigests:
-        return cls(
-            sha256=sha256_file(netlist_path),
-            closure=netlist_closure_environment(
-                request, netlist_path, repo_root=repo_root
-            ),
-        )
+        found = netlist_closure_environment(request, netlist_path, repo_root=repo_root)
+        return cls(sha256=sha256_file(netlist_path), closure=found)
+
+    def settle_runner_sha256(
+        self, request: dict[str, Any], netlist_path: str, backend: str, pin: str | None
+    ) -> None:
+        """Record each runner-resolved include's ``runner_sha256`` once the
+        backend is final (issue #10544, :func:`sim_include_digest.settle`)."""
+        sim_include_digest.settle(self.closure, request, netlist_path, backend, pin)
 
     def environment(
         self,

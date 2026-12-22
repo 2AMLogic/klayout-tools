@@ -245,9 +245,13 @@ this document (and the code) win.
   drifted, `1` missing/unparseable report.
 
   **A PDK-root include is accepted on the report's PDK stamp** (issue #9462).
-  A run that leaves an include to the executing host records no hash for it
-  and no `netlist_identity` (the writer refuses a partial one), so `--check`
-  could never get past `indeterminate`. An entry whose `unhashed_reason` is
+  A run that leaves an include to the executing host records no `sha256` for
+  it and no `netlist_identity` (the writer refuses a partial one), so `--check`
+  could never get past `indeterminate`. The digest the executing host itself
+  computed for that file, when it reported one, is the separate
+  `runner_sha256` key (issue #10544, see
+  [`environment.netlist_closure`](#environmentnetlist_closure-issue-2799)).
+  An entry whose `unhashed_reason` is
   `pdk_root` — a path under the `models.pdk_root` the request forwarded — is
   accepted when the report records which PDK revision ran: the worker's own
   `environment.remote.worker_environment.pdk.stamp_sha256` (every
@@ -255,8 +259,11 @@ this document (and the code) win.
   shards that ran against different PDK trees are not one revision, issue
   #9474) when the capture is `ok`, else the
   submitter's `provenance.pdk.version`, `commit` or `install`. Nothing is
-  hashed. The `skipped[]` row stays, carrying `accepted_by: "pdk_stamp"` and
-  a reason naming the stamp; the additive top-level `pdk_stamp` is
+  hashed, and `--check` does not compare a recorded `runner_sha256`: a report
+  carrying that key gets the same status, diagnosis and exit code as the same
+  report without it. The `skipped[]` row stays, carrying
+  `accepted_by: "pdk_stamp"` and a reason naming the stamp; the additive
+  top-level `pdk_stamp` is
   `{"field", "value"}` for the stamp taken; and the identity row is
   `{"expected": null, "actual": null, "match": false, "status":
   "not_recorded"}` (`[NOT RECORDED]` in text) — a gap the diagnosis discloses,
@@ -278,6 +285,10 @@ this document (and the code) win.
   submitter's `provenance.pdk` describes a different host and never accepts
   it. With only that stamp, no stamp, or a capture that is not `ok`, the entry
   stays unjudged and the reason says no worker-observed stamp was recorded.
+  The stamp identifies the tree, not the file. The runner's own digest of the
+  included file is `runner_sha256` on the same entry (issue #10544, see
+  [`environment.netlist_closure`](#environmentnetlist_closure-issue-2799));
+  `--check` accepts on the stamp whether or not that key is recorded.
 
   `<relative>` must also stay **inside** the root: a stamp describes the tree
   under `$PDK_ROOT`, and nothing else. The path is normalized first, so a `..`
@@ -4580,6 +4591,7 @@ comparison's status, so a divergence can be attributed from the report alone:
 | Submitter's model library | `environment.models_lib_sha256` -- a content hash of the top model library file actually loaded. |
 | Runner's model library | `environment.remote.runner_models_lib_sha256`, compared in `models_lib_comparison`. |
 | Runner's OSDI objects | `environment.remote.runner_osdi_preload` (`[{name, sha256}]`), joined onto `environment.osdi_preload_runner_resolved[].sha256`. |
+| Runner's own includes | `environment.remote.runner_netlist_closure[].runner_sha256`, joined onto `environment.netlist_closure[].runner_sha256` (issue #10544). |
 
 On a new run, the submitter hashes the top model library, `osdi_preload`
 files, and `corner_section_libs` before dispatch. A collection-only attach
@@ -14908,7 +14920,7 @@ the *response* echoes back.
     "netlist_closure": [
       { "path": "tb/top.spice", "scope": "repo", "sha256": "71d273ab..." },
       { "path": "tb/shared.spice", "scope": "repo", "sha256": "9c1e07f2..." },
-      { "target": "$PDK_ROOT/models.spice", "sha256": null, "unhashed_reason": "env_var" }
+      { "target": "$PDK_ROOT/models.spice", "sha256": null, "unhashed_reason": "env_var", "runner_sha256": "5be0f1c4..." }
     ],
     "netlist_source": "extracted",
     "monte_carlo": {
@@ -15284,6 +15296,47 @@ of the file's on-disk bytes). A directive left to the executing host is
 `environment.netlist_closure_error` carries the message instead and the report
 is otherwise unchanged.
 
+**`runner_sha256`: the executing host's digest of such a directive** (issue
+#10544). Each directive entry also carries `runner_sha256`: the SHA-256 the
+*executing* host computed over the bytes of the file the `target` expanded
+to. It sits beside `sha256`, which stays `null`, and `unhashed_reason` keeps
+its value: `sha256` is what the host that wrote the entry hashed, and it
+hashed nothing. Which host computes `runner_sha256` depends on the backend:
+
+- `local` / `local-parallel`: this host runs the engine, so it hashes the
+  file itself, with the expansion it applies before handing the include to
+  the engine. For `ngspice`, `$PDK_ROOT` is the install the run resolved for
+  `models.pdk` / `models.pdk_root` when there is one, else the environment's
+  value; an `xyce` run always reads the environment.
+- `batch`: the runner computes it, in its own `klt sim` report. The
+  submitting host never supplies it, even when a file exists at the same
+  path there, because that file is not the one the runner read. Each job's
+  value is on `environment.remote.runner_netlist_closure[].runner_sha256`
+  (each `fleet[]` member under sharding). The top-level entry carries a
+  digest only when every job reported the same one for that `target`
+  string: a single job answers for itself, and shards that disagree, a lost
+  shard or a shard without the key leave it `null`. Entries are decided one
+  by one, so a disagreement over one include does not blank the others.
+- `remote` (SSH): always `null`. That backend lifts no runner closure.
+
+`null` means "unknown", never "nothing was read": a runner whose `klt`
+predates the key, an error envelope, a malformed value, an environment
+variable the executing host has not set, a target that is not an absolute
+path once expanded, or a file it could not read. An unknown digest never
+changes a run's status or exit code and adds no diagnostic. A report written
+before this key has directive entries without it.
+
+The digest covers the named file's own bytes. The files that file includes in
+turn are not hashed. It is recorded for `.include` / `.inc` targets only. A
+netlist-body `.lib <file> <section>` card lands in the same list and always
+carries `null`: klt expands an include target itself and never a `.lib` one,
+so it cannot say which file that card named. A target that both an
+`.include` and a `.lib` name is `null` too, since the entry does not record
+its directive. The digest says which file the target expanded to, not that
+the engine loaded it; a failed load is the corner's `missing_include`
+diagnostic. It is computed once, before any corner runs, like the other input
+digests. `klt sim --check` does not compare it (see `--check` above).
+
 A `scope: "repo"` path is relative to the checkout containing the request
 file -- the nearest `.git` ancestor of the request -- and each entry is
 decided on its own: a file the repository excludes (`git check-ignore`)
@@ -15397,9 +15450,16 @@ the evidence, so a later client scan cannot overwrite it:
 
 - `runner_netlist_closure`: the `environment.netlist_closure` the runner's
   own `klt sim` reported, in its resolution order -- `{"sha256"}` per staged
-  file, or `{"target", "sha256": null, "unhashed_reason"}` per directive left
-  to the executing host -- with the worker's `path`/`scope` dropped, since
-  they name staged files on the worker. `null` when the runner reported none.
+  file, or `{"target", "sha256": null, "unhashed_reason", "runner_sha256"}`
+  per directive left to the executing host -- with the worker's `path`/`scope`
+  dropped, since they name staged files on the worker. `null` when the runner
+  reported none. `runner_sha256` (issue #10544) is that job's runner's own
+  digest of the file the directive's target expanded to, as described under
+  [`environment.netlist_closure`](#environmentnetlist_closure-issue-2799), or
+  `null` when it reported none. It is not a staged input, so it takes no part
+  in the staged-input comparison above: a report carrying it never raises
+  `batch_netlist_digest_mismatch` on its account, and
+  `netlist_closure_verified_by` is `"worker"` in the same cases as before.
 - `netlist_closure_verified_by`: `"worker"` when those reported digests
   matched the staged inputs, `"receipt"` when the submit receipt recorded the
   same closure key and the runner reported none. Absent when neither -- the

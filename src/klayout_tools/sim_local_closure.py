@@ -59,14 +59,16 @@ def local_closure(netlist_path: str, *, roots: Sequence[str] = ()) -> _ss.Staged
     return _ss._stage_netlist_with(stager, netlist_path, "netlist.cir")
 
 
-def _expand_host_target(target: str) -> str:
+def _expand_host_target(target: str, pdk_root: str | None = None) -> str:
     """Absolute path the local runner reads for a host-resolved ``target``:
     the deck writer's own expansion
-    (:func:`sim_netlist_includes._expand_include_line`, no pinned PDK root). Raises
+    (:func:`sim_netlist_includes._expand_include_line`), with ``pdk_root`` as
+    its pinned PDK root (``None``, the resume key's call, reads
+    ``$PDK_ROOT`` from the environment). Raises
     :class:`~klayout_tools.sim_staging.IncludeStagingError` when a variable is
     unset or the result is not an absolute path."""
     rewritten, diagnostic = _ni._expand_include_line(
-        f'.include "{target}"', 1, "", None
+        f'.include "{target}"', 1, "", pdk_root
     )
     if diagnostic is not None:
         raise _ss.IncludeStagingError(diagnostic["message"])

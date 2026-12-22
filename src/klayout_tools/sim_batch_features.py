@@ -28,6 +28,7 @@ from .sim_batch_worker_engine_build import (
     worker_ngspice_binary as worker_ngspice_binary,
 )
 from .sim_exit_reason import exit_reason_env
+from .sim_include_digest import attach_runner_include_digests
 
 #: The worker-observed simulator cluster (issues #3110, #5566) moved to
 #: :mod:`klayout_tools.sim_batch_worker_engine_build` (size ratchet) and is
@@ -487,9 +488,12 @@ def finalize_batch_remote(environment: dict[str, Any], backend: str) -> None:
     """Every post-processing step the finished ``environment.remote`` block
     gets, in one call for :func:`klayout_tools.sim.apply_engine_host`:
     :func:`attach_models_lib_comparison` (#5321),
-    :func:`attach_fleet_rollups` (#5522) and
-    :func:`attach_runner_osdi_digests` (#5562). Each is independently a no-op
+    :func:`attach_fleet_rollups` (#5522),
+    :func:`attach_runner_osdi_digests` (#5562) and
+    :func:`~klayout_tools.sim_include_digest.attach_runner_include_digests`
+    (#10544). Each is independently a no-op
     off the batch backend, so this is safe to call for any off-host backend."""
     attach_models_lib_comparison(environment, backend)
     attach_fleet_rollups(environment, backend)
     attach_runner_osdi_digests(environment, backend)
+    attach_runner_include_digests(environment, backend)
