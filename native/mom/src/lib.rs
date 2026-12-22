@@ -19,6 +19,7 @@
 mod contract;
 mod fullwave;
 mod geometry;
+mod layered;
 mod peec;
 mod solver;
 
@@ -42,6 +43,16 @@ use contract::{
 fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let request: MomRequest = serde_json::from_str(request_json)
         .map_err(|e| PyValueError::new_err(format!("invalid mom request JSON: {e}")))?;
+
+    // Phase 1 of #10058 validates the stack at this boundary but does not
+    // solve with it: the homogeneous solve below is unchanged, and the
+    // warning tells the caller so.
+    let layered_medium = request
+        .dielectric_stack
+        .as_ref()
+        .map(|stack| layered::LayeredMedium::from_request(stack, request.background_permittivity))
+        .transpose()
+        .map_err(PyValueError::new_err)?;
 
     let panel_size_um = request.panel_size_um.unwrap_or(DEFAULT_PANEL_SIZE_UM);
     let panels =
@@ -99,6 +110,16 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
+    if layered_medium.is_some() {
+        warnings.push(format!(
+            "the request's dielectric_stack is not used by this solve: the capacitance \
+             still assumes one homogeneous dielectric (background_permittivity = {}) and \
+             the PEEC/full-wave quantities never read a dielectric; the layered \
+             quasi-static Green's function is validated but the substrate-aware \
+             capacitance solve is not wired in yet (#10059)",
+            request.background_permittivity
+        ));
+    }
 
     let response = MomResponse {
         schema_version: RESPONSE_SCHEMA_VERSION,

@@ -16,8 +16,9 @@ The executable form of the capacitance sections below is
 `tests/test_mom_validation.py`; the inductance/resistance section ("§
 Inductance/resistance") is `tests/test_mom_peec_validation.py`; the
 full-wave frequency sweep section ("§ Full-wave frequency sweep") is
-`tests/test_mom_fullwave_validation.py`. This file is the rationale, those
-files are the gate. Values below were measured on `native/mom` at the
+`tests/test_mom_fullwave_validation.py`; the layered-media Green's function
+section ("§ Layered-media Green's function") is `native/mom/src/layered/`
+under `cargo test`. This file is the rationale, those files are the gate. Values below were measured on `native/mom` at the
 commit that introduced each harness; re-run `pytest tests/test_mom_validation.py
 tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py -v
 --capture=tee-sys` to reprint them.
@@ -833,6 +834,138 @@ equivalent radius (4 µm cells on `a = 1.13 µm`: 8.9% off the converged value;
 1 µm: 0.033%). The default `segment_size_um` is therefore too coarse for a
 narrow winding; choose it near the trace width.
 
+## Layered-media Green's function
+
+Delivered by [#10058](https://github.com/2AMLogic/klayout-tools/issues/10058)
+(phase 1 of the layered-substrate epic
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)), in
+`native/mom/src/layered/`. This section validates the **kernel** — the
+quasi-static potential Green's function of a stratified medium — not a
+`klt mom` output: in phase 1 the reported capacitance is still the
+homogeneous solve, and a layered spec says so in `warnings`.
+
+### Equations and provenance
+
+Published literature only, per the epic's constraint. Under the `e^{jωt}`
+phasor convention a layer's complex relative permittivity is
+`ε̃ = ε_r − j σ / (ω ε₀)` and the potential of a unit charge is the
+Sommerfeld integral `G = (1/4π ε₀) ∫ G̃(k) J₀(kρ) dk`, with `G̃` satisfying
+`(d²/dz² − k²) G̃ = −δ(z − z′)/ε̃ₛ` in the source layer, `G̃` and `ε̃ ∂G̃/∂z`
+continuous at every interface and `G̃ = 0` on the ground plane: the
+quasi-static limit of Michalski & Mosig, "Multilayered media Green's
+functions in integral equation formulations", *IEEE Trans. Antennas Propag.*
+**45**(3), 1997, and the electrostatic form in Chew, *Waves and Fields in
+Inhomogeneous Media* (IEEE Press, 1995), ch. 2. `G̃` is assembled per layer
+as direct + single + double reflection from the local coefficient
+`γ = (ε̃₋ − ε̃₊)/(ε̃₋ + ε̃₊)` folded through the bounce factors `e^{−2kh}`
+(`ru`/`rd` in `layered/mod.rs`) — the structure Chow, Yang & Howard, "Complex
+images for electrostatic field computation in multilayered media", *IEEE
+Trans. MTT* **39**(7), 1991, start from. Where they fit the Sommerfeld tail
+to images, this kernel integrates it: each term `c(k) e^{−kL}` is split into
+its closed-form image `c(∞)/√(ρ² + L²)` and a remainder `∫ (c(k) − c(∞))
+e^{−kL} J₀(kρ) dk`, bounded by `2 n e^{−kΛ}` with `Λ = min L + 2 h_min`. The
+remainder is 16-point Gauss–Legendre on one flat panel, log-spaced panels
+(width 2 in `ln k`) below the decay scale `1/Λ` — a 750 µm wafer's spectral
+transition at `k ≈ 7e−4 µm⁻¹` is what a uniform grid steps over — then
+panels no longer than two decay lengths and a half-period of `J₀(kρ)`, out
+to `k = 30/Λ` (tail below `9e−14`). `J₀` is its power series below 16 and
+the Hankel asymptotic series beyond, both to round-off. **Phasor
+convention:** `1/ε̃ = (ε_r + j σ/ωε₀)/|ε̃|²` has a positive imaginary part,
+so the potential of a positive charge does too; the Maxwell capacitance, its
+inverse, has a negative imaginary part and `jωC` a positive real part — the
+dissipative sign.
+
+### Closed-form limits
+
+| Check | Fixture | Measured | Tolerance |
+| --- | --- | --- | --- |
+| Homogeneous limit, kernel | identical lossless layers (ε_r = 3.9), no ground plane | `images = remainder = 0` exactly; `direct = 1/(ε_r r)` to the last bit | exact |
+| Homogeneous limit, same mesh | two 10 × 10 µm plates 1 µm apart, 0.5 µm panels — the fixture and tolerance of `iterative_solve_matches_direct_lu_solve_through_the_public_api` | potential matrix **bitwise identical** to the production fill; worst capacitance-entry movement `0.0` | `rel 1e-8` |
+| Grounded homogeneous limit, kernel | ground plane under ε_r = 3.9, as one layer and as three identical layers, 8 points | worst `2.1e-12` vs `(1/r − 1/r′)/ε_r` | `1e-11` |
+| Grounded, same mesh | the same two plates at 1.0 µm (one layer) and 2.5 µm (ground seen through a layer bounce) panels | worst entry movement vs the closed-form image-charge fill: `2.4e-14` and `4.1e-15` | `1e-9` |
+| Single interface | Si under oxide, source in the oxide, 4 lossless and 3 lossy (σ = 2 S/m, 1 GHz) points | `< 1e-13` vs `(1/r + K/r_image)/ε̃` with `K = (ε̃₊ − ε̃₋)/(ε̃₊ + ε̃₋)` | `1e-13` |
+| Reciprocity | a ground plane under Si (5 µm), oxide (1 µm) and air: four cross-layer pairs, and a point on an interface seen from both sides | `< 1e-9` | `1e-9` |
+| Quadrature refinement | 9 points incl. a 750 µm wafer under a 3.75 µm epi and a 2 µm oxide, and source/field at different heights | `< 1e-9` between the default grid and one with every panel halved, depth 32, tail `1e-6` | `1e-9` |
+
+The homogeneous-limit comparison uses the production solver as the
+reference through the shared post-fill sequence (`solver::solve_from_matrix`,
+the same right-hand sides, PCG and femtofarad assembly the production solve
+runs), with each potential matrix built through its own kernel path. The
+grounded same-mesh check is what validates the harness itself: the layered
+kernel reproduces the image-charge fill `1/r − 1/r_image` through the same
+panel quadrature (self term in polar coordinates, near field symmetrised),
+so the exactness of the homogeneous limit is not an artifact of a harness
+that ignores its correction.
+
+### The nontrivial layered case
+
+**Against an analytic series.** A 2 µm oxide slab (ε_r = 3.9) between a
+silicon half-space (11.9) and air: each geometric term of the slab's image
+series is one physical bounce path (`r = −γ₁γ₂ = −0.30`, so 40 terms are
+exact to `1e-21`). Source at the slab's bottom face, middle and top face;
+field in the slab, the substrate and the air; `ρ` from 0 to 30 µm — 29
+points. Worst relative error **`2.6e-10`** (tolerance `1e-8`).
+
+**Against the interface conditions, stated differently.** The reflection
+recursion is checked term by term against a plain linear solve of the
+spectral problem — per-layer coefficients solved from the half-space decay,
+continuity of `G̃` and of `ε̃ dG̃/dz`, and the ground plane's zero potential
+(`layered/spectral_check.rs`) — across six media (a single interface, the
+slab, a ground plane at the bottom, five layers, a lossy epi) at four
+wavenumbers for every source/field layer pair: 759 configurations, worst
+`5.2e-10`.
+
+**Against an independent method.** The kernel *is* the potential of a unit
+point charge, so it can be computed without any spectral reasoning:
+`layered/fd_cross_check.rs` discretises `div(ε grad φ) = −δ/ε₀` in
+cylindrical coordinates about the source's axis with cell-centred finite
+volumes (harmonic-mean face permittivities, a zero-potential ground face, a
+dipole open boundary hundreds of micrometres out on a stretched grid) and
+solves with Jacobi-preconditioned CG — a volumetric PDE method, the
+different method class [`em-validation.md`](em-validation.md) relies on to
+cross-check `klt em` with `klt mom`. geode-fem is not a like-for-like
+reference for the kernel itself (it reports capacitances of meshed
+conductors, the phase-2 quantity) and was not runnable on the builder host
+(no `geode` binary or Gmsh), so this in-crate oracle stands in; a geode-fem
+comparison of the *capacitance* is the natural evidence for #10059.
+
+Fixture: ground plane at −7 µm | silicon 11.9 (−7..−2) | oxide 3.9 (−2..0) |
+air above, unit charge 0.5 µm above the oxide surface (the cell centre
+nearest it), probed at fixed micrometre positions; each grid reads its
+nearest cell centre and the kernel is evaluated there. Lossless, so the
+frequency does not enter. Relative error of the finite-volume potential:
+
+| Probe (µm, about) | Δ = 0.25 µm | 0.125 µm | 0.0625 µm | 0.03125 µm |
+| --- | --- | --- | --- | --- |
+| (1.9, 0.4), air at the surface | 0.140 % | 0.048 % | 0.022 % | 0.015 % |
+| (3.9, 0.4), air | 0.205 % | 0.081 % | 0.048 % | 0.039 % |
+| (7.9, 0.4), air | 0.403 % | 0.266 % | 0.219 % | 0.201 % |
+| (1.9, 1.4), air above | 0.260 % | 0.040 % | 0.010 % | 0.021 % |
+| (1.9, −0.5), inside the oxide | 0.088 % | 0.041 % | 0.018 % | 0.011 % |
+| (3.9, −3.5), inside the silicon | 0.045 % | 0.019 % | 0.032 % | 0.034 % |
+
+Second order where the charge's own cell dominates the error (the first four
+rows), flat near 0.03 % where the open boundary does (the last two, and the
+far probe). The gate (`the_kernel_matches_an_independent_finite_volume_solve`,
+`cargo test`) asserts every probe improves from 0.25 to 0.125 µm and the
+0.125 µm worst stays under 1 %; the four-grid table is
+`cargo test --release finite_volume_cross_check_report -- --ignored --nocapture`.
+
+### What this does not yet validate
+
+- **Loss beyond the single interface.** The complex-`K` closed form and the
+  phasor-sign check are the only evidence for finite conductivity; a lossy
+  multi-layer stack has no analytic or independent oracle here.
+- **The production capacitance path.** The layered fill exists only as a test
+  harness (`solver/tests/layered_limit.rs`); no `klt mom` output uses it
+  until #10059.
+- **Cost.** Each kernel evaluation integrates the remainder explicitly, and
+  the oscillatory region needs about `8 ρ / Λ` panels: a few hundred spectral
+  evaluations for near pairs on an on-chip stack, thousands for `ρ ≫ h_min`
+  with a sub-100 nm layer. Fine for validation, too slow for a dense
+  production fill without acceleration (discrete complex images, Chow et
+  al. 1991) — a #10059 concern.
+
 ## What is *not* validated here
 
 - **Absolute accuracy of a general layout.** These are canonical fixtures
@@ -840,9 +973,10 @@ narrow winding; choose it near the trace width.
   extracted geometry with non-rectangular shapes — `klt mom` approximates
   every shape by its bounding box (see
   [`docs/cli/mom.md`](../cli/mom.md#scope-and-limitations)).
-- **Multi-dielectric stacks.** The MVP solves one homogeneous medium; the
-  permittivity check above only exercises the linear scaling of that single
-  value.
+- **Multi-dielectric capacitance.** The reported capacitance solves one
+  homogeneous medium; the permittivity check above only exercises the linear
+  scaling of that single value. The layered *kernel* is validated in its own
+  section above, but no `klt mom` output uses it yet.
 - **Cross-validation against an external solver.** #719 lists this as
   optional. [`em-field-sim-spike.md`](em-field-sim-spike.md) recommends
   openEMS for full-wave work and geode-fem's quasi-static/DC-extrapolation
