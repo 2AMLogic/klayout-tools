@@ -159,11 +159,11 @@ primary clock’s ideal slew during analysis.
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
 | `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. Secondary clock ports are not excluded from the default input delay; per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and the clock uncertainty section for primary-clock uncertainty. With `propagated_clock: true`, every declared clock is marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. |
-| `constraints.generated_clocks` | array of objects | A source clock port, linked target pin and either a divider or three edge indices per derived clock, plus an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
+| `constraints.generated_clocks` | array of objects | Per derived clock: a source clock port, a linked target `pin` or top-level `port` (issue #10193), either a divider of at least one or three edge indices, an optional `name` for the clock, and an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clock ports that form one group; emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every port must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. |
-| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock port>"` — the delay is then emitted `-clock` that clock (e.g. a secondary `constraints.clocks` strobe) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request, and an entry with `clock` but no bound is a request error. See "Per-port I/O delays and worst-path identity" below. |
+| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary `constraints.clocks` strobe, or a generated clock by its `name` or indexed default such as `klt_gen_clk_0`, issue #10193) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port or a `constraints.generated_clocks` entry), and an entry with `clock` but no bound is a request error. See "Per-port I/O delays and worst-path identity" below. |
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #3227). `input_transition_ns` is the default input slew (ns) → `set_input_transition` on every **non-clock** input not named in `input_transitions`; `input_transitions` is a literal `{"<port>": ns}` map (one scalar port or one bus bit, e.g. `data[3]`) whose values **override** the scalar for that port. Every value is a finite, non-boolean number `>= 0` (`0` is valid). Keys follow the per-port delay rules: no wildcards, no whole buses, no Tcl; the clock port, a missing/ambiguous port or an output-only port is a request error. Omitted fields (and an empty map) emit no Tcl — the generated script stays byte-identical. See "Input transitions" below. |
 | `constraints.driving_cell` / `.driving_cells` / `.output_load_pf` / `.output_loads` | object / number \| omitted | Additive fields (issue #3742). `driving_cell` is `{"cell": "<lib cell>", "pin": "<out pin>"}` (optional `"input_pin"`) → `set_driving_cell -lib_cell … -pin … [-from_pin …]` on every non-clock input not named in `driving_cells` or `input_transitions`; `driving_cells` is a literal `{"<port>": {…}}` override map. `output_load_pf` (pF, `>= 0`) → `set_load` on every output not named in `output_loads`, a literal `{"<port>": pF}` map. Same literal-port rules as `input_transitions`; a port in both `driving_cells` and `input_transitions`, or `input_transition_ns` together with a data driving-cell field, is a request error. Omitted fields emit no Tcl. See "Driving cell and output load" below. |
 | `constraints.clock_driving_cell` | object or omitted | Optional Liberty driver for the primary clock input. Uses the same `cell`, `pin` and optional `input_pin` fields as `driving_cell`. |
@@ -328,7 +328,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `worst_slack_ns` / `total_negative_slack_ns` | number \| null | Setup WNS/TNS from `report_worst_slack_metric -setup`/`report_tns_metric -setup`. Negative values are expected, not an error. A design with **no constrained path at all** reports OpenSTA's own unconstrained sentinel (`1e+39`/`0`) here rather than a real number — check `timing_status` below before treating this as a measurement. |
 | `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). `klt signoff` accepts `null` as unmeasured by default; its opt-in `require_measured_hold_slack` evidence key grades a cited envelope `unmet` on it ([`signoff.md`](signoff.md)). |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the four slack fields above are measurements at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever either setup or hold WNS carries the sentinel; `null` when the run reported no slack metric at all. **Require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so a `worst_slack_ns >= 0` gate otherwise reports "timing closed" on a design that was never timed. The slack fields themselves are unchanged and still report exactly what OpenSTA reported — this field is additive and retypes nothing. Computed identically to `klt place-and-route`'s field of the same name, so the two commands' responses can be correlated directly. See "I/O timing constraints" below. |
-| `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained and every register is clocked in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints or unclocked registers. `{status, unconstrained_endpoints, unclocked_registers, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. See "Constraint completeness" below. |
+| `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained and every register is clocked in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints or unclocked registers. `{status, unconstrained_endpoints, unclocked_registers, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. `unconstrained_endpoints` also carries `clock_ports`, the generated-clock ports removed from that check, whenever there were any (issue #10193). See "Constraint completeness" below. |
 | `liberty_warnings` | object | Additive field (issue #7411), present on every response and every `corners[]` entry. The OpenSTA Liberty-reader warnings that **discarded a timing model**: `STA-1253` (a timing table names a `lu_table_template` the library does not define) and `STA-1311` (the timing group left with no table models). The group is dropped, so the arc has no delay model and the reported slacks may omit the paths it would have launched — for a sequential cell's CLK-to-Q group, typically every register-launched path. `{count, by_code, sample, sample_limit, truncated}`; `by_code` always carries both keys (zeroed on a clean deck, `count: 0`), and `sample` holds up to 5 verbatim warning lines with the deck quoted by its report identity, never an absolute host path. A warning, not a refusal — `status`/`timing_status`/exit codes are unchanged. See "Liberty model warnings" below. |
 | `fmax_mhz` | number \| null | OpenROAD's `timing__fmax` in Hz, converted to MHz and rounded to four decimals. For each clock, OpenSTA takes the largest `period − path slack` among eligible same-clock, same-edge, single-cycle setup-side paths, including port paths. OpenROAD reports the highest reciprocal across clocks with a usable period. If none qualify, it tries an unconstrained combinational delay estimate. An absent metric yields null. |
 | `setup_violation_count` / `hold_violation_count` | integer | Number of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group — not every enumerated timing path), counted over the **same timing-check families** the WNS/TNS fields above measure: setup side = data setup (`-max_delay`, incl. output-delay checks) + asynchronous **recovery** + inferred **clock-gating setup**; hold side = data hold (`-min_delay`) + asynchronous **removal** + inferred **clock-gating hold** (issue #2741). See "Violation counts: check families" below. |
@@ -744,10 +744,11 @@ engine defines what counts:
 | `unconstrained_endpoints` | `-unconstrained_endpoints` | a timing endpoint: a top-level output port (bare port name, e.g. `q2`) or a timing-check pin such as a register `D` (`inst/pin`, e.g. `ff_unclk/D`) | no clocked arrival meets a required time there. Examples: an output with no output delay, a flop `D` whose only fan-in is an input with no input delay, or anything launched or captured by an unclocked register |
 | `unclocked_registers` | `-no_clock` | a register or latch **clock pin** (e.g. `ff_unclk/CLK`), one per sequential cell | no defined clock reaches the pin |
 
-`count` is the engine's full total. `sample` holds the first `sample_limit`
-(20) pin names in engine order. `truncated` is `true` when `count` is larger
-than the sample. In the captured 25-flop fixture, `count` is 25 and the sample
-has 20 pins.
+`count` is the engine's full total, less any port carrying a generated clock
+(see [below](#output-ports-that-carry-a-generated-clock-issue-10193)).
+`sample` holds the first `sample_limit` (20) pin names in engine order.
+`truncated` is `true` when `count` is larger than the sample. In the captured
+25-flop fixture, `count` is 25 and the sample has 20 pins.
 
 **Roll-up `status`:**
 
@@ -769,6 +770,38 @@ is not unknown. Its outputs are ordinary endpoints. With
 request clock, and the block is `"complete"`. Without those delays the outputs
 are unconstrained, so the block is `"incomplete"` and `timing_status` is
 `"unconstrained"`.
+
+### Output ports that carry a generated clock (issue #10193)
+
+OpenSTA lists an output port in `unconstrained_endpoints` whenever no output
+delay bounds it, and a port that is the target of a generated clock is no
+exception: a forwarded `clk_out` that is a wire to its own clock input
+appears beside the outputs that really lack a constraint. The only delay
+that removes it from the engine's own check is a data-style output delay on
+the clock port, which times the clock as data and measures nothing. So
+`klt sta` treats every port named as a `generated_clocks[].port` target as a
+clock port: the session removes it from `unconstrained_endpoints` before
+the count and sample are taken, and names it in `clock_ports` on that
+record. On the [forwarded-clock](#forwarded-clock-issue-10193) design, with
+`u` an ordinary output left without a delay as the control:
+
+```json
+"unconstrained_endpoints": {
+  "status": "ok", "count": 1, "sample": ["u"],
+  "truncated": false, "reason": null,
+  "clock_ports": ["clk_out"]
+}
+```
+
+`u` stays counted and keeps the roll-up at `"incomplete"`, so the exclusion
+cannot hide a missing data constraint; without the declaration the same
+design reported `count: 2` with `sample: ["clk_out", "u"]`. `clock_ports`
+holds only the ports the engine actually returned, in declaration order,
+and is absent when there were none; a check that could not run carries none.
+An explicit `output_delays` entry on the clock port is emitted as written.
+The scalar `output_delay_ns` still applies to every output port, a
+forwarded-clock port included: give a block that forwards its clock
+per-port `output_delays` instead.
 
 ### Timing exceptions
 
@@ -1491,11 +1524,15 @@ For a flip-flop dividing a 10 ns clock by two, declare
 }
 ```
 
-`source` names the primary port or a port in `constraints.clocks`. Each
-`pin` names one literal linked pin, including numeric bus indices such as
-`divider[2]/Q`. Whitespace, wildcards, double quotes,
-backslashes, braces, semicolons, dollar signs and leading dashes are rejected. Each pin can appear once. Supply exactly one of
-`divide_by` (an integer of at least two) or `edges` (three strictly
+`source` names the primary port or a port in `constraints.clocks`. Exactly
+one of `pin` or `port` names the target. `pin` names one literal linked
+pin, including numeric bus indices such as `divider[2]/Q`. `port` names one
+literal top-level port (issue #10193), for a block that forwards its clock
+out of the design; see [Forwarded clock](#forwarded-clock-issue-10193).
+Whitespace, wildcards, double quotes, backslashes, braces, semicolons,
+dollar signs and leading dashes are rejected in either. Each target can
+appear once. Supply exactly one of `divide_by` (an integer of at least one;
+`1` is a same-frequency forwarded clock) or `edges` (three strictly
 increasing positive integer edge numbers). For example, `"edges": [1, 3, 5]`
 selects source transitions 1, 3 and 5 for the generated rising, falling and
 next rising edges. A generated clock cannot be the source of another declaration.
@@ -1517,11 +1554,23 @@ runs. Omitting the key emits no `set_clock_latency` and leaves the generated
 Tcl and the response row as before. The primary clock and every entry without
 the field keep their own constraints.
 
+An entry may also carry `name` (issue #10193), the clock's own name in
+place of the indexed default: `{"source": "clk", "pin": "div_ff/Q",
+"divide_by": 2, "name": "div2"}` is created, reported and referenced as
+`div2`. A name is one word without whitespace, wildcards, brackets, braces,
+backslashes, quotes, semicolons, dollar signs or a leading dash. It must
+not be a declared clock port, another entry's `name`, or another entry's
+indexed default (`klt_gen_clk_1` belongs to entry 1 unless entry 1 renames
+itself): a collision is a request error naming the later declaration.
+
 After linking and declaring the source clocks, the session resolves every
-source and target. A missing or ambiguous match fails the request with its
-entry index and name. In array order, OpenSTA creates `klt_gen_clk_0`,
-`klt_gen_clk_1`, and so on with `create_generated_clock`. These names must
-be available. DEF-mode `propagated_clock: true` propagates them as well.
+source and target, a port target with `get_ports` and a pin target with
+`get_pins`. A missing or ambiguous match fails the request with its entry
+index, field and name, for example `constraints.generated_clocks[0].port:
+nope matches 0 linked ports`. In array order, OpenSTA creates
+`klt_gen_clk_0`, `klt_gen_clk_1`, and so on with `create_generated_clock`,
+each under its `name` when given. These names must be available. DEF-mode
+`propagated_clock: true` propagates them as well.
 
 The flat response, or each entry of `corners[]`, echoes the definitions in
 `generated_clocks` with their `index`, generated `name`, measured `period_ns`
@@ -1570,6 +1619,76 @@ and cleared those findings. The undivided domain retained its 10 ns clock and
 two registers. The setup path from `source_ff` to `sink_ff` launched at 10 ns
 and captured at 20 ns. An additional register on a separate, undeclared clock
 still appeared in the completeness report.
+
+### Forwarded clock (issue #10193)
+
+A block that takes `clk` in and drives it back out on `clk_out` for its
+consumer declares the generated clock on that output port and times the
+interface against it:
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "generated_clocks": [
+    {"source": "clk", "port": "clk_out", "divide_by": 1}
+  ],
+  "input_delays": {
+    "d":  {"min_ns": 0.5, "max_ns": 1.0},
+    "fb": {"clock": "klt_gen_clk_0", "min_ns": 0.5, "max_ns": 1.0}
+  },
+  "output_delays": {
+    "q":  {"clock": "klt_gen_clk_0", "min_ns": 0.2, "max_ns": 2.0}
+  }
+}
+```
+
+The session emits `create_generated_clock -name klt_gen_clk_0 -source
+$klt_gen_source_0 -divide_by 1 $klt_gen_port_0` through the same resolved
+lookups as a pin target, then `set_output_delay -min 0.2 -clock klt_gen_clk_0`
+and `-max 2.0` on `q`, and the `fb` delays against the same clock. A delay
+entry's `clock` names a generated clock by its `name` or, as here, by the
+indexed default `klt_gen_clk_<index>`; an entry without `clock` keeps the
+primary (`d` above). Naming a generated clock that the request did not
+declare -- `klt_gen_clk_0` after entry 0 renamed itself, or any unknown
+name -- is a request error that lists the declared clocks.
+
+On `tests/fixtures/sta_generated_clocks/forwarded.v` (OpenROAD
+`26Q3-1510-g6cb3f2b704`, sky130_fd_sc_hd `tt_025C_1v80`, ideal clocks:
+`clk_out` wired to `clk`, `ff` launching `q`, `fb_ff` capturing `fb`, and
+`u` an ordinary output), `generated_clocks[0]` reported `name:
+"klt_gen_clk_0"`, `port: "clk_out"`, `period_ns: 10.0` -- the source period
+-- and `clocked_registers: 0`. `worst_setup_path` was `ff/Q → q`
+(`output_setup`, 7.73848 ns) and `worst_hold_path` the same endpoint
+(`output_hold`, 0.45846 ns). The engine's own path report names `q (output
+port clocked by klt_gen_clk_0)` and `fb (input port clocked by
+klt_gen_clk_0)`, while `d` stays `clocked by clk`. With the same delays
+written against `clk` the numbers were identical: under ideal clocks a
+forwarded capture clock sits on the source edge. The difference is the
+insertion delay, which only propagation carries.
+
+**Propagated.** `forwarded.def` is the same design with `fwd_buf`
+(`sky130_fd_sc_hd__dlygate4sd3_1`) between `clk` and `clk_out` and `ff_buf`
+(`sky130_fd_sc_hd__buf_1`) on the register clock pins. With
+`propagated_clock: true` the forwarded clock arrived 0.49050 ns after the
+source edge and the launching clock 0.07274 ns after it. Against the
+forwarded clock, the `q` setup path required 10.0 + 0.49050 − 2.0 = 8.49050
+ns for an arrival of 0.35484 ns (slack 8.13565 ns), and its hold path
+required 0.49050 − 0.2 = 0.29050 ns for 0.35180 ns (slack 0.06130 ns).
+Written against `clk`, the same path captured at the source edge: required
+8.0 ns (slack 7.64516 ns) and −0.2 ns (slack 0.55180 ns on that path). The
+source-clock reference is therefore 0.49050 ns pessimistic on setup and
+0.49050 ns optimistic on hold -- the forward path's insertion delay, which
+belongs inside the check.
+
+**Constraint completeness.** A port that carries a generated clock is a
+clock port, not a data endpoint: it needs no output delay to count as
+constrained, and `klt sta` removes it from `unconstrained_endpoints` and
+names it in that record's `clock_ports`. See [Output ports that carry a
+generated clock](#output-ports-that-carry-a-generated-clock-issue-10193).
+Give a block that forwards its clock per-port `output_delays`: the scalar
+`output_delay_ns` applies to every output port, the clock port included,
+and times the clock as data.
 
 ## Propagated-clock timing (`constraints.propagated_clock`, issue #2739)
 
@@ -1843,10 +1962,11 @@ reports whichever unrelated check is worst.
   primary clock is used (a request with no `clock` anywhere generates
   byte-identical Tcl); naming the primary explicitly is accepted and emits
   the same Tcl as omitting it. `clock` must be a non-empty string naming a
-  clock declared in the same request (`clock_port`/`clocks[0]` or any
-  `constraints.clocks` entry) -- anything else is a request error naming
-  the field and the declared clocks. An entry with `clock` but no bound is
-  a request error: it constrains nothing. The scalar
+  clock declared in the same request (`clock_port`/`clocks[0]`, any
+  `constraints.clocks` entry, or a `constraints.generated_clocks` entry by
+  its `name` or indexed default, issue #10193) -- anything else is a
+  request error naming the field and the declared clocks. An entry with
+  `clock` but no bound is a request error: it constrains nothing. The scalar
   `input_delay_ns`/`output_delay_ns` defaults keep the primary clock, and a
   mapped port never receives the scalar anyway (existing precedence), so a
   strobe-relative port gets no primary-clock default.
@@ -2950,9 +3070,9 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
     script in `DIR`, and `<def stem>.<corner>.sdf` the SDF.
 - **Files are kept**, as in `.klt/sta/`: nothing is deleted afterwards, and a
   later run in the same `DIR` overwrites same-named scripts and metrics while
-  every invocation keeps its own log directory. Use one `DIR` per request
-  when running several at once: two requests whose DEFs share a file name
-  generate the same script names.
+  every invocation keeps its own log directory. Concurrent runs need
+  separate scratch directories. See
+  [Output-directory ownership](#output-directory-ownership).
 - **Containerized `openroad`.** `openroad` reads its script from `DIR` and
   writes its metrics there. The documented wrapper
   (`scripts/install-openroad-docker.sh`) bind-mounts the invocation directory
@@ -2964,7 +3084,6 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
 
 Omitting the flag keeps the `<request directory>/.klt/sta/` layout unchanged.
-Additive: no response field and no `schema_version` changes.
 
 ## Retained OpenROAD logs
 
@@ -3097,7 +3216,9 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
   as `fresh`.
 - `--rerun` without `--check` is an error (exit 1).
 - **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
-  `klt sta` run does. `--check` alone touches nothing.
+  `klt sta` run does, and owns that directory for the rerun the same way, so
+  a run already writing there refuses it with `outdir_locked` (exit `1`,
+  never the `drifted` verdict's `3`). `--check` alone touches nothing.
 - **`--rerun --work-dir DIR` (issue #10184)** runs in `DIR` instead and leaves
   the request's directory untouched (see
   [Scratch directory](#scratch-directory---work-dir-issue-10184)). `DIR` is
@@ -3115,12 +3236,46 @@ Both modes emit the shared `--check` / `--rerun` payloads
 `checks[]` or `drift[]`). Additive only: the `sta` report itself, its
 `schema_version` and its verdict fields are unchanged.
 
+## Output-directory ownership
+
+**Output-directory ownership (issue #10330).** `klt sta` owns its scratch
+directory — `.klt/sta/` next to the request, or `DIR` with
+[`--work-dir`](#scratch-directory---work-dir-issue-10184) — for the whole
+run: every session of a `corners[]` request, and `--check <report> --rerun`.
+Ownership is taken before the directory is created. A second run on the same
+directory (including relative and symlink aliases) or on an ancestor or
+descendant fails immediately with error code `outdir_locked`. It exits `1`
+with empty stdout, reports the error on stderr (in the standard error envelope
+with `--format json`), and leaves the scratch directory untouched.
+This also affects requests for different DEFs that previously ran safely in
+parallel in one directory. To run in parallel, give each invocation a separate,
+non-overlapping `--work-dir DIR` (for example, sibling directories). To reuse
+one directory, wait for the first run to finish.
+
+Without that ownership each session executed whichever bytes were on disk
+when it started — the other request's script, or a splice of both — and a
+run could report another request's constraints under `status: "ok"`.
+`outdir_lock_unavailable` (same exit/streams) means locking itself is not
+possible here. A killed or crashed run releases ownership automatically, and
+a leftover owner record never blocks the next run. If `klt sta` is killed with
+`SIGKILL`, its OpenROAD process or container can keep writing to the scratch
+directory after ownership is released. Wait for the engine to exit before
+reusing the directory.
+
+Runs made one after another keep the file names and report paths documented
+above, so `--check --rerun` of a report committed from the default layout
+still reads `match`. A later
+run still overwrites same-named scripts and metrics, so the `sta_*.tcl` on
+disk is the latest run's; a report's `engine_log.script_sha256` records the
+script that run executed. Full policy, library exceptions and platform
+scope: [json-contract.md](../json-contract.md) "Output-directory ownership".
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | The analysis completed (or, with `--check`, the committed report still reproduces). |
-| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
+| `1` | Failed to run — bad request, unresolvable `def`/`verilog`/PDK/LEF/`spef` (an `artifact:` input that cannot be fetched and verified included), a missing clock constraint, an OpenROAD engine error, another run owning the scratch directory (`error.code` `outdir_locked` or `outdir_lock_unavailable`), or (with `--check`) a missing/unparseable committed report; `--rerun` without `--check`. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 

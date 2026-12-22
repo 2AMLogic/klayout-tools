@@ -149,7 +149,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -512,7 +512,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -825,7 +825,7 @@ jobs:
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1105,7 +1105,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1181,7 +1181,7 @@ jobs:
       # Generate it first, the same step scripts/deploy-site.sh runs.
       - name: Set up uv
         if: steps.filter.outputs.site_changed == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1245,7 +1245,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -1890,7 +1890,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2135,7 +2135,7 @@ jobs:
           path: second-checkout/nested/deeper-than-the-primary
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2260,7 +2260,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2490,6 +2490,25 @@ jobs:
     # load (KLayout 0.30.12, 2026-12-08): far inside the 900 s row, which is
     # left alone.
     #
+    # Issue #10208: the job also runs the installed-runset check of the
+    # native gf180mcu DRC rule-id snapshot,
+    #   tests/test_drc_gf180mcu_unmodeled_vs_native.py::test_installed_runset_matches_the_snapshot
+    # which regenerates tests/fixtures/gf180mcu_native_rule_ids.txt from the
+    # gf180mcuD runset that scripts/gf180mcu_native_rule_ids.py reads at its
+    # DEFAULT_RUNSET, ~/.ciel/gf180mcuD/libs.tech/klayout/tech/drc/
+    # rule_decks. That is where the enable step above puts it: the variant
+    # symlink points at the pinned version dir, whose libs.tech the rule
+    # decks share with the lvs/ deck the resolve step below already gates
+    # on, so no --runset is passed. The node fails on any difference between
+    # the runset and the checked-in snapshot but skips, green, when that
+    # directory is absent -- and the module's offline drift test reads only
+    # the checked-in file. So before this node an open_pdks pin bump that
+    # added or renamed a rule id passed CI and left the snapshot stale. A
+    # node id rather than the whole file: the module's other tests need no
+    # PDK and run in the `test` matrix. The 1 test took 0.2-0.5 s of pytest
+    # over four runs on a shared 8-vCPU dispatch worker (2026-12-22): far
+    # inside the 900 s row, which is left alone.
+    #
     # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
     # The unsalicided-resistor module's `W`-net assertion is version-dependent
     # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
@@ -2608,7 +2627,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Restore anywhere, save only on main -- see the uv-cache note above
@@ -2837,7 +2856,10 @@ jobs:
         # so the guard below covers them with no guard code of their own.
         # So do the gf180mcu sibling modules' native-oracle node ids (#9433);
         # the unsalicided-resistor one is parametrized over `npolyf_u`,
-        # `nplus_u` and `pplus_u` (#9439).
+        # `nplus_u` and `pplus_u` (#9439). And so does the installed-runset
+        # check of the gf180mcu rule-id snapshot (#10208), which skips when
+        # the pinned runset is missing -- the guard below turns that skip
+        # red like any other.
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2853,6 +2875,7 @@ jobs:
             tests/test_gf180mcu_ppolyf_dw_lvs.py::test_boundary_sweep_agrees_with_native_runset \
             tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset \
             tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
+            tests/test_drc_gf180mcu_unmodeled_vs_native.py::test_installed_runset_matches_the_snapshot \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 

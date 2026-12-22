@@ -782,6 +782,7 @@ report list is gated per member, the failing member named under
 | Ratchet on, any field disagreeing | `unmet` / `coverage_undisclosed`, `detail.coverage_undisclosed` naming per-field `missing` and `extra`. |
 | Ratchet on, `coverage_disclosed` absent while the envelope discloses a non-empty `layers_in_stream_without_rules` or `rules_skipped` | `unmet` / `coverage_undisclosed` — every reported entry is `missing`. |
 | Ratchet on, cited envelope carries no `coverage` block (pre-#2002 evidence) | `unmet` / `coverage_undisclosed`, `detail.coverage_undisclosed.reason: "no_coverage_block"` — evidence that states no gaps cannot satisfy a project asserting every claim states its gaps. |
+| Ratchet on, cited envelope carries a compared `coverage` field (three; five under `require_full_coverage_disclosure`) that is present but not a list (a hand-edited or corrupted report) | `unmet` / `coverage_undisclosed`, `detail.coverage_undisclosed.reason: "malformed_coverage_field"` with `fields` naming each such field — whatever the declaration says (issue #10243). The citation and `detail.cited_evidence` still show the normalised `[]`, so a ratchet-off report is unchanged. An *absent* field is not this case: it still compares as the empty set. |
 | All three fields empty, `coverage_disclosed` absent | `met` — nothing was disclosed because there is nothing to disclose. |
 | `require_coverage_disclosure` non-boolean, or `coverage_disclosed` not an object of string lists (with the ratchet on) | `unmet` / `invalid_evidence` for **item 3 alone**, `detail.problem` naming the key — never raises. |
 | `require_full_coverage_disclosure: true`, declaration set-equal to all five reported fields | `met`, no new `detail` key; `citation.coverage` carries all five. |
@@ -5780,6 +5781,21 @@ the cited report still named. The form records the shortfall; it does not
 satisfy the claim. See "Item 7: a declared gap records the claim it cannot
 make" below.
 
+**A coupled run that does make the claim (issue #10244).** Since #10244 a
+`klt pex` run can produce the evidence itself: one enclosing `--top` holding
+both blocks, a testbench that switches the digital inputs on both legs, and
+`--digital-in-place CELL --digital-switch-source NAME` declaring it
+([`pex.md`](pex.md#a-switching-digital-block-beside-the-analog-cell---digital-in-place)).
+Such a report carries an additive `digital_in_place` block — the cell and
+its instance count, the switching cards, the legs, and a modelled /
+not-modelled entry per boundary path — which `klt signoff` quotes on the
+citation. By default it still changes no verdict: an analog partition's item
+7 grades `met` on any passing `pex` report, with or without the block. An
+analog item-7 entry may set `require_digital_in_place` to make the block
+load-bearing. A report without it, including an undeclared enclosing-top run,
+is `unmet` / `digital_not_in_place`. See "Item 7: a coupled run grades the
+digital-in-place claim" below.
+
 Only the literal JSON boolean `true` in `environment.sdf.annotated` grants
 annotation credit. False, null, missing fields, strings (including `"true"`
 and `"false"`), numbers, arrays, and objects do not qualify. Malformed optional
@@ -6939,14 +6955,16 @@ re-verified with the digital block in place": the analog partition's spec
 suite re-run on parasitics extracted with the routed digital partition
 placed, while the digital logic switches
 ([`../design-evidence-tiers.md`](../design-evidence-tiers.md), T1 item 7).
-No `klt` verb produces that evidence. `klt pex` runs a cited testbench
-unchanged on both legs of one cell's comparison — it only re-points the
+Until #10244 no `klt` verb produced that evidence. `klt pex` runs a cited
+testbench unchanged on both legs of one cell's comparison — it only re-points the
 testbench's DUT include ([`pex.md`](pex.md#the-dut-include-swap)) — so
 nothing can be added to the extracted leg alone, and nothing crosses the
 boundary to a neighbour cell. A `klt pex` of the analog cell alone is a
 complete, honest result for the block *without its neighbour*; it is not
 that claim, and before this issue the only way to say so was prose beside
-the envelope.
+the envelope. The coupled run that does make the claim is the next section;
+this form remains for a block whose stream does not yet have the digital
+neighbour placed at all.
 
 A manifest now says it in a form the report grades: a declared gap under a
 `spec_rows` key of item 7's own, in the row and gap shapes item 5 uses
@@ -6961,7 +6979,7 @@ carrying a reason, a hash-bound rationale and the issue that would close it:
       {
         "id": "digital_neighbour_switching",
         "gap": {
-          "reason": "klt pex has no aggressor stimulus; the digital block is not placed in the stream",
+          "reason": "the digital block is not placed in this stream, so there is no coupled run to cite",
           "rationale": {"file": "gaps/digital-neighbour.md", "content_hash": "sha256:..."},
           "issue": "#1234"
         }
@@ -6973,7 +6991,12 @@ carrying a reason, a hash-bound rationale and the issue that would close it:
 
 The free-text form is `{"id": "digital_neighbour_switching", "gap": "<what
 is not exercised>"}`. The row id is the manifest author's own; it names what
-is owed, not a spec limit. The declaration is graded by item 5's rules
+is owed, not a spec limit. `issue` names the open issue that would close it:
+while no `klt` verb could produce the coupled run, that was #10244; since it
+landed ([next section](#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244)),
+a gap that remains is a property of the block's own stream — the digital
+neighbour not yet placed beside the analog cell — and names the block's
+issue. The declaration is graded by item 5's rules
 through the same aggregation, and item 7's kind restriction still applies to
 every cited report first:
 
@@ -7027,6 +7050,112 @@ satisfy leaves the verdict to the rows, so a declared gap is still `unmet` /
 `partial_coverage`, with the box's summary beside it.
 
 `schema_version`: no bump; no new field and no new reason.
+
+#### Item 7: a coupled run grades the digital-in-place claim (issue #10244)
+
+The complement of the declared gap: a `klt pex` run that *does* make the
+claim, and the manifest entry that insists on it. The run is the enclosing
+`--top` route with a declaration — `klt pex <layout> <bench> --top <both
+blocks' parent> --digital-in-place <digital cell> --digital-switch-source
+<V-source>` ([`pex.md`](pex.md#a-switching-digital-block-beside-the-analog-cell---digital-in-place)).
+`klt pex` refuses the declaration before anything simulates unless the cell
+is instantiated under the extracted top and every testbench drives every
+named source with a `PULSE`/`PWL` card, and its report then carries the
+additive `digital_in_place` block:
+
+- that the **digital cell was in the extracted layout** — `cell` and
+  `instance_count`, counted off the layout hierarchy, never the caller's
+  word;
+- **what switched, and where** — the source cards verbatim, and `legs`, which
+  names every leg because the same testbench runs on each: the digital
+  inputs switch on the schematic leg too, which has no placed digital
+  neighbour to compare against;
+- **which boundary paths the model covered** — inter-block coupling is
+  modelled, as the parasitic model has it (vertical overlap; lateral only for
+  `--critical-net` pairs). A **shared supply or ground path is not** (the
+  blocks' taps share no impedance), and **the substrate path is not** — one
+  synthesized net with a DC tie, no network between the blocks' taps, though
+  that common node does couple the blocks in transient when it floats.
+  [`pex.md`](pex.md#a-switching-digital-block-beside-the-analog-cell---digital-in-place)
+  has the detail; a `met` here is bounded by it.
+
+`stimulus.verification` is always `"source_cards_only"`: `klt pex` checked
+that the sources are time-varying, it did not observe the logic toggling.
+
+An analog partition's item-7 entry opts in with `require_digital_in_place`:
+
+```json
+{
+  "block": "adc-core",
+  "kind": "mixed-signal",
+  "evidence": {
+    "7.analog": {
+      "file": "pex/mixed.json",
+      "require_digital_in_place": true
+    }
+  }
+}
+```
+
+Semantics:
+
+- **Absent or `false` → grading is unchanged** (the default). A passing
+  `pex` report grades `met` with or without the block, so every manifest
+  written before this option reproduces byte-for-byte.
+- **On, and the cited report carries a well-formed `digital_in_place`
+  block** → `met`, and the citation carries `digital_in_place`, the block
+  verbatim; `--format text` renders it as a `digital in place:` line that
+  names the cell, the sources, the legs, `verification` and each boundary
+  path as `modelled` or `not_modelled`, with the reach of the lateral and
+  distributed-RC passes, so a `met` never reads as the full coupled claim
+  without saying what the coupling did not cover.
+- **On, and the report makes no such statement** — no block (the analog cell
+  extracted alone, or evidence committed before #10244), or a block that
+  fails the checks below → `unmet` with reason
+  `digital_not_in_place`, no citation, and `detail.hint` naming the remedy:
+  cite a `klt pex` run that declared `--digital-in-place`, or drop the
+  option from this entry. Signoff checks the following fields in the cited report.
+
+  - `cell` names a cell distinct from the non-empty `top`, which must equal
+    `extraction.top`. The integer `instance_count` must be at least 1.
+  - `stimulus.sources` lists at least one V-source. Each name is distinct. Each source has one
+    matching switching card in `stimulus.cards` for every zero-based testbench
+    index. Every testbench reports both schematic and extracted sides.
+    `legs` lists those two legs, optionally followed by `device-only` when
+    a device-only netlist is reported. `verification` is `"source_cards_only"`.
+  - All three boundary paths must carry their prescribed scope and modelled
+    flag. Only inter-block coupling is modelled. A true `lateral` flag requires
+    a selected net in `extraction.parasitic_integrity.nets`. The distributed-RC
+    flag must agree with the selected nets' RC models, and a ladder requires
+    `extraction.distributed_rc`. The substrate tie must match the extraction's
+    tie, which also records its reference node.
+
+  Signoff takes the placement count, switching cards and simulated legs from
+  the cited report. Reproducing those observations requires the PEX inputs
+  and a separate run.
+- A report that is failing, `wrong_kind`, `nothing_checked` or
+  `no_parasitics` keeps that reason: those are graded first.
+- A non-boolean value makes the entry malformed (`invalid_evidence`).
+- It has no effect on any other item, on any other kind, or on the other
+  partition: set it on the `7.analog` entry and the digital partition's item
+  7 grades as it did.
+- A per-cell list is gated per member, the analog-only member named under
+  `detail.failed_citations` as usual.
+- A declared gap row under `spec_rows."7"` / `"7.analog"` still keeps item 7
+  `unmet` / `partial_coverage` beside a coupled report, exactly as beside an
+  analog-only one: a gap is the manifest author's statement that the claim is
+  not being made. Retire the row when the coupled run is cited — it is no
+  longer needed then — and item 7 grades on the report alone.
+
+Item 7's kind restriction is untouched: only a `pex` report, never a `generic`
+assertion, and the declared-gap ruling is unchanged. The block is quoted,
+never re-derived, and the `--check` diff is unaffected for every report
+committed without it. `schema_version`: no bump; the citation key, the
+`detail.hint` and the reason are additive.
+
+`require_digital_in_place` is a boolean-only evidence-entry key, like the
+`sta` opt-ins and `require_sdf_delay_complete` above; file- and
+command-backed entries take it the same way.
 
 #### Partition-qualified `spec_rows` keys (issue #3768)
 
@@ -8247,6 +8376,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
 | `body_bias`     | object          | **`pex` citations only**, and only when the cited envelope carries a `body_bias` block (issue #1983): `{"status", "unbiased_device_count", "unbiased_nets"}`, reduced from it — whether the extracted netlist these post-layout numbers were measured on had a DC bias path for every device body. `status: "not_assessed"` (issue #6559: a `klt pex --engine klayout-runset` leg, which never runs the check) carries `null` for both `unbiased_device_count` and `unbiased_nets` — not `0` / `[]` — and the text rendering prints no count for it; the same citation then also carries `pex_extraction` (`{"engine", "parasitics_carried", "params_not_carried"}` plus `substrate_return` when present, quoted from the cited envelope's `extraction`; absent for a curated-deck run), rendered as a `pex extraction:` text line beside `body bias:`. **Absent** for any other kind, and for `pex` evidence committed before `klt pex` reported it — an absent `body_bias` means "this artifact made no body-bias statement", never "every device body was biased". See "Device-body bias is reported, not graded" above. |
+| `digital_in_place` | object | **`pex` citations only**, and only when the cited envelope carries a `digital_in_place` block (issue #10244): the block verbatim — `{"top", "cell", "instance_count", "stimulus": {"sources", "cards", "legs", "verification"}, "boundary_paths": {"inter_block_coupling", "shared_supply_ground", "substrate"}}` — the run's own statement that its extraction had the digital block placed and switching: the cell counted off the layout hierarchy, the switching source cards, the legs they ran on (requested legs in `planned_legs` for a failed or incomplete run), and a modelled / not-modelled entry per boundary path (`shared_supply_ground` and `substrate` are never modelled). `stimulus.verification` is always `"source_cards_only"`. Rendered as a `digital in place:` text line after `body bias:`. **Absent** for any other kind and for a `pex` report that declared nothing — an absent key means "this artifact makes no digital-in-place statement", never "the digital block was in place". Reported on every citation that carries it; graded only by the entry-level `require_digital_in_place` opt-in, which renders a report without it `unmet` / `digital_not_in_place` instead (see "Item 7: a coupled run grades the digital-in-place claim" above). |
 | `parts`         | array\<object\> | **Item 11 citations only** (issue #2025): every artifact of the compound cited set, each in this same citation shape (minus `parts`/`power_delivery`), in `erc`/`lvs`/`place-and-route` order. The top-level fields above describe the *leading* (`erc`) part, so a consumer written before item 11 existed still reads a well-formed citation; nothing a reader needs is reachable only through `parts`. For a **grouped** citation (issue #5597) these are the *leading group's* parts, and every group's own parts live in the item-level `citations` array (one compound citation per group, in manifest order) beside `citations_graded` and `members_covered`/`members_total` — see "Item 11 is compound" above. **Absent** for every other item. |
 | `power_delivery`| object          | **Item 11 citations only** (issue #2025): `{"partition_kind", "supply_nets", "pdn", "strap_layers", "tapcell_master", "power_connectivity_status", "ties_checked_by_assertion", "ties_checked_by_well_assertion", "supply_unlabelled_islands"}`, plus `tapless: true` (issue #4199) only when the cited P&R response states a tapless library (`tapcell_master` is then null by design), plus `disclosed_undeclared_tie_classes` when present, plus `power_ports` (issue #2839) only when the provisional port-accessibility half was graded (see "Item 11 port accessibility") — what the grading actually resolved, so a `met` verdict states which supplies were declared and which branch proved them. `pdn` is `false` (with `strap_layers: []`, `tapcell_master: null`) for an analog or full-custom block that cited no `place-and-route` response — "no PDN citation", not "a PDN was checked and found missing", which renders `unmet`/`no_pdn` instead. `ties_checked_by_assertion` (array\<string\>, issues #2234 and #9067) quotes the cited ERC run's own `erc_coverage.checked_by_assertion`: the `erc.missing_tie` work identities whose tap region **or net** came from a caller assertion (`ties[].tap_boxes` for the tap region, `ties[].anchor` for the net) rather than PDK-marker narrowing or label text — `[]` for a run that used neither, and for ERC evidence produced before that field existed. It does not change the verdict (an asserted tie is graded `met` exactly as a marker-derived one, and a degenerate or unmatched assertion is rejected by `klt erc` itself); it states which ties rested on the caller's word, without re-opening the cited envelope. The list is flat: it does not say which of the two forms a given tie used. `ties_checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) quotes that run's `erc_coverage.checked_by_well_assertion` the same way, for the **well** side: the work identities whose well side rested on caller-named coordinates, in either of two forms — the substrate region itself asserted (`ties[].well_layer: null` + `ties[].well_boxes`) because the block draws no well/tub layer at all (the native-substrate case), or a *drawn* well whose class selection was named in boxes (`ties[].well_requires_boxes` / `ties[].well_excludes_boxes`) because no drawn layer separates the tub's two bias classes. `[]` for a run using neither, and for ERC evidence produced before those fields existed. Kept as a separate list because it is a separate, weaker claim: one says which drawn geometry is the tap or which conductor is the net, the other says how the well side was named. It does not change the verdict either — `klt erc` rejects an assertion indistinguishable from the whole top-cell extent as `degenerate_well_assertion`, and a box selection that kept every shape of the drawn layer or none of them as `degenerate_well_selection`, both landing in `erc_coverage.skipped` where this item already refuses to read them as a clean missing-tie verdict. A purely marker-layer selection (`well_requires`/`well_excludes`) stays out of this list: the stream draws its own partition. `supply_unlabelled_islands` (object, issue #2524) is the **severed-rail negative** this item could not previously state: `{<declared supply name>: <nets[].unlabelled_islands>}` for each cited supply whose ERC spec declared the `stackup` roles it owns (`nets[].roles`, issue #2510), every value `0` for a met item. `erc.unconnected_net` counts islands *carrying the declared label*, so a single-label rail severed into a labelled piece and an unlabelled orphan grades clean — this key is what says the clean read was measured over the whole conductor on the owned roles, not only over what carried a label (its non-zero counterpart is `erc.unlabelled_conductor`, already an `unmet`/`supply_not_continuous` blocker in the table above). `{}` when no cited supply declared `roles`, and for every ERC envelope produced before those keys existed — the honest "not measured", never a fabricated zero, so a grader can tell "checked, and it is zero" from "nobody asked". Like the two assertion lists, it does not change the verdict; it states the negative the verdict rests on. `disclosed_undeclared_tie_classes` (array\<object\>, issue #2623) is the **partial-declaration** counterpart of `detail.ties_disclosure_reason` below: `[{"class", "reason"}, …]`, one entry per `erc.missing_tie:["<class>"]` the cited ERC run recorded in `erc_coverage.inapplicable` with a disclosed reason (`ties_disclosure.undeclared_classes`, issue #2541) — a well class the spec names as inexpressible or tool-limited *alongside* at least one other tie it did declare and get checked (the `tie_count > 0` path this item is already `met` on). It does not change the verdict — the declared, checked tie(s) already carry the item to `met` on their own merits, and a disclosure is never a substitute for a computed result — it only states, in the report of record, that a second class was considered and why it could not be checked. **Absent** (not an empty list) whenever the cited run disclosed no named class, so a run predating #2541 or naming none renders this citation exactly as it did before this key existed. These are **per-stream facts** (issue #5597): on a grouped citation every group's `citations` entry carries its own `power_delivery` block, and the values are never merged across groups — each stream proves its own grid. |
 | `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. Under `require_full_coverage_disclosure` (issue #10182) the object also carries the report's `unmodeled_rules` and `approximated_rules`, the two further fields that ratchet compares. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". See "DRC coverage is reported, not graded" above. |
@@ -8288,7 +8418,7 @@ actually ran and failed):
 | `"unverifiable_provenance"` | no  | The check passed, and the manifest pins a `content_hash`, but the resolved envelope carries no input hash at all (`null`) — a command-backed `functional-verification` citation of a **legacy** report (from a `klt` predating the `provenance` block, issue #5550) or an `options.from_synthesize` one (`provenance.input` is `null` by design), where a command's stdout is not a stable file to re-hash (a *file-backed* one of either is re-hashed by the grader, issue #4893), or an unprovenanced `generic` envelope. Distinct from `"stale_evidence"`: no revision was ever recorded to compare against, so the remedy is to re-produce the evidence with a producer that records provenance, not to re-run the same one again. The item carries `detail.content_hash_pin: "unverifiable"` and a `detail.content_hash_pin_note` naming the envelope kind (issue #3747). **Item 11 only** (issue #2496): also rendered when the cited `erc` part's spec document could not be verified at all — the envelope carries no `provenance.spec.content_hash` (it predates issue #2049), or the document could no longer be hashed on this second read. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the artifact `provenance.input.path` names cannot be found or read from the grading context (`input_verified: null`), so the binding is only the envelope's own claim. That row's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why nothing was re-hashed (issue #9471), with `detail.hint` the remedy it implies — `reason` being: `untracked` — the candidate lies inside the graded checkout and is not tracked by its git index, the grading basis since issue #5857 (never committed, gitignored, or reached through a local symlink), read from the index rather than the working tree so a never-committed file is as `untracked` in a fresh clone, where it is absent, as on the host that has it; `git add` and commit it. `not_found` — nothing is on disk from this grading context and no index dropped it: a tracked file deleted from the working tree (`git checkout -- <path>`), a tree with no index to ask, or a candidate outside the graded checkout, which is asked of no index whatever repository sits above it on the grading host (issue #9327) — a legacy absolute host path (issue #2340) that is absent reads `not_found` here, not `untracked`. `unreadable` — something is there but is not a file the grader can hash. `unresolvable_scope` — a `scope: "repo"` path with no repo root to resolve against: pass [`--repo-root`](#grading-outside-a-git-checkout---repo-root) or grade from inside the checkout. `no_recorded_hash` — `provenance.input.content_hash` is empty, so nothing was compared; re-produce the envelope. An envelope that records no hash *key* at all never gets this far — it is the `content_hash_pin: "unverifiable"` case above, with no `artifact_binding` — and a set binding keeps its per-member `status` list without a `reason`. The verdict, `citation: null` and the exit code are unchanged; text output lists `member <path>: unverifiable (<reason>)`. |
 | `"wrong_kind"`            | yes | The evidence resolved to a recognised, *passing* envelope, but its classified kind is not one this item accepts — item 3 requires `"drc"` and item 4 requires `"lvs"` (issue #1987: a `klt extract` report, which cannot fail, no longer satisfies either), item 5 requires `"sim"` for an analog partition and `"sta"`/`"functional-verification"`/`"sim"` for a digital one, item 6 requires `"yield"`, and item 8 requires `"generic"` (issue #2044 — see "Items 5, 6 and 8 are kind-restricted too" above), item 7 requires `"pex"` for an analog partition and `"pex"` or `"functional-verification"` for a digital one (see "Item 7 is kind-restricted, per block kind" above), items 3-7 and 11 reject a `"generic"` citation (see "Generic evidence (opt-in, non-`klt`-native)" above; items 1, 2, 9 and 10 refuse a bare one as `"unanchored_evidence"` instead), every item other than item 11 rejects an `"erc"`, `"place-and-route"`, `"socket-check"` or `"lef-abstract"` citation (see "Item 11 is compound" above), and **every** item rejects a `"power"` citation. (A cited item-11 *set* that is merely missing the `erc` or `lvs` part renders `"power_delivery_parts_missing"` instead, issue #4193.) The cited check did not fail on its own terms; it simply does not prove what this item requires. |
 | `"unanchored_evidence"`   | yes | **(issue #2718)** **Items 1, 2, 9 and 10 only.** The evidence resolved to a *passing* `generic` envelope, but it is not bound to an audited artifact. Either the envelope declares no `t1_item` (or a non-integer one), or it names no usable `provenance.input.path`, or the manifest entry pins no `content_hash`. The envelope's `status` is then only its author's word. Add the binding; there is nothing to re-run. A non-integer `t1_item` renders this for item 8 too. See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
-| `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure` or `require_full_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states — three fields under the former, five (adding `unmodeled_rules` and `approximated_rules` by rule id) under the latter: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all. The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |
+| `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure` or `require_full_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states — three fields under the former, five (adding `unmodeled_rules` and `approximated_rules` by rule id) under the latter: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all, or `reason: "malformed_coverage_field"` with `fields` naming each compared coverage field that is present but not a list (issue #10243 — evidence that cannot be read as written is never shown disclosed, whatever the declaration says). The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |
 | `"stale_artifact"`        | no  | **(issue #2887)** **Items 1 and 2 only.** An artifact-anchored `generic` attestation carries a `provenance.regeneration` claim whose `regenerated_hash` (the hash the attester's own CI got by re-running the generator) differs from the hash the bound artifact re-hashes to. The attested bytes are intact, but they are not what the generator produces: the committed netlist or stream is out of date with its sources, or the generator is nondeterministic. Distinct from `"stale_evidence"`, which means the artifact changed *after* it was attested. `klt signoff` never runs the generator. Regenerate and commit the artifact, then re-attest. See "Items 1 and 2: attesting that the artifact was regenerated" above. |
 | `"layout_stream_mismatch"` | no  | **(issue #9884)** **Item 2 only.** A physical report in the same partition hashed a layout stream outside those item 2 attests. Each physical row keeps its own grade and reason. `detail.layout_stream_mismatch` carries `attested` and one `conflicts[]` row per conflicting report with `item`, `kind`, `citation`, and `content_hash`, plus `pointer` or `cwd` when present. The `detail.hint` suggests re-running the named reports against the attested stream or attesting the stream they ran on. See "Item 2's stream must be the one the physical checks ran on" above. |
 | `"wrong_item"`            | yes | **(issue #2718)** The evidence resolved to a *passing* `generic` envelope whose declared `t1_item` names a different item than the one it is cited for: an attestation replayed across items. Rendered for every item that accepts `generic` (1, 2, 8, 9, 10). An item-8 envelope with no `t1_item` is unaffected. Cite the attestation made for this item. |
@@ -8318,6 +8448,7 @@ actually ran and failed):
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
 | `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
 | `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
+| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above. An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason. Without the opt-in the same report grades `met` exactly as before. See "Item 7: a coupled run grades the digital-in-place claim" above. |
 | `"nothing_checked"`       | yes | The evidence resolved to a recognised envelope of a kind this item accepts, whose own `coverage` block states that the run checked **nothing** (`coverage.nothing_checked: true`, issue #1996) — a DRC deck gated behind an unset `--deck-var`, a `klt sim` corner matrix that expanded to zero corners, a `klt pex` run with no `delta[]` row (including a `klt pex --extract-only` report, issue #3739). Rendered whether the envelope's own `status` is the kind's success token or the common rollup's zero-coverage token `"not_checked"` (issue #5479) — the two differ only in what the producer called the run, and a run that measured nothing is not a run that failed. The cited check did not fail on its own terms; it measured nothing, so its `status` says nothing about the design. The item carries `detail.nothing_checked_reasons` (the envelope's own reason codes) and `detail.cited_evidence` (which artifact was read, in the same shape a `met` `citation` has); `citation` itself stays `null`, as on every unmet item. See "A check that checked nothing is refused, not reported" above. |
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
 | `"negative_control_not_detected"` | yes | **(issue #2467)** **Item 6 only** today. The cited `klt yield` campaign *did* declare a `negative_control` — a seeded, known-bad variant's own samples — and that self-check **failed**: `negative_control.verdict` is `"not_detected"`, i.e. the deliberate defect did not show up as a statistically distinguishable degradation ([`yield.md`](yield.md)'s "Negative control"). The campaign has demonstrated that its statistics cannot detect a degraded design, which is the opposite of what item 6's "deterministic negative control" requirement asks the citation to establish. Deliberately **not** rendered for a campaign that declared no control at all — that state is *disclosed* on the `"met"` citation instead (`citation.yield_campaign.negative_control: "not_declared"`), never refused. See "Campaign discipline on item 6" below. |

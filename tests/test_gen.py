@@ -4337,9 +4337,9 @@ def test_res_array_gf180_higher_sheet_rho_flavor_draws_its_requires_masks(
     """gf180mcu's `'1k'`/`'2k'`/`'3k'` flavours (issue #1550) must draw the
     RES_MK marker, the SAB salicide-block layer, and the Resistor
     high-sheet-rho marker (62/0) that `ppolyf_u_1k`/`_2k`/`_3k`'s own
-    `requires` set keys off -- and must *not* draw Pplus, which is neither
-    required nor excluded by that device class (unlike the base `'generic'`
-    flavour, which requires Pplus)."""
+    `requires` set keys off -- and Pplus over the contacted heads, which the
+    native HRES selector keys on (issue #10214; the geometry is
+    `test_gen_res_array_gf180mcu_hres.py`'s), unlike `'generic'`'s body Pplus."""
     output = tmp_path / f"res_array_gf180_{flavor}.gds"
     generate(
         {
@@ -4353,7 +4353,7 @@ def test_res_array_gf180_higher_sheet_rho_flavor_draws_its_requires_masks(
     assert _GF180_RES_MARK_LAYER in present
     assert _GF180_RES_BLOCK_LAYER in present
     assert _GF180_RES_HIGH_SHEET_RHO_LAYER in present
-    assert _GF180_RES_IMPLANT_LAYER not in present
+    assert _GF180_RES_IMPLANT_LAYER in present
 
 
 @pytest.mark.parametrize(
@@ -4409,7 +4409,7 @@ def test_res_array_gf180_sab_clears_runset_sb_rules(
         {
             "generator": "res_array",
             "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "params": {"flavor": flavor, **extra},
+            "params": {"flavor": flavor, "length_um": 20, **extra},
             "options": {"output": str(output)},
         }
     )
@@ -4425,15 +4425,15 @@ def test_res_array_gf180_sab_clears_runset_sb_rules(
     for sab_poly in sab.each():
         box = sab_poly.bbox()
         body = poly & kdb.Region(kdb.Box(box.left, -(10**9), box.right, 10**9))
-        assert (body.sized(0, far) - sab).is_empty()
+        assert (body.sized(0, far, 2) - sab).is_empty()
     # SB.10: poly runs >= 0.22um past the SAB ends along the current flow.
     leftover = (sab & poly).sized(far, 0, 2) - poly
     assert leftover.is_empty(), leftover
 
 
 def test_res_array_gf180_sab_keeps_body_length_for_extraction(tmp_path, both_pdk_root):
-    """The lengthened end heads must not change the recognised body: SAB spans
-    the full `length_um` body, so the extracted resistor keeps its length."""
+    """The lengthened end heads must not change the recognised body: RES_MK
+    spans the full `length_um` body (the SAB runs 0.1um past it, issue #10214)."""
     output = tmp_path / "res_array_gf180_sab_len.gds"
     generate(
         {
@@ -4449,8 +4449,8 @@ def test_res_array_gf180_sab_keeps_body_length_for_extraction(tmp_path, both_pdk
             "options": {"output": str(output)},
         }
     )
-    sab = _layer_region(output, _GF180_RES_BLOCK_LAYER)
-    assert sab.bbox().width() * _gds_dbu(output) == pytest.approx(4.0)
+    res_mk = _layer_region(output, _GF180_RES_MARK_LAYER)
+    assert res_mk.bbox().width() * _gds_dbu(output) == pytest.approx(4.0)
     report = run_extract(str(output), "gf180mcu", deck_options={"poly_res": "1k"})
     assert report["device_counts"].get("ppolyf_u_1k", 0) == 1
 

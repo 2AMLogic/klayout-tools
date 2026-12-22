@@ -21,6 +21,11 @@ Three verbs share this file:
     stays small while the flattened layout grows with ``array``. The record on
     stdout carries the parameters, the output hash, the top cell, the DBU and
     the recursive shape counts.
+
+    With ``--source`` the unit of the array is not the drawn tile but the cell
+    tree of a committed layout, arrayed the same way
+    (``gf180_fixture_source.py`` beside this file). Its GDS byte ordering can
+    vary by KLayout platform even when the geometry is identical.
 ``profile``
     Loads a written fixture the way ``klt drc`` does and times the stages of
     the two rules separately: the merges, the plain facing-edge check, the
@@ -39,7 +44,6 @@ from __future__ import annotations
 
 import argparse
 import contextvars
-import hashlib
 import json
 import operator
 import os
@@ -49,6 +53,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+
+from gf180_fixture_source import generate_from_source, source_options, write_fixture
 
 METAL1, CONTACT, VIA1, METAL2 = (34, 0), (33, 0), (35, 0), (36, 0)
 LAYERS = {"metal1": METAL1, "contact": CONTACT, "via1": VIA1, "metal2": METAL2}
@@ -74,6 +80,7 @@ PARAMETERS = (
     ("metal2-enclosure", 10, "Metal2 around every via, DBU"),
     ("contacts-per-segment", 10, "nominal contacts per contact segment"),
     ("vias-per-segment", 6, "nominal vias per via segment"),
+    ("jog", 0, "y offset in DBU of contact segments after the first (0: straight)"),
 )
 TOP_CELL, TILE_CELL = "dense_routed_top", "dense_routed_tile"
 
@@ -85,7 +92,10 @@ def _ensure_klayout() -> None:
     try:
         import klayout.db  # noqa: F401
     except ImportError:
-        pass
+        if os.environ.get("KLT_BENCH_REEXEC") == "1":
+            raise SystemExit(
+                f"klt interpreter {sys.executable} cannot import klayout.db"
+            ) from None
     else:
         return
     klt = shutil.which("klt")
@@ -100,6 +110,7 @@ def _ensure_klayout() -> None:
     os.environ["PYTHONPATH"] = os.pathsep.join(
         [source_root, os.environ.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
+    os.environ["KLT_BENCH_REEXEC"] = "1"
     os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
 
 
@@ -109,15 +120,7 @@ def _generator_values(args: argparse.Namespace) -> dict[str, int]:
         flag.replace("-", "_"): getattr(args, flag.replace("-", "_"))
         for flag, _, _ in PARAMETERS
     }
-    return {**values, "jog": args.jog, "seed": args.seed}
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return {**values, "seed": args.seed}
 
 
 def _wire_shapes(p: dict[str, int], rng: random.Random) -> tuple[dict[str, Any], int]:
@@ -153,6 +156,8 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
     """Write the fixture and return its record (module docstring)."""
     import klayout.db as kdb
 
+    if args.source:
+        return generate_from_source(args, TOP_CELL)
     parameters = _generator_values(args)
     layout = kdb.Layout()
     layout.dbu = DBU_UM
@@ -186,20 +191,11 @@ def generate(args: argparse.Namespace) -> dict[str, Any]:
         )
     )
     output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    options = kdb.SaveLayoutOptions()
-    options.format = "GDS2"
-    options.gds2_write_timestamps = False
-    layout.write(str(output), options)
     tiles = parameters["array_rows"] * parameters["array_cols"]
     return {
         "schema": "gf180-dense-routed-fixture/1",
         "parameters": parameters,
-        "output": {
-            "path": str(output),
-            "sha256": _sha256(output),
-            "bytes": output.stat().st_size,
-        },
+        "output": write_fixture(layout, output),
         "top_cell": TOP_CELL,
         "dbu_um": DBU_UM,
         "tile_extent_dbu": [tile_width, tile_height],
@@ -392,8 +388,7 @@ def run(args: argparse.Namespace) -> int:
     gds, top = args.gds, args.top
     if not gds:
         gds = str(output_dir / "dense_routed.gds")
-        values = _generator_values(args)
-        generated = generate(argparse.Namespace(**values, output=gds))
+        generated = generate(argparse.Namespace(**{**vars(args), "output": gds}))
         generated["output"]["path"] = "dense_routed.gds"
         (output_dir / "fixture_record.json").write_text(
             json.dumps(generated, indent=2, sort_keys=True) + "\n"
@@ -443,13 +438,8 @@ def _fixture_options(target: argparse.ArgumentParser) -> None:
     """The generator parameters ``generate`` and ``run`` both accept."""
     for flag, default, help_text in PARAMETERS:
         target.add_argument(f"--{flag}", type=int, default=default, help=help_text)
-    target.add_argument(
-        "--jog",
-        type=int,
-        default=0,
-        help="y offset of the via segments (0: straight wire)",
-    )
     target.add_argument("--seed", type=int, default=9785)
+    source_options(target)
 
 
 def _parser() -> argparse.ArgumentParser:

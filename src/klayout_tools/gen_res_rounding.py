@@ -1,4 +1,5 @@
-"""What ``res_array`` reports about grid rounding (issue #9066).
+"""What ``res_array`` reports about its dimensions: grid rounding (issue
+#9066) and a length or width below a deck minimum (issues #4203, #10214).
 
 ``gen._insert_boxes`` rounds each of a box's edges to the layout dbu
 independently, after the unit's placement offset is added, so a ``length_um``
@@ -13,14 +14,30 @@ the numbers.
 :func:`~klayout_tools.gen_describe._res_array_describe`: ``snapped_to_grid``,
 the ``length_drawn`` record, and the rounded-to-grid warnings. Split out of
 :mod:`klayout_tools.gen_describe` while landing the issue so the new report
-fits the per-file size ratchet (the ``gen_res_serpentine`` pattern). This
-module imports nothing from ``gen`` or ``gen_describe`` at import time.
+fits the per-file size ratchet (the ``gen_res_serpentine`` pattern).
+
+The two ``warnings[]`` advisors below are the same kind of report for a
+dimension the deck will not accept but the generator draws as asked:
+:func:`_res_short_length_warnings` (issue #4203) for a ``length_um`` below the
+deck's minimum mask width, and :func:`_res_hres_width_warnings` (issue
+#10214) for a gf180mcu high-sheet ``width_um`` below the native ``HRES.2``
+Poly2 resistor width; :func:`_res_min_length_floor_um` is the floor
+``_res_array_snap_length`` enforces. The first two moved here from
+:mod:`klayout_tools.gen_describe` while landing issue #10214. This module
+imports nothing from ``gen`` or ``gen_describe`` at import time.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from .gen_layer_params import _DEFAULT_RES_FLAVOR, _deck_min_width_um
+from .gen_res_head import (
+    _GF180MCU_HRES_POLY_WIDTH_UM,
+    _res_body_masks,
+    _res_flavor_head_implant_layers,
+)
+from .gen_res_sab import _res_sab_geometry_um
 from .gen_snap import _grid_snapped
 
 
@@ -159,3 +176,67 @@ def _res_array_rounding(
     if length_drawn is not None:
         warnings.append(_res_array_length_drawn_warning(length_drawn, params["num"]))
     return other_snapped or length_drawn is not None, length_drawn, warnings
+
+
+def _res_min_length_floor_um(
+    family: str, params: dict[str, Any]
+) -> tuple[str, float] | None:
+    """``(rule id, um)`` of the largest deck minimum mask width among the
+    body-sized masks (:func:`_res_body_masks`; whole-unit masks do not track
+    ``length_um``) of a poly ``res_array``'s flavour (issue #4203), or ``None``
+    where no salicide block is drawn (:func:`_res_sab_geometry_um`) or the deck
+    declares no such rule. The minimum is read from the deck rule, never restated."""
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
+    if _res_sab_geometry_um(family, flavor) == (0.0, 0.0):
+        return None
+    worst: tuple[str, float] | None = None
+    for pair in _res_body_masks(family, flavor):
+        rule = _deck_min_width_um(family, pair)
+        if rule is not None and (worst is None or rule[1] > worst[1]):
+            worst = rule
+    return worst
+
+
+def _res_short_length_warnings(family: str, params: dict[str, Any]) -> list[str]:
+    """Advisory ``warnings[]`` entry when a poly ``res_array``'s ``length_um``
+    is below the deck's minimum width of a body-sized mask (issue #4203).
+
+    The SAB and the implant masks of the flavour span the resistor body
+    segment, whose length is exactly ``length_um``, so a shorter length draws a
+    mask narrower than the deck's ``*.width.*`` minimum."""
+    worst = _res_min_length_floor_um(family, params)
+    if worst is None or params["length_um"] >= worst[1]:
+        return []
+    from .gen_describe import _fmt_um
+
+    return [
+        f"generator 'res_array': params.length_um={_fmt_um(params['length_um'])} "
+        f"is below the '{family}' deck's {worst[0]} minimum mask width "
+        f"({_fmt_um(worst[1])}) -- the body-length SAB/implant mask will be "
+        "drawn narrower than that rule and expect a width DRC finding"
+    ]
+
+
+def _res_hres_width_warnings(family: str, params: dict[str, Any]) -> list[str]:
+    """Advisory ``warnings[]`` entry when a poly ``res_array``'s ``width_um`` is
+    below the native gf180mcu ``HRES.2`` Poly2 resistor width (issue #10214).
+
+    A high-sheet flavour's contacted-head Pplus is what makes the PDK's own
+    deck select the body, so from then on every unit narrower than 1um is
+    reported by ``klt drc --engine klayout``. The width is a primary requested
+    dimension and is drawn as asked; a flavour without the head implant is
+    never selected and gets no entry."""
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
+    if params["width_um"] >= _GF180MCU_HRES_POLY_WIDTH_UM:
+        return []
+    if not _res_flavor_head_implant_layers(family, flavor):
+        return []
+    from .gen_describe import _fmt_um
+
+    return [
+        f"generator 'res_array': params.width_um={_fmt_um(params['width_um'])} is "
+        f"below the native HRES.2 minimum Poly2 resistor width of "
+        f"{_fmt_um(_GF180MCU_HRES_POLY_WIDTH_UM)} for flavor '{flavor}' on PDK "
+        f"family '{family}' -- every unit is drawn as requested and reported by "
+        "the PDK's own deck (klt drc --engine klayout)"
+    ]

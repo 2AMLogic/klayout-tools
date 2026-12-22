@@ -16,6 +16,11 @@ from typing import Any
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._artifact_envelope import path_envelope as _log_path
+from ._openroad_input_mounts import (
+    INPUT_FILES_ENV,
+    input_files_env_value,
+    script_input_files,
+)
 
 #: Stands in for a path argument outside the request's repository: the record
 #: is committable, so an absolute host path is withheld exactly as the
@@ -175,8 +180,14 @@ class _LiveLogs:
         script_hash: str | None,
         argv: Sequence[str] | None = None,
         repo_root: RepoRoot = ANCHOR_CWD,
+        input_files: Sequence[str] | None = None,
     ) -> None:
         self.repo_root = repo_root
+        self.input_files = (
+            script_input_files(script_path)
+            if input_files is None
+            else tuple(input_files)
+        )
         self.directory = (
             Path(script_path).absolute().parent / "openroad-logs" / invocation_id
         )
@@ -230,7 +241,7 @@ class _LiveLogs:
         if self.directory is not None:
             overrides["KLT_OPENROAD_CIDFILE"] = str(self.directory / "container.cid")
         # Only what klt itself sets is recorded -- never the inherited
-        # environment, which may hold secrets. The cidfile is a path, so it is
+        # environment, which may hold secrets. The cidfile is a host path and
         # normalized like the argv path arguments.
         self.record["env_overrides"] = {
             name: _recorded_path(value, self.repo_root)
@@ -241,6 +252,10 @@ class _LiveLogs:
         env = dict(os.environ)
         env.pop("KLT_OPENROAD_CIDFILE", None)
         env.update(overrides)
+        # Mount paths belong to the launcher. Artifact-backed STA inputs use
+        # scratch copies here and keep their URI identities in reports.
+        if self.input_files:
+            env[INPUT_FILES_ENV] = input_files_env_value(self.input_files)
         return env
 
     def read_container_id(self) -> str | None:

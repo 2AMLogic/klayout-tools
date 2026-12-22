@@ -237,15 +237,20 @@ def _say(line: str) -> None:
 
 
 def _print_attestation_text(result: dict) -> None:
+    """The generate-mode text report. With ``--skip-local-only`` a carried
+    ``local_only`` check brings the committed envelope's own strings, so each
+    check row and ``[SKIP]`` line is fitted by :func:`escaped` (issue
+    #10302); ``result`` keeps the recorded values for the JSON and the ``-o``
+    envelope."""
     _say(f"attest: T1 item {result['t1_item']}  status: {result['status']}")
     attestation = result["attestation"]
     _say(f"checks: {attestation['passed_count']}/{attestation['check_count']} passed")
     _say(input_line(result, STREAM_ATTESTABLE_ITEM))
     print()
     for check in attestation["checks"]:
-        _say(_attestation_check_line(check))
+        _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
-        _say(line)
+        _say(escaped(line))
     _print_pin_remedy(result)
 
 

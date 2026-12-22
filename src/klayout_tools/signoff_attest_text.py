@@ -188,9 +188,11 @@ def attestation_check_line(
 ) -> str:
     """The text line(s) for one check, one row per line.
 
-    ``show`` (``--check`` passes ``escaped``, issue #10263) fits each row of a
-    report-derived check. Only ``\\n`` then breaks the output tail: any other
-    break character a carried tail holds is a value to show, not a row."""
+    ``show`` (the ``--attest`` text renderers pass ``escaped``: ``--check``,
+    issue #10263, and generate mode, issue #10302) fits each row of a check
+    whose strings a committed envelope carried. Only ``\\n`` then breaks the
+    output tail: any other break character a carried tail holds is a value to
+    show, not a row."""
     marker = _marker(check)
     renderer = _WHAT_RENDERERS.get(check["check"])
     if renderer is None:

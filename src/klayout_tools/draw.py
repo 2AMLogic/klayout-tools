@@ -30,7 +30,11 @@ from .draw_base import (
     _seed_layout,
 )
 from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
-from .draw_validation import DrawError, _reject_unknown_keys
+from .draw_validation import (
+    DrawError,
+    _reject_unknown_keys,
+    _require_gds2_encodable_dbu,
+)
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
 REQUEST_SCHEMA = "klt.draw.request/1"
@@ -202,6 +206,8 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     # Imported lazily so `klt --version`/arg parsing don't pay the KLayout
     # import cost -- same posture as the read-side verbs (see _layout.py).
     import klayout.db as kdb
+
+    _require_gds2_encodable_dbu(params, dbu_um, output_path, kdb)
 
     layout = kdb.Layout()
     top, base_name, dbu_um = _seed_layout(

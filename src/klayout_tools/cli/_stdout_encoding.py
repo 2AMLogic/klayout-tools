@@ -21,12 +21,17 @@ but what a terminal should be given. A ``--check`` renders strings a committed
 report recorded -- paths, deck names, field names -- and a report read from an
 evidence store or a contributor's PR is untrusted input: written raw, an ESC
 in a recorded path drives the terminal and a newline forges an output line.
-So each control character in such a value is shown as the escape ``repr``
-gives it, before ``print`` and whatever the stream's handler is; the
-renderers are :func:`klayout_tools.cli.output.render_check_text`,
+``klt signoff --attest -o ENVELOPE --skip-local-only`` prints strings carried
+from ``ENVELOPE`` (issue #10302) -- a committed file, so one a contributor's
+PR can shape -- and written raw, an ESC in a carried ``error`` drives the
+terminal and a CR in a carried output tail forges an output row. So each
+control character in such a value is shown as the escape ``repr`` gives it,
+before ``print`` and whatever the stream's handler is; the renderers are
+:func:`klayout_tools.cli.output.render_check_text`,
 :func:`klayout_tools.cli.output.render_rerun_drift`, ``klt sim --check``'s
-own ``error`` / ``diagnosis`` / ``note`` lines and the lines
-``klt signoff --attest --check`` adds after the drift render.
+own ``error`` / ``diagnosis`` / ``note`` lines, the lines
+``klt signoff --attest --check`` adds after the drift render, and
+``klt signoff --attest``'s generate-mode text report.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from typing import cast
 _FITTED_HANDLER = "surrogateescape"
 
 #: Every Unicode ``Cc`` character -- C0, DEL, then C1 -- as the escape ``repr``
-#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issue #10263).
+#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issues #10263, #10302).
 _CONTROL_ESCAPES: dict[int, str] = {
     code: repr(chr(code))[1:-1] for code in (*range(0x20), 0x7F, *range(0x80, 0xA0))
 }
@@ -91,18 +96,19 @@ def encodable_on_stdout(text: str) -> str:
 
 def escaped(value: object) -> str:
     """``value`` as ``str`` shows it, each control character as a visible
-    escape (issue #10263).
+    escape (issues #10263, #10302).
 
     Exactly the C0, DEL and C1 characters (Unicode ``Cc``) are replaced, by
     the escape ``repr`` gives them: a recorded path holding an ANSI sequence
     shows ``a\\x1b[0m.gds``, one holding a newline shows ``x\\n.gds`` on the
-    line it was printed on. Every other character is left as it is, printable
+    line it was printed on, a carried output tail's CR shows ``\\r`` on the
+    row it was printed on. Every other character is left as it is, printable
     non-ASCII included, so ``café.gds`` stays ``café.gds``. The escapes are
     ASCII, so they pass a strict legacy stdout and any handler unchanged, and
     they compose with :func:`encodable_on_stdout`, which is about what the
     stream can encode rather than what a terminal should be given.
 
-    A renderer fits each report-derived value on its own, as here, never the
+    A renderer fits each recorded value or carried row on its own, as here, never the
     line it prints: the line breaks ``klt`` itself writes stay line breaks.
     A value printed through ``repr()`` needs no fitting -- ``repr`` escapes a
     control character itself, and would only show this escape's backslash

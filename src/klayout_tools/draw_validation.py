@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
+
+from ._c_stdout import stream_format
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -49,3 +52,34 @@ def _reject_unknown_keys(
         f" (keys beginning with '{ANNOTATION_KEY_PREFIX}' are reserved for "
         "caller annotations and ignored)"
     )
+
+
+def _gds2_real_encodable(value: float) -> bool:
+    """Match KLayout's GDS2Writer::write_double for a positive UNITS real."""
+    if value < 1e-77 or not math.isfinite(value):
+        return False
+
+    # The writer takes ceil(log16) and adds one if log16 is integral.
+    # Use the same log quotient: rounding near powers of 16 affects the bytes.
+    exponent = math.floor(math.log(value) / math.log(16.0)) + 1
+    # At 16**exponent the scaled mantissa reaches 2**56 and loses its
+    # high bit on write. The preceding float still fits after rounding.
+    return exponent < 64 and value < 16.0**exponent
+
+
+def _require_gds2_encodable_dbu(
+    params: dict[str, Any], dbu_um: float, output_path: str, kdb: Any
+) -> None:
+    """Validate an explicit database unit when the writer selects GDS2.
+
+    The UNITS record stores the unit in both micrometres and metres.
+    """
+    if params.get("dbu_um") is None:
+        return
+    options = kdb.SaveLayoutOptions()
+    if stream_format(output_path, options) != "GDS2":
+        return
+    if not (_gds2_real_encodable(dbu_um) and _gds2_real_encodable(dbu_um * 1e-6)):
+        raise DrawError(
+            f"params.dbu_um ({dbu_um!r}) cannot be encoded in the GDS2 UNITS record"
+        )

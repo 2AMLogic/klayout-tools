@@ -672,7 +672,7 @@ class TestLocalRunner:
         def explode(argv, **kwargs):
             raise FileNotFoundError("no such engine")
 
-        monkeypatch.setattr(sd.subprocess, "run", explode)
+        monkeypatch.setattr(sd.subprocess, "Popen", explode)
         request = deck_request(tmp_path, decks=[{"id": "u0", "deck": "deck.spice"}])
         report = run_local(tmp_path, request)
         unit = report["units"][0]
