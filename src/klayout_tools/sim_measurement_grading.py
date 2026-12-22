@@ -270,6 +270,9 @@ _tian_measurement_result = functools.partial(
     default_reason="tian_pass_missing",
     report_with_spec=True,
 )
+_transition_measurement_result = functools.partial(
+    _vector_measurement_result, key="transition"
+)
 _step_resolution_measurement_result = functools.partial(
     _vector_measurement_result, key="step_resolution"
 )

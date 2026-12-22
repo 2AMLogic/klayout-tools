@@ -26,6 +26,7 @@ from . import (
     sim_stress,
     sim_supply_relative,
     sim_transfer_meas,
+    sim_transition,
     sim_twoport,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
@@ -245,6 +246,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "osdi_pdk_relative": ((0, 9, 3), _uses_pdk_relative_osdi),
     "exclusive_bounds": ((0, 9, 3), sim_supply_relative.request_uses_exclusive_bounds),
     "step_resolution": ((0, 8, 1), _step_res_declared),
+    "transition": ((0, 10, 11), _declared(sim_transition.transition_measurements)),
     "settled": ((0, 8, 1), _declared(sim_settled.settled_measurements)),
     "stress": ((0, 8, 1), _declared(sim_stress.stress_measurements)),
     "search": ((0, 7, 1), _declared(sim_search.search_measurements)),
@@ -303,12 +305,9 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     # key itself is dropped). An older runner sees an ordinary request.
 }
 
-#: Registry features a runner must be *known* to support (issue #2924): a
-#: runner that predates one, or whose version cannot be read, is refused
-#: whatever ``runner_version_check`` says, because the alternative is a worker
-#: that accepts the request and omits the metric. Every other feature keeps the
-#: warn-and-run behaviour of #3249. ``stimulus`` is mandatory because an older
-#: runner would simulate with undriven control lines, exiting 0 (#2977).
+#: Registry features a runner must be *known* to support (issue #2924):
+#: refuse missing or unreadable versions even under ``warn``. Otherwise an old
+#: worker could omit a metric or simulate undriven stimulus lines (#2977).
 #: ``dual_injection`` is mandatory because an older runner would ignore
 #: ``analysis.passes`` and run a single AC pass or drop ``tian`` (#3161).
 #: ``complex_vectors`` is mandatory because an older runner would return no
@@ -349,6 +348,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "eye",
         "eye_step_or_phase",
         "step_resolution",
+        "transition",
         "step_on_unreached",
         "settled",
         "stress",
