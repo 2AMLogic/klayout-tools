@@ -1,4 +1,6 @@
-"""Leaf-placement collection for ``klt economy --attribute`` (issue #5179).
+"""Placement collection for ``klt economy``: leaf placements for
+``--attribute`` (issue #5179) and every placement for ``--footprint-select``
+(issue #10496).
 
 Split out of ``economy.py`` for the file-size ratchet (gap-position labels
 moved here alongside, issue #5189).
@@ -6,6 +8,34 @@ moved here alongside, issue #5189).
 
 from collections.abc import Callable
 from typing import Any
+
+
+def _named_children(
+    cell: Any, parent_trans: Any, prefix: str
+) -> list[tuple[str, Any, Any, Any]]:
+    """The instances of ``cell`` that have a bounding box, one entry per
+    array member: ``(name, child cell, transform composed into top
+    coordinates, child bbox in top coordinates)``. Names are
+    ``<cell>[<n>]`` under ``prefix``."""
+
+    elems: list[tuple[Any, Any, Any]] = []
+    for inst in cell.each_inst():
+        child = inst.cell
+        child_bbox = child.bbox()
+        if child_bbox.empty():
+            continue
+        for trans in inst.cell_inst.each_cplx_trans():
+            composed = parent_trans * trans
+            elems.append((child, composed, child_bbox.transformed(composed)))
+    # Stable names: ordinal among same-cell instances by position.
+    elems.sort(key=lambda e: (e[0].name, e[2].left, e[2].bottom, e[2].right, e[2].top))
+    counts: dict[str, int] = {}
+    out: list[tuple[str, Any, Any, Any]] = []
+    for child, composed, ibox in elems:
+        idx = counts.get(child.name, 0)
+        counts[child.name] = idx + 1
+        out.append((f"{prefix}{child.name}[{idx}]", child, composed, ibox))
+    return out
 
 
 def collect_leaf_placements(
@@ -23,25 +53,8 @@ def collect_leaf_placements(
     def collect(
         cell: Any, parent_trans: Any, prefix: str
     ) -> list[tuple[str, str, Any, float]]:
-        elems: list[tuple[Any, Any, Any]] = []
-        for inst in cell.each_inst():
-            child = inst.cell
-            child_bbox = child.bbox()
-            if child_bbox.empty():
-                continue
-            for trans in inst.cell_inst.each_cplx_trans():
-                composed = parent_trans * trans
-                elems.append((child, composed, child_bbox.transformed(composed)))
-        # Stable names: ordinal among same-cell instances by position.
-        elems.sort(
-            key=lambda e: (e[0].name, e[2].left, e[2].bottom, e[2].right, e[2].top)
-        )
-        counts: dict[str, int] = {}
         out: list[tuple[str, str, Any, float]] = []
-        for child, composed, ibox in elems:
-            idx = counts.get(child.name, 0)
-            counts[child.name] = idx + 1
-            name = f"{prefix}{child.name}[{idx}]"
+        for name, child, composed, ibox in _named_children(cell, parent_trans, prefix):
             if flatten_wrappers and child.child_instances() >= 2:
                 out.extend(collect(child, composed, name + "/"))
             else:
@@ -51,6 +64,23 @@ def collect_leaf_placements(
         return out
 
     return collect(top_cell, kdb.ICplxTrans(), "")
+
+
+def collect_placements(kdb: Any, top_cell: Any) -> list[tuple[str, str, Any]]:
+    """Every instance under ``top_cell``, at every level of the hierarchy:
+    ``(name, cell, bbox in top coords)``, depth-first, each array member on
+    its own. Names follow :func:`collect_leaf_placements` at each level, so a
+    wrapper is ``COMP[0]`` and its second ``OTA`` member ``COMP[0]/OTA[1]``
+    whichever way ``--attribute`` would have flattened it."""
+
+    def walk(cell: Any, parent_trans: Any, prefix: str) -> list[tuple[str, str, Any]]:
+        out: list[tuple[str, str, Any]] = []
+        for name, child, composed, ibox in _named_children(cell, parent_trans, prefix):
+            out.append((name, child.name, ibox))
+            out.extend(walk(child, composed, name + "/"))
+        return out
+
+    return walk(top_cell, kdb.ICplxTrans(), "")
 
 
 def _margin_edges(gap_bbox: Any, bbox: Any) -> list[str]:

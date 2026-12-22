@@ -166,6 +166,32 @@ def add_economy_parser(
         ),
     )
     economy_parser.add_argument(
+        "--footprint-boundary",
+        default=None,
+        dest="footprint_boundary",
+        metavar="X0,Y0,X1,Y1",
+        help=(
+            "placement boundary for a 'footprint_utilization' block: "
+            "x0,y0,x1,y1 (or a JSON array [left, bottom, right, top]) in "
+            "micrometres and top-cell coordinates, with positive area; needs "
+            "--footprint-select (issue #10496)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--footprint-select",
+        action="append",
+        default=None,
+        dest="footprint_select",
+        metavar="SELECTOR",
+        help=(
+            "placement to measure inside the --footprint-boundary (repeatable): "
+            "a placement name such as LEAF[1] or WRAP[0]/LEAF[2] (every array "
+            "member and nesting level is named), or an fnmatch glob selecting "
+            "every match; adds 'footprint_utilization' with the merged bbox "
+            "area inside and outside the boundary (issue #10496)"
+        ),
+    )
+    economy_parser.add_argument(
         "--device-classes",
         action="store_true",
         dest="device_classes",
