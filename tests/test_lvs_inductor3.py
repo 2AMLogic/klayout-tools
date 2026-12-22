@@ -273,7 +273,7 @@ def test_reference_card_recovers_as_a_four_terminal_device_only_with_the_table(
 
 
 def test_class_table_is_empty_for_a_deck_without_inductors():
-    deck = get_extraction_deck("sky130")
+    deck = get_extraction_deck("asap7")
 
     assert deck.inductors == ()
     assert inductor_classes_for_deck(deck) == {}
