@@ -41,13 +41,17 @@ The display-name helpers are shared with gate-level LVS and mismatch reporting.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import net_attachment_id, spice_safe_net_name
 
 if TYPE_CHECKING:
     from .extract_net_locations import LayoutNetLocations
+
+#: Both sides' ``_NetKey`` for one ``net_mismatch`` event, as the compare
+#: logger records it parallel to the event (``None`` on an absent side).
+_EventKeys = tuple[tuple[int, str] | None, tuple[int, str] | None]
 
 
 class NetIdRegistry(dict[tuple[str, int, str], int]):
@@ -295,6 +299,32 @@ def pair(
         "reference_circuit": circuit_of(registry, "reference", keys[1]),
         "reference_anchor": None,
     }
+
+
+def distinct_net_events(
+    events: Sequence[tuple[Any, _EventKeys]],
+) -> list[tuple[Any, _EventKeys]]:
+    """``events`` with a net reported more than once kept once, first time
+    (issue #10817): a ``net.split``/``net.merged`` entry is one per distinct
+    net.
+
+    A net's identity is its attachment list (:func:`net_attachment_id`) --
+    the discriminator the ``*_structural_id`` fields above already use to
+    tell two nets of one circuit that share a name apart, which a flattened
+    compare produces for every copy of a cell's internal nets. Two such nets
+    keep an entry each; only events for one and the same net collapse. A net
+    with no terminal to read (a stand-in without ``each_terminal``, a
+    floating or pin-only net) is identified by the object itself.
+    """
+    seen: set[str | int] = set()
+    kept: list[tuple[Any, _EventKeys]] = []
+    for net, key in events:
+        attachments = net_attachment_id(net)
+        identity: str | int = id(net) if attachments is None else attachments
+        if identity not in seen:
+            seen.add(identity)
+            kept.append((net, key))
+    return kept
 
 
 def _net_objects(list_name: str, entries: list[Any]) -> dict[tuple[str, ...], Any]:

@@ -5706,7 +5706,7 @@ section this engine buckets rather than fully structures:
 | `mismatch_count` | integer | `len(mismatches)`. Can be nonzero even when `status` is `"match"` — a `severity: "warning"` entry (e.g. an ambiguity the comparer resolved on its own) does not change the verdict. |
 | `mismatches_omitted` | boolean | Issue #5610. Always present; `true` when this run was produced with `--omit-mismatches` / `request.omit_mismatches` — `mismatches` below is then emitted as `[]` (the key stays present, schema-required) while `mismatch_count`/`error_count`/`category_counts`/`category_error_counts` above keep their full-run values, all tallied over the complete list before it was blanked. `false` otherwise: the list is complete. `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from this echo. |
 | `error_count` | integer | Issue #1132: the number of `mismatches[]` entries with `severity: "error"` — `sum(category_error_counts.values())`. `mismatch_count` alone cannot tell a caller this without re-reading every entry, since a nonzero `mismatch_count` can be entirely `severity: "warning"` (e.g. a report whose only finding is a `device.bulk_reconciled` disclosure). `0` on a `status: "match"` report except for the one diagnostic-only `error` category: a `pin.declared_short` entry (issue #2854) names a layout defect against its *declared interface* that the compare's topology-only verdict may legitimately not reflect (a reference modelling the same short), so a `"match"` can carry it. A `reference.unresolved_subckt_call` error (issue #2952) is never on a `"match"` report: it forces `"mismatch"`. |
-| `category_counts` | object\<string, int\> | Per-category mismatch counts (`error` and `warning` entries combined), keys sorted for determinism — the LVS analogue of `klt drc`'s `rule_counts`. Each key's value is whatever entries that category's own rules emit — the granularity is per-category, not uniform, and is defined by each category's own section below. Three documented rules change a count without any new key appearing: [issue #4729's derived-parameter fold](#deviceunmerged_fingers-deviceflavour_mismatch-and-folded-w_um-parameters-issue-4729), [the issue #282 collateral-counting recovery](#on-a-minimal-cell-read-the-severities), and [`options.combine_devices`'s run-to-run volatility](#devicecombine_incomplete-optionscombine_devices-could-not-fully-combine-a-partial-match-device-group). Before comparing counts across `klt` versions, read `docs/json-contract.md`'s pre-1.0 caveat. |
+| `category_counts` | object\<string, int\> | Per-category mismatch counts (`error` and `warning` entries combined), keys sorted for determinism — the LVS analogue of `klt drc`'s `rule_counts`. Each key's value is whatever entries that category's own rules emit — the granularity is per-category, not uniform, and is defined by each category's own section below. Four documented rules change a count without any new key appearing: [issue #4729's derived-parameter fold](#deviceunmerged_fingers-deviceflavour_mismatch-and-folded-w_um-parameters-issue-4729), [the issue #282 collateral-counting recovery](#on-a-minimal-cell-read-the-severities), [`options.combine_devices`'s run-to-run volatility](#devicecombine_incomplete-optionscombine_devices-could-not-fully-combine-a-partial-match-device-group), and issue #10817's `device.unmerged_fingers` rule, under which a reference device the entry cannot name keeps its own `device.unmatched` entry (see "`device.unmerged_fingers`" below). Before comparing counts across `klt` versions, read `docs/json-contract.md`'s pre-1.0 caveat. |
 | `category_error_counts` | object\<string, int\> | Issue #1132: `category_counts`, but counting only `severity: "error"` entries per category — lets a caller gate on "does category X have any real defect" without re-reading `mismatches[]` and re-filtering by `severity` itself. Same sorted-keys convention as `category_counts`; a category with zero `error` entries (all `warning`, e.g. an all-`warning` `topology.flattened` run) is simply absent from this object rather than reported as `0`, matching `category_counts`'s own "no entries of this category" convention. `sum(category_error_counts.values()) == error_count`. For what determines each count — the per-category granularity and the documented rules that change it — see the `category_counts` row above. |
 | `counts` | object | Side-by-side `layout`/`reference`/`matched` tallies for `nets`, `devices`, `pins`. `matched` counts only a **strictly successful** pairing (e.g. a device paired with identical parameters and class) — a device paired despite a `device.property`/`device.class` mismatch is *not* counted as matched. **Scope mismatch for `"engine": "klayout"` (issue #1887):** `layout`/`reference` are scoped to the **top circuit only** (`layout_circuit.each_net()`/`pin_count()` and the reference-side equivalents — one circuit's own declared nets/pins), while `matched` is scoped to the **entire compared hierarchy** (every matched circuit, top and subcircuits alike — the same accumulators that back `net_correspondence`, see below). These are genuinely different scopes reported side by side under names that read as three comparable numbers for the same quantity, so `matched` can — and, once any subcircuit below top also matches, routinely does — numerically **exceed both** `layout` and `reference`. That is not a bug in the compare; it is a fact about what each field counts, and a caller comparing `matched` against `layout`/`reference` as if they shared a denominator will misread it. For `"engine": "netgen"`, this scope split does **not** apply: `layout`, `reference`, and `matched` are all top-circuit-scoped, and `matched` is exact on a `"match"` verdict and `0` on a `"mismatch"` verdict (a separate, netgen-only known limitation — see "Engine" -> `"netgen"` above). |
 | `device_classes` | array\<string\> \| `null` | The layout-side deck's `ExtractionDeck.device_classes` (see `klt extract`'s own field of the same name) — what that deck is structurally capable of recognising, not what this compare found. Deck-dependent, not MOS-only (issue #1130 added resistor/capacitor/bipolar/diode extraction to both registered decks) — as of 2026-08-21, sky130 reports `["nfet", "pfet", "pnp", "sky130_fd_pr__model__cap_mim", "sky130_fd_pr__model__cap_mim_m4", "resistor"]` and gf180mcu reports `["nfet", "pfet", "bjt", "cap_mim_2f0_m4m5_noshield", "resistor", "diode_nd2ps_06v0", "diode_pd2nw_06v0"]` — re-check the installed deck's own `device_classes` rather than treating either list as a value this doc pins for future decks/versions. Present whenever a `layout.deck` is given — always for `layout.file` (inline extraction, where the deck is required), and also for the pre-extracted `layout.netlist` shape when a `layout.deck` is supplied alongside it (issue #585). `null` only when no `layout.deck` was given (the bare `{"netlist": ..., "top": ...}` shape). |
@@ -6013,7 +6013,14 @@ report readable. None changes a verdict: errors stay errors.
   single entry naming the group (`details.fingers`, `finger_count`,
   `summed_w_um`, `reference_w_um`, `l_um`) in place of the per-finger
   `device.unmatched`/`device.property` entries. Unequal summed width, differing
-  length or differing terminals leave the ordinary entries untouched. Net
+  length or differing terminals leave the ordinary entries untouched.
+  The entry names a reference instance (`device.reference`) only when the
+  fingers can be tied to exactly one unmatched reference device: not after a
+  flatten (`options.flatten_layout` or `options.flatten_reference`), and not
+  when several fit (issue #10817). Then `device.reference` is `null`, the
+  description names no instance and says why, every fitting reference device
+  keeps its own `device.unmatched` entry, and `details.reference_w_um` is
+  the first fitting candidate's width. Net
   `net.unmatched`/`topology` entries the unmerged group drags in are still
   reported. Setting `options.combine_devices: true` removes the entry (output
   otherwise unchanged). On a FinFET deck (e.g. `asap7`) `options.combine_devices`
@@ -8832,14 +8839,34 @@ command distinguishes the three net categories from the *pattern* of
 co-occurring events: an isolated, one-sided unmatched net (no counterpart on
 the other side, and nothing else nearby) is `net.unmatched`. When a
 one-sided leftover net on the **layout** side co-occurs with a differently-
-named net pairing, it is classified `net.split` (a reference net's role
-divided across more layout nets than expected); the mirror case (a leftover
+named net pairing, it is classified `net.split`; the mirror case (a leftover
 on the **reference** side) is `net.merged`. This heuristic is verified
 against synthetic single-defect merge/split fixtures in `tests/test_lvs.py`,
 but — like `klt extract`'s documented curated-deck connectivity limits — is
 not a formal proof for every possible multi-defect input; a compare run with
 several independent net defects at once may classify some of them
 generically (`topology`) rather than precisely.
+
+**A `net.split` / `net.merged` entry is a classification of an unmatched
+object, not proof that a net was split or merged** (issue #10817). The
+comparer reports a net it could not pair and the pairings it made anyway;
+the label follows from their co-occurrence, and the entry's `description`
+says so. Read the two categories as "unmatched nets in a component that also
+holds a renamed pairing". KLayout's comparer does not backtrack, so on a
+flat block one cell's difference can leave unmatched nets in cells that
+compare clean on their own: before reading these entries as layout
+differences of a named cell, compare that cell by itself.
+Equal net totals on the two sides do not rule a merge or a split out (one
+merge plus one split leaves the totals equal), so totals never confirm or
+suppress the label. There is at most one entry per category per distinct
+net: identity is the net's attachment list (`net.layout_structural_id` /
+`net.reference_structural_id`), not its name, so two nets of one circuit
+that share a name — which is what a flattened compare produces for every
+copy of a cell's internal nets — keep an entry each. KLayout's comparer
+reports a net once per compare (checked on `klayout` 0.30.14), so a name
+repeated across many entries of a real report is many nets; tell them apart
+by structural id and `layout_anchor` rather than reading the repetition as
+duplication.
 
 **"Co-occurring" means *in the same weakly-connected component*, not
 "anywhere in the same compare run"** (issue #1533). Composing a second,

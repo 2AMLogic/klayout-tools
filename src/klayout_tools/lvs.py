@@ -57,9 +57,9 @@ it only reports individual net/device mismatch events. This module
 distinguishes them heuristically from the *pattern* of co-occurring events
 (see ``_classify_net_mismatches``): a leftover, one-sided net on the
 **layout** side (no reference counterpart) co-occurring with a
-differently-named both-sided pairing is classified ``net.split`` (one
-reference net's role divided across more layout nets than expected); the
-mirror case on the **reference** side is ``net.merged``. A one-sided leftover
+differently-named both-sided pairing is classified ``net.split``; the mirror
+case on the **reference** side is ``net.merged`` -- labels on an unmatched
+object, not proof of a split or a merge (issue #10817). A one-sided leftover
 net with no co-occurring renamed pairing is the unambiguous ``net.unmatched``
 case. This heuristic is verified against synthetic merge/split fixtures in
 ``tests/test_lvs.py`` but is not a formal proof for arbitrary multi-defect
