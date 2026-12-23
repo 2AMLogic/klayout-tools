@@ -9,8 +9,125 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #10295**: fix(sim): type-check measurement limits before any corner runs
+- **PR #10339**: fix: refuse synthesize clock periods outside ABC's picosecond int range
+- **PR #10338**: docs(yield-threshold): qualify crossing estimates and link verdict
+- **PR #10285**: feat(sta): time outputs against a block's forwarded clock port
+- **PR #10259**: fix(gen): draw gf180mcu high-sheet resistors for the native HRES deck
+- **PR #10320**: fix: keep klt's error exit code when its stderr reader has closed
+- **PR #10248**: feat(extract): accept probe:<name> in --parasitics-net/--critical-net
+- **PR #10336**: feat(bench): derive the Metal1 enclosure fixture from the committed die_top
+- **PR #10306**: fix(sim): read trailing comments on off-host .include and .lib
+- **PR #10333**: fix: hold spiral inductor metal levels to the variant's stack
+- **PR #10269**: fix: refuse a non-list DRC coverage field under the signoff ratchet
+- **PR #10323**: fix(draw): refuse a dbu_um the GDS2 UNITS record cannot encode
+- **PR #10319**: fix: keep post-route SPEF flat on the FinFET deck
+- **PR #10223**: feat: mount out-of-cwd OpenROAD inputs in the Docker wrapper
+- **PR #10313**: docs(erc): qualify not_checked/4 with the erc_findings exception
+- **PR #10260**: feat: control the row cut around hard macros and report end-cap wells inside them
+- **PR #10316**: ci: run the gf180mcu rule-id snapshot check in the native PDK job
+- **PR #10225**: fix(equiv): resolve linked liberty paths and hint on linked inputs
+- **PR #10300**: fix: hash the floorplan DEF in place-and-route resume stage keys
+- **PR #10310**: docs(lvs): tell a toolchain-caused verdict flip from a layout change
+- **PR #10308**: fix: report command-list output directory failures as SimError
+- **PR #10307**: fix(signoff): refuse drifted layout-stream reports wherever accepted
+- **PR #10299**: fix(draw): refuse non-finite coordinates with a DrawError naming the field
+- **PR #10158**: fix(pex): bound the measure-command stderr held in memory
+- **PR #10238**: fix: diagnose an unlocatable echoed input in cheap-mode --check
+- **PR #10294**: feat(equiv): resolve a side's liberty from the request's pdk selector
+- **PR #10281**: fix: raise SimError when a sim deck unit directory cannot be created
+- **PR #10276**: docs(erc): qualify unchecked verdicts and not_checked without --pdk
+- **PR #10275**: fix(gen): extend GF180 spiral rules to the single-ended winding
+- **PR #10290**: fix(pdk): identify a PDK install by its directory, not a path string
+- **PR #10286**: fix: derive the SDF timingcheck drop count from the SDF text
+- **PR #10278**: test(ingest-canary): widen transient visibility retry to five reads
+- **PR #10239**: feat: let klt sim batch jobs request on-demand capacity
+- **PR #10265**: fix(synthesize): refuse non-finite clock periods with a field error
+- **PR #10255**: feat: add link verdict and empirical crossings to yield-threshold
+- **PR #10251**: fix: refuse non-finite clock periods in klt sta request validation
+- **PR #10215**: feat(sim): gate monte_carlo.instances off-host and in flat includes
+- **PR #10253**: docs(erc): qualify when a run without --pdk is not_checked
+- **PR #10261**: fix: sort lvs class-level topology rows by device class
+- **PR #10256**: feat: project a graded erc report under --omit-antenna-tables
+- **PR #10252**: feat: report declaration-order sensitivity band in klt synthesize
+- **PR #10245**: docs(erc): clarify antenna grading without --pdk
+- **PR #10240**: feat(bench): add GF180 dense-routed Metal1 enclosure fixture generator
+- **PR #10254**: fix: stop reporting a recognised inductor's winding vias as dead metal
+- **PR #10232**: feat: add a five-field DRC coverage disclosure ratchet to klt signoff
+- **PR #10230**: fix(gen): draw gf180mcu generic res_array clear of PRES.* and PP.9
+- **PR #10227**: docs(erc): document sky130 upper-metal antenna limits
+- **PR #10224**: fix: keep substrate-layer LEF pin probes off other pins' pads
+- **Issue #10228** (closed): klt sim: measurements[].limits accepts strings and booleans; a string bound crashes after the run, a boolean grades as 0/1
+- **Issue #10291** (closed): klt synthesize: a finite clock period outside ABC's int range is silently wrapped (4294968 ns synthesizes against 704 ps) or fails opaquely
+- **Issue #10277** (closed): klt yield-threshold: document that crossings p16/p84 estimate the interpolated curve (biased, undercovering on coarse grids)
+- **Issue #10214** (closed): gen res_array high-sheet flavours (1k/2k/3k) on gf180mcu draw no Pplus, so the native HRES rules never select the body and DRC reports it clean
+- **Issue #10193** (closed): klt sta: outputs of a block that forwards its clock cannot be timed against the forwarded clock port (no generated clock on a port, and output_delays[].clock rejects generated clocks)
+- **Issue #10317** (closed): klt exits 120 instead of its error exit code when its stderr reader has closed
+- **Issue #10207** (closed): klt extract --parasitics: no way to scope the pass to an unlabelled net in one run (placeholder names are only known after an extraction)
+- **Issue #10268** (closed): sim: off-host stager passes commented or continued .lib and $-commented .include through unshipped
+- **Issue #10243** (closed): signoff coverage ratchet reads a non-list reported coverage field as empty, so item 3 grades met
+- **Issue #10297** (closed): spiral_inductor on gf180mcuA/B: default Metal5 winding crashes with a bare StopIteration, and a gf180mcuA 30K MetalTop winding skips MT30.1a/MT30.2
+- **Issue #10283** (closed): signoff: malformed-field refusal (#10243) does not reach #10232's unmodeled_rules / approximated_rules once both merge
+- **Issue #10312** (closed): klt draw: a finite params.dbu_um beyond the GDS writer's range leaves a stray ERROR line and a truncated output file
+- **Issue #10309** (closed): place-and-route: post_route_spef fails on the ASAP7 FinFET deck since the standard-cell abstraction (#9324): klt extract refuses --abstract-cells for FinFET extraction
+- **Issue #10205** (closed): place-and-route: a macros[].lef outside the working directory is read by klt but not mounted by the Docker launcher (ORD-0001 ... does not exist)
+- **Issue #10284** (closed): docs(erc): --findings-only / --pdk help and the all-exempt case still say not_checked/4 without the erc_findings exception
+- **Issue #10203** (closed): place-and-route: the row cut around a hard macro is fixed at OpenROAD's 2 um default; on gf180mcu 9t5v0 the end cap's N-well lands inside the macro outline and the response stays green
+- **Issue #10208** (closed): CI: run the gf180mcu native rule-id snapshot check in the native PDK job
+- **Issue #10279** (closed): place-and-route --resume reuses a floorplan checkpoint after same-path DEF edits
+- **Issue #10195** (closed): equiv: a liberty linked with an absolute target passes request validation, then a WASI-sandboxed yosys reports it 'not found or is a directory'
+- **Issue #10304** (closed): gf180mcu deck: klt lvs flips an unchanged matching layout to mismatch (every nfet unmatched, body net split) between deck c3f2cce4 and 7c0dac60
+- **Issue #10292** (closed): klt draw: a NaN or Infinity coordinate escapes as an uncaught ValueError/OverflowError instead of the error envelope
+- **Issue #10280** (closed): klt sim commands: unwritable --outdir raises a traceback instead of the JSON error envelope
+- **Issue #10212** (closed): klt signoff --manifest: a layout-bearing report still grades met on a drifted layout when cited for an item outside the four refusing (kind, item) pairs
+- **Issue #10150** (closed): pex: measure-command stderr is retained in memory in full; RSS grows without bound with a chatty harness
+- **Issue #10218** (closed): klt erc --check: an echoed input that cannot be located reports status "drifted" with actual: null and no input_not_found diagnostic (spec resolves against cwd, a repo-scoped file against the report's checkout)
+- **Issue #10266** (closed): klt sim decks: unwritable --outdir raises a traceback instead of the JSON error envelope
+- **Issue #10264** (closed): docs: per-level "unchecked" and coverage-contract ERC row still say a run without --pdk grades nothing / is not_checked
+- **Issue #10194** (closed): equiv: a request can name a liberty only by path, with no pdk.cell_library/corner resolution, so a committed gate-level request is not machine-independent
+- **Issue #10151** (closed): spiral_inductor single-ended gf180mcu winding violates V4.2b large-array via spacing and MT.2a
+- **Issue #10257** (closed): functional-verification options.sdf: split transcript line makes the dropped timingcheck count depend on run directory path length
+- **Issue #10272** (closed): test flake: test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed fails on Tests (Python 3.12) — gh api visibility probe HTTP 503 (third occurrence)
+- **Issue #10198** (closed): klt sim batch: no request key for on-demand capacity, so a long single-unit deck cannot be kept from a Spot reclaim
+- **Issue #10161** (closed): pdk: a $PDK_ROOT differing only in case from a search root is still reported as ambiguous on case-insensitive filesystems
+- **Issue #10249** (closed): klt synthesize: a non-finite clock period escapes as an uncaught OverflowError/ValueError instead of the error envelope
+- **Issue #10231** (closed): klt yield-threshold: no distribution-free threshold estimate when the normal-CDF goodness of fit is rejected
+- **Issue #10175** (closed): sim monte_carlo.instances: refused on the batch and remote backends, and blind to devices in an included file, so a fleet-only host cannot attribute a spread to a device group
+- **Issue #10247** (closed): docs(erc): Two verdicts / Exit codes still say a --pdk-less run is always not_checked/exit 4
+- **Issue #10234** (closed): lvs: layout-side "device class could not be mapped to a counterpart" rows are emitted in set order, so the JSON report bytes vary with PYTHONHASHSEED (0.10.9; 0.9.2 sorted them)
+- **Issue #10242** (closed): docs(erc): synopsis --pdk bullet still says omitted means not_checked/exit 4
+- **Issue #10226** (closed): synthesize: instance_count moves with the order of register declarations in the source, and the single reported figure carries no indication of that band
+- **Issue #10216** (closed): klt erc: a --pdk (antenna-graded) run has no committable form — --omit-antenna-tables is refused once a level is graded, so the only graded report is the full per-gate gates[] table
+- **Issue #10235** (closed): extract: dead_metal[] reports a recognised inductor device's own internal underpass via array as "joins no extracted net" (0.10.9 sg13g2)
+- **Issue #10217** (closed): Document Sky130 upper-metal antenna limits for klt erc
+- **Issue #10182** (closed): signoff require_coverage_disclosure: a drc report's unmodeled_rules and approximated_rules cannot be declared, so the ratchet never compares them
+- **Issue #10168** (closed): gen res_array generic on gf180mcu fails PRES.5, PRES.6 and PP.9 at every width, and its default width is under PRES.1
+- **Issue #10174** (closed): extract --abstract-cells --abstract-cell-lef: nets on antenna diodes are joined into VGND through VNB again since #9969 (0.10.8, 0.10.9)
+
 ### 2026-12-21
 
+- **PR #10221**: feat(sim): measure transition times between fractions of measured levels
+- **PR #10220**: docs(sim): document the seven-digit cap on step-scoped .meas cards
+- **PR #10140**: fix: decouple PEX measurements from stderr backpressure
+- **PR #10219**: fix(drc): pin rule files a deck loads through a Dir glob
+- **PR #10202**: fix(drc): disclose every untranscribed gf180mcu native rule id
+- **PR #10213**: feat: accept artifact: URIs for klt sta def, verilog and spef inputs
+- **PR #10201**: perf(sim): resolve each model-library ref once per Monte Carlo request scan
+- **PR #10211**: feat(pdk): scan ihp-sg13g2 per-family corner decks and give empty answers a status
+- **PR #10210**: fix(signoff): refuse drc/extract/erc citations on a drifted layout
+- **PR #10188**: fix: resolve place-and-route engine_version from stage logs first
+- **Issue #10191** (closed): klt sim: a step-scoped .meas card is reported at seven digits whatever measureprec is set
+- **Issue #10134** (closed): pex: measure-command stderr forwarding couples the measurement to klt's stderr consumer (stalled reader turns a pass into a timeout / hang)
+- **Issue #10206** (closed): klt sim: no measurement form for a transition time between fractions of an edge's own measured levels
+- **Issue #10169** (closed): drc --engine klayout: deck tree identity leaves out rule files loaded through a directory glob
+- **Issue #10165** (closed): gf180mcu curated deck: DF.9, DF.18 and PP.9 are neither checked nor listed in coverage.unmodeled_rules
+- **Issue #10187** (closed): sim monte_carlo: request preparation resolves the PDK once per sample per model section
+- **Issue #10185** (closed): klt sta: spef/def can only be local paths relative to the request, so a request cannot name stored (artifact-store) evidence
+- **Issue #10181** (closed): klt signoff --manifest: a drc citation grades met when the cited layout has drifted (input_verified: false is computed but never refuses)
+- **Issue #10180** (closed): klt pdk corners: no corner-family grouping for ihp-sg13g2, and the empty answer exits 0
+- **Issue #10155** (closed): place-and-route: engine_version is silently null when the 5 s openroad -version probe times out (container wrapper on a loaded host)
 - **PR #10209**: feat(sim): report deterministic per-instance mismatch slopes
 - **PR #10197**: feat: add klt sta --work-dir to relocate a run's scratch files
 - **PR #10186**: feat: record effective gf180mcu native DRC options
@@ -5984,4 +6101,3 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #4063** (closed): klt artifact: put/get/verify client for the fleet artifact store (manifest + hash verify)
 - **PR #4062**: fix: attach interior contact/via landings by footprint in resistance graph
 - **Issue #4061** (closed): resistance-graph: nets with interior contact/via landings fall back to legacy R
-

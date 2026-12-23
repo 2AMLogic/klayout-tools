@@ -13,5 +13,5 @@ You keep the repository backlog healthy: priority ordering (`loom:very-important
 2. **Scheduled pass**:
    - Check stale/resolved dependency blocks (`loom-daemon check-stale-blocked` when available, or verify referenced `#N` blockers are closed/merged) and release resolved `loom:blocked` holds.
    - Align `loom:very-important` / `loom:important` priority labels with active roadmap/epic goals and flag clear duplicates.
-   - Run living-document maintenance through `loom-daemon guide` verbs (`work-plan-receipt`, `work-plan-splice`, `create-docs-pr`) when `WORK_PLAN.md` / `WORK_LOG.md` updates are warranted.
+   - Run living-document maintenance through `loom-daemon guide` verbs (`work-plan-region`, `work-plan-receipt`, `work-plan-splice`, `create-docs-pr`) when `WORK_PLAN.md` / `WORK_LOG.md` updates are warranted.
 3. **Harness friction (optional, non-blocking)**: `loom-daemon report-friction record --category <cat> --summary "..." 2>/dev/null || true`.

@@ -397,6 +397,7 @@ from .netlist_normalize_scan import (
     read_subckt_headers,
     recovery_subckt_names,
 )
+from .netlist_plain_r_cards import deck_resistor_model_classes
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
@@ -2637,20 +2638,19 @@ def _resolve_layout(
         deck_name = layout_spec.get("deck")
         if deck_name:
             try:
-                layout_deck_for_recovery = get_extraction_deck(deck_name, deck_options)
+                layout_deck = get_extraction_deck(deck_name, deck_options)
             except (UnknownExtractionDeckError, InvalidDeckOptionError):
-                layout_deck_for_recovery = None
-            if layout_deck_for_recovery is not None:
-                custom_device_classes = custom_device_classes_for_deck(
-                    layout_deck_for_recovery
-                )
-                resistor_classes = resistor_classes_for_deck(layout_deck_for_recovery)
-                inductor_classes = inductor_classes_for_deck(layout_deck_for_recovery)
+                layout_deck = None
+            if layout_deck is not None:
+                custom_device_classes = custom_device_classes_for_deck(layout_deck)
+                resistor_classes = resistor_classes_for_deck(layout_deck)
+                inductor_classes = inductor_classes_for_deck(layout_deck)
         netlist = kdb.Netlist()
         reader = make_capacitor_class_recovery_reader(
             recovered_capacitor_classes,
             custom_device_classes=custom_device_classes,
             resistor_classes=resistor_classes,
+            resistor_model_classes=deck_resistor_model_classes(deck_name),
             inductor_classes=inductor_classes,
             defined_subckt_names=recovery_subckt_names(
                 layout_netlist_text,
@@ -2882,15 +2882,13 @@ def read_reference_netlist(
     inductor_classes = inductor_classes_for_deck(None)
     if deck:
         try:
-            reference_deck_for_recovery = get_extraction_deck(deck)
+            reference_deck = get_extraction_deck(deck)
         except (UnknownExtractionDeckError, InvalidDeckOptionError):
-            reference_deck_for_recovery = None
-        if reference_deck_for_recovery is not None:
-            custom_device_classes = custom_device_classes_for_deck(
-                reference_deck_for_recovery
-            )
-            resistor_classes = resistor_classes_for_deck(reference_deck_for_recovery)
-            inductor_classes = inductor_classes_for_deck(reference_deck_for_recovery)
+            reference_deck = None
+        if reference_deck is not None:
+            custom_device_classes = custom_device_classes_for_deck(reference_deck)
+            resistor_classes = resistor_classes_for_deck(reference_deck)
+            inductor_classes = inductor_classes_for_deck(reference_deck)
     # Issue #2813: a FinFET layout deck reads `M` cards through the
     # nfin-preserving reader (the planar reader would drop `nfin`).
     read_path, read_text, tmp_path = sliced_reference_file(
@@ -2902,6 +2900,7 @@ def read_reference_netlist(
             recovered_capacitor_classes,
             custom_device_classes=custom_device_classes,
             resistor_classes=resistor_classes,
+            resistor_model_classes=deck_resistor_model_classes(deck),
             inductor_classes=inductor_classes,
             defined_subckt_names=recovery_subckt_names(
                 read_text,

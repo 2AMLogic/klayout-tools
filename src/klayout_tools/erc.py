@@ -50,7 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import _warn, env_provenance, env_provenance_repo
+from . import _warn, env_provenance, env_provenance_repo, erc_gate_population
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
@@ -62,10 +62,7 @@ from ._layout import ActiveIndex as _ActiveIndex
 from ._layout import cells_in_hierarchy, load_layout, select_top_cells
 from ._layout import region as _region
 from ._layout import texts as _texts
-from ._paths import (
-    load_spec_json,
-    reject_unknown_keys,
-)
+from ._paths import load_spec_json, reject_unknown_keys
 from ._provenance import content_hash
 from ._report_verify import (
     build_check_result,
@@ -233,11 +230,11 @@ from .evidence_canonicalize import rerun_result_for
 #: (``checked_by_well_assertion``, empty unless used). Additive in exactly
 #: the sense every entry above is: a spec that declares no ``well_boxes``
 #: produces byte-identical output except for that new empty list. No bump.
-#: Issue #3750 adds one more optional spec key (``ties[].well_complement_of``,
-#: valid only with ``well_layer: null``): a pure widening that reuses the
-#: ``well_boxes`` grading (``REASON_DEGENERATE_WELL_ASSERTION``,
-#: ``checked_by_well_assertion``) and emits no staleness entry, since it is
-#: derived from the stream. A spec without it is byte-identical. No bump.
+#: Issue #3750 adds the optional spec key ``ties[].well_complement_of`` (with
+#: ``well_layer: null``; since #10379 also beside ``well_boxes``, meaning boxes
+#: minus layers): pure widenings reusing the ``well_boxes`` grading
+#: (``REASON_DEGENERATE_WELL_ASSERTION``, ``checked_by_well_assertion``).
+#: Alone it emits no staleness entry. A spec without it is unchanged. No bump.
 #: Issue #2339 adds two more optional spec keys (``ties[].well_requires``
 #: and ``ties[].well_excludes`` -- the well-side class selectors, see
 #: :func:`_select_well_class`) and one new ``erc_coverage.skipped[].reason`` token they
@@ -1715,8 +1712,8 @@ def _extract_connectivity(
             if tie["well_boxes"]
             else None
         )
-        # Issue #2377: a *drawn* `well_layer` (never `well_boxes` -- an
-        # asserted region cannot be empty, see `_tie_well_region`) that
+        # Issue #2377: a *drawn* `well_layer` (an emptied asserted region is
+        # `well_degenerate` instead, see `_tie_well_region`) that
         # draws no geometry at all in this stream. Measured here, before
         # `_select_well_class` narrows the region further, so it is
         # distinct from `well_selection_degenerate` below -- see
@@ -1800,8 +1797,8 @@ def _extract_connectivity(
                 "well_assertion_entry": well_assertion_entry,
                 # Issue #2377: whether this tie names a *drawn* `well_layer`
                 # that draws no geometry at all in this stream -- always
-                # `False` for an asserted (`well_boxes`) tie, since an
-                # asserted region cannot be empty. Read by
+                # `False` for a `well_layer: null` tie, whose emptied region
+                # is `well_degenerate` instead. Read by
                 # `_degenerate_tie_reasons`, before `well_selection_degenerate`
                 # below is even considered.
                 "well_region_empty": well_region_empty,
@@ -2208,9 +2205,9 @@ def run_erc(
       :func:`_degenerate_tie_reasons`). ``well_layer: null`` +
       ``well_boxes`` is the native-substrate form (issue #2255): a block
       that draws no well/tub layer asserts the substrate region instead of
-      naming one, graded under ``erc_coverage.checked_by_well_assertion``
-      and skipped as degenerate when the asserted region is
-      indistinguishable from the whole top-cell extent.
+      naming one; ``well_complement_of`` derives it from drawn layers, or cuts
+      them from the boxes (#3750, #10379). Graded under
+      ``erc_coverage.checked_by_well_assertion``, else skipped as degenerate.
       ``well_requires``/``well_excludes`` (issue #2339) are the well-side
       class selectors for a *drawn* well layer that carries two
       differently-biased classes: each merged well shape is kept only when
@@ -2689,6 +2686,9 @@ def run_erc(
         "findings_only": findings_only,
         "gate_role": gate_role,
         "gate_count": len(gates),
+        # (issue #10423) What that count is a count of: extracted nets, and the
+        # geometry that qualifies one. Spec-derived; grades nothing.
+        erc_gate_population.FIELD: erc_gate_population.gate_population(stackup[0]),
         # (issues #3011, #10216) `--omit-antenna-tables` drops the ungraded per-gate
         # table, or a `--pdk` run's passing rows; every count came from the full list.
         "antenna_tables_omitted": omit_antenna_tables,
@@ -2803,9 +2803,9 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 def rerun_erc_report(report_path: str) -> dict[str, Any]:
     """Rerun the saved file, spec, PDK, top, deck and report options (#3060).
 
-    Reports written before #7022 use automatic top selection. They can
-    replay a single-top stream and omit the new top field from their diff.
-    Missing inputs and cell lookup failures raise :class:`ErcError`.
+    Reports written before #7022 use automatic top selection and can replay
+    a single-top stream. A top-level field a report predates is left out of
+    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`.
     """
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
@@ -2831,5 +2831,5 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
         report_path,
         committed=committed,
         fresh=fresh,
-        extra_exclude=() if "top" in committed else (("top",),),
+        extra_exclude=erc_gate_population.fields_predating(committed),
     )

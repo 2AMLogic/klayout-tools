@@ -263,6 +263,9 @@ git -C "$CONS" init -q -b main
 printf 'old\n' > "$CONS/.loom/hooks/guard.sh"
 cp "$RESYNC" "$CONS/.loom/scripts/resync-installed.sh"
 chmod +x "$CONS/.loom/scripts/resync-installed.sh"
+# An install carries the script's lib/ beside it (the shared source
+# inventory resync needs lives there, #17592).
+cp -R "$(dirname "$RESYNC")/lib" "$CONS/.loom/scripts/lib"
 printf '{\n  "loom_version": "0.0.0",\n  "loom_commit": "old",\n  "install_date": "2020-01-01",\n  "installed_files": []\n}\n' \
     > "$CONS/.loom/install-metadata.json"
 git -C "$CONS" add -A >/dev/null 2>&1
