@@ -18,6 +18,7 @@ from klayout_tools.signoff_sta_geometry import (
     sta_corner_failed_checks,
     sta_timing_failures,
 )
+from test_output import _stdout_of
 from test_signoff import (
     FUNCTIONAL_VERIFICATION_PASS_ENVELOPE,
     STA_MULTI_CORNER_CLEAN_ENVELOPE,
@@ -268,6 +269,32 @@ def _timing_lines(capsys, **fields) -> list[str]:
 _SS_VALUES = (
     'worst_slack_ns=-0.12, worst_hold_slack_ns=0.02011, timing_status="constrained"'
 )
+
+
+def test_text_fits_unicode_corner_and_citation_to_stdout(tmp_path, monkeypatch):
+    first = _write(
+        tmp_path, "a.json", _multi({"corner": "低温", "worst_slack_ns": -0.12}, {})
+    )
+    second = _write(tmp_path, "高温.json", _multi({}, {"worst_hold_slack_ns": -0.03}))
+    manifest = _manifest(kind="digital", evidence={"5": [first, second]})
+    argv = [
+        "signoff",
+        "--manifest",
+        _write(tmp_path, "m.json", manifest),
+        "--format",
+        "text",
+    ]
+
+    utf8 = _stdout_of(monkeypatch, "utf-8", "surrogateescape")
+    assert main(argv) == 3
+    reference = utf8.getvalue().decode("utf-8")
+    assert f"timing failed: 低温 (setup): {_SS_VALUES} [{first}]" in reference
+    assert f"[{second}]" in reference
+    assert reference.splitlines()[-1].startswith("build: klt ")
+
+    legacy = _stdout_of(monkeypatch, "cp1252", "surrogateescape")
+    assert main(argv) == 3
+    assert legacy.getvalue() == reference.encode("cp1252", "backslashreplace")
 
 
 def test_text_shows_a_control_character_in_a_citation_label_as_an_escape(capsys):

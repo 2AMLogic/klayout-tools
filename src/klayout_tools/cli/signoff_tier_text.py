@@ -20,7 +20,7 @@ from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
-from ._stdout_encoding import escaped
+from ._stdout_encoding import encodable_on_stdout, escaped
 from .color import Palette
 
 
@@ -234,10 +234,11 @@ def _print_sta_timing_failed(item: dict) -> None:
             for key in ("worst_slack_ns", "worst_hold_slack_ns", "timing_status")
         )
         source = f" [{escaped(entry['citation'])}]" if "citation" in entry else ""
-        print(
+        line = (
             f"        timing failed: {_sta_corner_label(entry)} "
             f"({', '.join(entry['failed'])}): {values}{source}"
         )
+        print(encodable_on_stdout(line))
 
 
 def print_unmet_listings(item: dict) -> None:
