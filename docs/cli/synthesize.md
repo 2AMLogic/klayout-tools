@@ -333,12 +333,29 @@ that supply the same ID, while automatically allocated runs remain isolated.
 
 `netlist_path`, `script_path`, and the other `{path, scope}` fields report
 `{"path": null, "scope": "external"}` when the path cannot be expressed
-relative to a repository: either no ancestor of the request file's directory
-holds a `.git` entry (an exported or copied tree, a scratch directory), or the
-path lies outside that repository (e.g. an absolute `outputs.dir` elsewhere).
-A `.git` *file*, as in a git worktree, counts. The redaction affects only the
-reported path, never where the files are written, and `netlist_sha256` is
-still computed from the real file.
+relative to a repository. There are three causes:
+
+1. No ancestor of the request file's directory holds a `.git` entry (an
+   exported or copied tree, a scratch directory). A `.git` *file*, as in a
+   git worktree, counts.
+2. The path lies outside that repository (e.g. an absolute `outputs.dir`
+   elsewhere).
+3. The repository ignores the request file's directory (`.gitignore` names
+   it, e.g. `scratch/`), although the request is inside that repository
+   (issues #9454, #9460).
+
+The redaction affects only the reported path, never where the files are
+written, and `netlist_sha256` is still computed from the real file.
+
+For the files a run writes it is the request file's directory that decides,
+not where a file lands. An ignored `.klt/` under a tracked request directory
+still reports `scope: "repo"`, and so does an ignored `outputs.dir`; a
+tracked `outputs.dir` chosen from an ignored request directory still reports
+`external`. An *input* is judged by its own ignore status instead: a
+`macros[]` entry whose file git ignores reports `external` even from a
+tracked request directory — both rules in
+[`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073).
+In the third case the `run_id` advice below applies unchanged.
 
 To find the artifacts when paths are redacted, use the response's `run_id`:
 they are in `<request dir>/.klt/synthesize/<run_id>/`, where `<request dir>`
@@ -383,9 +400,9 @@ untracked dependencies stable while the run executes.
 This changes the former fixed `<request_dir>/.klt/synthesize/<top>_synth.v`
 convention. Consume the response paths, or reconstruct the request-relative
 path using this response's `run_id`; do not search for a newest directory.
-For a request outside any repository the normalized path remains
-`{"path": null, "scope": "external"}`, and `run_id` still identifies the
-retained directory next to that request.
+For a request outside any repository, or in a directory its repository
+ignores, the normalized path remains `{"path": null, "scope": "external"}`,
+and `run_id` still identifies the retained directory next to that request.
 
 | File | Contents |
 | --- | --- |
@@ -1968,7 +1985,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
 | `memory_mapping` | object | **Always present** (issue #2745) — bounded evidence of what happened to inferred memories: `{status, reason, modules, script_path}`. `status` is one of `"none_detected"`, `"lowered_to_logic"`, `"optimized_away"`, `"surviving"`, `"mixed"`, `"indeterminate"`; `reason` is a free-text explanation, non-`null` only when something is `"indeterminate"`. `modules` is one row per module definition with at least one memory at any stage, sorted by name: `{module, status, elaborated_memories, elaborated_memory_bits, pre_lowering_memories, final_memories}`. `script_path` is the side evidence script, the same `{path, scope}` shape as `script_path`. See "`memory_mapping`" below for the stages, the classification rules, overhead, and limitations. Additive field, no `schema_version` bump. |
 | `blackbox_modules` | array\<string\> \| null | **Always present** (issue #2745) — sorted names of modules declared `(* blackbox *)`/`(* whitebox *)` that still have at least one instance in the final mapped design. **Their area is not included in `area_um2`** (Yosys's `stat -liberty` has no area for them) and they are never counted as memories. `[]` when there are none; `null` when the evidence invocation failed and the list could not be established. Additive field, no `schema_version` bump. |
-| `netlist_path` | object | The mapped gate-level netlist (`write_verilog -noattr`'s output), normalized to the `{path, scope}` shape `env_provenance.repo_relative_path()` defines (issue #1844, matching the precedent `klt pex`/`klt sim` set in issue #1261): `path` is repo-relative and `scope` is `"repo"` when the netlist resolves inside the invocation's repo, else `{"path": null, "scope": "external"}` — the absolute path is never echoed, so a committed evidence record never leaks it. Never re-derive `instance_count`/`area_um2` by parsing this file. |
+| `netlist_path` | object | The mapped gate-level netlist (`write_verilog -noattr`'s output), normalized to the `{path, scope}` shape `env_provenance.repo_relative_path()` defines (issue #1844, matching the precedent `klt pex`/`klt sim` set in issue #1261): `path` is repo-relative and `scope` is `"repo"` when the netlist resolves inside the invocation's repo, else `{"path": null, "scope": "external"}` — the absolute path is never echoed, so a committed evidence record never leaks it. `external` has three causes — no repository above the request, a path outside it, or a request file's directory the repository ignores (an ignored `.klt/` under a tracked request directory is still `repo`); see ["When paths are reported as `scope: "external"`"](#when-paths-are-reported-as-scope-external). Never re-derive `instance_count`/`area_um2` by parsing this file. |
 | `netlist_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `netlist_path` refers to, computed after signed-qualifier stripping (issue #2452). It is computed from the real file even when `netlist_path` is redacted as `external`, so two runs' outputs can be compared from their envelopes alone. It identifies output *bytes* only: it does not prove engine identity or semantic equivalence, and any byte difference (comments, ordering, a different Yosys/abc build) changes it. Additive field; `schema_version` stays 2. |
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
