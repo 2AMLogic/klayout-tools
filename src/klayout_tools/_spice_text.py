@@ -214,20 +214,25 @@ def spice_lib_tokens(
     tokens: list[tuple[int, re.Match[str]]] = []
     row = index
     while row < len(lines):
-        line = spice_directive_text(lines[row].rstrip("\r\n"))
+        line = lines[row].rstrip("\r\n")
+        # The shared comment rule is quote-blind, so quoted words are masked.
+        masked = _LIB_QUOTED.sub(lambda word: "~" * len(word.group()), line)
+        line = line[: len(strip_spice_inline_comment(masked))]
         start = len(line) - len(line.lstrip())
         if row != index and not line[start:].startswith("+"):
             break
-        start += 4 if row == index else 1
+        start += len(line.split(None, 1)[0]) if row == index and line.strip() else 1
         tokens.extend((row, token) for token in _LIB_TOKEN.finditer(line, start))
         row += 1
     return tokens
 
 
-#: A quoted word may follow the one before it with no space (``m.lib"tt"``).
-_LIB_TOKEN = re.compile(
-    r""""[^"]*"|'[^']*'|[^\s"']+(?=(?:"[^"]*"|'[^']*')(?:\s|$))|\S+"""
-)
+#: ngspice-47's words on a ``.lib`` card: a quoted word runs to the next quote
+#: of either kind, and a bare word ends at a space or at any quote, which it uses
+#: up. So ``m.lib'tt``, ``m.lib""tt`` and ``"m.lib'tt"`` are all two words, and
+#: ``O'Brien.lib`` is too.
+_LIB_QUOTED = re.compile(r"""(?<![^\s"'])["'][^"']*["']""")
+_LIB_TOKEN = re.compile(_LIB_QUOTED.pattern + r"""|[^\s"']+""")
 
 
 def spice_lib_section(token: str) -> str:

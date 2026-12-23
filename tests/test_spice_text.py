@@ -134,13 +134,22 @@ def test_fold_spice_continuations_preserves_non_continuation_entries_between():
     [
         (".lib m.lib tt", ["m.lib", "tt"]),
         (".lib \"my dir/m.lib\" 'tt'", ['"my dir/m.lib"', "'tt'"]),
-        ('.lib m.lib"tt"', ["m.lib", '"tt"']),
+        ('.lib m.lib"tt"', ["m.lib", "tt"]),
         ('.lib "m.lib""tt" $ note', ['"m.lib"', '"tt"']),
-        (".lib O'Brien.lib tt", ["O'Brien.lib", "tt"]),
-        (".lib O'Brien.lib 'tt'", ["O'Brien.lib", "'tt'"]),
+        (".lib 'm.lib'tt", ["'m.lib'", "tt"]),
+        (".lib m.lib'tt", ["m.lib", "tt"]),
+        (".lib m.lib 'tt", ["m.lib", "tt"]),
+        ('.lib m.lib""tt', ["m.lib", "tt"]),
+        (".lib m.lib'tt'x", ["m.lib", "tt", "x"]),
+        ('.lib "m.lib\'tt"', ["\"m.lib'", "tt"]),
+        (".lib O'Brien.lib tt", ["O", "Brien.lib", "tt"]),
+        (".lib 'a;b $ c.lib'tt ; note", ["'a;b $ c.lib'", "tt"]),
+        (".library m.lib tt", ["m.lib", "tt"]),
+        (".lib", []),
+        ("", []),
     ],
 )
-def test_lib_tokens_split_a_quoted_word_from_the_one_before(card, words):
+def test_lib_tokens_are_the_words_ngspice_reads(card, words):
     tokens = spice_lib_tokens([card], 0)
     assert [token.group() for _, token in tokens] == words
 

@@ -10,7 +10,8 @@ Measured on ngspice-47: only the selected section counts, nested ``.lib`` cards
 and a library's own ``.include`` count where they stand, quotes around a section
 name and words after it are ignored, a name may follow on a ``+`` line, and a
 ``.subckt`` inside another one is local to it. The files are found by
-:class:`~klayout_tools.sim_netlist_includes._ClosureWalk`.
+:class:`~klayout_tools.sim_netlist_includes._ClosureWalk`; a card it does not
+resolve but ngspice may load is an :class:`Unread`, never skipped.
 """
 
 from __future__ import annotations
@@ -93,15 +94,20 @@ def unread_before(cards: list[Card], used: Definition) -> list[dict[str, str]]:
     ]
 
 
+#: ngspice takes any word that begins with one of these for that directive, so
+#: ``.library`` reads a library and ``.incl`` a file.
+_DIRECTIVES = (".lib", ".endl", ".inc", ".subckt", ".ends")
+
+
 def _directives(lines: list[str], selected: str | None) -> Iterator[tuple[int, str]]:
     """``(line index, directive)`` within the ``selected`` library section, or
     in the whole file when none is selected."""
     section: str | None = None
     for index, line in enumerate(lines):
-        words = line.split(None, 1)
-        if not words or not words[0].startswith("."):
+        word = line.lstrip().lower()
+        directive = next((d for d in _DIRECTIVES if word.startswith(d)), None)
+        if directive is None:
             continue
-        directive = words[0].lower()
         if selected is not None and directive == ".endl":
             section = None
         elif selected is not None and directive == ".lib":
@@ -149,11 +155,14 @@ class _Reader:
                 if len(tokens) >= 2:  # the walk resolves exactly two
                     section = spice_lib_section(tokens[1])
                     yield from self._follow(key, index, tokens[0], section)
-            elif directive in (".include", ".inc"):
+            elif directive == ".inc":
                 match = _NETLIST_INCLUDE_RE.match(source.lines[index])
                 if match is not None:
                     target = _split_include_target(match)[1]
                     yield from self._follow(key, index, target, None)
+                else:  # ``.incl x``: klt cannot tell the file, so give its text
+                    for argument in source.lines[index].split(None, 1)[1:]:
+                        self._unread(argument.strip(), "unresolved")
             elif directive == ".subckt":
                 self._open(source.path, source.lines, index, selected)
             elif directive == ".ends":
@@ -168,6 +177,9 @@ class _Reader:
             return
         target = _unquote(target)
         reason = "unreadable" if hit else "env_var" if "$" in target else "unresolved"
+        self._unread(target, reason)
+
+    def _unread(self, target: str, reason: str) -> None:
         self.cards.append(Unread(target, reason, self.scope))
 
     def _open(

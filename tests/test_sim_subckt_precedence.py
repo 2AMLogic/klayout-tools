@@ -29,6 +29,12 @@ FILES = {
     "double_quoted.lib": f'* lib\n.lib "TT"\n{LIBRARY_DUT}.endl tt\n',
     "nested_quoted.lib": "* lib\n.lib tt\n.lib 'm.lib' \"tt\"\n.endl tt\n",
     "quoted_nested.lib": "* lib\n.lib 'tt'\n.lib m.lib tt\n.endl tt\n",
+    "nested_open_quote.lib": "* lib\n.lib tt\n.lib m.lib'tt\n.endl tt\n",
+    "nested_empty_quotes.lib": '* lib\n.lib tt\n.lib m.lib""tt\n.endl tt\n',
+    "nested_semicolon.lib": "* lib\n.lib tt\n.lib 'a;b.lib'tt\n.endl tt\n",
+    "a;b.lib": f"* lib\n.lib tt\n{LIBRARY_DUT}.endl tt\n",
+    "long_words.lib": f"* lib\n.library tt\n{LIBRARY_DUT}.endlib\n",
+    "after_endl.lib": f"* lib\n.lib tt\n.param q=1\n.endl\n{LIBRARY_DUT}",
     "nested_unselected.lib": "* lib\n.lib tt\n.lib m.lib 'ss'\n.endl tt\n",
     "repl.cir": REPLACEMENT,
 }
@@ -47,6 +53,11 @@ LAYOUTS = {
     "nested library": (f".lib nested.lib tt\n{NETLIST_DUT}{BENCH}", True),
     "include in a library": (f".lib including.lib tt\n{NETLIST_DUT}{BENCH}", True),
     "local to a library cell": (f".lib local.lib tt\n{NETLIST_DUT}{BENCH}", False),
+    "outside every section": (f".lib after_endl.lib tt\n{NETLIST_DUT}{BENCH}", False),
+    "library read in a cell and again outside it": (
+        f".subckt o a b\n.lib m.lib tt\n.ends\n.lib m.lib tt\n{NETLIST_DUT}{BENCH}",
+        True,
+    ),
     "netlist's own is local": (f".lib m.lib tt\n{_NESTED}", False),
     "enclosing cell in a library": (f".lib outer.lib tt\n{_NESTED}", True),
     **{
@@ -64,6 +75,18 @@ LAYOUTS = {
             ".lib nested_quoted.lib tt": True,
             '.lib quoted_nested.lib "tt"': True,
             ".lib nested_unselected.lib 'tt'": False,
+            ".lib m.lib'tt": True,
+            '.lib m.lib"tt': True,
+            ".lib m.lib'ss": False,
+            ".lib m.lib''tt": True,
+            '.lib m.lib""tt': True,
+            ".lib 'm.lib'tt": True,
+            '.lib "m.lib\'tt"': True,
+            ".lib 'a;b.lib'tt": True,
+            ".lib nested_open_quote.lib tt": True,
+            ".lib nested_empty_quotes.lib tt": True,
+            ".lib nested_semicolon.lib tt": True,
+            ".lib long_words.lib tt": True,
         }.items()
     },
 }
@@ -89,12 +112,13 @@ def _apply(tmp_path, body, names=("dut",), replacements=("repl.cir",), **kwargs)
     return ovr.apply_overrides(netlist, specs, work_dir=str(work), **kwargs)
 
 
-def _run(tmp_path, body, *, override=True):
+def _run(tmp_path, body, *, override=True, **fields):
     _write(tmp_path, body)
     request = {
         "netlist": "body.cir",
         "analysis": {"kind": "op", "args": ""},
         "measurements": [{"name": "i", "expr": "i(v1)"}],
+        **fields,
     }
     if override:
         request["netlist_overrides"] = {
@@ -158,6 +182,18 @@ def test_include_left_to_the_pdk_root_is_read(tmp_path):
         _apply(tmp_path, body, pdk_root=str(tmp_path))
 
 
+def test_request_pdk_root_reaches_the_check(tmp_path, monkeypatch):
+    """``models.pdk_root`` is what the corners expand ``$PDK_ROOT`` with."""
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    root = tmp_path / "pdk"
+    (root / "sky130A" / "libs.tech" / "ngspice").mkdir(parents=True)
+    (root / "dut.inc").write_text(FILES["dut.inc"])
+    body = f'.include "$PDK_ROOT/dut.inc"\n{NETLIST_DUT}{BENCH}'
+    models = {"pdk": "sky130A", "pdk_root": str(root)}
+    with pytest.raises(sim.SimError, match=r"dut\.inc' line 2 comes before"):
+        _run(tmp_path, body, models=models)
+
+
 def test_unread_references_ahead_of_the_replacement_are_disclosed(
     tmp_path, monkeypatch
 ):
@@ -174,12 +210,25 @@ def test_unread_references_ahead_of_the_replacement_are_disclosed(
 
 
 @requires_ngspice(min_major=47)
-def test_library_card_with_further_words_is_disclosed(tmp_path):
-    """ngspice ignores the extra word; klt's walk reads the two-word form only."""
-    report, current = _run(tmp_path, f".lib m.lib tt x\n{NETLIST_DUT}{BENCH}")
+@pytest.mark.parametrize(
+    "card, target",
+    [
+        (".lib m.lib tt x", "m.lib"),  # ngspice ignores the extra word
+        (".lib m.lib'tt'x", "m.lib"),
+        (".library m.lib tt", "m.lib"),  # and takes any longer directive word
+        (".incl {dir}/dut.inc", "{dir}/dut.inc"),
+        (".lib in_section.lib tt", "m.lib"),
+    ],
+)
+def test_card_klt_does_not_resolve_is_disclosed(tmp_path, card, target):
+    """ngspice loads the library's definition from each of these."""
+    nested = "* lib\n.lib tt\n.lib m.lib'tt'x\n.endl tt\n"
+    (tmp_path / "in_section.lib").write_text(nested)
+    card, target = (text.format(dir=tmp_path) for text in (card, target))
+    report, current = _run(tmp_path, f"{card}\n{NETLIST_DUT}{BENCH}")
     assert current == pytest.approx(-1e-3)
     (entry,) = report["environment"]["netlist_overrides"]["subckt"]
-    assert entry["not_scanned"] == [{"target": "m.lib", "reason": "unresolved"}]
+    assert entry["not_scanned"] == [{"target": target, "reason": "unresolved"}]
 
 
 def test_include_without_a_file_name_is_left_to_the_engine(tmp_path):
