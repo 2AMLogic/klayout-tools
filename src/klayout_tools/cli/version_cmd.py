@@ -25,8 +25,8 @@ gate on top of that report: it still emits the normal payload, then exits
 from __future__ import annotations
 
 import argparse
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..build_identity import version_report
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -100,12 +100,11 @@ def _warn_missing(missing: list[str], reinstall_spec: str | None) -> None:
     """One stderr line naming the missing commands, followed by the line that
     re-obtains the running build when it is reinstallable (a build with
     ``reinstall_spec: null`` gets no second line)."""
-    print(f"klt: missing required command(s): {', '.join(missing)}", file=sys.stderr)
+    print_diagnostic(f"klt: missing required command(s): {', '.join(missing)}")
     if reinstall_spec is not None:
-        print(
+        print_diagnostic(
             "klt: this build can be reinstalled with: "
-            f'uvx --from "{reinstall_spec}" klt ...',
-            file=sys.stderr,
+            f'uvx --from "{reinstall_spec}" klt ...'
         )
 
 
@@ -155,7 +154,6 @@ def _print_text(report: dict) -> None:
     print(f"klt {report['version']}")
     if report["reinstall_spec"] is None:
         # stderr keeps stdout the one-line string `klt --version` shares.
-        print(
-            "not reinstallable: no clean, committed build to reinstall from",
-            file=sys.stderr,
+        print_diagnostic(
+            "not reinstallable: no clean, committed build to reinstall from"
         )

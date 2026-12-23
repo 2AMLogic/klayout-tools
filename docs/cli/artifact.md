@@ -7,9 +7,10 @@ names each object by its sha256, plus whatever Markdown summary the repo
 writes beside it. `klt` and a reviewer then check the bytes by hash.
 
 ```
-klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N |
-    --name-prefix PREFIX [--name-root DIR]] [--media-type T] [--producer-tool T]
-    [--producer-version V] [--commit SHA] [--broker URL] [--format text|json]
+klt artifact put FILE... [--manifest PATH [--keep-existing-producer]]
+    [--repo OWNER/NAME] [--name N | --name-prefix PREFIX [--name-root DIR]]
+    [--media-type T] [--producer-tool T] [--producer-version V] [--commit SHA]
+    [--broker URL] [--format text|json]
 klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
     [--format text|json]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
@@ -126,7 +127,10 @@ optional. An unknown field or a malformed one fails the whole manifest.
 - `producer.commit` defaults to `git rev-parse HEAD` in the current directory,
   and is `null` outside a checkout.
 - `put --manifest PATH` merges into the file, creating it if needed. An entry
-  with the same `sha256` and `name` as an existing entry replaces it.
+  with the same `sha256` and `name` as an existing entry replaces it, so that
+  entry's `producer` becomes the current run's. `put --keep-existing-producer`
+  leaves the existing entry as it is instead (see
+  [Merging into an existing manifest](#merging-into-an-existing-manifest---keep-existing-producer)).
 
 ## `put`
 
@@ -134,8 +138,10 @@ optional. An unknown field or a malformed one fails the whole manifest.
 per file. It exits `0` when every file is stored or was already present.
 
 `--format json`: `{schema_version: 1, status: "stored", manifest, entries,
-objects: [{sha256, key, uploaded}]}`. `uploaded` is `false` for an object that
-was already stored.
+objects: [{sha256, key, uploaded}], merge}`. `uploaded` is `false` for an
+object that was already stored. `merge` is `{appended, restamped}` for a run
+with `--manifest` and `null` for one without (see
+[Merging into an existing manifest](#merging-into-an-existing-manifest---keep-existing-producer)).
 
 ### A stalled upload is retried
 
@@ -215,6 +221,59 @@ This is the writer-side twin of
 `--name-prefix <collection>/<id>/ --name-root <staged>` and bring it back with
 `klt artifact get MANIFEST --all -o <collection>/<id>`.
 
+### Merging into an existing manifest (`--keep-existing-producer`)
+
+```
+klt artifact put FILE... --manifest PATH [--keep-existing-producer]
+```
+
+`put --manifest PATH` identifies an entry by its `sha256` and `name` together.
+For each file it puts:
+
+- If the manifest has no entry with that pair, the entry is appended. The same
+  bytes under a new name are a new entry, even though the store already holds
+  the object and the file is reported `present`.
+- If the manifest has one, the default is that the new entry replaces it in
+  place. The entry keeps its position and takes this run's `producer`, so a
+  run from a later commit or another `klt` version changes `producer.version`
+  and `producer.commit` on every entry it puts again.
+- With `--keep-existing-producer` the existing entry is left exactly as it is,
+  in its position. A resumed run then only appends, and the manifest's git
+  diff is purely additive.
+
+The flag keeps the whole existing entry, not only its `producer`: a
+`--media-type` given on the resuming run does not change an entry that is
+kept. The flag needs `--manifest`. Without one, `put` exits `2` before the
+broker is asked anything.
+
+With or without the flag, a run with `--manifest` reports what the merge did:
+
+- `merge.appended` counts the entries added to the manifest.
+- `merge.restamped` counts the existing entries whose `producer` this run
+  changed. An entry replaced by one with an identical `producer` is not
+  counted, and with `--keep-existing-producer` the count is always `0`.
+- `entries` holds, for each file in argument order, the entry as the manifest
+  now has it. For a kept entry that is the existing one, not the one this run
+  built. `objects[].uploaded` still says, per file, whether bytes were sent.
+- In text, the last line is `manifest: PATH (N appended, M re-stamped)`, after
+  the `stored` or `present` line of each file.
+
+For example, `old.txt` was stored from an earlier commit. A resume puts it
+again beside `new.txt` and `alias.txt`, a copy of `old.txt`:
+
+```
+$ klt artifact put old.txt new.txt alias.txt --manifest m.json --keep-existing-producer
+present 0a78ee5b…e7ac1a            10  old.txt
+stored  ffcf40a6…60d9f8            10  new.txt
+present 0a78ee5b…e7ac1a            10  alias.txt
+manifest: m.json (2 appended, 0 re-stamped)
+```
+
+The same run without the flag, on the same starting manifest, reports
+`2 appended, 1 re-stamped`. Repeating either command reports
+`0 appended, 0 re-stamped`. The file is rewritten each time in `put`'s own
+formatting, so a manifest that `put` wrote comes out byte for byte the same.
+
 ## `get`
 
 `REF` is one of:
@@ -261,9 +320,43 @@ parent directories of `OUT` are created, including intermediate ones, so a
 clean checkout can restore an object at its manifest entry name with
 `klt artifact get MANIFEST#NAME -o NAME` run from the repo root.
 
+The OS can refuse `OUT`: its directory cannot be created or does not take the
+temporary file, or the verified file cannot be moved over `OUT` (with
+`--force`, a directory is in the way). `get` then exits `1` with
+`error.code: "write_failed"`, the code `get --all` reports for an output it
+cannot write. No temporary file is left behind, an existing `OUT` is left as
+it was, and stdout stays empty; the error goes to stderr as for any other
+failure. Its message names `OUT` as it was passed and the OS reason:
+
+```
+klt artifact get: cannot write evidence/report.json: Permission denied
+```
+
 `-o -` writes the verified bytes to stdout and no JSON envelope. Errors still
 go to stderr. With `--format json`, the success payload is
 `{schema_version: 1, status: "verified", sha256, size, key, name, output}`.
+
+### A write that fails mid-download is `write_failed`
+
+A download can fail on this machine and not on the network: the disk fills
+(`ENOSPC`) or a file-size limit is reached (`EFBIG`) while the bytes are being
+written to the temporary file. `get` and `get --all` then exit `1` with
+`error.code: "write_failed"` and an empty stdout. The message names the file
+and the OS reason:
+
+```
+klt artifact get: cannot write evidence/wave.raw: No space left on device
+```
+
+The file named is `OUT`, or for `--all` the failing entry's file under `DIR`.
+With `-o -` there is no output file, so it is the temporary file in the system
+temp directory. The temporary file is removed and an existing output keeps its
+bytes. `get --all` stops at that entry, as for any other output it cannot
+write.
+
+A connection that drops mid-download is still `transfer_failed`. A caller
+that retries on `transfer_failed` therefore does not retry a full disk, which
+a second transfer cannot fix.
 
 ### Restoring a whole manifest (`--all`)
 
@@ -329,11 +422,12 @@ Exit codes for `--all`:
   mismatch, `output_exists` or `no_name`); the report says which.
 - `1` — the run did not complete: a malformed or unreadable manifest, an
   empty selection (`entry_not_found`), `name_escapes_root`,
-  `duplicate_name`, an entry the client cannot fetch (`bad_kind`), an output
-  path that cannot be written (`write_failed`), or — as for a single `get` —
-  no broker configured, a broker refusal other than a missing object, a rate
-  limit that outlasted the retries, or an unreachable broker. Entries
-  restored before the failure are on disk and verified; re-run to resume.
+  `duplicate_name`, an entry the client cannot fetch (`bad_kind`), or — as
+  for a single `get` — an output path that cannot be written
+  (`write_failed`), no broker configured, a broker refusal other than a
+  missing object, a rate limit that outlasted the retries, or an unreachable
+  broker. Entries restored before the failure are on disk and verified;
+  re-run to resume.
 - `2` — usage: `--all` with a `#SELECTOR`, a bare sha256 or an `artifact:`
   URI, `--all` with `-o -`, or `--prefix` without `--all`.
 
@@ -620,13 +714,14 @@ Campaign outputs are cited the same way.
 | Code | Meaning |
 |---|---|
 | `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), an entry of a kind the client cannot fetch (`bad_kind`), or an output path that cannot be written (`write_failed`) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
-(put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`) and
+(put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
+`klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on
-`artifact_objects.fetch_to`); `artifact_verify` is re-exported through
-`artifact_objects`.
+`artifact_objects.fetch_to`); `artifact_verify` and `artifact_fetch.fetch_to`
+are re-exported through `artifact_objects`.

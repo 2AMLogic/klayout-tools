@@ -39,7 +39,6 @@ Its exit codes keep the sweep's meanings (see ``docs/cli/sim.md``'s
 
 import argparse
 import os
-import sys
 from functools import partial
 from typing import Any
 
@@ -89,8 +88,8 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     """Usage failures of the single-request form of ``klt sim`` (``None`` =
     the arguments are fine)."""
-    # A bare ``klt sim`` stays an argparse-style usage failure (stderr,
-    # SystemExit(2)). The job-by-id modes (``--job-status`` #5810,
+    # A bare ``klt sim`` is a usage error (exit 2), worded as argparse words
+    # a missing positional. The job-by-id modes (``--job-status`` #5810,
     # ``--cancel`` #4351) need no request; ``--op-lint`` does (it reads it).
     # Presence, not truthiness: an empty id (``--job-status ""``) must still
     # reach the job-id validator and fail as ``batch_job_id_invalid`` (#7651).
@@ -110,11 +109,12 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
         )
     needs_request = getattr(args, "op_lint", False) or not in_job_id_mode
     if args.request is None and needs_request and not getattr(args, "list_jobs", False):
-        sys.stderr.write(
-            "klt sim: error: the following arguments are required: "
-            "request (or --batch-set REQUEST...)\n"
+        return emit_error(
+            "sim",
+            "the following arguments are required: request (or --batch-set REQUEST...)",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
         )
-        raise SystemExit(2)
     if getattr(args, "max_in_flight", None) is not None:
         return emit_error(
             "sim",
