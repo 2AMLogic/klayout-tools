@@ -4832,10 +4832,39 @@ Recovered corners appear in request order with their original verdicts.
 Each unit with missing or invalid evidence receives `batch_job_timeout`.
 With workers predating completion records (including 0.10.0), every corner
 receives that fallback. When units were recovered, the job entry’s
-`recovered_corners` gives their count. Even if all corners finished, the
-job keeps `state: "timeout"` and the overall report has `status: "error"`
-(exit 4). To refuse an over-ceiling bound before upload, set
-`"batch": {"job_ceiling_check": "enforce"}` in the request.
+`recovered_corners` gives their count. When a recovered record states the
+worker's engine version, the same entry carries it as
+`runner_engine_version`, and a single-job report's
+`environment.engine_version` takes that value; otherwise the key is absent.
+Even if all corners finished, the job keeps `state: "timeout"` and the
+overall report has `status: "error"` (exit 4). To refuse an over-ceiling
+bound before upload, set `"batch": {"job_ceiling_check": "enforce"}` in the
+request.
+
+The `batch_job_timeout` diagnostic quotes an engine-log tail only from a
+regular `ngspice.log` / `xyce.log` placed directly in an unfinished unit's
+own directory. A recovered unit's log, a log from any other directory and a
+log nested deeper are never quoted. When the collected outputs hold only
+such logs, the message gives their count and says that none is directly in
+an unfinished unit's directory: typically the unit was cut off before it
+wrote one. When the outputs hold no engine log at all, the message says so
+and adds that logs come back only when artifacts are kept.
+
+**What the record check covers.** Each completion record carries
+`payload_sha256`, the SHA-256 of its own payload, and an identity value
+derived from the job id, the request and the staged input bytes. With the
+retained-file hashes, these catch a truncated or corrupted record, a record
+from another job or an earlier run, and a retained file that changed after
+grading. They do not authenticate the record. The hash is stored in the file
+it covers and the identity value appears in the job's own command, so anyone
+who can write the job's outputs can change a verdict, recompute the hash and
+have the record accepted. Recovered results are therefore as trustworthy as
+write access to the job's S3 prefix, which is also the trust boundary of a
+collected `report.json`. The client validates each recovered corner's
+identity, status and runtime, its measurement names, values, margins and
+statuses, and the shape of its diagnostics. It passes every other field
+through as recorded, so a rewritten record can bring non-finite numbers in
+`measurements[].limits`, or extra keys, into the emitted report.
 
 For deck lists, see [Recovering finished decks after a whole-job
 timeout](#recovering-finished-decks-after-a-whole-job-timeout-9412) and
@@ -5194,7 +5223,7 @@ in the deck path), exactly as corner jobs do.
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `decks[]` | array\<object\>, required | The units to run. Each entry: `id`, `deck`, optional `inputs[]`, `outputs[]`, `timeout_s`. Every rejectable condition below fails before any upload, SSH push, or fleet launch (exit 1). |
-| `decks[].id` | string, required | Unique unit identifier; doubles as the unit's directory name under `outdir`, so it must be a single path segment (no `/`, no `..`). |
+| `decks[].id` | string, required | Unique unit identifier; doubles as the unit's directory name under `outdir`, so it must be a single path segment (no `/`, no `..`). Uniqueness ignores letter case and Unicode normalization ([#10418](https://github.com/2AMLogic/klayout-tools/issues/10418)): `A` and `a`, or the precomposed and the decomposed spelling of `é`, can be one directory on a case-insensitive filesystem (the macOS default), where the later unit's run removed the earlier unit's outputs while the report listed both units as `pass`. Such a pair is refused on every backend and every filesystem, before anything runs or uploads, with exit `1` and an error naming both entries; an exact repeat keeps its `duplicates an earlier deck id` message. Even a single id is refused if it contains a code point unassigned in the running Python’s Unicode tables (category `Cn`). A filesystem with newer tables could treat that character as a case variant of another name. Two ids match if their `casefold()` strings are equal or if they are a Unicode canonical caseless match (NFD, `casefold()`, NFD). It is wider than some filesystems' own (`straße` and `STRASSE` match), and it does not join dotless `ı` and `i`, which uppercasing maps to one `I`. |
 | `decks[].deck` | string, required | Path to the pre-composed deck. Relative paths resolve against the request file's directory. **Shipped byte-for-byte** — never rewritten. |
 | `decks[].inputs[]` | array\<string \| {path, name}\> | Extra input files copied into the unit directory. A bare string lands at its basename; the object form names the destination explicitly. Destinations must be relative and traversal-free. |
 | `decks[].outputs[]` | array\<string\> | Unit-relative paths the deck is expected to write (parent directories are created up front). After the run each is reported as present (`outputs`) or absent (`missing_outputs`) — a missing output is evidence, never a silent drop. Outputs must not name a staged input. |
