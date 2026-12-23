@@ -392,15 +392,21 @@ Two obligations follow for curation:
   covers the previously-dropped shape" is a testable criterion; dressing it up as
   "confirm it works on the next real run" holds the issue open for a step nobody
   needed to perform, and a gate that fires on issues that did not need it is a
-  gate people learn to ignore. To state that nothing is out-of-band, the two
-  spellings the classifier exempts (`OUT_OF_BAND_NONE_BARE_RE` and
-  `OUT_OF_BAND_NONE_RE`, #16385/#16871) are the whole-item bullets
-  `- [ ] Out-of-band: none.` and
-  `- [ ] Out-of-band: none; all criteria are CI-checkable.` — any other phrasing
-  (the spaced `out of band: none`, a qualifier such as `Out-of-band: none yet`,
-  or any extra text in the same bullet) still matches the vocabulary; its
-  boundaries are in `champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria
-  Gate".
+  gate people learn to ignore. To state that nothing is out-of-band, use one of
+  the whole-item bullets the classifier exempts (`OUT_OF_BAND_NONE_BARE_RE` and
+  `OUT_OF_BAND_NONE_RE`, #16385/#16871/#17510):
+  `- [ ] Out-of-band: none.` (or `Out-of-band: n/a`, `Out-of-band: not
+  applicable`) and `- [ ] Out-of-band: none; all criteria are CI-checkable.`
+  (optionally `… or reproducible with the command in the issue`) — any other
+  phrasing (the spaced `out of band: none`, a qualifier such as
+  `Out-of-band: none yet` or `Out-of-band: none needed`, or any extra text in
+  the same bullet) still matches the vocabulary; its boundaries are in
+  `champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria Gate". The gate
+  recognizes two narrow forms of run mentions, such as `the merge path posts
+  the audit comment on real runs` and `the README is updated to say "the
+  scheduled run proposes a PR"`. Quote the wording for a documentation change.
+  For live verification, put the check in its own criterion and name the run to
+  observe, such as `on the next real run`.
 
 The full vocabulary, the marker convention, and what the gate deliberately does
 not catch are in `champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria Gate".

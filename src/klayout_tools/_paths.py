@@ -132,7 +132,7 @@ def _read_json_file(
             return json.load(handle)
     except (OSError, UnicodeDecodeError) as exc:
         raise error_cls(f"could not read {noun} '{path}': {exc}") from exc
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         # json's over-long-int parse error is a plain ValueError (issue #6233).
         raise error_cls(f"{noun} '{path}' is not valid JSON: {exc}") from exc
 
@@ -463,7 +463,7 @@ def load_request_arg(
     if value == "-":
         try:
             data = json.load(sys.stdin)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise error_cls(f"stdin request is not valid JSON: {exc}") from exc
         return (
             validate_request_shape(
@@ -483,7 +483,7 @@ def load_request_arg(
 
     try:
         data = json.loads(value)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise error_cls(
             f"request '{value}' is neither an existing file (file not "
             f"found) nor valid inline JSON: {exc}"

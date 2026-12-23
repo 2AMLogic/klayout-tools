@@ -362,6 +362,29 @@ scan_fetched_pool() {
     return "${pipe_status[1]}"
 }
 
+# The open-issue listing already checks access. Only diagnose the session
+# credential if gh reports an authentication problem. In particular a shed
+# reader, network error or successful empty list needs no writer request.
+report_issue_list_failure() {
+    local detail="$1" auth_out rl_reset
+    case "$detail" in
+        *"gh auth login"*|*"HTTP 401"*|*"Bad credentials"*|*"GH_TOKEN environment variable"*)
+            if ! auth_out=$($FORGE auth status 2>&1); then
+                # Under REST exhaustion auth status can look like a bad login
+                # (#10025). rate_limit is free and specific to this credential.
+                rl_reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset | todate' 2>/dev/null || true)
+                if [[ -n "$rl_reset" ]] || is_rate_limit_error "$auth_out"; then
+                    print_error "Forge API rate limit exhausted (REST core resets ${rl_reset:-within the hour}). Result inconclusive; retry after the reset."
+                else
+                    print_error "Not authenticated with forge. Run 'gh auth login' (GitHub) or set GITEA_TOKEN (Gitea)."
+                fi
+                return
+            fi
+            ;;
+    esac
+    print_error "Failed to fetch issues: $detail"
+}
+
 # Search for similar issues. The fetch (with its #4526 REST fallback) stays
 # here; the scan is `loom-daemon duplicate-scan` (#8360), exec'd through
 # script-helper's standard resolution so the subcommand's stdout/exit code
@@ -388,14 +411,17 @@ search_similar_issues() {
             local rest_issues
             if rest_issues=$("$GH_READ" api "repos/{owner}/{repo}/issues?state=open&per_page=50" 2>&1); then
                 # REST's /issues endpoint also returns PRs; exclude them.
-                issues=$(echo "$rest_issues" | jq -c '[.[] | select(.pull_request == null)]')
+                if ! issues=$(printf '%s\n' "$rest_issues" | jq -ec 'arrays | map(select(.pull_request == null))'); then
+                    print_error "Unreadable REST response fetching open issues"
+                    return 2
+                fi
                 rest_fallback=true
             else
                 print_error "GraphQL rate-limited fetching open issues, and REST fallback also failed: ${rest_issues}"
                 return 2
             fi
         else
-            print_error "Failed to fetch issues: $issues"
+            report_issue_list_failure "$issues"
             return 2
         fi
     fi
@@ -444,8 +470,10 @@ search_merged_prs() {
                 return 2
             fi
         else
-            print_warning "Failed to fetch merged PRs: $prs"
-            return 0
+            # A shed read route (exit 75, `loom-shed`) or any other failure
+            # leaves this pool unread: inconclusive, never "no duplicates".
+            print_error "Failed to fetch merged PRs; merged-PR pool not searched: $prs"
+            return 2
         fi
     fi
 
@@ -483,8 +511,8 @@ search_closed_issues() {
                 return 2
             fi
         else
-            print_warning "Failed to fetch closed issues: $issues"
-            return 0
+            print_error "Failed to fetch closed issues; closed-issue pool not searched: $issues"
+            return 2
         fi
     fi
     scan_fetched_pool "$issues" closed-issues "${scan_args[@]}"
@@ -503,7 +531,7 @@ search_closed_issues() {
 # GitHub-specific. Gracefully degrades (stderr warning, empty result, does
 # NOT fail the whole duplicate check) when `gh` is missing, the repo can't be
 # resolved (e.g. a Gitea remote `gh` doesn't recognize), or the API call
-# fails -- same pattern as search_merged_prs() above.
+# fails. Unlike the duplicate pools above, a miss here only drops context.
 #
 # Outputs a JSON array of {number, title, is_pr} for OPEN, same-repo,
 # non-self cross-references, deduped by number. Emits "[]" on any failure.
@@ -691,26 +719,6 @@ main() {
     # probe only the binary name (its first word).
     if ! command -v "${FORGE%% *}" &> /dev/null; then
         print_error "$FORGE CLI not found. Please install loom-daemon or GitHub CLI."
-        exit 2
-    fi
-
-    # Check forge authentication -- but tell an exhausted REST quota apart
-    # from a bad token first (#10025). `gh auth status` itself hits REST
-    # (`/user`), so under REST exhaustion it fails exactly like a missing
-    # login, and every Curator was told to re-run `gh auth login` while its
-    # token was fine. `gh api rate_limit` does not count against the quota, so
-    # it still answers: a zero `core.remaining` (or a rate-limit phrasing in
-    # the auth output itself) is a rate limit, reported with its reset time,
-    # exit 2 (inconclusive -- curator.md never blocks curation on it). Any
-    # other failure keeps the genuine-auth message.
-    local auth_out rl_reset
-    if ! auth_out=$($FORGE auth status 2>&1); then
-        rl_reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset | todate' 2>/dev/null || true)
-        if [[ -n "$rl_reset" ]] || is_rate_limit_error "$auth_out"; then
-            print_error "Forge API rate limit exhausted (REST core resets ${rl_reset:-within the hour}) -- not an auth failure. Result inconclusive; retry after the reset."
-            exit 2
-        fi
-        print_error "Not authenticated with forge. Run 'gh auth login' (GitHub) or set GITEA_TOKEN (Gitea)."
         exit 2
     fi
 

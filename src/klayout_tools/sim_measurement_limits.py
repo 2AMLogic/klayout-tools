@@ -13,6 +13,12 @@ simulated -- a bare traceback, no error envelope -- and Python compares a
 Both passed ``--dry-run`` as ``status: "valid"``. :func:`validate` refuses
 them at request validation, before any corner starts.
 
+The same held for a non-finite bound (issue #10355): the ``json`` loader
+accepts ``NaN``/``Infinity``/``-Infinity`` bare and they pass
+:func:`~klayout_tools._jsonnum.is_number`, but every comparison against
+``nan`` is false, so ``{"max": NaN}`` graded *every* value ``pass`` and the
+report echoed the bare tokens, which a strict parser rejects.
+
 Split out of ``sim_validate`` rather than added to it: that file sits at its
 per-file size ratchet ceiling (``scripts/README.md``).
 """
@@ -22,7 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import sim_supply_relative
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number, is_number
 from .sim_errors import SimError
 
 #: The ``limits`` bounds grading compares as numbers. Every other key of a
@@ -40,6 +46,9 @@ def validate(name: Any, spec: dict[str, Any]) -> None:
       ``{"frac_of", "fraction"}`` object (#3918), whose shape and rails
       ``sim_supply_relative.validate_limits`` check once the corners' supply
       maps are known. A SPICE suffix is not parsed.
+    - A numeric bound must also be finite
+      (:func:`~klayout_tools._jsonnum.is_finite_number`, #10355), which
+      refuses an integer too large for a ``float`` as well.
     - An unrecognised key is left alone: it stays the report's
       ``coverage.unrecognized_limit_keys`` disclosure, not a refusal.
     - ``exclusive_min``/``exclusive_max`` keep their boolean rule in
@@ -61,11 +70,17 @@ def validate(name: Any, spec: dict[str, Any]) -> None:
         if key not in limits:
             continue
         bound = limits[key]
-        if is_number(bound) or sim_supply_relative.is_supply_relative(bound):
+        if sim_supply_relative.is_supply_relative(bound):
             continue
-        raise SimError(
-            f"measurement '{name}': limits.{key} must be a number "
-            f'(got {bound!r}); a SPICE suffix such as "3u" is not parsed '
-            "(write 3e-6), and a supply-relative bound is a "
-            '{"frac_of", "fraction"} object'
-        )
+        if not is_number(bound):
+            raise SimError(
+                f"measurement '{name}': limits.{key} must be a number "
+                f'(got {bound!r}); a SPICE suffix such as "3u" is not parsed '
+                "(write 3e-6), and a supply-relative bound is a "
+                '{"frac_of", "fraction"} object'
+            )
+        if not is_finite_number(bound):
+            raise SimError(
+                f"measurement '{name}': limits.{key} must be a finite number "
+                f"(got {bound!r})"
+            )
