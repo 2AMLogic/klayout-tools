@@ -11281,9 +11281,13 @@ them with the job
   (including a library that `.lib`-references itself) terminate.
   For each process corner, ngspice reads every `.include` in a model library
   in textual order, including those above the first section and inside
-  unselected sections. Each included file adds its directory to that corner’s
-  search path as it is read. The engine then expands the nested `.lib` cards
-  of the selected section, including cards in files included by that section.
+  unselected sections. Inline includes use the path as written, even when two
+  paths open the same file. ngspice splits directory names such as `b b` into
+  separate search entries. A later inline include can still use the full
+  directory of its carrier or of the most recently completed include. Staging
+  reports the file and line if it cannot reproduce a directory's spelling.
+  The engine then expands the selected section's nested `.lib` cards, including
+  those in included files. A symlinked library uses its real file's directory.
   Staging follows this order and ships the remaining libraries afterward.
   Two corners can find different files at the same directive. They share one
   staged copy when the choice cannot change either circuit: the files have the
