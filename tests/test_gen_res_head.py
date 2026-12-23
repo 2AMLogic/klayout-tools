@@ -7,6 +7,8 @@ from ``test_gen.py`` (file-size ratchet); the sibling precision-resistor tests
 (``test_sky130_precision_res_*``) stay there.
 """
 
+from itertools import pairwise
+
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
@@ -172,3 +174,135 @@ def test_res_head_len_uses_generic_and_gf180mcu_clearances(tmp_path, both_pdk_ro
     assert sorted(p["x_um"] for p in gf_report["ports"]) == pytest.approx(
         [0.66 / 2, 2.0 + 2 * 0.66 - 0.66 / 2]
     )
+
+
+def _assert_mask_grid(gds, layer, *, merged_count=None):
+    """Check the raw vertices, including edges hidden inside merged masks."""
+    import klayout.db as kdb
+
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    drawn = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(*layer)))
+    drawn.merged_semantics = False
+    assert not drawn.is_empty()
+    assert layout.dbu == 0.001
+    assert drawn.grid_check(5, 5).is_empty(), layer
+    if merged_count is not None:
+        assert drawn.merged().count() == merged_count
+
+
+@pytest.mark.parametrize(
+    ("flavor", "spacing", "num", "rows", "length", "width"),
+    [
+        *((f, 0.405, 1, 1, 80, 1) for f in ("1k", "2k", "3k")),
+        *((f, 0.445, 4, 1, 80, 1) for f in ("1k", "2k", "3k")),
+        ("1k", 0.395, 16, 2, 80, 1),
+        ("1k", 0.805, 1, 1, 20, 1),
+        ("generic", 0.605, 4, 2, 20, 1),
+        # Odd grid-step dimensions expose a 5 nm gap in Pplus with nearest rounding.
+        ("generic", 0.605, 4, 1, 20.005, 1.005),
+    ],
+)
+def test_gf180_masks_on_grid_across_column_gap(
+    tmp_path, both_pdk_root, flavor, spacing, num, rows, length, width
+):
+    from klayout_tools.drc import run_drc
+
+    output = tmp_path / "res.gds"
+    generate(
+        {
+            "generator": "res_array",
+            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+            "params": {
+                "flavor": flavor,
+                "spacing_um": spacing,
+                "num": num,
+                "rows": rows,
+                "width_um": width,
+                "length_um": length,
+                "dummy": 0,
+            },
+            "options": {"output": str(output)},
+        }
+    )
+    columns = num // rows
+    # Each pair of facing high-sheet heads merges. Generic Pplus is continuous.
+    _assert_mask_grid(
+        output, (31, 0), merged_count=1 if flavor == "generic" else columns + 1
+    )
+    _assert_mask_grid(output, (49, 0))  # SAB over the body
+    if flavor != "generic":
+        _assert_mask_grid(output, (62, 0), merged_count=1)  # whole-unit Resistor
+    bars, dbu = _drawn_boxes_dbu(output, (30, 0))
+    first_row = sorted((b.left, b.right) for b in bars if b.bottom == 0)
+    assert len(first_row) == columns
+    for (_, right), (left, _) in pairwise(first_row):
+        assert left - right == round(spacing / dbu)
+    drc = run_drc(str(output), "gf180mcu")
+    assert drc["status"] == "clean", drc["rule_counts"]
+
+
+@pytest.mark.parametrize("width", [0.35, 0.355])
+def test_sky130_precision_masks_on_grid_at_odd_grid_spacing(tmp_path, pdk_root, width):
+    output, _ = _gen_sky130_res(
+        tmp_path,
+        pdk_root,
+        "high",
+        {"length_um": 5, "width_um": width, "spacing_um": 0.405, "num": 1},
+    )
+    for layer in ((86, 20), (94, 20), (95, 20)):
+        _assert_mask_grid(output, layer, merged_count=1)
+
+
+@pytest.mark.parametrize(
+    ("params", "whole_unit_mask", "head_stripes"),
+    [
+        # `snap: false` draws the 0.343um body verbatim: a 2.163um unit pitch.
+        ({"width_um": 4.0, "length_um": 0.343, "snap": False}, (31, 0), None),
+        # An off-grid spacing: a 22.1675um unit pitch.
+        (
+            {
+                "flavor": "1k",
+                "spacing_um": 0.4475,
+                "num": 6,
+                "rows": 2,
+                "dummy": 1,
+                "width_um": 1,
+                "length_um": 20,
+            },
+            (62, 0),
+            5,
+        ),
+    ],
+)
+def test_gf180_outer_mask_edges_on_grid_at_off_grid_pitch(
+    tmp_path, both_pdk_root, params, whole_unit_mask, head_stripes
+):
+    """The outward rounding is met where each unit is placed, so an off-grid
+    unit pitch cannot carry a rounded mask edge back off the grid."""
+    output = tmp_path / "res.gds"
+    report = generate(
+        {
+            "generator": "res_array",
+            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+            "params": params,
+            "options": {"output": str(output)},
+        }
+    )
+    _assert_mask_grid(output, whole_unit_mask, merged_count=1)
+    # That mask sets the x extent of `bbox_um`, which `layout_plan` places by.
+    for edge in ("x0", "x1"):
+        value = report["bbox_um"][edge]
+        assert round(value / 0.005) * 0.005 == pytest.approx(value, abs=1e-9)
+    if head_stripes is None:
+        return
+    import klayout.db as kdb
+
+    heads, _ = _drawn_boxes_dbu(output, (31, 0))
+    pads, _ = _drawn_boxes_dbu(output, (34, 0))
+    assert all(b.bottom % 5 == 0 and b.top % 5 == 0 for b in heads)
+    # Only the edge that ends at the resistive body follows the off-grid poly.
+    body_edges = {x for b in pads for x in (b.left, b.right)}
+    assert {x for b in heads for x in (b.left, b.right) if x % 5} <= body_edges
+    # Facing heads still merge: one implant stripe per column boundary.
+    assert kdb.Region(heads).merged().count() == head_stripes

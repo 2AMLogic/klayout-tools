@@ -893,7 +893,7 @@ def _extract_with_parasitics(
     _promote_orphan_named_nets(netlist)
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
-    _purge_preserving_named_nets(netlist)
+    _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
 
     has_devices = any(
         True for circuit in netlist.each_circuit() for _ in circuit.each_device()

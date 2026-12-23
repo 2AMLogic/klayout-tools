@@ -56,6 +56,17 @@ fi
 updates="$(grep -c ' update' "$FAKE_APT_LOG" || true)"
 installs="$(grep -c ' install ' "$FAKE_APT_LOG" || true)"
 
+# Does the mirror list name one of the space-separated hosts in
+# $FAKE_APT_STALLED_MIRRORS? The mirror-dependent modes below key on it.
+on_stalled_mirror() {
+    local host="${mirror#http://}" candidate
+    host="${host%%/*}"
+    for candidate in ${FAKE_APT_STALLED_MIRRORS:-azure.archive.ubuntu.com}; do
+        [[ "$host" != "$candidate" ]] || return 0
+    done
+    return 1
+}
+
 if [[ "${FAKE_APT_FIRST_UPDATE_LOCKED:-}" == 1 &&
       "$verb" == update && "$updates" -eq 1 ]]; then
     echo "E: Could not get lock /var/lib/apt/lists/lock" >&2
@@ -89,21 +100,26 @@ case "$FAKE_APT_MODE" in
         # per-command cap unless FAKE_APT_STALL_SECONDS says otherwise; a
         # stall shorter than the cap then ends the way a real failed fetch
         # does.
-        if [[ "$verb" == "install" ]]; then
-            host="${mirror#http://}"
-            host="${host%%/*}"
-            stalled=0
-            for candidate in ${FAKE_APT_STALLED_MIRRORS:-azure.archive.ubuntu.com}; do
-                [[ "$host" == "$candidate" ]] && stalled=1
-            done
-            if [[ "$stalled" == 1 ]]; then
-                echo "Get:3 ${mirror} noble/universe amd64 ngspice amd64" \
-                    "42+ds-3build1 [4,411 kB]"
-                sleep "${FAKE_APT_STALL_SECONDS:-60}"
-                echo "E: Failed to fetch ${mirror}pool/universe/n/ngspice/" \
-                    "ngspice_42+ds-3build1_amd64.deb  Connection timed out" >&2
-                exit 100
-            fi
+        if [[ "$verb" == "install" ]] && on_stalled_mirror; then
+            echo "Get:3 ${mirror} noble/universe amd64 ngspice amd64" \
+                "42+ds-3build1 [4,411 kB]"
+            sleep "${FAKE_APT_STALL_SECONDS:-60}"
+            echo "E: Failed to fetch ${mirror}pool/universe/n/ngspice/" \
+                "ngspice_42+ds-3build1_amd64.deb  Connection timed out" >&2
+            exit 100
+        fi
+        exit 0
+        ;;
+    slow_mirror_update)
+        # Issue #10491: the mirror answers its probe but serves its index so
+        # slowly that `update` is still downloading when the wrapper's cap
+        # ends it -- for as long as the mirror list names one of the hosts in
+        # $FAKE_APT_STALLED_MIRRORS. apt reports no error, as in the real
+        # run; an update that is not cut short (FAKE_APT_STALL_SECONDS below
+        # the cap) is merely slow and succeeds.
+        if [[ "$verb" == "update" ]] && on_stalled_mirror; then
+            echo "Get:5 ${mirror} noble-updates/main amd64 Packages [1,924 kB]"
+            sleep "${FAKE_APT_STALL_SECONDS:-60}"
         fi
         exit 0
         ;;

@@ -10734,6 +10734,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
+_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
 _DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields,)
 
@@ -10941,7 +10942,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     it exists to prevent.
     """
     emittable = _emittable_diagnostic_codes()
-
     # Sanity-check the derivation itself: the codes we know are synthesized
     # outside any pattern table must actually be found by it, or the scan has
     # silently stopped seeing anything and the assertion below is vacuous.
@@ -11460,7 +11460,7 @@ def test_run_corner_cwd_is_the_keep_artifacts_corner_dir(tmp_path, monkeypatch):
 def test_run_corner_cwd_is_a_scratch_dir_when_not_keeping_artifacts(
     tmp_path, monkeypatch
 ):
-    """`keep_artifacts=False` corners run from a `_tmp_work_dir()` scratch
+    """`keep_artifacts=False` corners run from a temporary scratch
     directory, not `artifacts_dir` -- the `cwd=` fix must anchor to *that*
     directory too, not just the `keep_artifacts=True` branch (see the
     issue's own implementation guidance)."""
