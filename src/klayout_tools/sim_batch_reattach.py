@@ -284,6 +284,10 @@ def _resume_or_submit_one_job(
     the selected receipt's job when ``--resume`` recorded one and submitting afresh
     otherwise (issue #5459).
 
+    ``submit`` replaces the fresh one-job submission when another dispatch
+    owns it: the shard path follows a receipt's job by these same rules, but
+    submits its shards itself (issue #10663).
+
     This gives the one-job path the policy :func:`_try_reattach_shard` already
     gives a fleet shard (issue #5371). The recorded job waited out the full
     ``batch.interrupted_grace_s`` in the prior run, so the re-attach uses the
@@ -297,10 +301,6 @@ def _resume_or_submit_one_job(
 
     A ``batch_poll_timeout`` result is returned as is: that job may still be
     running on the fleet, so resubmitting it would bill the same work twice.
-
-    ``submit`` replaces the fresh one-job submission when another dispatch
-    owns it: the shard path follows a receipt's job by these same rules, but
-    submits its shards itself (issue #10663).
     """
     from .sim_batch import _run_batch_job, new_job_id
 

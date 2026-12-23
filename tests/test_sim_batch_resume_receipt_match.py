@@ -97,6 +97,16 @@ def test_a_retained_shard_map_is_consulted_before_the_receipt(tmp_path, monkeypa
     assert reads == []
 
 
+@pytest.fixture
+def no_attach(monkeypatch):
+    """Fail on any attach: with no fleet behind it, one that was wrongly
+    tried would end in the same ``None`` as a receipt that is not followed."""
+    monkeypatch.setattr(
+        sb, "_run_batch_job", lambda **kwargs: pytest.fail("attached to the job")
+    )
+
+
+@pytest.mark.usefixtures("no_attach")
 def test_another_requests_receipt_is_not_followed(tmp_path):
     kwargs = _matching_receipt(tmp_path)
     receipt = tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME
@@ -107,6 +117,7 @@ def test_another_requests_receipt_is_not_followed(tmp_path):
     assert follow_receipt_job(**kwargs) is None
 
 
+@pytest.mark.usefixtures("no_attach")
 def test_a_receipt_without_a_units_digest_is_not_followed(tmp_path):
     """The shard path cannot tell a whole grid from an equal-sized slice, so
     a unit count alone does not identify the job (#7208)."""
