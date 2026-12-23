@@ -10,7 +10,8 @@ and verification -- lives in :mod:`.artifact_verify`, a stdlib-only module
 that also runs standalone so chip repos can vendor it (issue #5958). This
 module imports the shared broker machinery from there and adds everything
 ``put``/``get``/``delete`` need around it; the upload of one object to a
-presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`.
+presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`, and
+the write of the merged manifest is :mod:`.artifact_manifest_write`.
 ``klt artifact put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin
 adapter over them.
 
@@ -54,7 +55,6 @@ Manifest validation and verification live in :mod:`.artifact_verify`.
 from __future__ import annotations
 
 import hashlib
-import json
 import mimetypes
 import os
 import re
@@ -63,6 +63,7 @@ import tempfile
 from typing import IO, Any
 
 from . import build_identity
+from .artifact_manifest_write import write_manifest
 from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
@@ -241,40 +242,33 @@ def build_entry(
 # --------------------------------------------------------------------------
 
 
-def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
-    """Merge ``entries`` into the manifest at ``path`` (created if absent).
-    An entry with the same ``sha256`` and ``name`` as an existing one replaces
-    it in place; the file is rewritten atomically, through a temporary file
-    beside it. A write the OS refuses is ``write_failed``, ``path`` left as it
-    was, as a manifest that cannot be read is ``unreadable_input``."""
+def add_entries(
+    path: str, entries: list[dict[str, Any]], *, keep_existing: bool = False
+) -> dict[str, Any]:
+    """Merge ``entries`` into the manifest at ``path`` (created if absent,
+    rewritten atomically) and return them as written, plus counts: ``appended``,
+    or ``restamped`` when one replaces the entry of its ``sha256`` and ``name``
+    under another producer. ``keep_existing`` leaves such an entry as it is."""
     if os.path.exists(path):
         manifest = load_manifest(path)
     else:
         manifest = {"schema_version": MANIFEST_SCHEMA_VERSION, "entries": []}
     current: list[dict[str, Any]] = manifest["entries"]
-    for entry in entries:
-        identity = (entry["sha256"], entry.get("name"))
-        for index, existing in enumerate(current):
-            if (existing["sha256"], existing.get("name")) == identity:
-                current[index] = entry
-                break
-        else:
-            current.append(entry)
-    directory = os.path.dirname(os.path.abspath(path))
-    try:
-        fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                json.dump(manifest, handle, indent=2)
-                handle.write("\n")
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-    except OSError as exc:
-        raise ArtifactError(
-            f"cannot write manifest {path}: {exc.strerror}", "write_failed"
-        ) from None
+    where: dict[tuple[str, str | None], int] = {}
+    for index, existing in enumerate(current):
+        where.setdefault((existing["sha256"], existing.get("name")), index)
+    merged: dict[str, Any] = {"entries": [], "appended": 0, "restamped": 0}
+    for new in entries:
+        index = where.setdefault((new["sha256"], new.get("name")), len(current))
+        if index == len(current):
+            current.append(new)
+            merged["appended"] += 1
+        elif not keep_existing:
+            merged["restamped"] += current[index]["producer"] != new["producer"]
+            current[index] = new
+        merged["entries"].append(current[index])
+    write_manifest(path, manifest)
+    return merged
 
 
 def select_entry(

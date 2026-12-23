@@ -63,6 +63,7 @@ if [[ "${1:-}" == "guide" && "${2:-}" == "work-plan-splice" ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --docs-worktree) wt="$2"; shift 2 ;;
+      --if-changed) shift ;;
       *) echo "shim: unexpected argument: $1" >&2; exit 2 ;;
     esac
   done

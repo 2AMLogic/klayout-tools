@@ -206,6 +206,55 @@ all, but is indistinguishable from a real transistor gate by layer alone
 identification to `poly ∩ diff` instead, correctly excluding these —
 see "Gate area: `poly ∩ diff` vs. raw poly area" below.
 
+### `gate_count` counts extracted nets, so joining geometry changes it (issue #10423)
+
+`gate_count` is the number of `gates[]` entries, and each entry is one
+extracted net. It is not a count of placed transistors or of logical
+instances, so geometry that joins two gate nets lowers it while every placed
+gate stays where it was. Two copies of the public ASAP7 RVT inverter
+`INVxp33`, two rows apart, and then the same two placements with one `FILLER`
+in the row between them (gate role `7/0`, no `active_layer`, `--deck asap7`,
+klt 0.10.9 / KLayout 0.30.14):
+
+| Layout | `gate_count` | `erc.floating_gate` | `erc.unconnected_net` |
+| --- | ---: | ---: | ---: |
+| Two inverters | 6 | 4 | 1 |
+| Same two inverters plus one filler | 4 | 3 | 1 |
+
+Each inverter draws three separate gate stripes, so the first layout has six
+gate nets. The filler's own two stripes overlap the stripes above and below
+them, and two of the three columns become one net spanning all three rows:
+four nets. No transistor was added, moved or removed, and both runs exit `3`.
+`erc.floating_gate` is graded once per gate net, so its count moves with the
+population: one finding fewer is here one net fewer, not one gate repaired.
+The `erc.unconnected_net` finding is the unrouted fixture's and is the same
+in both.
+
+The join is in the drawn `7/0` shapes, which is all the spec declares. ASAP7
+separates the rows with a gate cut (`10/0`) that a spec cannot subtract (see
+"ASAP7: `erc.floating_gate` and `erc.unconnected_net` are not meaningful yet"
+below), so the count describes the declared gate layer as drawn.
+
+When comparing floating-gate counts across two layouts, compare them against
+each report's own `gate_count`, and read `gate_population` to confirm the two
+counts were taken the same way. It names the unit (`"extracted_net"`), the
+rule a net qualified under, and the layers that rule read:
+
+```json
+"gate_population": {
+  "unit": "extracted_net",
+  "membership": "positive_gate_layer_area",
+  "gate_layer": "7/0",
+  "active_layer": null
+}
+```
+
+Both layouts above report exactly this block; only `gate_count` differs.
+Supplying `stackup[0].active_layer` changes `membership` to
+`"positive_gate_active_overlap_area"` and names that layer, which narrows
+*which* nets qualify. It does not un-join a net: with `active_layer` set to
+ASAP7's `11/0`, the same two layouts report `2` and `1`.
+
 ## Spec file
 
 The spec file is a JSON object:
@@ -663,9 +712,11 @@ draws that the spec never declared" below.
     the well/tub diffusion layer; each of its physically distinct (merged)
     shapes is checked independently. `null` (issue #2255) declares that
     this block draws **no** well/tub layer for this tie at all — the
-    native-substrate case. Supply one region source: `well_boxes` to name
-    its coordinates, or `well_complement_of` to derive it from drawn layers. The key itself is always required: the absence of a
-    drawn well must be declared, never inferred from an omitted key. A
+    native-substrate case. Supply a region source: `well_boxes` to name
+    its coordinates, `well_complement_of` to derive it from drawn layers, or
+    both for the boxes minus those layers. The key itself is always required:
+    the absence of a drawn well must be declared, never inferred from an
+    omitted key. A
     non-`null` value that draws **no geometry at all** in the stream (a
     typo'd layer/datatype, a PDK whose tub layer number changed, a GDS
     written without the tub layer) is not an error — same convention as
@@ -681,19 +732,23 @@ draws that the spec never declared" below.
     the selected top cell's own bounding box, so a cell checked on its own
     can gain a substrate strip its parent does not have — see "A row
     boundary that clips the substrate complement" below. Valid **only**
-    with `well_layer: null` and mutually exclusive with `well_boxes` (either
-    combination, or a drawn `well_layer`, is a spec error naming both keys).
+    with `well_layer: null` (beside a drawn `well_layer` it is a spec error).
     Graded like `well_boxes`: listed in `erc_coverage.checked_by_well_assertion`,
-    and skipped as `degenerate_well_assertion` when the named layers draw
-    nothing (the "substrate" would be the whole die) or cover the whole die
-    (nothing left to check). It emits no `well_assertion_coverage` entry, as
-    the region cannot go stale. Additive: no `schema_version` bump.
+    and, when used without `well_boxes`, skipped as
+    `degenerate_well_assertion` when the named layers draw nothing (the
+    "substrate" would be the whole die) or cover the whole die (nothing left
+    to check). Used alone it emits no `well_assertion_coverage` entry, as the
+    region cannot go stale. Additive: no `schema_version` bump.
+    With `well_boxes` too (issue #10379), the region is the union of the
+    boxes **minus** the union of these layers — see "Asserted boxes minus
+    drawn layers" below.
   - `well_boxes` (optional array of `[left, bottom, right, top]` micrometre
     boxes, default `[]`, issue #2255) — a caller **assertion** of the
     substrate region this tie covers, for a block that draws no well/tub
-    layer to name. A null `well_layer` accepts either nonempty `well_boxes` or
-    `well_complement_of`. An entry with both region sources, neither source,
-    or asserted substrate geometry alongside a drawn `well_layer` is invalid.
+    layer to name. A null `well_layer` accepts nonempty `well_boxes`,
+    `well_complement_of`, or both (the boxes minus those layers). An entry
+    with neither source, or either source alongside a drawn `well_layer`, is
+    invalid.
     Use `tap_boxes` to narrow a drawn well’s taps and `well_requires_boxes` /
     `well_excludes_boxes` to select its shapes. A substrate assertion has its own
     coverage classification (`erc_coverage.checked_by_well_assertion`,
@@ -1355,10 +1410,11 @@ conductors, so `erc.missing_tie` will report the well as tied whenever any
 of them happens to reach the declared supply.
 
 For a native substrate without a drawn tub, set `well_layer: null` and
-supply one region source. `well_complement_of` computes the top-cell extent
+supply a region source. `well_complement_of` computes the top-cell extent
 minus the union of the specified drawn layers (issue #3750). `well_boxes`
-asserts a caller-supplied region (issue #2255). See “A block with no drawn
-well at all” for the coverage and skipped-work rules for both sources.
+asserts a caller-supplied region (issue #2255). Supplying both subtracts the
+layers from the boxes (issue #10379). See “A block with no drawn well at all”
+for the coverage and skipped-work rules.
 
 One drawn well layer holding two differently-biased well **classes** — a
 device-body well beside a vertical bipolar's base tub, ordinary on any PDK
@@ -1844,10 +1900,11 @@ layers with `well_complement_of` in place of the coordinate list.
 `tap_boxes` narrows a drawn tap layer. In the example, `well_boxes`
 provides the well-side coordinates. The stream supplies the tap geometry.
 
-- **Choose one substrate source.** With `well_layer: null`, supply nonempty
-  `well_boxes` or `well_complement_of`. A tie with both sources or neither
-  source is a spec error. To disclose an undeclared tie, omit its entry
-  and record the reason in `ties_disclosure`.
+- **Name a substrate source.** With `well_layer: null`, supply nonempty
+  `well_boxes`, `well_complement_of`, or both (see "Asserted boxes minus
+  drawn layers" below). A tie with neither source is a spec error. To
+  disclose an undeclared tie, omit its entry and record the reason in
+  `ties_disclosure`.
 - **It has its own coverage bucket**, `erc_coverage.checked_by_well_assertion`
   — a list of the same `erc.missing_tie` work identities that also appear in
   `checked`, parallel to but separate from `tap_boxes`' own
@@ -1906,6 +1963,52 @@ missing-tie verdict. The citation's
 asserted well, so the weaker provenance is stated in the verdict of record
 rather than reachable only by re-opening the ERC envelope — see
 [`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 11.
+
+#### Asserted boxes minus drawn layers (`well_boxes` + `well_complement_of`, issue #10379)
+
+Use both when each of several regions must hold its own substrate tap outside
+every well. `well_boxes` alone never looks at the well layers: an n-well that
+later grows over a tap inside a box leaves the tie clean.
+`well_complement_of` alone follows the wells but cannot be partitioned. Give
+both, and list no precomputed `boxes - well` rectangles:
+
+```json
+{
+  "ties": [
+    {
+      "name": "substrate_tie",
+      "well_layer": null,
+      "well_boxes": [
+        [-10.7, -74.5, 191.3, -60.0],
+        [-10.7, -45.0, 191.3, -31.7]
+      ],
+      "well_complement_of": ["31/0"],
+      "tap_layer": "22/0",
+      "tap_requires": ["32/0"],
+      "connect_to": "metal1",
+      "net": "vss"
+    }
+  ]
+}
+```
+
+- **The graded region** is the union of the boxes minus the union of the named
+  layers, read from the stream on every run. `well_complement_of` takes the
+  same string or array form as when used alone.
+- **Each merged polygon needs its own tap.** A well that cuts a box in two
+  leaves two polygons, and a connected tap in one does not clear the other. A
+  tap inside a subtracted layer counts for neither.
+- **The boxes are not clipped to the top cell.** A part of a box outside the
+  cell's extent is graded too, so a well that separates it from the rest
+  reports it as untapped.
+- **Skipped as `degenerate_well_assertion`** when the layers consume the whole
+  assertion. When they cut nothing out of the boxes (including a layer that
+  draws nothing), the boxes are held to the `well_boxes` test above: skipped
+  if they cover the top-cell extent to within 1%.
+- **Coverage** lists the tie in `checked_by_well_assertion`, and emits a
+  `well_assertion_coverage` entry because the boxes can still go stale. The
+  named layers are left out of its drawn tap area, and
+  `extent_uncovered_fraction` is measured outside the graded region.
 
 #### A substrate assertion beside a drawn well (issue #9344)
 
@@ -2303,10 +2406,11 @@ owns. The coverage list records these cases.
 | `well_layer` + `well_requires_boxes`/`well_excludes_boxes` | Yes | the well is drawn and measured; the partition is the caller's |
 | `well_layer: null` + `well_boxes` | Yes | the caller supplies the substrate coordinates |
 | `well_layer: null` + `well_complement_of` | Yes | the caller names the layers to subtract from the drawn extent |
+| `well_layer: null` + both | Yes | the caller supplies the coordinates and names the layers to subtract from them |
 
 The spec records which source the caller selected. Literal `well_boxes` also
 produce a `well_assertion_coverage` entry that compares their area to the layout
-extent. A substrate complement has no such entry.
+extent. A substrate complement without boxes has no such entry.
 
 **The falsifiability test is unchanged and shared**, reusing
 `degenerate_well_selection` rather than adding a token: a declared box selection
@@ -3839,6 +3943,12 @@ the shared envelope (`schema_version`, error shape, exit codes).
   "pdk": "sky130",
   "gate_role": "poly",
   "gate_count": 1,
+  "gate_population": {
+    "unit": "extracted_net",
+    "membership": "positive_gate_layer_area",
+    "gate_layer": "66/20",
+    "active_layer": null
+  },
   "gates": [
     {
       "gate_id": "gate0",
@@ -4023,7 +4133,12 @@ forward regardless (a `diode_insertion` remedy):
 | `findings_only`  | boolean         | (issue #2219) Whether `--findings-only` was passed — i.e. whether the per-gate antenna accumulation was skipped. `false` for every ordinary run. When `true`, `levels[].step_area_um2`/`cumulative_area_um2`/`antenna_ratio` are `null` and every level is in `coverage.skipped` for reason `findings_only` — see "Findings-only runs" above. |
 | `compact`        | object          | (issue #2965) Present **only** with `--findings-only --compact`: counts replacing the omitted per-gate rows — see "Compact findings-only reports" above. Absent otherwise. |
 | `gate_role`      | string          | The `stackup[0].name` value — the gate-role layer's own name.                                    |
-| `gate_count`     | integer         | The number of gates; `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
+| `gate_count`     | integer         | The number of gate **nets**: one per extracted net that qualifies under `gate_population`, not one per placed transistor, so geometry that joins two gate nets lowers it — two ASAP7 inverters report `6`, and `4` once a filler between them bridges their gate stripes (issue #10423, see "`gate_count` counts extracted nets, so joining geometry changes it" above). `0` on a passive-only cell (issue #2896). Equals `len(gates)` except under `--omit-antenna-tables`: there `gates` is `[]` on an ungraded run, and on a `--pdk` run (issue #10216) holds only the gates that did not pass, so `len(gates) <= gate_count`. |
+| `gate_population` | object         | (issue #10423) What `gate_count` counts and how a net qualified in this run. Always present, derived from the spec alone: it is not an input to any count, finding, roll-up or exit code. |
+| `gate_population.unit` | string     | Always `"extracted_net"`: one `gates[]` entry, and one unit of `gate_count`, is one net of the extracted connectivity graph. `erc.floating_gate` is graded once per such net. |
+| `gate_population.membership` | string | The rule that made a net a gate: `"positive_gate_layer_area"` — any positive area on `gate_layer` — when `stackup[0].active_layer` is omitted; `"positive_gate_active_overlap_area"` — a positive area of overlap between the net's `gate_layer` geometry and `active_layer` — when it is supplied (issue #1979). The area is measured on the gate role as the connectivity graph holds it, after any `devices[]` / `--deck` body carve-out on that role (`provenance.devices`). |
+| `gate_population.gate_layer` | string | `stackup[0].layer` as `"<layer>/<datatype>"`. |
+| `gate_population.active_layer` | string \| null | `stackup[0].active_layer` as `"<layer>/<datatype>"`; `null` when the spec omits it. |
 | `antenna_tables_omitted` | boolean | (issue #3011) Whether `--omit-antenna-tables` was passed: the all-ungraded `gates` is `[]` and the antenna `coverage` entries are collapsed; on a `--pdk` run (issue #10216) `gates` keeps the non-passing rows, `antenna_summary` is added and `coverage` is unchanged. `false` for every other run — see "Findings-only runs" and "Committing a graded report" above. |
 | `gates`          | array\<object\> | One entry per net with nonzero area on the gate-role layer — see below.                          |
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
@@ -4246,8 +4361,8 @@ any other checked, non-degenerate tie:
 - `checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) — the
   work identities whose **well side** depends on a region or bias-class
   selection declared by the caller. For `ties[].well_layer: null`, the caller
-  either supplies coordinates in `ties[].well_boxes` or names the drawn layers
-  in `ties[].well_complement_of`. For a drawn well, the caller can select the
+  supplies coordinates in `ties[].well_boxes`, names the drawn layers in
+  `ties[].well_complement_of`, or both. For a drawn well, the caller can select the
   bias class with `ties[].well_requires_boxes` or `ties[].well_excludes_boxes`.
   The spec identifies which form was used. A tie can also appear in
   `checked_by_assertion` when its tap was caller-named.
@@ -4270,7 +4385,8 @@ any other checked, non-degenerate tie:
   `id` (the tie's `erc.missing_tie` work identity), `tap_layer`
   (`"<layer>/<datatype>"`), `drawn_tap_area_um2` (merged drawn area of that
   layer outside every drawn well a sibling `ties[]` entry names — the
-  substrate side, issue #9344 — before any `tap_requires`/`tap_boxes`
+  substrate side, issue #9344 — and outside this tie's own
+  `well_complement_of` layers, before any `tap_requires`/`tap_boxes`
   narrowing), `uncovered_tap_area_um2` (the part of it outside every asserted
   polygon), `uncovered_tap_fraction` (their ratio, `null` when no such tap
   geometry is drawn) and `extent_uncovered_fraction` (the share of the
@@ -4450,6 +4566,12 @@ reports that change even when the antenna verdicts agree.
 Earlier reports without `top` replay using automatic cell selection.
 A single-top stream can still match. Replaying an older report against a
 multi-top stream requires a new report that records the selected cell.
+
+A report written before `gate_population` existed (issue #10423) replays as
+before: the field is left out of its diff, so the fresh report carrying it
+is not drift. A report that does carry it is diffed on it. The reverse
+direction is the cross-build case above: a build that predates the field
+replaying a report that has it reads `gate_population` as drifted.
 
 **Exit codes:** `0` — `status: "match"`; `3` — `status: "drifted"`; `1` —
 failed to verify (missing/invalid report, or the rerun itself errored); `2` —

@@ -186,7 +186,8 @@ ${BOLD}EXIT CODES:${NC}
          files, or a broken managed symlink (missing, repointed, dangling)
     2    Invalid arguments
     3    Manifest not found (verify mode)
-    4    Environment error (not a git repo, no SHA command)
+    4    Environment error (not a git repo, no SHA command, or check-links
+         could not extract the link targets)
     5    Manifest schema outdated (verify mode) — run generate
     6    Dangling intra-repo link(s) found (check-links mode)
 
@@ -376,11 +377,12 @@ emit_sorted_unique_nul() {
         return 0
     fi
     if command -v python3 &>/dev/null; then
-        python3 -c '
+        printf '%s\0' "$@" | python3 -c '
 import sys
-for s in sorted(set(sys.argv[1:])):
-    sys.stdout.buffer.write(s.encode("utf-8", errors="surrogateescape") + b"\x00")
-' "$@"
+paths = sys.stdin.buffer.read().split(b"\0")[:-1]
+for path in sorted(set(paths)):
+    sys.stdout.buffer.write(path + b"\0")
+'
         return 0
     fi
     local nl=$'\n' esc=$'\x0b' item
@@ -584,57 +586,64 @@ collect_tracked_links_nul() {
 # only the intra-repo filesystem path.
 # ----------------------------------------------------------------------------
 
-# Print `file` with fenced code-block lines (the fence markers and everything
-# between them) removed. Same rule as scripts/check-dangling-links.sh's awk
-# pass — a line matching ^[[:space:]]*(```|~~~) toggles fence state — so the
-# source-tree and installed-tree link checkers agree (one mechanism per
-# behaviour). An unterminated fence at EOF treats the rest as fenced. A link
-# inside a fence is an illustrative example: the installer cannot know what a
-# consumer's fenced template illustrates, so it is not resolved (#14134).
-strip_fenced_lines() {
-    awk '
+# Emit the numeric file ID on its own line, then any unfenced lines that
+# contain the requested delimiter. A candidate always contains punctuation,
+# so it cannot be mistaken for an ID. Filenames never enter this stream.
+emit_link_candidates() {
+    local delimiter="$1" n=0 rel
+    shift
+    # Keep the 1-based ID with its relative path, even through NUL-delimited
+    # batches split by xargs to fit the host's argument limit.
+    for rel in "$@"; do
+        n=$((n + 1))
+        printf '%s/%s\0' "$n" "$rel"
+    done | xargs -0 -n 200 awk -v delimiter="$delimiter" '
+        BEGIN {
+            for (i = 1; i < ARGC; i++) {
+                slash = index(ARGV[i], "/")
+                file = "./" substr(ARGV[i], slash + 1)
+                file_numbers[file] = substr(ARGV[i], 1, slash - 1)
+                ARGV[i] = file
+            }
+        }
+        FNR == 1 { infence = 0; print file_numbers[FILENAME] }
         /^[[:space:]]*(```|~~~)/ { infence = 1 - infence; next }
-        !infence { print }
-    ' "$1" 2>/dev/null
+        !infence && index($0, delimiter) { print }
+    '
 }
 
-# Extract every link target referenced by `file`, one per output line.
-# Jq-free (grep/sed/awk only) — this check runs unconditionally at install
-# time, same dependency policy as cmd_generate. Fenced code blocks are skipped
-# for both extraction forms (see strip_fenced_lines).
-extract_link_targets() {
-    local file="$1"
-    {
-        # Markdown links: [text](target) — keep the ()-body only. A trailing
-        # ` "title"` (rare in this repo, but cheap to strip) is dropped too.
-        # `|| true` guards each block independently: under `set -e -o
-        # pipefail` (active script-wide), a file with zero matches for one
-        # extraction form makes that grep exit 1, and pipefail propagates
-        # that non-zero status to the pipeline — which would abort this
-        # function (and skip the *other* extraction block entirely) for any
-        # file that has, say, backtick-only refs but no markdown-style
-        # links. A file legitimately having zero targets of one form is not
-        # an error (#4147).
-        strip_fenced_lines "$file" \
-            | grep -oE '\]\([^)]+\)' \
-            | sed -E 's/^\]\(//; s/\)$//; s/ "[^"]*"$//' \
-            || true
-        # Backtick-only install-rooted paths, e.g. `.loom/docs/build-gate.md`
-        # or `.claude/roles/foo.md#anchor` — never wrapped in [...]().
-        # The path-segment character class deliberately excludes glob (`*`)
-        # and placeholder (`<name>`) characters, e.g. `.loom/roles/*.md` or
-        # `.loom/roles/<name>.md` in prose about the role-file convention —
-        # neither is a literal link target to resolve. Lines whose prose is
-        # instructing the READER to create the file (`Create \`....md\``) are
-        # tutorial placeholders, not packaging references, and are excluded
-        # (see e.g. `.loom-README.md`'s "Create `.loom/roles/my-role.md`:").
-        strip_fenced_lines "$file" \
-            | grep -viE '\bcreate\b' \
-            | grep -oE '`\.(loom|claude|codex|github)/[A-Za-z0-9_./-]+\.md(#[A-Za-z0-9_-]+)?`' \
-            | sed -E 's/^`//; s/`$//' \
-            || true
-    }
+# A document can have zero links of either form. Keep actual grep errors.
+grep_link_lines() {
+    local status=0
+    grep "$@" || status=$?
+    [[ $status -le 1 ]] || return "$status"
 }
+
+# Emit "<file number><TAB><target>". Keep grep's native range and word
+# semantics in the caller's locale for both forms, including backtick paths
+# such as `.loom/docs/café.md` in locales where é collates within [A-Za-z].
+emit_link_targets() (
+    cd -- "$1" || return 1
+    shift
+    # Keep file IDs through both matchers. A stable sort groups the results by
+    # file, preserving Markdown links before backtick paths and the original
+    # order within each form.
+    {
+        emit_link_candidates '](' "$@" |
+            grep_link_lines -aoE -e '^[0-9]+$' -e '\]\([^)]+\)' || return $?
+        emit_link_candidates '`.' "$@" |
+            grep_link_lines -aviw create |
+            grep_link_lines -aoE -e '^[0-9]+$' -e '`\.(loom|claude|codex|github)/[A-Za-z0-9_./-]+\.md(#[A-Za-z0-9_-]+)?`'
+    } | LC_ALL=C awk '
+        /^[0-9]+$/ { file_id = $0; next }
+        /^`/ { print file_id "\t" substr($0, 2, length($0) - 2); next }
+        {
+            target = substr($0, 3, length($0) - 3)
+            sub(/ "[^"]*"$/, "", target)
+            print file_id "\t" target
+        }
+    ' | LC_ALL=C sort -s -k1,1n
+)
 
 # Resolve a single `target` (as found in `source_rel`, a repo-root-relative
 # path) against `root`. Returns 0 if it resolves, 1 if it's dangling.
@@ -679,25 +688,55 @@ resolve_link_target() {
 }
 
 # Check every intra-repo link in every installed .md file. Prints a summary
-# (unless --quiet) and returns EXIT_OK or EXIT_DANGLING_LINKS.
+# (unless --quiet) and returns EXIT_OK, EXIT_DANGLING_LINKS, or
+# EXIT_ENV_ERROR when the link targets cannot be extracted (no link is
+# reported as dangling or resolved on a failed extraction).
 cmd_check_links() {
     local quiet="${1:-}"
     local root
     root=$(find_repo_root) || return $EXIT_ENV_ERROR
 
+    # The files to check, in collect order. An array rather than a stream so
+    # that each extracted link record can name its file by position
+    # (emit_link_targets).
     local dangling=()
     local checked=0
-    local rel target
+    local md_files=()
+    local rel
     while IFS= read -r -d '' rel; do
         [[ -z "$rel" ]] && continue
         [[ "$rel" == *.md ]] || continue
         [[ -f "$root/$rel" ]] || continue
         checked=$((checked + 1))
-        while IFS= read -r target; do
-            [[ -z "$target" ]] && continue
-            resolve_link_target "$root" "$rel" "$target" || dangling+=("$rel -> $target")
-        done < <(extract_link_targets "$root/$rel")
+        md_files+=("$rel")
     done < <(collect_tracked_files_nul "$root")
+
+    if [[ ${#md_files[@]} -gt 0 ]]; then
+        local records status=0
+        records=$(mktemp "${TMPDIR:-/tmp}/loom-check-links.XXXXXX") || {
+            echo "Error: cannot create a temporary file under ${TMPDIR:-/tmp} for the link check" >&2
+            return $EXIT_ENV_ERROR
+        }
+        emit_link_targets "$root" "${md_files[@]}" > "$records" || status=$?
+        if [[ "$status" -eq 0 ]]; then
+            # C locale for `read` (as in emit_sorted_unique_nul): in a
+            # multibyte locale a truncated character ending a line reads as
+            # incomplete, and the newline after it is swallowed into the record.
+            local LC_ALL=C
+            local line idx target
+            while IFS= read -r line; do
+                idx="${line%%$'\t'*}"
+                target="${line#*$'\t'}"
+                resolve_link_target "$root" "${md_files[idx-1]}" "$target" \
+                    || dangling+=("${md_files[idx-1]} -> $target")
+            done < "$records"
+        fi
+        rm -f -- "$records"
+        if [[ "$status" -ne 0 ]]; then
+            echo "Error: could not extract the intra-repo link targets (exit $status); no link was checked" >&2
+            return $EXIT_ENV_ERROR
+        fi
+    fi
 
     if [[ ${#dangling[@]} -eq 0 ]]; then
         if [[ "$quiet" != "--quiet" ]]; then

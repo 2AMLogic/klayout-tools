@@ -62,7 +62,15 @@ def add_artifact_parser(
         "--manifest",
         metavar="PATH",
         default=None,
-        help="merge the entries into this manifest JSON (created if absent)",
+        help="merge the entries into this manifest JSON (created if absent); "
+        "an entry with the sha256 and name of an existing one replaces it",
+    )
+    put_parser.add_argument(
+        "--keep-existing-producer",
+        action="store_true",
+        help="with --manifest: leave an entry that already has a file's sha256 "
+        "and name exactly as it is (producer included) instead of replacing "
+        "it, so a resumed run only appends",
     )
     put_parser.add_argument(
         "--kind", choices=list(artifact_objects.CLIENT_KINDS), default="evidence"

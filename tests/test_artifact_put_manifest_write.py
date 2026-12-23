@@ -159,6 +159,26 @@ def test_a_manifest_that_cannot_be_replaced_is_write_failed(
     _assert_write_failed(err, fmt, manifest)
 
 
+def test_an_os_error_without_an_errno_still_names_its_reason(
+    broker, report, tmp_path, capsys, monkeypatch
+):
+    """An ``OSError`` built from a bare message has no ``strerror``: the
+    diagnostic carries that message, not ``None``."""
+    manifest = _committed_manifest(tmp_path)
+
+    def replace(*args: Any, **kwargs: Any) -> None:
+        raise OSError("volume went away")
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    code, out, err = _put(report, manifest, capsys, "text")
+
+    assert code == 1 and out == ""
+    assert err == (
+        f"klt artifact put: cannot write manifest {manifest}: volume went away\n"
+    )
+
+
 def test_the_files_are_stored_before_the_manifest_write_is_attempted(
     broker, report, tmp_path, capsys
 ):
