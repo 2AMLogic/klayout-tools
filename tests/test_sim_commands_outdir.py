@@ -5,10 +5,15 @@ file, or with a unit's path taken by something that is not a directory --
 escaped ``klt sim`` as a ``PermissionError``/``FileExistsError`` traceback.
 Every creation site is a ``SimError`` naming the path instead, raised before
 any step runs: the top-level ``--outdir`` and each unit directory, serially
-and across the unit pool, on batch at the failed-unit report and at the
-collected-tree install, and an input's parent directory inside a unit. A unit
-directory is still never reused: what a failed cleanup leaves behind is
+and across the unit pool, and an input's parent directory inside a unit. A
+unit directory is still never reused: what a failed cleanup leaves behind is
 refused, not run in.
+
+On ``batch`` those refusals used to come after the fleet job had run, at the
+failed-unit report or the collected-tree install, and took the job's paid-for
+outputs with them (issue #10311). An existing ``--outdir`` the user cannot
+write into, and a unit path taken by a file or symbolic link, are now refused
+before anything is uploaded (``tests/test_sim_commands_outdir_batch.py``).
 
 Hermetic like ``tests/test_sim_commands.py``: local units run a real ``sh``
 and the Spot transport is that suite's fake command runner. Every probe
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shlex
 import shutil
 from collections.abc import Iterator
@@ -27,10 +33,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError, run_sim
-from test_sim_commands import SCRIPT, _approvals, _request, _unit_outputs, _write
+from test_sim_commands import SCRIPT, _approvals, _request, _write
 from test_sim_commands import fake as fake
 from test_sim_commands import no_local_run as no_local_run
 
@@ -108,16 +113,26 @@ def blocked_unit_path(tmp_path: Path, kind: str) -> tuple[Path, Path]:
     if kind == "regular-file":
         blocked.write_text("in the way\n", encoding="utf-8")
     else:
-        blocked.symlink_to(tmp_path / "absent")
+        target = tmp_path / "target"
+        if kind == "symlink-to-directory":
+            target.mkdir()
+            (target / "kept.txt").write_text("kept\n", encoding="utf-8")
+        blocked.symlink_to(target)
     return outdir, blocked
 
 
 def assert_left_alone(blocked: Path, kind: str) -> None:
+    """What took the path is still there as it was: the refusal removed
+    nothing, not even through a symbolic link."""
     if kind == "regular-file":
         assert blocked.read_text(encoding="utf-8") == "in the way\n"
-    else:
+    elif kind == "dangling-symlink":
         assert blocked.is_symlink()
         assert not blocked.exists()
+    else:
+        assert blocked.is_symlink()
+        target = Path(os.readlink(blocked))
+        assert [path.name for path in target.iterdir()] == ["kept.txt"]
 
 
 class TestOutdirCannotBeCreated:
@@ -171,7 +186,9 @@ class TestOutdirCannotBeCreated:
         assert blocked.read_text(encoding="utf-8") == "not a directory\n"
         assert fake.calls == []
 
-    @pytest.mark.parametrize("kind", ["regular-file", "dangling-symlink"])
+    @pytest.mark.parametrize(
+        "kind", ["regular-file", "dangling-symlink", "symlink-to-directory"]
+    )
     def test_unit_path_taken_by_a_non_directory_is_refused(self, tmp_path, kind):
         """A writable ``--outdir`` whose unit's path cannot become a
         directory: the run stops there, and what took the path is left as
@@ -192,63 +209,18 @@ class TestOutdirCannotBeCreated:
         assert [path.name for path in outdir.iterdir()] == ["u1"]
         assert_left_alone(blocked, kind)
 
-    @pytest.mark.parametrize("stage", ["failed-job", "collected-tree"])
-    def test_batch_report_or_install_on_a_unit_path_taken_by_a_file(
-        self, tmp_path, fake, no_local_run, stage
-    ):
-        """Both batch paths that create a unit directory on this host: the
-        failed-unit report after a failed job, and the install of a collected
-        tree. The job was submitted; what took the path stays."""
-        outdir, blocked = blocked_unit_path(tmp_path, "regular-file")
-        if stage == "failed-job":
-            fake.failures["job.json"] = fake_completed(
-                returncode=1, stderr="AccessDenied"
-            )
-        else:
-            fake.outputs = _unit_outputs()
-        request, approvals, sentinel = probe_request(tmp_path)
 
-        with pytest.raises(SimError) as caught:
-            run_sim(
-                request,
-                backend="batch",
-                command_approvals=approvals,
-                artifacts_dir=str(outdir),
-            )
-
-        assert_refused_before_any_step(caught, blocked, sentinel)
-        assert len(fake.submissions()) == 1
-        assert_left_alone(blocked, "regular-file")
-
-    def test_batch_install_into_an_unwritable_outdir(
-        self, tmp_path, fake, no_local_run, readonly_outdir
-    ):
-        """The job succeeds; the collected tree cannot be installed."""
-        fake.outputs = _unit_outputs()
-        request, approvals, sentinel = probe_request(tmp_path)
-
-        with pytest.raises(SimError) as caught:
-            run_sim(
-                request,
-                backend="batch",
-                command_approvals=approvals,
-                artifacts_dir=str(readonly_outdir),
-            )
-
-        assert_refused_before_any_step(caught, readonly_outdir / "u1", sentinel)
-        assert isinstance(caught.value.__cause__, PermissionError)
-        assert len(fake.submissions()) == 1
-        assert list(readonly_outdir.iterdir()) == []
-
-
-def run_cli(request: str, approvals: str, outdir: str, fmt: str) -> int:
-    """``klt sim <request> --backend local --outdir <outdir> --format <fmt>``."""
+def run_cli(
+    request: str, approvals: str, outdir: str, fmt: str, *, backend: str = "local"
+) -> int:
+    """``klt sim <request> --backend <backend> --outdir <outdir> --format
+    <fmt>``."""
     return main(
         [
             "sim",
             request,
             "--backend",
-            "local",
+            backend,
             "--outdir",
             outdir,
             "--format",

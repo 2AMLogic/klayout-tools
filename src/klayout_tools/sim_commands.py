@@ -47,6 +47,7 @@ from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
 from ._jsonnum import is_number
+from .sim_case_names import claim_unit_id
 from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -293,7 +294,7 @@ def _plan_unit(
     where: str,
     request_dir: str,
     approvals: Sequence[CommandApproval],
-    seen_ids: set[str],
+    seen_ids: dict[str, tuple[str, str]],
     default_timeout: float,
 ) -> dict[str, Any]:
     """Validate one unit and check each of its steps against the approvals."""
@@ -306,9 +307,7 @@ def _plan_unit(
         or unit_id.startswith(".")
     ):
         raise _error(f"{where}.id must match [A-Za-z0-9._-]+ and not start with '.'")
-    if unit_id in seen_ids:
-        raise _error(f"{where}.id ({unit_id!r}) duplicates an earlier unit id")
-    seen_ids.add(unit_id)
+    claim_unit_id(seen_ids, unit_id, where)
     steps = _plan_steps(entry, where)
     inputs = _plan_inputs(entry, request_dir=request_dir, where=where)
     outputs = entry.get("outputs", [])
@@ -353,7 +352,7 @@ def plan_command_units(
     default_timeout = _timeout(
         options.get("timeout_s"), "request.options.timeout_s", DEFAULT_TIMEOUT_S
     )
-    seen_ids: set[str] = set()
+    seen_ids: dict[str, tuple[str, str]] = {}
     return [
         _plan_unit(
             entry,
@@ -494,7 +493,7 @@ def _failed_units_report(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        ensure_outdir(unit_dir)
+        ensure_fresh_dir(unit_dir)
         reports.append(
             _unit_report(
                 unit,
@@ -723,8 +722,8 @@ def _install_units(
 def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
-    """Submit one batch job. After packaging, failures become failed units."""
-    ensure_outdir(outdir)
+    """Refuse an unusable outdir, submit one batch job. Later failures are units."""
+    ensure_outdir(outdir, for_units=[unit["id"] for unit in units])
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s, for_launch=True

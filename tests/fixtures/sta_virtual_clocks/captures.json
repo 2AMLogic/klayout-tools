@@ -1,0 +1,191 @@
+{
+ "engine_version": "26Q3-1510-g6cb3f2b704",
+ "engine": "openroad",
+ "pdk": "sky130A sky130_fd_sc_hd tt_025C_1v80",
+ "netlists": {
+  "sync": "module top (clk, d, a, q, q2);\n  input clk, d, a;\n  output q, q2;\n  sky130_fd_sc_hd__dfxtp_1 sync0 (.CLK(clk), .D(d), .Q(s0));\n  sky130_fd_sc_hd__dfxtp_1 sync1 (.CLK(clk), .D(s0), .Q(q));\n  sky130_fd_sc_hd__dfxtp_1 ff_a (.CLK(clk), .D(a), .Q(q2));\nendmodule\n"
+ },
+ "clock": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0
+ },
+ "constraint_tcl": {
+  "async_virtual_launch": [
+   "create_clock -name clk -period 10.0 [get_ports clk]",
+   "create_clock -name ext -period 83.333",
+   "set_clock_groups -asynchronous -group [get_clocks {clk}] -group [get_clocks {ext}]",
+   "set klt_ports_by_name [dict create]",
+   "foreach klt_port [concat [all_inputs] [all_outputs]] {",
+   "    dict set klt_ports_by_name [get_full_name $klt_port] $klt_port",
+   "}",
+   "proc klt_port_problem {klt_name klt_allowed} {",
+   "    global klt_ports_by_name",
+   "    if {![dict exists $klt_ports_by_name $klt_name]} { return not_found }",
+   "    set klt_port [dict get $klt_ports_by_name $klt_name]",
+   "    set klt_dir [get_property $klt_port direction]",
+   "    if {[lsearch -exact $klt_allowed $klt_dir] < 0} {",
+   "        return \"direction_$klt_dir\"",
+   "    }",
+   "    return \"\"",
+   "}",
+   "set klt_port_errors {}",
+   "foreach {klt_side klt_name klt_allowed} [list input d {input inout bidirect} report d {input output inout bidirect}] {",
+   "    set klt_problem [klt_port_problem $klt_name $klt_allowed]",
+   "    if {$klt_problem ne \"\"} {",
+   "        lappend klt_port_errors [list $klt_side $klt_name $klt_problem]",
+   "    }",
+   "}",
+   "puts \"===KLT_STA_PORT_CHECK_BEGIN===\"",
+   "foreach klt_err $klt_port_errors {",
+   "    puts \"[lindex $klt_err 0]\\t[lindex $klt_err 1]\\t[lindex $klt_err 2]\"",
+   "}",
+   "puts \"===KLT_STA_PORT_CHECK_END===\"",
+   "if {[llength $klt_port_errors] > 0} {",
+   "    exit 3",
+   "}",
+   "set klt_clock_port [get_ports clk]",
+   "set klt_input_candidates [lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
+   "set klt_input_mapped [list d]",
+   "set klt_input_default_ports {}",
+   "foreach klt_port $klt_input_candidates {",
+   "    if {[lsearch -exact $klt_input_mapped [get_full_name $klt_port]] < 0} {",
+   "        lappend klt_input_default_ports $klt_port",
+   "    }",
+   "}",
+   "if {[llength $klt_input_default_ports] > 0} {",
+   "    set_input_delay 0.5 -clock clk $klt_input_default_ports",
+   "}",
+   "set_input_delay -min 0.5 -clock ext [dict get $klt_ports_by_name d]",
+   "set_input_delay -max 0.5 -clock ext [dict get $klt_ports_by_name d]",
+   "set klt_output_mapped [list ]",
+   "set klt_output_default_ports {}",
+   "foreach klt_port [all_outputs] {",
+   "    if {[lsearch -exact $klt_output_mapped [get_full_name $klt_port]] < 0} {",
+   "        lappend klt_output_default_ports $klt_port",
+   "    }",
+   "}",
+   "if {[llength $klt_output_default_ports] > 0} {",
+   "    set_output_delay 0.1 -clock clk $klt_output_default_ports",
+   "}",
+   "if {![catch {ord::openroad_version} klt_wire_build]} {puts \"KLT_WIRE_LOAD_SESSION $klt_wire_build\"}"
+  ],
+  "false_path_from_d": [
+   "create_clock -name clk -period 10.0 [get_ports clk]",
+   "set klt_ports_by_name [dict create]",
+   "foreach klt_port [concat [all_inputs] [all_outputs]] {",
+   "    dict set klt_ports_by_name [get_full_name $klt_port] $klt_port",
+   "}",
+   "proc klt_port_problem {klt_name klt_allowed} {",
+   "    global klt_ports_by_name",
+   "    if {![dict exists $klt_ports_by_name $klt_name]} { return not_found }",
+   "    set klt_port [dict get $klt_ports_by_name $klt_name]",
+   "    set klt_dir [get_property $klt_port direction]",
+   "    if {[lsearch -exact $klt_allowed $klt_dir] < 0} {",
+   "        return \"direction_$klt_dir\"",
+   "    }",
+   "    return \"\"",
+   "}",
+   "set klt_port_errors {}",
+   "foreach {klt_side klt_name klt_allowed} [list report d {input output inout bidirect} false_path d {input inout bidirect}] {",
+   "    set klt_problem [klt_port_problem $klt_name $klt_allowed]",
+   "    if {$klt_problem ne \"\"} {",
+   "        lappend klt_port_errors [list $klt_side $klt_name $klt_problem]",
+   "    }",
+   "}",
+   "puts \"===KLT_STA_PORT_CHECK_BEGIN===\"",
+   "foreach klt_err $klt_port_errors {",
+   "    puts \"[lindex $klt_err 0]\\t[lindex $klt_err 1]\\t[lindex $klt_err 2]\"",
+   "}",
+   "puts \"===KLT_STA_PORT_CHECK_END===\"",
+   "if {[llength $klt_port_errors] > 0} {",
+   "    exit 3",
+   "}",
+   "set klt_clock_port [get_ports clk]",
+   "set klt_non_clock_inputs [lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
+   "set_input_delay 0.5 -clock clk $klt_non_clock_inputs",
+   "set_output_delay 0.1 -clock clk [all_outputs]",
+   "set_false_path -from [get_ports d]",
+   "if {![catch {ord::openroad_version} klt_wire_build]} {puts \"KLT_WIRE_LOAD_SESSION $klt_wire_build\"}"
+  ]
+ },
+ "scenarios": {
+  "async_virtual_launch": {
+   "constraints": {
+    "virtual_clocks": [
+     {
+      "name": "ext",
+      "period_ns": 83.333
+     }
+    ],
+    "clock_groups": [
+     [
+      "clk"
+     ],
+     [
+      "ext"
+     ]
+    ],
+    "input_delay_ns": 0.5,
+    "output_delay_ns": 0.1,
+    "input_delays": {
+     "d": {
+      "clock": "ext",
+      "min_ns": 0.5,
+      "max_ns": 0.5
+     }
+    },
+    "report_ports": [
+     "d"
+    ]
+   },
+   "metrics": {
+    "timing__setup__ws": 9.39875,
+    "timing__hold__ws": 0.309586,
+    "timing__setup__tns": 0,
+    "timing__hold__tns": 0,
+    "timing__fmax__clock:clk": 1663200000.0,
+    "timing__fmax": 1663200000.0,
+    "power__internal__total": 1.28442e-05,
+    "power__switching__total": 2.72322e-08,
+    "power__leakage__total": 2.53159e-11,
+    "power__total": 1.28715e-05,
+    "clock__skew__setup": 0,
+    "flow__warnings__count": 1,
+    "flow__errors__count": 0,
+    "flow__warnings__count:ODB-0220": 1,
+    "flow__warnings__type_count": 1
+   },
+   "stdout": "OpenROAD 26Q3-1510-g6cb3f2b704 \nFeatures included (+) or not (-): +GPU +GUI +Python\nThis program is licensed under the BSD-3 license. See the LICENSE file for details.\nComponents of this program may be licensed under more restrictive licenses which must be honored.\n[INFO ODB-0227] LEF file: <sky130A>/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef, created 14 layers, 25 vias\n[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.\nThe NOWIREEXTENSIONATPIN statement will be ignored. See file <sky130A>/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef at line 2.\n\n[INFO ODB-0227] LEF file: <sky130A>/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef, created 437 library cells\n===KLT_STA_PORT_CHECK_BEGIN===\n===KLT_STA_PORT_CHECK_END===\nKLT_WIRE_LOAD_SESSION 26Q3-1510-g6cb3f2b704\n===KLT_STA_SETUP_VIOLATIONS_BEGIN===\nNo paths found.\n\n===KLT_STA_SETUP_VIOLATIONS_END===\n===KLT_STA_HOLD_VIOLATIONS_BEGIN===\nNo paths found.\n\n===KLT_STA_HOLD_VIOLATIONS_END===\n===KLT_STA_WORST_PATHS_BEGIN===\nPATH\tmax\tsetup\t9.39875111072297e-9\ta\tff_a/D\nPATH\tmin\thold\t3.095858847057542e-10\tsync0/Q\tsync1/D\n===KLT_STA_WORST_PATHS_END===\n===KLT_STA_PORT_PATHS_BEGIN===\nDIR\td\tinput\n===KLT_STA_PORT_PATHS_END===\n===KLT_STA_MAX_SLEW_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_SLEW_END===\n===KLT_STA_MAX_CAP_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_CAP_END===\n===KLT_STA_MIN_PULSE_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PULSE_END===\n===KLT_STA_MIN_PERIOD_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PERIOD_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t0\nCHECK\tunclocked_registers\t0\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===\n"
+  },
+  "false_path_from_d": {
+   "constraints": {
+    "input_delay_ns": 0.5,
+    "output_delay_ns": 0.1,
+    "false_path_from": [
+     "d"
+    ],
+    "report_ports": [
+     "d"
+    ]
+   },
+   "metrics": {
+    "timing__setup__ws": 9.39875,
+    "timing__hold__ws": 0.309586,
+    "timing__setup__tns": 0,
+    "timing__hold__tns": 0,
+    "timing__fmax__clock:clk": 1663200000.0,
+    "timing__fmax": 1663200000.0,
+    "power__internal__total": 1.28442e-05,
+    "power__switching__total": 2.72322e-08,
+    "power__leakage__total": 2.53159e-11,
+    "power__total": 1.28715e-05,
+    "clock__skew__setup": 0,
+    "flow__warnings__count": 1,
+    "flow__errors__count": 0,
+    "flow__warnings__count:ODB-0220": 1,
+    "flow__warnings__type_count": 1
+   },
+   "stdout": "OpenROAD 26Q3-1510-g6cb3f2b704 \nFeatures included (+) or not (-): +GPU +GUI +Python\nThis program is licensed under the BSD-3 license. See the LICENSE file for details.\nComponents of this program may be licensed under more restrictive licenses which must be honored.\n[INFO ODB-0227] LEF file: <sky130A>/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef, created 14 layers, 25 vias\n[WARNING ODB-0220] WARNING (LEFPARS-2008): NOWIREEXTENSIONATPIN statement is obsolete in version 5.6 or later.\nThe NOWIREEXTENSIONATPIN statement will be ignored. See file <sky130A>/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef at line 2.\n\n[INFO ODB-0227] LEF file: <sky130A>/libs.ref/sky130_fd_sc_hd/lef/sky130_fd_sc_hd.lef, created 437 library cells\n===KLT_STA_PORT_CHECK_BEGIN===\n===KLT_STA_PORT_CHECK_END===\nKLT_WIRE_LOAD_SESSION 26Q3-1510-g6cb3f2b704\n===KLT_STA_SETUP_VIOLATIONS_BEGIN===\nNo paths found.\n\n===KLT_STA_SETUP_VIOLATIONS_END===\n===KLT_STA_HOLD_VIOLATIONS_BEGIN===\nNo paths found.\n\n===KLT_STA_HOLD_VIOLATIONS_END===\n===KLT_STA_WORST_PATHS_BEGIN===\nPATH\tmax\tsetup\t9.39875111072297e-9\ta\tff_a/D\nPATH\tmin\thold\t3.095858847057542e-10\tsync0/Q\tsync1/D\n===KLT_STA_WORST_PATHS_END===\n===KLT_STA_PORT_PATHS_BEGIN===\nDIR\td\tinput\n===KLT_STA_PORT_PATHS_END===\n===KLT_STA_MAX_SLEW_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_SLEW_END===\n===KLT_STA_MAX_CAP_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_CAP_END===\n===KLT_STA_MIN_PULSE_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PULSE_END===\n===KLT_STA_MIN_PERIOD_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PERIOD_END===\n===KLT_STA_CONSTRAINT_COMPLETENESS_BEGIN===\nCHECK\tunconstrained_endpoints\t1\nITEM\tunconstrained_endpoints\tsync0/D\nCHECK\tunclocked_registers\t0\n===KLT_STA_CONSTRAINT_COMPLETENESS_END===\n"
+  }
+ }
+}

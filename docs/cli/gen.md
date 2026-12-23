@@ -1330,6 +1330,12 @@ reporting it as a spurious unmatched device under `klt lvs`.
 `flavor` selects which recognised poly-resistor *device class* the array
 draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
+In a straight array, masks that enclose the whole unit or its contacted heads
+extend at least halfway across the column gap. The generator rounds their
+outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+`0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
+and overlap by `0.005` µm. The poly bars keep the requested spacing.
+
 `"generic"` (the default) is each family's base, lowest-sheet-rho flavour —
 sky130's `res_generic_po` (~48 Ω/□, marker only) and gf180mcu's `ppolyf_u`
 (marker + `Pplus` + `SAB`). On sky130, `"high"` (`res_high_po`, ~320 Ω/□)
@@ -1485,8 +1491,9 @@ generator's end-contacted unit:
 unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
 unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
 the larger of the table value and half the gap, including at the array
-boundary and on a single unit. This lets neighbouring masks merge and clears
-the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+boundary and on a single unit, with the outer edges rounded outward to the
+mask grid. This lets neighbouring masks merge and clears the `0.4` µm
+spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
 Against the PDK's own deck (`klt drc
 --engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
 run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
@@ -3016,8 +3023,13 @@ before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
 sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
 and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
-sg13cmos5l declare no such rule on these vias. The winding is
+at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
+declare no such rule on these vias. gf180mcu's curated deck declares none
+either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
+side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
+landing -- the underpass's and the leads' far ends included -- gets at least
+0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
+(#10298). The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
 width differs from an axis leg's by at most one grid step. That is the
@@ -3030,7 +3042,8 @@ rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 deck only approximates apply to every winding, single-ended or symmetric. A
 via landing of 4 × 4 cuts or larger spaces its cuts 0.36 µm apart, the
 foundry's large-array rule `Vn.2b`; smaller landings keep the ordinary
-0.26 µm (`Vn.2a`). `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
+0.26 µm (`Vn.2a`). With the 0.04 µm side overlap, a 4 × 4 array starts at
+2.20 µm. `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
 so a clean run does not prove the wider one. The wider pitch holds fewer
 cuts in a narrow `width_um` -- at 1.9 µm the single-ended landing drops
 from 4 × 4 to 3 × 3 -- while the default 5 µm width still draws 8 × 8. On
@@ -3234,6 +3247,8 @@ array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
 The GF180MCU large-array cut spacing (`Vn.2b`) and the `MT.2a` top-metal
 spacing of the [single-ended section](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068)
 apply to the symmetric winding as they do to the single-ended one.
+Like the single-ended landing, all five give every cut side at least 0.04 µm
+under `Vn.3d`/`Vn.4c` (#10298), so a 4 × 4 array starts at 2.20 µm.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has

@@ -11,6 +11,9 @@ accepts, and :func:`deck_two_terminal_resistor_classes` which of those
 classes have no bulk terminal for a bare ``0`` to name (issue #9293). A model
 the deck does not cover is left untouched; the parse error then names the
 card the reader rejected (:mod:`~klayout_tools.lvs_reference_parse_hint`).
+A *valued* card written under one of the primitive models ``klt extract
+--pdk`` names (:func:`deck_resistor_model_classes`, issue #10380) is read
+back under its deck class instead, whatever spelling the other side uses.
 
 Split out of :mod:`~klayout_tools.netlist_normalize` (file-size ratchet, the
 same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
@@ -18,8 +21,11 @@ same discipline as :mod:`~klayout_tools.netlist_normalize_scan`).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from . import _spice_number as spice_number
 from .pdk_models import ModelBindingError, build_device_binding_map
+from .pdk_resistor_models import deck_primitive_resistor_models
 
 
 def is_spice_value_token(token: str) -> bool:
@@ -135,3 +141,39 @@ def deck_two_terminal_resistor_classes(deck: str | None) -> frozenset[str]:
         for name in (resistor.name, *(flavour.name for flavour in resistor.flavours))
         if name.lower() not in bound
     )
+
+
+def deck_resistor_model_classes(deck: str | None) -> dict[str, str]:
+    """``{UPPER-CASED ``.model`` name -> UPPER-CASED deck class}`` for the
+    ``R`` cards ``klt extract --pdk`` writes under a primitive model rather
+    than the class name (issue #10380: sky130's ``sky130_fd_pr__res_generic_mN``
+    for ``res_generic_mN``), so ``klt lvs`` reads one back as the class every
+    other spelling of the device names -- the bare ``R1 a b res_generic_m1``
+    card, and a ``subckt-call`` reference the plain-card rewrite already
+    converted to it. Without this a ``--pdk`` layout netlist would compare
+    as ``SKY130_FD_PR__RES_GENERIC_M1`` against its own schematic.
+
+    Both sides are upper-cased because ``kdb.NetlistSpiceReader`` hands the
+    delegate the model token already folded to upper case and then names the
+    device class with the string it is given, so the value must be spelled
+    the way that reader names the bare card (verified against the installed
+    ``klayout.db``). Empty without ``deck`` or for a deck with no curated
+    primitive model."""
+    if deck is None:
+        return {}
+    return {
+        model.upper(): device_class.upper()
+        for device_class, model in deck_primitive_resistor_models(deck).items()
+    }
+
+
+def r_card_model(
+    element_type: str, model: str, resistor_model_classes: Mapping[str, str] | None
+) -> str:
+    """The model token the recovery reader reads an ``R`` card under (issue
+    #10380): the deck class :func:`deck_resistor_model_classes` names for the
+    ``.model`` it was written with, else ``model`` as written. Any other
+    element type passes through unchanged."""
+    if element_type == "R" and resistor_model_classes:
+        return resistor_model_classes.get(model.upper(), model)
+    return model

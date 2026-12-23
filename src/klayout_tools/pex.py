@@ -1916,8 +1916,7 @@ def run_pex(
         layout_path, tops[0] if tops else None, digital_in_place
     )
 
-    # A declared run checks its switching cards before extraction. Other runs
-    # resolve their bench bodies after extraction, preserving error precedence.
+    # Declared runs check switching cards pre-extraction; others keep error precedence.
     prechecked_bodies = {}
     digital_in_place_cards = None
     if digital_in_place is not None:
@@ -1928,6 +1927,7 @@ def run_pex(
         digital_in_place_cards = _digital_in_place_sources(
             digital_in_place,
             [(path, prechecked_bodies[path][0]) for path in testbench_paths],
+            requests,  # issue #10301: each card against its request's stop time
         )
 
     # Issue #7818: the 27 extraction options every helper downstream of this
