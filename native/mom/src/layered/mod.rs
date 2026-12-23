@@ -317,6 +317,36 @@ impl LayeredMedium {
             .unwrap_or(self.layers.len() - 1)
     }
 
+    pub(crate) fn is_lossless(&self) -> bool {
+        self.layers.iter().all(|l| l.conductivity_s_per_m == 0.0)
+    }
+
+    pub(crate) fn uniform_open_permittivity(&self) -> Option<f64> {
+        let eps = self.layers[0].permittivity;
+        (self.ground_z_um.is_none()
+            && self.is_lossless()
+            && self.layers.iter().all(|l| l.permittivity == eps))
+        .then_some(eps)
+    }
+
+    /// High-wavenumber image coefficients and vertical distances for a
+    /// source and field at the same elevation. Zero-length images share
+    /// the panel's direct singularity at an interface.
+    pub(crate) fn self_images(&self, frequency: f64, z: f64) -> Vec<(Complex64, f64)> {
+        let layer = self.layer_of(z);
+        let terms = self.terms(
+            &self.complex_permittivities(frequency),
+            None,
+            layer,
+            z,
+            layer,
+            z,
+        );
+        (0..terms.len)
+            .map(|m| (terms.coef[m], terms.path_um[m]))
+            .collect()
+    }
+
     /// The real relative permittivity of the layer containing `z`.
     #[cfg(test)]
     pub(crate) fn permittivity_at(&self, z: f64) -> f64 {

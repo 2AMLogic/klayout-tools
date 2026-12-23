@@ -71,6 +71,8 @@
 //! a fill-in-based preconditioner (e.g. incomplete Cholesky on this fully
 //! dense matrix) would add.
 
+pub(crate) mod shunt;
+
 use nalgebra::{DMatrix, DVector};
 
 use crate::geometry::Panel;
@@ -165,13 +167,7 @@ fn norm3(v: &[f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
-/// [`panels_are_near_field_within`] at the production threshold
-/// `NEAR_FIELD_CIRCUMRADII_MULTIPLE`: true when the pair's circumspheres
-/// come within it of each other, i.e. when the centroid separation is no
-/// longer large compared to the panel sizes. The fill itself calls the
-/// parameterised form with its own cutoff, so only the tests want the
-/// shorthand (#10148).
-#[cfg(test)]
+/// The production near-field threshold shared by the homogeneous and layered fills.
 fn panels_are_near_field(a: &Panel, b: &Panel) -> bool {
     panels_are_near_field_within(a, b, NEAR_FIELD_CIRCUMRADII_MULTIPLE)
 }

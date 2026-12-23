@@ -37,9 +37,8 @@ pub const DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM: f64 = 50.0;
 
 #[derive(Debug, Deserialize)]
 pub struct MomRequest {
-    /// Relative permittivity of the uniform background dielectric. The MVP
-    /// solves in a single homogeneous medium (no per-layer dielectric
-    /// stack) -- see docs/cli/mom.md's "Scope and limitations".
+    /// Relative permittivity of the top half-space in a stack, or of the
+    /// uniform medium when no stack is supplied.
     pub background_permittivity: f64,
     /// Target panel edge length in micrometers used to discretise each
     /// conductor face. Smaller values give more panels (more accurate, more
@@ -76,6 +75,9 @@ pub struct MomRequest {
     /// of whether `compute_inductance` is also set.
     #[serde(default)]
     pub frequencies_hz: Vec<f64>,
+    /// With a dielectric stack, sweep only its quasi-static shunt on the panel mesh.
+    #[serde(default)]
+    pub shunt_only: bool,
     /// Target axial mesh segment edge length in micrometers used to
     /// discretise the shared current-flow axis for the full-wave solve.
     /// Smaller values give more segments (more accurate, more expensive);
@@ -95,15 +97,8 @@ pub struct MomRequest {
     /// `fullwave.rs`'s "Ports and de-embedding" module docs.
     #[serde(default)]
     pub ports: Vec<PortRequest>,
-    /// The stratified dielectric/substrate stack under and around the
-    /// conductors (#10058, phase 1): oxide over one or more finite-resistivity
-    /// silicon layers, optional ground plane. Omitted (the default) by every
-    /// pre-#10058 request, which keeps solving in the single homogeneous
-    /// `background_permittivity` medium. When present it is validated
-    /// (`layered::LayeredMedium::from_request`) and echoed by a warning: this
-    /// release's `capacitance_matrix_ff` still comes from the homogeneous
-    /// solve, because the substrate-aware capacitance path is #10059's. See
-    /// docs/cli/mom.md's "Dielectric and substrate layers".
+    /// Stratified medium for the quasi-static shunt. The full-wave model
+    /// uses the homogeneous background until the combined two-port solve.
     #[serde(default)]
     pub dielectric_stack: Option<DielectricStackRequest>,
 }
@@ -256,7 +251,10 @@ pub struct MomResponse {
     /// induced on conductor `j` when conductor `k` is held at 1V and every
     /// other conductor is grounded. Diagonal entries are positive; typical
     /// off-diagonal entries are negative (see docs/cli/mom.md).
+    /// For a lossy stack this is Re C* at the first requested frequency.
     pub capacitance_matrix_ff: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shunt_sweep: Option<Vec<ShuntPoint>>,
     /// Total panel count across every conductor (informational -- lets a
     /// caller sanity-check discretisation density without re-deriving it).
     pub panel_count: usize,
@@ -308,6 +306,16 @@ pub struct MomResponse {
     /// frequency). `Some` only when `full_wave_sweep` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_wave_segment_count: Option<usize>,
+}
+
+/// Layered Maxwell C* in fF and Y = j omega C* in siemens, in conductor order.
+#[derive(Debug, Serialize)]
+pub struct ShuntPoint {
+    pub frequency_hz: f64,
+    pub capacitance_matrix_real_ff: Vec<Vec<f64>>,
+    pub capacitance_matrix_imag_ff: Vec<Vec<f64>>,
+    pub admittance_matrix_real_s: Vec<Vec<f64>>,
+    pub admittance_matrix_imag_s: Vec<Vec<f64>>,
 }
 
 /// One frequency point of the full-wave sweep (`fullwave.rs`): the complex
