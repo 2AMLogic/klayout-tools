@@ -105,6 +105,7 @@ from .drc_layer_selection import (
     select_other_region,
     selection_empties_every_top_cell,
 )
+from .drc_plate_spacing import separate_peer_plates
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
@@ -1498,78 +1499,6 @@ def _record_violation(
     state.rule_counts[rule.id] = state.rule_counts.get(rule.id, 0) + 1
 
 
-def _separate_peer_plates(
-    rule: DrcRule, other_region: Any, base_region: Any, dbu_scale: float
-) -> tuple[Any, Any]:
-    """Split ``other_region`` for a ``derived_layer`` ``"separation"`` rule
-    whose ``other_layer`` is the same drawn layer ``derived_layer.intersect_with``
-    reads (issue #1033); returns ``(other_region, peer_edge_pairs)``."""
-    # A `derived_layer` "separation" rule whose `other_layer` is
-    # the *same* drawn layer `derived_layer.intersect_with` reads
-    # (issue #1033, e.g. gf180mcu's `mim.space.1`: `region` is the
-    # virtual bottom plate carved out of `Metal4`, `other_layer`
-    # is `Metal4` itself) needs `other_region` scoped to exclude
-    # the plate's own footprint -- otherwise `other_region`
-    # trivially contains every shape `region` was built from
-    # (they're the same drawn layer), which is not a meaningful
-    # "spacing to other metal" comparison.
-    #
-    # A plain `other_region - region` is not safe here: `region`
-    # is only the *clipped* fragment of an `other_layer` polygon
-    # that falls inside the oversized `base` window (see
-    # `DerivedLayer`'s docstring) -- any part of that same
-    # physical polygon *outside* the window would be left behind
-    # in `other_region`, touching `region` at the sizing cutoff
-    # with zero gap: a `separation_check` between them reports a
-    # synthetic violation at that seam, an artefact of one
-    # continuous shape being cut in two, not a real spacing gap.
-    #
-    # Instead, exclude the *whole* `other_region` polygon for any
-    # polygon that already overlaps the raw (unsized) `base`
-    # region anywhere. Every polygon that can contribute a
-    # fragment to `region` only does so because it already passed
-    # this same `.interacting(base_region)` pre-filter (see
-    # `region`'s own construction above), so this removes exactly
-    # the candidates `region` was built from, wholesale --
-    # leaving only genuinely distinct `other_layer` geometry (e.g.
-    # ordinary routing/PDN metal with no relationship to any MiM
-    # structure) as "other".
-    other_merged = other_region.merged()
-    peer_region = other_merged.interacting(base_region)
-    other_region = other_merged - peer_region
-
-    # That wholesale exclusion leaves one half of the official
-    # rule unmeasured: gf180mcu's `MIMTM.1` is spacing to the
-    # bottom plate metal "whether adjacent MiM or routing
-    # metal", and every *adjacent MiM* plate has just been
-    # excluded from `other_region` along with this rule's own
-    # plate (both overlap `base`). Measure that half here, as a
-    # peer-to-peer check among the excluded, plate-bearing
-    # polygons themselves, and report it under the same rule id.
-    #
-    # `isolated_check` (spacing between *different* polygons of
-    # one region), not `space_check` (which also measures
-    # intra-polygon notches): a single MiM's own bottom plate
-    # metal is one polygon after `.merged()`, and a legitimate
-    # slot in wide plate metal (a routine density/stress-relief
-    # feature, typically ~1um wide) is not "spacing to another
-    # bottom plate" -- `space_check` would flag it, a fresh
-    # false positive of exactly the kind this issue is about.
-    #
-    # Measured on the *whole* plate-bearing polygons rather than
-    # the sizing-clipped virtual plates, which is deliberate:
-    # clipped plates split a shared bottom plate carrying two
-    # top plates more than `2 * sized_by_um` apart into two
-    # region polygons with no real gap between them (the metal
-    # is continuous), which `isolated_check` would flag. The
-    # residual conservatism this trades for -- two plate-bearing
-    # polygons whose *facing* metal is routing tail rather than
-    # virtual plate on both sides -- is documented in the deck's
-    # own `mim.space.1` note.
-    peer_edge_pairs = peer_region.isolated_check(round(rule.threshold_dbu * dbu_scale))
-    return other_region, peer_edge_pairs
-
-
 def _cell_check_regions(
     rule: DrcRule,
     cell: Any,
@@ -1613,6 +1542,10 @@ def _cell_check_regions(
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
 
+    # Issue #5442: whole checked polygons interacting with a text-recognised
+    # device drop out here, as the PDK runset's own operand drops them.
+    region = text_exempt(rule, cell, region)
+
     # Supplementary edge pairs reported under the same rule id, alongside whatever
     # `_run_check` returns -- the same additive pattern `_run_check`'s own
     # `outside_region` escape term already uses (#318). Only ever set for the
@@ -1625,13 +1558,12 @@ def _cell_check_regions(
         and other_region is not None
         and rule.other_layer == rule.derived_layer.intersect_with
     ):
-        other_region, peer_edge_pairs = _separate_peer_plates(
-            rule, other_region, base_region, dbu_scale
+        assert base_region is not None
+        other_region, peer_edge_pairs = separate_peer_plates(
+            region, other_region, base_region, round(rule.threshold_dbu * dbu_scale)
         )
 
-    # Issue #5442: whole checked polygons interacting with a text-recognised
-    # device drop out here, as the PDK runset's own operand drops them.
-    return text_exempt(rule, cell, region), other_region, base_region, peer_edge_pairs
+    return region, other_region, base_region, peer_edge_pairs
 
 
 def _record_polygons(

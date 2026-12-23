@@ -230,6 +230,7 @@
         "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_plate_spacing",
         "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",

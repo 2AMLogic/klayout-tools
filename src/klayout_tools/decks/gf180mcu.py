@@ -386,59 +386,32 @@ are always the real, unmodified DRM values:
   connectivity information, only geometry, so it is approximated as a
   separation check against every ``comp`` shape on the layout, which may
   over-flag COMP that is legitimately part of the same BJT structure.
-- ``mim.space.1``: scoped to the real virtual bottom plate as of #1033 (see
-  the note immediately below), so it no longer over-flags ordinary
-  ``Metal4`` routing. One narrow approximation remains, in the "adjacent
-  MiM" half of ``MIMTM.1`` only: plate-to-plate spacing is measured between
-  the *whole* ``Metal4`` polygons that carry a virtual bottom plate, not
-  between the sized-``FuseTop`` plate outlines themselves, so two
-  neighbouring MiM capacitors whose plate metals face each other across
-  routing tails (metal that is part of neither virtual plate) closer than
-  1.2um are flagged even though the plates proper clear the rule. This is
-  deliberately the conservative direction, and is confined to ``Metal4``
-  that already touches a ``FuseTop`` shape -- measuring the clipped plate
-  outlines instead would falsely split one *shared* bottom plate carrying
-  two top plates more than 2 x 1.06um apart into two "plates" with a gap
-  between them, reporting a violation across continuous metal. Threshold
-  value unmodified.
+- ``mim.space.1`` measures three cases at the DRM's 1.2um threshold.
+  Separate routing metal is measured against the virtual bottom plate.
+  Adjacent MiM spacing uses ``isolated_check`` between whole plate-bearing
+  polygons, which keeps a shared plate intact but can flag close routing
+  tails even when the plates themselves clear 1.2um. Each plate-bearing
+  polygon is also measured against its own virtual plate (#10759), which
+  catches a lead returning beside its plate. This unshielded check uses
+  the whole polygon to avoid a synthetic seam at the sizing cutoff. It
+  drops zero-distance pairs at a continuous metal join, including the
+  angled joins reported by the PDK deck.
 
-``MIMTM.1`` (transcribed below as ``mim.space.1``) and ``MIMTM.2``
-("min. MiM bottom-plate overlap of ``Via4``", 0.4um, transcribed below as
-``mim.enclosing.via4.1``, issue #345) both scope to the MiM capacitor's
-"virtual bottom plate" (per the DRM's own note: ``FuseTop`` sized/oversized
-by 1.06um, intersected with ``Metal4``) rather than raw ``Metal4``, and are
-both rewritten to use :class:`~klayout_tools.decks.DerivedLayer`
-(``klayout_tools/decks/__init__.py``) to enforce that scope --
-``mim.enclosing.via4.1`` since #345, and ``mim.space.1`` since #1033 (it
-previously approximated ``MIMTM.1`` as a general ``Metal4``-to-``Metal4``
-``space`` check across the whole drawn layer -- flagging *any* two ordinary
-``Metal4`` shapes closer than 1.2um apart, PDN power-stripe or routing
-geometry included, regardless of whether the layout drew a MiM capacitor
-anywhere -- because ``DerivedLayer`` only derives a checked *region* and
-``space_check`` is a single-region primitive; #1033 closes this gap by
-rewriting the rule as a ``separation`` check between the derived virtual
-bottom plate and the rest of ``Metal4`` instead, see
-``mim.space.1``'s own rule comment below and ``drc.py``'s
-``run_drc()``/``other_region`` handling for the "other" side's own
-whole-polygon exclusion of any ``Metal4`` shape overlapping the raw,
-unsized ``FuseTop`` region).
+``MIMTM.1`` (``mim.space.1``) and ``MIMTM.2`` (minimum MiM bottom-plate
+overlap of ``Via4``, 0.4um, ``mim.enclosing.via4.1``) use a
+:class:`~klayout_tools.decks.DerivedLayer` for the virtual bottom plate.
+It clips the ``Metal4`` polygons touching unsized ``FuseTop`` to the
+``FuseTop`` outline enlarged by 1.06um. For ``MIMTM.1``, the main
+``separation`` check excludes those whole polygons from the other side
+(#1033). This scopes the check to MiM structures and leaves ordinary
+routing away from the virtual plate clear. The supplementary checks
+measure the excluded polygons as described above.
 
-``MIMTM.1``'s text covers spacing to the bottom plate metal "whether
-adjacent MiM **or** routing metal", and that whole-polygon exclusion drops
-the *adjacent MiM* half out of the ``separation`` check's "other" side (a
-neighbouring cap's plate metal overlaps ``FuseTop`` too, so it is excluded
-along with this rule's own plate). ``run_drc()`` therefore measures that
-half separately, as a peer-to-peer ``isolated_check`` among the excluded
-plate-bearing polygons, reported under the same ``mim.space.1`` rule id --
-``isolated_check`` (spacing between *different* polygons) rather than
-``space_check``, so a slot cut into one cap's own wide plate metal, a
-routine density/stress-relief feature and not "spacing to another bottom
-plate", is not reported. See ``tests/test_drc.py``'s
-``test_run_drc_gf180mcu_mim_space_adjacent_mim_violation`` (the covered
-half), ``..._slotted_bottom_plate_clean`` and
-``..._shared_plate_two_top_plates_clean`` (the two false positives that
-choice avoids), and the ``mim.space.1`` bullet above for the residual
-conservatism it accepts in exchange.
+A slot near the virtual plate can also create a spacing gap within one
+polygon. The PDK deck reports two ``MIMTM.1`` pairs for the #1033 slot
+fixture, between its walls and from the far wall to the sizing cutoff.
+``tests/test_drc_gf180mcu_mim_space.py`` covers these pairs and a slot
+clear of the virtual plate.
 
 An *unscoped* approximation of ``MIMTM.2`` (checking raw ``Metal4``
 enclosure of every ``Via4``) would have been actively wrong, not merely
@@ -454,9 +427,7 @@ the DRM's own 1.06um margin, so ordinary routing with no MiM cap anywhere
 nearby has an empty derived region and never trips this rule (see
 ``tests/test_drc.py``'s
 ``test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean`` negative
-control, and its ``mim.space.1`` sibling
-``test_run_drc_gf180mcu_mim_space_ordinary_routing_no_mim_devices_clean``,
-added by #1033).
+control, and the no-MiM case in ``tests/test_drc_gf180mcu_mim_space.py``).
 
 The DRM's "10.4 MIM Capacitor" section defines two mutually-exclusive
 process options (a PDK is wired for one or the other, never both): Option A
@@ -1262,15 +1233,9 @@ DECK: list[DrcRule] = [
         # to over-flag: a blanket "Metal4-to-Metal4 spacing" check trips on
         # any ordinary Metal4 routing/PDN geometry spaced tighter than 1.2um,
         # regardless of whether a MiM capacitor is anywhere on the layout.
-        # `run_drc()`'s dispatch (`drc.py`) additionally scopes the
-        # "separation" check's `other_layer` side to exclude Metal4 that is
-        # itself part of the same virtual-bottom-plate construction (issue
-        # #1033), so this rule reports zero violations for a design with no
-        # recognised MiM structures -- and measures the rule's "whether
-        # adjacent MiM" half, which that exclusion would otherwise drop, as a
-        # peer-to-peer `isolated_check` among those excluded plate-bearing
-        # polygons, reported under this same rule id. Threshold value
-        # unmodified.
+        # The dispatch excludes whole plate-bearing polygons from the other
+        # side (#1033). It measures them separately against one another and
+        # checks each against its own virtual bottom plate (#10759).
         scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.1"),
     ),

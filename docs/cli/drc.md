@@ -2369,13 +2369,30 @@ excluded plate-bearing polygons, and reports its edge pairs under the same
 rule id — the same additive "supplementary result under one rule id"
 pattern `_run_check`'s `outside_region` escape term already uses (#318).
 `isolated_check` measures spacing between *different* polygons only, unlike
-`space_check`, which also measures intra-polygon notches: one capacitor's
-own slotted wide plate metal is a single merged polygon, and its slot is
-not "spacing to another bottom plate". The peer check runs on the whole
-plate-bearing polygons rather than the sizing-clipped plates, so a shared
-bottom plate carrying two top plates further apart than `2 * sized_by_um`
-is still one polygon with no gap to measure; the residual conservatism that
-trades for is documented in `gf180mcu.py`'s `mim.space.1` note.
+`space_check`, which also measures intra-polygon notches: a slot cut in one
+capacitor's own wide plate metal never splits it into two "plates". The peer
+check runs on the whole plate-bearing polygons rather than the sizing-clipped
+plates, so a shared bottom plate carrying two top plates further apart than
+`2 * sized_by_um` is still one polygon with no gap to measure; the residual
+conservatism that trades for is documented in `gf180mcu.py`'s `mim.space.1`
+note.
+
+That exclusion also hid a plate's own lead (issue #10759): a `Metal4` lead
+that leaves the bottom plate and runs back beside it closer than 1.2 um is
+merged into the plate's polygon, so it was excluded along with the plate and
+never measured, where the PDK's own deck reports `MIMTM.1`. `run_drc()` now
+measures each plate-bearing polygon against the part of itself that is the
+virtual bottom plate — the PDK deck's own
+`topmin1_metal.separation(mimtm_virtual)` operands, one polygon at a time —
+and reports those edge pairs under the same rule id. The polygon is left
+uncut: cutting the virtual plate out would leave a cut edge touching it at
+the sizing cutoff with zero gap, the synthetic seam the whole-polygon
+exclusion exists to avoid. A lead that runs back beside its plate and a slot
+cut in that plate are the same shape, a notch in one polygon, so this also
+reports the far wall of a slot within 1.2 um of the virtual bottom plate, as
+the PDK deck does; #1033 had kept that clean. Zero-distance pairs are
+dropped: a lead meeting its own plate at an angle produces them in the PDK
+deck, and they are continuous metal touching itself, not a spacing gap.
 
 ### Voltage-domain rule pairs (`_LV`/`_MV`, issue #1110)
 
@@ -3906,19 +3923,24 @@ oversized `FuseTop` window).
 
 `MIMTM.1` covers spacing to the bottom plate metal "whether adjacent MiM
 **or** routing metal". The separation check above measures the routing-metal
-half; the adjacent-MiM half is measured alongside it as a peer-to-peer
-`isolated_check` among the plate-bearing `Metal4` polygons that the "other"
-side excludes, reported under the same `mim.space.1` rule id (see
-"Sized/derived-layer rules (`DerivedLayer`)" above). That peer check runs on
-whole plate-bearing polygons rather than the sizing-clipped plate outlines,
-which is the one approximation left in this rule: two neighbouring MiM caps
-whose plate metals face each other across routing tails closer than 1.2 um
-are flagged even when the plates proper clear the rule (the conservative
-direction, and confined to `Metal4` that already touches a `FuseTop`).
-Measuring clipped outlines instead would split a *shared* bottom plate
-carrying two top plates more than 2 x 1.06 um apart into two "plates" and
-report a violation across continuous metal — a false positive of exactly
-the kind #1033 removed.
+half against `Metal4` unrelated to any plate, and since issue #10759 a third
+measurement takes each plate-bearing polygon against its own virtual bottom
+plate, so a lead that leaves the plate and runs back beside it is reported,
+as the PDK deck reports it. The adjacent-MiM half is measured alongside them
+as a peer-to-peer `isolated_check` among the plate-bearing `Metal4` polygons
+that the "other" side excludes, reported under the same `mim.space.1` rule
+id (see "Sized/derived-layer rules (`DerivedLayer`)" above). That peer check
+runs on whole plate-bearing polygons rather than the sizing-clipped plate
+outlines, which is one of two approximations left in this rule: two
+neighbouring MiM caps whose plate metals face each other across routing
+tails closer than 1.2 um are flagged even when the plates proper clear the
+rule (the conservative direction, and confined to `Metal4` that already
+touches a `FuseTop`). Measuring clipped outlines instead would split a
+*shared* bottom plate carrying two top plates more than 2 x 1.06 um apart
+into two "plates" and report a violation across continuous metal — a false
+positive of exactly the kind #1033 removed. The other is at a lead's join: a
+lead meeting its own plate at an angle draws a zero-distance edge pair in
+the PDK deck, which is not reported here.
 
 Coverage does **not** yet include: `Pplus`/`Nplus` implant-specific rules
 (width/space/enclosure of the implant layers themselves), `LVPWELL` or
