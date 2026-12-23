@@ -486,3 +486,12 @@ def _port_check_error_message(rows: list[tuple[str, str, str]]) -> str:
         only_side, "per-port I/O delay constraint(s) rejected"
     )
     return f"{prefix}: " + "; ".join(details)
+
+
+#: Public spellings (issue #10678) of the port check, its stdout parser and
+#: its error, for ``klt place-and-route``, which verifies the same
+#: ``input_delays``/``output_delays`` maps in its own sessions. The private
+#: names stay for this verb's callers.
+port_check_lines = _port_check_lines
+parse_port_check_errors = _parse_port_check_errors
+port_check_error_message = _port_check_error_message
