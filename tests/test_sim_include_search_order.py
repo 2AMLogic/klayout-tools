@@ -85,6 +85,41 @@ def test_stager_ignores_a_directory_a_later_sibling_include_brings(tmp_path):
         _stage(netlist)
 
 
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("later_copy", [False, True])
+def test_stager_searches_the_directory_of_a_repeated_include(
+    tmp_path, backend, later_copy
+):
+    body = _write(
+        tmp_path,
+        "body.cir",
+        ".include a/common.cir\n.include b/common.cir\n.include c/bias.cir\n"
+        ".include params.cir\n"
+        "V1 d 0 1\nXR d 0 dut\n.subckt dut a b\nR1 a b {RVAL}\n.ends\n",
+    )
+    common = _write(tmp_path, "a/common.cir", "* common\n")
+    params = _write(tmp_path, "b/params.cir", ".param RVAL=1k\n")
+    (params.parent / "common.cir").symlink_to(common)
+    bias = _write(tmp_path, "c/bias.cir", "* bias\n")
+    if later_copy:
+        _write(tmp_path, "c/params.cir", ".param RVAL=2k\n")
+
+    job = st.stage_sim_job(
+        {},
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+
+    assert [item.source_path for item in job.netlist.includes] == [
+        str(common),
+        str(bias),
+        str(params),
+    ]
+    assert job.netlist.netlist.content.count('.include "common.cir"') == 2
+
+
 def test_staged_closure_is_reported_breadth_first(tmp_path):
     """The walk is depth-first now; the reported order is what it was."""
     netlist = _write(

@@ -211,6 +211,9 @@ class _DirectiveRewriter:
                     "`$PDK_ROOT/...`)"
                 )
         self._require_decodable(item, index, decodable)
+        # ngspice searches the directory of each .include spelling, even when
+        # another spelling of the same file already has a staged name.
+        self.search.visit(resolved)
         name = self._read_include(
             item,
             resolved,
