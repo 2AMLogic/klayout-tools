@@ -1,1 +1,1 @@
-- `klt lvs` reports the offending SPICE device card when a comma separates parameters or an assignment follows a trailing `*` comment (#10554).
+- `klt lvs` reports the SPICE source, line and card for malformed device or subcircuit parameters, including assignments in trailing `*` or `$` comments. Separate assignments with spaces or tabs. A comma between assignments is rejected even with surrounding spaces, where it could previously be read as a device or cell name (#10554).

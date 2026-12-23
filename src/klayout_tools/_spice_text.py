@@ -123,17 +123,32 @@ def fold_spice_continuations(
     themselves; callers that want it kept as a literal line (``pex.py``,
     ``netlist_normalize.py``) use the return value as-is.
     """
-    folded: list[str] = []
-    for line in lines:
+    return [
+        card
+        for _, card in numbered_spice_cards(
+            lines, strip_continued_comment=strip_continued_comment
+        )
+    ]
+
+
+def numbered_spice_cards(
+    lines: Iterable[str], *, strip_continued_comment: bool = False
+) -> Iterator[tuple[int, str]]:
+    """Yield each folded card with its first physical line number (one-based)."""
+    start = 0
+    card = ""
+    for number, line in enumerate(lines, 1):
         stripped = line.lstrip()
-        if stripped.startswith("+") and folded:
-            previous = folded[-1]
+        if start and stripped.startswith("+"):
             if strip_continued_comment:
-                previous = strip_spice_inline_comment(previous)
-            folded[-1] = f"{previous} {stripped[1:].strip()}"
+                card = strip_spice_inline_comment(card)
+            card = f"{card} {stripped[1:].strip()}"
         else:
-            folded.append(line)
-    return folded
+            if start:
+                yield start, card
+            start, card = number, line
+    if start:
+        yield start, card
 
 
 def logical_lines(text: str) -> list[str]:

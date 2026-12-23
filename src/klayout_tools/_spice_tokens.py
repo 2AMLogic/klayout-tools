@@ -26,8 +26,8 @@ comments, ``+`` continuation folding) runs *before* this one;
 from __future__ import annotations
 
 
-def _lex(line: str, *, punctuation: str = "") -> list[str]:
-    """Split on whitespace, emitting selected punctuation outside groups as tokens."""
+def _lex(line: str) -> list[str]:
+    """Whitespace split keeping quoted/braced/parenthesised expressions whole."""
     tokens: list[str] = []
     current: list[str] = []
     quote = ""
@@ -41,38 +41,19 @@ def _lex(line: str, *, punctuation: str = "") -> list[str]:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
-        elif ch in "{()}":
-            depth = max(0, depth + (1 if ch in "{(" else -1))
-        elif depth == 0 and (ch.isspace() or ch in punctuation):
+        elif ch in "{(":
+            depth += 1
+        elif ch in "})":
+            depth = max(depth - 1, 0)
+        elif ch.isspace() and depth == 0:
             if current:
                 tokens.append("".join(current))
                 current = []
-            if ch in punctuation:
-                tokens.append(ch)
             continue
         current.append(ch)
     if current:
         tokens.append("".join(current))
     return tokens
-
-
-def reader_parameter_error(card: str) -> str | None:
-    """Identify parameter separators KLayout cannot consume on a device card."""
-    if "=" not in card or ("," not in card and "*" not in card):
-        return None
-    tokens = _lex(card, punctuation=",=;")
-    after_star = False
-    for index, token in enumerate(tokens):
-        if token in (";", "$"):
-            break
-        if token == "*":
-            after_star = True
-        elif token == "=":
-            if after_star:
-                return "move the trailing * comment to its own line"
-            if index >= 2 and tokens[index - 2] == ",":
-                return "separate device parameters with whitespace"
-    return None
 
 
 def split_spice_tokens(line: str) -> list[str]:

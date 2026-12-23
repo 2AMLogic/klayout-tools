@@ -9,25 +9,33 @@ import pytest
 
 from klayout_tools._c_stdout import read_netlist
 from klayout_tools.cli import main
+from klayout_tools.lvs_base import LvsError
+from klayout_tools.lvs_runset_findings import _declared_pins
 
 _CONTROL = "M1 A B A A nfet_01v8 L=0.15U W=1U"
 _REPORTED = [
     "M1 A B A A nfet_01v8 L=0.15U,W=1U",
     "R1 A B 0.72 mm L=6,W=1",
     "R1 A B 0.72 mm L=6 W=1 * L=9U",
+    _CONTROL + " $ L=2,W=3",
+    ".SUBCKT INV A B L=6,W=1",
 ]
 
 
 def _netlist(card):
+    if card.lower().startswith(".subckt"):
+        return f"* t\n{card}\n{_CONTROL}\n.ends\n.end\n"
     return f"* t\n.subckt INV A B\n{card}\n.ends\n.end\n"
 
 
-def _request(tmp_path, **cards):
+def _request(tmp_path, *, deck="sky130", **cards):
     request = {}
     for side in ("layout", "reference"):
         path = tmp_path / f"{side}.spice"
         path.write_text(_netlist(cards.get(side, _CONTROL)))
-        request[side] = {"netlist": str(path), "top": "INV", "deck": "sky130"}
+        request[side] = {"netlist": str(path), "top": "INV"}
+        if deck:
+            request[side]["deck"] = deck
     return json.dumps(request)
 
 
@@ -59,7 +67,7 @@ def test_guard_checks_continued_card_in_selected_library(tmp_path):
     path.write_text(".lib 'cells.lib' tt\n")
     (tmp_path / "cells.lib").write_text(".lib tt\nR1 A B 1k L=6,\n+ W = 1\n.endl\n")
     netlist = Mock()
-    with pytest.raises(ValueError, match="R1 A B 1k"):
+    with pytest.raises(ValueError, match=r"cells\.lib:2: .*R1 A B 1k"):
         read_netlist(netlist, str(path), object())
     netlist.read.assert_not_called()
 
@@ -72,7 +80,79 @@ def test_guard_leaves_other_punctuation_for_reader(tmp_path):
         ".lib inactive\n" + _REPORTED[0] + "\n.endl\n"
         "R1 a,b c 1k w={f(x,y) * z} l=1 ; parameters L=3,W=4\n"
         "X1 'net,a=1' cell X='a * b' Y=1\n"
+        "M2 A B A A nfet W = max(1U,2U)\tL = {x * (y == 1)}\n"
+        ".subckt cell a b W='x ; y' L = 1\n"
+        ".ends\n"
+        ".option other=6,W=1\n"
     )
     netlist, reader = Mock(), object()
     read_netlist(netlist, str(path), reader)
     netlist.read.assert_called_once_with(str(path), reader)
+
+
+def test_deckless_x_card_is_checked_before_advisory_parse(
+    tmp_path, monkeypatch, capsys
+):
+    card = "X1 A B cell L=6,W=1"
+    request = _request(tmp_path, deck=None, layout=card, reference=card)
+
+    def unexpected(*args):
+        pytest.fail("invalid X card reached a native parser")
+
+    monkeypatch.setattr(kdb.NetlistSpiceReaderDelegate, "parse_element", unexpected)
+    monkeypatch.setattr(kdb.Netlist, "read", unexpected)
+    assert main(["lvs", request, "--format", "json"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "could not parse layout netlist" in message
+    assert "layout.spice:3:" in message
+    assert card in message
+
+
+def test_declared_pins_checks_header_before_native_parse(tmp_path, monkeypatch):
+    path = tmp_path / "pins.spice"
+    path.write_text(".subckt INV A B L=6,W=1\n.ends\n")
+
+    def unexpected(*args):
+        pytest.fail("invalid header reached the native component parser")
+
+    monkeypatch.setattr(
+        kdb.NetlistSpiceReaderDelegate, "parse_element_components", unexpected
+    )
+    with pytest.raises(LvsError, match=r"pins\.spice:1: .*\.subckt INV"):
+        _declared_pins(str(path), "INV")
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        "L=6:W=1",
+        "L=6/W=1",
+        "L=6{W=1",
+        "L=6*W=1",
+        "L=6=W=1",
+        "L=6\u00a0W=1",
+        "L=6\u2003W=1",
+        "L=6\x00W=1",
+        "L= W=1",
+        "L=6 , W=1",
+        "L=",
+    ],
+)
+def test_guard_requires_separate_assignments(tmp_path, parameters):
+    path = tmp_path / "params.spice"
+    path.write_text(f"R1 A B 1k {parameters}\n")
+    netlist = Mock()
+    with pytest.raises(ValueError, match=r"params\.spice:1: .*R1 A B"):
+        read_netlist(netlist, str(path), object())
+    netlist.read.assert_not_called()
+
+
+def test_diagnostic_escapes_and_limits_card_excerpt(tmp_path):
+    path = tmp_path / "long.spice"
+    path.write_text("R1 A\x1b B 1k L=6,W=1 " + "x" * 4000)
+    with pytest.raises(ValueError) as error:
+        read_netlist(Mock(), str(path), object())
+    message = str(error.value)
+    assert r"\x1b" in message and "\x1b" not in message
+    assert message.endswith("...")
+    assert len(message) < len(str(path)) + 250
