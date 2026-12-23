@@ -1862,14 +1862,17 @@ gain the additive key `repeated_label_pin_families` (skipped families are
 listed under `skipped_repeated_label_pins` when anchoring ran). If the retry
 also mismatches, the first-pass result is reported unchanged.
 
-**Anonymous net names (issue #10604).** The same retry covers nets no label
-reached, which a netlist spells `$1`, `$2`, ... in extraction order: when such
-a name occurs on both sides, every anonymous net of every circuit is renamed
-too, and a match is disclosed as
+**Anonymous net names (issue #10604).** Nets no label reached are spelled `$1`,
+`$2`, ... in extraction order and cause the same false mismatch. When such a
+name occurs on both sides and the compares so far did not match, `klt lvs`
+runs one more compare with every anonymous net of every circuit renamed as
+well, and discloses a match as
 [`topology.anonymous_net_names_ignored`](#topologyanonymous_net_names_ignored-anonymous-net-numbers-did-not-decide-the-match).
-Both kinds of name share the one retry. A retry that renames anonymous nets
-has a time limit even when `options.compare_timeout_s` is not set (see that
-section). A retry that reaches no verdict is disclosed as
+The retry for repeated labels comes first and leaves anonymous names in place,
+because equal numbers are usually right and make a large compare much faster.
+The retry that renames anonymous nets has a time limit even when
+`options.compare_timeout_s` is not set (see that section). A retry that
+reaches no verdict is disclosed as
 [`compare.retry_inconclusive`](#compareretry_inconclusive-the-second-compare-reached-no-verdict).
 
 Every run that anchors at least one pin discloses it as a single
@@ -8043,9 +8046,11 @@ wrong. Two copies of a circuit with several identical, unlabelled units could
 therefore report `mismatch` only because their nets were numbered differently.
 When an anonymous name occurs on both sides of a mismatched compare, `klt lvs`
 compares once more with every anonymous net, in every circuit, renamed to a
-unique neutral name. Topology, real net names, hints and anchors still decide.
-If that compare also mismatches, the first result is reported unchanged, with
-no entry. If no anonymous name occurs on both sides, as with an ordinary
+unique neutral name. If there are [repeated pin
+labels](#top-level-pin-anchoring-issue-2692) too, their own retry runs first,
+and this one only if that did not match; it then renames both kinds of net.
+Topology, real net names, hints and anchors still decide. If that compare also
+mismatches, the first result is reported unchanged, with no entry. If no anonymous name occurs on both sides, as with an ordinary
 schematic reference, there is no second compare for them.
 
 **Time limit.** KLayout's comparer is slow on symmetric circuits that really
@@ -8070,11 +8075,8 @@ compare therefore has a limit:
   its details, as with `compare_timeout_s`, so it adds at most about twice the
   limit.
 
-A retry for repeated pin labels alone has no default limit. When the default
-anonymous-net limit cannot be enforced (for example, in a daemonic Python
-pool worker), repeated pin labels still get that retry with anonymous names
-left in place. A match then discloses only the repeated labels. If the nets
-still mismatch, the report says the anonymous-net retry could not run.
+The retry for repeated pin labels has no default limit.
+`options.compare_timeout_s` limits each retry separately.
 
 One entry per run: `severity` is always `"warning"`, `side` is always
 `"both"`, and `details` counts the anonymous nets on each side and the
@@ -8100,10 +8102,10 @@ report `mismatch` there; leave anchoring off for such a compare.
 
 #### `compare.retry_inconclusive`: the second compare reached no verdict
 
-Emitted with `status: "mismatch"` when `klt lvs` ran a second compare, for
-repeated pin labels or for anonymous net names, and it neither matched nor
-mismatched (issue #10604, `"engine": "klayout"` only). All other findings are
-the first compare's. **The mismatch may come from the numbering of those nets
+Emitted with `status: "mismatch"` when `klt lvs` compared again, for repeated
+pin labels or for anonymous net names, and that compare neither matched nor
+mismatched (issue #10604, `"engine": "klayout"` only). There is one entry even
+if both retries ended that way. All other findings are the first compare's. **The mismatch may come from the numbering of those nets
 alone**, so do not read it as a confirmed difference.
 
 `severity` is always `"warning"`, `side` is always `"both"`, and

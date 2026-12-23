@@ -6,7 +6,7 @@ so the number says nothing about the design. ``NetlistComparer`` still takes
 equal names as a tie-break between symmetric nets and does not backtrack, so
 two extractions of one circuit can mismatch only because they number their
 nets differently. :func:`~klayout_tools.lvs_pin_anchors.\
-_retry_with_neutral_family_names` renames these nets for its one retry; this
+_retry_with_neutral_family_names` renames these nets for its last retry; this
 module finds them, puts the compare logger's records back under the original
 names, and builds the retry's report entries.
 """
@@ -21,10 +21,9 @@ from ._warn import warn
 from .lvs_base import (
     CATEGORY_COMPARE_RETRY_INCONCLUSIVE,
     CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED,
-    LvsError,
 )
 from .lvs_mismatch import _mismatch
-from .lvs_timeout import CompareTimeout, deadline_fork_context
+from .lvs_timeout import CompareTimeout
 
 #: ``$12``, or ``1.$12`` once a flatten has prefixed the instance path. The
 #: stored name (``Net.name``), not the escaped ``expanded_name()`` spelling.
@@ -86,21 +85,6 @@ def shared_anonymous_nets(
     return AnonymousNets(layout, reference, len(shared))
 
 
-def anonymous_retry_options(
-    nets: AnonymousNets | None, timeout_s: float | None, compared_for_s: float
-) -> tuple[AnonymousNets | None, float | None, LvsError | None]:
-    """If the implicit deadline is unavailable, keep the original unbounded
-    repeated-label retry and leave anonymous names alone. Only a mismatch
-    from that fallback needs to disclose the skipped anonymous retry."""
-    if nets is None or timeout_s is not None:
-        return nets, timeout_s, None
-    try:
-        deadline_fork_context()
-    except LvsError as exc:
-        return None, None, exc
-    return nets, default_retry_limit_s(compared_for_s), None
-
-
 def restore_logger_net_names(logger: Any, original: Mapping[str, str]) -> None:
     """Re-key ``logger``'s name-based records from the temporary net names to
     the original ones (``original`` maps one ``expanded_name()`` to the
@@ -132,8 +116,8 @@ def anonymous_nets_disclosure(nets: AnonymousNets) -> dict[str, Any]:
         CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED,
         "warning",
         "anonymous net names ($1, $2, ...) occur on both sides: the first "
-        "compare mismatched, and a single retry with those nets renamed to "
-        "neutral unique names matched. The numbers are extraction order, not "
+        "compare mismatched, and a retry with those nets renamed to neutral "
+        "unique names matched. The numbers are extraction order, not "
         "design intent, so they do not decide this match (see "
         'docs/cli/lvs.md, "topology.anonymous_net_names_ignored")',
         "both",
@@ -169,19 +153,9 @@ def retry_inconclusive(reason: Exception) -> dict[str, Any]:
     return _mismatch(
         CATEGORY_COMPARE_RETRY_INCONCLUSIVE,
         "warning",
-        "the first compare mismatched, and the retry with repeated-label and "
+        "the first compare mismatched, and a retry with repeated-label or "
         f"anonymous net names neutralised {cause}. This mismatch may come from "
         "the numbering of those nets alone, not from a real difference" + advice,
         "both",
         details={"reason": code},
     )
-
-
-def first_pass_after_retry(
-    first_pass: tuple[Any, ...], reason: Exception | None
-) -> tuple[Any, ...]:
-    """Keep the original mismatch, disclosing an unfinished retry in its warnings."""
-    if reason is None:
-        return first_pass
-    warnings = [*first_pass[7], retry_inconclusive(reason)]
-    return (*first_pass[:7], warnings, *first_pass[8:])

@@ -23,7 +23,6 @@ import test_lvs_repeated_label as repeated
 from klayout_tools import _provenance, lvs, lvs_anonymous_nets, lvs_pin_anchors
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import generate
-from klayout_tools.lvs_pin_anchors import _retry_with_neutral_family_names
 from test_gen import _make_install
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -375,62 +374,6 @@ def test_repeated_labels_alone_get_no_default_limit(tmp_path, monkeypatch):
 
     assert report["status"] == "match"
     assert compares == [None, None]
-
-
-def test_repeated_labels_and_anonymous_nets_share_one_retry(tmp_path, monkeypatch):
-    compares = _count_compares(monkeypatch)
-
-    def text(spice: str, numbers) -> str:
-        return spice.replace(".ends", _units(numbers) + ".ends")
-
-    report = repeated._repeated_label_report(
-        tmp_path,
-        text(repeated._REPEATED_LABEL_LAYOUT_SPICE, _LAYOUT_NUMBERS),
-        text(repeated._REPEATED_LABEL_REFERENCE_SPICE, _REFERENCE_NUMBERS),
-        anchor_top_level_pins=False,
-    )
-
-    assert report["status"] == "match"
-    assert len(compares) == 2
-    (families,) = _entries(report, "topology.top_level_pins_anchored")
-    assert families["details"]["repeated_label_pin_families"] == ["DOUT", "PAD"]
-    assert len(_entries(report, _DISCLOSURE)) == 1
-
-
-def test_net_that_is_both_a_family_member_and_anonymous_gets_its_name_back():
-    """A pin's name can differ from its net's in a netlist built through the
-    API, so one net can be renamed both as a ``PAD`` pin and as a ``$n`` net."""
-
-    def netlist() -> kdb.Netlist:
-        built = kdb.Netlist()
-        circuit = kdb.Circuit()
-        circuit.name = "TOP"
-        built.add(circuit)
-        for number, pin_name in enumerate(("PAD", "PAD$1"), start=1):
-            pin = circuit.create_pin(pin_name)
-            circuit.connect_pin(pin, circuit.create_net(f"${number}"))
-        return built
-
-    layout, reference = netlist(), netlist()
-    first_pass = (False, *[None] * 8)
-    _retry_with_neutral_family_names(
-        {},
-        layout.circuit_by_name("TOP"),
-        reference.circuit_by_name("TOP"),
-        layout,
-        reference,
-        first_pass=first_pass,
-        first_pass_timeout=None,
-        anchor_top_level_pins=False,
-        derive_net_anchors=False,
-        compare_timeout_s=None,
-        compared_for_s=0.0,
-        compare_context={},
-    )
-
-    for side in (layout, reference):
-        names = [net.name for net in side.circuit_by_name("TOP").each_net()]
-        assert names == ["$1", "$2"]
 
 
 @pytest.mark.parametrize("quarter_turns", [1, 2])

@@ -26,7 +26,11 @@ pytestmark = pytest.mark.skipif(
 
 _CALLER = """
 import ctypes
+import signal
 from klayout_tools.lvs_timeout import run_with_deadline
+
+# Ignored when the test run itself was started that way, as by `nohup ... &`.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 def compare():
     print("comparing", flush=True)
