@@ -142,7 +142,7 @@ def test_recent_directory_is_updated_on_return_and_only_used_for_includes(tmp_pa
     assert _job(body, "remote").netlist.includes[1].source_path == str(
         common.parent / "params.cir"
     )
-    # Deferred library cards only have the carrier fallback.
+    # Deferred library cards only fall back to the library's own directory.
     body.write_text(".lib outer.lib tt\n")
     _write(
         tmp_path,
@@ -398,3 +398,50 @@ def test_staged_and_relocated_runs_match_the_original(tmp_path, layout):
     }
     for name, deck in decks.items():
         assert _op_current(deck, tmp_path / f"run-{name}", 1) == pytest.approx(-0.001)
+
+
+def _write_nested_library(root, copies):
+    """``q q/top.lib`` includes ``p p/n.cir``, which holds ``.lib m.lib tt``."""
+    _write(root, "q q/top.lib", '.lib tt\n.include "../p p/n.cir"\n.endl tt\n')
+    _write(root, "p p/n.cir", ".lib m.lib tt\n")
+    for directory, value in copies:
+        _write(root, f"{directory}/m.lib", f".lib tt\n.param res={value}\n.endl tt\n")
+    return _write(root, "body.cir", '.lib "q q/top.lib" tt\n' + _CIRCUIT)
+
+
+_BOTH = [("q q", 2000), ("p p", 1000)]
+
+
+@pytest.mark.parametrize("copies", [_BOTH, _BOTH[:1]])
+def test_library_card_falls_back_to_the_library_being_expanded(tmp_path, copies):
+    body = _write_nested_library(tmp_path, copies)
+    expected = str(tmp_path / "q q/m.lib")
+    assert _picks(body, tmp_path) == expected
+    request = {
+        "options": {"stage_model_inputs": True},
+        "models": {"lib": "q q/top.lib"},
+    }
+    bare = _write(tmp_path, "bare.cir", _CIRCUIT)
+    assert _picks(bare, tmp_path, request) == expected
+
+
+def test_library_card_ngspice_cannot_find_is_refused(tmp_path):
+    # Only the included file's directory holds m.lib, which ngspice never tries.
+    body = _write_nested_library(tmp_path, _BOTH[1:])
+    with pytest.raises(SimError, match=r"n.cir' line 1: library 'm.lib' does not"):
+        _job(body, "batch")
+    # In the netlist's own includes the card has no fallback at all.
+    body.write_text('.include "p p/n.cir"\n' + _CIRCUIT)
+    match = r"n.cir' line 1: ngspice does not find `.lib` file '.*p p/m.lib'"
+    with pytest.raises(SimError, match=match):
+        _job(body, "batch")
+
+
+@requires_ngspice(min_major=47)
+def test_nested_library_card_matches_ngspice(tmp_path):
+    body = _write_nested_library(tmp_path / "src", _BOTH)
+    job = tmp_path / "job"
+    job.mkdir()
+    _materialize(_job(body, "remote").files, job)
+    for name, deck in {"original": body, "staged": job / "netlist.cir"}.items():
+        assert _op_current(str(deck), tmp_path / name, 1) == pytest.approx(-0.0005)

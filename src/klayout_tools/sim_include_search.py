@@ -21,6 +21,10 @@ class _UnsupportedDirectory(ValueError):
     pass
 
 
+class _UnsearchedLibrary(ValueError):
+    pass
+
+
 def as_written(path: str) -> str:
     """Absolute ``path``, normalised only where that keeps its sourcepath words.
 
@@ -70,22 +74,28 @@ class IncludeSearchPath:
 
     Every path given here is the one ngspice takes a directory from: an include
     as written (``written``, set by :meth:`resolve`), a library's real path.
+
+    ``library`` is the library being expanded. Its directory is the one
+    fallback of every ``.lib`` card read through it, also of a card in a file
+    it includes. The netlist's own ``.lib`` cards (``None``) have no fallback.
     """
 
     def __init__(self) -> None:
         self.dirs: list[str] = []
         self.last_include: str | None = None
         self.written = ""
+        self.library: str | None = None
+        self._library_card = False
         self._fallback: str | None = None
-        self._carrier_reads: dict[str, tuple[str, int, str | None]] = {}
+        self._carrier_reads: dict[str, tuple[str | int | None, ...]] = {}
 
     def visit(self, path: str) -> None:
         directory = os.path.dirname(as_written(path))
         if directory not in self.dirs:
             self.dirs.append(directory)
 
-    def _context(self, path: str) -> tuple[str, int, str | None]:
-        return os.path.abspath(path), len(self.dirs), self.last_include
+    def _context(self, path: str) -> tuple[str | int | None, ...]:
+        return os.path.abspath(path), len(self.dirs), self.last_include, self.library
 
     def read_file(self, path: str, text: str) -> None:
         self.visit(path)
@@ -114,8 +124,9 @@ class IncludeSearchPath:
         self, origin: str, line: int, *, include: bool, error: type[Exception]
     ) -> Iterator[None]:
         """Use the recent include fallback only while resolving an inline card."""
-        previous = self._fallback
+        previous = self._fallback, self._library_card
         self._fallback = self.last_include if include else None
+        self._library_card = not include
         try:
             yield
         except _UnsupportedDirectory as exc:
@@ -123,8 +134,13 @@ class IncludeSearchPath:
                 f"netlist '{origin}' line {line}: cannot reproduce ngspice's "
                 f"sourcepath search through directory {str(exc)!r}"
             ) from exc
+        except _UnsearchedLibrary as exc:
+            raise error(
+                f"netlist '{origin}' line {line}: ngspice does not find `.lib` file "
+                f"{str(exc)!r}, because it splits or transforms the directory name"
+            ) from exc
         finally:
-            self._fallback = previous
+            self._fallback, self._library_card = previous
 
     def words(self) -> Iterator[str]:
         for directory in self.dirs:
@@ -155,7 +171,11 @@ class IncludeSearchPath:
             candidate = os.path.join(directory, expanded)
             if os.path.isfile(candidate):
                 return candidate
+        if self._library_card and self.library is not None:
+            origin = self.library
         own = os.path.join(os.path.dirname(as_written(origin)), expanded)
+        if self._library_card and self.library is None and os.path.isfile(own):
+            raise _UnsearchedLibrary(own)
         if self._fallback is not None and not os.path.isfile(own):
             # ngspice stores oldpath in a 512-byte buffer.
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])

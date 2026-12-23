@@ -65,6 +65,7 @@ class _Library:
     target: re.Match[str]
     target_index: int
     section: str
+    library: str | None = None  # the library this card is expanded from
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
         stager._require_decodable(self.frame.item, self.index + 1, self.frame.decodable)
@@ -76,7 +77,7 @@ class _Library:
         self.frame.changed = True
 
 
-_Deferred = tuple[_FileRead, int] | _Library
+_Deferred = tuple[_FileRead, int, str | None] | _Library
 
 
 def _in_scope(entries: list[_Deferred], scope: str | None) -> Iterator[_Deferred]:
@@ -122,7 +123,7 @@ def _scan(
     for index, line in enumerate(frame.lines):
         if _LIB_RE.match(line.rstrip("\r\n")):
             if item.mode == _MODE_MODEL:
-                deferred.append((frame, index))
+                deferred.append((frame, index, None))
             else:
                 tokens = _netlist_lib_tokens(stager, frame, index)
                 if len(tokens) == 1:
@@ -159,8 +160,12 @@ def _scan_tree(
     label: str,
     frames: list[_FileRead],
     includes: dict[str, list[_Deferred]],
+    library: str | None,
 ) -> list[_Deferred]:
-    """Read inline includes depth-first, inheriting the section at each call site."""
+    """Read inline includes depth-first, inheriting the section at each call site.
+
+    ``library`` is the search origin when a ``.lib`` card reads ``item``."""
+    stager.search.library = library
     deferred: list[_Deferred] = []
     stack: list[
         tuple[str, Iterator[tuple[_Pending, str | None]], list[_Deferred], str | None]
@@ -187,7 +192,12 @@ def _scan_tree(
             reader = _scan(stager, child, f"{kind} {child.staged_name}", frames, nested)
             stack.append((child.staged_name, reader, nested, scope))
             active.add(child.staged_name)
-    return deferred
+    return [
+        replace(entry, library=library)
+        if isinstance(entry, _Library)
+        else (*entry[:2], library)
+        for entry in deferred
+    ]
 
 
 def _expand_libraries(
@@ -204,11 +214,16 @@ def _expand_libraries(
     while deferred:
         entry = deferred.popleft()
         if not isinstance(entry, _Library):
-            frame, index = entry
+            frame, index, stager.search.library = entry
             child = frame.rewrite(stager, index)
             if child is not None:
                 nested = _scan_tree(
-                    stager, child, f"model {child.staged_name}", frames, includes
+                    stager,
+                    child,
+                    f"model {child.staged_name}",
+                    frames,
+                    includes,
+                    child.search_origin,
                 )
                 deferred.extendleft(reversed(nested))
             continue
@@ -218,6 +233,7 @@ def _expand_libraries(
             continue
         rewritten.add(card)
         target = _unquote(entry.target.group())
+        stager.search.library = entry.library
         with stager.search.card(
             item.local_path, entry.index + 1, include=False, error=IncludeStagingError
         ):
@@ -238,7 +254,7 @@ def _expand_libraries(
         stager.inline_pending = None
         if child is not None:
             by_file[name] = _scan_tree(
-                stager, child, f"library {name}", frames, includes
+                stager, child, f"library {name}", frames, includes, child.search_origin
             )
         selection = (name, entry.section)
         if selection not in expanded:
@@ -269,7 +285,10 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
 
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
-    deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    # The corner deck reads these two with `.include`, other models with `.lib`.
+    included = item.mode == _MODE_NETLIST or item.field == "models.param_file"
+    library = None if included else item.search_origin
+    deferred = deque(_scan_tree(stager, item, label, frames, includes, library))
     if item.mode == _MODE_NETLIST:
         # The generated corner deck includes the request netlist.
         stager.search.finish_include(item.search_origin)

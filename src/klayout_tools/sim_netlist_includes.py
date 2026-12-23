@@ -159,6 +159,7 @@ class _LibraryReference:
     span: tuple[int, int]
     selected: str
     section: str | None
+    library: str | None = None  # the library this card is expanded from
 
 
 class _ClosureWalk:
@@ -185,6 +186,7 @@ class _ClosureWalk:
         libs: list[_LibraryReference] = []
         # ngspice opens a library by its real path, an include as written.
         origin = os.path.realpath(path) if library else path
+        self.search.library = origin if library else None
         stack = [self._scan(path, origin, text, strict, libs, None, library)]
         while stack:
             child = next(stack[-1], None)
@@ -199,7 +201,7 @@ class _ClosureWalk:
                 )
         if not library:
             self.search.finish_include(path)
-        return libs
+        return [replace(entry, library=self.search.library) for entry in libs]
 
     def _scan(
         self,
@@ -261,6 +263,7 @@ class _ClosureWalk:
         expanded: set[tuple[str, str]] = set()
         while pending:
             entry = pending.pop()
+            self.search.library = entry.library
             ref = self._reference(
                 entry.source, entry.index, entry.card_index, entry.span
             )

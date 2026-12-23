@@ -1707,8 +1707,9 @@ written. A `.lib` file contributes the directory of its real file, so the
 includes of a symlinked library are searched beside the file it links to.
 If the search list has no match, ngspice tries the carrying file's directory
 whole. For `.include` and `.inc`, it then tries the directory of the last inline
-include that finished reading. A file-bearing `.lib` uses only the carrier
-fallback. The off-host stager, relocated deck copies and resume keys follow
+include that finished reading. A file-bearing `.lib` has one fallback, the
+directory of the library being expanded, and none in the netlist or its
+includes. The off-host stager, relocated deck copies and resume keys follow
 this order. If staging encounters search-path syntax it cannot reproduce,
 it reports the card, line and directory before upload. Staging also refuses
 a repeated include with dependencies if a split directory changes the search
