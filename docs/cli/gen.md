@@ -3867,7 +3867,7 @@ draws `diode_pw2dw`. The error names `l` and `w`, the value used for each and
 the limit that was missed:
 
 ```json
-{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}\"'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
 ```
 
 Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:

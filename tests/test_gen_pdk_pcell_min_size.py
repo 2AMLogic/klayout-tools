@@ -28,6 +28,7 @@ one exists, the real one.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -386,6 +387,22 @@ def test_a_size_klt_cannot_read_is_left_to_the_vendor():
         pdk_pcell_checks.check_pcell_size(
             _VENDOR_LIBRARY, _DW, declaration, {"l": 0.36}
         )
+
+
+@pytest.mark.parametrize("cell", _CELLS)
+@pytest.mark.parametrize("volt", [{}, _LOW, _HIGH], ids=["unset", "3.3V", "5/6V"])
+def test_the_size_the_error_suggests_can_be_passed_as_params(cell, volt):
+    """The quoted value after ``--params`` is JSON as it stands, with nothing
+    stray inside or after the quotes, and is a size klt accepts."""
+    declaration = _declared(volt=None, l=0.36, w=0.22)
+    with pytest.raises(PdkPCellError) as excinfo:
+        pdk_pcell_checks.check_pcell_size(_VENDOR_LIBRARY, cell, declaration, volt)
+
+    quoted = re.search(r"e\.g\. --params '([^']*)'\. ", str(excinfo.value))
+
+    assert quoted, str(excinfo.value)
+    suggested = {**volt, **json.loads(quoted.group(1))}
+    pdk_pcell_checks.check_pcell_size(_VENDOR_LIBRARY, cell, declaration, suggested)
 
 
 @pytest.mark.parametrize("fmt", ["json", "text"])

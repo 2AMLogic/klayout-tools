@@ -93,8 +93,8 @@ def check_pcell_size(
         f"{'unset' if volt is None else repr(volt)}. At or below a limit the "
         "vendor's contact count goes negative and KLayout never comes back "
         "(issue #10532). Pass a larger size, e.g. "
-        '\'{"l":5,"w":5}"\'. A size above the limits is drawn, but is not '
-        "necessarily a usable or DRC-clean diode"
+        '--params \'{"l":5,"w":5}\'. A size above the limits is drawn, but is '
+        "not necessarily a usable or DRC-clean diode"
     )
 
 
