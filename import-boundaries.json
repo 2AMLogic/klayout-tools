@@ -498,6 +498,7 @@
         "klayout_tools.functional_verification",
         "klayout_tools.functional_verification_base",
         "klayout_tools.functional_verification_check",
+        "klayout_tools.functional_verification_command",
         "klayout_tools.functional_verification_from_synthesize",
         "klayout_tools.functional_verification_initial_state",
         "klayout_tools.functional_verification_mutation",
