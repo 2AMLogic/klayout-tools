@@ -101,6 +101,7 @@ from .erc_disclosure import (
     floating_gate_work,
     validate_floating_gate_allowed,
 )
+from .erc_findings import _bbox_dict, _finding
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
 from .erc_provenance import build_erc_provenance
 from .erc_spec import (
@@ -751,52 +752,6 @@ def _connectivity_coverage(
         "well_assertion_coverage": list(well_assertion_coverage or []),
         "well_selection_coverage": list(well_selection_coverage or []),
         "tap_class_coverage": list(tap_class_coverage or []),
-    }
-
-
-def _bbox_dict(box: Any) -> dict[str, int]:
-    """A violation-style ``bbox`` dict (raw database units, matching
-    ``klt drc``'s own ``violations[].bbox`` convention -- see
-    ``drc.py``'s ``run_drc`` docstring)."""
-    return {"left": box.left, "bottom": box.bottom, "right": box.right, "top": box.top}
-
-
-def _finding(
-    rule: str,
-    description: str,
-    *,
-    net: str | None = None,
-    other_net: str | None = None,
-    gate_id: str | None = None,
-    layer: str | None = None,
-    bbox: dict[str, int] | None = None,
-    islands: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """One ``erc_findings[]`` entry (issue #861's finding shape, see this
-    module's docstring "ERC finding checks"): the 8-key dict shared
-    verbatim by every rule id (``erc.floating_gate``,
-    ``erc.unconnected_net``, ``erc.multiply_driven_net``,
-    ``erc.supply_short``, ``erc.missing_tie``, issue #2463's
-    ``erc.expected_short_missing``, and issue #2524's
-    ``erc.unlabelled_conductor``) -- only which of
-    ``net``/``other_net``/``gate_id``/``layer``/``bbox``/``islands`` are
-    populated vs. left ``None`` varies per call site. Mirrors
-    ``ring_check.py``'s own keyword-only ``_violation()`` helper for the
-    equivalent ``klt drc``-shaped violation dict.
-
-    ``islands`` (issue #2194) is populated only by the multi-island
-    ``erc.unconnected_net`` call site -- the one rule whose subject is
-    several distinct places in the layout rather than one -- and is
-    ``None`` everywhere else, so the key set stays uniform across rules."""
-    return {
-        "rule": rule,
-        "description": description,
-        "net": net,
-        "other_net": other_net,
-        "gate_id": gate_id,
-        "layer": layer,
-        "bbox": bbox,
-        "islands": islands,
     }
 
 
