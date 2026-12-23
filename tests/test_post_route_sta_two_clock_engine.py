@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sta_register_nets import without_register_net_lookup
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools.cli import sta_cmd
@@ -118,6 +119,7 @@ def test_capture_used_the_shipped_tcl(tmp_path, monkeypatch):
     assert _CAPTURE["engine_version"] == "26Q3-1510-g6cb3f2b704"
     for order in _ORDERS:
         _, script = _replay(tmp_path / order, monkeypatch, "two_flop", order)
+        script = without_register_net_lookup(script)
         heads = [line.split(" ", 1)[0] for line in script[:4]]
         assert heads == ["read_lef", "read_lef", "read_def", "read_liberty"]
         normalized = [
