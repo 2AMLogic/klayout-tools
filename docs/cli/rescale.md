@@ -25,7 +25,8 @@ klt cells composed.gds                        # dbu_um: 0.001
   auto-detects the stream format on read; the extension is not authoritative.
 - `--dbu <um>` — **required.** The target database unit in micrometres, e.g.
   `0.001`. It must be a whole-number multiple of the stream's own unit —
-  coarser than it, or equal to it.
+  coarser than it, or equal to it — and a unit the output's format
+  [can carry](#a-target-the-output-format-cannot-carry).
 - `-o`/`--output` — **required.** Output path for the copy. It must differ
   from `<file>`. The command also refuses a hard link, a symbolic link, or
   a differently capitalized name that resolves to the input file.
@@ -78,6 +79,31 @@ its outline using the same grid check as [`klt gen-compose`](gen-compose.md).
 A straight wire's edges sit half the width from its centreline. If the path
 would have an odd width in target units, the edges fall between grid lines
 and KLayout would round them when forming polygons for DRC or LVS.
+
+### A target the output format cannot carry
+
+Each stream format stores the database unit in a fixed encoding, and
+KLayout's writers do not refuse a unit that does not fit it. `klt rescale`
+checks `--dbu` against the format the output name selects, before it reads
+the input (issue #10381). The limits are the ones
+[`klt draw`](draw.md) applies to `dbu_um`:
+
+- **GDS2** (a `.gds*` name, or a name KLayout cannot resolve, which falls
+  back to GDS2) — the unit must be encodable in both fields of the `UNITS`
+  record, one in microns and one in metres. Either field can underflow to
+  zero or overflow its exponent or mantissa, and mantissa overflow can occur
+  at or near powers of 16 even within the exponent range. A unit past the
+  lower limit would read back as zero.
+- **OASIS** (`.oas` or `.oas.gz`) — the resolution `1 / dbu` must be finite
+  and at least `1e-6` database units per micron. At that floor one database
+  unit represents one metre. KLayout cannot read back a stream written with
+  a lower resolution.
+
+The same check guards the shared writer behind every `klt` verb that writes
+a stream, for the unit of the layout it is about to write. A verb that takes
+no unit of its own, such as [`klt clip`](clip.md) writing a GDS2 input out as
+OASIS, exits `1` with `could not write output '<path>': the database unit
+(<unit> um) cannot be ...` and leaves the output path untouched.
 
 ## Geometry after flattening
 
@@ -200,6 +226,8 @@ The text after `klt rescale: ` on stderr, by cause:
 | Cause | Message |
 | ----- | ------- |
 | `--dbu` not a positive number | `--dbu must be a positive number of micrometres, e.g. 0.001 (got 'abc')` |
+| Target the GDS2 output cannot encode | `the target dbu=1e+80 cannot be encoded in the GDS2 UNITS record, so the request is refused and no output is written` |
+| Target the OASIS output cannot resolve | `the target dbu=10000000.0 cannot be resolved by an OASIS stream: its resolution, 1 / dbu_um (1e-07), must be finite and at least 1e-06 database units per micron, so the request is refused and no output is written` |
 | Target not a whole multiple of the source unit | `'in.gds' has dbu=0.0005, which the target dbu=0.00075 is not an exact integer multiple of -- a stream can only be rescaled onto a whole multiple of its own dbu, so the request is refused and no output is written` |
 | Target finer than the source unit | `'in.gds' has dbu=0.0005, and the target dbu=0.00025 is finer still -- a stream is only rescaled onto a coarser unit, a whole multiple of its own dbu, so the request is refused and no output is written` |
 | An off-grid value or shape vertex | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. A shape vertex can be a box corner, a polygon vertex or a point on a path outline. Other errors name the path parameter, text position or size, instance displacement, or array vector. |

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
-from .sim_batch_transport import _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig

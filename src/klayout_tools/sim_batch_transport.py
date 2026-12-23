@@ -16,11 +16,10 @@ from typing import TYPE_CHECKING, Any
 from . import remote_transport
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
     BatchClientInterrupted,
     BatchError,
 )
+from .sim_batch_refusal import capacity_error, capacity_limit
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, BatchJobSpec
@@ -31,9 +30,6 @@ LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
 BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
-_RETRYABLE_LAUNCH_CODES = frozenset(
-    {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
-)
 #: Backoff before each replay of a step that only read, or re-sent the same bytes.
 CREDENTIAL_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0)
 #: Credential failures where the lookup itself failed, so a replay can succeed.
@@ -431,6 +427,7 @@ def _run_checked(
     label: str,
     *,
     classify: Callable[[str, int], str | None] | None = None,
+    launch_profile: str | None = None,
     redact: str | None = None,
     aws_transfer: bool = False,
     before_retry: Callable[[], None] | None = None,
@@ -443,6 +440,7 @@ def _run_checked(
     because the message can reach committed reports (issue #3890).
     A replayable AWS transfer opts into credential retries with ``aws_transfer``.
     Uploads use ``before_retry`` to recheck admission after each backoff.
+    A launch with a submitted image profile includes its capacity refusal evidence.
     Credential failures never copy raw stderr into the error message.
     """
     try:
@@ -455,20 +453,25 @@ def _run_checked(
     except OSError as exc:
         raise BatchError(f"{label} could not be spawned: {exc}") from exc
     if result.returncode != 0:
-        detail = (result.stderr or "").strip()
-        code = classify(detail, result.returncode) if classify is not None else None
+        stderr = (result.stderr or "").strip()
+        code = classify(stderr, result.returncode) if classify is not None else None
         if code == BATCH_LAUNCH_CREDENTIALS_CODE:
             raise _credential_error(
                 label,
                 result.returncode,
-                _classify_credential_reason(detail) or "unresolvable",
+                _classify_credential_reason(stderr) or "unresolvable",
             )
+        detail = stderr
         if classify is not None and code in (None, BATCH_RESERVATION_UNCONFIRMED_CODE):
-            detail = _reservation_detail(detail, code)
+            detail = _reservation_detail(stderr, code)
         if redact:
             detail = detail.replace(redact, "<bucket>")
-        raise BatchError(
-            f"{label} failed (exit {result.returncode}): {detail}",
-            code=code,
-        )
+        message = f"{label} failed (exit {result.returncode}): {detail}"
+        if launch_profile is not None:
+            limit = capacity_limit(stderr, result.returncode)
+            if limit is not None:
+                raise capacity_error(
+                    message, launch_profile, limit, result.stdout or ""
+                )
+        raise BatchError(message, code=code)
     return result

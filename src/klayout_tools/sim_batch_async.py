@@ -187,11 +187,13 @@ def submit_only(
             batch_netlist=batch_netlist,
         )
     batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
+    job_id = new_job_id()
     try:
         spec = _prepare_batch_job_spec(
             request,
             netlist_path,
             config=config,
+            job_id=job_id,
             corner_count=len(corner_points),
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -202,6 +204,7 @@ def submit_only(
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return launch_prepared_job(
+        job_id=job_id,
         request=request,
         config=config,
         spec=spec,
@@ -293,6 +296,7 @@ def launch_prepared_job(
     request: dict[str, Any],
     config: BatchConfig,
     spec: Any,
+    job_id: str | None = None,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
     receipt_identity: dict[str, Any] | None = None,
@@ -303,7 +307,7 @@ def launch_prepared_job(
     ``status: "submitted"`` payload. Shared by the corner and deck-list
     paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
     path makes (the deck-list path's since issue #8243)."""
-    job_id = new_job_id()
+    job_id = job_id or new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
         observed = launch_job(config, job_id, runner=runner)

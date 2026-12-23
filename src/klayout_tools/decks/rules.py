@@ -14,10 +14,9 @@ extraction (``extraction.py``) or parasitics (``parasitics.py``) domains;
 ``provenance``/``nfet_provenance``/``pfet_provenance`` fields, which is why
 ``extraction.py`` imports it from here rather than the reverse.
 
-The registry/lookup functions that use these types (:func:`get_deck`,
-:func:`get_layer_names`, etc.) stay in ``decks/__init__.py``, which
-re-exports every public name below so existing
-``from klayout_tools.decks import X`` call sites are unaffected.
+The registry/lookup functions using these types (:func:`get_deck`,
+:func:`get_layer_names`, ...) stay in ``decks/__init__.py``, which re-exports
+every public name below, so ``from klayout_tools.decks import X`` still works.
 """
 
 from __future__ import annotations
@@ -848,6 +847,7 @@ class DrcRule:
     band_spec: Any = None  # `drc_edge_band.EdgeBandSpec` -- thresholds by depth (#7955)
     butted_spec: Any = None  # `drc_butted_diffusion.ButtedEdgeSpec` -- butted edges
     extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
+    via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
 
 
 class UnknownDeckError(Exception):

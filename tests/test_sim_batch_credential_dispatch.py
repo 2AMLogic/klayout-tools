@@ -304,6 +304,8 @@ def test_split_decks_use_sharded_metadata_env(
         return {
             "status": "pass",
             "units": [{"id": unit["id"], "status": "pass"} for unit in worker["decks"]],
+            # The real collector always reports the job's own block.
+            "environment": {"remote": {"provider": "aws-batch-fleet"}},
         }
 
     monkeypatch.setattr(subprocess, "run", run)

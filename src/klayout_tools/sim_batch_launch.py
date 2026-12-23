@@ -16,12 +16,11 @@ from typing import TYPE_CHECKING
 from . import remote_transport, sim_batch_transport
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
     BatchError,
 )
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import capacity_code, capacity_limit
 from .sim_batch_transport import (
-    _RETRYABLE_LAUNCH_CODES,
     _TRANSIENT_CREDENTIAL_REASONS,
     BATCH_LAUNCH_CREDENTIALS_CODE,
     BATCH_RESERVATION_UNCONFIRMED_CODE,
@@ -36,24 +35,6 @@ from .sim_batch_transport import (
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
 
-
-#: The fragment of 2am's ``batch-fleet-provision.sh launch`` refusal line
-#: (``fail "no capacity in any of the N pools after K attempt(s) -- this is
-#: the capacity-refusal case, ..."``) that identifies a Spot capacity refusal.
-_CAPACITY_REFUSAL_MARKER = "no capacity in any of the"
-
-#: The fragment of the same script's concurrency-cap refusal (``fail "N
-#: instance(s) already running + K requested exceeds
-#: BATCH_MAX_CONCURRENT_INSTANCES=M"``), checked before any launch record is
-#: opened (issue #2917).
-_CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
-
-#: The fragment of the same script's shared vCPU-budget refusal (``fail "N
-#: vCPU already running + K instance(s) of up to M vCPU exceeds
-#: BATCH_MAX_VCPU=V ... the spot quota is shared with ci-spot"``). Transient
-#: shared-quota exhaustion, so it is classified with the Spot capacity refusal
-#: (issue #4103).
-_VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
 
 #: The launcher's own reservation refusal: its ``fail`` prints ``error: <text>``
 #: on a line of its own and exits 1, and the reservation is written before any
@@ -107,12 +88,9 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     as it was before issue #10485 and is not launched again."""
     if returncode == 76:
         return LAUNCH_LIMIT_EXHAUSTED
-    if _CAPACITY_REFUSAL_MARKER in stderr:
-        return BATCH_NO_CAPACITY_CODE
-    if _CONCURRENCY_CAP_MARKER in stderr:
-        return BATCH_CONCURRENCY_CAP_CODE
-    if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
-        return BATCH_NO_CAPACITY_CODE
+    limit = capacity_limit(stderr, returncode)
+    if limit is not None:
+        return capacity_code(limit)
     reason = _classify_credential_reason(stderr)
     if _reservation_refused(stderr, returncode) and (
         reason is None or reason in _TRANSIENT_CREDENTIAL_REASONS
@@ -138,6 +116,7 @@ def _verify_launch_limit(
                 _BATCH_LAUNCH_TIMEOUT_S,
                 "batch-fleet-provision.sh launch report",
                 classify=_classify_launch_failure,
+                launch_profile=config.image_profile,
                 redact=config.bucket,
             )
             break
