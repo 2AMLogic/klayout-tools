@@ -3754,6 +3754,11 @@ The same holds for a diagnostic line that follows a report: `klt version
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 
+A `klt` started with file descriptor 2 already closed (`klt ... 2>&-`) behaves
+as if its stderr were the null device: what it would write there is dropped,
+none of it is written to stdout instead, and the exit code is the one a
+connected stderr gets (issue #10415).
+
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
 invocation; every emitter that can fire ahead of an application error
