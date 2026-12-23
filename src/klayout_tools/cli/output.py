@@ -357,7 +357,7 @@ def _print_build_skew(skew: dict | None) -> None:
 
 
 def _hash_check_label(check: dict) -> str:
-    if check.get("status") in ("unverifiable", "not_recorded"):
+    if check.get("status") in ("unverifiable", "not_recorded", "not_checked"):
         return check["status"].replace("_", " ").upper()
     return "OK" if check["match"] else "DRIFTED"
 
@@ -414,6 +414,8 @@ def render_check_text(result: dict) -> None:
     for check in result["checks"]:
         mark = _hash_check_label(check)
         print(f"  [{mark}] {check['field']}")
+        if check.get("status") == "not_checked":
+            print(f"      reason:   {check['reason']}")
         if not check["match"]:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):

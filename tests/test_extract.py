@@ -20955,7 +20955,7 @@ def test_check_extract_report_clean_pass(tmp_path):
     assert result["mode"] == "check"
     assert result["report"] == str(report_path)
     assert result["status"] == "match"
-    assert len(result["checks"]) == 2
+    assert len(result["checks"]) == 3
     assert all(check["match"] for check in result["checks"])
 
 

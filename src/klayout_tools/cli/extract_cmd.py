@@ -9,8 +9,8 @@ Exit codes (see ``docs/cli/extract.md`` for the full table):
     1 - failed to run (bad file, unknown deck, unresolvable PDK, missing/
         ambiguous top cell, engine error) -- returned by ``emit_error`` as
         ``output.ERROR_EXIT_CODE``
-    3 - under --check, the committed report drifted from the current deck/input
-    4 - under cheap --check, a recorded input could not be verified
+    3 - under --check, the committed report drifted
+    4 - under cheap --check, a recorded input or netlist could not be verified
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. A fresh (non-``--check``) extraction still has no "ran but
 found problems" outcome -- it either produces a netlist or it fails -- so
@@ -26,16 +26,9 @@ a clean application error (exit 1), never a silent override -- see
 ``cli/_request_document.py`` for why, and ``docs/cli/extract.md``'s "Request
 document" section for the schema.
 
-``--check <report>`` (issue #1149) switches ``klt extract`` from running a
-fresh extraction into *verifying a previously committed* ``--format json``
-report still reproduces -- see ``docs/cli/extract.md``, "--check". The input
-path is read from the committed report itself unless the positional ``file``
-is also given (issue #2699), which then overrides it unconditionally. Cheap
-mode (default): re-hash the input/deck named in the report and compare against
-its own recorded ``content_hash`` values, no extraction engine re-run. Full
-mode (``--check <report> --rerun``): actually re-run the extraction the report
-describes and diff verdict-bearing fields. Both report match (0) or drifted (3).
-Cheap mode also reports unverifiable (4) when a recorded input is unavailable.
+``--check REPORT`` verifies the input, deck and netlist hashes. The positional
+layout and cheap-mode ``--netlist FILE`` override the recorded paths.
+``--check REPORT --rerun`` repeats the extraction and diffs verdict-bearing fields.
 """
 
 import argparse
@@ -259,18 +252,13 @@ def _parse_def_pins(raw: str | None) -> frozenset[str] | None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.netlist is not None and (args.check is None or args.rerun):
+        return emit_error("extract", "--netlist requires cheap --check", args.format)
     # `file` or `--check` is required -- omitting both is a usage error
     # (exit 2) enforced by `parser._require_one_input` before `run()` is ever
     # called. `file` may accompany `--check` (issue #2699) as an explicit
     # input override.
     if args.check is not None:
-        if getattr(args, "backend", None) == "batch":
-            return emit_error(
-                "extract",
-                "--backend batch only runs fresh extractions; --check "
-                "re-verifies a committed report on this host",
-                args.format,
-            )
         return _run_check(args)
 
     if args.rerun:
@@ -567,11 +555,20 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _run_check(args: argparse.Namespace) -> int:
+    if getattr(args, "backend", None) == "batch":
+        return emit_error(
+            "extract",
+            "--backend batch only runs fresh extractions; --check "
+            "re-verifies a committed report on this host",
+            args.format,
+        )
     try:
         if args.rerun:
             result = rerun_extract_report(args.check, input_path=args.file)
         else:
-            result = check_extract_report(args.check, input_path=args.file)
+            result = check_extract_report(
+                args.check, input_path=args.file, netlist_path=args.netlist
+            )
     except ExtractError as exc:
         return emit_error("extract", str(exc), args.format)
 
