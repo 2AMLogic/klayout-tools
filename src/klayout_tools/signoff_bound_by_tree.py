@@ -6,11 +6,13 @@ rule: the query is asked before an edit, so nothing that may be an inventory
 is skipped without a word.
 
 ``--attest`` does not care what an inventory is called, so the candidates are
-every tracked ``*.json`` plus every other tracked file whose text names the
-inventory ``kind`` (found by ``git grep``, which applies no filter or text
-conversion). A tracked file absent from the working tree -- deleted but not
-staged, or left out by a sparse checkout -- is read from the index, because
-its committed envelope is still checked in a full checkout.
+every tracked ``*.json`` plus every other tracked file whose text may name the
+inventory ``kind`` -- spelled out, or with the escapes JSON decodes to it
+(found by ``git grep``, which applies no filter or text conversion). A tracked
+file absent from the working tree -- deleted but not staged, or left out by a
+sparse checkout -- is read from the index, because its committed envelope is
+still checked in a full checkout. A damaged file may no longer say what it
+was, so the staged and committed copies behind a changed one are asked too.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 import codecs
 import json
 import os
+import re
 import subprocess
 from collections.abc import Sequence
 from typing import Any
@@ -36,6 +39,12 @@ _GITLINK_MODE = b"160000"
 #: reporting: as a JSON object, or as a merge conflict. The source files and
 #: docs that merely mention the kind start with neither.
 _BROKEN_INVENTORY_STARTS = (b"{", b"<<<<<<<")
+
+#: An ASCII character spelled as a JSON escape. JSON decodes it to the
+#: character, so a file can name the kind without spelling it out; only such a
+#: file holds the kind without holding these bytes or the kind itself.
+_ASCII_ESCAPE_START = "\\u00"
+_ASCII_ESCAPE = re.compile(rb"\\u00([0-7][0-9a-fA-F])")
 
 
 class Unreadable(Exception):
@@ -76,7 +85,7 @@ def _index(root: str) -> dict[str, str]:
 
 
 def _naming_the_kind(root: str, *options: str) -> set[str]:
-    """The tracked files whose text names the inventory ``kind``: in the
+    """The tracked files whose text may name the inventory ``kind``: in the
     working tree, or with ``--cached`` in the index."""
     found = _git(
         root,
@@ -89,10 +98,31 @@ def _naming_the_kind(root: str, *options: str) -> set[str]:
         "-F",
         "-e",
         INVENTORY_KIND,
+        "-e",
+        _ASCII_ESCAPE_START,
         action="search",
         ok=(0, 1),  # 1: no file matches.
     )
     return {_name(path) for path in found.split(b"\0") if path}
+
+
+def _earlier_copies(root: str) -> dict[str, set[str]]:
+    """``{path: object ids}`` of the copies behind each changed tracked path:
+    the index copy of a modified working file, the ``HEAD`` copy of a staged
+    change."""
+    listings: list[tuple[str, ...]] = [("diff-files", "--ignore-submodules=all")]
+    head = ("rev-parse", "-q", "--verify", "HEAD")
+    if _git(root, *head, action="read", ok=(0, 1)):  # 1: no commit yet.
+        listings.append(("diff-index", "--cached", "--ignore-submodules=all", "HEAD"))
+    copies: dict[str, set[str]] = {}
+    for listing in listings:
+        raw = _git(root, *listing, "--no-renames", "-z", action="compare")
+        fields = raw.split(b"\0")
+        for meta, path in zip(fields[::2], fields[1::2], strict=False):
+            oid = meta.split()[2].decode("ascii")
+            if oid.strip("0"):  # All zeros: there is no earlier copy.
+                copies.setdefault(_name(path), set()).add(oid)
+    return copies
 
 
 def _readable(path: str) -> bool:
@@ -101,10 +131,33 @@ def _readable(path: str) -> bool:
 
 def _may_be_inventory(name: str, raw: bytes) -> bool:
     """Whether bytes that do not parse still say they are an inventory."""
-    if INVENTORY_KIND.encode() not in raw:
-        return False
     start = raw.removeprefix(codecs.BOM_UTF8).lstrip()
-    return name.endswith(".json") or start.startswith(_BROKEN_INVENTORY_STARTS)
+    if not (name.endswith(".json") or start.startswith(_BROKEN_INVENTORY_STARTS)):
+        return False  # Before the scan below: a binary file ends here.
+    plain = _ASCII_ESCAPE.sub(lambda match: bytes([int(match[1], 16)]), raw)
+    return INVENTORY_KIND.encode() in plain
+
+
+def _parse(raw: bytes) -> Any:
+    """``raw`` as ``--attest`` reads an inventory."""
+    return json.loads(
+        raw.decode("utf-8"),
+        parse_constant=_reject_json_constant,
+        parse_float=_finite_json_float,
+    )
+
+
+#: What :func:`_parse` raises for bytes that are not such JSON.
+_PARSE_ERRORS = (UnicodeDecodeError, ValueError, RecursionError)
+
+
+def _says_inventory(name: str, raw: bytes) -> bool:
+    """Whether a copy of ``name`` declares itself an inventory."""
+    try:
+        document = _parse(raw)
+    except _PARSE_ERRORS:
+        return _may_be_inventory(name, raw)
+    return isinstance(document, dict) and document.get("kind") == INVENTORY_KIND
 
 
 class Checkout:
@@ -117,11 +170,13 @@ class Checkout:
 
     def __init__(self, root: str, tracked: Sequence[str] | None = None) -> None:
         self.root = root
+        self._earlier: dict[str, set[str]] = {}
         if tracked is not None:
             self.files = dict.fromkeys(tracked, "")
             self._naming = set(tracked)
             return
         self.files = _index(root)
+        self._earlier = _earlier_copies(root)
         self._naming = _naming_the_kind(root)
         # The index is searched only when the working tree cannot answer.
         if not all(_readable(os.path.join(root, name)) for name in self.files):
@@ -132,7 +187,7 @@ class Checkout:
         return [
             name
             for name in self.files
-            if name.endswith(".json") or name in self._naming
+            if name.endswith(".json") or name in self._naming or name in self._earlier
         ]
 
     def _read(self, name: str) -> bytes | None:
@@ -151,24 +206,32 @@ class Checkout:
         oid = self.files[name]
         if not oid or name not in self._naming:
             return None
+        return self._blob(oid)
+
+    def _blob(self, oid: str) -> bytes:
         return _git(self.root, "cat-file", "blob", oid, action="read")
+
+    def _was_inventory(self, name: str) -> bool:
+        """Whether a staged or committed copy behind a changed ``name`` says
+        it is an inventory: the evidence left when the file no longer does."""
+        return any(
+            _says_inventory(name, self._blob(oid))
+            for oid in self._earlier.get(name, ())
+        )
 
     def load(self, name: str) -> dict[str, Any] | None:
         """The JSON object at tracked path ``name``, or ``None`` for a file
         that is not one. Raises :class:`Unreadable` for one that cannot be
-        opened, or that does not parse yet still says it is an inventory -- a
-        merge conflict or a truncated write."""
+        opened, or that does not parse yet says, or said in its staged or
+        committed copy, that it is an inventory -- a merge conflict or a
+        truncated write."""
         raw = self._read(name)
         if raw is None:
             return None
         try:
-            document = json.loads(
-                raw.decode("utf-8"),
-                parse_constant=_reject_json_constant,
-                parse_float=_finite_json_float,
-            )
-        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-            if not _may_be_inventory(name, raw):
+            document = _parse(raw)
+        except _PARSE_ERRORS as exc:
+            if not (_may_be_inventory(name, raw) or self._was_inventory(name)):
                 return None
             if isinstance(exc, RecursionError):
                 raise Unreadable("is nested too deeply to read") from exc

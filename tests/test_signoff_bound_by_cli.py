@@ -12,12 +12,23 @@ detects itself, ``1`` when nothing could be scanned.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from klayout_tools.cli import main
-from test_signoff_bound_by import ITEM10, REPRO, _checkout, _query
+from test_signoff_bound_by import (
+    ITEM10,
+    REPRO,
+    _checkout,
+    _found,
+    _git,
+    _inventory,
+    _query,
+)
 from test_signoff_bound_by_scan import UNREADABLE, _unreadable_tree
 
 BOUND_BY = ["signoff", "--bound-by", "helper.sh", "--format", "json"]
@@ -158,6 +169,69 @@ def test_text_names_the_inventories_it_could_not_read(tmp_path, monkeypatch, cap
             for entry in [conflicted, *UNREADABLE]
         ),
     )
+
+
+def test_text_survives_an_ascii_surrogateescape_stdout(tmp_path, monkeypatch):
+    """A subprocess, so the stream's own error handler is the one that runs."""
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "caf\u00e9.json": _inventory(10, hygiene=["caf\u00e9.txt"]),
+            "\u00fcbel.json": '{"kind": "t1-attestation-inventory"',
+        },
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "klayout_tools.cli", "signoff", "--bound-by"]
+        + ["caf\u00e9.txt", "na\u00efve.txt"],
+        env={**os.environ, "PYTHONIOENCODING": "ascii:surrogateescape"},
+        capture_output=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    out = completed.stdout.decode("ascii")
+    assert "caf\\xe9.txt is bound by 1 inventory:" in out
+    assert "  caf\\xe9.json  item 10  hygiene  content" in out
+    assert "na\\xefve.txt is bound by no git-tracked inventory" in out
+    assert "  \\xfcbel.json: is not valid JSON" in out
+
+
+def test_the_documented_hook_sees_a_rename_source_and_an_option_like_name(
+    tmp_path, monkeypatch
+):
+    """The pre-commit line of ``docs/cli/signoff.md``, run as written."""
+    docs = Path(__file__).parents[1] / "docs" / "cli" / "signoff.md"
+    (hook,) = [
+        line
+        for line in docs.read_text(encoding="utf-8").splitlines()
+        if line.startswith("git diff --cached") and "--bound-by" in line
+    ]
+    repo = _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "inv.json": _inventory(10, hygiene=["board.txt", "-notes.md"]),
+            "board.txt": "board\n",
+        },
+    )
+    _git(repo, "mv", "board.txt", "new-board.txt")
+    (repo / "-notes.md").write_text("notes\n")
+    _git(repo, "add", "--", "-notes.md")
+    shim = tmp_path / "bin" / "klt"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -m klayout_tools.cli "$@"\n')
+    shim.chmod(0o755)
+
+    completed = subprocess.run(
+        ["sh", "-c", hook],
+        env={**os.environ, "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert _found(payload, "path") == [("-notes.md",), ("board.txt",)]
 
 
 # --------------------------------------------------------------------------- #

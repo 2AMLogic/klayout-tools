@@ -28,7 +28,7 @@ from typing import Any
 
 from ..signoff_base import AttestationError, SignoffError
 from ..signoff_bound_by import bound_by
-from ._stdout_encoding import escaped
+from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 #: A completed query is not a failure, a path bound by nothing included.
@@ -125,11 +125,17 @@ def run_bound_by(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _shown(value: object) -> str:
+    """``value`` as a text line may carry it: control characters as visible
+    escapes, and whatever a ``surrogateescape`` stdout cannot encode too."""
+    return encodable_on_stdout(escaped(value))
+
+
 def _print_text(result: dict[str, Any]) -> None:
     """Courtesy rendering of the ``--bound-by`` payload; the JSON is the
     contract. One block per queried path in the order given, then the
     inventories that could not be read -- a caveat on every answer above.
-    Every name from the caller or the checkout is printed ``escaped``."""
+    Every name from the caller or the checkout is printed ``_shown``."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in result["bound_by"]:
         grouped.setdefault(record["path"], []).append(record)
@@ -137,10 +143,10 @@ def _print_text(result: dict[str, Any]) -> None:
         records = grouped.get(path, ())
         if not records:
             remark = _NOT_TRACKED if path in result["not_tracked"] else ""
-            print(f"{escaped(path)} is bound by no git-tracked inventory{remark}")
+            print(f"{_shown(path)} is bound by no git-tracked inventory{remark}")
             continue
         plural = "inventory" if len(records) == 1 else "inventories"
-        print(f"{escaped(path)} is bound by {len(records)} {plural}:")
+        print(f"{_shown(path)} is bound by {len(records)} {plural}:")
         for line in _record_lines(records):
             print(f"  {line}")
     unreadable = result["unreadable"]
@@ -151,14 +157,14 @@ def _print_text(result: dict[str, Any]) -> None:
             "any of these paths:"
         )
         for entry in unreadable:
-            print(f"  {escaped(entry['inventory'])}: {escaped(entry['reason'])}")
+            print(f"  {_shown(entry['inventory'])}: {_shown(entry['reason'])}")
 
 
 def _record_lines(records: list[dict[str, Any]]) -> list[str]:
     """One line per inventory -- its path, the item, the list(s) naming the
     file and the mode -- with the columns aligned within the group."""
     columns = (
-        [escaped(record["inventory"]) for record in records],
+        [_shown(record["inventory"]) for record in records],
         [f"item {record['t1_item']}" for record in records],
         [", ".join(record["lists"]) for record in records],
     )
@@ -174,4 +180,4 @@ def _record_lines(records: list[dict[str, Any]]) -> list[str]:
 def _mode_label(record: dict[str, Any]) -> str:
     """The mode as a line prints it: a ``yaml`` entry's ``select`` follows it."""
     select = record.get("select")
-    return f"{record['mode']} {escaped(select)}" if select else record["mode"]
+    return f"{record['mode']} {_shown(select)}" if select else record["mode"]

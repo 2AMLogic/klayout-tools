@@ -148,8 +148,9 @@ klt signoff --bound-by <path>... [--format text|json]
   nothing included; `1` outside a git repository or when git cannot list
   the tracked files; `2` for another mode's flag or a path that is not
   repository-relative (a `--manifest`/`--fleet` grading flag is refused
-  before it, with `1`). A natural feed is `git diff --name-only -z`, for a
-  pre-commit or pre-push hook. Mutually exclusive with
+  before it, with `1`). A natural feed is
+  `git diff --name-only --no-renames -z`, for a pre-commit or pre-push hook.
+  Mutually exclusive with
   `<file>...`/`--manifest`/`--fleet`/`--attest`/`--check`/
   `--describe-grader`/`--repin`/`--diff-reports`/`-o`. See
   [Which inventories bind a file: `--bound-by`](#which-inventories-bind-a-file---bound-by-issue-10832)
@@ -3043,7 +3044,9 @@ helper.sh is bound by 2 inventories:
 
 # A pre-commit hook: every staged file in one call. --format comes first
 # because xargs appends the paths; an empty staging area asks nothing (-r).
-git diff --name-only --cached -z | xargs -0 -r klt signoff --format json --bound-by
+# --no-renames lists both sides of a rename; --line-prefix=./ keeps a file
+# named like an option (-notes.md) a path.
+git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt signoff --format json --bound-by
 ```
 
 - **Input.** One or more repository-relative paths, normalised the way
@@ -3052,9 +3055,12 @@ git diff --name-only --cached -z | xargs -0 -r klt signoff --format json --bound
   when the command runs in a subdirectory. A path need not exist on disk,
   which is what lets `git diff --name-only -z` be the feed — a deleted file
   is still named. Keep the `-z`: without it git quotes a non-ASCII name
-  (unless `core.quotePath` is off), and the quoted form matches nothing. An
-  absolute path, the repository root itself, or a path outside the
-  repository is refused (exit `2`).
+  (unless `core.quotePath` is off), and the quoted form matches nothing. Keep
+  `--no-renames` too: with rename detection git names only the destination,
+  and the inventory binds the source. A name that starts with `-` must be
+  passed as `./-name`, or it is read as an option. An absolute path, the
+  repository root itself, or a path outside the repository is refused (exit
+  `2`).
 - **Paths git does not track.** An unbound path that is not a tracked file is
   also listed in `not_tracked[]`, and the text says so: a path typed from a
   subdirectory, quoted by git, spelled in another case or Unicode form,
@@ -3091,10 +3097,10 @@ git diff --name-only --cached -z | xargs -0 -r klt signoff --format json --bound
   to the path instead of to `git ls-files`. A file that is a member only
   through a pattern is therefore found, and so is one that is deleted or not
   yet tracked — both change the expanded set, and both are what
-  `git diff --name-only -z` supplies.
+  `git diff --name-only --no-renames -z` supplies.
 - **Which files are searched.** Every tracked `*.json`, and any other tracked
-  file whose text names the inventory `kind`, since `--attest` takes an
-  inventory under any name. A tracked file absent from the working tree
+  file whose text names the inventory `kind` — spelled out or with JSON
+  `\u` escapes — since `--attest` takes an inventory under any name. A tracked file absent from the working tree
   (deleted but not staged, or outside a sparse checkout) is read from the
   index. Untracked inventories are not searched. Neither are the inventories
   of a parent repository when the command runs inside a submodule, nor those
@@ -3110,7 +3116,9 @@ git diff --name-only --cached -z | xargs -0 -r klt signoff --format json --bound
   declaring a `schema_version` or `t1_item` this build does not read. (A file
   not named `*.json` is reported this way only if it starts like a JSON
   object or a merge conflict, so that docs and sources quoting the kind are
-  not.) A tracked symlink, which `--attest` refuses, is passed over; the real
+  not.) A damaged file that no longer names the kind — emptied, or truncated
+  before it — is reported too when its staged or committed copy was an
+  inventory. A tracked symlink, which `--attest` refuses, is passed over; the real
   file behind it is scanned under its own path.
 - **Read-only.** No envelope is minted or changed and no command is run, so
   the owner-only re-attest rule above is untouched.
@@ -3164,7 +3172,7 @@ treats the two alike passes exactly the inventory it could not read. In
 `(not a git-tracked file; paths start at the repository root)` for one in
 `not_tracked`), and the unreadable inventories are listed last as a caveat on
 every answer above them. Control characters in names are printed as visible
-escapes.
+escapes, as are characters the output encoding cannot write.
 
 #### Item 2: attest a committed layout stream (`--input`, issue #4188)
 

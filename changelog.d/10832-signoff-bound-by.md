@@ -12,13 +12,14 @@
   mode (`content`, `presence`, or `yaml` with its
   `select`). A `{"glob": ...}` entry matches by pattern, so a member that is
   deleted or not yet tracked is found; several paths can be given in one
-  call (`git diff --name-only -z` is a natural feed for a hook); a path bound by
+  call (`git diff --name-only --no-renames -z` is a natural feed for a hook); a path bound by
   nothing says so and exits `0`. `--format json` emits one record per
   `(path, inventory)` pair, and `not_tracked[]` lists the unbound paths git
   does not track. Inventories are found under any file name, and from the
   index when absent from the working tree. An inventory the query cannot read is named in
   `unreadable[]` instead of being skipped, so a merge-conflicted or
-  truncated inventory never reads as *bound by nothing*. Item-9 `pins`
+  truncated inventory never reads as *bound by nothing*, even one cut short
+  before it names its `kind`. Item-9 `pins`
   `{"from", "key"}` references and pinned Git sources are not reported: the
   first binds a selected value rather than the file, the second is read from
   its commit. Mutually exclusive with every other mode flag (exit `2`).
