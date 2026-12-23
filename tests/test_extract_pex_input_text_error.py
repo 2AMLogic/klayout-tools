@@ -20,6 +20,12 @@ renderer reads the layout name through the exception chain.
 KLayout's own read error and the testbench loader's own message repeat the
 path; those messages are named beside it.
 
+``--pdk`` / ``--pdk-root`` move the deck lookup ahead of the preflight, into
+the PDK resolution, which raised the deck and the PDK lookup errors without
+naming what their messages interpolate (issue #10852). Those name the deck,
+the variant, and the root as ``find_pdk`` shows it -- normalised, not as
+typed -- too.
+
 The layout is ``test_extract``'s synthetic sky130 inverter.
 """
 
@@ -37,8 +43,10 @@ from klayout_tools.cli import main
 from klayout_tools.decks import UnknownExtractionDeckError, get_extraction_deck
 from klayout_tools.extract import ExtractError
 from klayout_tools.extract_batch import _checked_layout
+from klayout_tools.extract_pdk_resolve import resolve_pdk_and_model_bindings
 from klayout_tools.extract_preflight import preflight_layout
 from klayout_tools.extract_runset import _layout_identity, run_extract_klayout_runset
+from klayout_tools.pdk import PdkNotFoundError, find_pdk
 from klayout_tools.pex import (
     PexError,
     _load_testbench_requests,
@@ -76,6 +84,21 @@ def _deck_error(name: str) -> str:
     with pytest.raises(UnknownExtractionDeckError) as raised:
         get_extraction_deck(name)
     return str(raised.value)
+
+
+def _pdk_error(variant: str | None, root: str | None) -> str:
+    """The PDK resolver's own message for an install it cannot find."""
+    with pytest.raises(PdkNotFoundError) as raised:
+        find_pdk(variant=variant, root=root)
+    return str(raised.value)
+
+
+def _pdk_install(tmp_path: Path) -> str:
+    """A fabricated ``sky130A`` install: all ``find_pdk`` needs to resolve, so
+    a row that passes ``--pdk`` resolves the same way on every machine."""
+    root = tmp_path / "pdk_install"
+    (root / "sky130A" / "libs.tech").mkdir(parents=True)
+    return str(root)
 
 
 class _Row(NamedTuple):
@@ -225,12 +248,107 @@ def _pex_missing_manifest(tmp_path: Path, gds: str, name: str) -> _Row:
     )
 
 
+def _unknown_deck_with_pdk(tmp_path: Path, gds: str, name: str) -> _Row:
+    """Under ``--pdk`` the PDK resolution looks the deck up, ahead of the
+    preflight ``extract-deck`` goes through."""
+    return _Row(
+        [
+            "extract",
+            gds,
+            "--deck",
+            name,
+            "--pdk",
+            "sky130A",
+            "--pdk-root",
+            _pdk_install(tmp_path),
+            "-o",
+            str(tmp_path / "out.spice"),
+        ],
+        _deck_error(name),
+    )
+
+
+def _pex_unknown_deck_with_pdk(tmp_path: Path, gds: str, name: str) -> _Row:
+    return _Row(
+        _extract_only(
+            [
+                "pex",
+                gds,
+                "--deck",
+                name,
+                "--pdk",
+                "sky130A",
+                "--pdk-root",
+                _pdk_install(tmp_path),
+            ],
+            tmp_path,
+        ),
+        f"extraction failed: {_deck_error(name)}",
+    )
+
+
+def _pex_unknown_deck_with_pdk_dry_run(tmp_path: Path, gds: str, name: str) -> _Row:
+    return _Row(
+        [
+            "pex",
+            gds,
+            "--deck",
+            name,
+            "--pdk",
+            "sky130A",
+            "--pdk-root",
+            _pdk_install(tmp_path),
+            "--extract-only",
+            "--dry-run",
+        ],
+        f"extraction failed: {_deck_error(name)}",
+    )
+
+
+def _unknown_pdk(tmp_path: Path, gds: str, name: str) -> _Row:
+    return _Row(
+        [
+            "extract",
+            gds,
+            "--deck",
+            "sky130",
+            "--pdk",
+            name,
+            "-o",
+            str(tmp_path / "out.spice"),
+        ],
+        _pdk_error(name, None),
+    )
+
+
+def _unknown_pdk_root(tmp_path: Path, gds: str, name: str) -> _Row:
+    """A root as typed, with a segment the normalised path drops: the message
+    shows the normalised one, so that is the string the error has to name."""
+    root = f"{tmp_path}/unused/../{name}"
+    return _Row(
+        [
+            "extract",
+            gds,
+            "--deck",
+            "sky130",
+            "--pdk-root",
+            root,
+            "-o",
+            str(tmp_path / "out.spice"),
+        ],
+        _pdk_error(None, root),
+    )
+
+
 #: Every failing command, by the name of the value it prints.
 _ROWS: dict[str, Callable[[Path, str, str], _Row]] = {
     "extract-layout-missing": _missing_layout,
     "extract-layout-directory": _layout_directory,
     "extract-layout-unreadable": _unreadable_layout,
     "extract-deck": _unknown_deck,
+    "extract-deck-pdk": _unknown_deck_with_pdk,
+    "extract-pdk": _unknown_pdk,
+    "extract-pdk-root": _unknown_pdk_root,
     "extract-top": _missing_top,
     "extract-top-runset-engine": _runset_missing_top,
     "extract-deck-file": _missing_deck_file,
@@ -240,6 +358,8 @@ _ROWS: dict[str, Callable[[Path, str, str], _Row]] = {
     "pex-testbench": _pex_missing_testbench,
     "pex-reference-netlist": _pex_unreadable_reference,
     "pex-submit-manifest": _pex_missing_manifest,
+    "pex-deck-pdk": _pex_unknown_deck_with_pdk,
+    "pex-deck-pdk-dry-run": _pex_unknown_deck_with_pdk_dry_run,
 }
 
 
@@ -381,6 +501,49 @@ def test_the_extract_errors_name_the_strings_they_cite(gds, tmp_path):
         _checked_layout({"file": missing}, str(tmp_path))
     assert raised.value.carried == (missing,)
     assert str(raised.value) == f"layout file not found: {missing}"
+
+
+def test_the_pdk_resolution_errors_name_the_strings_they_cite(tmp_path):
+    """Under ``--pdk`` / ``--pdk-root`` the PDK resolution raises the PDK
+    lookup and the deck lookup itself. Each names what its message
+    interpolates: the variant as given, the deck as given, and the root as
+    ``find_pdk`` shows it -- normalised -- never an unset one."""
+
+    def resolve(**overrides):
+        request = {
+            "deck_name": "sky130",
+            "deck_options": None,
+            "pdk_variant": None,
+            "pdk_root": None,
+            "device_models": None,
+            **overrides,
+        }
+        return resolve_pdk_and_model_bindings(**request)
+
+    install = tmp_path / "pdk_install"
+    (install / "sky130A" / "libs.tech").mkdir(parents=True)
+    root = str(install)
+
+    with pytest.raises(ExtractError) as raised:
+        resolve(deck_name=_HOSTILE, pdk_variant="sky130A", pdk_root=root)
+    assert raised.value.carried == (_HOSTILE,)
+    assert str(raised.value) == _deck_error(_HOSTILE)
+
+    with pytest.raises(ExtractError) as raised:
+        resolve(pdk_variant=_HOSTILE)
+    assert raised.value.carried == (_HOSTILE,)
+    assert str(raised.value) == _pdk_error(_HOSTILE, None)
+
+    with pytest.raises(ExtractError) as raised:
+        resolve(pdk_variant=_HOSTILE, pdk_root=root)
+    assert raised.value.carried == (_HOSTILE, root)
+    assert str(raised.value) == _pdk_error(_HOSTILE, root)
+
+    unnormalised = f"{root}/unused/../{_HOSTILE}"
+    with pytest.raises(ExtractError) as raised:
+        resolve(pdk_root=unnormalised)
+    assert raised.value.carried == (f"{root}/{_HOSTILE}",)
+    assert str(raised.value) == _pdk_error(None, unnormalised)
 
 
 def test_the_pex_errors_name_the_strings_they_cite(tmp_path):
