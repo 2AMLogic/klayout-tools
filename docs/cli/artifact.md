@@ -324,6 +324,28 @@ klt artifact get: cannot write evidence/report.json: Permission denied
 go to stderr. With `--format json`, the success payload is
 `{schema_version: 1, status: "verified", sha256, size, key, name, output}`.
 
+### A write that fails mid-download is `write_failed`
+
+A download can fail on this machine and not on the network: the disk fills
+(`ENOSPC`) or a file-size limit is reached (`EFBIG`) while the bytes are being
+written to the temporary file. `get` and `get --all` then exit `1` with
+`error.code: "write_failed"` and an empty stdout. The message names the file
+and the OS reason:
+
+```
+klt artifact get: cannot write evidence/wave.raw: No space left on device
+```
+
+The file named is `OUT`, or for `--all` the failing entry's file under `DIR`.
+With `-o -` there is no output file, so it is the temporary file in the system
+temp directory. The temporary file is removed and an existing output keeps its
+bytes. `get --all` stops at that entry, as for any other output it cannot
+write.
+
+A connection that drops mid-download is still `transfer_failed`. A caller
+that retries on `transfer_failed` therefore does not retry a full disk, which
+a second transfer cannot fix.
+
 ### Restoring a whole manifest (`--all`)
 
 ```
@@ -683,7 +705,8 @@ Campaign outputs are cited the same way.
 
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
-(put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`) and
+(put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
+`klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on
-`artifact_objects.fetch_to`); `artifact_verify` is re-exported through
-`artifact_objects`.
+`artifact_objects.fetch_to`); `artifact_verify` and `artifact_fetch.fetch_to`
+are re-exported through `artifact_objects`.
