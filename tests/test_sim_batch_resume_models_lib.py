@@ -7,7 +7,8 @@ library beside corners simulated under the new one. Every test here runs
 ``run_sim`` over the fake S3 transport: no cloud call and no engine run. The
 fake image is a divider output and a library digest; a shard's job reports
 both for the image that was current when the job was submitted. The block's
-own rules are in ``test_sim_batch_models_lib_reuse.py``.
+own rules are in ``test_sim_batch_models_lib_reuse.py``, and a finished run
+re-reported from its completion record in ``test_sim_batch_replay_models_lib.py``.
 """
 
 from __future__ import annotations
@@ -148,8 +149,9 @@ def _fake_fleet(monkeypatch, image: dict, *, whole: list[str] | None = None):
 
 
 def _cut_off_run(tmp_path, monkeypatch, *, models: dict, resume: bool = False):
-    """Two shards under the old image; the second fails. ``run`` re-runs the
-    request, ``image`` is the fake fleet's, ``submitted`` what it received."""
+    """Two shards under the old image; the second fails. ``run`` resumes the
+    request (``fail`` as ``_fake_fleet``'s ``control``), ``image`` is the fake
+    fleet's, ``submitted`` what it received."""
     _client_install(tmp_path, monkeypatch)
     image = {"sha": _OLD, "vout": 0.5}
     path = _request(
@@ -176,10 +178,9 @@ def _cut_off_run(tmp_path, monkeypatch, *, models: dict, resume: bool = False):
     )
     submitted.clear()
 
-    def run(**kwargs):
-        return sim.run_sim(
-            str(path), artifacts_dir=artifacts, hosts=2, resume=True, **kwargs
-        )
+    def run(*, hosts: int = 2, fail=None):
+        control["fail"] = fail
+        return sim.run_sim(str(path), artifacts_dir=artifacts, hosts=hosts, resume=True)
 
     return run, image, submitted, tmp_path / "artifacts"
 
@@ -226,7 +227,7 @@ def test_resume_names_the_two_libraries_of_a_cut_off_run(
         "libraries": _MIXED,
         "warning": _block(report)["warning"],
     }
-    assert "2 reused corners" in _block(report)["warning"]
+    assert "2 reused" in _block(report)["warning"]
     assert _OLD[:12] in _block(report)["warning"]
     assert _NEW[:12] in _block(report)["warning"]
     assert _codes(report) == ["resume_models_lib_mixed"]
@@ -252,30 +253,6 @@ def test_an_unchanged_library_still_reuses_and_reports_a_match(
     assert _block(report) == {"status": "match", "libraries": [_library(_OLD, _IDS, 2)]}
     assert _codes(report) == []
     assert "models_lib" not in capsys.readouterr().err
-
-
-def test_replaying_the_finished_run_keeps_saying_so(tmp_path, monkeypatch):
-    """A finished run leaves a completion record. Re-reporting it reuses every
-    corner and launches nothing, and still names the two libraries."""
-    run, image, submitted, artifacts = _cut_off_run(
-        tmp_path, monkeypatch, models=_FORMS["pdk_relative"]
-    )
-    image.update(sha=_NEW, vout=0.75)
-    run()
-    submitted.clear()
-    assert (artifacts / "batch-complete.json").is_file()
-
-    replay = run()
-
-    assert submitted == []
-    assert _outputs(replay) == [0.5, 0.5, 0.75, 0.75]
-    assert replay["environment"]["resume"]["resumed_corners"] == 4
-    assert _block(replay) == {
-        "status": "mismatch",
-        "libraries": [_library(_OLD, _IDS[:2], 2), _library(_NEW, _IDS[2:], 2)],
-        "warning": _block(replay)["warning"],
-    }
-    assert _codes(replay) == ["resume_models_lib_mixed"]
 
 
 # --- the checkpoint -------------------------------------------------------
@@ -334,9 +311,14 @@ def test_a_reused_corner_with_no_recorded_library_is_reported_unverified(
         "libraries": [_library(None, _IDS[:2], 2), _library(_NEW, _IDS[2:], 0)],
         "warning": _block(report)["warning"],
     }
-    assert "could not be verified" in _block(report)["warning"]
+    assert (
+        "no worker library hash was recorded for 2 corners"
+        in (_block(report)["warning"])
+    )
     assert _codes(report) == ["resume_models_lib_unverified"]
-    assert "klt sim: warning: --resume reused 2 corners" in capsys.readouterr().err
+    assert "klt sim: warning: this --resume report cannot say" in (
+        capsys.readouterr().err
+    )
 
 
 # --- corners the rule does not reach --------------------------------------

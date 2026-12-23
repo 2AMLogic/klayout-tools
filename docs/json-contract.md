@@ -1322,7 +1322,9 @@ reused}` per library. A block that is not `match` adds one
 `severity: "warning"` entry to top-level `diagnostics[]`, code
 `resume_models_lib_mixed` or `resume_models_lib_unverified`. Neither changes
 a status, an exit code or what is reused; the reason set is open. The
-checkpoint file gains the optional `worker_models_lib_sha256` key. Additive
+checkpoint file and the completion record `batch-complete.json` gain the
+optional `worker_models_lib_sha256` key (`{corner_id: hash}`), so resuming a
+finished run repeats its `status` and `libraries[]` hashes. Additive
 fields and two new diagnostic codes; no `schema_version` bump. Field-level
 record: [`docs/cli/sim.md`](cli/sim.md) "Wall-clock budget, orphan safety, and
 resume".

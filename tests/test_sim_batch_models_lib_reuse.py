@@ -11,7 +11,13 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from klayout_tools import sim, sim_batch_reuse, sim_checkpoint
+from klayout_tools import (
+    sim,
+    sim_batch_complete,
+    sim_batch_observer,
+    sim_batch_reuse,
+    sim_checkpoint,
+)
 from klayout_tools import sim_batch_resume as sbr
 
 _OLD = "c27f79cf" + "1" * 56
@@ -82,10 +88,10 @@ def test_block_groups_the_corners_by_the_library_that_ran_them():
     }
     assert block["warning"] == (
         "this --resume report combines corners that ran under 2 different "
-        "model libraries read by the batch workers from their own PDK: 2 "
-        f"reused corners ({_IDS[0]}, {_IDS[1]}) ran under sha256 {_OLD[:12]}; 2 "
-        f"newly dispatched corners ({_IDS[2]}, {_IDS[3]}) ran under sha256 "
-        f"{_NEW[:12]}. Results from different libraries may not be comparable. "
+        "model libraries read by the batch workers from their own PDK: "
+        f"2 corners (a, b) ran under sha256 {_OLD[:12]}, 2 reused; "
+        f"2 corners (c, d) ran under sha256 {_NEW[:12]}, 0 reused. "
+        "Results from different libraries may not be comparable. "
         "environment.resume.models_lib_reuse lists every corner by library; to "
         "simulate the whole request under one library, run it again without "
         "--resume in a new output directory"
@@ -99,6 +105,16 @@ def test_block_is_absent_where_nothing_is_compared():
     processless = [_point(corner_id, process=None) for corner_id in _IDS]
     assert _reuse(run=_run(corner_points=processless)) is None
     assert _reuse(corners=[_corner(_IDS[0], "lost_shard")]) is None
+
+
+def test_only_the_corners_that_load_the_library_are_compared():
+    """One request can hold both kinds: a corner with no process axis never
+    reads ``models.lib``, so its job's hash is no evidence about it."""
+    points = [_point("a"), _point("b"), _point("c", None), _point("d", None)]
+    assert _reuse(run=_run(corner_points=points)) == {
+        "status": "match",
+        "libraries": [_library(_OLD, _IDS[:2], 2)],
+    }
 
 
 def test_one_library_is_a_match_and_counts_the_reused_corners():
@@ -153,10 +169,11 @@ def test_a_checkpoint_that_recorded_no_library_leaves_the_reuse_unverified():
         "warning": block["warning"],
     }
     assert block["warning"] == (
-        "--resume reused 4 corners (a, b, c, d) whose models_lib could not be "
-        "verified: no worker library hash was recorded for them, so this report "
-        "cannot say whether they ran under the same library as each other. "
-        "environment.resume.models_lib_reuse lists every corner by library"
+        "this --resume report cannot say whether its corners ran under one "
+        "model library: no worker library hash was recorded for 4 corners "
+        "(a, b, c, d) reused from an earlier run, so they may not have run under "
+        "the same library as each other. environment.resume.models_lib_reuse "
+        "lists every corner by library"
     )
 
 
@@ -167,31 +184,37 @@ def test_a_job_that_reports_no_hash_leaves_its_corners_unverified():
     assert block["status"] == "not_comparable"
     assert block["reason"] == "runner_hash_unavailable"
     assert block["libraries"] == [_library(None, _IDS, 2)]
-    assert block["warning"] == (
-        "the batch job(s) that ran 4 corners (a, b, c, d) reported no "
-        "models_lib hash (a runner image that predates it, or a job that failed "
-        "before reporting), so this report cannot say whether they ran under "
-        "the same library as each other. environment.resume.models_lib_reuse "
-        "lists every corner by library"
-    )
+    assert (
+        "the batch job(s) that ran 4 corners (a, b, c, d) reported no models_lib "
+        "hash (a runner image that predates it, or a job that failed before "
+        "reporting), so they"
+    ) in block["warning"]
+    assert "recorded" not in block["warning"]
 
 
 def test_an_unidentified_reused_corner_beside_an_identified_dispatched_one():
     block = _reuse(remote_environment=_FLEET["fleet"][1], checkpoint=_recorded({}))
     assert block["reason"] == "reused_identity_unavailable"
-    assert block["warning"] == (
-        "--resume reused 2 corners (a, b) whose models_lib could not be "
-        "verified: no worker library hash was recorded for them, so this report "
-        f"cannot say whether they ran under the same library as the other "
-        f"corners (sha256 {_NEW[:12]}). "
-        "environment.resume.models_lib_reuse lists every corner by library"
+    assert (
+        "no worker library hash was recorded for 2 corners (a, b)" in (block["warning"])
     )
+    assert f"the other corners (sha256 {_NEW[:12]})" in block["warning"]
     block = _reuse(
         remote_environment={"corner_ids": _IDS[2:], "runner_models_lib_sha256": None},
         checkpoint=_recorded(dict.fromkeys(_IDS[:2], _OLD)),
     )
     assert block["reason"] == "runner_hash_unavailable"
     assert f"the other corners (sha256 {_OLD[:12]})" in block["warning"]
+
+
+def test_each_unidentified_corner_is_named_under_its_own_cause():
+    """Nothing was recorded for the reused corners and this run's job reported
+    no hash: the job is not blamed for corners it never ran."""
+    silent = {"corner_ids": _IDS[2:], "runner_models_lib_sha256": None}
+    block = _reuse(remote_environment=silent, checkpoint=_recorded({}))
+    assert block["reason"] == "runner_hash_unavailable"
+    assert "the batch job(s) that ran 2 corners (c, d) reported no" in block["warning"]
+    assert "hash was recorded for 2 corners (a, b) reused" in block["warning"]
 
 
 def test_an_unidentified_library_beside_a_mismatch_still_reads_as_mismatch():
@@ -209,8 +232,10 @@ def test_an_unidentified_library_beside_a_mismatch_still_reads_as_mismatch():
     assert block["status"] == "mismatch"
     assert "reason" not in block
     assert [library["reused"] for library in block["libraries"]] == [2, 0, 0]
-    assert "1 newly dispatched corner (d) ran under no library hash" in block["warning"]
-    assert "2 reused corners (a, b)" in block["warning"]
+    assert "ran under 2 different model libraries" in block["warning"]
+    assert (
+        "1 corner (d) ran under an unidentified library, 0 reused" in (block["warning"])
+    )
 
 
 def test_one_library_partly_reused_and_partly_dispatched():
@@ -224,9 +249,7 @@ def test_one_library_partly_reused_and_partly_dispatched():
         reused=ids,
         remote_environment=None,
     )
-    assert block["warning"].startswith(
-        "--resume reused 7 corners (c0, c1, c2, c3, ... (+3 more))"
-    )
+    assert "for 7 corners (c0, c1, c2, c3, ... (+3 more)) reused" in block["warning"]
 
 
 def test_diagnostic_only_for_a_block_that_is_not_a_match(capsys):
@@ -306,3 +329,42 @@ def test_checkpoint_keeps_the_library_of_the_corners_it_records(tmp_path):
         )
     )
     assert sim.restore_checkpoint(malformed, "fp")[2].worker_models_lib == {}
+
+
+def test_a_capacity_retry_records_the_libraries_of_the_units_it_keeps(tmp_path):
+    """A retry carries the previous attempt's finished corners into the
+    checkpoint from that attempt's report, with the library of each."""
+    path = tmp_path / "checkpoint.json"
+    previous = {
+        "corners": [*_corners(_IDS[:3]), _corner("d", "batch_no_capacity")],
+        "environment": {"engine_version": "46", "remote": _retry_fleet()},
+    }
+    completed: dict = {}
+    observer = sim_batch_observer.JobObserver(label=None, retry_report=previous)
+    with sim_batch_observer.observe_batch_jobs(observer):
+        sim_batch_complete.reuse_or_harvest(
+            resume=True,
+            backend="batch",
+            checkpoint=sim_checkpoint._Checkpoint(str(path), "fp-1"),
+            dry_run=False,
+            submit_only=False,
+            attach_job_id=None,
+            artifacts_dir=str(tmp_path),
+            corner_points=[_point(corner_id) for corner_id in _IDS],
+            pre_completed=completed,
+            netlist_sha=None,
+            request={},
+        )
+    assert list(completed) == _IDS[:3]
+    document = json.loads(path.read_text())
+    assert document[sim_batch_reuse.RECORDED_LIBRARIES] == {
+        "a": _OLD,
+        "b": _OLD,
+        "c": _NEW,
+    }
+
+
+def _retry_fleet() -> dict:
+    """:data:`_FLEET` with the job ids a retry reads."""
+    jobs = [{**entry, "job_id": f"j{i}"} for i, entry in enumerate(_FLEET["fleet"])]
+    return {"fleet": jobs}

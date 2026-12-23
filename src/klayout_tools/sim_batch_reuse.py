@@ -23,14 +23,14 @@ Only the corners that load ``models.lib`` count. A process corner selects a
 section of it; a corner with no process axis, or one whose every section names
 its own library, never reads it, so the worker's hash says nothing about them.
 
-The checkpoint's own record of the libraries lives here too
-(:func:`recorded_payload`, :func:`recorded_libraries`): the key is a ``batch``
-concern, not the checkpoint's.
+The record of the libraries that ``checkpoint.json`` and the completion record
+``batch-complete.json`` both keep lives here too (:func:`recorded_payload`,
+:func:`recorded_libraries`): the key is a ``batch`` concern, not theirs.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Container, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_staging
@@ -59,7 +59,7 @@ RUNNER_HASH_UNAVAILABLE = "runner_hash_unavailable"
 #: reused and nothing recorded which library produced it.
 REUSED_IDENTITY_UNAVAILABLE = "reused_identity_unavailable"
 
-#: The checkpoint key beside ``completed``: ``{corner_id: models_lib_sha256}``.
+#: The checkpoint and completion-record key: ``{corner_id: models_lib_sha256}``.
 RECORDED_LIBRARIES = "worker_models_lib_sha256"
 
 #: Corner ids a warning names at most; the block lists them all.
@@ -126,12 +126,12 @@ def worker_models_lib_by_corner(
 
 
 def recorded_payload(
-    libraries: dict[str, str], completed: dict[str, Any]
+    libraries: dict[str, str], completed: Container[str]
 ) -> dict[str, Any]:
-    """The checkpoint keys that keep ``libraries`` (issue #10653):
-    :data:`RECORDED_LIBRARIES` holding the entries whose corner ``completed``
-    still records, or ``{}`` when none is left -- a checkpoint that recorded
-    no library keeps its three original keys."""
+    """The keys that keep ``libraries`` in a checkpoint or completion record
+    (issue #10653): :data:`RECORDED_LIBRARIES` holding the entries whose
+    corner ``completed`` still records, or ``{}`` when none is left -- a
+    document that recorded no library keeps its original keys."""
     kept = {
         corner_id: digest
         for corner_id, digest in libraries.items()
@@ -141,9 +141,9 @@ def recorded_payload(
 
 
 def recorded_libraries(document: dict[str, Any]) -> dict[str, str]:
-    """``{corner_id: models_lib_sha256}`` the checkpoint document ``document``
-    recorded for its corners (issue #10653), or ``{}`` when it recorded none
-    or its entry is malformed."""
+    """``{corner_id: models_lib_sha256}`` the checkpoint or completion record
+    ``document`` recorded for its corners (issue #10653), or ``{}`` when it
+    recorded none or its entry is malformed."""
     recorded = document.get(RECORDED_LIBRARIES)
     if not isinstance(recorded, dict):
         return {}
@@ -235,93 +235,62 @@ def _status(libraries: dict[str | None, dict[str, Any]]) -> str:
 
 
 def _short(digest: str | None) -> str:
-    return f"sha256 {digest[:12]}" if digest else "no library hash"
+    return f"sha256 {digest[:12]}" if digest else "an unidentified library"
 
 
-def _ids(ids: Sequence[str]) -> str:
-    if len(ids) <= _NAMED_IDS:
-        return ", ".join(ids)
-    return f"{', '.join(ids[:_NAMED_IDS])}, ... (+{len(ids) - _NAMED_IDS} more)"
-
-
-def _count(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
-
-
-def _unnamed(libraries: Sequence[dict[str, Any]]) -> list[str]:
-    """The corners whose library no job reported and nothing recorded."""
-    return [
-        corner_id
-        for library in libraries
-        if library["runner_models_lib_sha256"] is None
-        for corner_id in library["corner_ids"]
-    ]
-
-
-def _named(libraries: Sequence[dict[str, Any]]) -> list[str]:
-    return sorted(
-        {
-            library["runner_models_lib_sha256"]
-            for library in libraries
-            if library["runner_models_lib_sha256"]
-        }
-    )
-
-
-def _describe(library: dict[str, Any]) -> str:
-    """One ``libraries[]`` entry as prose: how many corners, which, under
-    which library, and how many of them an earlier run produced."""
-    ids: list[str] = library["corner_ids"]
-    reused: int = library["reused"]
-    kind = "corner"
-    if reused == len(ids):
-        kind = "reused corner"
-    elif reused == 0:
-        kind = "newly dispatched corner"
-    ran = f" ran under {_short(library['runner_models_lib_sha256'])}"
-    if 0 < reused < len(ids):
-        ran += f", {reused} of them reused"
-    return f"{_count(len(ids), kind)} ({_ids(ids)}){ran}"
+def _corners(ids: Sequence[str]) -> str:
+    """``ids`` as prose: how many corners, and the first few of them."""
+    named = ", ".join(ids[:_NAMED_IDS])
+    if len(ids) > _NAMED_IDS:
+        named += f", ... (+{len(ids) - _NAMED_IDS} more)"
+    return f"{len(ids)} corner{'' if len(ids) == 1 else 's'} ({named})"
 
 
 def _mismatch_warning(libraries: Sequence[dict[str, Any]]) -> str:
+    identified = [entry for entry in libraries if entry["runner_models_lib_sha256"]]
+    each = "; ".join(
+        f"{_corners(entry['corner_ids'])} ran under "
+        f"{_short(entry['runner_models_lib_sha256'])}, {entry['reused']} reused"
+        for entry in libraries
+    )
     return (
         "this --resume report combines corners that ran under "
-        f"{len(libraries)} different model libraries read by the batch "
-        "workers from their own PDK: "
-        f"{'; '.join(_describe(library) for library in libraries)}. Results "
-        "from different libraries may not be comparable. "
-        f"{_WHERE}; to simulate the whole request under one library, run it "
-        "again without --resume in a new output directory"
+        f"{len(identified)} different model libraries read by the batch "
+        f"workers from their own PDK: {each}. Results from different libraries "
+        f"may not be comparable. {_WHERE}; to simulate the whole request under "
+        "one library, run it again without --resume in a new output directory"
     )
 
 
 def _unverified(
     libraries: Sequence[dict[str, Any]], reported: dict[str, str | None]
 ) -> tuple[str, str]:
-    """``(reason, warning)`` for a block with an unidentified library: which
-    side left it unidentified -- a job of this invocation, or an earlier
-    run's result nothing was recorded for -- and what that keeps the report
-    from saying."""
-    unnamed = _unnamed(libraries)
-    known = _named(libraries)
-    others = (
-        f"ran under the same library as the other corners ({_short(known[0])})"
-        if known
-        else "ran under the same library as each other"
-    )
-    corners = f"{_count(len(unnamed), 'corner')} ({_ids(unnamed)})"
-    if any(corner_id in reported for corner_id in unnamed):
-        return RUNNER_HASH_UNAVAILABLE, (
-            f"the batch job(s) that ran {corners} reported no models_lib hash "
-            "(a runner image that predates it, or a job that failed before "
-            f"reporting), so this report cannot say whether they {others}. "
-            f"{_WHERE}"
+    """``(reason, warning)`` for a block with an unidentified library and at
+    most one identified. The warning names the corners whose job reported no
+    hash apart from those nothing was recorded for; when it has both,
+    ``reason`` is the job's."""
+    digests = [entry["runner_models_lib_sha256"] for entry in libraries]
+    unnamed: list[str] = libraries[digests.index(None)]["corner_ids"]
+    silent = [corner_id for corner_id in unnamed if corner_id in reported]
+    unrecorded = [corner_id for corner_id in unnamed if corner_id not in reported]
+    causes = []
+    if silent:
+        causes.append(
+            f"the batch job(s) that ran {_corners(silent)} reported no "
+            "models_lib hash (a runner image that predates it, or a job that "
+            "failed before reporting)"
         )
-    return REUSED_IDENTITY_UNAVAILABLE, (
-        f"--resume reused {corners} whose models_lib could not be verified: "
-        "no worker library hash was recorded for them, so this report cannot "
-        f"say whether they {others}. {_WHERE}"
+    if unrecorded:
+        causes.append(
+            f"no worker library hash was recorded for {_corners(unrecorded)} "
+            "reused from an earlier run"
+        )
+    known = next((digest for digest in digests if digest), None)
+    others = f"the other corners ({_short(known)})" if known else "each other"
+    return RUNNER_HASH_UNAVAILABLE if silent else REUSED_IDENTITY_UNAVAILABLE, (
+        "this --resume report cannot say whether its corners ran under one "
+        f"model library: {'; '.join(causes)}, so they may not have run under "
+        f"the same library as {others}. {_WHERE}"
     )
 
 

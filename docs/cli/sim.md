@@ -3741,7 +3741,10 @@ carries drawn seeds only via
 [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
 provenance: `remote` (the `environment.remote` it reported, so the shard
 jobs each unit came from) and `history` (its `batch-run-history.json`
-observations). A later `--resume` with the same `-o` reads it first,
+observations) -- and, since
+[#10653](https://github.com/2AMLogic/klayout-tools/issues/10653),
+`worker_models_lib_sha256`, the model library each corner's worker reported
+([rule](#resume-models-lib-reuse)). A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
 and nothing is submitted, so it does not depend
@@ -6431,8 +6434,10 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   library beside corners simulated under the new one. It no longer does so
   silently. Every collected job names the corners it returned (`corner_ids`
   on its `environment.remote` block or `fleet[]` entry, beside the
-  `runner_models_lib_sha256` it reported), a `batch` checkpoint keeps that
-  hash beside the corners it recorded, and a resumed report compares them.
+  `runner_models_lib_sha256` it reported), a `batch` checkpoint and the
+  completion record of a finished run (`batch-complete.json`) keep that hash
+  for each corner (`worker_models_lib_sha256`), and a resumed report compares
+  them. Resuming a finished run again therefore repeats its answer.
   `environment.resume` then carries `models_lib_reuse`:
 
   ```json
@@ -6462,12 +6467,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
     request under one library, run it again without `--resume` in a new
     output directory.
   - `not_comparable`: at most one library is identified and some corner's
-    could not be. `reason` is `reused_identity_unavailable` when nothing
-    recorded the library of a reused corner (a checkpoint or completion
-    record written before #10653), or `runner_hash_unavailable` when a job of
-    this run reported no `models_lib` hash (a runner image predating #5321,
-    or a job that failed before reporting). Code `resume_models_lib_unverified`
-    warns of it. A missing identity never makes klt rerun the corner.
+    could not be. `reason` is `runner_hash_unavailable` when a job block in
+    this report covers such a corner but has no `models_lib` hash (a runner
+    image predating #5321, or a job that failed before reporting), else
+    `reused_identity_unavailable`: nothing recorded the library of a reused
+    corner (a checkpoint or completion record written before #10653, or an
+    earlier job that reported no hash). Code `resume_models_lib_unverified`
+    warns of it, naming the corners under each cause. A missing identity never
+    makes klt rerun the corner.
 
   The block is present exactly when a `batch` `--resume` report has a corner
   that ran and loads `models.lib`, and the library did not ship with the job
@@ -6476,8 +6483,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `corners.process` corner selects a section of `models.lib` and is compared;
   a corner with no process axis never reads the file, and neither does a
   bundle whose every section names its own `lib`, so such corners are left
-  out and a request of only those reports no block. A unit that never ran is
-  left out as well.
+  out and a request of only those reports no block. The libraries those
+  sections name are not compared either: if a worker's copy of one changes
+  between the runs, the resumed report does not say so. A unit that never ran
+  is left out as well.
+
+  The block is evidence beside the verdict, not part of it. `klt signoff` does
+  not read it or its two codes: a report that mixes libraries and passes its
+  limits is still cited as a `pass`.
 
 ## Timeout-budget hint
 

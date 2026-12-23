@@ -3306,8 +3306,7 @@ def _run_sim_corners(
     reuse = sim_batch_reuse.models_lib_reuse(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
     )
-    # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
-    # its map. The record keeps the run's provenance too (#9356).
+    # #8379: record the finished run and its provenance (#9356), drop the map (#3300).
     sim_batch_complete.finish(
         artifacts_dir,
         shard_fingerprint,
@@ -3320,6 +3319,7 @@ def _run_sim_corners(
         outstanding=corners_skipped + corners_lost,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
+        checkpoint=checkpoint,
     )
     checkpoint_retained = close_resume_checkpoint(
         checkpoint, corners_skipped + corners_lost
