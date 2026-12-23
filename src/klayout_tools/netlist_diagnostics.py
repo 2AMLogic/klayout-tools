@@ -16,8 +16,20 @@ a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_exp
 that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
 stderr for the run as a whole. That report also fails a run whose only user
 of the symbol is an instance xschem leaves out of the netlist
-(``spice_ignore``); the function's docstring says why. Each raises
-:class:`NetlistError` with a machine-readable ``code``.
+(``spice_ignore``); the function's docstring says why.
+
+A symbol may name a file through ``$netlist_dir``, the directory xschem
+writes into (``.include $netlist_dir/amp.txt``). ``klt netlist`` points that
+at a private temporary directory and removes it before returning, so the
+deck would name a directory that does not exist, on a path that is new on
+every run. xschem also reads that include while netlisting, to take the
+symbol's pin order from its ``.subckt`` line, and the directory is empty, so
+the order comes from the symbol instead. Two gates refuse the export (issue
+#10777): :func:`_check_no_netlist_dir_leak` reads each delivered deck, and
+:func:`_check_no_netlist_dir_lookup` reads xschem's report of the include it
+could not open, which with ``-o`` is the only trace in a split sibling the
+delivery omits. Each raises :class:`NetlistError` with a machine-readable
+``code``.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -27,6 +39,7 @@ import from ``.netlist`` existed only to dodge a cycle (issue #8678).
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from typing import Any
@@ -42,6 +55,10 @@ UNEVALUATED_EXPR_CODE = "unevaluated_expr"
 
 #: ``error.code`` of the content gate (:func:`_check_no_unresolved_symbol`).
 UNRESOLVED_SYMBOL_CODE = "unresolved_symbol"
+
+#: ``error.code`` of the ``$netlist_dir`` gates (:func:`_check_no_netlist_dir_leak`,
+#: :func:`_check_no_netlist_dir_lookup`).
+NETLIST_DIR_LEAK_CODE = "netlist_dir_leak"
 
 #: Per-stream cap (bytes of tail kept) for the ``diagnostics`` payload block.
 DIAGNOSTICS_TAIL_BYTES = 4096
@@ -63,6 +80,13 @@ _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
 # Keep the name on that line, including an empty name after token expansion.
 _SYMBOL_LOOKUP_FAILURE_RE = re.compile(
     r"l_s_d\(\): (?:Symbol not found|unable to open file to read schematic): (.*)"
+)
+# xschem reports the include a symbol's ``spice_sym_def`` names when it cannot
+# open it, then keeps the symbol's pin order. Measured on 3.4.7; the Tcl
+# error that follows the path repeats it, so the path is cut at the first
+# ": " after it.
+_INCLUDED_FILE_REPORT_RE = re.compile(
+    r"has_included_subcircuit: error opening file (.*?): "
 )
 
 
@@ -262,12 +286,84 @@ def _check_no_symbol_lookup_failure(
     )
 
 
+def _netlist_dir_prefixes(work_dir: str) -> list[str]:
+    """``work_dir`` as ``-o`` gave it to xschem and its resolved form, each
+    closed by a separator, so a match names a file in that directory."""
+    prefixes: list[str] = []
+    for path in (work_dir, os.path.realpath(work_dir)):
+        prefix = path.rstrip("/") + "/"
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return prefixes
+
+
+def _netlist_dir_leak_error(finding: str) -> NetlistError:
+    return NetlistError(
+        f"{finding} klt netlist has xschem write into a private temporary "
+        "directory, removed before the command returns, so a $netlist_dir "
+        "path is new on every run and does not exist in the delivered "
+        "netlist. When a symbol's spice_sym_def carries that include, xschem "
+        "also reads it while netlisting, to take the pin order from its "
+        ".subckt line; the directory is empty when xschem starts, so the "
+        "order comes from the symbol and not from the file. Nothing was "
+        "written. Refer to the file by a path that does not depend on the "
+        "netlist directory, for example tcleval(.include [pwd]/amp.txt) for "
+        "a file beside the schematic.",
+        code=NETLIST_DIR_LEAK_CODE,
+    )
+
+
+def _netlist_dir_leak(data: bytes, work_dir: str) -> tuple[int, str] | None:
+    """First ``(line, snippet)`` of ``data`` naming a file in ``work_dir``,
+    else ``None``. Comment lines count: the path is wrong wherever it is."""
+    prefixes = [
+        prefix.encode("utf-8", errors="surrogateescape")
+        for prefix in _netlist_dir_prefixes(work_dir)
+    ]
+    for number, line in enumerate(data.split(b"\n"), start=1):
+        for prefix in prefixes:
+            if prefix in line:
+                return number, line.decode("utf-8", errors="replace").strip()
+    return None
+
+
+def _check_no_netlist_dir_leak(data: bytes, work_dir: str) -> None:
+    """Fail when one delivered deck names a file in the netlist directory."""
+    hit = _netlist_dir_leak(data, work_dir)
+    if hit is None:
+        return
+    number, snippet = hit
+    raise _netlist_dir_leak_error(
+        f"the netlist names the temporary netlist directory at line {number}: "
+        f"{snippet!r}."
+    )
+
+
+def _check_no_netlist_dir_lookup(stream: str, work_dir: str) -> None:
+    """Fail when xschem reports an include it could not open in ``work_dir``.
+
+    That report is how a ``$netlist_dir`` include shows when the deck that
+    carries it is a split sibling ``-o`` omits: the delivered deck is then
+    clean, but its instance line took the symbol's pin order.
+    """
+    prefixes = tuple(_netlist_dir_prefixes(work_dir))
+    for path in _INCLUDED_FILE_REPORT_RE.findall(stream):
+        if path.startswith(prefixes):
+            raise _netlist_dir_leak_error(
+                "xschem could not open the include a symbol names in the "
+                f"temporary netlist directory: {path!r}."
+            )
+
+
 def content_gates(
     version: str | None,
     allow_unevaluated_expr: bool,
     rcfile: str | None,
     exported_pdk_env: dict[str, str] | None,
     stderr: str,
+    *,
+    stdout: str,
+    work_dir: str,
 ) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
     """Return the gate for one delivered deck and the gate for the xschem run.
 
@@ -278,9 +374,11 @@ def content_gates(
     def check_content(data: bytes) -> list[dict[str, Any]]:
         warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
         _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+        _check_no_netlist_dir_leak(data, work_dir)
         return warnings
 
     def check_run() -> None:
         _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env)
+        _check_no_netlist_dir_lookup(stdout, work_dir)
 
     return check_content, check_run

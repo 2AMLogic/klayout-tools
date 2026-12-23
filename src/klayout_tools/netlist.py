@@ -293,7 +293,9 @@ def run_netlist(
     Returns the documented payload (see ``docs/cli/netlist.md``). Raises
     :class:`NetlistError` for every failure mode: unreadable schematic,
     missing/unlaunchable xschem, the timeout (after SIGTERM->SIGKILL
-    escalation), disk-undo failure, no fresh output file, or an unwritable ``output``.
+    escalation), disk-undo failure, no fresh output file, a content gate
+    (:mod:`klayout_tools.netlist_diagnostics`: a deck that names the temporary
+    netlist directory among them), or an unwritable ``output``.
     """
     output = export_destination(
         output, output_dir, check, block, relative_paths, canonical_wrap
@@ -354,7 +356,13 @@ def run_netlist(
         )
 
         check_content, check_run = content_gates(
-            version, allow_unevaluated_expr, rcfile, exported_pdk_env, stderr
+            version,
+            allow_unevaluated_expr,
+            rcfile,
+            exported_pdk_env,
+            stderr,
+            stdout=stdout,
+            work_dir=work_dir,
         )
         warnings = check_content(fresh_data)
         if output_dir is None:
