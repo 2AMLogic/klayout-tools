@@ -8,7 +8,10 @@
   notice, and the report's `runner_sha256` (#10544) gave the new file's digest
   for all of them. The key now reads the same pinned root as the deck writer.
   It holds content digests, so a checkpoint still resumes where both roots
-  held the same bytes; one written where they differed is rerun once. A run
+  held the same bytes; one written where they differed is rerun once. The
+  exception: if the pin has since moved to the tree `$PDK_ROOT` named when
+  such a checkpoint was written, its corners are still reused, so run without
+  `--resume` then. A run
   with a pinned install and `$PDK_ROOT` unset, which could never resume, now
   can. `xyce` runs and requests that resolve no install read the environment,
   as before.

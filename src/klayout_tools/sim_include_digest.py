@@ -25,7 +25,9 @@ The three stages, in the order a batch run meets them:
 ``null`` always means "unknown" and never fails a run or raises a
 diagnostic. The digest covers the named file's own bytes, not the files it
 includes in turn. A netlist-body ``.lib`` target stays ``null``: klt does
-not expand that directive, so it cannot say which file it named.
+not expand that directive, so it cannot say which file it named. So does a
+``$PDK_ROOT/<rel>`` entry klt made from a written path that the run's pin
+would expand to another file.
 """
 
 from __future__ import annotations
@@ -62,24 +64,58 @@ def host_target_sha256(target: str, pdk_root: str | None) -> str | None:
         return None
 
 
-def _include_targets(request: dict[str, Any], netlist_path: str) -> set[str]:
-    """The host-resolved targets that only ``.include``/``.inc`` directives
-    name. A target a ``.lib`` card also names is left out: the entry does not
-    record which directive it came from, so the two cannot be told apart."""
-    # The walk `sim_staging.netlist_closure` builds the report's entries from:
-    # without `local_libraries` a `.lib` card is not listed at all.
-    stager = sim_staging._Stager(
-        reserved_names=("netlist.cir",),
-        roots=sim_staging.host_resolved_roots(request),
-    )
-    stager.local_libraries = True
+class _DigestStager(sim_staging._Stager):
+    """The walk `sim_staging.netlist_closure` builds the report's entries from,
+    also noting in ``misread`` the entries whose ``target`` does not name the
+    file the engine reads.
+
+    A path the netlist writes under this host's ``$PDK_ROOT`` is reported as
+    ``$PDK_ROOT/<rel>``, but the engine is handed the path as written. A pin on
+    another tree expands the reported form to another file."""
+
+    # Without this a `.lib` card is not listed at all.
+    local_libraries = True
+
+    def __init__(self, request: dict[str, Any], pdk_root: str | None) -> None:
+        super().__init__(
+            reserved_names=("netlist.cir",),
+            roots=sim_staging.host_resolved_roots(request),
+        )
+        self.pdk_root = pdk_root
+        self.misread: set[str] = set()
+
+    def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
+        form = super()._client_pdk_root_form(target, origin=origin)
+        if form is not None:
+            try:
+                expanded = sim_local_closure._expand_host_target(form, self.pdk_root)
+                same = os.path.samefile(expanded, self.search.resolve(target, origin))
+            except (sim_staging.IncludeStagingError, OSError):
+                same = False
+            if not same:
+                self.misread.add(form)
+        return form
+
+
+def _include_targets(
+    request: dict[str, Any], netlist_path: str, pdk_root: str | None
+) -> set[str]:
+    """The targets whose digest can be attributed: those only ``.include``/
+    ``.inc`` directives name, and whose expansion is the file the engine reads.
+
+    A target a ``.lib`` card also names is left out, since the entry does not
+    record which directive it came from. So is one that any directive reads
+    from another file (:class:`_DigestStager`): the entries of one ``target``
+    share its digest."""
+    stager = _DigestStager(request, pdk_root)
     try:
         staged = sim_staging._stage_netlist_with(stager, netlist_path, "netlist.cir")
     except sim_staging.IncludeStagingError:
         return set()
     named = Counter(target for target, _ in staged.host_resolved_detail)
     included = Counter(target for target, _ in staged.host_resolved_includes)
-    return {target for target, count in included.items() if named[target] == count}
+    attributable = {t for t, count in included.items() if named[t] == count}
+    return attributable - stager.misread
 
 
 def settle(
@@ -105,7 +141,7 @@ def settle(
     hashable = (
         set()
         if backend in OFFHOST_BACKENDS
-        else _include_targets(request, netlist_path)
+        else _include_targets(request, netlist_path, pdk_root)
     )
     digests: dict[str, str | None] = {}
     for entry in targets:

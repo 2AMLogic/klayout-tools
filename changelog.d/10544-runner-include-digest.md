@@ -8,7 +8,9 @@
   runner's value, per job on `environment.remote.runner_netlist_closure[]`
   (each `fleet[]` member under sharding) and on the top-level
   `environment.netlist_closure[]` only when every job reported the same
-  digest. The submitting host never supplies it. `local` / `local-parallel`
+  digest. The submitting host never supplies it. It is also `null` where a
+  `$PDK_ROOT/<rel>` entry stands for a written path that the run's pinned
+  root would expand to another file. `local` / `local-parallel`
   record this host's own digest, and SSH `remote` keeps `null`. `null` means
   unknown (an older runner, a lost or disagreeing shard, an unreadable file)
   and never changes a run's status or exit code. `sha256` stays `null`, so

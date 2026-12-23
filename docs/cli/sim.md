@@ -6400,7 +6400,10 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   edit to the pinned install's file was not seen and its corners were
   reused. The key holds content digests, not paths: a checkpoint written
   before #10556 still resumes where both roots held the same bytes, and is
-  rerun where they differed. With a pinned install and `$PDK_ROOT` unset,
+  rerun where they differed. One case is not detected: if the pin has since
+  moved to the tree `$PDK_ROOT` named when the checkpoint was written, the
+  keys match and corners simulated from the old pin are reused. Run without
+  `--resume` then. With a pinned install and `$PDK_ROOT` unset,
   the key now resolves, so such a run can resume. An edit
   or deletion invalidates the key. A missing include, or a host-resolved
   target whose bytes cannot be verified off-host, prevents reuse:
@@ -15479,7 +15482,16 @@ netlist-body `.lib <file> <section>` card lands in the same list and always
 carries `null`: klt expands an include target itself and never a `.lib` one,
 so it cannot say which file that card named. A target that both an
 `.include` and a `.lib` name is `null` too, since the entry does not record
-its directive. The digest says which file the target expanded to, not that
+its directive.
+
+One `$PDK_ROOT/<rel>` entry is not the netlist's own text: for a path the
+netlist writes under this host's `$PDK_ROOT` (absolute, relative, or in an
+included file), `klt` reports that form but hands the engine the path as
+written. When the run pins another tree, the reported form names a different
+file, so such a target is `null`, together with every other directive that
+reports the same `target`.
+
+The digest says which file the target expanded to, not that
 the engine loaded it; a failed load is the corner's `missing_include`
 diagnostic. It is computed once, before any corner runs, like the other input
 digests. So a file replaced after that point is not noticed: corners that
@@ -15487,8 +15499,9 @@ start later read the new bytes while the report still gives the digest of the
 old ones. Keep the tree still for the length of a run. A `local` `--resume`
 run reuses a stored corner only when the resume key matches, and that key
 covers this same file by the same expansion (#10556), so a reused corner was
-simulated from the bytes the digest names. `klt sim --check` does not compare
-it (see `--check` above).
+simulated from the bytes the digest names, apart from the pre-#10556
+checkpoint case described under `--resume` above. `klt sim --check` does not
+compare it (see `--check` above).
 
 A `scope: "repo"` path is relative to the checkout containing the request
 file -- the nearest `.git` ancestor of the request -- and each entry is

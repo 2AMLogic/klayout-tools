@@ -11,6 +11,8 @@ client-side lift and join are in `test_sim_batch_include_digest.py`.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from helpers.sim_include_digest import _SHA_A, _TARGET, _include_body, _sha, _target
@@ -150,6 +152,91 @@ def test_settle_leaves_a_target_both_directives_name_null(pdk, tmp_path):
     _, design = pdk
     closure = _settled(tmp_path, f".include {design}\n.lib {design} tt\n", "local")
     assert [entry["runner_sha256"] for entry in closure[1:]] == [None, None]
+
+
+def test_settle_lists_a_lib_card_under_the_forwarded_pdk_root(pdk, tmp_path):
+    """A `.lib` under `models.pdk_root` keeps its written path, and only a walk
+    that lists libraries sees it beside the `.include` of the same file."""
+    root, design = pdk
+    closure = _settled(
+        tmp_path,
+        f".include {design}\n.lib {design} tt\n",
+        "local",
+        request={"models": {"pdk_root": str(root)}},
+    )
+    assert [entry["runner_sha256"] for entry in closure[1:]] == [None, None]
+
+
+def _other_tree(tmp_path):
+    """A second PDK root holding `_TARGET`'s file with other bytes."""
+    pinned = tmp_path / "pinned"
+    other = pinned / "variant" / "models" / "design.spice"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"* another tree\n.model d d\n")
+    return str(pinned)
+
+
+def _written_forms(tmp_path, design, form):
+    """A deck body naming `design` by a path, not through `$PDK_ROOT`."""
+    if form == "absolute":
+        return f".include {design}\n"
+    if form == "relative":
+        return f".include {os.path.relpath(design, tmp_path)}\n"
+    if form == "variable":
+        return ".include $KLT_TEST_10544_DIR/design.spice\n"
+    (tmp_path / "wrapper.spice").write_text(f".include {design}\n")
+    return ".include wrapper.spice\n"
+
+
+_WRITTEN = ["absolute", "relative", "variable", "nested"]
+
+
+@pytest.mark.parametrize("form", _WRITTEN)
+def test_settle_is_null_when_the_pin_expands_the_entry_to_another_file(
+    pdk, tmp_path, monkeypatch, form
+):
+    """The entry reads `$PDK_ROOT/<rel>`, but the engine is handed the written
+    path: the pinned tree's digest would name a file it never opened."""
+    _, design = pdk
+    monkeypatch.setenv("KLT_TEST_10544_DIR", str(design.parent))
+    body = _written_forms(tmp_path, design, form)
+
+    closure = _settled(tmp_path, body, "local", pin=_other_tree(tmp_path))
+
+    entries = [entry for entry in closure if "target" in entry]
+    assert entries == [_target(runner_sha256=None)]
+
+
+@pytest.mark.parametrize("form", _WRITTEN)
+@pytest.mark.parametrize("pinned", [False, True])
+def test_settle_keeps_the_digest_of_a_written_path_the_pin_agrees_with(
+    pdk, tmp_path, monkeypatch, form, pinned
+):
+    root, design = pdk
+    monkeypatch.setenv("KLT_TEST_10544_DIR", str(design.parent))
+    body = _written_forms(tmp_path, design, form)
+
+    closure = _settled(tmp_path, body, "local", pin=str(root) if pinned else None)
+
+    entries = [entry for entry in closure if "target" in entry]
+    assert entries == [_target(runner_sha256=_sha(design.read_bytes()))]
+
+
+@pytest.mark.parametrize("written_first", [False, True])
+def test_settle_is_null_when_one_target_stands_for_two_files(
+    pdk, tmp_path, written_first
+):
+    """`$PDK_ROOT/x` reads the pinned tree and the written path reads the
+    environment's: one `target` string, two files."""
+    _, design = pdk
+    cards = [f".include {_TARGET}\n", f".include {design}\n"]
+    body = "".join(reversed(cards) if written_first else cards)
+
+    closure = _settled(tmp_path, body, "local", pin=_other_tree(tmp_path))
+
+    entries = [entry for entry in closure if "target" in entry]
+    assert entries
+    assert all(entry == _target(runner_sha256=None) for entry in entries)
 
 
 def test_settle_adds_no_failure_for_a_target_it_cannot_read(pdk, tmp_path):
