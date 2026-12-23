@@ -4,7 +4,9 @@ Split out of ``pex.py`` (file-size ratchet, #2766): the ``testbenches[].sides``
 execution evidence (issues #2872 / #2876) and the ``unfinished[]`` shard-loss
 entries (issue #5282). Both transport ``klt sim``'s own response unchanged.
 Also home to the ``delta[]`` row-label fields (:func:`delta_labels`, issue
-#5681), kept here so ``pex.py`` does not grow.
+#5681), kept here so ``pex.py`` does not grow, and to the record a leg's
+:class:`~klayout_tools.sim.SimError` leaves in the report (:func:`leg_failure`,
+issues #2990 / #10787).
 """
 
 from __future__ import annotations
@@ -14,7 +16,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import sim_cause
+from .pex_async import DEVICE_ONLY_SIDE
 from .pex_errors import PexError
+from .sim_errors import SimError
 
 # Only keys `klt sim` actually emits in its `environment` (see sim.py's
 # `run_sim`): which engine/build ran, and -- for an off-host backend that
@@ -63,15 +67,45 @@ def project_side_evidence(
     }
 
 
+def leg_failure(testbench: str, side: str, exc: SimError) -> dict[str, Any]:
+    """The ``backend_failure`` record (issue #2990) of a leg's
+    :class:`SimError`: ``{testbench, side, message, code}``, ``code`` being
+    ``SimError.code`` (``None`` when it has none)."""
+    return {
+        "testbench": testbench,
+        "side": side,
+        "message": str(exc),
+        "code": exc.code,
+    }
+
+
+def device_only_failure(testbench: str, exc: SimError) -> dict[str, Any]:
+    """The ``backend_failure`` record of a device-only leg's
+    :class:`SimError` (issue #10787)."""
+    return leg_failure(testbench, DEVICE_ONLY_SIDE, exc)
+
+
 def project_testbench_sides(
-    schematic_report: Mapping[str, Any], extracted_report: Mapping[str, Any] | None
+    schematic_report: Mapping[str, Any],
+    extracted_report: Mapping[str, Any] | None,
+    device_only_report: Mapping[str, Any] | None = None,
+    *,
+    device_only_leg: bool = False,
 ) -> dict[str, Any]:
     """``sides`` block of one ``testbenches[]`` entry, plus
     ``nothing_simulated_corners``: corner ids where *neither* side produced
     any non-null measurement (an execution failure), as opposed to a
-    one-sided failure (a real pex finding). Requires both sides to have run."""
+    one-sided failure (a real pex finding). Requires both sides to have run.
+
+    ``device_only_leg`` (issue #10787) adds a ``device_only`` side carrying
+    the same evidence, ``None`` when that leg returned no report; without the
+    flag the key is absent. The device-only leg never takes part in
+    ``nothing_simulated_corners``."""
     schematic = project_side_evidence(schematic_report)
     extracted = project_side_evidence(extracted_report)
+    sides: dict[str, Any] = {"schematic": schematic, "extracted": extracted}
+    if device_only_leg:
+        sides["device_only"] = project_side_evidence(device_only_report)
     nothing: list[str] = []
     if schematic is not None and extracted is not None:
         produced = {c["corner_id"]: c["produced_value"] for c in schematic["corners"]}
@@ -79,10 +113,7 @@ def project_testbench_sides(
             cid = corner["corner_id"]
             if not corner["produced_value"] and not produced.get(cid, False):
                 nothing.append(cid)
-    return {
-        "sides": {"schematic": schematic, "extracted": extracted},
-        "nothing_simulated_corners": nothing,
-    }
+    return {"sides": sides, "nothing_simulated_corners": nothing}
 
 
 def _usable_job_id(record: Any) -> str | None:
@@ -154,9 +185,13 @@ def unfinished_legs(
     testbench: str,
     schematic_report: Mapping[str, Any] | None,
     extracted_report: Mapping[str, Any] | None,
+    device_only_report: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """``unfinished[]`` entries (schematic leg first) for one testbench."""
+    """``unfinished[]`` entries (schematic leg first, device-only last, issue
+    #10787) for one testbench."""
     legs = (("schematic", schematic_report), ("extracted", extracted_report))
+    if device_only_report is not None:
+        legs += ((DEVICE_ONLY_SIDE, device_only_report),)
     entries = (unfinished_leg(testbench, side, report) for side, report in legs)
     return [entry for entry in entries if entry is not None]
 

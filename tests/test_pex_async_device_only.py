@@ -391,7 +391,7 @@ def test_run_pex_attach_device_only_leg_failure_nulls_only_its_fields(
 ):
     """A device-only leg that fails to collect on attach costs only the
     device-only fields, exactly as a failed simulation does in a blocking
-    run; the run itself still passes."""
+    run, and is recorded the same way (issue #10787)."""
     calls = []
     _fake_leg_sim(monkeypatch, calls, fail_attach={"device-only"})
     request = _async_inputs(tmp_path)
@@ -411,6 +411,9 @@ def test_run_pex_attach_device_only_leg_failure_nulls_only_its_fields(
     assert row["status"] == "pass"
     assert report["status"] == "pass"
     assert "device_only_netlist_sha256" in report
+    assert report["backend_failure"]["side"] == "device-only"
+    assert report["backend_failure"]["code"] == "batch_job_failed"
+    assert report["testbenches"][0]["sides"]["device_only"] is None
 
 
 # --------------------------------------------------------------------------- #
@@ -457,10 +460,11 @@ def test_cli_pex_bare_attach_collects_the_device_only_leg(
     assert row["parasitic_delta_pct"] == 60.0
 
 
-def test_cli_pex_attach_device_only_leg_failure_exits_0(
+def test_cli_pex_attach_device_only_leg_failure_exits_4(
     tmp_path, resistor_layout, monkeypatch, capsys
 ):
-    """The failed third leg does not fail the run on the CLI either."""
+    """The failed third leg fails the run on the CLI too, naming its cause
+    (issue #10787); `status` still grades the two measured legs."""
     _fake_leg_sim(monkeypatch, [], fail_attach={"device-only"})
     request = _async_inputs(tmp_path)
     assert _cli_submit(tmp_path, resistor_layout, request, "--device-only-leg") == 0
@@ -485,7 +489,10 @@ def test_cli_pex_attach_device_only_leg_failure_exits_0(
         ]
     )
 
-    assert code == 0
-    report = json.loads(capsys.readouterr().out)
+    assert code == 4
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
     assert report["status"] == "pass"
     assert report["delta"][0]["device_only_status"] == "error"
+    assert "device-only leg of testbench" in captured.err
+    assert "batch_job_failed" in captured.err

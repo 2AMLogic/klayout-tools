@@ -6254,7 +6254,7 @@ def _fake_three_leg_sim(monkeypatch, *, device_only_value=1.5, device_only_error
         seen.append(os.path.basename(request_path))
         if "device-only" in request_path:
             if device_only_error:
-                raise SimError("device-only leg failed")
+                raise SimError("device-only leg failed", code="batch_no_capacity")
             return _leg_report(device_only_value)
         if "extracted" in request_path:
             return _leg_report(2.0)
@@ -6406,7 +6406,7 @@ def test_run_pex_without_device_only_leg_is_unchanged(
     assert "device_only_value" not in report["delta"][0]
 
 
-def test_run_pex_device_only_leg_failure_nulls_only_its_fields(
+def test_run_pex_device_only_leg_failure_keeps_rows_and_is_recorded(
     tmp_path, resistor_layout, monkeypatch
 ):
     _fake_three_leg_sim(monkeypatch, device_only_error=True)
@@ -6415,13 +6415,12 @@ def test_run_pex_device_only_leg_failure_nulls_only_its_fields(
     report = run_pex(resistor_layout, [request], "sky130", device_only_leg=True)
 
     (row,) = report["delta"]
-    assert row["device_only_value"] is None
-    assert row["representation_delta_pct"] is None
-    assert row["parasitic_delta_pct"] is None
-    assert row["device_only_status"] == "error"
-    assert row["delta_pct"] == 100.0
-    assert row["status"] == "pass"
+    assert (row["device_only_value"], row["representation_delta_pct"]) == (None, None)
+    assert (row["parasitic_delta_pct"], row["delta_pct"]) == (None, 100.0)
+    assert (row["device_only_status"], row["status"]) == ("error", "pass")
     assert report["status"] == "pass"
+    failure = report["backend_failure"]
+    assert failure["side"] == "device-only" and failure["code"] == "batch_no_capacity"
 
 
 _DEVICE_ONLY_HARNESS = """\

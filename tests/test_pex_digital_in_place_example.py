@@ -322,7 +322,8 @@ def test_optional_leg_without_a_report_is_omitted_from_a_passing_run(
 ):
     monkeypatch.chdir(example.parents[2])
     monkeypatch.setattr(
-        "klayout_tools.pex._run_device_only_sim", lambda *args, **kwargs: None
+        "klayout_tools.pex._run_device_only_sim",
+        lambda *args, **kwargs: (None, None),
     )
     code, report = _pex(
         example,
@@ -333,7 +334,7 @@ def test_optional_leg_without_a_report_is_omitted_from_a_passing_run(
         "--digital-switch-source",
         "Vsw",
     )
-    assert code == 0 and report["status"] == "pass"
+    assert code == 4 and report["status"] == "pass"
     assert report["digital_in_place"]["stimulus"]["legs"] == ["schematic", "extracted"]
 
 

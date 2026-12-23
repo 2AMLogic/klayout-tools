@@ -13,20 +13,21 @@ Exit codes (see ``docs/cli/pex.md`` for the full table):
         ``output.ERROR_EXIT_CODE``
     3 - ran successfully, at least one delta row failed its measurement limit
     4 - at least one delta row errored (schematic or extracted side did not
-        produce a trustworthy value) -- including a schematic/extracted
-        pin-list mismatch, which reports a named ``pin_count_mismatch``
-        block here rather than aborting with exit 1 (issue #1030), and a
-        flat-schematic-DUT-vs-`.SUBCKT`-wrapped-extraction mismatch, which
-        reports a named ``flat_dut_mismatch`` block the same way (issue
-        #1255, Gap 2), and a same-pins-different-order mismatch, which
-        reports a named ``pin_order_mismatch`` block the same way (issue
-        #2890) -- or no row failed or errored but nothing can be called
-        checked: no comparison ran, or the two legs instantiate different
-        device model sets (``status: "not_checked"`` with a ``warnings[]``
-        entry beside ``model_mismatch.kind: "model_set"``, issue #9443)
+        produce a trustworthy value, or, with ``--device-only-leg``, the
+        device-only leg did not -- ``device_only_status: "error"``, issue
+        #10787, while ``status`` still grades the two measured legs) --
+        including a schematic/extracted pin-list mismatch (a named
+        ``pin_count_mismatch`` block, issue #1030), a flat-schematic-DUT-vs-
+        `.SUBCKT`-wrapped-extraction mismatch (``flat_dut_mismatch``, issue
+        #1255, Gap 2) and a same-pins-different-order mismatch
+        (``pin_order_mismatch``, issue #2890), each reported here as that
+        block rather than by aborting with exit 1 -- or no row failed or
+        errored yet nothing can be called checked: no comparison ran, or the
+        two legs instantiate different device model sets (``status:
+        "not_checked"`` with a ``warnings[]`` entry beside
+        ``model_mismatch.kind: "model_set"``, issue #9443)
 (2 is reserved for argparse usage errors, as with every other ``klt``
-subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent -- see
-docs/cli/sim.md's "Exit codes" section.)
+subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent: docs/cli/sim.md.)
 """
 
 import argparse
@@ -58,6 +59,7 @@ from ._parsing import (
 )
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
 from .pex_text import (
+    _device_only_failure_summary,
     _errored_rows_summary,
     _print_dry_run_text,
     _print_submitted_text,
@@ -467,10 +469,10 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
 
     emit_success(report, args.format, _print_text)
 
-    if report["status"] in {"error", "not_checked"}:
-        summary = _errored_rows_summary(report)
-        if summary:
-            print_diagnostic(summary)
+    device_only = _device_only_failure_summary(report)
+    if report["status"] in {"error", "not_checked"} or device_only:
+        for line in filter(None, (_errored_rows_summary(report), device_only)):
+            print_diagnostic(line)
         return EXIT_ROW_ERRORED
     if report["status"] == "fail":
         return EXIT_ROW_FAILED
