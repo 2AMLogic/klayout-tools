@@ -824,6 +824,10 @@ implementation/regression scope.
    produces today's grid, so `klt power` is unaffected. A cell is one
    piece. Junctions need no special handling because the vertex grid
    already places a cell boundary wherever three or more cells meet.
+   Ports narrower than their conductor also get graded cuts around them
+   (`extract_graph_mesh.port_mesh_lines`, issue #10682), because port and
+   vertex lines alone overstate the resistance where current spreads into
+   wide metal.
 4. *Nodes.* One node per piece (lumped at the piece centre) plus one node per
    terminal/port. Node ids are `"<role>:<k>"` with `k` the rank of the piece in
    the deterministic order below; a port node is `"port:<k>"`.

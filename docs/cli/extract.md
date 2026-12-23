@@ -9654,6 +9654,22 @@ without the flag — output is byte-identical to a run that never had it):
   exceed the decomposition or node caps and report `graph_too_large`, keeping
   the legacy scalar; the `--resistance-graph-max-*` flags below raise those
   caps.
+- Where a contact, landing or port is narrower than the conductor it sits on,
+  the mesh is graded around it so the current's spread into the wide metal is
+  resolved (issue #10682). The first piece beside the contact is as wide as the
+  contact, or half that for one attached along a side, and each further piece is
+  twice the last. For two 0.22 µm contacts near opposite corners of a 10 × 10 µm
+  plate the graph gives 3.36 squares, against 3.29 with mesh lines every 0.25 µm
+  and 7.33 without grading. A port that crosses its whole conductor adds no
+  lines, so a straight strip between full-width end ports is still exactly
+  `Rs * L / W`.
+- Grading adds at most 8192 mesh cells divided by the net's terminal count. It
+  is coarsened, then dropped, when it would exceed that or any cap below, so a
+  net that fits the caps without it still solves. A crowded net can therefore
+  still read high.
+- Grading starts only at contacts, landings and ports. Where a narrow wire opens
+  into a wide shape with no contact at the junction, the mesh has lines only at
+  the polygon corners and the graph overstates the spreading resistance there.
 - The graph uses each landing's per-cut resistance at the selected extraction
   corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
   contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for
@@ -9789,7 +9805,7 @@ them through (see [pex.md](pex.md)).
 | Flag | Default | Applies to |
 | --- | ---: | --- |
 | `--resistance-graph-max-terminals N` | 64 | Terminals per net. |
-| `--resistance-graph-max-cells N` | 4096 | Mesh cells per merged conductor polygon: the grid of every vertex x line by every vertex y line, port edges included, so the count grows with the *product* of the two. Each cell becomes a graph node. |
+| `--resistance-graph-max-cells N` | 4096 | Mesh cells per merged conductor polygon: the grid of every vertex x line by every vertex y line, port edges and grading lines included, so the count grows with the *product* of the two. Each cell becomes a graph node. |
 | `--resistance-graph-max-nodes N` | 5000 | Nodes per net: one per mesh piece plus one per port. |
 | `--resistance-graph-max-edges N` | 20000 | Edges per net: in-plane piece edges plus one per port attachment and per via landing. |
 
