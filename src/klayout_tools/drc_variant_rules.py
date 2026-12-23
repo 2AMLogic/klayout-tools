@@ -16,7 +16,8 @@ rebound as ``coverage.variant_rules``: one record per rule that differs from
 the static deck, naming the layer and threshold the run used and the official
 rule id the deck cites for it. The records are emitted whether or not the
 rule's layer was drawn -- they describe the deck, not the stream -- and exist
-because ``provenance.deck.content_hash`` pins the static deck sources alone.
+because ``provenance.deck.content_hash`` is computed from the deck's source
+files and so is the same for every variant.
 They never change ``status``, the violations or the exit code. No resolved
 PDK, or a variant the deck does not key on, rebinds nothing, and the report
 carries no ``variant_rules`` key.

@@ -203,8 +203,8 @@ def test_cli_pdk_root_alone_resolves_the_rebind(tmp_path, capsys):
 
 
 def test_cli_pdk_env_selects_the_rebind(tmp_path, capsys, monkeypatch):
-    """``$PDK`` is the other way ``--pdk`` resolution is pinned: over a root
-    holding gf180mcuA and gf180mcuD, the lowest variant is clean and the
+    """With ``--pdk-root``, ``$PDK`` pins the variant: over a root holding
+    gf180mcuA and gf180mcuD, the lowest variant is clean and the
     environment's choice is the one that binds."""
     path = _two_metal5_bars(tmp_path, 280, 280)
     root = _install(tmp_path, "gf180mcuA", "gf180mcuD")
@@ -216,6 +216,23 @@ def test_cli_pdk_env_selects_the_rebind(tmp_path, capsys, monkeypatch):
 
     assert main(argv) == 3
     assert json.loads(capsys.readouterr().out)["rule_counts"] == _TWO_BAR_COUNTS
+
+
+def test_cli_pdk_env_without_pdk_flags_rebinds_nothing(tmp_path, capsys, monkeypatch):
+    """``$PDK``/``$PDK_ROOT`` alone resolve no PDK: the static deck runs, so
+    the two-bar layout reads ``clean`` even though the environment names a
+    5LM variant. ``--pdk-root`` is what makes ``$PDK`` count."""
+    path = _two_metal5_bars(tmp_path, 280, 280)
+    monkeypatch.setenv("PDK_ROOT", _install(tmp_path, "gf180mcuD"))
+    monkeypatch.setenv("PDK", "gf180mcuD")
+
+    exit_code = main(["drc", path, "--deck", "gf180mcu", "--format", "json"])
+
+    report = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert (report["status"], report["rule_counts"]) == ("clean", {})
+    assert report["provenance"]["pdk"] is None
+    assert "variant_rules" not in report["coverage"]
 
 
 def test_rebound_report_conforms_to_the_response_schema(tmp_path):

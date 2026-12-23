@@ -109,7 +109,8 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   For `--engine curated` the resolved variant can also rebind deck rules
   (issue #10758): gf180mcu's `MT.1`/`MT.2a` move onto `Metal5` at the 9K/11K
   thresholds when the variant is `gf180mcuC` or `gf180mcuD` — see
-  "Variant-bound rules" below.
+  "Variant-bound rules" below. `$PDK` and `$PDK_ROOT` alone resolve nothing:
+  without `--pdk` or `--pdk-root` no rule is rebound.
   With `--check --rerun`, these flags select the PDK the fresh re-run
   resolves into `provenance.pdk` (issue #6986) — see "Full mode (`--rerun`)"
   below.
@@ -5936,9 +5937,14 @@ deck graded `Metal5` only by `metal5.width.1`/`metal5.space.1` (0.28 µm) and
 listed both `MT.*` rules as `no_applicable_geometry`, so a 0.28 µm top-metal
 route read `clean`.
 
-When `--pdk`, `$PDK` or a `--pdk-root` holding a single variant resolves the
-run to `gf180mcuC` or `gf180mcuD`, `--engine curated` rebinds the two rules
-to `Metal5` at the 9K/11K values and lists them under `coverage.variant_rules`:
+When `--pdk` or `--pdk-root` resolves the run to `gf180mcuC` or `gf180mcuD`,
+`--engine curated` rebinds the two rules to `Metal5` at the 9K/11K values and
+lists them under `coverage.variant_rules`. With `--pdk-root` and no `--pdk`,
+`$PDK` picks the variant; if it is unset, the lowest gf180mcu variant in the
+root is taken. **With neither flag no PDK is resolved**, even when `PDK` and
+`PDK_ROOT` are exported: `provenance.pdk` is `null`, `Metal5` is not checked
+as top metal, and a 0.28 µm top-metal route still reads `clean`.
+
 
 ```json
 "variant_rules": [
@@ -5952,8 +5958,10 @@ naming the thickness option. Rule ids, scopes and the `MT.1`/`MT.2a`
 provenance are unchanged, so `--rules` selectors, waivers and the crosscheck
 keep naming the same rules. The key is present whether or not `Metal5` was
 drawn, and **absent** for every other variant and whenever no PDK was
-resolved: those runs use the static deck exactly as before, and
-`provenance.deck.content_hash` keeps pinning the static deck sources alone.
+resolved: those runs use the static deck exactly as before.
+`provenance.deck.content_hash` is computed from the deck's source files (the
+rebind module among them), not from the variant, so it is the same with and
+without the rebind; `coverage.variant_rules` is what tells the two apart.
 Purely informational: it does not change `status`, `violations` or the exit
 code. `MT.2b`, `MT.3` and `MT.4` stay in `coverage.unmodeled_rules`, and
 gf180mcuA/B keep the static deck.
