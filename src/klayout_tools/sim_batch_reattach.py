@@ -20,6 +20,7 @@ from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
     BATCH_LAUNCH_CREDENTIALS_CODE,
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
 
@@ -42,6 +43,17 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``reconcile`` latency; an explicit ``batch.interrupted_grace_s`` (including
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
+
+#: Failures of a re-attach that say nothing against the recorded job itself,
+#: so they propagate instead of submitting a replacement (issue #10485 added
+#: the unconfirmed reservation: its launch requested no instance).
+_KEEP_JOB_CODES = frozenset(
+    {
+        BATCH_LAUNCH_CREDENTIALS_CODE,
+        BATCH_COLLECT_CREDENTIALS_CODE,
+        BATCH_RESERVATION_UNCONFIRMED_CODE,
+    }
+)
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -214,7 +226,8 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate.
+    past its grace. Client interrupts and credential failures propagate, as does
+    an unconfirmed launch reservation: that job is intact and merely unlaunched.
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -226,7 +239,7 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code in {BATCH_LAUNCH_CREDENTIALS_CODE, BATCH_COLLECT_CREDENTIALS_CODE}:
+        if exc.code in _KEEP_JOB_CODES:
             raise
         print(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
