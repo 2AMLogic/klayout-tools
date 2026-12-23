@@ -7133,35 +7133,39 @@ scope, and no R or C value changes (`model_revision` stays `4`).
   in the routing stack's own levels.
 - **Plates are measured nets.** Under `--parasitics-net` only a named net
   can appear in a finding (an unmeasured net has no region to report), the
-  rule coupling follows.
+  rule coupling follows. The deck's substrate net and floating metal that
+  joins no net are never measured, so an overlap with either is in neither
+  field (`dead_metal[]` reports the floating shape itself).
 - **Same-net overlap is not a finding**, for the reason the adjacent pass
   skips it. Two *distinct* nets sharing a label are a pair (issue #9516),
   each named by its own `net_id`.
 - **Cost.** A level pair whose exposure zone is empty costs only the
   whole-layer booleans that form the zone (one intersection and one
   subtraction per intervening level) and no per-net work. Where the zone is
-  not empty, each of its merged pieces is attributed to the nets under and
-  over it through KLayout's own shape-tree spatial query, so the work
-  follows the exposed area, not the number of nets or the size of any one
-  net.
+  not empty, KLayout's own shape-tree spatial query finds the nets whose
+  shapes touch each merged piece's bounding box; each is clipped to the
+  piece once, and only nets with geometry left in the piece are paired. A
+  piece as wide as a ground pour or a guard ring therefore costs one clip
+  per net it encloses on each level, not one per *pair* of them.
 
 Output is additive and present on every `--parasitics` report:
 
 | Field | Meaning |
 |---|---|
 | `parasitics.unmodelled_overlaps[]` | One finding per net pair **and** level pair with an exposed area of at least **10 µm²**: `{"lower": {"net", "net_id", "metal_index", "layer", "datatype"}, "upper": {…}, "area_um2"}`. `lower`/`upper` describe the net on the lower and on the upper level of the pair; `metal_index` is the 0-based `deck.metals` index and `layer`/`datatype` that level's drawing layer. `net` is spelled as `parasitics.nets[].net` and `net_id` is that net's own `parasitics.nets[].net_id`. Sorted by `(lower.net, upper.net, lower.metal_index, upper.metal_index, area_um2, net_id)`. |
-| `parasitics.unmodelled_overlap_by_layer_pair` | The complete account, with nothing below the list's minimum dropped: `{"<lo>/<hi>": {"count": <net pairs with any exposed overlap>, "area_um2": <their total exposed area>}}` for every level pair with any, keyed like the slim report's `coupling_by_layer_pair`. `{}` when there is none. |
+| `parasitics.unmodelled_overlap_by_layer_pair` | The same overlaps in total, with nothing below the list's minimum dropped: `{"<lo>/<hi>": {"count": <net pairs with any exposed overlap>, "area_um2": <their total exposed area>}}` for every level pair with any, keyed like the slim report's `coupling_by_layer_pair`. Measured nets only, as in the list (see "Plates are measured nets" above). `{}` when there is none. |
 | `warnings[]` | **One entry per run, not one per finding**, when at least one finding's `area_um2` is **at least 100 µm²**. It names how many findings reached the threshold and the largest of them (area, both layers, both nets). Below the threshold the findings are in the two structured fields only. |
 
 **Why the list has a minimum.** Ordinary routing leaves a sub-square-micrometre
 crossover wherever a wire passes over another two levels away — tens of
 thousands of them on a routed block, each a small fraction of a femtofarad.
 The per-pair list is kept to plate- and strap-scale overlaps so it stays
-readable; the per-layer-pair account carries every exposed µm², listed or
-not, so "not carried" is always a statement of the report rather than
-something a caller has to derive from the geometry. The two numbers are code
-constants (`UNMODELLED_OVERLAP_MIN_UM2`, `UNMODELLED_OVERLAP_WARN_UM2` in
-`extract_parasitics_unmodelled_overlap.py`), not flags.
+readable; the per-layer-pair totals carry every exposed µm² between two
+measured nets, listed or not, so "not carried" is a statement of the report
+rather than something a caller has to derive from the geometry. The two
+numbers are code constants (`UNMODELLED_OVERLAP_MIN_UM2`,
+`UNMODELLED_OVERLAP_WARN_UM2` in `extract_parasitics_unmodelled_overlap.py`),
+not flags.
 
 ### Scoping the ground R/C pass to named nets (`--parasitics-net`, issue #1700)
 

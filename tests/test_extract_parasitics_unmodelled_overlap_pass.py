@@ -101,6 +101,101 @@ def test_findings_are_sorted_by_net_name_whatever_the_walk_order():
     }
 
 
+def test_minimum_area_is_inclusive_and_an_anonymous_net_is_escaped():
+    """An overlap of exactly the 10 um^2 minimum is listed, one database unit
+    row less is only totalled, and an anonymous net carries the report's
+    escaped spelling, as in `parasitics.nets[].net`."""
+    deck = get_extraction_deck("gf180mcu", None, None)
+    at_min, at_region = _net_region("$7", [kdb.Box(0, 0, 5000, 2000)])
+    below, below_region = _net_region("BELOW", [kdb.Box(20000, 0, 25000, 1999)])
+    high, high_region = _net_region("HIGH", [kdb.Box(0, 0, 25000, 2000)])
+    fields = compute_unmodelled_overlaps(
+        [{at_min: at_region, below: below_region}, {}, {high: high_region}],
+        {at_min: 7, below: 8, high: 9},
+        {at_min: "$7", below: "BELOW", high: "HIGH"},
+        deck,
+        0.001,
+        {
+            "metal0": at_region + below_region,
+            "metal1": kdb.Region(),
+            "metal2": high_region,
+        },
+    )
+    assert [
+        (finding["lower"]["net"], finding["area_um2"])
+        for finding in fields["unmodelled_overlaps"]
+    ] == [("\\$7", 10.0)]
+    assert fields["unmodelled_overlap_by_layer_pair"] == {
+        "0/2": {"count": 2, "area_um2": 19.995}
+    }
+
+
+def _pour_level(prefix, side, first_id):
+    """One metal level of a ground pour with ``side * side`` cut-outs, one 4 x
+    4 um island net in each: ``(regions by net, ids, names)``, pour first."""
+    pitch = 10000
+    pour = kdb.Region(kdb.Box(0, 0, side * pitch, side * pitch))
+    islands = []
+    for cell in range(side * side):
+        x0, y0 = (cell % side) * pitch, (cell // side) * pitch
+        pour -= kdb.Region(kdb.Box(x0 + 2000, y0 + 2000, x0 + 8000, y0 + 8000))
+        islands.append(kdb.Box(x0 + 3000, y0 + 3000, x0 + 7000, y0 + 7000))
+    regions, ids, names = {}, {}, {}
+    for i, shapes in enumerate([pour, *islands]):
+        net, region = _net_region(f"{prefix}{i}", [])
+        region += shapes if isinstance(shapes, kdb.Region) else kdb.Region(shapes)
+        regions[net], ids[net], names[net] = region, first_id + i, f"{prefix}{i}"
+    return regions, ids, names
+
+
+def test_nets_enclosed_by_a_pour_are_not_paired_with_each_other(monkeypatch):
+    """Two coincident ground pours with 49 island nets each: the pours' one
+    exposed piece has every island of both levels inside its bounding box and
+    none inside its outline. The work must follow the number of nets, not
+    the product of the two levels' counts, so the region intersections are
+    counted rather than timed: at most ten per island, where pairing the
+    islands with each other inside the pours' piece takes 5,000."""
+    deck = get_extraction_deck("gf180mcu", None, None)
+    side = 7
+    islands = side * side
+    low, low_ids, low_names = _pour_level("L", side, 1)
+    high, high_ids, high_names = _pour_level("H", side, 1001)
+    drawn = [kdb.Region(), kdb.Region()]
+    for union, level in zip(drawn, (low, high), strict=True):
+        for region in level.values():
+            union += region
+
+    calls = []
+    intersect = kdb.Region.__and__
+
+    def counting(self, other, *args):
+        calls.append(1)
+        return intersect(self, other, *args)
+
+    monkeypatch.setattr(kdb.Region, "__and__", counting)
+    fields = compute_unmodelled_overlaps(
+        [low, {}, high],
+        {**low_ids, **high_ids},
+        {**low_names, **high_names},
+        deck,
+        0.001,
+        {"metal0": drawn[0], "metal1": kdb.Region(), "metal2": drawn[1]},
+    )
+    # Pour over pour is 70 x 70 um less 49 cut-outs of 36 um^2; each island
+    # overlaps only the 4 x 4 um island above it.
+    assert {
+        (finding["lower"]["net"], finding["upper"]["net"]): finding["area_um2"]
+        for finding in fields["unmodelled_overlaps"]
+    } == {
+        ("L0", "H0"): 3136.0,
+        **{(f"L{i}", f"H{i}"): 16.0 for i in range(1, islands + 1)},
+    }
+    assert fields["unmodelled_overlap_by_layer_pair"] == {
+        "0/2": {"count": islands + 1, "area_um2": 3920.0}
+    }
+    assert 0 < len(calls) <= 10 * islands
+
+
 def test_rerun_canonical_view_re_sorts_findings_by_rewritten_names():
     """`--check --rerun` rewrites an anonymous net's ``\\$<n>`` spelling to its
     structural identity and re-sorts `parasitics.nets[]`; the findings list,

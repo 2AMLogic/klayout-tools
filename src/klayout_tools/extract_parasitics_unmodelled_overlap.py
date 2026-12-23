@@ -16,8 +16,8 @@ way.
 :func:`compute_unmodelled_overlaps` measures that geometry from the ground
 pass's own per-net regions, and :func:`attach_unmodelled_overlaps` puts it
 on the finished report as ``parasitics.unmodelled_overlaps[]`` (the net
-pairs worth naming), ``parasitics.unmodelled_overlap_by_layer_pair`` (every
-square micrometre accounted) and one ``warnings[]`` summary above a
+pairs worth naming), ``parasitics.unmodelled_overlap_by_layer_pair`` (the
+measured nets' whole total) and one ``warnings[]`` summary above a
 threshold. All **diagnostics only**: no R or C value changes, so
 ``parasitics.model_revision`` and ``PARASITIC_MODEL_SCOPE`` are untouched.
 Coupling to device poly and any capacitance estimate for this overlap are
@@ -48,8 +48,8 @@ if TYPE_CHECKING:
 #: #10570). Ordinary routing leaves a sub-square-micrometre crossover
 #: wherever a wire passes over another two levels away -- tens of thousands
 #: of them on a routed block -- so the per-pair list is kept to plate- and
-#: strap-scale overlaps. Nothing is dropped from the report: every exposed
-#: square micrometre, listed or not, is counted in
+#: strap-scale overlaps. A smaller one is not dropped from the report: every
+#: exposed overlap between two measured nets, listed or not, is counted in
 #: ``parasitics.unmodelled_overlap_by_layer_pair``.
 UNMODELLED_OVERLAP_MIN_UM2 = 10.0
 
@@ -78,8 +78,8 @@ class _NetShapeIndex:
     only the shapes whose bounding box touches a query box. A whole net's
     ``Region`` is never handed to a boolean here -- a wide plate or a clock
     strap has thousands of polygons, and ``Region & Region`` is priced by the
-    larger operand -- so the cost of attributing one exposed piece does not
-    depend on how large the nets under and over it are."""
+    larger operand -- so attributing one exposed piece costs what the shapes
+    near it cost, not what the nets under and over it do as a whole."""
 
     def __init__(
         self,
@@ -122,6 +122,22 @@ class _NetShapeIndex:
                 found.setdefault(index, []).append(shape.polygon)
             it.next()
         return {index: kdb.Region(polys) for index, polys in found.items()}
+
+    def regions_inside(self, piece: kdb.Polygon) -> dict[int, kdb.Region]:
+        """Each measured net's geometry **inside** ``piece``, keyed by the
+        net's ordinal; a net with none there is left out. One boolean per
+        net near the piece: a pour or a guard ring has a bounding box that
+        touches every net it encloses and an outline that reaches none of
+        them."""
+        import klayout.db as kdb
+
+        piece_region = kdb.Region(piece)
+        inside: dict[int, kdb.Region] = {}
+        for index, region in self.local_regions(piece.bbox()).items():
+            clipped = piece_region & region
+            if not clipped.is_empty():
+                inside[index] = clipped
+        return inside
 
     def plate(self, ordinal: int, level: int, deck: ExtractionDeck) -> dict[str, Any]:
         """One side of a finding: a net (name and ``net_id``) and the metal
@@ -184,31 +200,28 @@ def _exposed_areas(
     the two nets' ordinals ``(lower, upper)``.
 
     ``zone`` is walked as its merged pieces, which share no area, so the
-    per-piece areas of one net pair add up exactly. Each piece is clipped
-    out of the two nets' *local* shapes (those touching the piece's bounding
-    box): a net pair's raw overlap can extend beyond this piece into a
-    shielded part of the level pair, and attributing that here would count
-    it again under the piece it is exposed in. A net's own overlap with
-    itself (its via stack two levels apart) is skipped for the reason the
-    vertical pass skips it: that is connectivity, not coupling.
+    per-piece areas of one net pair add up exactly. Each net is clipped to
+    the piece *before* any pairing (:meth:`_NetShapeIndex.regions_inside`),
+    for two reasons. A net pair's raw overlap can extend beyond this piece
+    into a shielded part of the level pair, and attributing that here would
+    count it again under the piece it is exposed in. And only nets with
+    geometry in the piece are paired: a pour's piece has every net the pour
+    encloses inside its bounding box, on both levels, and pairing those
+    would cost the product of the two counts for no area. A net's own
+    overlap with itself (its via stack two levels apart) is skipped for the
+    reason the vertical pass skips it: that is connectivity, not coupling.
     """
-    import klayout.db as kdb
-
     areas: dict[tuple[int, int], int] = {}
     for piece in zone.merged().each():
-        box = piece.bbox()
-        lower_local = lower.local_regions(box)
-        if not lower_local:
+        lower_inside = lower.regions_inside(piece)
+        if not lower_inside:
             continue
-        upper_local = upper.local_regions(box)
-        if not upper_local:
-            continue
-        piece_region = kdb.Region(piece)
-        for i_lo, region_lo in lower_local.items():
-            for i_hi, region_hi in upper_local.items():
+        upper_inside = upper.regions_inside(piece)
+        for i_lo, region_lo in lower_inside.items():
+            for i_hi, region_hi in upper_inside.items():
                 if lower.nets[i_lo] is upper.nets[i_hi]:
                     continue
-                exposed = (piece_region & region_lo) & region_hi
+                exposed = region_lo & region_hi
                 if not exposed.is_empty():
                     pair = (i_lo, i_hi)
                     areas[pair] = areas.get(pair, 0) + exposed.area()
@@ -289,8 +302,9 @@ def compute_unmodelled_overlaps(
       :func:`_finding_sort_key` for deterministic output.
     - ``"unmodelled_overlap_by_layer_pair"``: ``{"<lo>/<hi>": {"count": <net
       pairs with exposed overlap>, "area_um2": <their total exposed area>}}``
-      for every level pair with any, listed or not -- the complete account
-      of the omitted geometry.
+      for every level pair with any, listed or not. Measured nets only,
+      like the list: overlap with the substrate net, with metal that joins
+      no net or with a net ``--parasitics-net`` left out is in neither.
     """
     num_levels = len(metal_regions)
     level_drawn = _level_drawn(drawn, num_levels, deck)
