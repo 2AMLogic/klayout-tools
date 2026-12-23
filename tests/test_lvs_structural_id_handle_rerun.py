@@ -241,7 +241,67 @@ def test_explicit_device_names_stay_literal() -> None:
     ]
 
 
-@pytest.mark.parametrize("name", [r"\$0", r"\$01", "$２", r"\$٧"])
+@pytest.mark.parametrize("ordinals", [(2, 3), (None, None)])
+def test_rewiring_between_same_named_nets_still_drifts(
+    ordinals: tuple[int | None, int | None],
+) -> None:
+    """Two copies of a two-stage buffer whose middle nets are both ``z`` and
+    outputs both ``y``: each pair shares one ``layout_id`` (or, without one,
+    one display name). The output stages differ only by which of those nets
+    they sit on, so the reference name tells them apart."""
+    middle, output = ordinals
+
+    def buffers(first: str, second: str) -> dict[str, Any]:
+        return structural_id_report(
+            [
+                net_row("IN0", 0, "$1.g", "IN0"),
+                net_row("IN1", 1, "$3.g", "IN1"),
+                net_row("z", middle, "$1.d,$2.g", "Z0"),
+                net_row("z", middle, "$3.d,$4.g", "Z1"),
+                net_row("y", output, first, "Y0"),
+                net_row("y", output, second, "Y1"),
+            ],
+            topology_on=None,
+        )
+
+    saved = buffers("$2.d", "$4.d")
+    z = '"z"' if middle is None else str(middle)
+    y = '"y"' if output is None else str(output)
+    assert structural_ids(ec.canonicalize(saved, "lvs"))[4:] == [
+        f'$anon<d@{y}="Y0"+g@{z}="Z0">.d',
+        f'$anon<d@{y}="Y1"+g@{z}="Z1">.d',
+    ]
+    renumbering = {"$1": "$12", "$2": "$3", "$3": "$2", "$4": "$10"}
+    assert _views_equal(saved, renumber(saved, renumbering))
+    assert _drift(saved, renumber(saved, renumbering)) == []
+
+    # The exchanged devices are renamed in their gate rows (``z``) too.
+    exchanged = buffers("$4.d", "$2.d")
+    assert _drift(saved, exchanged) == [
+        f"net_correspondence.{index}.layout_structural_id" for index in range(2, 6)
+    ]
+    assert not _views_equal(saved, exchanged)
+
+
+def test_unpaired_same_named_nets_are_not_told_apart() -> None:
+    """The documented limit: a net with no reference has nothing to follow
+    its shared ``layout_id``, while its paired namesake does."""
+    saved = structural_id_report(
+        [
+            net_row("y", 0, "$1.d", "Y0"),
+            net_row("y", 0, "$2.d", None),
+            net_row("y", 0, "$3.d", None),
+        ],
+        topology_on=None,
+    )
+    assert structural_ids(ec.canonicalize(saved, "lvs")) == [
+        '$anon<d@0="Y0">.d',
+        "$anon<d@0>.d",
+        "$anon<d@0>.d",
+    ]
+
+
+@pytest.mark.parametrize("name", [r"\$0", r"\$01", "$２", r"\$٧", "$9x"])
 def test_counter_like_explicit_names_stay_literal(name: str) -> None:
     saved = structural_id_report([net_row("\\$1", 0, f"{name}.d", "OUT")])
     assert structural_ids(ec.canonicalize(saved, "lvs")) == [f"{name}.d", f"{name}.d"]

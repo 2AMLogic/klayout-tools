@@ -9304,11 +9304,22 @@ device has one name in every row it is in, and each list is sorted again
 after the renaming. Renumbering `$2`/`$9` to `$3`/`$10` therefore compares
 equal even though `$10.d` sorts before `$3.g`, while a terminal that moves
 to another device changes that device's name in every row it is in and
-reports `drifted`. Devices wired exactly alike, as far as the report says,
-share one name. Explicit device names and `reference_structural_id` are
-compared as written, and the raw report keeps its handles, which `klt
-extract --net-names-from-lvs` reads. Response shape mirrors
-`klt drc --rerun`'s:
+reports `drifted`. A row with no `layout_id` has its display name, as a JSON
+string, for `<net>`.
+
+Same-named nets of one circuit share a `layout_id` (see that field), so where
+the rows under one `<net>` name different attachment lists, each such row's
+`reference` follows it as a JSON string: the drains of two `y` outputs paired
+with `Y0` and `Y1` read `d@5="Y0"` and `d@5="Y1"`, and a terminal moved from
+one to the other reports `drifted`. One limit remains: same-named nets with
+no `reference` (unpaired ones, in a mismatching report) are not told apart,
+so a terminal exchanged between two of them, by devices otherwise wired
+alike, is not reported.
+
+Devices wired exactly alike, as far as the report says, share one name.
+Explicit device names and `reference_structural_id` are compared as written,
+and the raw report keeps its handles, which `klt extract
+--net-names-from-lvs` reads. Response shape mirrors `klt drc --rerun`'s:
 
 ```json
 {

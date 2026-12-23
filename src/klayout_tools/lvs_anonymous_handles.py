@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 #: KLayout's anonymous device handle: ``$<n>`` raw (``layout_structural_id``),
@@ -44,30 +44,57 @@ def _items(structural_id: str) -> list[tuple[str, str, str]]:
     return [item.rpartition(".") for item in structural_id.split(",")]
 
 
-def _device_names(rows: Iterable[Mapping[Any, Any]]) -> dict[_DeviceKey, str]:
+def _net(row: Mapping[str, Any]) -> str:
+    """The row's layout net as a device name spells it: the per-report
+    ``layout_id``, or for a row that carries none its display name as a JSON
+    string."""
+    net = row.get("layout_id")
+    return str(net) if isinstance(net, int) else json.dumps(row.get("layout"))
+
+
+def _shared_nets(rows: Sequence[Mapping[Any, Any]]) -> set[tuple[str | None, str]]:
+    """``{(circuit, net)}`` for every :func:`_net` spelling that stands for
+    more than one net -- its rows name different attachment lists. Same-named
+    nets of one circuit (every copy of an instanced sub-circuit's ``y``) share
+    one ``layout_id``."""
+    lists: dict[tuple[str | None, str], set[str]] = {}
+    for row in rows:
+        structural_id = row.get("layout_structural_id")
+        if isinstance(structural_id, str):
+            lists.setdefault((_scope(row), _net(row)), set()).add(structural_id)
+    return {net for net, values in lists.items() if len(values) > 1}
+
+
+def _device_names(rows: Sequence[Mapping[Any, Any]]) -> dict[_DeviceKey, str]:
     """``{(circuit, handle): canonical name}`` for every anonymous handle a
     ``layout_structural_id`` of ``rows`` names.
 
-    The name is the device's own sorted ``<terminal>@<net>`` list. The net is
-    the row's ``layout_id``, the per-report ordinal that is unique for a
-    layout net across the report, or for a row that carries none its display
-    name as a JSON string. Neither spells a layout device, so the name does
-    not move when the devices are renumbered. Devices with one name are
-    wired alike as far as the report says and are not told apart. The
-    reference side is left out on purpose: the device is a layout object,
-    and a changed pairing shows on the ``reference`` fields themselves.
+    The name is the device's own sorted ``<terminal>@<net>`` list, ``<net>``
+    being :func:`_net`. Neither spells a layout device, so the name does not
+    move when the devices are renumbered. Devices with one name are wired
+    alike as far as the report says and are not told apart.
+
+    The reference side is left out, since the device is a layout object and a
+    changed pairing shows on the ``reference`` fields themselves, except
+    where one ``<net>`` stands for several nets (:func:`_shared_nets`). There
+    the row's ``reference`` follows it (``d@5="OUT1"``), so a terminal moved
+    between two same-named nets still differs. Such nets with no reference
+    (unpaired, in a mismatching report) are not told apart.
     """
+    shared = _shared_nets(rows)
     attachments: dict[_DeviceKey, set[str]] = {}
     for row in rows:
         structural_id = row.get("layout_structural_id")
         if not isinstance(structural_id, str):
             continue
-        net = row.get("layout_id")
-        net_key = str(net) if isinstance(net, int) else json.dumps(row.get("layout"))
+        net = _net(row)
+        reference = row.get("reference")
+        if (_scope(row), net) in shared and isinstance(reference, str):
+            net = f"{net}={json.dumps(reference)}"
         for handle, dot, terminal in _items(structural_id):
             if dot and _ANONYMOUS_HANDLE.fullmatch(handle):
                 attachments.setdefault((_scope(row), handle), set()).add(
-                    f"{terminal}@{net_key}"
+                    f"{terminal}@{net}"
                 )
     return {
         device: "$anon<" + "+".join(sorted(terminals)) + ">"

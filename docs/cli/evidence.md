@@ -256,11 +256,14 @@ set to `layout`, anonymous device handles in `device.parameter_tolerated` and
 (issue #8736). The view sorts these disclosures by their remaining content
 within each category and retains duplicates. The same handles in
 `layout_structural_id` of `net_correspondence[]` and `mismatches[].net` take a
-name derived from the device's wiring, `$anon<terminal@layout_id,…>`, and
-each list is sorted again (issue #10819; the spelling is defined under
-`layout_structural_id` in [lvs.md](lvs.md)). Names such as `$01` and `$２`
-and explicit SPICE netlist names such as `\$17` remain strings.
-Verdict-bearing fields are untouched.
+name derived from the device's wiring, `$anon<terminal@layout_id+…>`, and
+each list is sorted again (issue #10819; the spelling is defined under "Full
+mode (`--rerun`)" in [lvs.md](lvs.md), including what it cannot tell apart).
+Names such as `$01` and `$２` and explicit SPICE netlist names such as `\$17`
+remain strings. Verdict-bearing fields are untouched. A canonical LVS file
+committed before this spelling, from a report with such handles in
+`layout_structural_id`, differs from today's output although the report did
+not change: regenerate it once when upgrading.
 
 Guarantees:
 
