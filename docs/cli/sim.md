@@ -1708,6 +1708,26 @@ starts at the netlist's own directory. The off-host stager, the
 resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
 request load the same files.
 
+**A symlinked library searches its real file's directory** ([#10636](https://github.com/2AMLogic/klayout-tools/issues/10636)).
+Which directory a read file adds to that list depends on the directive that
+reached it (ngspice 46 and 47). A file read through `.lib <file> <section>`
+is opened by its real path, so the directory searched for its own relative
+`.include`/`.inc` and `.lib` targets is that of the real file: with
+`lib/models.lib -> ../shared/models.lib`, a `.include corner.inc` in the
+library loads `shared/corner.inc`, and a name that exists only beside the
+symlink is not found. A file read through `.include`/`.inc` keeps the
+directory of the path as written, so a symlinked include searches beside the
+symlink, not beside its real file. The request's `models.lib` and
+`corners.process[].sections[].lib` are read through `.lib`, and
+`models.param_file` through `.include`, so the same split applies to them
+and to each file below them. The stager, the local `--resume` key and
+`environment.netlist_closure` follow the engine: a staged job ships the file
+the local run loads (it used to ship the one beside the symlink, or refuse
+the one beside the real file), the report lists its hash, and editing it
+makes `--resume` recompute a finished corner. A library is still staged
+under the name of the path as written, and a library that is not a symlink
+stages exactly as before.
+
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the
 `supply_waveforms` copy and the gated copy all sit outside the netlist's

@@ -57,7 +57,7 @@ class _LocalIdentityStager(_ss._Stager):
         where: str,
         depth: int = 0,
     ) -> str:
-        key = (os.path.realpath(local_path), mode)
+        key = (os.path.realpath(local_path), _ss._shared_mode(mode))
         existing = self.name_by_key.get(key)
         if existing is not None:
             return existing

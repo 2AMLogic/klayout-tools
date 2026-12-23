@@ -104,11 +104,11 @@ from .sim_pdk_include_search import check_pdk_include_search
 from .sim_provenance import closure_entries, staged_asset_json
 from .sim_staging_directives import (
     _INCLUDE_RE,
-    _MODE_BINARY,
     _MODE_LIBRARY,
-    _MODE_MODEL,
     _MODE_NETLIST,
     _DirectiveRewriter,
+    _root_mode,
+    _shared_mode,
 )
 from .sim_staging_directives import _LIB_RE as _LIB_RE
 from .sim_staging_directives import (
@@ -575,7 +575,7 @@ def _stage_model_closure(
     staged_osdi: list[str] = []
     root_by_name: dict[str, _ModelRoot] = {}
     for root in roots:
-        mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
+        mode = _root_mode(root.kind, root.field)
         name = stager.stage(
             root.path, mode=mode, field=root.field, where=f"declared by {root.field}"
         )
@@ -833,7 +833,7 @@ class _Stager(_DirectiveRewriter):
         """Return the job-relative name ``local_path`` is staged under,
         queueing it for processing the first time it is seen in ``mode``.
         ``where`` describes the referencing site for error messages."""
-        key = (os.path.realpath(local_path), mode)
+        key = (os.path.realpath(local_path), _shared_mode(mode))
         existing = self.name_by_key.get(key)
         if existing is not None:
             return existing
