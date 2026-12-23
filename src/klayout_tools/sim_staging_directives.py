@@ -259,6 +259,18 @@ class _DirectiveRewriter:
             reason = "env_var" if "$" in target else "pdk_root"
             if self.local_libraries:
                 self.host_directives.append(("lib", target, reason))
+            elif target and reason == "pdk_root" and not os.path.isabs(target):
+                # The worker shares the forwarded root, but its search path
+                # starts in the job directory after the netlist is relocated.
+                worker_path = self.search.resolve(target, item.local_path)
+                # ngspice also ends a double-quoted .lib path at an apostrophe.
+                if any(char in worker_path for char in "\"'\r\n"):
+                    raise IncludeStagingError(
+                        f"netlist '{item.local_path}' line {index}: `.lib` target "
+                        f"{target!r} resolves to {worker_path!r}, which cannot be "
+                        "written as a double-quoted path on one netlist line"
+                    )
+                return None, worker_path
             return None, None
         if self.local_libraries or not os.path.isabs(os.path.expanduser(target)):
             if not os.path.isfile(resolved):
@@ -340,13 +352,15 @@ class _DirectiveRewriter:
         )
 
     @staticmethod
-    def _require_decodable(item: _Pending, index: int, decodable: bool) -> None:
+    def _require_decodable(
+        item: _Pending, index: int, decodable: bool, directive: str = "directive"
+    ) -> None:
         if decodable:
             return
         kind = "model file" if item.mode == _MODE_MODEL else "netlist"
         raise IncludeStagingError(
             f"{kind} '{item.local_path}' is not valid UTF-8, so its "
-            f"directive on line {index} cannot be rewritten for an off-host "
+            f"{directive} on line {index} cannot be rewritten for an off-host "
             "job -- re-save the file as UTF-8, or inline the referenced file"
         )
 

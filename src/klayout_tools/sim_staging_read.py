@@ -65,7 +65,12 @@ class _Library:
     section: str
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
-        stager._require_decodable(self.frame.item, self.index + 1, self.frame.decodable)
+        stager._require_decodable(
+            self.frame.item,
+            self.index + 1,
+            self.frame.decodable,
+            f".lib {self.target.group()}",
+        )
         pos = self.target_index
         line = self.frame.lines[pos]
         self.frame.lines[pos] = (

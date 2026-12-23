@@ -11144,9 +11144,11 @@ netlist's resolved include closure**, not just the netlist file
   design files travel with the job. On a local run klt expands body targets
   while composing the per-corner deck. An unset variable names the offending
   netlist line in the diagnostic.
-- A relative netlist `.lib <file> <section>` ships with its inline includes
-  and the nested libraries called by the selected section. Request-level
-  libraries declared in `models` still use the model-staging option below.
+- A relative netlist `.lib <file> <section>` that resolves under the forwarded
+  `models.pdk_root` uses the absolute library path on the worker. A local
+  library ships with its inline includes and the nested libraries called by
+  the selected section. Request-level libraries declared in `models` still
+  use the model-staging option below.
 
 A closure larger than 64 files or 32 MiB is refused with the same named
 error rather than silently pushed — a closure that big is a host-resident
@@ -13666,8 +13668,14 @@ A netlist-body `.lib <file> <section>` line gets the same treatment as
 an absolute path under the submitter's `$PDK_ROOT` is rewritten to
 `$PDK_ROOT/<rel> <section>`; an absolute path outside every PDK root is
 refused at staging (`IncludeStagingError`) instead of dying on the runner with
-`Could not find library file`. A relative file target is staged under a
-job-relative name. A one-token `.lib <section>` opens a section.
+`Could not find library file`. When a relative target in the top deck or an
+included netlist resolves under the forwarded `models.pdk_root`, staging
+writes its absolute path into the card and keeps the section and trailing
+comment. The worker reads the library at that path. A quote or line break in
+the absolute path prevents ngspice from reading the rewritten card, so staging
+reports the target, carrying file and line before upload. Other submitter-local
+relative libraries ship under job-relative names. A one-token `.lib <section>`
+opens a section.
 
 A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
 comment, not as part of the target (a quoted filename keeps its own; a quote
