@@ -9,6 +9,7 @@ import argparse
 import sys
 
 from .. import arith_gen
+from .._broken_pipe import ignore_closed_stdout
 from . import (
     arith_gen_cmd,
     cell_hash_cmd,
@@ -160,7 +161,8 @@ class _BuildVersionAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         from ..build_identity import build_version
 
-        print(f"klt {build_version()}")
+        with ignore_closed_stdout():
+            print(f"klt {build_version()}", flush=True)
         parser.exit()
 
 
