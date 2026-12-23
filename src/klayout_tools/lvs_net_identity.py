@@ -16,7 +16,9 @@ This module gives every net reference a stable id that disambiguates them:
   display string collides with another circuit's. It does **not** separate
   two nets of *one* circuit that share a name (flattened siblings, #1540):
   those collapse onto the first id. The ``*_structural_id`` fields
-  (:func:`pair`, issue #9342) are the identity for that case.
+  (:func:`pair`, issue #9342) distinguish nets with different displayed
+  device-terminal attachments. Colliding device names can also make those
+  strings coincide; :func:`distinct_net_events` uses circuit-local ids.
 * The reported id is a 0-based ordinal assigned per side in
   :func:`record_circuit_nets` -- nets of the circuit pair each
   ``begin_circuit`` hands the logger, in ``each_net()`` enumeration order,
@@ -269,9 +271,9 @@ def pair(
 
     Issue #9342 adds each side's ``*_structural_id`` -- the net's own
     attachment list (:func:`net_attachment_id`), computed from the net
-    object rather than looked up by name, so two same-named nets of one
-    circuit, which share one ``layout_id``, still differ here. ``None``
-    where that side has no net or the net has no device terminal.
+    object rather than looked up by name. Same-named nets with distinct
+    displayed attachments differ here, even if they share one ``layout_id``.
+    ``None`` where that side has no net or the net has no device terminal.
 
     Issue #9810 adds each side's ``*_circuit`` (:func:`circuit_of`) and the
     layout side's ``layout_anchor`` (:func:`anchor_of`, read off ``locations``
@@ -301,26 +303,47 @@ def pair(
     }
 
 
+def _event_attachment_ids(net: Any) -> frozenset[tuple[Any, ...]]:
+    """Circuit-local identifiers of the real terminals and pins on a net.
+
+    A device name can collide (SPICE R1 and C1 both become 1), so use the
+    owning object's numeric id and terminal/pin id within the compare scope.
+    """
+    return frozenset(
+        [
+            ("device", ref.device().id(), ref.terminal_id())
+            for ref in net.each_terminal()
+        ]
+        + [("pin", ref.pin_id()) for ref in net.each_pin()]
+        + [
+            ("subcircuit", ref.subcircuit().id(), ref.pin_id())
+            for ref in net.each_subcircuit_pin()
+        ]
+    )
+
+
 def distinct_net_events(
     events: Sequence[tuple[Any, _EventKeys]],
 ) -> list[tuple[Any, _EventKeys]]:
-    """``events`` with a net reported more than once kept once, first time
-    (issue #10817): a ``net.split``/``net.merged`` entry is one per distinct
-    net.
+    """Keep the first event per distinct net (issue #10817).
 
-    A net's identity is its attachment list (:func:`net_attachment_id`) --
-    the discriminator the ``*_structural_id`` fields above already use to
-    tell two nets of one circuit that share a name apart, which a flattened
-    compare produces for every copy of a cell's internal nets. Two such nets
-    keep an entry each; only events for one and the same net collapse. A net
-    with no terminal to read (a stand-in without ``each_terminal``, a
-    floating or pin-only net) is identified by the object itself.
+    The event key carries the compare scope and raw net name. The circuit's
+    terminal and pin ids distinguish same-named nets, even when their
+    displayed attachment strings (``*_structural_id``) collide. These ids
+    also survive fresh Python wrappers for the same KLayout net. For nets
+    without attachments or scope, and test doubles, use object identity.
     """
-    seen: set[str | int] = set()
+    import klayout.db as kdb
+
+    seen: set[tuple[_EventKeys, frozenset[tuple[Any, ...]] | int]] = set()
     kept: list[tuple[Any, _EventKeys]] = []
     for net, key in events:
-        attachments = net_attachment_id(net)
-        identity: str | int = id(net) if attachments is None else attachments
+        attachments = (
+            _event_attachment_ids(net)
+            if isinstance(net, kdb.Net) and key != (None, None)
+            else frozenset()
+        )
+        identity = (key, attachments or id(net))
         if identity not in seen:
             seen.add(identity)
             kept.append((net, key))

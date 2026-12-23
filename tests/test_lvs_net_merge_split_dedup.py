@@ -29,7 +29,7 @@ _RENAMED = ((1, "B_X"), (1, "B_Y"))
 )
 def test_repeated_events_for_one_net_give_one_entry(side, category):
     """A net the comparer reports twice counts once: identity is the net's
-    attachment list, the same discriminator ``net.*_structural_id`` uses."""
+    compare scope and its circuit-local attachments."""
     leftover = _FakeConnectedNet("A_DANGLE")
     renamed_layout, renamed_reference = (
         _FakeConnectedNet("B_X"),
@@ -68,7 +68,7 @@ def test_terminal_less_net_is_identified_by_the_object():
 
 def test_same_named_distinct_nets_keep_one_net_split_each():
     """Two nets of one circuit that share a name are two nets, whatever the
-    name says: identity is the attachment list, not the name."""
+    name says: they have different circuit-local attachments."""
     first, second = _FakeConnectedNet("N1"), _FakeConnectedNet("N1")
     renamed_layout, renamed_reference = (
         _FakeConnectedNet("B_X"),
@@ -124,3 +124,70 @@ def test_real_comparer_reports_each_same_named_net_once(tmp_path):
     split = [e for e in entries if e["category"] == lvs.CATEGORY_NET_SPLIT]
     assert [e["net"]["layout"] for e in split] == ["X1", "X1"]
     assert len({e["net"]["layout_structural_id"] for e in split}) == 2
+
+
+@pytest.mark.parametrize("side", ["layout", "reference"])
+@pytest.mark.parametrize("same_name", [False, True])
+def test_real_nets_with_colliding_attachment_strings(tmp_path, side, same_name):
+    """SPICE R1 and C1 share the reported device name and terminal names."""
+    smaller = tmp_path / "smaller.spice"
+    smaller.write_text(
+        ".subckt TOP IN OUT P1 P2\nR2 IN MID_L 1k\nR3 MID_L OUT 2k\n.ends\n"
+    )
+    larger = tmp_path / "larger.spice"
+    larger.write_text(
+        ".subckt TOP IN OUT P1 P2\nR2 IN MID 1k\nR3 MID OUT 2k\n"
+        "R1 P1 MID 5k\nC1 P2 MID 1p\n.ends\n"
+    )
+    layout, reference = kdb.Netlist(), kdb.Netlist()
+    paths = (larger, smaller) if side == "layout" else (smaller, larger)
+    for netlist, path in zip((layout, reference), paths, strict=True):
+        netlist.read(str(path), kdb.NetlistSpiceReader())
+    larger_netlist = layout if side == "layout" else reference
+    if same_name:
+        larger_netlist.top_circuit().net_by_name("P2").name = "P1"
+    logger = _make_compare_logger(layout.top_circuit(), reference.top_circuit())
+    comparer = kdb.NetlistComparer(logger)
+    comparer.same_circuits(layout.top_circuit(), reference.top_circuit())
+    assert not comparer.compare(layout, reference, logger)
+    entries = _classify_net_mismatches(
+        logger.net_mismatches,
+        event_keys=logger.net_mismatch_keys,
+        net_ids=logger.net_ids,
+    )
+    category = lvs.CATEGORY_NET_SPLIT if side == "layout" else lvs.CATEGORY_NET_MERGED
+    nets = [e["net"] for e in entries if e["category"] == category]
+    assert sorted(n[side] for n in nets) == (
+        ["P1", "P1"] if same_name else ["P1", "P2"]
+    )
+    assert [n[f"{side}_structural_id"] for n in nets] == ["1.a", "1.a"]
+
+
+def test_separate_wrappers_of_one_real_net_deduplicate(tmp_path):
+    from klayout_tools.lvs_net_identity import distinct_net_events
+
+    path = tmp_path / "net.spice"
+    path.write_text(".subckt TOP A B\nR1 A B 1k\n.ends\n")
+    netlist = kdb.Netlist()
+    netlist.read(str(path), kdb.NetlistSpiceReader())
+    circuit = netlist.top_circuit()
+    first, second = circuit.net_by_name("A"), circuit.net_by_name("A")
+    assert first is not second
+    key = ((1, "A"), None)
+    events = [(first, key), (second, key)]
+    assert distinct_net_events(events) == [events[0]]
+
+
+def test_same_named_internal_nets_with_colliding_device_names(tmp_path):
+    from klayout_tools.lvs_net_identity import distinct_net_events
+
+    path = tmp_path / "net.spice"
+    path.write_text(".subckt TOP A B\nR1 X1 A 1k\nC1 X2 B 1p\n.ends\n")
+    netlist = kdb.Netlist()
+    netlist.read(str(path), kdb.NetlistSpiceReader())
+    circuit = netlist.top_circuit()
+    first, second = circuit.net_by_name("X1"), circuit.net_by_name("X2")
+    second.name = "X1"
+    key = ((1, "X1"), None)
+    events = [(first, key), (second, key), (first, key)]
+    assert distinct_net_events(events) == events[:2]

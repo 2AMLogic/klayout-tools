@@ -6,7 +6,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from .lvs_base import CATEGORY_DEVICE_UNMERGED_FINGERS
+from .lvs_base import CATEGORY_DEVICE_UNMATCHED, CATEGORY_DEVICE_UNMERGED_FINGERS
+from .lvs_combine_evidence import combine_evidence
 from .lvs_mismatch import _mismatch, _values_differ
 
 
@@ -59,7 +60,7 @@ def _width_source(target: Any, candidates: list[Any], flattened: bool) -> str:
     )
     devices = "device" if len(candidates) == 1 else "devices"
     return (
-        f"the width of {len(candidates)} unmatched reference {devices} of that "
+        f"the width of {len(candidates)} reference {devices} of that "
         f"class and length, not tied to these fingers ({reason}); "
     )
 
@@ -69,6 +70,7 @@ def _group_unmerged_fingers(
     param_pairs: Sequence[tuple[Any, Any]],
     *,
     flattened: bool = False,
+    combine_lineage: Any = None,
 ) -> _UnmergedFingers:
     """Issue #4729: diagnose parallel fingers left unmerged (no
     ``options.combine_devices``) against a reference holding one device of the
@@ -88,9 +90,11 @@ def _group_unmerged_fingers(
     Issue #10817: the finding names a reference instance only when the fingers
     can be tied to exactly one reference device. They cannot after a flatten
     (``flattened``: both sides are then one circuit, and nothing ties these
-    fingers to one of the equally wide unmatched reference devices) or when
-    several candidates fit. An unnamed candidate is not consumed, so it keeps
-    its own ``device.unmatched`` entry, and the description names no instance.
+    fingers to one of the equally wide reference devices) or when
+    several candidates fit. An unnamed candidate keeps its own
+    finding, and the description names no instance. A paired reference whose
+    layout finger is grouped gets a separate reference-side
+    ``device.unmatched`` entry unless a group names it.
     """
     from .lvs import _name_or_none
 
@@ -98,7 +102,6 @@ def _group_unmerged_fingers(
     layout_devices += [a for a, _b in param_pairs]
     reference_devices = [b for a, b in unmatched if a is None]
     reference_devices += [b for _a, b in param_pairs]
-    paired_reference = {id(a): b for a, b in param_pairs}
 
     groups: dict[tuple[Any, ...], list[Any]] = {}
     for device in layout_devices:
@@ -142,9 +145,6 @@ def _group_unmerged_fingers(
             used_reference.add(id(target))
             consumed.add(id(target))
         consumed.update(id(f) for f in fingers)
-        for finger in fingers:
-            if id(finger) in paired_reference:
-                consumed.add(id(paired_reference[id(finger)]))
         names = [_name_or_none(f) for f in fingers]
         if _is_finfet(fingers[0]):
             # Issue #4954: a FinFET deck refuses options.combine_devices (the
@@ -185,4 +185,23 @@ def _group_unmerged_fingers(
                 },
             )
         )
+    # A grouped layout finger suppresses its property entry. Preserve its
+    # paired reference unless it was explicitly attributed to a group.
+    entries.extend(
+        _mismatch(
+            CATEGORY_DEVICE_UNMATCHED,
+            "error",
+            "reference device paired with a layout finger reported in "
+            "device.unmerged_fingers; the reference device remains unattributed",
+            "reference",
+            device={
+                "layout": None,
+                "reference": _name_or_none(b),
+                "class": b.device_class().name,
+            },
+            details=combine_evidence(combine_lineage, None, b),
+        )
+        for a, b in param_pairs
+        if id(a) in consumed and id(b) not in consumed
+    )
     return _UnmergedFingers(consumed, entries)

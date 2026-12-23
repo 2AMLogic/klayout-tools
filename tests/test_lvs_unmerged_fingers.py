@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import pytest
+
 from klayout_tools.lvs import run_lvs
 
 _REF = ".subckt top d g s b\nM1 d g s b nfet L=0.5u W=40u\n.ends top\n"
@@ -218,12 +220,12 @@ def test_two_equal_width_candidates_are_not_attributed():
     keep their own ``device.unmatched`` entry (neither is consumed)."""
     from klayout_tools.lvs_unmerged_fingers import _group_unmerged_fingers
 
-    scenario = _fingers_and_references(20.0, 20.0)
+    scenario = _fingers_and_references(20.00001, 20.0)
     result = _group_unmerged_fingers(scenario.unmatched, [])
     [entry] = result.entries
     assert entry["device"]["reference"] is None
     assert "2 reference devices fit equally" in entry["description"]
-    assert entry["details"]["reference_w_um"] == 20.0
+    assert entry["details"]["reference_w_um"] == 20.00001
     assert all(id(r) not in result.consumed for r in scenario.references)
 
 
@@ -270,3 +272,38 @@ def test_two_fitting_reference_devices_leave_both_unmatched(tmp_path):
         "1",
         "2",
     ]
+
+
+@pytest.mark.parametrize("flatten_option", ["flatten_layout", "flatten_reference"])
+def test_flattened_paired_reference_keeps_its_own_entry(tmp_path, flatten_option):
+    """The comparer pairs one finger with M1 and reports a width mismatch."""
+    ref = _fingers((2, 0.5))
+    report = _run(
+        tmp_path,
+        _fingers((1, 0.5), (1, 0.5)),
+        ref,
+        options={flatten_option: True, "anchor_top_level_pins": True},
+    )
+    assert report["status"] == "mismatch"
+    [entry] = _cats(report, "device.unmerged_fingers")
+    assert entry["device"]["reference"] is None
+    assert "flattened compare" in entry["description"]
+    [unmatched] = _cats(report, "device.unmatched")
+    assert unmatched["side"] == "reference"
+    assert unmatched["severity"] == "error"
+    assert unmatched["device"]["layout"] is None
+    assert unmatched["device"]["reference"] == "1"
+    assert "paired" in unmatched["description"]
+    assert "unmatched reference" not in entry["description"]
+
+
+def test_named_reference_cannot_be_used_for_another_group():
+    from klayout_tools.lvs_unmerged_fingers import _group_unmerged_fingers
+
+    first = _fingers_and_references(20.0)
+    second = _fingers_and_references()
+    second.netlist.top_circuit().name = "other"
+    result = _group_unmerged_fingers(first.unmatched + second.unmatched, [])
+    [entry] = result.entries
+    assert entry["device"]["reference"] == "R0"
+    assert all(id(f) not in result.consumed for f, _ in second.unmatched)

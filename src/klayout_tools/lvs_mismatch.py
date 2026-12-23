@@ -802,8 +802,7 @@ def _build_mismatches(
     mismatches.extend(dangling.entries)
 
     # Issue #5833: the compare logger's stable net-id registry, for the
-    # net dicts built below (None for the fake-logger classification
-    # stand-ins, whose net dicts then carry null ids).
+    # net dicts below (None for fake loggers, whose net dicts carry null ids).
     net_ids = getattr(logger, "net_ids", None)
 
     # Issue #1622 deliberately does NOT filter the `circuit_mismatches`/
@@ -843,6 +842,7 @@ def _build_mismatches(
         [(a, b) for a, b in logger.device_mismatches if a is None or b is None],
         list(logger.param_mismatches),
         flattened=flattened,
+        combine_lineage=combine_lineage,
     )
     mismatches.extend(unmerged.entries)
 
