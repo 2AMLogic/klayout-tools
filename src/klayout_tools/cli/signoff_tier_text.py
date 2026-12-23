@@ -297,7 +297,7 @@ def print_unverified_graded_citations(item: dict) -> None:
         if entry.get("input_verified") is False:
             print(
                 f"        input CHANGED (member {position} of {len(graded)}): "
-                f"{entry.get('citation')} -- recorded hash no longer matches"
+                f"{escaped(entry.get('citation'))} -- recorded hash no longer matches"
             )
     for entry in (item.get("detail") or {}).get("fv_inputs") or []:
         said = _FV_INPUT_STATEMENTS.get(entry.get("status"))

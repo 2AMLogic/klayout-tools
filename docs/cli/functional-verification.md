@@ -590,6 +590,15 @@ always `[<coverage args>] + [<sdf args>] + options.build_args`, in that
 order, so a user-supplied flag is appended last and can still override an
 earlier default if the two conflict.
 
+The exception is the SDF delay corner (issue #10476). With `options.sdf` set,
+a `-T` in `options.build_args` is exit 1 at request validation, before
+anything is built. That covers the joined (`"-Tmax"`), split (`"-T", "max"`)
+and clustered (`"-vTmax"`) forms, and a `-T` that names the same corner as
+`options.sdf.corner`. Icarus honours the last `-T` it is given, so the flag
+would replace the corner that `environment.sdf.corner` reports. The message
+names the offending entry; set `options.sdf.corner` instead. Without
+`options.sdf`, a `-T` is passed through like any other build arg.
+
 `options.includes` resolves each entry relative to the request file's own
 directory -- the same convention `sources` and `testbench.module` already
 use -- for a cell library split across multiple files with `` `include ``
@@ -988,7 +997,9 @@ declaration are what the run uses.
 one member of each SDF `min:typ:max` triplet. It is *not* an `$sdf_annotate`
 argument: Icarus ignores every argument past the second ("`$sdf_annotate`
 currently only uses the first two argument", its own wording), so a corner
-passed there would be silently ignored.
+passed there would be silently ignored. Nor can it be given as a `-T` in
+`options.build_args`, which is exit 1 alongside `options.sdf` (see
+"Compile-time defines, build args, and includes").
 
 **The SDF header is normalized for every corner (issue #1880).** OpenSTA's
 own `write_sdf` (and so `klt place-and-route`'s `post_route_sdf`) writes the
@@ -2206,10 +2217,10 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `options.source_defines` | object | Optional (issue #3290). Key = an entry of `request.sources` (matched after the same path resolution; an unknown key is exit 1), value = a defines object with the same `string -> string \| null` rules as `options.defines`. For each named source a wrapper is generated under the output directory (`` `define K [V] `` / `` `include "<abs path>" `` / `` `undef K ``) and substituted for that source in the same list position, so the defines reach that one file and cannot leak into later sources; the source's own directory is added to the include path for nested relative `` `include ``s. If a name is also in `options.defines`, the scoped value wins inside that source. Echoed as `environment.source_defines` (schema_version 3, #5784): a list of
 `{"source": <path envelope>, "defines"}`, one per named source, so no
 absolute path enters the report; `[]` when absent. Works with `--mutations`. Defaults to `{}`. |
-| `options.build_args` | array\<string\> | Optional. Extra Icarus/Verilator build args, appended **after** the fixed `--coverage --trace` args a coverage run already adds and after any SDF back-annotation args (composed, not replaced — see "Coverage" and "SDF back-annotation"). Defaults to `[]`. |
+| `options.build_args` | array\<string\> | Optional. Extra Icarus/Verilator build args, appended **after** the fixed `--coverage --trace` args a coverage run already adds and after any SDF back-annotation args (composed, not replaced — see "Coverage" and "SDF back-annotation"). With `options.sdf` set, an entry that gives Icarus a `-T` (`"-Tmax"`, `"-T", "max"`, or clustered as in `"-vTmax"`) is exit 1 naming the entry, even when it names the same corner (issue #10476): set `options.sdf.corner` instead. Defaults to `[]`. |
 | `options.includes` | array\<string\> | Optional. `-I` include directories, resolved relative to the request (same convention as `sources`, `~` and `$VAR` are expanded). Forwarded to `Runner.build(includes=...)`. Defaults to `[]`. |
 | `options.sdf.file` | string | Optional. Path to an IEEE-1497 SDF file, resolved relative to the request like every other path field (`~` and `$VAR` expanded), and back-annotated onto the design through Icarus's `$sdf_annotate` (see "SDF back-annotation"). Requires `engine: "icarus"` at version 13.0 or newer — `options.sdf` with `engine: "verilator"`, against a pre-13.0 `iverilog` (no `-ginterconnect`), or alongside a `FUNCTIONAL` entry in `options.defines`, is exit 1, never a silent no-op, as is a `TIMESCALE` that differs from the HDL unit Icarus uses for a retained delay (issue #7983). A missing/unreadable file is exit 1 (issue #1002). |
-| `options.sdf.corner` | string | Optional, one of `"min"`/`"typ"`/`"max"`, default `"typ"`. Selects one member of each SDF `min:typ:max` triplet, via the compile-time `iverilog -T` flag. Only valid inside an `options.sdf` block; an unknown key inside that block is exit 1 rather than silently ignored. |
+| `options.sdf.corner` | string | Optional, one of `"min"`/`"typ"`/`"max"`, default `"typ"`. Selects one member of each SDF `min:typ:max` triplet, via the compile-time `iverilog -T` flag. It is the only place an annotated request selects the corner: a `-T` in `options.build_args` alongside `options.sdf` is exit 1 (issue #10476), because it would replace this one while `environment.sdf.corner` still echoed it. Only valid inside an `options.sdf` block; an unknown key inside that block is exit 1 rather than silently ignored. |
 | `options.sdf.entries` | string | Optional, one of `"all"`/`"interconnect"`, default `"all"` (issue #2364). `"all"` annotates every delay entry the SDF carries. `"interconnect"` drops every non-`INTERCONNECT` delay entry (on a real `write_sdf` output, the `IOPATH` population) before annotation and reports the count as the `iopath_interconnect_only` `environment.sdf.dropped` class — the supported net-delay back-annotation configuration for a design whose post-route STA closes (see "SDF back-annotation"). Echoed as `environment.sdf.entries`. An unknown value is exit 1 rather than silently ignored. |
 | `options.from_synthesize` | object | Optional (issue #5684). `{"report": <path>, "netlist": <path>\|null}` — re-simulate the netlist a `klt synthesize` run produced. `report` (required, relative to the request) is that run's `--format json` report; the netlist is its `netlist_path`, resolved from the report's own location (`scope: "repo"`) and prepended to `sources`. `netlist`, when given, wins over the recorded path (relative to the request) and is **required** when the report records `scope: "external"` (a synthesize run outside any git repo). **The hash gate is a requirement, not a courtesy:** before any build the netlist is re-hashed and must equal the report's `netlist_sha256`, and the report's `hdl_toplevel` must equal the request's. A mismatch, a report with no `netlist_sha256`, an unresolvable netlist, or a bare-string/unknown-key value is exit 1 (never exit 3 — a netlist that failed the gate never ran) and names the expected and actual digests. The response gains a top-level `from_synthesize` block `{report, netlist, netlist_sha256, hash_check}` (paths as `{path, scope}` envelopes; additive, absent when unused). Cell-model prepending via the `pdk` block lands beside this key rather than inside it (issue #5782) — a synthesize report carries no PDK install identity to resolve models from, so the request pins the install itself; see "Gate-level cell models: `request.pdk`". |
 | `pdk.cell_library` | string | Required when a `pdk` block is present (issue #5782). The standard-cell library whose behavioural Verilog models (`libs.ref/<cell_library>/verilog/`) are prepended to `sources` in dependency order — see "Gate-level cell models: `request.pdk`". |
