@@ -80,6 +80,19 @@ _EXIT_CODE_BY_STATUS = {
 }
 
 
+def _emit_error(args: argparse.Namespace, exc: Exception) -> int:
+    """``emit_error`` for a failed run, carrying the strings the error names.
+
+    A validation error can list names read from the spec file -- the
+    ``stackup`` names an unknown ``antenna_limits[].layer`` is set against --
+    and printed raw, a line break in one of them split the error line and an
+    escape code reached the terminal (issue #10784). The error names them in
+    ``carried``: under ``--format text`` each control character shows as an
+    escape, and the JSON envelope keeps the message as composed.
+    """
+    return emit_error("erc", str(exc), args.format, carried=getattr(exc, "carried", ()))
+
+
 def run(args: argparse.Namespace) -> int:
     if args.validate_spec is not None or args.pnr_response is not None:
         return _run_spec_mode(args)
@@ -113,7 +126,7 @@ def run(args: argparse.Namespace) -> int:
             compact=args.compact,
         )
     except ErcError as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     if args.output is not None:
         try:
@@ -156,7 +169,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
             return 0
         result = validate_erc_spec(args.validate_spec)
     except (ErcError, RequestFileError) as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     emit_success(result, args.format, _print_validate_spec_text)
     return 0
@@ -176,7 +189,7 @@ def _run_check(args: argparse.Namespace) -> int:
         else:
             result = check_erc_report(args.check)
     except ErcError as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
