@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import _sta_clock_domains, post_route_sta
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import (
@@ -40,6 +41,7 @@ _D_MIN = "set_input_delay -min 0.5 -clock ext [dict get $klt_ports_by_name d]"
 _D_MAX = "set_input_delay -max 0.5 -clock ext [dict get $klt_ports_by_name d]"
 _Q_MAX = "set_output_delay -max 0.2 -clock ext [dict get $klt_ports_by_name q]"
 _PC = ("tt_025C_1v80", "ss_100C_1v60")
+_NON_FINITE = (float("inf"), float("-inf"), float("nan"))
 
 
 def _constraints(**overrides) -> dict:
@@ -277,6 +279,32 @@ def test_run_sta_virtual_clock_errors_precede_engine(tmp_path, monkeypatch):
         with pytest.raises(PostRouteStaError):
             run_sta(_setup_success_env(tmp_path, monkeypatch, constraints=constraints))
     assert calls == []
+
+
+@pytest.mark.parametrize("period", _NON_FINITE, ids=["Infinity", "-Infinity", "NaN"])
+@pytest.mark.parametrize(
+    ("as_map", "key"), [(False, ""), (True, rf"\['{_PC[0]}'\]")], ids=["scalar", "map"]
+)
+def test_run_sta_refuses_non_finite_virtual_period_before_openroad(
+    tmp_path, monkeypatch, period, as_map, key
+):
+    """Issue #10237: a ``NaN``/``Infinity`` literal read from the request file
+    is a request error naming the field (and, in a per-corner map, the corner
+    key), raised before the engine's version probe or any run."""
+    value = {_PC[0]: period, _PC[1]: 100.0} if as_map else period
+    request_path = _setup_multi_corner_env(
+        tmp_path,
+        monkeypatch,
+        constraints=_constraints(virtual_clocks=[{"name": "ext", "period_ns": value}]),
+    )
+
+    def refuse_run(cmd, **kwargs):
+        pytest.fail(f"OpenROAD was invoked before the period was refused: {cmd}")
+
+    patch_openroad_run(monkeypatch, refuse_run)
+    field = r"request\.constraints\.virtual_clocks\[0\]\.period_ns" + key
+    with pytest.raises(PostRouteStaError, match=field + " must be a positive number"):
+        run_sta(request_path)
 
 
 # -- emission ---------------------------------------------------------------- #
