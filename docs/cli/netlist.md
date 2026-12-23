@@ -255,6 +255,44 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 `error.code: "erc_findings"` and `error.findings: ["Error: Net shorted: A - B"]`
 (fixture `tests/data/netlist/shorted_pins.sch`, #4962).
 
+## A wire record with missing coordinates is a failure, not a netlist
+
+A wire record is `N x1 y1 x2 y2 {attributes}`. When fewer than four
+coordinates convert, xschem prints
+`WARNING:  missing fields for WIRE object, ignoring` on stderr and drops the
+record. The pins the wire joined are then on separate nets, and the netlist
+carries no trace of it. A schematic with `N 0 30 100 {lab=MID}` between two
+resistors used to report `status: "generated"` with no node in common between
+them, and `--check` then reported `match` against that netlist (#10559).
+
+That warning is now an error (exit `1`) with
+`error.code: "incomplete_wire_record"`, and nothing is written. It applies to
+`--check` too, which fails with this cause and leaves the committed file as it
+was, and to `--output-dir`, which publishes no file. It is on by default;
+there is no flag. The error carries:
+
+| Field | Description |
+| --- | --- |
+| `error.incomplete_wire_records` | The first 20 records klt located. Each has `schematic` (the file), `line` (of the record's `N` tag) and `record` (the text xschem discarded, on one line, cut to 200 characters). |
+| `error.incomplete_wire_record_count` | How many records klt located. |
+| `error.xschem_warning_count` | How many times xschem printed the warning. |
+
+The warning decides the failure, and it does not say which record xschem
+dropped. So klt then reads the schematic, and each subcircuit schematic that
+the exported netlist names in a `** sch_path:` comment, to name the record.
+The run still fails when klt cannot locate it, for example when a generator
+script printed the subcircuit's schematic.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- xschem prints one warning for each dropped wire, on the top sheet and in a
+  subcircuit's schematic. A subcircuit used twice warns once.
+- The coordinates can continue on the next line: `N 0 30 100`, then
+  `30 {lab=MID}`, is a complete record.
+- When the next line does not start with a number, xschem discards that line
+  too. After `N 0 30 100` with no attributes, an instance on the next line is
+  missing from the netlist as well. `record` then shows both lines.
+
 ## Success is the output file, not the exit status
 
 `xschem -n -s -q -x` can return a **non-zero** status after a successful batch
