@@ -91,7 +91,7 @@ def _netlist_lib_tokens(
     if stager.local_libraries:
         return spice_lib_tokens(frame.lines, index)
     tokens = spice_lib_tokens([frame.lines[index]], 0)
-    if len(tokens) < 2:
+    if len(tokens) < 2 and not stager.design_only:
         stager._refuse_split_lib(
             [_unquote(token.group()) for _, token in tokens],
             item=frame.item,
