@@ -5,9 +5,10 @@ under its file-size ratchet; the behaviour is unchanged. Everything that
 touches the xschem process lives here -- the forced flag set, the private
 process group and its SIGTERM->SIGKILL escalation on timeout (issue #55; see
 :mod:`klayout_tools.netlist`'s module docstring for why a hang, not an error,
-is the failure this exists for), the command line, and the ``--version``
-probe. Its only dependency inside the ``netlist`` group is
-:mod:`klayout_tools.netlist_export`, for :class:`NetlistError`.
+is the failure this exists for), the command line with its forced ``--tcl``
+command, and the ``--version`` probe. Its only dependency inside the
+``netlist`` group is :mod:`klayout_tools.netlist_export`, for
+:class:`NetlistError`.
 """
 
 from __future__ import annotations
@@ -35,8 +36,9 @@ from .netlist_export import NetlistError
 #: Order is fixed so ``xschem.argv`` in the payload is stable and diffable.
 FORCED_XSCHEM_FLAGS = ("-n", "-s", "-q", "-x", "-r")
 
-#: Tcl every run evaluates inside xschem (``--tcl``), so the stock ``devices/``
-#: library resolves wherever the *running* xschem keeps it (issue #10029).
+#: The part of :data:`FORCED_XSCHEM_TCL` that puts the stock ``devices/``
+#: library on the search path, so it resolves wherever the *running* xschem
+#: keeps it (issue #10029).
 #: A symbol reference carries its directory part (``devices/ipin.sym``) and
 #: xschem looks it up as ``<search path>/devices/ipin.sym``, so the stock
 #: library's parent -- ``$XSCHEM_SHAREDIR/xschem_library`` -- must be on
@@ -54,6 +56,34 @@ STOCK_LIBRARY_TCL = (
     'if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} '
     "{append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . "
     '$tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"}'
+)
+
+#: The start of each line :data:`FORCED_XSCHEM_TCL` prints on stdout:
+#: xschem's effective ``XSCHEM_LIBRARY_PATH`` follows it on the line (issue
+#: #10845). An ``unresolved_symbol`` error lists those entries, so "fix the
+#: symbol path" names the path to fix.
+LIBRARY_PATH_MARK = "klt-xschem-library-path:"
+
+#: One report line. An unset ``XSCHEM_LIBRARY_PATH`` is reported as empty
+#: rather than failing: xschem keeps running after a failed ``--tcl``, but it
+#: runs no further part of the command, and the stock-library append after
+#: this one must still run.
+_LIBRARY_PATH_REPORT_TCL = (
+    f'puts "{LIBRARY_PATH_MARK}'
+    '[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]"'
+)
+
+#: The complete forced ``--tcl`` value, and the only one: xschem keeps the
+#: last ``--tcl`` it is given, so the report and :data:`STOCK_LIBRARY_TCL`
+#: share one command. The path is printed before and after the stock library
+#: is appended, so the entries that follow the first report's are klt's own.
+FORCED_XSCHEM_TCL = "; ".join(
+    (
+        _LIBRARY_PATH_REPORT_TCL,
+        STOCK_LIBRARY_TCL,
+        _LIBRARY_PATH_REPORT_TCL,
+        "flush stdout",
+    )
 )
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
@@ -161,17 +191,53 @@ def _build_argv(
     which is exactly how issue #55's gf180-bandgap netlist went silently
     stale.
 
-    ``--tcl STOCK_LIBRARY_TCL`` is as forced as the flag set: whatever rc
+    ``--tcl FORCED_XSCHEM_TCL`` is as forced as the flag set: whatever rc
     file the caller passes, xschem evaluates it first and this command last,
     so the stock ``devices/`` library is on the search path after every
-    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029).
+    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029), and the
+    path is reported around that append (issue #10845).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--tcl", STOCK_LIBRARY_TCL])
+    argv.extend(["--tcl", FORCED_XSCHEM_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
+
+
+def library_path_report(stdout: str) -> tuple[list[str], list[str]] | None:
+    """The search path xschem reported on ``stdout``, or ``None`` when it
+    did not (issue #10845).
+
+    Returns the entries of ``XSCHEM_LIBRARY_PATH`` as the rc files left them
+    and as :data:`FORCED_XSCHEM_TCL` left them, each split on
+    ``os.pathsep`` -- the separator xschem splits the variable on -- and not
+    filtered, so the first list's length is where klt's additions begin in
+    the second. ``None`` unless both of the command's report lines are
+    there: an xschem that printed no complete report has said nothing about
+    the path, and an error must not list a path it cannot read.
+    """
+    lines = [
+        line[len(LIBRARY_PATH_MARK) :]
+        for line in stdout.splitlines()
+        if line.startswith(LIBRARY_PATH_MARK)
+    ]
+    if len(lines) < 2:
+        return None
+    return lines[0].split(os.pathsep), lines[1].split(os.pathsep)
+
+
+def without_library_path_report(stdout: str) -> str:
+    """``stdout`` without the report lines :data:`FORCED_XSCHEM_TCL` prints.
+
+    They are klt's own transport, read by :func:`library_path_report`, not
+    xschem's output, so the payload's ``diagnostics`` does not carry them.
+    """
+    return "".join(
+        line
+        for line in stdout.splitlines(keepends=True)
+        if not line.startswith(LIBRARY_PATH_MARK)
+    )
 
 
 def _launch_xschem(

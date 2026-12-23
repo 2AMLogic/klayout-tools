@@ -67,7 +67,11 @@ library resolves only through its *parent* on ``XSCHEM_LIBRARY_PATH``, which
 xschem's compile-time default does not name. The forced ``--tcl`` command
 appends the running xschem's own ``$XSCHEM_SHAREDIR/xschem_library`` after
 every rc file, so the stock pins resolve on a moved install or under a PDK
-rc that resets the path, without displacing anything an rc file set.
+rc that resets the path, without displacing anything an rc file set. The
+command also reports the path it leaves
+(:data:`klayout_tools.netlist_xschem.FORCED_XSCHEM_TCL`, issue #10845), so an
+``unresolved_symbol`` error lists the search path in order and labels what
+klt itself added to it.
 
 The module is the orchestrator; the pieces live in sibling modules, each
 re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
@@ -92,6 +96,7 @@ from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re
     _check_no_unresolved_symbol,
     content_gates,
     diagnostics_block,
+    symbol_search_path,
 )
 from .netlist_diff import (  # noqa: F401 -- the comparison helpers stay importable from here
     MAX_DIFF_LINES,
@@ -153,6 +158,7 @@ from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported f
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
+    without_library_path_report,
 )
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command).
@@ -320,6 +326,8 @@ def run_netlist(
         exit_status, stdout, stderr, duration_s = _launch_xschem(
             argv, timeout_s, xschem_env
         )
+        search_path = symbol_search_path(stdout, resolved_symbol_path)
+        stdout = without_library_path_report(stdout)
         fresh = _fresh_files(work_dir, started_at)
         produced = _resolve_produced_netlist(
             work_dir,
@@ -354,7 +362,12 @@ def run_netlist(
         )
 
         check_content, check_run = content_gates(
-            version, allow_unevaluated_expr, rcfile, exported_pdk_env, stderr
+            version,
+            allow_unevaluated_expr,
+            rcfile,
+            exported_pdk_env,
+            stderr,
+            search_path,
         )
         warnings = check_content(fresh_data)
         if output_dir is None:
