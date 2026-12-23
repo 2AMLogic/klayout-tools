@@ -183,7 +183,10 @@ availability on your install and `--list-pdk-pcells` to list the cells.
   `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
   the vendor seal ring generated and read back. The volare `gf180mcuD` build
   ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
-  `0`).
+  `0`). `klayout_api_cells` reads the `USER` environment variable when it is
+  imported; a service or CI environment that sets none still loads it,
+  because klt supplies the account name for the load (issue #10500, see
+  [`unavailable[].reason`](#--list-pdk-pcells-json)).
 - **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
   The PDK's own `pycell4klayout-api` submodule must be populated; on a release
   tarball or an uninitialized submodule the packages that need that shim are
@@ -3837,6 +3840,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
@@ -3941,7 +3966,7 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
   the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
   for it — see [Choice parameters](#choice-parameters). For every other type
   `choices` is reported for information only; the type check is unchanged.
-- `unavailable[].reason` — distinguishes three causes, never the same generic
+- `unavailable[].reason` — distinguishes four causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
     `missing_dependency` non-`null`): `"requires Python module '<name>', which
@@ -3964,6 +3989,19 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
     third-party PyPI dependency klt would need to add."` — the fix here is
     the same re-fetch-with-submodules fix as the previous case, never a
     third-party `pip install`.
+  - a **package that reads `USER` when it is imported, with no `USER` set
+    and no account entry for the process's uid** (issue #10500 — open_pdks
+    gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+    `os.environ["USER"]` at module scope): `"KeyError: 'USER' -- the package
+    reads the USER environment variable when it is imported, USER is unset,
+    and no account name could be looked up for this process to supply one;
+    set USER to the local service account name and retry"`. This is the
+    fallback. When `USER` is unset, klt supplies the process's account name
+    (Python's `getpass.getuser()`) while each vendor package loads and
+    removes it again afterwards, so the library loads as it does in a login
+    shell; the reason appears only where that lookup fails, such as a
+    container running under a uid with no passwd entry. A `USER` the caller
+    sets is passed through unchanged.
 
   See
   [`klt pdk pcell-check`'s "The `reason` string" section](pdk.md#the-reason-string-missing-dependency-vs-empty-vendored-directory)
