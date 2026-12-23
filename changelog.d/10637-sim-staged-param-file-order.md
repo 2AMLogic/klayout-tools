@@ -7,4 +7,6 @@
   deck measured 2.001 mA raw and 1.001 mA staged. The model closure is now read
   in the deck's order, for fresh and captured netlists alike. A relative
   `.include` or `.lib` of the netlist itself that the parameter file's
-  directories would shadow is refused by name before submission.
+  directories would shadow is refused by name before submission. A directory
+  that ngspice stops searching, such as one with a comma, quote or space in its
+  name, is not searched ahead of the netlist's.

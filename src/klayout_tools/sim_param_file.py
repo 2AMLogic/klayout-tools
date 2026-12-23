@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from ._provenance import sha256_file
 from .sim_errors import SimError
 from .sim_model_paths import resolve_lib_ref
+from .sim_netlist_includes import IncludeSearchPath
 from .sim_staging_directives import ModelStagingError
 
 if TYPE_CHECKING:
@@ -114,6 +115,9 @@ def read_param_file(
     ``.lib`` card last. So the parameter file and its includes are read
     against their own directories only, the netlist's directories follow, and
     then come the libraries, starting with the parameter file's own.
+
+    ngspice stops searching a directory it splits (issue #10634), so one that
+    only the parameter file brought must not precede what is read next.
     """
     ref = (request.get("models") or {}).get("param_file")
     if ref is None:
@@ -123,14 +127,18 @@ def read_param_file(
     name = staged_names[ref]
     item = next(entry for entry in stager.pending if entry.staged_name == name)
     stager.pending.remove(item)
-    dirs = stager.search.dirs = []
+    search = stager.search = IncludeSearchPath()
+    dirs = search.dirs
 
     def read_netlist() -> None:
+        dirs[:] = [entry for entry in dirs if entry not in search.split]
         _refuse_shadowed_targets(netlist.targets, dirs)
         dirs.extend(entry for entry in netlist.search_dirs if entry not in dirs)
 
     label = f"model {item.staged_name}"
     read_files(stager, item, label=label, after_includes=read_netlist)
+    dropped = search.split.difference(netlist.search_dirs)
+    dirs[:] = [entry for entry in dirs if entry not in dropped]
 
 
 def _refuse_shadowed_targets(

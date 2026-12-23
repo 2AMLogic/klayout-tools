@@ -235,7 +235,77 @@ PARAM_LAYOUTS = {
         },
         -1.001e-3,
     ),
+    # ngspice stops searching a directory it splits into words (#10634) once the
+    # next file is read, so the other copy wins in each of these.
+    "split_param_dir": (
+        {
+            "p,f/p.cir": ".param zz=1\n",
+            "p,f/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -1.001e-3,
+    ),
+    "split_param_dir_netlist_include": (
+        {
+            "body.cir": PARAM_DIVIDER + ".include i.cir\n",
+            "p'f/p.cir": ".param zz=1\n",
+            "p'f/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+        -1.001e-3,
+    ),
+    "split_nested_dir": (
+        {
+            "pf/p.cir": '.include "s s/q.cir"\n',
+            "pf/s s/q.cir": "* empty\n",
+            "pf/s s/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -1.001e-3,
+    ),
+    # ngspice keeps `..` as written, so `p,f/../common` is split as well.
+    "split_dir_left_through_parent": (
+        {
+            "p,f/p.cir": ".include ../common/q.cir\n",
+            "common/q.cir": ".include ../deep/r.cir\n",
+            "deep/r.cir": "* empty\n",
+            "deep/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -1.001e-3,
+    ),
+    # The parameter file's own library is read just before `models.lib`.
+    "split_library_dir": (
+        {
+            "pf/p.cir": '.lib "s s/l.lib" tt\n',
+            "pf/s s/l.lib": PARAM_NO_DEPS,
+            "pf/s s/i.cir": "R1 d 0 500\n",
+            "models/i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -1.001e-3,
+    ),
+    # A directory already on the list stays there when `..` returns to it.
+    "plain_dir_reentered_from_split_dir": (
+        {
+            "pf/p.cir": '.include "s s/q.cir"\n',
+            "pf/s s/q.cir": ".include ../r.cir\n",
+            "pf/r.cir": "* empty\n",
+            "pf/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -2.001e-3,
+    ),
 }
+
+
+def _param_file(files):
+    return next((name for name in files if name.endswith("/p.cir")), "pf/p.cir")
 
 
 def _param_tree(tmp_path, files):
@@ -254,9 +324,9 @@ def _param_deck(tmp_path, name, request, root, body):
     return str(_write(tmp_path, f"{name}/deck.cir", text))
 
 
-def _param_job(body, *, captured):
+def _param_job(body, *, captured, param_file="pf/p.cir"):
     request = {
-        "models": {"lib": "models/top.lib", "param_file": "pf/p.cir"},
+        "models": {"lib": "models/top.lib", "param_file": param_file},
         "corners": {"process": ["tt"]},
         "options": {"stage_model_inputs": True},
     }
@@ -279,7 +349,7 @@ def _param_job(body, *, captured):
 def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
     files, expected = PARAM_LAYOUTS[layout]
     body = _param_tree(tmp_path, files)
-    request, stage = _param_job(body, captured=captured)
+    request, stage = _param_job(body, captured=captured, param_file=_param_file(files))
     job = stage()
     root = tmp_path / "job"
     root.mkdir()
@@ -297,8 +367,9 @@ def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
 def test_param_file_order_selects_the_shipped_dependency(tmp_path, layout, captured):
     files, expected = PARAM_LAYOUTS[layout]
     body = _param_tree(tmp_path, files)
-    job = _param_job(body, captured=captured)[1]()
-    shipped = [Path(f.source_path) for f in job.model_files]
+    job = _param_job(body, captured=captured, param_file=_param_file(files))[1]()
+    staged = (*job.netlist.includes, *job.model_files)
+    shipped = [Path(f.source_path) for f in staged]
     loaded = [path.read_text() for path in shipped if path.name == "i.cir"]
     assert loaded == ["R1 d 0 500\n" if expected < -2e-3 else "R1 d 0 1k\n"]
 

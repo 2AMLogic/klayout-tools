@@ -11240,6 +11240,10 @@ them with the job
   the submit is refused with an error naming the target and both files. Rename
   one of them, or `.include` the intended file by absolute path
   ([#10637](https://github.com/2AMLogic/klayout-tools/issues/10637)).
+  ngspice stops searching a directory once it has read the next file if the
+  path it was reached by contains a space, tab or any of `& ' , ; < > \ {`.
+  Such a directory of the parameter file is therefore not searched for the
+  netlist or the model libraries, and does not cause a refusal.
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under
