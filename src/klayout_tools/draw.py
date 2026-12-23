@@ -35,7 +35,7 @@ from .draw_validation import (
     DrawError,
     _oasis_bounds,
     _reject_unknown_keys,
-    _validate_stream_dbu,
+    _require_writable_dbu,
 )
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
@@ -113,12 +113,14 @@ def load_params_arg(value: str | None) -> dict[str, Any]:
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise DrawError(f"could not read params file '{value}': {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
+            # Not just JSONDecodeError: json's over-long-int parse error is a
+            # plain ValueError (issue #10421, as in _paths.py for #6233).
             raise DrawError(f"params file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise DrawError(
                 "--params must be a path to a JSON file or an inline JSON "
                 f"object: {exc}"
@@ -210,7 +212,7 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     import klayout.db as kdb
 
     output_format = stream_format(output_path, kdb.SaveLayoutOptions())
-    _validate_stream_dbu(params, dbu_um, output_format)
+    _require_writable_dbu(params, dbu_um, output_format)
 
     layout = kdb.Layout()
     top, base_name, dbu_um = _seed_layout(

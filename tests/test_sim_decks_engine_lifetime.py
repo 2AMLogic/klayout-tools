@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -148,10 +149,16 @@ def test_runner_only_termination_stops_every_engine(tmp_path, signum, backend):
 def _engine_is_alive(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # The process can be reaped before open() or before the subsequent read().
         return False
     # A terminated child may be a zombie until its new parent reaps it.
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+def test_engine_reaped_during_stat_read_is_gone():
+    with patch.object(Path, "read_text", side_effect=ProcessLookupError):
+        assert not _engine_is_alive(123)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch handshake")

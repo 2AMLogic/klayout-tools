@@ -25,7 +25,7 @@ real reasons, recorded in :func:`fold_spice_continuations`.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 
 #: The package's shared inline-comment rule, as one pattern for every
 #: netlist reader (issue #5417). Two markers:
@@ -176,3 +176,52 @@ def circuit_lines(lines: Iterable[str]) -> Iterator[str]:
             in_control = False
         elif not in_control:
             yield card
+
+
+#: A quoted argument of a directive line: a quote that starts an argument, up
+#: to the first matching quote that ends one. A quote inside a bare filename
+#: (``O'Brien.inc``) opens nothing. :func:`spice_directive_text` masks these before
+#: applying the package's shared comment rule, which is quote-blind.
+_QUOTED_SPAN = re.compile(r"""(?<!\S)(["']).*?\1(?=[\s;$]|$)""")
+
+
+def spice_directive_text(body: str) -> str:
+    """``body`` up to a trailing ``;``/``$`` comment, or all of ``body``
+    when it carries none (issue #10268).
+
+    The rule is the package's shared one
+    (:func:`~klayout_tools._spice_text.strip_spice_inline_comment`), read on
+    ``body`` with every quoted span masked out. That rule is quote-blind, and
+    a quoted ``.include``/``.lib`` filename may legitimately hold a ``;``, a
+    ``$`` or whitespace. Masking keeps every character's offset, so the cut
+    found on the masked line lands at the same place on ``body``; what
+    follows it is the comment, appended again after a rewrite. The mask is
+    only built for a line that quotes something.
+    """
+    masked = body
+    if '"' in body or "'" in body:
+        masked = _QUOTED_SPAN.sub(lambda span: "~" * len(span.group()), body)
+    stripped = strip_spice_inline_comment(masked)
+    if len(stripped) == len(masked.rstrip()):
+        return body
+    return body[: len(stripped)]
+
+
+def spice_lib_tokens(
+    lines: Sequence[str], index: int
+) -> list[tuple[int, re.Match[str]]]:
+    """Token spans on a library card, including continuation lines."""
+    tokens: list[tuple[int, re.Match[str]]] = []
+    row = index
+    while row < len(lines):
+        line = spice_directive_text(lines[row].rstrip("\r\n"))
+        start = len(line) - len(line.lstrip())
+        if row != index and not line[start:].startswith("+"):
+            break
+        start += 4 if row == index else 1
+        tokens.extend((row, token) for token in _LIB_TOKEN.finditer(line, start))
+        row += 1
+    return tokens
+
+
+_LIB_TOKEN = re.compile(r""""[^"]*"|'[^']*'|\S+""")
