@@ -193,6 +193,7 @@ OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
     (89, 44): "capm.drawing -- no ongrid/with_angle call in the OFFGRID block",
     (97, 44): "capm2.drawing (source deck `cap2m`) -- likewise unchecked",
     (82, 44): "pnp.drawing -- device-recognition mark, not a patterned layer",
+    (66, 13): "poly.res (poly_rs) -- no ongrid/with_angle call in the OFFGRID block",
     (79, 20): "urpm.drawing -- no ongrid/with_angle call in the OFFGRID block",
 }
 
