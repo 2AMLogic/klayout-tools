@@ -13,15 +13,17 @@ import copy
 import itertools
 import json
 import re
+import time
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
 import test_lvs_repeated_label as repeated
-from klayout_tools import _provenance, lvs
+from klayout_tools import _provenance, lvs, lvs_anonymous_nets, lvs_pin_anchors
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import generate
+from klayout_tools.lvs_base import LvsError
 from klayout_tools.lvs_pin_anchors import _retry_with_neutral_family_names
 from test_gen import _make_install
 
@@ -72,12 +74,13 @@ def _entries(report: dict, category: str) -> list[dict]:
     return [m for m in report["mismatches"] if m["category"] == category]
 
 
-def _count_compares(monkeypatch) -> list[None]:
-    calls: list[None] = []
+def _count_compares(monkeypatch) -> list[float | None]:
+    """The time limit each compare is given, in order."""
+    calls: list[float | None] = []
     real = lvs._guarded_compare
 
     def spy(*args, **kwargs):
-        calls.append(None)
+        calls.append(args[3])
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lvs, "_guarded_compare", spy)
@@ -137,6 +140,20 @@ def test_anonymous_nets_inside_a_subcircuit_match(tmp_path, wrap):
     assert len(_entries(report, _DISCLOSURE)) == 1
 
 
+def test_anonymous_nets_of_every_circuit_are_renamed(tmp_path):
+    """Both circuits need the retry: renaming one circuit's nets is not
+    enough."""
+
+    def text(numbers) -> str:
+        return _in_subcircuit(numbers).replace("X1 IN", _units(numbers) + "X1 IN")
+
+    report = _report(tmp_path, text(_LAYOUT_NUMBERS), text(_REFERENCE_NUMBERS))
+
+    assert report["status"] == "match"
+    (entry,) = _entries(report, _DISCLOSURE)
+    assert entry["details"]["layout_net_count"] == 12
+
+
 def test_anonymous_nets_prefixed_by_a_flatten_match(tmp_path):
     """Flattening both sides spells the nets ``1.$3``, ``2.$3``, ..."""
     report = _report(
@@ -190,6 +207,163 @@ def test_mismatch_without_a_shared_anonymous_name_runs_no_extra_compare(
     assert len(compares) == 1
 
 
+def test_names_that_only_resemble_anonymous_ones_run_no_extra_compare(
+    tmp_path, monkeypatch
+):
+    """``A$1``, ``$1A`` and ``1.A$2`` are user names, or carry one: they say
+    which net is meant, so they keep deciding the compare."""
+    compares = _count_compares(monkeypatch)
+    names = {1: "A$1", 2: "$1A", 3: "A$2", 4: "$2A", 5: "1.A$2", 6: "$"}
+
+    def named(numbers) -> str:
+        return re.sub(
+            r"\\\$(\d)",
+            lambda number: names[int(number[1])].replace("$", "\\$"),
+            _flat(numbers),
+        )
+
+    report = _report(
+        tmp_path,
+        named(_REFERENCE_NUMBERS),
+        named(_REFERENCE_NUMBERS).replace("W=1U", "W=2U"),
+    )
+
+    assert report["status"] == "mismatch"
+    assert len(compares) == 1
+
+
+def _drawn_array(
+    tmp_path: Path, variant: str, *, rows: int, cols: int, fingers: int
+) -> Path:
+    """The GDS of an unlabelled array of identical transistors."""
+    root = tmp_path / "pdk"
+    _make_install(root, variant)
+    drawn = tmp_path / "drawn.gds"
+    generate(
+        {
+            "generator": "mos_array",
+            "pdk": {"variant": variant, "root": str(root)},
+            "params": {
+                "rows": rows,
+                "cols": cols,
+                "fingers": fingers,
+                "dummy": 0,
+                "gate_contact": True,
+            },
+            "options": {"output": str(drawn), "cell_name": "TOP"},
+        }
+    )
+    return drawn
+
+
+def _extracted(gds: Path, deck: str) -> str:
+    netlist = gds.with_suffix(".spice")
+    run_extract(str(gds), deck, output=str(netlist))
+    return netlist.read_text()
+
+
+def test_fault_in_a_large_symmetric_array_returns_within_the_default_limit(
+    tmp_path, monkeypatch, capsys
+):
+    """512 transistors with one wrong width: the first compare finds it at
+    once, the retry would take half a minute. The limit cuts the retry off and
+    the first compare's findings are the report."""
+    drawn = _drawn_array(tmp_path, "sky130A", rows=16, cols=16, fingers=2)
+    layout = _extracted(drawn, "sky130")
+    reference = re.sub(r" W=([\d.]+)U", " W=9U", layout, count=1)
+    assert reference != layout
+    with monkeypatch.context() as without_retry:
+        without_retry.setattr(lvs_pin_anchors, "shared_anonymous_nets", lambda *_: None)
+        first = _report(tmp_path, layout, reference)
+    assert capsys.readouterr().err == ""
+
+    monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FLOOR_S", 1.0)
+    monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FACTOR", 0.0)
+    compares = _count_compares(monkeypatch)
+    started = time.monotonic()
+    report = _report(tmp_path, layout, reference)
+    elapsed = time.monotonic() - started
+
+    assert compares == [None, 1.0]
+    # Far below the unlimited retry, with room for a loaded machine.
+    assert elapsed < 10
+    assert report["status"] == "mismatch"
+    assert report["mismatches"] == first["mismatches"]
+    assert report["net_correspondence"] == first["net_correspondence"]
+    assert "exceeded 1s" in capsys.readouterr().err
+
+
+def test_default_limit_follows_the_time_already_spent_with_a_floor():
+    limit = lvs_anonymous_nets.default_retry_limit_s
+
+    assert limit(0.0) == limit(0.5) == 5.0
+    assert limit(60.0) == 300.0
+
+
+def test_default_limit_is_given_the_first_compares_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FLOOR_S", 0.0)
+    monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FACTOR", 1e6)
+    compares = _count_compares(monkeypatch)
+
+    report = _report(tmp_path, _flat(_LAYOUT_NUMBERS), _flat(_REFERENCE_NUMBERS))
+
+    assert report["status"] == "match"
+    first, retry = compares
+    assert first is None
+    assert retry > 0
+
+
+def test_requested_timeout_replaces_the_default_limit(tmp_path, monkeypatch):
+    compares = _count_compares(monkeypatch)
+
+    report = _report(
+        tmp_path,
+        _flat(_LAYOUT_NUMBERS),
+        _flat(_REFERENCE_NUMBERS),
+        options={"compare_timeout_s": 77},
+    )
+
+    assert report["status"] == "match"
+    assert compares == [77.0, 77.0]
+
+
+def test_repeated_labels_alone_get_no_default_limit(tmp_path, monkeypatch):
+    compares = _count_compares(monkeypatch)
+
+    report = repeated._repeated_label_report(
+        tmp_path,
+        repeated._REPEATED_LABEL_LAYOUT_SPICE,
+        repeated._REPEATED_LABEL_REFERENCE_SPICE,
+        anchor_top_level_pins=False,
+    )
+
+    assert report["status"] == "match"
+    assert compares == [None, None]
+
+
+def test_retry_that_fails_inside_klayout_keeps_the_first_result(
+    tmp_path, monkeypatch, capsys
+):
+    real = lvs._guarded_compare
+    calls: list[None] = []
+
+    def fails_second(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 2:
+            raise LvsError("internal comparer error")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(lvs, "_guarded_compare", fails_second)
+
+    report = _report(tmp_path, _flat(_LAYOUT_NUMBERS), _flat(_REFERENCE_NUMBERS))
+
+    assert len(calls) == 2
+    assert report["status"] == "mismatch"
+    assert report["error_count"] >= 1
+    assert "__RLF_" not in json.dumps(report)
+    assert "internal comparer error" in capsys.readouterr().err
+
+
 def test_repeated_labels_and_anonymous_nets_share_one_retry(tmp_path, monkeypatch):
     compares = _count_compares(monkeypatch)
 
@@ -237,6 +411,7 @@ def test_net_that_is_both_a_family_member_and_anonymous_gets_its_name_back():
         anchor_top_level_pins=False,
         derive_net_anchors=False,
         compare_timeout_s=None,
+        compared_for_s=0.0,
         compare_context={},
     )
 
@@ -252,36 +427,14 @@ def test_net_that_is_both_a_family_member_and_anonymous_gets_its_name_back():
 def test_rotated_mos_array_matches_the_array_as_drawn(
     tmp_path, variant, deck, quarter_turns
 ):
-    root = tmp_path / "pdk"
-    _make_install(root, variant)
-    drawn = tmp_path / "drawn.gds"
-    generate(
-        {
-            "generator": "mos_array",
-            "pdk": {"variant": variant, "root": str(root)},
-            "params": {
-                "rows": 2,
-                "cols": 3,
-                "fingers": 4,
-                "dummy": 0,
-                "gate_contact": True,
-            },
-            "options": {"output": str(drawn), "cell_name": "TOP"},
-        }
-    )
+    drawn = _drawn_array(tmp_path, variant, rows=2, cols=3, fingers=4)
     layout = kdb.Layout()
     layout.read(str(drawn))
     layout.top_cell().transform(kdb.Trans(quarter_turns, False, 0, 0))
     rotated = tmp_path / "rotated.gds"
     layout.write(str(rotated))
 
-    netlists = []
-    for gds in (rotated, drawn):
-        netlist = gds.with_suffix(".spice")
-        run_extract(str(gds), deck, output=str(netlist))
-        netlists.append(netlist.read_text())
-
-    report = _report(tmp_path, *netlists)
+    report = _report(tmp_path, _extracted(rotated, deck), _extracted(drawn, deck))
 
     assert report["status"] == "match"
     assert len(_entries(report, _DISCLOSURE)) == 1

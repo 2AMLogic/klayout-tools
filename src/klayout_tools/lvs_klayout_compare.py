@@ -6,6 +6,7 @@ Per-pass ``NetlistComparer`` construction lives in
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -204,6 +205,7 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
+    compare_started = time.monotonic()
     (
         comparer,
         logger,
@@ -320,6 +322,7 @@ def _run_klayout_compare(
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
+        compared_for_s=time.monotonic() - compare_started,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
     )

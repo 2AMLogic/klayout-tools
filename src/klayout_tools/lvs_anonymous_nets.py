@@ -24,6 +24,20 @@ from .lvs_mismatch import _mismatch
 #: stored name (``Net.name``), not the escaped ``expanded_name()`` spelling.
 _ANONYMOUS_NET_NAME = re.compile(r"(?:.*\.)?\$\d+")
 
+#: The retry's own time limit when ``options.compare_timeout_s`` is not set:
+#: this many times what the run has already spent comparing, and never less
+#: than the floor. The comparer is slow on symmetric circuits that differ once
+#: names give it no help (hundreds of times the first compare), while a retry
+#: that matches takes about as long as the first compare did.
+RETRY_LIMIT_FACTOR = 5.0
+RETRY_LIMIT_FLOOR_S = 5.0
+
+
+def default_retry_limit_s(compared_for_s: float) -> float:
+    """The limit of a retry that renames anonymous nets, given how long the
+    run has compared so far."""
+    return max(RETRY_LIMIT_FLOOR_S, RETRY_LIMIT_FACTOR * compared_for_s)
+
 
 class AnonymousNets(NamedTuple):
     """Every anonymous net of each netlist, all circuits included, and how
