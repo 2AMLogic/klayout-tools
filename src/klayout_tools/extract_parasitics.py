@@ -732,7 +732,7 @@ def _measure_ground_roles(
         resistance_graph,
         resistance_graph_r_cut_ohm,
         parasitics_deck,
-        mos_flavours=deck.mos_flavours,
+        extraction_deck=deck,
         caps=resistance_graph_caps,
     )
 

@@ -9622,7 +9622,7 @@ without the flag — output is byte-identical to a run that never had it):
 | Field | Meaning |
 |---|---|
 | `status` | `ok`; `skipped` (fewer than two terminals, `too_few_terminals`); or `unsupported` (no graph — see `diagnostics`). `skipped`/`unsupported` nets keep the legacy scalar exactly. |
-| `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
+| `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `plate@x,y` is a MiM capacitor plate's attachment to a modelled conductor (issue #10577), named after the centre of its first rectangle: a bottom plate attaches over its device's plate overlap on the declared `bottom_plate` metal, a top plate where the `top_plate_via` cuts on its own plate land on `top_plate_via_metal`. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
 | `pair_resistance_ohm` | `T x T` symmetric effective resistance between terminals, ohms, `0.0` diagonal, `null` for two terminals in different connected components (with `terminals_disconnected`). `[]` unless `ok`. |
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
@@ -9696,9 +9696,9 @@ without the flag — output is byte-identical to a run that never had it):
   current leaves the modelled conductor: a terminal on Metal1, not a landing.
   Only the source/drain row reaches a graph landing. Each contacted MOS
   diffusion is equipotential up to its device face, as on GF180.
-- Terminals come from geometry (landings onto an unmodelled role and
-  device-body cut edges), not from `terminals[]` device pins, which carry only
-  a per-device position.
+- Terminals come from geometry (landings onto an unmodelled role,
+  device-body cut edges and capacitor plate attachments), not from
+  `terminals[]` device pins, which carry only a per-device position.
 - Both the builder's size caps (nodes, edges, 64 terminals) and non-Manhattan
   geometry yield `unsupported`, never an exception.
 
@@ -9715,8 +9715,10 @@ default. The selected value is reported only in the additive
   and the reason one of `graph_status_unsupported`, `graph_status_skipped`
   (fewer than two terminals), `terminal_count_not_two` (three or more terminals:
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
-  `terminal_mismatch` (both ports belong to the same card terminal or a port
-  has conflicting owners), or `pair_resistance_unavailable` (disconnected
+  `terminal_mismatch` (both ports belong to the same card terminal, a port
+  has conflicting owners, or a MiM capacitor plate has no identified
+  attachment to a modelled conductor), or `pair_resistance_unavailable`
+  (disconnected
   pair). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
 
@@ -9744,8 +9746,9 @@ or more terminals there is no unique scalar, and `klt pex
 --resistance-network` (which sets `run_extract`'s internal
 `emit_resistance_network` — there is deliberately no public `klt extract`
 flag) can write a terminal-equivalent network. The mapper reserves device
-faces and one-sided diffusion contacts using the extracted card and terminal
-IDs. Several faces or contacts on one terminal share one potential. A
+faces, one-sided diffusion contacts and capacitor plate attachments using
+the extracted card and terminal IDs. Several faces or contacts on one
+terminal share one potential. A
 modeled cut between two conductors remains an edge with its cut resistance.
 Unclaimed one-sided landings on a grouped net are internal nodes. A
 promoted pin on that net needs a unique label site and retains its own node.
@@ -9754,6 +9757,24 @@ For a leg with several owned ports, its `terminals[].graph_terminals` lists
 the full group and `graph_terminal` names its representative.
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
+
+**Capacitor plates (issue #10577).** A MiM capacitor plate is a card
+terminal the graph otherwise gives no port, which sent its whole net back to
+the star. A plate now attaches where its own extracted geometry meets a
+modelled conductor, as one `plate@x,y` port its card terminal owns. A bottom
+plate attaches over its device's plate overlap on the declared
+`bottom_plate` metal, an equipotential over that area. A top plate is no
+graph conductor: it attaches where the `top_plate_via` cuts on its own
+plate land on `top_plate_via_metal`. The attachment must lie on one
+connected piece of that conductor and decompose into rectangles. A plate
+on a metal without a sheet resistance, or one whose attachment fails
+either check, leaves the plate without a port; so does one attachment
+shared by two cards. A solved graph then reports `terminal_mismatch` and
+the net keeps the legacy star -- on a two-terminal net too, so an open
+landing beside the plate is never matched to the plate by distance. (A
+skipped or unsupported graph keeps its own status reason, as before.) A
+two-terminal net whose plate does attach writes the solved pair as its
+scalar.
 
 The graph report retains the full `pair_resistance_ohm` matrix. Reduction
 applies the terminal ties and selects the retained pairs. For `T` retained
