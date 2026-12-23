@@ -21,6 +21,9 @@ it. A full reduction is dense -- ``T`` terminals give at most
 are dropped. The emitted resistors must reproduce the input pair matrix to
 1e-6 relative tolerance in a grounded DC solve. A disconnected network keeps
 its legacy model, as does an inaccurate reduction of an ill-conditioned matrix.
+Two cases are resolved before the reduction (issue #10576): card terminals
+0 ohm apart become one node, and a device face alone on its conductor is left
+out when its card terminal has another, connected face.
 
 :func:`map_device_terminals` reserves graph ports with known extracted
 owners before matching the remaining terminals by device placement.
@@ -43,8 +46,12 @@ from typing import Any
 
 from .extract_base import _MIN_PARASITIC_R_OHM
 from .extract_network_mapping import (
+    PAIR_RESISTANCE_REL_TOL,
     TerminalMapping,
     _map_extracted_terminals,
+    distinct_ports,
+    electrical_nodes,
+    leave_out_isolated_faces,
 )
 from .extract_network_mapping import (
     map_device_terminals as map_device_terminals,
@@ -88,10 +95,14 @@ class NetworkResistor:
 
 @dataclass(frozen=True)
 class ReducedNetwork:
-    """The reduced terminal network of one solved pair matrix."""
+    """The reduced terminal network of one solved pair matrix.
+
+    Each ``coincident`` group lists the graph terminals (card representatives
+    and the pin) that are one electrical node; ``resistors`` name its first."""
 
     resistors: tuple[NetworkResistor, ...]
     dropped_conductances: int
+    coincident: tuple[tuple[int, ...], ...] = ()
 
 
 def _invert_spd(matrix: list[list[float]]) -> list[list[float]] | None:
@@ -232,7 +243,11 @@ def _short_device_ports(
 def _reduce_mapped_network(
     pairs: Sequence[Sequence[float | None]], mapping: TerminalMapping
 ) -> tuple[ReducedNetwork | None, str | None]:
-    """Short each card's ports and eliminate open landings before Kron reduction.
+    """Short each node's ports and eliminate open landings before Kron reduction.
+
+    A node is one card terminal or the pin, or several of them 0 ohm apart.
+    Isolated faces take no part: only the pairs between connected ports are
+    read, so their null rows never reach a retained entry.
 
     For unit current from i to j, V(a)-V(b) is half the difference of
     R_ib + R_ja and R_ia + R_jb (reciprocity). Shorting a to b subtracts
@@ -240,19 +255,26 @@ def _reduce_mapped_network(
     An open port draws zero current, so removing its row/column from an
     effective-resistance matrix already eliminates it electrically.
     """
-    keep = list(mapping.graph_indices)
-    if mapping.pin_index is not None:
-        keep.append(mapping.pin_index)
-    keep.sort()
-    if len(keep) == len(pairs):
-        return reduce_terminal_network(pairs, minimum_ohm=_MIN_PARASITIC_R_OHM)
-    if _pair_matrix_unavailable(pairs):
+    connected = [i for i in range(len(pairs)) if i not in mapping.isolated_faces]
+    if _pair_matrix_unavailable([[pairs[i][j] for j in connected] for i in connected]):
         return None, "pair_resistance_unavailable"
-    if len(keep) < 2:
+    terminals = list(mapping.connected_groups)
+    if mapping.pin_index is not None:
+        terminals.append((mapping.pin_index,))
+    if len(terminals) < 2:
         return None, "terminal_mismatch"
-    matrix = [[float(v or 0.0) for v in row] for row in pairs]
-    if not _short_device_ports(matrix, mapping.device_groups):
+    nodes = electrical_nodes(pairs, terminals)
+    if nodes is None:
         return None, "singular_system"
+    matrix = [[float(v or 0.0) for v in row] for row in pairs]
+    if not _short_device_ports(matrix, [distinct_ports(pairs, n) for n in nodes]):
+        return None, "singular_system"
+    coincident = tuple(
+        tuple(terminal[0] for terminal in node) for node in nodes if len(node) > 1
+    )
+    keep = sorted(node[0][0] for node in nodes)
+    if len(keep) == 1:
+        return ReducedNetwork((), 0, coincident), None
     projected = [[matrix[i][j] for j in keep] for i in keep]
     reduced, reason = reduce_terminal_network(
         projected, minimum_ohm=_MIN_PARASITIC_R_OHM
@@ -265,6 +287,7 @@ def _reduce_mapped_network(
             for r in reduced.resistors
         ),
         reduced.dropped_conductances,
+        coincident,
     ), None
 
 
@@ -290,7 +313,9 @@ def _verify_pair_resistances(
             resistance = math.fsum(
                 (impedance[i][i], impedance[j][j], -impedance[i][j], -impedance[j][i])
             )
-            if not math.isclose(resistance, expected[i][j], rel_tol=1e-6):
+            if not math.isclose(
+                resistance, expected[i][j], rel_tol=PAIR_RESISTANCE_REL_TOL
+            ):
                 return "singular_system"
     return None
 
@@ -424,9 +449,11 @@ def reduced_network_plan(
             entry.get("_network_external_pins", 0),
         )
         if mapping is not None:
-            network, reason = _reduce_mapped_network(
-                graph_report["pair_resistance_ohm"], mapping
+            pairs = graph_report["pair_resistance_ohm"]
+            mapping = leave_out_isolated_faces(
+                mapping, graph_report["terminals"], pairs
             )
+            network, reason = _reduce_mapped_network(pairs, mapping)
     if isinstance(graph_report, dict):
         reduced_network_report(
             graph_report,

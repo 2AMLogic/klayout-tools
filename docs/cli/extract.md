@@ -9752,6 +9752,26 @@ promoted pin on that net needs a unique label site and retains its own node.
 Remaining device terminals use the existing one-to-one placement match.
 For a leg with several owned ports, its `terminals[].graph_terminals` lists
 the full group and `graph_terminal` names its representative.
+
+Two cases are resolved before the reduction (issue #10576):
+
+- **Coincident card terminals.** Card terminals with a pair resistance of
+  exactly `0.0` are one electrical node, for example two parallel MOS fingers
+  on one diffusion stripe. They are written on one node, so their
+  `terminals[]` entries report the same `leg_net`. A card terminal 0 ohm from
+  the pin stays on the net itself. If every terminal coincides, the network
+  has no resistor (`resistor_count` `0`). Ports 0 ohm apart that disagree
+  about their resistance to a third port keep the star with
+  `singular_system`.
+- **Isolated device faces.** A `device@` face may be the only port on its
+  conductor, such as gate poly past the channel. When its card terminal owns
+  another face on the conductor that holds all the other ports, the isolated
+  face is left out and the connected face is the representative.
+  `graph_terminals` still lists both. `pair_resistance_ohm` keeps the `null`
+  pairs and `diagnostics` keeps `terminals_disconnected`. A disconnected
+  group with a whole card terminal, several ports, an unowned port, a pin or
+  a `via@` contact keeps the star with `pair_resistance_unavailable`.
+
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
 
@@ -9759,7 +9779,7 @@ The graph report retains the full `pair_resistance_ohm` matrix. Reduction
 applies the terminal ties and selects the retained pairs. For `T` retained
 terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve
 checks the resulting resistors against those pairs to 1e-6 relative
-tolerance. A disconnected graph (`pair_resistance_unavailable`) or
+tolerance. Any other disconnected graph (`pair_resistance_unavailable`) or
 inaccurate reduction (`singular_system`) keeps the legacy network. On a net
 that contact grouping admitted (next section) each card terminal already is
 one graph port, so no tie remains to apply and the matrix is sized to the

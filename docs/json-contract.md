@@ -4399,12 +4399,17 @@ internal to the reduction. The flag adds the following fields.
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
   `--parasitic-variant` drop kept the star) for emission-time overrides. A
   written reduced network reproduces the pair resistances between retained
-  terminals after applying their ownership ties, within 1e-6 relative tolerance. A disconnected filtered network reports
-  `pair_resistance_unavailable`, and an inaccurate connected reduction reports
-  `singular_system`. Both keep the existing fallback model. The net's ground
-  capacitance splits equally across its terminal nodes (the documented
-  first-increment rule; per-node capacitance from the graph itself is the
-  roadmap's open question).
+  terminals after applying their ownership ties, within 1e-6 relative tolerance.
+  Card terminals 0 ohm apart share one node (issue #10576): their
+  `parasitics.nets[].terminals[]` entries carry the same `leg_net`, and
+  `resistor_count` is `0` when the whole net is one node. A `null` pair does
+  not rule out `reduced`: a device face alone on its conductor is left out
+  when its card terminal has another, connected face. A disconnected filtered
+  network reports `pair_resistance_unavailable`, and an inaccurate connected
+  reduction reports `singular_system`. Both keep the existing fallback model.
+  The net's ground capacitance splits equally across its emitted nodes (the
+  documented first-increment rule; per-node capacitance from the graph itself
+  is the roadmap's open question).
 - `extraction.resistance_graph.resistance_network`: `true` when the request
   enables the reduced network. The field is absent otherwise.
 - `parasitics.model.resistance_network` (echoed in
