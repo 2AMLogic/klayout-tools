@@ -11949,8 +11949,10 @@ a corner grid. A stock ngspice without the module still produces the
   To scale or switch off these mechanisms from the request rather than by
   hand, use `monte_carlo.mismatch_scale` (sky130 and gf180mcu through their
   global switch — verified linear in both vendored decks; sg13g2 MOS through
-  its libraries' own `_mm` sigma `.param`s, whose effect on the sampled
-  `stddev` is **not yet measured** against the real models
+  its libraries' own `_mm` sigma `.param`s — measured linear against the real
+  models on 2026-12-23 with IHP-Open-PDK 0.3.0: `stddev` exactly `0.0` at
+  scale `0`, and `stddev(2) / stddev(1) = 2.0001` against a tolerance of
+  `2 ± 0.64` on a 40-sample diode-connected `sg13_lv_nmos` probe
   ([#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)) — see
   "Monte Carlo sampling").
 
@@ -12454,13 +12456,21 @@ values), *and* reduced to a per-measurement statistical verdict under
     and `mismatch_params` — which lists only what was written — would not
     show the omission. Never a silently unscaled, or partially scaled, run.
 
-    **Not yet measured on real models.** Unlike the switch families above,
-    the effect of these cards on the sampled `stddev` of an ngspice run
-    against the vendored sg13g2 decks has not been measured — the deck
-    contents are verified (byte-level, in CI), the live sampled spread is
-    not. Treat an sg13g2 `mismatch_scale` `negative_control` as unproven
-    until [#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)
-    lands that measurement and replaces this paragraph with its result.
+    **Measured on real models (2026-12-23, IHP-Open-PDK 0.3.0, ngspice 47
+    on the batch runner).** Three 40-sample Monte Carlo runs of one
+    diode-connected `sg13_lv_nmos` at 10 µA (`vgs` measured, `mos_tt_mismatch`
+    section, identical seeds at every scale) gave a `vgs` `stddev` of exactly
+    `0.0` at `mismatch_scale: 0`, `4.3436 mV` at `1` and `8.6877 mV` at `2`,
+    so `stddev(2) / stddev(1) = 2.0001`. Judged against a tolerance of
+    `2 ± 0.64` — two standard errors of the ratio for *independent* 40-sample
+    draws (`2 · 1/sqrt(n - 1)`); the shared seeds bring it far closer. The
+    sampled spread follows the written cards, so an sg13g2
+    `mismatch_scale` `negative_control` rests on the same evidence as the
+    switch families' ([#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)).
+    Reproducing the probe takes `options.osdi_preload` like any sg13g2 MOS
+    deck: the PSP103 models are OSDI libraries, and without the preload
+    every corner fails with `Unknown model type psp103va` (see "OSDI
+    (Verilog-A) model preload").
 
   Omitted, decks and responses are unchanged. Echoed per sample as
   `corners[].monte_carlo.mismatch_scale`, only when declared. Scaling a
@@ -14968,7 +14978,7 @@ the *response* echoes back.
 | `monte_carlo.n`          | integer           | Number of samples per expanded corner point. Positive integer, required when `monte_carlo` is present. See "Monte Carlo sampling" above.                              |
 | `monte_carlo.seed`       | integer           | Base seed the sample sequence derives from. Required when `monte_carlo` is present.                                                                                    |
 | `monte_carlo.vary`       | string            | `"mismatch"`, `"process"`, or `"both"` — which axis the sample sequence varies. Required when `monte_carlo` is present.                                                 |
-| `monte_carlo.mismatch_scale` | number        | Optional; finite, `>= 0`. Scales per-instance mismatch sigma (`0` = off): via the PDK family's switch (sky130, gf180mcu — echoed with `mismatch_param`), or, for sg13g2, via one `.param` per MOS mismatch-sigma read from the selected `mos_*_mismatch` section's libraries (MOS-only reach — echoed with `mismatch_params`; the sg13g2 cards' effect on sampled `stddev` is not yet measured against the real models, [#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)). Any other family is an application error. See "Monte Carlo sampling" above. |
+| `monte_carlo.mismatch_scale` | number        | Optional; finite, `>= 0`. Scales per-instance mismatch sigma (`0` = off): via the PDK family's switch (sky130, gf180mcu — echoed with `mismatch_param`), or, for sg13g2, via one `.param` per MOS mismatch-sigma read from the selected `mos_*_mismatch` section's libraries (MOS-only reach — echoed with `mismatch_params`; the sg13g2 cards' effect on sampled `stddev` was measured linear on 2026-12-23 against IHP-Open-PDK 0.3.0, [#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)). Any other family is an application error. See "Monte Carlo sampling" above. |
 | `monte_carlo.seed_scope` | string            | Optional; `"per_corner"` (default), `"shared"` or `"point"`. Selects what keys each sample's seeds. See "Seed scope" above.                                        |
 | `monte_carlo.seed_mode`  | string            | Optional; `"derived"` (default) or `"sequential"` (`rndseed = seed + sample_index`, needs `1 <= seed` and `seed + n - 1 < 2147483647`). See "Seed mode" above.     |
 | `monte_carlo.quantiles`  | array\<number\>   | Percentiles in `[0, 100]` reported per measurement. Defaults to `[5, 50, 95]`. See "Monte Carlo statistics" above.                                                      |
