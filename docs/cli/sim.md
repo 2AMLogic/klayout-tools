@@ -2345,21 +2345,35 @@ which jobs have pending or running instances and how much of the fleet's instanc
 cap and shared vCPU budget remains. Both are fleet-wide figures. A job that fits
 both budgets can still exceed its profile's vCPU slice or find no instance in
 the requested Spot pools.
+
+The provisioner also counts unreleased launch reservations against both limits,
+so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
+the vCPU those reservations hold. `instance_headroom` does not account for them
+and can be too high. If the provisioner does not report reservations, the
+remaining vCPU is unknown and `vcpu_headroom` is null. As of 2026-12-23 the 2am
+provisioner does not report them, so `vcpu_headroom` is null on every real fleet
+until [2AMLogic/2am#10107](https://github.com/2AMLogic/2am/issues/10107) ships.
+
 The command calls the provisioner's `status --json` once, using the same fleet
 configuration as `--job-status`. An optional request supplies batch configuration.
 A staged job without an instance is invisible until the fleet allocates one.
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version`, `observed_at` | Version 1 and the observation time reported by the fleet. |
-| `fleet` | `instance_count`, `instance_cap` and their difference `instance_headroom`. `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. An unconfigured budget yields null for the budget and its headroom. |
+| `schema_version`, `observed_at` | Version 2 and the observation time reported by the fleet. In version 1, `vcpu_headroom` ignored reservations. |
+| `fleet` (instances) | `instance_count`, `instance_cap` and their difference `instance_headroom`, which does not account for reservations. |
+| `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
+| `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
 | `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
 
 Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
-If the inventory read fails, or the provisioner lacks JSON status support, the
-command exits with `batch_fleet_status_unreadable`. The command conflicts with
+If the inventory read fails, a reported field is invalid, or the provisioner
+lacks JSON status support, the command exits with
+`batch_fleet_status_unreadable`. An inventory without `vcpus_reserved` is not an
+error: the jobs are still listed and the exit code is 0. `vcpus_reserved` without
+a valid `reservation_count` is an error. The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
 
@@ -2501,6 +2515,8 @@ when the provisioner printed no per-pool error codes. If a split deck
 first failing shard in shard order, the same shard that supplies `error.code`.
 
 `--list-jobs` reports headroom under the instance cap and shared vCPU budget.
+Its vCPU figure subtracts launch reservations, or is null when the provisioner
+does not report them. Its instance figure never accounts for them.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
