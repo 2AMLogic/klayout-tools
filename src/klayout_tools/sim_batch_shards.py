@@ -55,6 +55,51 @@ def receipt_request_sha256(request: dict[str, Any]) -> str:
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
 
 
+#: Request fields that decide where a corner runs, for how long and what is
+#: kept afterwards, never what it measures. A resume may change them (raise a
+#: timeout, ask for another instance) and still reuse finished corners.
+_EXECUTION_ONLY_FIELDS = frozenset({"backend", "batch", "remote"})
+_EXECUTION_ONLY_OPTIONS = frozenset(
+    {
+        "fail_fast_probe",
+        "keep_artifacts",
+        "max_workers",
+        "mem_per_worker_mb",
+        "progress_interval_s",
+        "resume",
+        "timeout_s",
+        "wall_clock_budget_s",
+    }
+)
+
+
+def resume_request_sha256(request: dict[str, Any]) -> str:
+    """Digest of the request fields a finished corner depends on, for the
+    checkpoint and the completion record. The resume fingerprint omits some of
+    them (``options.ngspice_init``). Everything outside the two execution-only
+    sets above counts, so a field added later prevents reuse until listed."""
+    kept = {k: v for k, v in request.items() if k not in _EXECUTION_ONLY_FIELDS}
+    options = kept.get("options")
+    if isinstance(options, dict):
+        del kept["options"]
+        options = {k: v for k, v in options.items() if k not in _EXECUTION_ONLY_OPTIONS}
+        if options:
+            kept["options"] = options
+    return _canonical_sha256(kept)
+
+
+def map_records_request(artifacts_dir: str) -> bool:
+    """Whether the shard map in ``artifacts_dir`` names the request its jobs
+    were submitted from. Only ``--submit-only`` records one; corners harvested
+    from any other map cannot be tied to a request."""
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle).get("request_sha256") is not None
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def without_submission_only(
     request: dict[str, Any], *, drop_empty: bool = False
 ) -> dict[str, Any]:

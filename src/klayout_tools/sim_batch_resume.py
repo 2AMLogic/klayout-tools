@@ -21,7 +21,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
 from .sim_batch_launch_fields import set_shared_selection
-from .sim_batch_shards import load_resume_shard_map
+from .sim_batch_shards import load_resume_shard_map, map_records_request
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -376,6 +376,8 @@ def harvest_resume_shard_map(
     )
     if not corners:
         return None, None
+    if not map_records_request(artifacts_dir):
+        checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version)
     pre_completed.update(
         {

@@ -4,8 +4,8 @@ A finished sharded run drops its shard map. An unsharded run that resumes
 across jobs has a submit receipt for only the last job's corners. Before
 clearing recovery state, both save the full sweep's corner reports in
 ``<artifacts_dir>/batch-complete.json`` together with the resume fingerprint,
-the request digest used by single-job receipts and a digest of every unit's
-identity -- corner id, sample index
+a digest of the request fields the corners depend on, and a digest of every
+unit's identity -- corner id, sample index
 and drawn seeds, checked on their own so a seed change is refused whichever
 of the two sees it first (corner ids carry no seeds; the fingerprint keys the
 drawn ones only via #8390). ``--resume`` reuses the record locally, before any
@@ -14,7 +14,8 @@ re-reported and nothing is submitted. A record written for a different
 request, different units or a different resolved circuit -- including one
 whose ``.include`` closure has a file only the executing host holds -- is
 refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
-discards it before it dispatches anything.
+discards it before it dispatches anything. A reused record stays as written:
+the resuming request did not produce its corners and must not relabel them.
 
 The record also keeps the run's provenance (issue #9356): the
 ``environment.remote`` it reported -- the shard jobs each unit came from --
@@ -168,7 +169,7 @@ def load(
             f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
         )
     if "request_sha256" in document and document["request_sha256"] != (
-        sim_batch_shards.receipt_request_sha256(request)
+        sim_batch_shards.resume_request_sha256(request)
     ):
         raise _refuse(path, "was written for a different request (request_sha256)")
     if stored_netlist != netlist_sha:
@@ -232,6 +233,7 @@ def finish(
     *,
     backend: str,
     request: dict[str, Any],
+    checkpoint: Any,
     resume_subset: bool,
     attach_job_id: str | None,
     outstanding: int,
@@ -241,18 +243,29 @@ def finish(
     """Save the complete reports and their provenance before removing any map.
 
     A resume that reused earlier corners needs the whole sweep on disk even
-    without a map, since its last job receipt can cover only a subset.
+    without a map, since its last job receipt can cover only a subset. The
+    record names the request only when every reused corner is known to come
+    from it. An unsharded sweep whose checkpoint does not say leaves no record:
+    a later resume runs it again rather than vouch for those corners.
     Return False if the write failed so the caller retains its checkpoint.
     """
     if backend != "batch" or outstanding or attach_job_id is not None:
         return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     path = record_path(artifacts_dir)
-    if resume_subset or os.path.isfile(map_path) or os.path.isfile(path):
+    request_sha256 = (
+        sim_batch_shards.resume_request_sha256(request)
+        if checkpoint is None
+        else checkpoint.request_sha256
+    )
+    # A record still here is the one this run replayed (a fresh run discards
+    # it first), so only the map is left to remove.
+    if not os.path.isfile(path) and (
+        os.path.isfile(map_path) or (resume_subset and request_sha256 is not None)
+    ):
         document = {
             "schema_version": _SCHEMA_VERSION,
             "fingerprint": fingerprint(),
-            "request_sha256": sim_batch_shards.receipt_request_sha256(request),
             "units_sha256": units_sha256(corner_points),
             "netlist_sha256": netlist_sha,
             "engine_version": engine_version,
@@ -261,6 +274,8 @@ def finish(
             "remote": remote,
             "history": history,
         }
+        if request_sha256 is not None:
+            document["request_sha256"] = request_sha256
         if not _write(path, document):
             return False
     sim_batch._remove_shard_manifest(artifacts_dir)

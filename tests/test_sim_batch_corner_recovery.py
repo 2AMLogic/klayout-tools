@@ -37,6 +37,7 @@ class WorkerFleet(_FakeRunner):
         self.monkeypatch = monkeypatch
         self.backend = backend
         self.grades = {}
+        self.inits = {}
         self.interrupt_at = None
         self.real_engine = False
         self.default = fake_completed(
@@ -125,6 +126,7 @@ class WorkerFleet(_FakeRunner):
                 mismatch_seed=point.mc_seed["mismatch_seed"],
             )
         self.grades[point.corner_id] = result
+        self.inits[point.corner_id] = list(kwargs.get("ngspice_init") or ())
         return result, "47"
 
 
@@ -261,6 +263,67 @@ def test_unsharded_completion_refuses_changed_inputs(partial_unsharded_resume, c
         sim.run_sim(str(request), artifacts_dir=str(local), resume=True)
     assert exc.value.code == "resume_fingerprint_mismatch"
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def edit_options(request, **options):
+    spec = json.loads(request.read_bytes())
+    spec["options"].update(options)
+    request.write_text(json.dumps(spec))
+
+
+def test_partial_corners_of_another_request_are_not_completed_or_replayed(
+    partial_unsharded_resume, capsys
+):
+    """The request changes between the partial job and the completing one. The
+    fingerprint omits ``ngspice_init``, so only the recorded request tells the
+    three checkpointed corners from ones graded under the new setting."""
+    fleet, request, _, resume = partial_unsharded_resume
+    edit_options(request, ngspice_init=["set numdgt=8"])
+    capsys.readouterr()
+
+    completed = resume()
+    assert "discarded 3 checkpointed corner(s)" in capsys.readouterr().err
+    assert completed["environment"]["resume"]["resumed_corners"] == 0
+    assert len(fleet.grades) == 4
+    assert all("set numdgt=8" in lines for lines in fleet.inits.values())
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+    fleet.grades.clear()
+    assert resume()["corners"] == completed["corners"]
+    assert not fleet.grades
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_execution_only_change_still_reuses_partial_and_completed_corners(
+    partial_unsharded_resume,
+):
+    """Raising a timeout is why a cut-off sweep is resumed; it must not pay for
+    the finished corners again."""
+    fleet, request, _, resume = partial_unsharded_resume
+    edit_options(request, timeout_s=900)
+    completed = resume()
+    assert list(fleet.grades) == [completed["corners"][-1]["corner_id"]]
+    edit_options(request, timeout_s=1800)
+    assert resume()["corners"] == completed["corners"]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_partial_corners_that_name_no_request_leave_no_completion_record(
+    partial_unsharded_resume,
+):
+    """A checkpoint written before it named its request is reused, as before,
+    but nothing can vouch for its corners: the next resume runs them again."""
+    fleet, _, local, resume = partial_unsharded_resume
+    checkpoint = local / "checkpoint.json"
+    document = json.loads(checkpoint.read_bytes())
+    del document["request_sha256"]
+    checkpoint.write_text(json.dumps(document))
+
+    assert resume()["environment"]["resume"]["resumed_corners"] == 3
+    assert not (local / sim_batch_complete.COMPLETE_FILENAME).exists()
+    fleet.grades.clear()
+    resume()
+    assert len(fleet.grades) == 4
 
 
 def test_unsharded_record_write_failure_keeps_checkpoint_and_receipt(

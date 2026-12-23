@@ -40,6 +40,8 @@ def restore_checkpoint(
     fingerprint: str,
     *,
     engine_identity: dict[str, Any] | None = None,
+    request_sha256: str | None = None,
+    match_request: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint]:
     """Restore matching completed corners and the checkpoint to extend.
 
@@ -48,8 +50,14 @@ def restore_checkpoint(
     fingerprint covers only the request. If the identity is incomplete or
     differs, the checkpoint reports the corners set aside through
     ``discarded_corners`` and ``recorded_engine_identity``.
+
+    ``request_sha256`` covers fields the fingerprint omits, such as
+    ``options.ngspice_init`` (issue #10546). With ``match_request``, corners
+    recorded for another request are counted in ``superseded_corners`` and not
+    reused. Reusing corners without a matching digest leaves
+    ``checkpoint.request_sha256`` unset: their request is unknown.
     """
-    completed, loaded_engine_version, recorded = _load_checkpoint(
+    completed, loaded_engine_version, recorded, recorded_request = _load_checkpoint(
         checkpoint_path, fingerprint
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
@@ -64,6 +72,11 @@ def restore_checkpoint(
         checkpoint.discarded_corners = len(completed)
         checkpoint.recorded_engine_identity = recorded
         completed, loaded_engine_version = {}, None
+    if match_request and recorded_request not in (None, request_sha256):
+        checkpoint.superseded_corners = len(completed)
+        completed, loaded_engine_version = {}, None
+    if not completed or recorded_request == request_sha256:
+        checkpoint.request_sha256 = request_sha256
     checkpoint.completed = dict(completed)
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
@@ -356,27 +369,30 @@ def resume_fingerprint(
 
 def _load_checkpoint(
     path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None, Any]:
+) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any]:
     """Read a checkpoint file, returning ``({corner_id: corner_report},
-    engine_version, engine_identity)`` -- all empty/``None`` when the file is
-    missing, unreadable, not valid JSON, or its own fingerprint does not
-    match ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises:
+    engine_version, engine_identity, request_sha256)`` -- all empty/``None``
+    when the file is missing, unreadable, not valid JSON, or its own
+    fingerprint does not match ``fingerprint`` (see
+    :func:`_checkpoint_fingerprint`). Never raises:
     a corrupt or stale checkpoint degrades to "nothing completed yet", the
     same outcome as no checkpoint at all, rather than aborting the sweep.
     """
+    nothing: tuple[dict[str, Any], None, None, None] = ({}, None, None, None)
     if not os.path.isfile(path):
-        return {}, None, None
+        return nothing
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
-        return {}, None, None
+        return nothing
     if not isinstance(data, dict) or data.get("fingerprint") != fingerprint:
-        return {}, None, None
+        return nothing
     completed = data.get("completed")
     if not isinstance(completed, dict):
-        return {}, None, None
-    return completed, data.get("engine_version"), data.get("engine_identity")
+        return nothing
+    version, engine = data.get("engine_version"), data.get("engine_identity")
+    return completed, version, engine, data.get("request_sha256")
 
 
 class _Checkpoint:
@@ -404,8 +420,9 @@ class _Checkpoint:
     A local ngspice sweep's checkpoint also names the executable whose
     corners it holds (``engine_identity``, issue #10329), written with every
     flush so that :func:`restore_checkpoint` can tell another engine's
-    record from its own. Any other sweep leaves it ``None`` and its file
-    keeps its three original keys.
+    record from its own. Any other sweep leaves it ``None`` and out of the
+    file. ``request_sha256`` likewise names the request that produced every
+    corner here, or stays ``None`` when that is not known.
     """
 
     @property
@@ -421,6 +438,8 @@ class _Checkpoint:
         self.engine_identity: dict[str, Any] | None = None
         self.discarded_corners = 0
         self.recorded_engine_identity: Any = None
+        self.request_sha256: str | None = None
+        self.superseded_corners = 0
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -473,6 +492,8 @@ class _Checkpoint:
         }
         if self.engine_identity is not None:
             payload["engine_identity"] = self.engine_identity
+        if self.request_sha256 is not None:
+            payload["request_sha256"] = self.request_sha256
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, self._path)

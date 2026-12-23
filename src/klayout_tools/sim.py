@@ -3281,9 +3281,8 @@ def _run_sim_corners(
     # `environment.budget.corners_skipped`) to leave its meaning unchanged.
     corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
     outstanding = corners_skipped + corners_lost
-    # On the final subset, keep the previous checkpoint paired with the last
-    # job's receipt until the completion record is durable. If writing it
-    # fails, a retry can collect that same job, including its timeout state.
+    # On the final subset, keep the previous checkpoint and the last job's receipt
+    # until the completion record is durable, so a retry can collect that job.
     record_into = checkpoint if outstanding or not resume_subset else None
     _record_batch_checkpoint(record_into, backend, corners_new, backend_engine_version)
     check_offhost_engine_version_pin(
@@ -3316,6 +3315,7 @@ def _run_sim_corners(
         sim_batch_complete.netlist_identity(report_netlist_digests),
         backend=backend,
         request=request,
+        checkpoint=checkpoint,
         resume_subset=resume_subset,
         attach_job_id=attach_job_id,
         outstanding=outstanding,

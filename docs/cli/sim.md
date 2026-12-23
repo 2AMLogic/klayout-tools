@@ -3613,13 +3613,15 @@ refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 When every corner has a result, a sharded sweep replaces its shard map with
 `<artifacts-dir>/batch-complete.json`. An unsharded sweep also writes this
 record if a resume combined checkpointed corners with a later job. Its last
-receipt covers only the corners that job ran. After a whole-job timeout, a
+receipt covers only the corners that job ran. A checkpoint that does not name
+its request (one written by an earlier version) is reused, but leaves no such
+record, so the next resume runs the sweep again. After a whole-job timeout, a
 subsequent resume reports the same corner results, timeout status and exit
 code 4 even if every corner passed.
 
 The client writes the record atomically (schema_version 1). It contains the
-resume `fingerprint`, a `request_sha256` checked like a single-job receipt
-(when present), a `units_sha256` digest of every unit's identity
+resume `fingerprint`, a `request_sha256` of the request fields the corners
+depend on, a `units_sha256` digest of every unit's identity
 (corner id, Monte Carlo sample index and drawn seeds — checked on their own,
 so another seed is refused whichever of the two sees it first; the fingerprint
 carries drawn seeds only via
@@ -3628,8 +3630,13 @@ carries drawn seeds only via
 `corners[]` reports and -- since
 [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
 provenance: `remote` (the `environment.remote` it reported) and `history`
-(its `batch-run-history.json` observations, if any). A later `--resume`
-with the same `-o` reads it first,
+(its `batch-run-history.json` observations, if any). The `request_sha256`
+includes `options.ngspice_init`, which the fingerprint omits, and leaves out
+`backend`, `batch`, `remote` and options that only affect execution, such as
+`options.timeout_s` and `options.max_workers`. It is omitted when the reused
+corners cannot be tied to a request (only a `--submit-only` shard map names
+one), and a record without it is matched on the other fields. Reusing a record
+never rewrites it. A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
 and nothing is submitted, so it does not depend
@@ -6230,7 +6237,11 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   analysis, measurement cards, per-corner timeout, engine, and the exact
   expanded corner-ID list; a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
-  — never silently reused against a since-modified request. For Monte Carlo
+  — never silently reused against a since-modified request. A `batch`
+  checkpoint also records the digest described under "Completion records for
+  multi-job sweeps". If a field outside the fingerprint that can change a
+  result differs, such as `options.ngspice_init`, `--resume` prints a notice
+  and runs every corner again. For Monte Carlo
   the fingerprint also covers each sample's drawn seeds
   ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
   `monte_carlo.seed` starts the local run fresh and makes a retained batch
