@@ -3284,10 +3284,8 @@ def _run_sim_corners(
     # On the final subset, keep the previous checkpoint paired with the last
     # job's receipt until the completion record is durable. If writing it
     # fails, a retry can collect that same job, including its timeout state.
-    if outstanding or not resume_subset:
-        _record_batch_checkpoint(
-            checkpoint, backend, corners_new, backend_engine_version
-        )
+    record_into = checkpoint if outstanding or not resume_subset else None
+    _record_batch_checkpoint(record_into, backend, corners_new, backend_engine_version)
     check_offhost_engine_version_pin(
         engine_version_pin, backend, engine, engine_version
     )
@@ -3325,10 +3323,9 @@ def _run_sim_corners(
         history=history.carried() if history is not None else None,
     )
 
-    checkpoint_retained = checkpoint is not None and (
-        bool(outstanding) or not completion_saved
-    )
-    if checkpoint is not None and not checkpoint_retained:
+    done = not outstanding and completion_saved
+    checkpoint_retained = checkpoint is not None and not done
+    if checkpoint is not None and done:
         checkpoint.clear()
 
     # Waveform plots (issue #1723): a post-processing step over the already-
