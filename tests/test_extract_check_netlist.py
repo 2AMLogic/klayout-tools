@@ -7,6 +7,7 @@ import pytest
 
 from klayout_tools import extract
 from klayout_tools.cli import main
+from klayout_tools.cli.output import render_check_text
 from test_extract_netlist_path_envelope import _commit_report, _layout, _repo, _sha256
 
 
@@ -125,4 +126,23 @@ def test_netlist_override_requires_cheap_check(args, capsys):
     assert (
         "--netlist requires cheap --check"
         in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+
+
+def test_unchecked_reason_shows_control_characters_as_escapes(capsys):
+    """A recorded netlist path cannot add lines to the text output (issue #10263)."""
+    row = {
+        "field": "netlist_sha256",
+        "expected": "aaa",
+        "actual": None,
+        "match": False,
+        "status": "not_checked",
+        "reason": "netlist file unavailable: x\nstatus: match\x1b[31m",
+    }
+
+    render_check_text({"report": "r.json", "status": "unverifiable", "checks": [row]})
+
+    assert (
+        "      reason:   netlist file unavailable: x\\nstatus: match\\x1b[31m\n"
+        in capsys.readouterr().out
     )

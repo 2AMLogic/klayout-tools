@@ -480,15 +480,15 @@ def run(args: argparse.Namespace) -> int:
             runset_timeout=args.runset_timeout,
         )
     except ExtractError as exc:
-        # `error.code` is set only for classified failures (issue #2761's
-        # FinFET geometry refusals); every other error keeps the two-field
-        # envelope byte-for-byte.
+        # `error.code` is only set for classified failures (#2761's FinFET geometry
+        # refusals); every other error keeps the two-field envelope byte-for-byte.
         return emit_error(
             "extract",
             str(exc),
             args.format,
             code=getattr(exc, "code", None),
             details=getattr(exc, "details", None),
+            carried=getattr(exc, "carried", ()),
         )
 
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
