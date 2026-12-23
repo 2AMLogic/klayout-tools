@@ -358,7 +358,7 @@ jobs:
             src/klayout_tools/wave.py src/klayout_tools/cli/wave_cmd.py
             tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
             tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
-            tests/test_mom_layered.py tests/test_mom_layered_spec.py
+            tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
@@ -442,7 +442,7 @@ jobs:
             # locally.
             test_paths: >-
               tests/test_mom.py tests/test_mom_validation.py
-              tests/test_mom_layered.py tests/test_mom_layered_spec.py
+              tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
               tests/test_mom_ports_validation.py
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py

@@ -55,6 +55,7 @@
 use num_complex::Complex64;
 
 use crate::contract::{ConductorRequest, DielectricStackRequest};
+use crate::geometry::Panel;
 use crate::solver::EPS0_SI;
 
 #[cfg(test)]
@@ -305,6 +306,31 @@ impl LayeredMedium {
             }
         }
         Ok(())
+    }
+
+    /// Warn once per conductor when a panel is wider than its gap to the PEC.
+    pub(crate) fn ground_gap_warnings(&self, panels: &[Panel], names: &[String]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let Some(ground) = self.ground_z_um else {
+            return warnings;
+        };
+        let mut warned = vec![false; names.len()];
+        for panel in panels {
+            let i = panel.conductor_index;
+            let [u, v] = panel.side_vectors;
+            let gap = (panel.center[2] - ground) - 0.5 * (u[2].abs() + v[2].abs());
+            let width = panel.area_um2.sqrt();
+            if gap < width && !warned[i] {
+                warnings.push(format!(
+                    "conductor {:?} has a {width:.4} um panel within {gap:.4} um of the \
+                     ground_plane. Its capacitance to ground may be underestimated. \
+                     Reduce panel_size_um and check convergence",
+                    names[i]
+                ));
+                warned[i] = true;
+            }
+        }
+        warnings
     }
 
     /// The layer containing `z`; a point exactly on an interface belongs to

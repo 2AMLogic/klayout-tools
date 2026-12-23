@@ -265,10 +265,9 @@ pub struct MomResponse {
     /// panels are wider than the conductors' separation (a constant-density
     /// panel cannot resolve the charge facing a narrower gap -- the
     /// coupling's sign survives the near-field quadrature kernel, #2061,
-    /// but its magnitude does not). Empty on a well-resolved solve. A
-    /// populated list means the numbers came back but should not be
-    /// trusted -- almost always a `panel_size_um` too coarse relative to
-    /// the smallest conductor-to-conductor separation.
+    /// but its magnitude does not). Layered solves also flag panels wider
+    /// than their gap to the ground plane and identify the models that use
+    /// the dielectric stack.
     pub warnings: Vec<String>,
     /// The partial-inductance matrix, in nanohenries:
     /// `inductance_matrix_nh[j][k]` is conductor `j`'s partial self

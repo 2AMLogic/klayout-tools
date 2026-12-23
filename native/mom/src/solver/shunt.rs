@@ -201,6 +201,33 @@ mod tests {
     use crate::layered::Layer;
 
     #[test]
+    fn radial_cache_stays_bounded_on_distinct_separations() {
+        let medium = LayeredMedium::new(
+            vec![Layer {
+                z0_um: f64::NEG_INFINITY,
+                z1_um: f64::INFINITY,
+                permittivity: 1.0,
+                conductivity_s_per_m: 0.0,
+            }],
+            false,
+        )
+        .unwrap();
+        let mut kernel = Kernel {
+            medium: &medium,
+            frequency: 1e9,
+            values: HashMap::new(),
+        };
+        for rho in 1..=65_537 {
+            kernel.at([0.0; 3], [f64::from(rho), 0.0, 0.0]).unwrap();
+        }
+        assert!(kernel.values.len() <= 65_536);
+        assert_eq!(
+            kernel.at([0.0; 3], [1.0, 0.0, 0.0]).unwrap().total(),
+            1.0.into()
+        );
+    }
+
+    #[test]
     fn radial_cache_matches_the_point_kernel_across_a_lossy_interface() {
         let medium = LayeredMedium::new(
             vec![

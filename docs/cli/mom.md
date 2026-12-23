@@ -466,6 +466,9 @@ frequency**. For a lossless stack it is the frequency-independent Maxwell
 capacitance. A lossless stack with empty or omitted `frequencies_hz` returns
 that matrix and `shunt_sweep: []`. A conductive stack requires at least one
 explicit positive frequency because its complex permittivity contains σ/ω.
+At very high conductivity or very low frequency, the resistive current can
+dominate so strongly that Re C* (and the corresponding Im Y) loses precision
+or rounds to zero.
 
 By default a nonempty frequency list requests the existing full-wave sweep
 as well. Set `shunt_only: true` for a plate or other capacitance-only
@@ -525,6 +528,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `full_wave_sweep`         | array\<object\>   | **Only present for a requested full-wave sweep.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below. |
 | `ports`                   | array\<object\>   | **Only present when the spec sets a two-entry `ports` array.** Echoes the resolved port config (`position_um`/`reference_impedance_ohm`, defaults applied) — see "Port definition and de-embedding" below. |
 | `stackup_from_pdk`        | object            | **Only present when the spec's `stackup_from_pdk` object actually drove the resolved stackup** (an explicit `stackup[]` wins and this stays absent). `{"pdk", "root", "corner", "conductors"}` — the resolved PDK variant, absolute install root, resolved corner, and the expanded per-conductor entries used, for reproducibility (#1617). See "Deriving a `stackup` from an installed PDK" above. |
+| `shunt_only` | boolean | Present for a dielectric stack. Echoes the resolved sweep setting (default `false`). |
 | `shunt_sweep` | array of objects | Present for a dielectric stack. Complex capacitance (fF) and admittance (S) per requested frequency, in input order. See "Dielectric and substrate layers" above. |
 | `dielectric_stack` | object | **Only present when the spec's `stackup` has dielectric entries.** `{"layers": [...]}` — exactly the stack the native request carried, bottom to top: per layer `z0_um`, `z1_um`, `permittivity`, `conductivity_s_per_m` (S/m; a `resistivity_ohm_cm` converted with `100 / rho`) and `ground_plane`. The layered capacitance solve uses this stack. See "Dielectric and substrate layers" above. |
 
@@ -551,9 +555,8 @@ one entry in `warnings` per violation, naming the conductors involved and
 the knob to change. Exit code stays `0` — a warning is a diagnostic, not a
 failure.
 
-In practice a warning always means the same thing: **`panel_size_um` is too
-coarse relative to the smallest conductor-to-conductor separation.** A
-constant-density panel cannot represent the charge that piles up on a surface
+The mesh diagnostic flags conductors separated by less than a panel width.
+A constant-density panel cannot represent the charge that piles up on a surface
 facing a gap narrower than the panel itself, so the coupling between such a
 pair is structurally unreliable. The near-field quadrature kernel (#2061)
 keeps the matrix's *sign structure* physical even in that regime — the old
@@ -562,6 +565,16 @@ resolution the mesh does not have, so the coarseness diagnostic names the
 pair and the knob instead of staying silent. As a rule of thumb, keep
 `panel_size_um` at or below the smallest gap you care about resolving, and
 re-run with a smaller value to confirm the answer has stopped moving.
+
+For a stack with a `ground_plane`, the solver also warns once per conductor
+if any panel's gap to the plane is smaller than its equivalent width
+(square root of panel area). Off-diagonal panel integrals can underestimate
+coupling to the plane in this regime. A strongly conducting dielectric can
+produce a similar image at its interface, even with no explicit ground
+plane. For such a layer, compare the mesh to the conductor–interface gap
+and refine until the shunt entries converge. The automatic ground-gap
+warning covers only an explicit plane.
+
 Convergence-under-refinement is validated systematically in
 [`docs/design/mom-validation.md`](../design/mom-validation.md) (#719), which
 also measures what a given `panel_size_um`/gap ratio costs you in accuracy:
@@ -1361,10 +1374,11 @@ oracles), for the exact geometry and measured accuracy.
   conductivity, an open top, and an optional perfect ground plane. The
   conductor geometry uses the same panel mesh as homogeneous capacitance.
   Resolve thin gaps and layer transitions with the panel size and check
-  convergence under refinement. The complex dense LU solve costs O(N³)
-  for N panels at each lossy frequency. Retardation, substrate eddy-current
-  loss and the combined substrate-aware two-port response are outside this
-  shunt model. See [layered shunt validation](../design/mom-validation.md#layered-shunt-capacitance).
+  convergence under refinement. At each lossy frequency the solver fills
+  O(N²) panel pairs, including layered Green's function integrals on cache
+  misses, then solves the dense system in O(N³) time for N panels. Retardation,
+  substrate eddy-current loss and the combined substrate-aware two-port
+  response are outside this shunt model. See [layered shunt validation](../design/mom-validation.md#layered-shunt-capacitance).
 - **Constant-panel collocation BEM fill with a near-field/far-field split.**
   Off-diagonal potential-coefficient entries integrate the source panel
   properly (4-point-per-axis Gauss–Legendre quadrature of the potential at

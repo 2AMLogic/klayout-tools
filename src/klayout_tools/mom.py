@@ -388,6 +388,7 @@ def run_mom(
         # Only present when the spec described a stack (issue #10058): the
         # exact ``dielectric_stack`` the native request carried.
         result["dielectric_stack"] = {"layers": dielectric_layers}
+        result["shunt_only"] = request.get("shunt_only", False)
         result["shunt_sweep"] = response["shunt_sweep"]
     if stackup_from_pdk_echo is not None:
         # Only present when 'stackup_from_pdk' actually drove the resolved

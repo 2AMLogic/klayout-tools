@@ -154,6 +154,7 @@ def test_layered_stack_reaches_the_native_request_and_is_echoed(
     assert [c["name"] for c in request["conductors"]] == ["top", "bottom"]
     assert request["conductors"][0]["conductivity_s_per_m"] is None
     assert report["dielectric_stack"] == request["dielectric_stack"]
+    assert report["shunt_only"] is True
     assert LEGACY_KEYS <= set(report)
     stack_warnings = [w for w in report["warnings"] if "dielectric_stack" in w]
     assert len(stack_warnings) == 1
@@ -176,6 +177,7 @@ def test_a_layered_spec_gives_the_same_capacitance_as_the_legacy_spec(
         layered_report["capacitance_matrix_ff"]
         == legacy_report["capacitance_matrix_ff"]
     )
+    assert layered_report["shunt_only"] is False
     assert layered_report["shunt_sweep"] == []
     assert layered_report["panel_count"] == legacy_report["panel_count"]
     assert legacy_report["warnings"] == []

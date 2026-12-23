@@ -55,9 +55,14 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
         })
         .transpose()
         .map_err(PyValueError::new_err)?;
-    if request.shunt_only && (medium.is_none() || !request.ports.is_empty()) {
+    if request.shunt_only && medium.is_none() {
         return Err(PyValueError::new_err(
-            "shunt_only requires a dielectric_stack and is incompatible with full-wave ports",
+            "shunt_only requires a dielectric_stack",
+        ));
+    }
+    if request.shunt_only && !request.ports.is_empty() {
+        return Err(PyValueError::new_err(
+            "shunt_only is incompatible with full-wave ports",
         ));
     }
     let panel_size_um = request.panel_size_um.unwrap_or(DEFAULT_PANEL_SIZE_UM);
@@ -134,7 +139,8 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
-    if request.dielectric_stack.is_some() {
+    if let Some(medium) = &medium {
+        warnings.extend(medium.ground_gap_warnings(&panels, &conductors));
         warnings.push("dielectric_stack drives quasi-static capacitance and shunt admittance. PEEC and full-wave outputs exclude substrate effects.".into());
     }
 
