@@ -18,7 +18,7 @@ from .sim_staging import (
     _Stager,
     _unquote,
 )
-from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY, _MODE_NETLIST
+from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
 
 
 @dataclass
@@ -248,9 +248,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
 
     Library expansion itself reads a library's includes before processing its
     nested library directives. The explicit iterator stack also supports deep
-    local closures without consuming Python call stack frames. For the netlist
-    itself, the directories read before its libraries expand are kept in
-    ``stager.deck_dirs`` (issue #10642).
+    local closures without consuming Python call stack frames.
     """
     if item.mode == _MODE_BINARY:
         staged = StagedFile(
@@ -265,11 +263,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
-    if item.mode == _MODE_NETLIST:
-        stager.deck_dirs = frozenset(stager.search.dirs)
-        stager.library_targets = []
     _expand_libraries(stager, frames, deferred, includes)
-    stager.deck_dirs = None
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]
     for frame, staged in zip(frames, files, strict=True):

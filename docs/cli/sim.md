@@ -11289,14 +11289,19 @@ them with the job
   `.lib` cards of the corner's model sections before the netlist's
   `.include`, and ngspice expands `.lib` cards in deck order, so a netlist
   library resolves its own relative `.include` and `.lib` targets only after
-  every model directory is on the search list. A target of the netlist's
-  libraries that a model directory also holds therefore names the model's
-  copy in the deck, while the staged netlist -- resolved on its own -- would
-  ship the other file. Such a target is refused before submission with an
-  error naming it and both files, for fresh and captured netlists alike. A
-  file read with the deck (an inline include) keeps priority, and one file
-  reached through both directories is not ambiguous. Rename one of the two
-  files, or name the intended one by absolute path
+  every directory those sections read is on the search list. A target that
+  one of these directories also holds therefore names the model's copy in
+  the deck, while the staged netlist -- resolved on its own -- would ship the
+  other file. Staging reads the netlist's libraries both ways for each
+  corner the request runs, and refuses the job before submission when the
+  sections in use would load different lines, with an error naming the target
+  and both files, for fresh and captured netlists alike. A second copy that
+  changes nothing is not refused: one with the same content and the same
+  dependencies, one that differs only in blank or `*` comment lines or in a
+  section the deck does not use, or one beside a library of a corner that is
+  not requested. A file read with the deck (an inline include) keeps
+  priority. Rename one of the two files, or name the intended one by
+  absolute path
   ([#10642](https://github.com/2AMLogic/klayout-tools/issues/10642)).
 - **The caller's request is not modified.** The worker receives a rewritten
   *copy*: model references become job-relative staged names, and an

@@ -122,6 +122,7 @@ from .sim_staging_directives import (
     _Pending as _Pending,
 )
 from .sim_staging_directives import _unquote as _unquote
+from .sim_staging_shadow import refuse_shadowed_libraries
 
 #: Characters allowed in a staged job-relative filename. Everything else in
 #: an included file's basename is replaced with ``_`` -- the staged name is
@@ -209,7 +210,6 @@ class StagedNetlist:
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
-    library_targets: tuple[tuple[str, str], ...] = ()  # (spelling, file found), #10642
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -376,7 +376,6 @@ def _stage_netlist_with(
         netlist=netlist,
         includes=tuple(includes),
         search_dirs=tuple(stager.search.dirs),
-        library_targets=tuple(dict.fromkeys(stager.library_targets or ())),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -589,7 +588,7 @@ def _stage_model_closure(
     assets: list[StagedModelAsset] = []
     for item in stager.drain():
         stager.process(item, label=f"model {item.staged_name}")
-    stager.refuse_shadowed_libraries(netlist)
+    refuse_shadowed_libraries(netlist, request, roots, stager.roots)
     for _, _, item, staged in sorted(stager.read):
         root = root_by_name.get(item.staged_name)
         model_files.append(staged)
