@@ -779,10 +779,10 @@ def _post_route_spef_metrics(
         **unit_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,
-        # Additive (issue #1865): whether this block's own `worst_slack_ns`
-        # is a measurement or OpenSTA's unconstrained sentinel (`1e+39`) --
-        # the same field, computed the same way, as the top-level one.
+        # Issue #1865: whether `worst_slack_ns` is a measurement or OpenSTA's
+        # unconstrained sentinel; issue #10681: this session's clock mode.
         "timing_status": timing_status((worst_slack,)),
+        "clock_mode": clocks.clock_mode,
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         "nets_annotated": nets_annotated,
