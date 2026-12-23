@@ -19,6 +19,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
+from klayout_tools.sim_batch_netlist import resume_blockers
 from test_sim_batch import (
     FAKE_BUCKET,
     _batch_request,
@@ -188,3 +189,14 @@ def test_retry_interrupted_keeps_its_policy(tmp_path, monkeypatch, relaunched):
     assert entry["interrupted_retries"] == 1
     assert len(fleet.launched) == (1 if relaunched else 2)
     assert entry["job_id"] == fleet.launched[-1]
+
+
+@pytest.mark.parametrize("supplied", [None, []], ids=["no key", "include removed"])
+def test_a_closure_that_really_differs_is_a_changed_request(supplied):
+    receipt = {
+        "netlist_closure": [
+            {"host_resolved": TARGET, "reason": "pdk_root", "nonce": "submitted"}
+        ]
+    }
+
+    assert resume_blockers(receipt, supplied) is None
