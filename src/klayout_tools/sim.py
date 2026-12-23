@@ -1992,10 +1992,10 @@ def _prepare_sim_request(
     engine = request.get("engine", "ngspice")
     if engine not in SUPPORTED_ENGINES:
         raise SimError(
-            f"unsupported engine '{engine}' "
-            f"(supported: {', '.join(SUPPORTED_ENGINES)}); "
-            "to run a non-SPICE simulator (e.g. iverilog) use a `commands` request "
-            "(docs/cli/sim.md)"
+            f"unsupported engine '{engine}' (supported: "
+            f"{', '.join(SUPPORTED_ENGINES)}); to run a non-SPICE simulator (e.g. "
+            "iverilog) use a `commands` request (docs/cli/sim.md)",
+            carried=(str(engine),),
         )
 
     backend_source = _backend_source(backend, request)
@@ -2035,7 +2035,7 @@ def _prepare_sim_request(
     netlist_ref = request["netlist"]
     netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
-        raise SimError(f"netlist not found: {netlist_path}")
+        raise SimError(f"netlist not found: {netlist_path}", carried=(netlist_path,))
 
     netlist_source = request.get("netlist_source")
     if netlist_source is not None and netlist_source not in SUPPORTED_NETLIST_SOURCES:

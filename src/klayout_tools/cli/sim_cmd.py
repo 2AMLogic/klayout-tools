@@ -47,6 +47,7 @@ from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
@@ -184,9 +185,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_error(
-            "sim", str(exc), args.format, code=exc.code, details=refusal_fields(exc)
-        )
+        return emit_sim_error(exc, args.format, details=refusal_fields(exc))
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -318,7 +317,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_sim_error(exc, args.format)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure
