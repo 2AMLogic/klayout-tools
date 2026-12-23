@@ -241,6 +241,7 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
+from .extract_cap_top_plate import _recognised_capacitor_top_regions
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -335,6 +336,7 @@ from .extract_parasitics import (
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
 from .extract_parasitics_delay import attach_delays, parse_delay_drivers
+from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
 # module (issue #2419, split out of this one at ~10,000 lines). The
@@ -2460,6 +2462,10 @@ def run_extract(
         variants=variants,
         warnings=warnings,
     )
+    # Additive field (issue #10570): the non-adjacent metal overlaps no
+    # coupling element covers, attached after the block the same way
+    # `attach_delays` does.
+    attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
@@ -3218,7 +3224,7 @@ def extract_netlist_from_layout(
     str,
     float,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -3378,17 +3384,20 @@ def extract_netlist_from_layout(
     and takes no parasitics), no per-net RC geometry is computed and the
     returned ``parasitic_nets`` is ``None``. When a
     :class:`~klayout_tools.decks.ParasiticsDeck` is given, ``parasitic_nets``
-    is the ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns: ``ground_nets`` a list of ``{"net", "resistance_ohm",
-    "capacitance_ff"}`` dicts (one per net carrying ground-eligible
-    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b", "net_a_id",
-    "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` dicts (one
-    per distinct net pair, keyed by its ``net_id``s, issue #9516, with
-    non-zero vertical-overlap coupling capacitance, issue #760, and/or --
-    when ``critical_nets`` names one side -- lateral, issue #976) -- computed
-    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry. The
-    caller (:func:`run_extract`) injects them into the netlist as ``R``/``C``
-    devices before writing. The netlist itself is unchanged by this
+    is the ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns: ``ground_nets`` a list of
+    ``{"net", "resistance_ohm", "capacitance_ff"}`` dicts (one per net
+    carrying ground-eligible geometry), ``coupled_pairs`` a list of
+    ``{"net_a", "net_b", "net_a_id", "net_b_id", "capacitance_ff", "levels",
+    "lateral_levels"}`` dicts (one per distinct net pair, keyed by its
+    ``net_id``s, issue #9516, with non-zero vertical-overlap coupling
+    capacitance, issue #760, and/or -- when ``critical_nets`` names one
+    side -- lateral, issue #976) -- computed from
+    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry -- and
+    ``unmodelled_overlap_fields`` the report-only non-adjacent metal
+    overlap fields (issue #10570). The caller (:func:`run_extract`) injects the
+    first two into the netlist as ``R``/``C`` devices before writing. The
+    netlist itself is unchanged by this
     computation (the parasitics are returned as data, not yet injected).
 
     ``critical_nets`` (``klt extract --critical-net``, repeatable, issue
@@ -4520,23 +4529,6 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             circuit.connect_pin(pin, net)
 
 
-def _recognised_capacitor_top_regions(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
-) -> dict[str, kdb.Region]:
-    """Each drawn ``CapacitorDevice``'s top-plate marker region, keyed by
-    device name (issue #3021) -- what ``_compute_parasitics`` masks out of the
-    vertical-overlap pass for that capacitor's own plate nets. Capacitors with
-    no marker drawn are omitted, so a capacitor-free layout yields ``{}``.
-    """
-    regions: dict[str, kdb.Region] = {}
-    for capacitor in deck.capacitors:
-        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
-        if top_region.is_empty() or bottom_region.is_empty():
-            continue
-        regions[capacitor.name] = top_region
-    return regions
-
-
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
     """Rename every net whose name contains ngspice's hierarchy separator
     (``.``) to the SPICE-addressable ``_`` spelling
@@ -5034,7 +5026,7 @@ def _extract_netlist(
 ) -> tuple[
     kdb.Netlist,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -5083,12 +5075,14 @@ def _extract_netlist(
     touching no diffusion) -- non-fatal notes surfaced in the JSON response's
     ``warnings`` field. ``parasitic_nets`` is ``None`` unless
     ``parasitics_deck`` is given, in which case it is the
-    ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns, computed from ``LayoutToNetlist.polygons_of_net`` while ``l2n``
-    is still alive (issue #760: ``coupled_pairs`` carries the vertical-overlap
-    net-to-net coupling capacitance alongside the pre-existing per-net
-    ground-RC list; issue #976: also lateral coupling, for any pair naming a
-    ``critical_nets`` entry). ``mom_crosscheck`` (issue #798, ``klt extract
+    ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns, computed from
+    ``LayoutToNetlist.polygons_of_net`` while ``l2n`` is still alive (issue
+    #760: ``coupled_pairs`` carries the vertical-overlap net-to-net coupling
+    capacitance alongside the pre-existing per-net ground-RC list; issue
+    #976: also lateral coupling, for any pair naming a ``critical_nets``
+    entry; issue #10570: ``unmodelled_overlap_fields`` the report-only
+    non-adjacent metal overlap fields). ``mom_crosscheck`` (issue #798, ``klt extract
     --mom-net <net>``) is ``None`` unless ``mom_net`` is given, in which case
     it is :func:`_mom_ground_capacitance_for_net`'s result for the net named
     ``mom_net`` -- computed here, alongside ``parasitic_nets``, for the same
@@ -7194,7 +7188,9 @@ def _extract_netlist(
     # it here while the graph is still live. Returned as plain data; the R/C
     # devices are injected into the netlist by `run_extract` after it has
     # already captured the schematic-equivalent `devices[]`/`nets[]` view.
-    parasitic_nets: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+    parasitic_nets: (
+        tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None
+    ) = None
     mom_crosscheck: dict[str, Any] | None = None
     substrate_taps: dict[str, Any] | None = None
     if parasitics_deck is not None:

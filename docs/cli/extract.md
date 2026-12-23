@@ -7102,6 +7102,67 @@ i.e. the first extracted netlist that can show crosstalk in `klt sim` at all.
 the crossover charge better *attributed* and better *sized*; it does not make
 `--parasitics` a PEX tool. See "What it does *not* do" below.
 
+### Non-adjacent metal overlap (issue #10570)
+
+The crossover pass above charges a net pair only on **adjacent** metal
+levels. Where a conductor on level `N` lies over another net's conductors on
+level `N-2` or lower with **nothing drawn on the metal levels between them**,
+no coupling element is written, both nets keep their full ground capacitance
+(each still charges that area to the substrate node), and before issue
+#10570 nothing in the report said so: the plate's `coupled[]` was simply
+short, and `metals_without_coefficient` /
+`overlap_pairs_without_coefficient` were empty because every *adjacent* pair
+has a coefficient. A MiM capacitor bottom plate, or any wide plate or shield
+drawn over devices and their lower-metal wiring, faces thousands of µm² of
+other nets exactly this way.
+
+`--parasitics` now **reports** that geometry. It does not model it: no
+capacitance is estimated for the overlap, coupling to device poly is out of
+scope, and no R or C value changes (`model_revision` stays `4`).
+
+- **Geometry.** For each level pair `(lo, hi)` of the deck's routing stack
+  with `hi - lo >= 2`, the *exposure zone* is the drawn geometry common to
+  levels `lo` and `hi` minus the drawn union of every metal level strictly
+  between them. A net pair's exposed overlap is `lower net's shapes on lo &
+  upper net's shapes on hi` inside that zone, in µm².
+- **Any drawn conductor shields**, whichever net it belongs to — an
+  unlabelled patch, the substrate net, a net left out by `--parasitics-net`
+  — because the shield is read from the layout's own metal layers, not from
+  the nets the pass measured. Only the deck's *metal* levels shield: a via
+  layer between two empty metal levels does not, since the finding is stated
+  in the routing stack's own levels.
+- **Plates are measured nets.** Under `--parasitics-net` only a named net
+  can appear in a finding (an unmeasured net has no region to report), the
+  rule coupling follows.
+- **Same-net overlap is not a finding**, for the reason the adjacent pass
+  skips it. Two *distinct* nets sharing a label are a pair (issue #9516),
+  each named by its own `net_id`.
+- **Cost.** A level pair whose exposure zone is empty costs only the
+  whole-layer booleans that form the zone (one intersection and one
+  subtraction per intervening level) and no per-net work. Where the zone is
+  not empty, each of its merged pieces is attributed to the nets under and
+  over it through KLayout's own shape-tree spatial query, so the work
+  follows the exposed area, not the number of nets or the size of any one
+  net.
+
+Output is additive and present on every `--parasitics` report:
+
+| Field | Meaning |
+|---|---|
+| `parasitics.unmodelled_overlaps[]` | One finding per net pair **and** level pair with an exposed area of at least **10 µm²**: `{"lower": {"net", "net_id", "metal_index", "layer", "datatype"}, "upper": {…}, "area_um2"}`. `lower`/`upper` describe the net on the lower and on the upper level of the pair; `metal_index` is the 0-based `deck.metals` index and `layer`/`datatype` that level's drawing layer. `net` is spelled as `parasitics.nets[].net` and `net_id` is that net's own `parasitics.nets[].net_id`. Sorted by `(lower.net, upper.net, lower.metal_index, upper.metal_index, area_um2, net_id)`. |
+| `parasitics.unmodelled_overlap_by_layer_pair` | The complete account, with nothing below the list's minimum dropped: `{"<lo>/<hi>": {"count": <net pairs with any exposed overlap>, "area_um2": <their total exposed area>}}` for every level pair with any, keyed like the slim report's `coupling_by_layer_pair`. `{}` when there is none. |
+| `warnings[]` | **One entry per run, not one per finding**, when at least one finding's `area_um2` is **at least 100 µm²**. It names how many findings reached the threshold and the largest of them (area, both layers, both nets). Below the threshold the findings are in the two structured fields only. |
+
+**Why the list has a minimum.** Ordinary routing leaves a sub-square-micrometre
+crossover wherever a wire passes over another two levels away — tens of
+thousands of them on a routed block, each a small fraction of a femtofarad.
+The per-pair list is kept to plate- and strap-scale overlaps so it stays
+readable; the per-layer-pair account carries every exposed µm², listed or
+not, so "not carried" is always a statement of the report rather than
+something a caller has to derive from the geometry. The two numbers are code
+constants (`UNMODELLED_OVERLAP_MIN_UM2`, `UNMODELLED_OVERLAP_WARN_UM2` in
+`extract_parasitics_unmodelled_overlap.py`), not flags.
+
 ### Scoping the ground R/C pass to named nets (`--parasitics-net`, issue #1700)
 
 Everything above is a **whole-layout** pass: `--parasitics` measures the
@@ -8561,7 +8622,10 @@ line.
   (issue #728).
 
   *Vertical* (crossover) coupling **is** modelled as of issue #760 — see
-  "Vertical-overlap coupling capacitance" below.
+  "Vertical-overlap coupling capacitance" below — but only on *adjacent*
+  metal levels: overlap on non-adjacent levels with no conductor between
+  them is reported, not modelled (issue #10570, see "Non-adjacent metal
+  overlap").
 - **Device connectivity, as reported in `devices[]`/`nets[]`, is untouched.**
   Those two fields are built from the schematic-equivalent netlist *before*
   parasitics injection and carry their exact documented meaning whether or
@@ -9322,6 +9386,8 @@ treat the key as optional.
   ],
   "metals_without_coefficient": [],
   "overlap_pairs_without_coefficient": [],
+  "unmodelled_overlaps": [],
+  "unmodelled_overlap_by_layer_pair": {},
   "critical_nets": [],
   "distributed_rc": false,
   "mom_rlc_override": null,
@@ -9366,6 +9432,8 @@ treat the key as optional.
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
+| `unmodelled_overlaps` | array\<object\> | Additive field (issue #10570). One finding per net pair and non-adjacent level pair whose conductors overlap with no metal drawn between them, at or above 10 µm² — geometry the coupling pass does not charge. `[]` when there is none. See "Non-adjacent metal overlap" above. |
+| `unmodelled_overlap_by_layer_pair` | object | Additive field (issue #10570). `{"<lo>/<hi>": {"count", "area_um2"}}` for every non-adjacent level pair with any exposed overlap, listed or not. `{}` when there is none. |
 | `critical_nets`        | array\<string\> | The `--critical-net` request, echoed back verbatim (issue #976). `[]` when the flag was never given. Once the list uses a selector (a glob, `--critical-net-all`, a `probe:` name or a `literal:` escape): the resolved concrete names, sorted. |
 | `critical_net_probes`  | object          | Additive field (issue #10207), **present only when a `--critical-net probe:<name>` selector was given**: `{<probe name>: {"net": <that selector's spelling>, "net_id": <the probed net's `nets[].net_id`}}`. See "Selecting a net by probe" above. |
 | `parasitics_nets`      | array\<string\> | The `--parasitics-net` request, echoed back verbatim (issue #1700) — the nets the ground R/C pass was scoped to. `[]` when the flag was never given, i.e. a full-layout pass. Once the list uses a selector: the resolved concrete names, sorted. See "Scoping the ground R/C pass to named nets" above. |
@@ -10895,7 +10963,7 @@ Every field in this report falls into exactly one of four classes:
 
 | Class | Meaning | Examples |
 | ----- | ------- | -------- |
-| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins). |
+| **content** | Reproduces from the same input on any build; safe to compare strictly. This is what "did this extraction reproduce?" actually means. | `device_count`, `net_count`, `device_counts`, `metrics` (issue #1848 — a deterministic re-keying of already-content fields, so it reproduces exactly whenever they do), `devices[].class`/`.params`/`.instance_path` (cell names and array element keys come from the input layout's own instance tree, not from any extractor-assigned counter), `nets[].pin`/`.device_count`, `parasitics.nets[].resistance_ohm`/`.capacitance_ff`/`.by_layer[]` (issue #1701), `parasitics.nets[].resistance_ohm_top_cell`/`.capacitance_ff_top_cell` (issue #1704, `null` unless `--parasitics-top-cell-only` was given), `parasitics.nets[].delay_ps`/`.delay_model`/`.delay_driver`, `parasitics.nets[].terminals[].delay_ps` and `parasitics.set_statistics` (issue #9674 — derived deterministically from the numbers above), `parasitics.r_count`/`.c_count`/`.total_*`, `parasitics.integrity` and `parasitics.nets[].integrity` (issue #2764 — derived deterministically from the same emitted model the rest of the block reports; detail strings naming anonymous nets inherit those spellings' bookkeeping class), `warnings[]`, `netlist_normalized_sha256` (a hash *of* content, numbering normalized), `nets[].structural_id` (issue #5735 — the per-net `$anon<...>` identity derived from that same numbering-normalized content, so it reproduces exactly whenever `netlist_normalized_sha256` does; `null` for named and zero-terminal anonymous nets), `netlist_sha256` (a hash of the written bytes, which embed the bookkeeping `$N` spellings — stable only within one `klayout` build; prefer `netlist_normalized_sha256` for cross-build pins), `parasitics.unmodelled_overlaps[]` and `parasitics.unmodelled_overlap_by_layer_pair` (issue #10570 — pure geometry of the input layout; each `net_id` and anonymous name spelling inside inherits the bookkeeping class below). |
 | **bookkeeping** | Extractor-internal identifiers with no meaning outside the one run that produced them — assigned inside the opaque native `l2n.extract_netlist()` call this repo does not control (see "Anonymous net numbering (`$N`) is NOT a stable cross-platform contract" above). **Explicitly not a contract**: must be normalized (not compared by raw value) before a committed/fresh pair is judged to have reproduced. | `nets[].net_id`, `parasitics.nets[].net_id` (KLayout's `cluster_id` counter — issue #765/#1540); an anonymous net's `$N`/`\$N` name spelling wherever it appears (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`.hub_net`/`.terminals[].leg_net`/`.segments[].net_a`/`.net_b`/`.coupled[].net` — issue #1063/#1162), together with its renamed `nets[].spice_name` and `parasitics.nets[].spice_name` (issue #9314 — a deck spelling, so it carries the same counter) and the matching `safe_spice_names` entries on a `--safe-spice-names` report (issue #9207 — `n_6` carries the same counter `\$6` does, and is canonicalized to the same structural identity); `parasitics.nets[]`'s own list *order* (its extraction-time sort key is `(net, net_id)`, itself derived from the unstable spelling above, so two builds can legitimately produce the identical net set in a different order). |
 | **tool metadata** | Legitimately varies with the build/toolchain, independent of the input's content. | `provenance.klt_version`, `provenance.klayout_version`, `provenance.pdk.version` (`_report_verify.VOLATILE_PROVENANCE_PATHS`, issue #1106). |
 | **run-specific** | Describes the run or the machine, not the layout (issue #5182). Excluded from `--check --rerun` drift. Rather than hand-rolling a comparer that drops it, pipe the report through `klt evidence canonicalize --kind extract` (issue #5541), which emits exactly the `--rerun` view; the full list is in `docs/json-contract.md` "Run-specific fields". | `timing`, `provenance.pdk.ambiguous_sources`, `provenance.pdk.linked_trees`, `provenance.pdk.commit`. |
@@ -11175,6 +11243,12 @@ above, issue #217). The following remain out of scope:
   interconnect R/C is extracted at all. This gap is declared
   machine-readably in the output itself rather than only in this doc — see
   `parasitics.model` (issue #728, "Parasitic model scope").
+- **Coupling across non-adjacent metal levels.** Overlap between a
+  conductor and another net's conductors two or more levels away, with
+  nothing drawn between them, gets no coupling element. Since issue #10570
+  the report names that geometry in `parasitics.unmodelled_overlaps[]` and
+  `parasitics.unmodelled_overlap_by_layer_pair` (see "Non-adjacent metal
+  overlap").
 - **Full distributed, per-segment RC (a PEX-style ladder).** `--parasitics`
   distributes each net's resistance as a coarse star from the net to each
   device terminal (issue #592 — see "Parasitic (RC) extraction" → "The
