@@ -44,23 +44,22 @@ _NOT_WITH_CHECK = (
 )
 
 
-def _misuse(args: argparse.Namespace) -> str | None:
+def _misuse(args: argparse.Namespace) -> tuple[str, list[str]] | None:
     """The usage error for the first argument a ``--check`` invocation
-    cannot honour, or ``None`` when there is none."""
+    cannot honour, with the caller's strings it quotes, or ``None`` when
+    there is none."""
     for label, dest in _NOT_WITH_CHECK:
         value = getattr(args, dest, None)
         if not value:
             continue
-        named = (
-            ""
-            if value is True
-            else f" ({', '.join(value) if isinstance(value, list) else value})"
-        )
+        given = [] if value is True else value
+        given = given if isinstance(given, list) else [str(given)]
+        named = f" ({', '.join(given)})" if given else ""
         return (
             "--check takes its report as its own argument and cannot be "
             f"combined with {label}{named}: it reads what a finished report "
             "already recorded"
-        )
+        ), given
     return None
 
 
@@ -68,7 +67,7 @@ def _render(result: dict) -> None:
     render_check_text(result)
     for check in result["checks"]:
         if check.get("error"):
-            print(f"      error: {escaped(check['error'])}")
+            print(f"      error: {check['field']}: {escaped(check['error'])}")
     for code in result.get("not_checked", ()):
         print(f"  not checked: {escaped(code)}")
 
@@ -78,10 +77,13 @@ def run(args: argparse.Namespace) -> int:
     if report is None:
         return pex_cmd.run(args)
     if (misuse := _misuse(args)) is not None:
-        return emit_error("pex", misuse, args.format, exit_code=EXIT_USAGE_ERROR)
+        message, given = misuse
+        return emit_error(
+            "pex", message, args.format, exit_code=EXIT_USAGE_ERROR, carried=given
+        )
     try:
         result = check_pex_report(report)
     except PexError as exc:
-        return emit_error("pex", str(exc), args.format)
+        return emit_error("pex", str(exc), args.format, carried=[report])
     emit_success(result, args.format, _render)
     return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED

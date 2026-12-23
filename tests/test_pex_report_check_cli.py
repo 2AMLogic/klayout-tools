@@ -5,6 +5,7 @@ output, the arguments it refuses, and a round trip through a real run.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ from helpers.pex_report_check import (
     _write,
 )
 from helpers.pex_report_check import tree as tree
-from klayout_tools.cli import main
+from klayout_tools.cli import main, pex_check_cmd
 
 
 def test_cli_check_needs_no_run_inputs_and_writes_nothing(tree, capsys):
@@ -210,9 +211,48 @@ def test_cli_text_prints_why_a_digest_cannot_be_confirmed(tree, capsys):
     out = capsys.readouterr().out
     assert f"[DRIFTED] {REFERENCE}" in out
     assert (
-        "error: the report records this input with scope 'external' and names no path"
-        in out
+        f"error: {REFERENCE}: the report records this input with scope 'external'"
+        " and names no path" in out
     )
     assert f"[DRIFTED] {REQUEST}" in out
-    assert f"error: the report records no {REQUEST}_sha256 digest" in out
+    assert f"error: {REQUEST}: the report records no {REQUEST}_sha256 digest" in out
     assert f"[OK] {LAYOUT_FIELD}" in out
+
+
+def test_cli_unreadable_input_is_exit_3_with_a_json_payload(tree, capsys):
+    report = _write(tree, _envelope(tree))
+    tree.request.chmod(0)
+    if os.access(tree.request, os.R_OK):
+        pytest.skip("this user can read a mode-000 file")
+    assert main(["pex", "--check", report, "--format", "json"]) == 3
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert _drifted(payload) == [REQUEST]
+    assert "Permission denied" in _row(payload, REQUEST)["error"]
+
+
+def test_cli_text_error_line_escapes_control_characters(capsys):
+    check = {"field": "f", "expected": None, "actual": None, "match": False}
+    check["error"] = "a\n  [OK] forged\x1b[0m"
+    pex_check_cmd._render({"report": "r.json", "status": "drifted", "checks": [check]})
+    out = capsys.readouterr().out
+    assert "      error: f: a\\n  [OK] forged\\x1b[0m\n" in out
+
+
+@pytest.mark.parametrize(
+    "argv, code",
+    [
+        (["--check", "no\nsuch.json"], 1),
+        (["--check", "r.json", "no\nsuch.gds"], 2),
+        (["--check", "r.json", "-o", "no\nsuch.spice"], 2),
+    ],
+)
+def test_cli_text_error_cannot_be_split_by_a_caller_string(
+    tmp_path, monkeypatch, capsys, argv, code
+):
+    monkeypatch.chdir(tmp_path)
+    assert main(["pex", *argv]) == code
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "no\\nsuch" in err

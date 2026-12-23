@@ -2933,6 +2933,9 @@ status: match
   [OK] reference_netlist
   not checked: nested_includes
   not checked: deck
+  not checked: def_pins
+  not checked: extracted_netlist
+  not checked: request_files
 ```
 
 **No engine, PDK or network** -- only hashing over files the report already
@@ -2977,6 +2980,14 @@ a non-match when:
   `{path: null, scope: "external"}`, or recorded as `absent`, keeps its
   digest but names nothing to re-hash: that row is a non-match whose `error`
   says so. Nothing is accepted on a name or a claim;
+- **the file is there but cannot be read** (no read permission, say). The row
+  is `actual: null` and its `error` carries the operating system's message;
+- **`testbenches` cannot be read.** Only an `--extract-only` or
+  `--measure-command` report may have no testbench. In any other mode, a
+  missing or unknown one included, an absent or empty list is a non-matching
+  row with `field: "testbenches"`. In every mode, a value that is not a list
+  is that same row, and an entry that is not an object is
+  `testbenches[i]`;
 - **the report records no digest for an input its mode should carry.** A
   report with no `provenance.input.content_hash`, or a pre-#2875 envelope
   with no `*_sha256`, is `drifted` with `expected: null` on each owed row and
@@ -3009,8 +3020,15 @@ list names what was not compared, as fixed codes:
 | Code | When | Why |
 | --- | --- | --- |
 | `nested_includes` | always | A file reached only through a netlist's own `.include`/`.inc`/`.lib` lines -- a model file the DUT includes, a corner library the body `.lib`s -- is **not recorded** by `klt pex`, and so is not checked: editing one leaves `status: match`. `klt sim` records its whole include closure for exactly this reason; `klt pex` hashes the three files per testbench above and no deeper. |
-| `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). |
+| `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). A `--deck-file` runset is not re-hashed either, even one kept in the working tree. |
+| `def_pins` | always | The `--def-pins` file decides which pins the extracted netlist declares. The report echoes the names derived from it (`extraction.def_pins`) but records neither the file nor its digest, so an edit to it leaves `status: match`. |
+| `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed. Editing, replacing or deleting it leaves `status: match`. |
+| `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. |
 | `measure_command` | `measurement.mode` is `"command"` | The command is echoed in `measurement.command` and never hashed or run. Its *inputs* (the layout and the reference netlist) are checked; the command's own code, and anything it reads beyond those two files, is not. |
+
+The list covers files. The installed `klt`, KLayout and simulator versions
+are not compared either: `match` does not say that the tools installed now
+would reproduce the report's numbers.
 
 `--format text` prints one `  not checked: <code>` line per entry.
 
@@ -3034,7 +3052,7 @@ list names what was not compared, as fixed codes:
     { "field": "testbenches[0].schematic_netlist", "...": "..." },
     { "field": "reference_netlist", "...": "..." }
   ],
-  "not_checked": ["nested_includes", "deck"]
+  "not_checked": ["nested_includes", "deck", "def_pins", "extracted_netlist", "request_files"]
 }
 ```
 
@@ -3046,8 +3064,9 @@ The shared `--check` payload ([`drc.md`](drc.md), [`lvs.md`](lvs.md),
 this verb alone. A non-matching row carries the same
 `expected`/`actual`/`match` triple plus, where they apply, the shared
 `input_not_found` diagnostic (`path`, `resolved`, `hint`) and an `error`
-string for a digest that cannot be confirmed because the report names no
-file or recorded no digest.
+string for a digest that cannot be confirmed: the file cannot be read, or the
+report names no file, records no digest or has no readable `testbenches`.
+`--format text` prints each as `error: <field>: <message>`.
 
 ### Exit codes
 

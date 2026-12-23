@@ -33,6 +33,7 @@ The netlist side is enumerated by :func:`pex_schematic_inputs`, the reader
 row is a non-match when:
 
 - the file hashes differently now (``actual`` is the new digest);
+- the file is there but cannot be read (``error`` carries the ``OSError``);
 - the input cannot be located: the file is gone (``input_not_found`` names
   where it was looked for), or the report redacted its path as ``scope:
   "external"`` or recorded none (``error`` says so). Nothing is accepted on
@@ -42,12 +43,15 @@ row is a non-match when:
   Which inputs are owed is decided by the report itself -- every
   ``testbenches[]`` entry owes all three, and ``reference_netlist`` is owed
   unless the run had none (an ``--extract-only`` run without
-  ``--reference-netlist`` records it ``absent`` with a ``null`` digest).
+  ``--reference-netlist`` records it ``absent`` with a ``null`` digest);
+- ``testbenches`` cannot be read: only a ``--measure-command`` or
+  ``--extract-only`` report may have none, so in any other mode (a missing or
+  unknown one included) an absent or empty list is a row of its own, as is, in
+  every mode, a value that is not a list or an entry that is not an object.
 
 A ``--measure-command`` or ``--extract-only`` report has no ``testbenches[]``
-and is checked on what it does record; ``not_checked`` names what a ``match``
-does not cover -- always the deck and the files a netlist only ``.include``s,
-and, for a ``--measure-command`` run, the command itself.
+and is checked on what it does record. ``not_checked`` names what a ``match``
+does not cover; the codes are listed beside :data:`NESTED_INCLUDES`.
 
 Paths resolve the way every ``--check`` reads them
 (:func:`~klayout_tools._report_verify.resolve_committed_path`): a ``scope:
@@ -84,12 +88,19 @@ REFERENCE_ROLE = "reference_netlist"
 #: the ``{path, scope}`` echo of the file it hashed.
 TESTBENCH_ROLES = ("request", "netlist", "schematic_netlist")
 
+#: ``checks[].field`` of a ``testbenches`` value that cannot be read; one bad
+#: entry of a list is ``testbenches[i]``.
+TESTBENCHES_FIELD = "testbenches"
+
 #: ``measurement.mode`` (issue #2478) of a run measured by a caller's command.
 COMMAND_MODE = "command"
 
 #: ``measurement.mode`` of a run that measured nothing and may therefore
 #: have been given no reference netlist at all.
 EXTRACT_ONLY_MODE = "extract-only"
+
+#: The modes whose run has no testbench, so records an empty ``testbenches``.
+NO_TESTBENCH_MODES = (COMMAND_MODE, EXTRACT_ONLY_MODE)
 
 #: ``not_checked`` codes: what a ``match`` does not cover.
 #:
@@ -98,11 +109,21 @@ EXTRACT_ONLY_MODE = "extract-only"
 #:   recorded, and so is not checked;
 #: - ``deck``: ``provenance.deck``/``runset`` pin the extraction method, a
 #:   property of the installed ``klt`` and PDK rather than a working-tree
-#:   input, and are not re-hashed here;
+#:   input, and are not re-hashed here -- nor is a ``--deck-file`` runset;
+#: - ``def_pins``: the ``--def-pins`` file, which decides the declared pins,
+#:   is not recorded;
+#: - ``extracted_netlist``: the netlist the report names in ``netlist`` is the
+#:   run's output, and is not re-hashed;
+#: - ``request_files``: what a testbench request names besides its
+#:   ``netlist`` (the ``models.lib`` model library, for one) is not recorded;
+#:   listed unless the mode is one that has no testbench;
 #: - ``measure_command``: a ``--measure-command`` run's command is echoed in
 #:   ``measurement.command``, never hashed or run.
 NESTED_INCLUDES = "nested_includes"
 DECK = "deck"
+DEF_PINS = "def_pins"
+EXTRACTED_NETLIST = "extracted_netlist"
+REQUEST_FILES = "request_files"
 MEASURE_COMMAND = "measure_command"
 
 
@@ -134,18 +155,24 @@ def pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, An
     return found
 
 
-def _testbench_roles(envelope: Mapping[str, Any]) -> list[str]:
+def _testbench_roles(envelope: Mapping[str, Any], mode: Any) -> list[str]:
     """``testbenches[i].<role>`` for every entry, whether or not it carries
-    the digest -- the same entries :func:`pex_schematic_inputs` reads."""
+    the digest -- the same entries :func:`pex_schematic_inputs` reads. What
+    cannot be read is named itself (:data:`TESTBENCHES_FIELD`, or
+    ``testbenches[i]``), so a damaged list never silently owes nothing."""
     testbenches = envelope.get("testbenches")
+    if testbenches is None or testbenches == []:
+        return [] if mode in NO_TESTBENCH_MODES else [TESTBENCHES_FIELD]
     if not isinstance(testbenches, list):
-        return []
-    return [
-        f"testbenches[{index}].{role}"
-        for index, entry in enumerate(testbenches)
-        if isinstance(entry, Mapping)
-        for role in TESTBENCH_ROLES
-    ]
+        return [TESTBENCHES_FIELD]
+    roles: list[str] = []
+    for index, entry in enumerate(testbenches):
+        name = f"testbenches[{index}]"
+        if isinstance(entry, Mapping):
+            roles.extend(f"{name}.{role}" for role in TESTBENCH_ROLES)
+        else:
+            roles.append(name)
+    return roles
 
 
 def _records_no_reference(envelope: Mapping[str, Any]) -> bool:
@@ -159,7 +186,7 @@ def _records_no_reference(envelope: Mapping[str, Any]) -> bool:
 def _owed_roles(envelope: Mapping[str, Any], mode: Any) -> list[str]:
     """Every role this report should carry a digest for: all three per
     testbench, and the reference unless an ``--extract-only`` run had none."""
-    roles = _testbench_roles(envelope)
+    roles = _testbench_roles(envelope, mode)
     if _records_no_reference(envelope) and mode == EXTRACT_ONLY_MODE:
         return roles
     return [*roles, REFERENCE_ROLE]
@@ -180,22 +207,34 @@ def _input_row(
 ) -> dict[str, Any]:
     """One recorded identity: the file re-hashed where the report's own echo
     places it, with the shared not-found diagnostic, and an ``error`` when
-    the echo names nothing to look for (a redacted or absent path)."""
-    check = input_hash_check(
-        role, recorded, echoed, report_path, hasher=content_hash, override_hint=None
-    )
+    the file cannot be read or the echo names nothing to look for (a
+    redacted or absent path)."""
+    try:
+        check = input_hash_check(
+            role, recorded, echoed, report_path, hasher=content_hash, override_hint=None
+        )
+    except OSError as exc:
+        check = hash_check(role, recorded, None)
+        check["error"] = f"could not read this input: {exc}"
+        return check
     if check["actual"] is None and "input_not_found" not in check:
         check["error"] = _unlocated(echoed)
     return check
 
 
 def _missing_row(role: str) -> dict[str, Any]:
-    """An owed identity the report carries no digest for."""
+    """An owed identity the report carries no digest for, or a
+    ``testbenches`` list or entry that cannot be read."""
     check = hash_check(role, None, None)
-    check["error"] = (
-        f"the report records no {role}_sha256 digest, so this input cannot "
-        "be verified; regenerate the report"
+    unreadable = role.startswith(TESTBENCHES_FIELD) and not role.endswith(
+        TESTBENCH_ROLES
     )
+    problem = (
+        f"the report's {role} is absent, empty or malformed"
+        if unreadable
+        else f"the report records no {role}_sha256 digest"
+    )
+    check["error"] = f"{problem}, so it cannot be verified; regenerate the report"
     return check
 
 
@@ -233,7 +272,9 @@ def check_pex_report(report_path: str) -> dict[str, Any]:
         else:
             checks.append(_missing_row(role))
     result = build_check_result(report_path=report_path, checks=checks)
-    not_checked = [NESTED_INCLUDES, DECK]
+    not_checked = [NESTED_INCLUDES, DECK, DEF_PINS, EXTRACTED_NETLIST]
+    if mode not in NO_TESTBENCH_MODES:
+        not_checked.append(REQUEST_FILES)
     if mode == COMMAND_MODE:
         not_checked.append(MEASURE_COMMAND)
     result["not_checked"] = not_checked

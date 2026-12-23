@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,20 @@ from helpers.pex_report_check import tree as tree
 from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_report_check import check_pex_report, pex_schematic_inputs
 
+#: ``not_checked`` codes every report carries, whatever its mode.
+ALWAYS_UNCHECKED = ["nested_includes", "deck", "def_pins", "extracted_netlist"]
+
+#: Stands for "the report has no ``testbenches`` key".
+NO_KEY = object()
+
+
+def _with_testbenches(data: dict, value) -> dict:
+    if value is NO_KEY:
+        del data["testbenches"]
+    else:
+        data["testbenches"] = value
+    return data
+
 
 def test_intact_report_matches_and_lists_every_recorded_identity(tree):
     result = check_pex_report(_write(tree, _envelope(tree)))
@@ -46,7 +61,7 @@ def test_intact_report_matches_and_lists_every_recorded_identity(tree):
         assert check["actual"] == check["expected"]
         assert check["expected"].startswith("sha256:")
         assert "error" not in check and "input_not_found" not in check
-    assert result["not_checked"] == ["nested_includes", "deck"]
+    assert result["not_checked"] == [*ALWAYS_UNCHECKED, "request_files"]
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -226,7 +241,7 @@ def test_measure_command_report_is_checked_and_names_the_command_unchecked(tree)
         LAYOUT_FIELD,
         REFERENCE,
     ]
-    assert result["not_checked"] == ["nested_includes", "deck", "measure_command"]
+    assert result["not_checked"] == [*ALWAYS_UNCHECKED, "measure_command"]
 
 
 def test_measure_command_report_edited_reference_is_drifted(tree):
@@ -328,3 +343,62 @@ def test_report_with_no_testbenches_key_is_checked_on_what_it_names(tree):
     assert pex_schematic_inputs(data) == [
         (REFERENCE, data["reference_netlist"], data["reference_netlist_sha256"])
     ]
+
+
+@pytest.mark.parametrize("mode", ["testbench", "unknown-mode", None, NO_KEY])
+@pytest.mark.parametrize(
+    "value, field",
+    [
+        ([], "testbenches"),
+        (NO_KEY, "testbenches"),
+        (None, "testbenches"),
+        ({}, "testbenches"),
+        ("", "testbenches"),
+        ([None], "testbenches[0]"),
+    ],
+)
+def test_testbenches_that_cannot_be_read_are_not_a_match(tree, mode, value, field):
+    """Only ``command`` and ``extract-only`` reports may have no testbench:
+    anywhere else a lost or damaged list means the request and the simulation
+    body were never compared."""
+    data = _with_testbenches(_envelope(tree), value)
+    if mode is NO_KEY:
+        del data["measurement"]
+    else:
+        data["measurement"]["mode"] = mode
+    result = check_pex_report(_write(tree, data))
+    assert result["status"] == "drifted"
+    assert _drifted(result) == [field]
+    row = _row(result, field)
+    assert (row["expected"], row["actual"]) == (None, None)
+    assert f"{field} is absent, empty or malformed" in row["error"]
+
+
+@pytest.mark.parametrize("envelope", [_command_envelope, _extract_only_envelope])
+@pytest.mark.parametrize(
+    "value, field",
+    [({}, "testbenches"), ("", "testbenches"), ([None], "testbenches[0]")],
+)
+def test_malformed_testbenches_are_not_a_match_in_any_mode(
+    tree, envelope, value, field
+):
+    result = check_pex_report(_write(tree, _with_testbenches(envelope(tree), value)))
+    assert _drifted(result) == [field]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_unreadable_input_is_a_drifted_row_with_an_error(tree, role):
+    report = _write(tree, _envelope(tree))
+    path = getattr(tree, FILES[role])
+    recorded = _sha(path)
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        pytest.skip("this user can read a mode-000 file")
+    result = check_pex_report(report)
+    assert result["status"] == "drifted"
+    assert _drifted(result) == DRIFTED[role]
+    for field in DRIFTED[role]:
+        row = _row(result, field)
+        assert (row["expected"], row["actual"]) == (recorded, None)
+        assert row["error"].startswith("could not read this input: ")
+        assert "Permission denied" in row["error"]
