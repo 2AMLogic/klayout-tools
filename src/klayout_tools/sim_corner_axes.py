@@ -16,6 +16,9 @@ from . import sim_supply_waveform
 from ._jsonnum import is_finite_number, is_int, is_number
 from .sim_corner_point import (
     CornerPoint,
+    _normalize_numeric_row,
+    _temperature_param_name,
+    _validate_param_name,
     _validate_param_scalar,
 )
 from .sim_errors import SimError
@@ -282,8 +285,22 @@ def _validate_exclude_numeric_axis(
             _validate_param_scalar(value, f"exclude[].{key}.{name}")
 
 
-_CORNER_UNIT_KEYS = ("process", "temperature_c", "supply_v")
+_CORNER_UNIT_KEYS = ("process", "temperature_c", "supply_v", "params")
 _CORNER_UNIT_CROSSED_KEYS = ("process", "supply_v", "temperature_c", "variants")
+
+
+def declares_params(corners_spec: dict[str, Any]) -> bool:
+    """Whether a raw ``corners`` object sets a design parameter: a nonempty
+    ``corners.params`` axis or a nonempty ``params`` map on any
+    ``corners.units`` record (issue #10667). Read by the checks that inspect
+    the request rather than its expanded points, so it tolerates a malformed
+    ``units`` value."""
+    if corners_spec.get("params"):
+        return True
+    units = corners_spec.get("units")
+    return isinstance(units, list) and any(
+        isinstance(unit, dict) and bool(unit.get("params")) for unit in units
+    )
 
 
 def _expand_corner_units(
@@ -291,8 +308,9 @@ def _expand_corner_units(
 ) -> list[CornerPoint]:
     """Expand ``corners.units`` -- an explicit, non-crossed point list.
 
-    Each record is ``{process?, temperature_c?, supply_v?: {key: number}}``
-    and becomes exactly one :class:`CornerPoint`, in record order. Omitted
+    Each record is ``{process?, temperature_c?, supply_v?: {key: number},
+    params?: {name: number}}`` (``params``: issue #10667) and becomes
+    exactly one :class:`CornerPoint`, in record order. Omitted
     axes collapse to the same defaults as the crossed form (``process=None``,
     ``supply_v={}``, ``temperature_c=27``) and ``process`` accepts the same
     string-or-bundle forms (:func:`_parse_process_entry`), so a unit that
@@ -300,7 +318,9 @@ def _expand_corner_units(
     ``corner_id`` and checkpoint/``--resume`` reuse works across both forms.
 
     Mutually exclusive with the crossed axes and with ``exclude`` (a unit
-    list is already the exact set wanted). Duplicates are judged on
+    list is already the exact set wanted). A nonempty ``corners.params`` and
+    a ``corners.temperature_param`` are refused too: neither reaches a unit,
+    so every point would run the netlist default. Duplicates are judged on
     ``corner_id``, so two records that differ only below its 3-decimal supply
     formatting are refused rather than silently merged.
     """
@@ -310,6 +330,13 @@ def _expand_corner_units(
                 f"corners.units cannot be combined with corners.{key}: units "
                 "are executed as given, not crossed"
             )
+    if corners_spec.get("params"):
+        raise SimError(
+            "corners.units cannot be combined with corners.params: units are "
+            "executed as given, not crossed; put each point's values in that "
+            "unit's `params` instead"
+        )
+    _temperature_param_name(corners_spec)  # refuses any name beside units
     if exclude_spec:
         raise SimError(
             "corners.units cannot be combined with exclude: list only the units to run"
@@ -357,12 +384,20 @@ def _parse_corner_unit(record: Any, where: str) -> CornerPoint:
     temperature_c = record.get("temperature_c", 27)
     if not is_number(temperature_c):
         raise SimError(f"{where}.temperature_c must be a number")
+    supply_v = _parse_unit_supply_v(record.get("supply_v") or {}, where)
+    params = _normalize_numeric_row(
+        record.get("params", {}),
+        f"{where}.params",
+        validate_name=_validate_param_name,
+        supply_v=supply_v,
+    )
     return CornerPoint(
         process,
-        _parse_unit_supply_v(record.get("supply_v") or {}, where),
+        supply_v,
         temperature_c,
         process_sections=sections,
         process_section_libs=section_libs,
+        params=params,
     )
 
 
