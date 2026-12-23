@@ -3169,10 +3169,11 @@ location:
 The path narrows the search. It does not say which shape on it is the
 mistake, and a layout with several bridges still gets one path.
 
-Shapes are listed as the connectivity graph holds them. A role carrying a
-`devices[]` cut is registered merged ("Device bodies are not wires" above),
-and a stream may draw a whole wire as one polygon, so on such a role the
-path is made of merged polygons and is coarser than the drawn shapes. When
+Shapes are listed as the connectivity graph holds them, which is not always
+one entry per drawn shape. KLayout splits larger non-rectangular polygons, so
+an L-shaped wire can appear as two entries. A role carrying a `devices[]` cut
+is registered merged ("Device bodies are not wires" above), so on that role
+the path is made of merged polygons and is coarser than the drawn shapes. When
 no conductor path between the labels can be walked, `path`,
 `path_shape_count` and `path_bbox` are `null` and the island and the labels
 still locate the short. Two runs on the same input report the same location.

@@ -244,12 +244,12 @@ def _raw(region: Any) -> Any:
 
 def _neighbours(layer_index: _Roles, vias: list) -> dict[str, list[str]]:
     """Role -> the roles its shapes conduct to: itself (overlap or touch on
-    one role) and every ``vias[]`` role naming it in ``between``. Symmetric,
-    which the search relies on."""
+    one role, a ``vias[]`` role included) and every ``vias[]`` role naming it
+    in ``between``. Symmetric, which the search relies on."""
     neighbours: dict[str, list[str]] = {role: [role] for role in layer_index}
     for via in vias:
         below, above = via["between"]
-        neighbours[via["name"]] = [below, above]
+        neighbours[via["name"]] = [via["name"], below, above]
         neighbours[below].append(via["name"])
         neighbours[above].append(via["name"])
     return neighbours
@@ -342,8 +342,9 @@ def _shortest_path(cluster: _Cluster, start: _Regions, goal: _Regions) -> _Path 
     backward = _walk(theirs.levels, cluster, meeting)
     if forward is None or backward is None:
         return None
-    # Each walk runs meeting -> root; the path runs root -> meeting -> root.
-    return [(role, polygon) for _, role, polygon in forward[::-1] + backward[:0:-1]]
+    # Each walk runs meeting -> root. The path runs start root -> meeting ->
+    # goal root: ``forward`` reversed, then ``backward`` as walked.
+    return [(role, polygon) for _, role, polygon in forward[::-1] + backward[1:]]
 
 
 def _grow(frontier: _Regions, cluster: _Cluster) -> _Regions:

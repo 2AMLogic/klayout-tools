@@ -245,7 +245,7 @@ def test_caps_are_disclosed_with_the_full_counts(tmp_path, monkeypatch):
     monkeypatch.setattr(erc_short_location, "PATH_CAP", 2)
     canvas = _Canvas()
     _straps(canvas)
-    for x in (5, 9):
+    for x in (9, 5):
         canvas.label(MET1_LABEL, "VDD", x, 1)
     canvas.label(MET1_LABEL, "VSS", 75, 1)
     finding = _short(_run(tmp_path, canvas))
@@ -346,3 +346,105 @@ def test_text_output_prints_the_location(tmp_path, capsys):
     assert "2 on the island" in out
     assert "path: 3 shapes over (0,0)-(100000,2500)" in out
     assert "met1 (70000,1000)-(70300,1500)" in out
+
+
+def _box(i):
+    return _shape("met1", i, 0, i + 1, 0.2)
+
+
+@ENGINES
+def test_the_path_is_in_order_when_both_ends_grow(tmp_path, monkeypatch, ratio):
+    """Stubs on the first box make the VDD frontier the larger one, so the
+    search walks most of the way from the VSS side: the shapes still run
+    from VDD to VSS, and the end label is the one on the last shape, not the
+    second VSS label further off."""
+    monkeypatch.setattr(erc_short_location, "_INDEXED_COST_RATIO", ratio)
+    canvas = _Canvas()
+    for i in range(8):
+        canvas.rect(MET1, i, 0, i + 1, 0.2)
+    for i in range(4):
+        canvas.rect(MET1, 0.2 * i, 0.2, 0.2 * i + 0.1, 0.4)
+    canvas.rect(MET1, 7.5, 0.2, 7.7, 5.2)
+    canvas.rect(MET1, -3, 5, 7.5, 5.2)
+    canvas.label(MET1_LABEL, "VDD", 0.1, 0.1)
+    canvas.label(MET1_LABEL, "VSS", 7.9, 0.1)
+    canvas.label(MET1_LABEL, "VSS", -2.9, 5.1)
+    finding = _short(_run(tmp_path, canvas))
+
+    assert finding["path"] == [_box(i) for i in range(8)]
+    assert finding["path_shape_count"] == 8
+    assert [(e["net"], e["x"]) for e in finding["labels"]] == [
+        ("VDD", 100),
+        ("VSS", 7900),
+        ("VSS", -2900),
+    ]
+
+
+@ENGINES
+def test_abutting_via_shapes_conduct_to_each_other(tmp_path, monkeypatch, ratio):
+    """``klt erc`` connects touching shapes of one ``vias[]`` role, so a short
+    through two abutting vias -- one on each metal -- has a path."""
+    monkeypatch.setattr(erc_short_location, "_INDEXED_COST_RATIO", ratio)
+    canvas = _Canvas()
+    canvas.rect(MET1, 0, 0, 10, 1)
+    canvas.rect(VIA1, 9.9, 0.2, 10.2, 0.5)
+    canvas.rect(VIA1, 10.2, 0.2, 10.5, 0.5)
+    canvas.rect(MET2, 10.4, 0, 20, 1)
+    canvas.label(MET1_LABEL, "VDD", 1, 0.5)
+    canvas.label(MET2_LABEL, "VSS", 19, 0.5)
+    finding = _short(_run(tmp_path, canvas))
+
+    assert finding["path"] == [
+        _shape("met1", 0, 0, 10, 1),
+        _shape("via1", 9.9, 0.2, 10.2, 0.5),
+        _shape("via1", 10.2, 0.2, 10.5, 0.5),
+        _shape("met2", 10.4, 0, 20, 1),
+    ]
+
+
+@ENGINES
+def test_a_box_touch_without_contact_is_not_a_step(tmp_path, monkeypatch, ratio):
+    """A triangle's box covers a rail its drawn edges never reach: the path
+    goes the long way round, not across the box."""
+    monkeypatch.setattr(erc_short_location, "_INDEXED_COST_RATIO", ratio)
+    canvas = _Canvas()
+    canvas.top.shapes(canvas.layout.layer(*MET1)).insert(
+        kdb.Polygon(
+            [
+                kdb.Point(0, 0),
+                kdb.Point(0, _um(10)),
+                kdb.Point(_um(10), 0),
+            ]
+        )
+    )
+    canvas.rect(MET1, 9, 9, 11, 11)
+    canvas.rect(MET1, -2, 9, 0, 11)
+    canvas.rect(MET1, -2, 11, 11, 13)
+    canvas.rect(MET1, -2, 0, 0, 9)
+    canvas.label(MET1_LABEL, "VDD", 1, 1)
+    canvas.label(MET1_LABEL, "VSS", 10, 10)
+    finding = _short(_run(tmp_path, canvas))
+
+    assert _shape("met1", -2, 11, 11, 13) in finding["path"]
+    assert finding["path_shape_count"] == 4
+
+
+def test_each_shorted_island_is_located_on_itself(tmp_path):
+    canvas = _Canvas()
+    _straps(canvas)
+    canvas.rect(MET1, 0, 20, 10, 21)
+    canvas.label(MET1_LABEL, "VBB", 1, 20.5)
+    canvas.label(MET1_LABEL, "VCC", 9, 20.5)
+    nets = SUPPLIES + [
+        {"name": "VBB", "kind": "supply"},
+        {"name": "VCC", "kind": "supply"},
+    ]
+    findings = {
+        f["net"]: f
+        for f in _run(tmp_path, canvas, nets=nets)["erc_findings"]
+        if f["rule"] == "erc.supply_short"
+    }
+
+    assert findings["VDD"]["path_shape_count"] == 3
+    assert findings["VBB"]["path"] == [_shape("met1", 0, 20, 10, 21)]
+    assert findings["VBB"]["bbox"]["bottom"] == _um(20)
