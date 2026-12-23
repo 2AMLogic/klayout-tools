@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import errno
 import os
+import select
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,12 +28,12 @@ def silence(stream: TextIO) -> None:
     """Point a stream whose reader has gone at the null device, as the Python
     docs advise for ``SIGPIPE``, so its buffered remainder flushes harmlessly.
 
-    A stream without a descriptor (a test's capture, an in-memory sink) is
-    left alone: it has no reader to lose."""
+    A stream without a descriptor (a test's capture, an in-memory sink, a
+    stand-in with no ``fileno``) is left alone: it has no reader to lose."""
     try:
         fd = stream.fileno()
         devnull = os.open(os.devnull, os.O_WRONLY)
-    except (OSError, ValueError):
+    except (AttributeError, OSError, ValueError):
         return
     try:
         os.dup2(devnull, fd)
@@ -41,6 +42,25 @@ def silence(stream: TextIO) -> None:
         pass
     finally:
         os.close(devnull)
+
+
+def print_best_effort(message: str, stream: TextIO | None = None) -> None:
+    """Write a line that must never fail the run to ``stream`` (stderr when
+    omitted), flushed.
+
+    For progress a run can do without: whatever the write raises -- a closed
+    stream object, a full disk -- is dropped. A reader that has gone is
+    dropped the same way, and the stream is silenced as well: catching the
+    error alone leaves the line buffered for the shutdown flush to fail on."""
+    if stream is None:
+        stream = sys.stderr
+    try:
+        print(message, file=stream, flush=True)
+    except OSError as exc:
+        if exc.errno == errno.EPIPE:
+            silence(stream)
+    except ValueError:
+        pass
 
 
 @contextmanager
@@ -92,3 +112,19 @@ def ensure_stderr() -> None:
     if sys.stderr is None:
         # The error handler is the one CPython gives the stderr it creates.
         sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")
+
+
+def accepts_line(stream: TextIO) -> bool:
+    """Whether ``stream`` takes a short line now, without waiting for whoever
+    reads it.
+
+    ``False`` for a pipe that is open but full because nobody is reading it: a
+    write there blocks until somebody does, possibly for good (issue #10747).
+    A pipe reported writable has room for at least ``PIPE_BUF`` bytes. One
+    whose reader has gone is writable too, since the write fails at once
+    instead of waiting. So is a stream that cannot be asked: one without a
+    descriptor, or any on Windows, where ``select`` takes only sockets."""
+    try:
+        return bool(select.select([], [stream.fileno()], [], 0)[1])
+    except (AttributeError, OSError, ValueError):
+        return True
