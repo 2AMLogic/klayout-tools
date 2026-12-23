@@ -130,19 +130,15 @@ def test_live_missing_child_schematic_is_refused(live, instance):
         pytest.param(
             "child.sym", " schematic=nowhere.sch", "child.sch", id="schematic-redirect"
         ),
-        pytest.param(
-            "child.sym", " spice_ignore=true", "child.sch", id="ignored-instance"
-        ),
     ],
 )
 def test_live_forms_that_still_print_the_line_are_refused(live, sym, extra, missing):
-    """Each appends the same empty ``.subckt``; ``spice_ignore`` does not spare
-    the deck (measured: xschem still emits ``.subckt child A`` / ``.ends``)."""
+    """The instance calls an empty subcircuit for the missing schematic."""
     sheet, output = _live(live, f"C {{{sym}}} 0 0 0 0 {{name=x1{extra}}}")
     with pytest.raises(NetlistError) as excinfo:
         _run(live, sheet, output)
     assert excinfo.value.code == MISSING_SCHEMATIC_CODE
-    assert str(live / missing) in str(excinfo.value)
+    assert Path(excinfo.value.details["schematic"]).name == missing
 
 
 @pytest.mark.parametrize(

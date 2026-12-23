@@ -363,11 +363,9 @@ def run_netlist(
             _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
             return result
 
-        check_no_missing_schematic(stdout, stderr)
-        check_symbol_content(
-            schematic, fresh_data, rcfile=rcfile, symbol_path=resolved_symbol_path
-        )
         warnings = check_content(fresh_data)
+        check_symbol_content(work_dir)
+        check_no_missing_schematic(stdout, stderr, work_dir, [top, *siblings])
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 
