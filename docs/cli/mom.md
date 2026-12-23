@@ -106,7 +106,9 @@ FEM/DG solver once that integration lands.
 narrower, Rust-internal contract (axis-aligned box lists in micrometers —
 plus, per conductor, the exact outlines of its non-box shapes
 ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)) — and a
-background permittivity, in; a capacitance matrix, out) — the Python layer
+background permittivity and, optionally, the `dielectric_stack` of
+"Dielectric and substrate layers" below, in; a capacitance matrix, out) —
+the Python layer
 above is what turns real GDS geometry into that request and wraps the
 response into `klt`'s shared envelope (`docs/json-contract.md`). Consumers of
 `klt mom` should use the CLI/`run_mom()` contract documented below, not call
@@ -246,6 +248,9 @@ The spec file is a JSON object:
     If several `stackup` entries share a `conductor` name, they must agree
     on this value everywhere it is set (a `conductor`'s conductivity cannot
     differ by layer).
+  - An entry that names **no** `conductor` is not a conductor mapping at all
+    but a dielectric layer of the substrate stack — see "Dielectric and
+    substrate layers" below.
 
 Every shape on a `stackup` entry's GDS layer, within the selected top cell,
 contributes its **axis-aligned bounding box** to the capacitance solve — not
@@ -277,7 +282,8 @@ filename and the complete field path (for example
 `spec 'spec.json': unknown field 'ports[0].position'`), exits `1`, prints
 no success report on stdout, and does so before the layout is read or any
 analysis/solver runs. This applies to the top level and to every nested object
-(`stackup[]` entries, `stackup_from_pdk`, `ports[]`). A supplied
+(`stackup[]` entries, `stackup_from_pdk`, `ports[]`); a `stackup[]` conductor entry and a
+dielectric entry each have their own key set. A supplied
 `stackup_from_pdk` is checked even when an explicit `stackup` makes it unused.
 A key that is valid in a *different* section is still unknown in the section it
 appears in.
@@ -381,14 +387,95 @@ object in the output (present only when it was actually used — an explicit
 against a different PDK release could resolve differently — see the JSON
 schema below.
 
-**The substrate is not part of this path yet.** `klt pdk stackup` reports the
+**The substrate is not part of this path.** `klt pdk stackup` reports the
 wafer — the legacy homogeneous `substrate` block and, since issue #10062, the
 additive bottom-to-top `substrate_layers` array, which is how IHP's 3.75 µm,
-20 Ω·cm epitaxial layer on its 750 µm, 50 Ω·cm bulk is stated — but `klt mom`'s
-MVP solves conductors in one homogeneous dielectric and reads neither key. The
-layered lossy-substrate solver that will consume `substrate_layers` is tracked
-in #10058; until it lands, `stackup_from_pdk` is the conductor mapping and
-`background_permittivity` derivation only.
+20 Ω·cm epitaxial layer on its 750 µm, 50 Ω·cm bulk is stated — but
+`stackup_from_pdk` reads neither key: it is the conductor mapping and
+`background_permittivity` derivation only. A substrate stack is stated
+explicitly, with dielectric entries in the same `stackup` array (next
+section); deriving them from `substrate_layers` is a follow-up.
+
+### Dielectric and substrate layers
+
+Issue
+[#10058](https://github.com/2AMLogic/klayout-tools/issues/10058) (phase 1 of
+the layered-substrate epic
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)) lets the
+same `stackup` array describe the stratified medium the conductors sit in —
+an oxide over one or more finite-resistivity silicon layers, with an optional
+ground plane — rather than introducing a second format. A `stackup` entry
+that names no `conductor` is a **dielectric layer**:
+
+```json
+{
+  "background_permittivity": 1.0,
+  "stackup": [
+    { "z0_um": -753.75, "z1_um": -3.75, "permittivity": 11.9, "resistivity_ohm_cm": 50.0, "ground_plane": true },
+    { "z0_um": -3.75, "z1_um": 0.0, "permittivity": 11.9, "resistivity_ohm_cm": 20.0 },
+    { "z0_um": 0.0, "z1_um": 2.0, "permittivity": 3.9 },
+    { "layer": "1/0", "conductor": "top", "z0_um": 2.0, "z1_um": 2.0 }
+  ]
+}
+```
+
+- `z0_um`/`z1_um` (numbers, required) — the layer's z-extent in micrometres,
+  on the same z axis as the conductor entries (z up, the wafer surface
+  conventionally at 0). `z1_um > z0_um`.
+- `permittivity` (number, required) — relative permittivity, finite and
+  positive. Values between 0 and 1 are accepted by the quasi-static model.
+- `conductivity_S_per_m` (number) **or** `resistivity_ohm_cm` (number) — the
+  layer's conductivity in siemens per meter, or its resistivity in ohm
+  centimetres (`sigma = 100 / rho`: 50 Ω·cm is 2 S/m). State at most one;
+  neither means a lossless layer. This is the medium's conductivity and has
+  nothing to do with a conductor's `conductivity_S_per_m` — the two live on
+  different kinds of entry and neither key is accepted on the other.
+- `ground_plane` (boolean, default `false`) — a perfect-conductor plane at
+  the layer's bottom face (`z0_um`). Only the bottom-most layer may carry
+  it; no conductor may lie at or below that plane. Phase 1 also permits
+  conductors within layers, across interfaces and above the stack; phase 2
+  owns the rules for their placement in the layered solve.
+
+**Boundary conventions.** Layers may be listed in any order; they are sorted
+by `z0_um` and must then tile a contiguous slab — each layer's `z1_um` is the
+next layer's `z0_um` (to 1e-9 µm), so layers neither overlap nor leave a gap.
+The half-space **above** the top layer is the `background_permittivity`
+medium (air, or a passivation you choose to treat as one value). Below the
+bottom layer there is nothing to describe: with `ground_plane: true` the
+perfect conductor ends the medium, and without it the bottom layer's material
+continues downward indefinitely (a thick wafer is effectively semi-infinite
+at on-chip scales, so its `z0_um` is only the contiguity anchor).
+
+**Relationship to `background_permittivity`.** It plays two roles. It is the
+permittivity of the open half-space above the stack, and — in this release —
+it is still the **only** permittivity the reported capacitance uses: every
+number in the report is the homogeneous solve. A spec with dielectric layers
+therefore runs, passes the stack to the native solver as `dielectric_stack`
+(validated there again), echoes it back under that name, and records one
+`warnings` entry saying the stack was not used. Which outputs use which
+model in phase 1:
+
+| Quantity | Model in this release |
+| --- | --- |
+| `capacitance_matrix_ff` | homogeneous `background_permittivity` |
+| `inductance_matrix_nh`, `resistance_ohm` (PEEC) | conductor-only, unaffected by any dielectric |
+| `full_wave_sweep`, `s_parameters` | free-space retarded kernel plus the homogeneous capacitance above |
+| `dielectric_stack` | echo of the request; not solved |
+
+The layered quasi-static Green's function itself is implemented and
+validated ([`docs/design/mom-validation.md`](../design/mom-validation.md#layered-media-greens-function)),
+native to `klt_mom_native`; the substrate-aware capacitance and shunt
+admittance that will consume it is #10059, eddy-current loss and inductance
+#10060, and the combined two-port result #10061.
+
+**Rejected, with the spec path and the entry named:** a dielectric entry
+missing `z0_um`, `z1_um` or `permittivity`; a non-positive permittivity or
+resistivity; a negative conductivity; both a conductivity and a resistivity;
+`z1_um <= z0_um`; a non-boolean `ground_plane`; a ground plane on any layer
+but the bottom one; layers that overlap or leave a gap; a conductor at or
+below the ground plane; and any key outside this list on a dielectric entry
+(`layer`, `conductor` and the conductor-only spelling `conductivity_S_per_m`
+included) or a dielectric key on a conductor entry.
 
 ## JSON schema (the contract)
 
@@ -432,6 +519,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `full_wave_sweep`         | array\<object\>   | **Only present when `frequencies_hz` is non-empty.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below. |
 | `ports`                   | array\<object\>   | **Only present when the spec sets a two-entry `ports` array.** Echoes the resolved port config (`position_um`/`reference_impedance_ohm`, defaults applied) — see "Port definition and de-embedding" below. |
 | `stackup_from_pdk`        | object            | **Only present when the spec's `stackup_from_pdk` object actually drove the resolved stackup** (an explicit `stackup[]` wins and this stays absent). `{"pdk", "root", "corner", "conductors"}` — the resolved PDK variant, absolute install root, resolved corner, and the expanded per-conductor entries used, for reproducibility (#1617). See "Deriving a `stackup` from an installed PDK" above. |
+| `dielectric_stack` | object | **Only present when the spec's `stackup` has dielectric entries.** `{"layers": [...]}` — exactly the stack the native request carried, bottom to top: per layer `z0_um`, `z1_um`, `permittivity`, `conductivity_s_per_m` (S/m; a `resistivity_ohm_cm` converted with `100 / rho`) and `ground_plane`. An echo for provenance (#10058): the reported capacitance is still the homogeneous solve, and `warnings` says so. See "Dielectric and substrate layers" above. |
 
 ### Reading the matrix
 
@@ -1261,10 +1349,19 @@ oracles), for the exact geometry and measured accuracy.
   anything else is refused for that path, never approximated. General
   polygon discretisation for capacitance is a natural follow-up once
   needed.
-- **Single homogeneous dielectric.** `background_permittivity` is one value
-  for the whole solve; there is no per-layer dielectric stack (e.g. a real
-  oxide/nitride stack with different permittivities per layer). Multi-layer
-  dielectric support is a follow-up.
+- **Every reported number assumes a single homogeneous dielectric.**
+  `background_permittivity` is one value for the whole solve; a spec may
+  describe a layered substrate (see "Dielectric and substrate layers" above),
+  and the layered quasi-static Green's function behind it is implemented and
+  validated, but phase 1 of
+  [#10058](https://github.com/2AMLogic/klayout-tools/issues/10058) stops
+  there: `capacitance_matrix_ff` does not yet see the stack (a `warnings`
+  entry says so), and the PEEC/full-wave paths never did. What the layered
+  kernel covers once it is wired in: planar layers of real permittivity and
+  finite conductivity under the `e^{jωt}` phasor convention, an optional
+  ground plane, quasi-static (no retardation, no eddy currents — #10060).
+  Substrate-aware capacitance and shunt admittance is #10059; the combined
+  two-port result with a Q peak and a self-resonance is #10061.
 - **Constant-panel collocation BEM fill with a near-field/far-field split.**
   Off-diagonal potential-coefficient entries integrate the source panel
   properly (4-point-per-axis Gauss–Legendre quadrature of the potential at
@@ -1379,7 +1476,7 @@ analogous cap on the full-wave solve's axial mesh.
 | Exit code | Meaning                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------ |
 | `0`       | Success — the capacitance matrix (and, if requested, the PEEC inductance/resistance, the full-wave sweep, and/or de-embedded S-parameters) was computed and returned. |
-| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, or `ports` set on other than exactly two conductors); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
+| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, an invalid or ambiguous dielectric layer (see "Dielectric and substrate layers" above), the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, or `ports` set on other than exactly two conductors); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                        |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
