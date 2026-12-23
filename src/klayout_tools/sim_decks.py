@@ -73,6 +73,7 @@ namespace, the same way ``tests/test_sim.py`` patches ``sim.RemoteLauncher``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -90,6 +91,7 @@ from . import (
     sim_batch,
     sim_deck_expand,
     sim_decks_launch,
+    sim_decks_record,
     sim_decks_staging,
     sim_decks_unit_ids,
     sim_memory_cap,
@@ -99,6 +101,12 @@ from . import (
 from ._jsonnum import is_int, is_number
 from .remote_launcher import RemoteLauncher
 from .sim_decks_engine import spawn_engine_process
+from .sim_decks_record import (
+    DECK_STDERR_FILENAME,
+    DECK_STDOUT_FILENAME,
+    UNIT_RECORD_FILENAME,
+)
+from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
 from .sim_errors import SimError, ensure_outdir, request_options
 from .sim_remote_common import (
     build_remote_environment,
@@ -119,20 +127,6 @@ DECKS_FIELD = "decks"
 #: CLI's text renderer and exit-code mapping) can tell a deck report from a
 #: corner report at a glance.
 DECK_MODE = "decks"
-
-#: Unit-relative stream artifact names -- written raw (binary), always,
-#: success or failure.
-DECK_STDOUT_FILENAME = "stdout.bin"
-DECK_STDERR_FILENAME = "stderr.bin"
-
-#: Unit-relative completion record (issue #3957): written atomically after a
-#: unit's streams and declared outputs are on disk, and consulted by
-#: ``--resume`` to decide whether a valid result already exists.
-UNIT_RECORD_FILENAME = "unit.json"
-
-#: Bumped only when the record's own shape changes incompatibly; a record
-#: carrying any other value is "not complete" (the unit re-runs).
-UNIT_RECORD_VERSION = 1
 
 #: Unit-relative names the runner itself writes (the captured engine
 #: streams). No staged file or declared output may claim them -- a stream
@@ -850,6 +844,7 @@ def run_deck_unit(
         if parent:
             os.makedirs(parent, exist_ok=True)
     _copy_unit_files(unit, unit_dir=unit_dir, staging_root=staging_root)
+    input_key = _unit_input_key(unit, staging_root=unit_dir, path_field="name")
     # Issue #5738: materialize the generated init in the unit's own
     # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
     # exactly this file before touching the deck. Only called with lines
@@ -859,7 +854,6 @@ def run_deck_unit(
     # own (issue #9908).
     if ngspice_init:
         write_deck_spiceinit(unit_dir, ngspice_init)
-    input_key = _unit_input_key(unit, staging_root=staging_root)
 
     deck_name = unit["deck"]["name"]
     diagnostics: list[dict[str, str]] = []
@@ -900,12 +894,14 @@ def run_deck_unit(
         "deck_sha256": _provenance.sha256_file(os.path.join(unit_dir, deck_name)),
         "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
         "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
+        "stdout_sha256": spawn.stdout_sha256,
+        "stderr_sha256": spawn.stderr_sha256,
         "outputs": outputs,
         "missing_outputs": missing_outputs,
         "host_resolved": list(unit.get("host_resolved", ())),
         "diagnostics": diagnostics,
     }
-    _write_unit_record(
+    sim_decks_record.write_unit_record(
         unit_dir,
         key={**input_key, "engine_version": engine_version},
         result=result,
@@ -919,21 +915,21 @@ def run_deck_unit(
 # --------------------------------------------------------------------------- #
 
 
-def _staged_source(ref: dict[str, Any], staging_root: str) -> str:
-    source = ref["staged"]
-    return source if os.path.isabs(source) else os.path.join(staging_root, source)
-
-
-def _unit_input_key(unit: dict[str, Any], *, staging_root: str) -> dict[str, Any]:
+def _unit_input_key(
+    unit: dict[str, Any], *, staging_root: str, path_field: str = "staged"
+) -> dict[str, Any]:
     """The engine-independent part of a unit's resume key: the content
     hashes of its deck, declared inputs and staged include closure (by
     unit-relative name), its declared outputs, and its timeout. A seed the
-    caller bakes into the deck is part of ``deck_sha256``, so "same deck
-    and seed set" needs no field of its own."""
+    caller bakes into the deck is part of ``deck_sha256``. Resume checks
+    the source paths. Execution hashes the copies staged in the unit directory
+    before launch configuration or the engine can modify them."""
 
     def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
         return {
-            ref["name"]: _provenance.sha256_file(_staged_source(ref, staging_root))
+            ref["name"]: _provenance.sha256_file(
+                os.path.join(staging_root, ref[path_field])
+            )
             for ref in refs
         }
 
@@ -946,50 +942,6 @@ def _unit_input_key(unit: dict[str, Any], *, staging_root: str) -> dict[str, Any
         "outputs": sorted(unit.get("outputs", ())),
         "timeout_s": unit["timeout_s"],
     }
-
-
-def _write_unit_record(
-    unit_dir: str,
-    *,
-    key: dict[str, Any],
-    result: dict[str, Any],
-    diagnostics: list[dict[str, str]],
-) -> None:
-    """Write ``<unit_dir>/unit.json`` atomically (temp file + ``os.replace``,
-    the discipline ``sim._Checkpoint._flush_locked`` uses), so an interrupted
-    run leaves either no record or a whole one. A write failure costs only
-    the unit's resumability: it is a warning diagnostic, never a failed
-    unit."""
-    record = {
-        "record_version": UNIT_RECORD_VERSION,
-        "key": key,
-        "output_sha256": {
-            relative: _provenance.sha256_file(os.path.join(unit_dir, relative))
-            for relative in result["outputs"]
-        },
-        "result": result,
-    }
-    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
-    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    try:
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, final)
-    except (OSError, TypeError, ValueError) as exc:
-        diagnostics.append(
-            {
-                "severity": "warning",
-                "code": "unit_record_unwritten",
-                "message": f"could not write {UNIT_RECORD_FILENAME} ({exc}) -- "
-                "this unit cannot be skipped by --resume",
-            }
-        )
-        try:
-            os.remove(temp)
-        except OSError:
-            pass
 
 
 def _keys_match(recorded: Any, current: dict[str, Any]) -> bool:
@@ -1010,11 +962,9 @@ def _load_complete_unit(
 ) -> dict[str, Any] | None:
     """The recorded result of a unit that is verifiably complete for ``key``,
     else ``None`` ("not complete -- run it"): its record verifies as
-    :func:`sim_decks_recovery.verified_unit_record` requires (``pass`` only, so
+    :func:`sim_decks_record.verified_unit_record` requires (``pass`` only, so
     every declared output is present) and matches ``key``; nothing raises."""
-    from . import sim_decks_recovery
-
-    record = sim_decks_recovery.verified_unit_record(
+    record = sim_decks_record.verified_unit_record(
         unit, unit_dir=unit_dir, statuses=("pass",)
     )
     if record is None:
@@ -1033,13 +983,19 @@ class _EngineSpawn:
     def __init__(
         self,
         *,
-        stdout: bytes,
-        stderr: bytes,
+        stdout: bytes | None,
+        stderr: bytes | None,
         exit_code: int | None,
         timed_out: bool,
     ) -> None:
-        self.stdout = stdout
-        self.stderr = stderr
+        self.stdout = stdout or b""
+        self.stderr = stderr or b""
+        self.stdout_sha256 = (
+            hashlib.sha256(stdout).hexdigest() if stdout is not None else None
+        )
+        self.stderr_sha256 = (
+            hashlib.sha256(stderr).hexdigest() if stderr is not None else None
+        )
         self.exit_code = exit_code
         self.timed_out = timed_out
 
@@ -1095,12 +1051,15 @@ def _spawn_engine(
     )
 
 
-def _read_stream(unit_dir: str, name: str) -> bytes:
+def _read_stream(unit_dir: str, name: str) -> bytes | None:
     """The bytes on disk in ``<unit_dir>/<name>``: the copy the diagnostics
     and version probe read back once the engine is gone. The file, never
-    reopened for writing, is the evidence."""
-    with open(os.path.join(unit_dir, name), "rb") as handle:
-        return handle.read()
+    reopened for writing, is the evidence. A deck can remove its stream."""
+    try:
+        with open(os.path.join(unit_dir, name), "rb") as handle:
+            return handle.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return None
 
 
 def _unit_status(spawn: _EngineSpawn, diagnostics: list[dict[str, str]]) -> str:
@@ -1468,10 +1427,12 @@ def _recover_failed_remote_deck_job(
     actually returned. Never raises -- a recovery problem is recorded on the units while
     the transport failure stays authoritative."""
     message = f"remote job failed: {error}"
+    pulled = False
     try:
         _pull_unit_trees(
             worker_request[DECKS_FIELD], job=job, transport=transport, outdir=outdir
         )
+        pulled = True
     except (remote_transport.RemoteTransportError, OSError, SimError) as pull_exc:
         message += f" [artifact recovery failed: {pull_exc}]"
     report = _synthesized_deck_report(
@@ -1494,6 +1455,10 @@ def _recover_failed_remote_deck_job(
         outputs, missing = _resolve_declared_outputs(unit, unit_dir=unit_dir)
         unit_report["outputs"] = outputs
         unit_report["missing_outputs"] = missing
+        if pulled and (
+            record := sim_decks_record.verified_unit_record(unit, unit_dir=unit_dir)
+        ):
+            unit_report.update(sim_decks_record.content_hashes(unit["outputs"], record))
         diagnostic = unit_report["diagnostics"][0]
         diagnostic["message"] += (
             f" (recovered from the instance: {', '.join(recovered)})"
@@ -1549,6 +1514,7 @@ def _failed_deck_unit(unit: dict[str, Any], code: str, message: str) -> dict[str
         "engine_version": None,
         "deck": unit["deck"]["name"],
         "deck_sha256": None,
+        **sim_decks_record.content_hashes(unit.get("outputs", ())),
         "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
         "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
         "outputs": [],
@@ -1770,6 +1736,11 @@ def _run_decks_offhost(
             ngspice_binary=ngspice_binary,
             capacity_wait_flag=capacity_wait_flag,
         )
+    # An older worker can return a complete report with paths alone.
+    for result in report.get("units", []):
+        if "output_sha256" not in result:
+            names = [*result.get("outputs", ()), *result.get("missing_outputs", ())]
+            result.update(sim_decks_record.content_hashes(names))
     if resume:
         from . import sim_decks_resume
 

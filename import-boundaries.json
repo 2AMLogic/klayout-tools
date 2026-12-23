@@ -937,6 +937,7 @@
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
         "klayout_tools.decks.gf180mcu_diodes",
+        "klayout_tools.decks.gf180mcu_inductor",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_sab",
@@ -949,6 +950,7 @@
         "klayout_tools.decks.plain_rules",
         "klayout_tools.decks.rules",
         "klayout_tools.decks.sg13cmos5l",
+        "klayout_tools.decks.sg13cmos5l_inductor",
         "klayout_tools.decks.sg13g2",
         "klayout_tools.decks.sg13g2_cont_grid",
         "klayout_tools.decks.sg13g2_inductor",
@@ -959,6 +961,7 @@
         "klayout_tools.decks.sg13g2_unmodeled_families",
         "klayout_tools.decks.sky130",
         "klayout_tools.decks.sky130_cuts",
+        "klayout_tools.decks.sky130_inductor",
         "klayout_tools.decks.sky130_lvt",
         "klayout_tools.decks.sky130_offgrid",
         "klayout_tools.decks.sky130_tap",
@@ -995,6 +998,7 @@
         "klayout_tools.pdk_pcell_checks",
         "klayout_tools.pdk_pcell_params",
         "klayout_tools.pdk_pcell_variant",
+        "klayout_tools.pdk_resistor_models",
         "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
@@ -1179,6 +1183,15 @@
         "klayout_tools.report",
         "klayout_tools.report_measurements",
         "klayout_tools.report_tables"
+      ]
+    },
+    "rescale": {
+      "kind": "verb",
+      "description": "`klt rescale` implementation: core module plus CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.rescale_cmd",
+        "klayout_tools.cli.parsers.rescale",
+        "klayout_tools.rescale"
       ]
     },
     "ring_check": {
@@ -1456,6 +1469,7 @@
         "klayout_tools.sim_batch_contract_spec",
         "klayout_tools.sim_batch_contract_worker",
         "klayout_tools.sim_batch_contract_worker_capture",
+        "klayout_tools.sim_batch_corner_recovery",
         "klayout_tools.sim_batch_reattach",
         "klayout_tools.sim_ac_waveform",
         "klayout_tools.sim_batch_complete",
@@ -1515,6 +1529,7 @@
         "klayout_tools.sim_decks_engine",
         "klayout_tools.sim_decks_launch",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_record",
         "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_shard_map",
@@ -1597,11 +1612,13 @@
         "klayout_tools.sim_remote_common",
         "klayout_tools.sim_report_rollup",
         "klayout_tools.sim_request_overrides",
+        "klayout_tools.sim_resume_engine",
         "klayout_tools.sim_save_diagnostic",
         "klayout_tools.sim_search",
         "klayout_tools.sim_search_analysis",
         "klayout_tools.sim_search_param",
         "klayout_tools.sim_set",
+        "klayout_tools.sim_set_dry_run",
         "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
         "klayout_tools.sim_set_tracker",
@@ -1688,6 +1705,7 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools._sta_artifact_inputs",
+        "klayout_tools._sta_clock_domains",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",
         "klayout_tools._sta_false_paths",
@@ -2403,6 +2421,16 @@
       "consumer": "reset_coverage",
       "exporter": "cli-infra",
       "reason": "Verb CLI adapter uses the shared output envelope helpers, as every other verb does."
+    },
+    {
+      "consumer": "rescale",
+      "exporter": "cli-infra",
+      "reason": "Issue #10340: the verb's adapter uses the shared output envelope, as every verb does."
+    },
+    {
+      "consumer": "rescale",
+      "exporter": "gen_compose",
+      "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
     },
     {
       "consumer": "ring_check",

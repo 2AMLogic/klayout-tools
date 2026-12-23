@@ -466,3 +466,7 @@ def print_set_text(report: dict) -> None:
         if entry.get("capacity_retries"):
             line += f"  capacity_retries={entry['capacity_retries']}"
         print("\n".join([line, *shard_text_lines(entry)]))
+        if plan := entry.get("plan"):
+            print(f"    {plan['unit_count']} unit(s) in {plan['shard_count']} shard(s)")
+            for warning in plan["warnings"]:
+                print(f"    warning: {warning}")

@@ -241,23 +241,31 @@ def build_entry(
 # --------------------------------------------------------------------------
 
 
-def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
-    """Merge ``entries`` into the manifest at ``path`` (created if absent).
-    An entry with the same ``sha256`` and ``name`` as an existing one replaces
-    it in place; the file is rewritten atomically."""
+def add_entries(
+    path: str, entries: list[dict[str, Any]], *, keep_existing: bool = False
+) -> dict[str, Any]:
+    """Merge ``entries`` into the manifest at ``path`` (created if absent,
+    rewritten atomically) and return them as written, plus counts: ``appended``,
+    or ``restamped`` when one replaces the entry of its ``sha256`` and ``name``
+    under another producer. ``keep_existing`` leaves such an entry as it is."""
     if os.path.exists(path):
         manifest = load_manifest(path)
     else:
         manifest = {"schema_version": MANIFEST_SCHEMA_VERSION, "entries": []}
     current: list[dict[str, Any]] = manifest["entries"]
-    for entry in entries:
-        identity = (entry["sha256"], entry.get("name"))
-        for index, existing in enumerate(current):
-            if (existing["sha256"], existing.get("name")) == identity:
-                current[index] = entry
-                break
-        else:
-            current.append(entry)
+    where: dict[tuple[str, str | None], int] = {}
+    for index, existing in enumerate(current):
+        where.setdefault((existing["sha256"], existing.get("name")), index)
+    merged: dict[str, Any] = {"entries": [], "appended": 0, "restamped": 0}
+    for new in entries:
+        index = where.setdefault((new["sha256"], new.get("name")), len(current))
+        if index == len(current):
+            current.append(new)
+            merged["appended"] += 1
+        elif not keep_existing:
+            merged["restamped"] += current[index]["producer"] != new["producer"]
+            current[index] = new
+        merged["entries"].append(current[index])
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
     try:
@@ -269,6 +277,7 @@ def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    return merged
 
 
 def select_entry(

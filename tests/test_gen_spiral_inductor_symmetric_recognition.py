@@ -160,7 +160,7 @@ def test_recognised_symmetric_winding_connects_all_three_external_routes(
     }
 
 
-def test_symmetric_without_the_marker_recognises_nothing_and_other_families_refuse(
+def test_symmetric_without_the_marker_recognises_nothing_and_other_pairs_refuse(
     tmp_path, pdk_root
 ):
     _, gds = _symmetric(tmp_path, pdk_root, "ihp-sg13g2")
@@ -172,8 +172,8 @@ def test_symmetric_without_the_marker_recognises_nothing_and_other_families_refu
         ]
         == {}
     )
-    with pytest.raises(GenError, match="recognition_marker is only drawn.*not sky130"):
-        _symmetric(tmp_path, pdk_root, recognition_marker=True)
+    with pytest.raises(GenError, match="requires the met5 winding and met4 underpass"):
+        _symmetric(tmp_path, pdk_root, winding_metal=5, recognition_marker=True)
     with pytest.raises(GenError, match="recognition_marker requires"):
         _symmetric(
             tmp_path, pdk_root, "ihp-sg13g2", winding_metal=6, recognition_marker=True

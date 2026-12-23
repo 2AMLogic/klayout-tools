@@ -61,20 +61,88 @@ esac
 | `STRONG_OPEN == 0`, no marker | `no` | Either undecomposed (all counters 0 → Step 1) or a completion candidate, which Step 0 already acted on before this step ran |
 | Weak (prose) references only | `no` | Prose is never containment — Step 0's operator ask is the only thing weak evidence may reach |
 
-## 0.5b. Stand down — once per body hash, no counter, no escalation
+## 0.5b. Stand down — once per body text, no counter, no escalation
+
+The note is keyed to the epic's own text (title + body). One thing in the body
+is deliberately **not** part of that key: the checked state of a task-list
+entry — `[ ]`, `[x]` or `[X]` after a `-`, `*` or `+` bullet, at any
+indentation, whatever follows the box (#158, or a full issue URL). GitHub ticks
+and unticks those lines itself when the referenced issue closes or reopens, so
+keying on them posted a fresh note for every child event (#17553). Everything
+else in the title and body is hashed as written, including every line inside a
+` ``` ` / `~~~` code fence: GitHub never ticks a box there, so a fenced example
+that changes is a genuine revision. If the key cannot be derived (no hash tool,
+a failed read, an empty or malformed digest), the pass ends with no marker
+matched and no note posted.
 
 ```bash
 if [ "$IS_TRACKING_UMBRELLA" = "yes" ]; then
-  # Keyed to the SAME $BODY_HASH the guard computed, and to NOTHING else: a
-  # genuine revision (new phases, changed scope) earns one fresh note, while a
-  # child changing state does not — "this epic is decomposed and being worked"
-  # is what the note says, and that stays true as children move. Distinct
-  # marker name; NEVER the reserved rejection marker (see the guard's "Hard
-  # constraint" in champion-epic.md).
-  UMBRELLA_MARKER="<!-- champion:epic-tracking-umbrella:body-$BODY_HASH -->"
-  if printf '%s\n' "$EPIC_JSON" | jq -e --arg m "$UMBRELLA_MARKER" \
-       '.comments[] | select(.body | contains($m))' >/dev/null; then
-    echo "#$EPIC_NUMBER is a tracking umbrella already noted at body revision $BODY_HASH — standing down silently (no comment, no tally, no label change)"
+  # Keyed to the epic's own text and to NOTHING else: a genuine revision (new
+  # phases, changed scope) earns one fresh note, while a child changing state
+  # does not — "this epic is decomposed and being worked" is what the note
+  # says, and that stays true as children move.
+  #
+  # The key is NOT the guard's $BODY_HASH (#17553). That is the raw title +
+  # body, and GitHub rewrites a `- [ ] #N` entry to `- [x] #N` in the epic
+  # body when #N closes (and back when it reopens). Nobody edited the epic,
+  # yet the raw hash changed, so a raw-keyed marker bought one note per child
+  # event. The umbrella key hashes the body with every task-list checkbox read
+  # as unchecked, and normalises nothing else: an entry added, removed or
+  # re-pointed (`#158` -> `#159`) is still a text change with its own key.
+  # Lines inside a ``` / ~~~ code fence are hashed as written: GitHub never
+  # ticks a box there, so a `- [x]` in a fenced example is the author's text,
+  # and editing it is a genuine revision.
+  #
+  # `_sha256` is restated here, not borrowed from the guard: this block must
+  # not depend on the guard having run in this same shell. Every step of the
+  # key is checked, and a key (or the guard's $BODY_HASH) that is not a plain
+  # hex digest ends the pass BEFORE any marker is matched or posted. An empty
+  # key would post `body-` and then match every later revision.
+  _sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum
+    elif command -v shasum >/dev/null 2>&1; then shasum -a 256
+    else cksum; fi
+  }
+  UMBRELLA_HASH=
+  UMBRELLA_TITLE=$(printf '%s\n' "$EPIC_JSON" | jq -r '.title // ""') \
+    && UMBRELLA_RAW_BODY=$(printf '%s\n' "$EPIC_JSON" | jq -r '.body // ""') \
+    && UMBRELLA_BODY=$(printf '%s\n' "$UMBRELLA_RAW_BODY" | awk '
+         fc == "" && match($0, /^[[:space:]]*(```+|~~~+)/) {
+           f = substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*/, "", f)
+           if (!(f ~ /^`/ && index(substr($0, RSTART + RLENGTH), "`"))) {
+             fc = substr(f, 1, 1); fl = length(f); print; next
+           }
+         }
+         fc != "" {
+           if ($0 ~ /^[[:space:]]*(```+|~~~+)[[:space:]]*$/) {
+             f = $0; gsub(/[[:space:]]/, "", f)
+             if (substr(f, 1, 1) == fc && length(f) >= fl) fc = ""
+           }
+           print; next
+         }
+         match($0, /^[[:space:]]*[-*+][[:space:]]*\[[ xX]\]/) {
+           $0 = substr($0, 1, RLENGTH - 3) "[ ]" substr($0, RLENGTH + 1)
+         }
+         { print }') \
+    && UMBRELLA_DIGEST=$(printf '%s\n%s' "$UMBRELLA_TITLE" "$UMBRELLA_BODY" | _sha256) \
+    && UMBRELLA_HASH=$(printf '%s\n' "$UMBRELLA_DIGEST" | awk '{print substr($1, 1, 16)}') \
+    || UMBRELLA_HASH=
+  UMBRELLA_KEY_OK=yes
+  for UMBRELLA_K in "$UMBRELLA_HASH" "${BODY_HASH:-}"; do
+    case "$UMBRELLA_K" in ''|*[!0-9a-f]*) UMBRELLA_KEY_OK=no ;; esac
+  done
+  UMBRELLA_MARKER="<!-- champion:epic-tracking-umbrella:body-$UMBRELLA_HASH -->"
+  # Notes posted before #17553 carry the raw hash instead. A body whose current
+  # checkbox state was already noted that way is not noted again on upgrade:
+  # either key ends the pass. $BODY_HASH itself is left alone — the rejection
+  # marker keeps its raw hash (the guard's "Hard constraint" in
+  # champion-epic.md). Distinct marker name; NEVER the reserved rejection marker.
+  UMBRELLA_RAW_MARKER="<!-- champion:epic-tracking-umbrella:body-${BODY_HASH:-} -->"
+  if [ "$UMBRELLA_KEY_OK" != "yes" ]; then
+    echo "SKIP #$EPIC_NUMBER: could not derive the tracking-umbrella key (umbrella key '$UMBRELLA_HASH', raw key '${BODY_HASH:-}') — no marker matched, no note posted, ending the pass"
+  elif printf '%s\n' "$EPIC_JSON" | jq -e --arg m "$UMBRELLA_MARKER" --arg r "$UMBRELLA_RAW_MARKER" \
+       '.comments[] | select((.body | contains($m)) or (.body | contains($r)))' >/dev/null; then
+    echo "#$EPIC_NUMBER is a tracking umbrella already noted at this body text (umbrella key $UMBRELLA_HASH, raw key $BODY_HASH) — standing down silently (no comment, no tally, no label change)"
   else
     if [ "$EPIC_CHILD_STRONG_OPEN" -gt 0 ] || [ "$EPIC_CHILD_STRONG_CLOSED" -gt 0 ]; then
       UMBRELLA_WHY="This epic's children already exist ($EPIC_CHILD_STRONG_OPEN open / $EPIC_CHILD_STRONG_CLOSED closed, discovered via: $EPIC_CHILD_SOURCES) but were not created by Champion's own phase-issue flow, so it is a **tracking umbrella**"
@@ -105,10 +173,13 @@ fi
 
 | Epic shape | Required outcome |
 |---|---|
-| Curator-decomposed epic, children open, first pass at this body hash | **One** "Epic Already Decomposed — Tracking Only" comment, then the pass ends |
+| Curator-decomposed epic, children open, first pass at this body text | **One** "Epic Already Decomposed — Tracking Only" comment, then the pass ends |
 | Epic body carries `<!-- loom:tracking-epic -->` alone on a line (not fenced, not inline), zero discovered children (#13874) | Same path: **one** note (worded "declared a tracking epic by its author"), then the pass ends — no rejection marker, no tally, no `loom:operator`. The note says Champion will **not** close the epic (it cannot see the children) and that the author or an operator closes it by hand; it never promises an automatic close. Marker in a code fence or inline prose: ignored. Marked epic with a `phase-marker` source: falls through to Step 1 |
-| Same epic, every later pass with an unchanged body | Silent skip — no comment, no label, no counter. Step 0 still runs first, so an epic with discovered children closes on its own when the last child lands. A declared epic with no discoverable children stays open until its author or an operator closes it by hand |
-| Same epic, body genuinely edited (new phases/scope) | New hash → one fresh stand-down note (still no evaluation, still no escalation) |
+| Same epic, every later pass with unchanged text | Silent skip — no comment, no label, no counter. Step 0 still runs first, so an epic with discovered children closes on its own when the last child lands. A declared epic with no discoverable children stays open until its author or an operator closes it by hand |
+| Same epic, a task-list child closes or reopens: GitHub rewrites `- [ ] #N` to `- [x] #N` in the body, or back (#17553) | Same key → silent skip, exactly like the row above. The key reads every task-list checkbox (`[ ]` / `[x]` / `[X]` after a `-`, `*` or `+` bullet, any indentation, outside a code fence) as unchecked |
+| Same epic, text genuinely edited (new phases/scope; a task-list entry added, removed or re-pointed; a checkbox inside a fenced example changed) | New key → one fresh stand-down note (still no evaluation, still no escalation) |
+| Key not derivable: no `sha256sum` / `shasum` / `cksum`, a failed `jq` read, or an empty or non-hex umbrella key or `$BODY_HASH` | No marker is matched and no note is posted; the pass ends (never falls through to Step 1). An empty key would post `body-` and then match every later revision |
+| Same epic, already noted under the pre-#17553 marker, which carried the raw body hash | Also silent: that marker is honoured beside the current one. A body with no box ticked when it was noted is already keyed the current way, so it stays silent through every later close and reopen. One noted with a box ticked gets a single current-key note the first time a checkbox flips, and is silent again after that |
 | Same epic, carrying an old, superseded "Epic Needs Revision" marker | Stand-down still wins: Step 0.5 runs **before** the guard's skip/escalate branches commit, so a rejected-then-decomposed epic never escalates on a stale finding |
 | Champion-decomposed epic (phase-marker children) | Step 0.5 declines → Step 1 → unchanged Step 2/2.5/2.75/Phase Progression behavior |
 | Undecomposed epic (no children) | Step 0.5 declines → Step 1 → Step 2's 6 criteria, byte-for-byte the pre-existing behavior |
@@ -139,10 +210,23 @@ fi
 - **The `phase-marker` carve-out is load-bearing.** Widening this step to fire
   on epics Champion decomposed itself would freeze phase progression at whatever
   phase was open when the stand-down first fired.
+- **The key ignores checkbox state, and nothing else (#17553).** The umbrella key
+  reads every task-list checkbox outside a code fence as unchecked and hashes the
+  rest of the title and body, fenced lines included, as written. Widening the normalisation (whitespace, bullet, entry
+  order) would swallow a genuine revision; dropping it brings back one note per
+  child close or reopen. The guard's `$BODY_HASH` is never normalised or
+  reassigned here: the rejection marker on every live rejected epic is keyed to
+  the raw hash and must keep matching.
 
 `defaults/scripts/tests/test-champion-epic-verdict-marker-scope.sh` checks this
-file statically: it must define its own marker, dedupe on `BODY_HASH`, and
-carry no escalation counter and no `loom:operator` application.
+file statically: it must define its own marker, dedupe on a body-hash marker
+before posting, and carry no escalation counter and no `loom:operator`
+application. `defaults/scripts/tests/test-champion-epic-umbrella-hash-normalization.sh`
+runs the §0.5b block itself: the key ignores checkbox state outside code fences,
+still moves with every text change (a fenced example included), honours the
+pre-#17553 raw marker, derives its key in a shell the guard never ran in, ends
+the pass unposted when no key can be derived, and leaves the guard's rejection
+hash raw at both of its sites.
 
 ---
 

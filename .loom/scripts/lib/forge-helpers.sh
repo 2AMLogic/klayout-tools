@@ -1369,9 +1369,11 @@ forge_gh_perm_safe() {
 # what #9774 exists to prevent, so a missing binary is a loud failure.
 # Usage: forge_gh_comment_rl_safe NWO NUMBER BODY [IS_PR]
 # Returns 0 on success, 1 on failure (daemon stderr or the minimum-version
-# message on stderr).
+# message on stderr), or 75 when the daemon deferred the comment because the
+# fleet captain's content-creation budget said to wait (#17578): nothing was
+# posted and the caller may retry later.
 forge_gh_comment_rl_safe() {
-  local nwo="$1" number="$2" body="$3" is_pr="${4:-0}"
+  local nwo="$1" number="$2" body="$3" is_pr="${4:-0}" rc=0
   nwo="$(loom_write_repo "$nwo")" || return 1  # #9548
   local self_bin="${LOOM_DAEMON_SELF_BIN:-$(loom_resolve_self_daemon_bin "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null || true)}"
   if [[ -z "$self_bin" ]]; then
@@ -1380,7 +1382,12 @@ forge_gh_comment_rl_safe() {
   fi
   local daemon_args=(forge comment "$number" --repo "$nwo" --body "$body")
   [[ "$is_pr" == "1" ]] && daemon_args+=(--pr)
-  "$self_bin" "${daemon_args[@]}" >/dev/null || return 1
+  "$self_bin" "${daemon_args[@]}" >/dev/null || rc=$?
+  # #17578: the captain's budget said to wait — nothing was posted; the
+  # caller's "retry later" (EX_TEMPFAIL), never a failure.
+  [[ "$rc" -ne 75 ]] || return 75
+  [[ "$rc" -eq 0 ]] || return 1
+  return 0
 }
 
 # Reopen a closed issue via `gh issue reopen`, falling back to a REST PATCH

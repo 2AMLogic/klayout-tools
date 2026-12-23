@@ -29,6 +29,7 @@ from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
+from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_pins import check_io_pin_constraints
 from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
 from .place_and_route_request import (
@@ -58,6 +59,44 @@ from .place_and_route_request import (
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
+
+# All top-level keys accepted by the local and batch paths (#4230). Lives
+# with the request-level checks that enforce the contract and is re-exported
+# by :mod:`klayout_tools.place_and_route` for its existing importers.
+_ALLOWED_REQUEST_KEYS = (
+    "schema",
+    "engine",
+    "netlist",
+    "hdl_toplevel",
+    "pdk",
+    "floorplan",
+    "io",
+    "macros",
+    "power",
+    "constraints",
+    "seed",
+    "threads",
+    "stage_timeout_s",
+    "target_stage",
+    "route_critical_nets_percentage",
+    "placement_density",
+    "route_congestion_iterations",
+    "route_allow_congestion",
+    "route_clock_layers",
+    "route_layer_adjustments",
+    "route_pin_access",
+    "max_antenna_repair_iterations",
+    "library",
+    "post_route_spef",
+    "post_route_sdf",
+    "post_route_sdf_time_unit",
+    "portable_paths",
+    "output_dbu_um",
+    "backend",
+    "batch",
+    "outputs",
+    "instance_groups",
+)
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -104,6 +143,7 @@ class _RequestLevelChecks(NamedTuple):
     multicycle: list[dict[str, Any]] | None
     post_route_sdf_time_unit: str | None
     timing_margins: TimingRepairMargins
+    route_pin_access: PinAccessSettings
 
 
 def _validate_request_level(
@@ -248,6 +288,14 @@ def _validate_request_level(
         root=pdk_root,
         defer_missing_tech=defer_missing_tech,
     )
+    route_pin_access = PinAccessSettings.from_request(request)
+    route_pin_access.validate_layers(
+        cell_library,
+        interconnect_corner,
+        variant=pdk_variant,
+        root=pdk_root,
+        defer_missing_tech=defer_missing_tech,
+    )
     route_congestion_iterations = _validate_route_congestion_iterations(
         request.get("route_congestion_iterations")
     )
@@ -310,6 +358,7 @@ def _validate_request_level(
         multicycle=multicycle,
         post_route_sdf_time_unit=post_route_sdf_time_unit,
         timing_margins=timing_margins,
+        route_pin_access=route_pin_access,
     )
 
 

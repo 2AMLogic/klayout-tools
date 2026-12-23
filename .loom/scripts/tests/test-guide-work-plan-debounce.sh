@@ -116,14 +116,12 @@ else
     pass "last_docs_pr_merged_epoch() (the pre-#5929 function) is no longer defined"
 fi
 
-# update_work_plan() must call last_work_plan_write_epoch() AFTER the
-# new_body == old_body check (the debounce must never suppress the
-# "nothing changed" fast path, only genuine diffs).
+# A render that would leave the committed region current bypasses debounce.
 UWP_BODY="$(awk '/^update_work_plan\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-if [[ "$UWP_BODY" == *'new_body" = "$old_body"'*'last_work_plan_write_epoch'* ]]; then
-    pass "the no-change fast path (new_body == old_body) is checked BEFORE the debounce"
+if [[ "$UWP_BODY" == *'splice_plan_body "$spliced_region" --check'*'"$splice_result" = current'*'last_merged_epoch="$(last_work_plan_write_epoch)"'* ]]; then
+    pass "the Git-aware current check precedes debounce"
 else
-    fail "expected the no-change check to precede the debounce call inside update_work_plan()"
+    fail "expected the current check to precede the debounce call inside update_work_plan()"
 fi
 if [[ "$UWP_BODY" == *'last_work_plan_write_epoch'* ]]; then
     pass "update_work_plan() calls last_work_plan_write_epoch()"

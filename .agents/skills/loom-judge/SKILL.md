@@ -85,7 +85,7 @@ For each issue you reconcile, save the complete assignment while its repository,
     --body-file "$VERDICT_BODY"
 ```
 
-`post-verdict.sh` applies `loom:pr` / `loom:changes-requested` and strips `loom:reviewing`/`loom:review-requested`. Add only companions (`loom:ci-failure`, `loom:merge-conflict`). See [`judge-reference.md`](./references/judge-reference.md#stale-read-gate-12614) for the Stale-Read Gate (exit 7/8/10, `REVIEW_STARTED`, `ISSUE_BODY_ARGS`) and `LOOM_SWEEP_ID` rules.
+`post-verdict.sh` applies `loom:pr` / `loom:changes-requested` and strips `loom:reviewing`/`loom:review-requested`. Add only companions (`loom:ci-failure`, `loom:merge-conflict`). See [`judge-reference.md`](./references/judge-reference.md#stale-read-gate-12614) for the Stale-Read Gate (exit 7/8/10, 75=defer, `REVIEW_STARTED`, `ISSUE_BODY_ARGS`) and `LOOM_SWEEP_ID` rules.
 ## Evaluation Process
 
 ### Pre-Iteration Environment Check
