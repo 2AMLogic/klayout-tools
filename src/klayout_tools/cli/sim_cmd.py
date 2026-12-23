@@ -46,6 +46,7 @@ from ..sim_batch_plan import print_dry_run_plan_line
 from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
@@ -78,12 +79,12 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
             for key in ("rndseed", "process_seed", "mismatch_seed")
             if key in unit
         )
-        print(f"  {unit.get('corner_id') or unit['id']}{seeds}")
+        print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {staged['name']} ({staged['kind']})")
+        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
-        print(f"  warning: {warning}")
+        print(f"  warning: {escaped(warning)}")
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
