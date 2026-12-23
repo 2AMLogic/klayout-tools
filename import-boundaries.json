@@ -1554,6 +1554,7 @@
         "klayout_tools.sim_decks",
         "klayout_tools.sim_decks_attach",
         "klayout_tools.sim_decks_batch",
+        "klayout_tools.sim_decks_closure",
         "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_engine",
         "klayout_tools.sim_decks_launch",
