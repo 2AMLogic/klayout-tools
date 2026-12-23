@@ -141,13 +141,17 @@ class RunHistory:
             rows = _entries(remote, "fleet")
         elif isinstance(remote.get("job_id"), str):
             rows = [remote]
-            self.observe_receipt(
-                remote["job_id"], self.root / sim_batch.BATCH_RECEIPT_FILENAME
-            )
         else:
             rows = []
         for row in rows:
             self.observe(row["job_id"], row.get("client_launched_at"))
+            # The launch evidence of a job this client only collected is its
+            # submit receipt: the one job of an unsharded run, which a fleet
+            # row names when ``--resume`` followed it (issue #10663). It
+            # counts only for the job it records.
+            self.observe_receipt(
+                row["job_id"], self.root / sim_batch.BATCH_RECEIPT_FILENAME
+            )
             self.observe_terminal(
                 row["job_id"], row.get("state"), row.get("client_status_terminal_at")
             )

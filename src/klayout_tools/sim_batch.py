@@ -3042,36 +3042,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     return {"request_feature_diagnostic": config.feature_diagnostic}
 
 
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
-
-
 def _prerecord_shards(
     manifest: _ShardManifest | None,
     shards: Sequence[Sequence[CornerPoint]],
@@ -3509,8 +3479,16 @@ def _run_batch_fleet(
 
     ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
     fresh shard's job is built from the bytes it captured.
+
+    ``resume`` with no map on disk first consults the submit receipt
+    (issue #10663): when it names a job that covered exactly ``corner_points``
+    -- a prior run dispatched as one job, whose ``--resume`` raises the host
+    count -- that job is followed for the whole dispatch set, a ``done`` one
+    collected and a live one polled, and nothing is launched. Only a job
+    that cannot be followed is shard-dispatched afresh
+    (:mod:`sim_batch_resume_receipt`).
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3521,7 +3499,24 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
+    followed = sim_batch_resume_receipt.follow_receipt_job(
+        artifacts_dir=artifacts_dir,
+        request=request,
+        corner_points=corner_points,
+        netlist_path=netlist_path,
+        batch_netlist=batch_netlist,
+        config=config,
+        timeout_s=timeout_s,
+        keep_artifacts=keep_artifacts,
+        want_waveforms=want_waveforms,
+        measurements_spec=measurements_spec,
+        request_dir=request_dir,
+        resume=resume,
+        attach_only=attach_only,
+    )
+    if followed is not None:
+        return followed
+    manifest = sim_batch_shard_map.open_shard_manifest(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
     )
     shards = sim_batch_shard_map.fleet_shards(
@@ -3623,9 +3618,11 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
+    from . import sim_batch_shard_map
+
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
+    manifest = sim_batch_shard_map.open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,

@@ -2680,6 +2680,30 @@ twice should the fleet's `reconcile` later re-launch the old one; the exposure
 is bounded by the grace the first run already waited. A `batch_poll_timeout`
 job is never resubmitted -- it may still be running on the fleet.
 
+**A `--resume` that raises the host count follows the receipt's job**
+([#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)). An
+unsharded run records one job in `batch-receipt.json`. A `--resume` with
+`--hosts 2` (or `remote.hosts: 2`) used to take the shard path, which reads
+only `batch-shards.json`: it opened a fresh map and launched one new job per
+shard while the recorded job was still running the same corners, which were
+then billed twice and the first job left uncollected. When no shard map is
+on disk and the receipt names a job covering exactly the units about to be
+dispatched, the resume now follows that job as a shard of a retained map is
+followed: a `done` job is collected, a live one -- or one whose
+`status.json` cannot be read -- is polled, and nothing is submitted or
+launched. `environment.remote.fleet[]` holds that one job with
+`resumed: true`, `job_ceiling` still describes the plan assessed for the
+requested host count, and no shard map is written, so every further
+`--resume` follows the same job. Only a job that cannot be followed -- never
+submitted, outputs gone, terminally `failed`, or still `interrupted` past its
+grace -- hands the units to the shard dispatch, which submits each exactly
+once under the new host count and writes its map; from then on the map is
+what `--resume` follows. The shard path cannot tell a whole grid from a
+slice, so it follows only a receipt that records `units_sha256`; one written
+before
+[#7208](https://github.com/2AMLogic/klayout-tools/issues/7208) is left to
+the unsharded path.
+
 **Terminating the client does not cancel the job.** The fleet has no cancel
 primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
 the job id, bucket and region and stating that the job is left running, then
@@ -3657,6 +3681,10 @@ jobs observed during dispatch. Harvested entries carry `resumed: true`; the
 dispatch entries record whether the client re-attached. Reused units count
 toward `environment.resume.resumed_corners`.
 A map written before these fields existed carries no `state` and is only ever polled.
+A `--resume` that raises the host count of a run recorded as one job has no map
+to read: it follows the job named by `batch-receipt.json` instead and launches
+nothing ([#10663](https://github.com/2AMLogic/klayout-tools/issues/10663); see
+[Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)).
 
 <a id="whole-run-batch-summary"></a>
 

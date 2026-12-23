@@ -50,6 +50,36 @@ def retained_identity(
     return {**kept, **(location or {})}
 
 
+def open_shard_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: str | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: sim_batch.BatchConfig,
+    request_identity: dict[str, Any] | None = None,
+    submit_only: bool = False,
+) -> sim_batch._ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896);
+    ``None`` when the request has no fingerprint to key it by."""
+    if shard_fingerprint is None:
+        return None
+    return sim_batch._ShardManifest.open(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        submit_only=submit_only,
+        location={
+            "jobs_prefix": getattr(config, "jobs_prefix", None),
+            "region": getattr(config, "region", None),
+            "profile": getattr(config, "profile", None),
+            # Only a sharded --submit-only records it (issue #4620).
+            **(request_identity or {}),
+        },
+    )
+
+
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
     """The corner ids a shard map entry lists (``units``, issue #5775), or
     ``None`` unless they are a non-empty list of strings that hashes to the
