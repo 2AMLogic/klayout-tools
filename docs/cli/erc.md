@@ -4683,6 +4683,12 @@ included; a run that ends before the first 30 s heartbeat prints nothing.
 `--no-progress` prints nothing. stdout is the pure report under every
 setting, and the report itself, JSON schema included, does not change.
 
+Progress never changes how a run ends. If whatever reads stderr has gone, or
+has stopped reading and the pipe is full, the lines it cannot take are
+dropped: the run neither fails nor waits, and stdout and the exit code are
+those of a run whose stderr is read. Lines resume once there is room again.
+`klt extract` and `klt lvs` stage lines share this behaviour (issue #10747).
+
 ## Exit codes
 
 | Exit code | Meaning                                                                                              |

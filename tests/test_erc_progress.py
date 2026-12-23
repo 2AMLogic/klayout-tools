@@ -9,11 +9,18 @@ that file sits at its file-size ceiling.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import functools
+import io
 import json
+import os
 import re
+import subprocess
 import sys
+import textwrap
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import klayout.db as kdb
@@ -21,6 +28,7 @@ import pytest
 
 import klayout_tools.erc as erc
 import klayout_tools.erc_progress as erc_progress
+from klayout_tools._broken_pipe import accepts_line, print_best_effort
 from klayout_tools.cli import main
 from klayout_tools.erc import run_erc
 from klayout_tools.extract_progress import StageTimer
@@ -276,3 +284,149 @@ def test_check_accepts_the_flag_and_ignores_it(tmp_path, capsys):
 
     assert json.loads(captured.out)["status"] == "match"
     assert captured.err == ""
+
+
+# --- A stderr nobody reads never changes how the run ends -------------------
+#
+# Only a process shows these faults: the exit status the interpreter's shutdown
+# flush leaves behind, and a write that never returns. pytest's capture has
+# neither a reader to lose nor a capacity to exhaust.
+
+posix_pipes = pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+
+# `klt erc <argv>` with a 10 ms heartbeat, whose gate loop waits until one of
+# its heartbeat lines has been handled, so every run meets the stderr it is
+# given without depending on how fast the machine is.
+_ERC_CHILD = """
+    import sys, threading
+    import klayout_tools.erc as erc
+    import klayout_tools.erc_progress as erc_progress
+    from klayout_tools.cli import main
+    from klayout_tools.extract_progress import StageTimer
+
+    beaten = threading.Event()
+
+    class Timer(StageTimer):
+        def __init__(self, **kwargs):
+            super().__init__(heartbeat_s=0.01, **kwargs)
+
+        def _emit(self, message):
+            super()._emit(message)
+            if message.startswith("gate_loop still running"):
+                beaten.set()
+
+    accumulate = erc._accumulated_levels
+
+    def after_a_heartbeat(*args, **kwargs):
+        assert beaten.wait(20)
+        return accumulate(*args, **kwargs)
+
+    erc_progress.StageTimer = Timer
+    erc._accumulated_levels = after_a_heartbeat
+    sys.exit(main(["erc", *sys.argv[1:]]))
+"""
+
+
+@contextlib.contextmanager
+def _abandoned_pipe() -> Iterator[int]:
+    """The write end of a pipe whose reader has gone."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        yield write_end
+    finally:
+        os.close(write_end)
+
+
+def _fill(write_end: int) -> int:
+    """Fill a pipe, leaving it in blocking mode; returns the bytes it took."""
+    filled = 0
+    os.set_blocking(write_end, False)
+    with contextlib.suppress(BlockingIOError):
+        while True:
+            filled += os.write(write_end, b"x" * 4096)
+    os.set_blocking(write_end, True)
+    return filled
+
+
+@contextlib.contextmanager
+def _full_pipe() -> Iterator[int]:
+    """The write end of a pipe that is open, full and never read. Nothing the
+    block writes may reach it, not even part of a line."""
+    read_end, write_end = os.pipe()
+    try:
+        try:
+            filled = _fill(write_end)
+            yield write_end
+        finally:
+            os.close(write_end)
+        with open(read_end, "rb", closefd=False) as reader:
+            assert reader.read() == b"x" * filled
+    finally:
+        os.close(read_end)
+
+
+@posix_pipes
+@pytest.mark.parametrize("unread", [_abandoned_pipe, _full_pipe])
+@pytest.mark.parametrize("flags", [[], ["--progress"]], ids=["default", "progress"])
+def test_an_unread_stderr_keeps_the_report_and_the_exit_code(tmp_path, flags, unread):
+    gds, spec = _write_inputs(tmp_path, tie=True)
+    cmd = [sys.executable, "-c", textwrap.dedent(_ERC_CHILD)]
+    cmd += [gds, spec, *flags, "--format", "json"]
+
+    read = subprocess.run(cmd, capture_output=True, cwd=tmp_path, timeout=60)
+    with unread() as stderr:
+        ignored = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=stderr, cwd=tmp_path, timeout=60
+        )
+
+    assert ignored.returncode == read.returncode == 3
+    assert ignored.stdout == read.stdout
+    assert json.loads(read.stdout)["gate_count"] == 2
+    # The lines the other run could not deliver.
+    assert re.search(rb"^klt erc: gate_loop still running", read.stderr, flags=re.M)
+    assert (b"gate_loop started" in read.stderr) == bool(flags)
+
+
+@posix_pipes
+def test_lines_resume_once_a_full_stderr_is_read_again():
+    read_end, write_end = os.pipe()
+    with open(read_end, "rb") as reader, open(write_end, "w") as stream:
+        timer = StageTimer(progress=True, stream=stream, label="klt erc")
+        filled = _fill(write_end)
+
+        assert not accepts_line(stream)
+        timer._emit("dropped")
+        assert reader.read(filled) == b"x" * filled
+
+        assert accepts_line(stream)
+        timer._emit("delivered")
+        assert reader.readline() == b"klt erc: delivered\n"
+
+
+class _Unwritable(io.StringIO):
+    """A stream without a descriptor whose every write fails with ``error``."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self._error = error
+
+    def write(self, text: str) -> int:
+        raise self._error
+
+
+@pytest.mark.parametrize("error", [errno.EPIPE, errno.ENOSPC])
+def test_a_line_a_broken_stream_refuses_is_dropped(error):
+    stream = _Unwritable(OSError(error, os.strerror(error)))
+
+    assert accepts_line(stream)
+    print_best_effort("klt erc: run started", stream)
+
+
+def test_a_line_to_a_closed_stream_object_is_dropped(tmp_path, monkeypatch):
+    stream = (tmp_path / "stderr.log").open("w")
+    stream.close()
+
+    assert accepts_line(stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    print_best_effort("klt erc: run started")
