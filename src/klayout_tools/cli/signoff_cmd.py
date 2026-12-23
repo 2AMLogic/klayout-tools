@@ -155,6 +155,7 @@ from ..signoff_grouped_citations import print_group_coverage as _print_group_cov
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
 from ..signoff_spec_row_table import print_spec_row_table
+from ._stdout_encoding import escaped
 from .color import Palette, resolve_palette
 from .output import emit_error, emit_success, render_rerun_drift
 from .signoff_attest_cmd import maybe_run_attest, usage_error
@@ -590,14 +591,13 @@ def _print_foundry_cell_exceptions(citation: dict) -> None:
 
 
 def _print_cite_line(citation: dict) -> None:
-    """The ``cite:`` line naming what an item's evidence was: the executed
-    command (issue #825) or the evidence file (issue #722), as before; a
-    ``content_hash_basis`` (issue #6861) renders bare beside the hash."""
+    """Print the evidence file or executed command on one citation line.
+    Include the hash basis when the citation carries one (issue #6861)."""
     source = citation["file"] if citation["file"] is not None else citation["command"]
     basis = citation.get("content_hash_basis")
     basis = f", content_hash_basis={basis}" if basis is not None else ""
     print(
-        f"        cite: {source} (kind={citation['kind']}, "
+        f"        cite: {escaped(source)} (kind={citation['kind']}, "
         f"status={citation['check_status']}, content_hash={citation['content_hash']}"
         f"{basis}, exit_status={citation['exit_status']})"
     )
@@ -704,11 +704,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             for part in citation.get("parts") or []:
                 if part is citation or part.get("kind") == citation["kind"]:
                     continue
-                part_source = (
-                    part["file"] if part["file"] is not None else part["command"]
-                )
+                source = part["file"] if part["file"] is not None else part["command"]
                 print(
-                    f"        also: {part_source} "
+                    f"        also: {escaped(source)} "
                     f"(kind={part['kind']}, status={part['check_status']})"
                 )
             _print_power_delivery(citation)

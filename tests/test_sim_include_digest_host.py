@@ -68,6 +68,14 @@ def test_host_target_sha256_is_null_when_the_file_cannot_be_named_or_read(pdk, t
     assert sid.host_target_sha256(target, None) is None
 
 
+def test_host_target_sha256_never_reads_a_relative_path_against_the_cwd(
+    pdk, monkeypatch
+):
+    root, _ = pdk
+    monkeypatch.chdir(root)
+    assert sid.host_target_sha256("variant/models/design.spice", None) is None
+
+
 def test_host_target_sha256_is_null_when_the_file_cannot_be_opened(pdk, monkeypatch):
     def refuse(path):
         raise PermissionError(path)

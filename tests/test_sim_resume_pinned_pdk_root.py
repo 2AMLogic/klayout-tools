@@ -110,19 +110,37 @@ def test_local_key_resolves_under_the_pin_with_the_environment_unset(
     assert [set(entry) for entry in _key(tmp_path, None)] == [{"unresolved", "nonce"}]
 
 
-def test_local_key_expands_a_nested_target_with_the_pin(tmp_path, trees):
-    """The engine inherits the pin as ``$PDK_ROOT``, so a target the pinned
-    file names in turn is read from the pinned tree as well."""
-    pinned, in_environment = trees
-    for root in trees:
-        (root / INCLUDE).write_text(".include $PDK_ROOT/sky130A/v/leaf.spice\n")
-        (root / "sky130A/v/leaf.spice").write_text(_load(1000))
+def test_local_key_never_matches_a_nested_environment_target(tmp_path, trees):
+    """The deck writer expands only the netlist body's own targets, so a
+    ``$PDK_ROOT`` target the pinned file names in turn is unverifiable
+    (#10229): no corner is reused, pin or no pin."""
+    pinned, _ = trees
+    (pinned / INCLUDE).write_text(".include $PDK_ROOT/sky130A/v/leaf.spice\n")
+    (pinned / "sky130A/v/leaf.spice").write_text(_load(1000))
     key = _key(tmp_path, str(pinned))
 
-    assert [set(entry) for entry in key] == [{"sha256"}, {"sha256"}]
-    (in_environment / "sky130A/v/leaf.spice").write_text(_load(3000))
+    assert [set(entry) for entry in key] == [{"unresolved", "nonce"}]
+    assert "nested host-resolved include" in key[0]["unresolved"]
+    assert _key(tmp_path, str(pinned)) != key
+
+
+def test_local_key_reads_a_pdk_root_lib_card_from_the_pinned_tree(tmp_path, trees):
+    """The inline walk expands a ``.lib`` card's ``$PDK_ROOT`` too (#10229),
+    so it takes the pin as well."""
+    pinned, in_environment = trees
+
+    def library(root, ohms):
+        (root / INCLUDE).write_text(f".lib tt\n{_load(ohms)}.endl tt\n")
+
+    library(pinned, 1000)
+    library(in_environment, 1000)
+    (tmp_path / "body.spice").write_text(f"* lib\n.lib {TARGET} tt\n")
+    key = _key(tmp_path, str(pinned))
+
+    assert [set(entry) for entry in key] == [{"sha256"}]
+    library(in_environment, 3000)
     assert _key(tmp_path, str(pinned)) == key
-    (pinned / "sky130A/v/leaf.spice").write_text(_load(3000))
+    library(pinned, 3000)
     assert _key(tmp_path, str(pinned)) != key
 
 

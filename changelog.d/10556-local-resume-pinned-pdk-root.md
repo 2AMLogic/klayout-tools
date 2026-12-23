@@ -6,9 +6,9 @@
   the key unchanged: `--resume` reused corners simulated from the old bytes
   beside corners simulated from the new ones, with status `pass` and no
   notice, and the report's `runner_sha256` (#10544) gave the new file's digest
-  for all of them. The key now reads the same pinned root as the deck writer,
-  for the named file and the targets it names in turn. It holds content
-  digests, so a checkpoint still resumes where both roots held the same
-  bytes; one written where they differed is rerun once. A run with a pinned
-  install and `$PDK_ROOT` unset, which could never resume, now can. `xyce`
-  runs and requests that resolve no install read the environment, as before.
+  for all of them. The key now reads the same pinned root as the deck writer.
+  It holds content digests, so a checkpoint still resumes where both roots
+  held the same bytes; one written where they differed is rerun once. A run
+  with a pinned install and `$PDK_ROOT` unset, which could never resume, now
+  can. `xyce` runs and requests that resolve no install read the environment,
+  as before.

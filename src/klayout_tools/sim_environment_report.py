@@ -462,6 +462,7 @@ def _multiplier_sources(
     try:
         staged = sim_staging.stage_netlist(
             netlist_path,
+            design_only=True,
             netlist_staged_name=root_name,
             roots=sim_staging.host_resolved_roots(request or {}),
         )

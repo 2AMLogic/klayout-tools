@@ -89,10 +89,11 @@ of clock sink pins the clock network reaches
 (``clock_propagation.clock_sinks``, from OpenSTA's own
 ``all_registers -clock_pins`` enumeration -- live-verified on the pinned
 build to follow the clock through the CTS buffers), and the worst network
-latency among the pins the latency report names. On a pinned-build session
-a routed tree moves a boundary hold check from met to violated exactly as
-the issue describes -- which is the point: ideal timing can call an input
-hold check MET that the propagated analysis calls VIOLATED.
+latency among the pins the latency report names, each also per port clock
+under ``clock_propagation.by_clock`` (issue #10480). On a pinned-build
+session a routed tree moves a boundary hold check from met to violated
+exactly as the issue describes -- which is the point: ideal timing can call
+an input hold check MET that the propagated analysis calls VIOLATED.
 
 The option is **opt-in, and ``"ideal"`` remains the default and the
 backward-compatible behavior byte-for-byte**, because a bare DEF carries no
@@ -271,6 +272,7 @@ from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
+from . import post_route_sta_clock_propagation as _propagation
 from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -1479,11 +1481,11 @@ def _run_corner_session(
         completed.stdout or "", spef_path is not None
     )
     # Issue #2739: the propagated-clock evidence block -- what propagation
-    # actually reached -- parsed from this session's `report_clock_latency`
-    # dump; `null` unless the request asked for propagated-clock timing.
+    # actually reached, per port clock (issue #10480) -- parsed from this
+    # session; `null` unless the request asked for propagated-clock timing.
     if run.propagated_clock and has_def:
-        corner_fields["clock_propagation"] = _parse_clock_latency(
-            completed.stdout or "", run.clock_port
+        corner_fields["clock_propagation"] = _propagation.response_block(
+            stdout, _propagation.port_clocks(run.clock_port, clock_extras)
         )
     else:
         corner_fields["clock_propagation"] = None
@@ -2715,7 +2717,7 @@ class _DefStaInput:
         # DEF component masters must already exist, including all macro LEFs.
         return [*lefs, f"read_def {_tcl_literal(self.def_path)}", *liberties]
 
-    def parasitic_lines(self, clock_port: str) -> list[str]:
+    def parasitic_lines(self, clock_ports: list[str]) -> list[str]:
         """Bracket SPEF reader warnings separately from SDF writer diagnostics.
 
         Clock latency and sink counts are queried after annotation so that the
@@ -2733,8 +2735,7 @@ class _DefStaInput:
             lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
             lines += _parasitic_annotation_lines()
         if self.propagated_clock:
-            lines += _clock_latency_lines()
-            lines += _clock_sink_count_lines(clock_port)
+            lines += _propagation.evidence_lines(clock_ports)
         return lines
 
 
@@ -2755,7 +2756,7 @@ class _NetlistStaInput:
             f"link_design {_tcl_literal(self.hdl_toplevel)}",
         ]
 
-    def parasitic_lines(self, _clock_port: str) -> list[str]:
+    def parasitic_lines(self, _clock_ports: list[str]) -> list[str]:
         """Apply the wire-load estimate and record the engine build."""
         lines: list[str] = []
         if self.wire_load_mode is not None:
@@ -2853,13 +2854,12 @@ def _build_sta_session_lines(
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.
+    ports = _propagation.port_clocks(clock_port, clock_extras)
     if isinstance(design, _DefStaInput) and design.propagated_clock:
-        lines += _propagated_clock_lines(clock_port)
-        if clock_extras:
-            for name in [e["port"] for e in clock_extras["clocks"]] + [
-                g["name"] for g in clock_extras.get("generated_clocks", [])
-            ]:
-                lines += _propagated_clock_lines(name)
+        for name in ports + [
+            g["name"] for g in (clock_extras or {}).get("generated_clocks", [])
+        ]:
+            lines += _propagated_clock_lines(name)
     lines += _clock_uncertainty_lines(clock_port, clock_uncertainty)
     lines += _derate.timing_derate_lines(timing_derate)
     lines += _request_io_delay_lines(
@@ -2878,7 +2878,7 @@ def _build_sta_session_lines(
     )
     # Issue #6921: after the I/O delays/false paths, before every report
     # (the port check keeps its stop-the-session precedence).
-    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(clock_port))
+    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",

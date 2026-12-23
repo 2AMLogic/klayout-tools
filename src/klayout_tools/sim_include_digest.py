@@ -30,6 +30,7 @@ not expand that directive, so it cannot say which file it named.
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from typing import Any
 
@@ -54,7 +55,9 @@ def host_target_sha256(target: str, pdk_root: str | None) -> str | None:
     are all ``None``: the digest is evidence, never a reason to fail.
     """
     try:
-        return sha256_file(sim_local_closure._expand_host_target(target, pdk_root))
+        path = sim_local_closure._expand_host_target(target, pdk_root)
+        # A relative path here would be read against klt's working directory.
+        return sha256_file(path) if os.path.isabs(path) else None
     except (sim_staging.IncludeStagingError, OSError):
         return None
 
@@ -63,12 +66,15 @@ def _include_targets(request: dict[str, Any], netlist_path: str) -> set[str]:
     """The host-resolved targets that only ``.include``/``.inc`` directives
     name. A target a ``.lib`` card also names is left out: the entry does not
     record which directive it came from, so the two cannot be told apart."""
+    # The walk `sim_staging.netlist_closure` builds the report's entries from:
+    # without `local_libraries` a `.lib` card is not listed at all.
+    stager = sim_staging._Stager(
+        reserved_names=("netlist.cir",),
+        roots=sim_staging.host_resolved_roots(request),
+    )
+    stager.local_libraries = True
     try:
-        staged = sim_staging.stage_netlist(
-            netlist_path,
-            netlist_staged_name="netlist.cir",
-            roots=sim_staging.host_resolved_roots(request),
-        )
+        staged = sim_staging._stage_netlist_with(stager, netlist_path, "netlist.cir")
     except sim_staging.IncludeStagingError:
         return set()
     named = Counter(target for target, _ in staged.host_resolved_detail)
