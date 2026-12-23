@@ -306,7 +306,11 @@ schema-1 host path; an object is the envelope above, resolved by joining a
 citation's input (`input_verified`): a schema-1 absolute path verifies only
 where that exact path still exists, and is never re-rooted by stripping a
 guessed host prefix — regenerate the evidence with schema-2 `klt sta` to make
-it verifiable from other checkouts. The text format renders a repo path as
+it verifiable from other checkouts. An input that re-hashes to something
+other than the report's `provenance.input.content_hash` makes the citation
+`unmet` with `stale_evidence` (issue #10460,
+[`signoff.md`](signoff.md#input-freshness-of-a-digital-flow-citation-issue-10460)).
+The text format renders a repo path as
 the path itself, an external one as `<outside repo>`, and an unused input as
 `None`.
 
