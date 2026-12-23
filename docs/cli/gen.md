@@ -1335,7 +1335,9 @@ draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
 In a straight array, masks that enclose the whole unit or its contacted heads
 extend at least halfway across the column gap. The generator rounds their
-outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+outer edges outward to the mask layer's manufacturing grid. Where the curated
+deck declares no grid for the layer (sky130 `urpm`; `pSD`, `nSD` and `EXTBlock`
+on sg13g2 and sg13cmos5l), it uses the PDK's 0.005 µm grid. At a bar spacing of
 `0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
 and overlap by `0.005` µm. The poly bars keep the requested spacing.
 
