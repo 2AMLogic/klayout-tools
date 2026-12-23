@@ -118,7 +118,17 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   is interrupted (`batch_client_interrupted`; the fleet has no cancel), re-run
   the *same* `klt pex` command with `--resume` and each leg re-attaches to its
   recorded jobs instead of re-submitting. An interrupted `--attach` keeps every
-  leg's `batch-shards.json`; they are removed only after the whole attach succeeds. For a run that must not block its
+  leg's `batch-shards.json`; they are removed only after the whole attach
+ succeeds -- that is, only when every leg of the manifest was collected with
+ no failure and no lost shard
+ ([#10804](https://github.com/2AMLogic/klayout-tools/issues/10804)). An
+ attach in which a leg raised (a poll timeout, `batch_poll_timeout`,
+ included), came back with lost shards (`unfinished[]`) or was never
+ attempted (a device-only leg behind an extracted leg that failed) keeps
+ **all** the maps, those of the legs that did collect included: a repeated
+ `--attach` runs every leg again, and a leg whose map is gone cannot be
+ collected. Re-run the same `--attach` to collect what has finished in the
+ meantime; a shard whose job no longer exists stays lost. For a run that must not block its
   caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
   cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with
   `--hosts >= 2`; a plain single-job leg is not guaranteed to re-attach. Omitted, the flags are not passed and behavior is unchanged
@@ -159,6 +169,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   fields of a run submitted with `--device-only-leg`. A failed extracted leg
   on attach is reported as error rows as in a blocking run; a failed
   device-only leg nulls only the device-only fields, as in a blocking run.
+ Either keeps every leg's `batch-shards.json` for a repeated `--attach`
+ (**Recovery** under `--hosts`, `--resume` above).
   The manifest and the attach command must agree on `--device-only-leg`.
   Refusals, by name:
   `pex_async_unsupported` for `--submit-only` with `--attach`, a non-`batch`

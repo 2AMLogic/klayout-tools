@@ -101,6 +101,16 @@ def _leg_names(legs: Iterable[tuple[str, str]]) -> str:
     return ", ".join(f"{testbench}/{side}" for testbench, side in sorted(legs))
 
 
+def _unfinished(testbench: str, side: str, report: Mapping[str, Any]) -> bool:
+    """Whether an attach leg's report yields an ``unfinished[]`` entry (issue
+    #10804), by the rule the report itself is built with. ``pex_sim_evidence``
+    is imported lazily: it may import this module back (#10797), which a
+    module-level import here would turn into a cycle."""
+    from . import pex_sim_evidence
+
+    return pex_sim_evidence.unfinished_leg(testbench, side, report) is not None
+
+
 def load_request(manifest_path: str) -> dict[str, Any]:
     """The ``klt pex`` request a ``--submit-only`` run recorded in its
     manifest, for a bare ``--attach`` (issue #4692). A manifest without one
@@ -150,6 +160,7 @@ class AsyncLegs:
         self._schematic_top: str | None = None
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
+        self._collected: set[tuple[str, str]] = set()
         # Issue #4686: a re-run of an interrupted --submit-only replays the
         # legs the earlier run recorded instead of submitting them again.
         if self.mode == "attach" or (
@@ -292,12 +303,15 @@ class AsyncLegs:
             # `sim` refuses the flag with --attach, but "re-run the same
             # command" must stay true (issue #5683). Validation already ran.
             kwargs.pop("capacity_wait_s", None)
-            return run_sim(
+            report = run_sim(
                 request_path,
                 artifacts_dir=artifacts_dir,
                 attach_job_id=leg["attach"],
                 **kwargs,
             )
+            if not _unfinished(testbench, side, report):
+                self._collected.add((testbench, side))
+            return report
         replayed = self._recorded.get((testbench, side))
         if replayed is not None:
             # Already submitted by an earlier, interrupted run: no new job.
@@ -332,14 +346,28 @@ class AsyncLegs:
         """After a fully successful ``--attach`` (issue #4721): drop every
         sharded leg's ``batch-shards.json``. ``run_sim`` keeps the map of a
         sharded attach so an interrupted multi-leg attach can be re-run;
-        only now is nothing left to re-attach to. A no-op outside attach."""
-        if self.mode != "attach":
+        only now is nothing left to re-attach to.
+
+        All or nothing (issue #10804): unless every leg of the manifest was
+        collected clean during this attach, every map is kept -- a leg that
+        raised, lost shards or was never attempted (a device-only leg behind
+        a failed extracted leg) leaves its shard jobs to be collected by a
+        repeated ``--attach``, which runs every leg again and refuses a map
+        it cannot read. A no-op outside attach."""
+        if self.mode != "attach" or not self._every_leg_collected():
             return
         for leg in self._legs_to_clean():
             try:
                 os.remove(leg)
             except OSError:
                 pass
+
+    def _every_leg_collected(self) -> bool:
+        """Issue #10804: whether every leg the manifest records returned a
+        report with no unfinished shards during this attach. A leg whose
+        ``run_sim`` call raised, or that was never attempted, is not among
+        ``_collected``."""
+        return set(self._recorded) <= self._collected
 
     def _legs_to_clean(self) -> list[str]:
         return [
