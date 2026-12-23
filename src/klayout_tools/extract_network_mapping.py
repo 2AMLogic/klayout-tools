@@ -73,12 +73,39 @@ def _with_selected_resistance(
     return report
 
 
+def _lumped_resistance_ohm(entry: dict[str, Any], emit_selected: bool) -> float:
+    """A net's lumped R (issue #4037): the terminal-aware
+    ``selected_resistance_ohm`` when ``emit_selected`` and the net's
+    ``resistance_source`` is ``"graph"`` (and no MoM-RLC override), else
+    ``resistance_ohm``."""
+    graph_report = entry.get("resistance_graph")
+    if (
+        emit_selected
+        and graph_report is not None
+        and graph_report.get("resistance_source") == "graph"
+        and not entry.get("mom_rlc_r_override")
+    ):
+        return graph_report["selected_resistance_ohm"]
+    return entry["resistance_ohm"]
+
+
 @dataclass(frozen=True)
 class TerminalMapping:
-    """Graph ports held at each device terminal, and the independent pin if present."""
+    """Graph ports held at each device terminal, and the independent pin if present.
+
+    ``other_pins`` and ``pin_names`` are set for a net written with several
+    pins (issue #10720): ``pin_index`` keeps the net object, and the names
+    cover ``pin_index`` first, then each of ``other_pins``."""
 
     device_groups: tuple[tuple[int, ...], ...]
     pin_index: int | None
+    other_pins: tuple[int, ...] = ()
+    pin_names: tuple[str, ...] = ()
+
+    @property
+    def pin_indices(self) -> tuple[int, ...]:
+        """Graph index of every pin, the one that keeps the net object first."""
+        return () if self.pin_index is None else (self.pin_index, *self.other_pins)
 
     @property
     def graph_indices(self) -> tuple[int, ...]:
@@ -154,28 +181,31 @@ def map_device_terminals(
     device_positions: Sequence[tuple[float, float]],
     *,
     assigned: Collection[tuple[int, int]] = (),
+    max_pins: int = 1,
 ) -> tuple[TerminalMapping | None, str | None]:
     """Keep extracted (device index, graph index) pairs fixed and match the
     remaining terminals by nearest placement. Refuse conflicts, geometric
-    ties, or placements farther away than the full graph's span.
+    ties, or placements farther away than the full graph's span. A net may
+    hold up to ``max_pins`` pins, and needs no device once it has two.
     """
     graph_of = _owned_groups(assigned, graph_terminals, len(device_positions))
     if graph_of is None:
         return None, "terminal_mismatch"
     taken = {port for ports in graph_of.values() for port in ports}
     pins = [i for i, name in enumerate(graph_terminals) if name.startswith("pin:")]
-    if len(pins) > 1:
+    if len(pins) > max_pins:
         return None, "terminal_mismatch"
     taken.update(pins)
-    if len(graph_terminals) > len(device_positions):
+    if len(graph_terminals) - len(pins) > len(device_positions):
         # Extra, unclaimed one-sided landings have no external injection.
         # Never use proximity to assign several faces to one card.
         taken.update(
             i for i, name in enumerate(graph_terminals) if name.startswith("via@")
         )
-    if not device_positions or len(graph_terminals) - len(taken) != len(
-        device_positions
-    ) - len(graph_of):
+    unmatched = len(device_positions) - len(graph_of)
+    if (not device_positions and len(pins) < 2) or (
+        len(graph_terminals) - len(taken) != unmatched
+    ):
         return None, "terminal_mismatch"
     positions = [parse_graph_terminal_position(name) for name in graph_terminals]
     if any(p is None for p in positions):
@@ -208,6 +238,7 @@ def map_device_terminals(
         TerminalMapping(
             tuple(tuple(graph_of[i]) for i in range(len(device_positions))),
             next(iter(pins), None),
+            tuple(pins[1:]),
         ),
         None,
     )
@@ -218,6 +249,8 @@ def _map_extracted_terminals(
     refs: list[Any],
     owners: Sequence[PortOwner],
     external_pins: int,
+    *,
+    max_pins: int = 1,
 ) -> tuple[TerminalMapping | None, str | None]:
     from .extract_terminal_topology import _terminal_star_positions_um
 
@@ -241,5 +274,8 @@ def _map_extracted_terminals(
             # A face's owner or its port is absent from the emitted net.
             return None, "terminal_mismatch"
     return map_device_terminals(
-        graph_terminals, _terminal_star_positions_um(refs), assigned=assigned
+        graph_terminals,
+        _terminal_star_positions_um(refs),
+        assigned=assigned,
+        max_pins=max_pins,
     )

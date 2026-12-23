@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from .decks import MOSFlavour, ParasiticsDeck
     from .extract_graph_mos import DevicePort, GraphRole
     from .extract_network_mapping import PortOwner
+    from .extract_pin_split import PinLabelScope
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
 
 
@@ -90,14 +91,14 @@ def pin_label_sites(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     label_layers: Mapping[int, str],
-    pin_names: set[str],
+    pin_names: set[str] | None,
 ) -> set[PinSite]:
-    """Read matching labels on this net's own geometry in integer dbu."""
+    """Matching (``None``: all) labels on this net's own geometry, in dbu."""
     return {
         PinSite(text.string, role, text.x, text.y)
         for index, role in label_layers.items()
         for text in l2n.texts_of_net(net, index, False).each()
-        if text.string in pin_names
+        if pin_names is None or text.string in pin_names
     }
 
 
@@ -296,8 +297,10 @@ class ResistanceGraphCollector:
         *,
         mos_flavours: Iterable[MOSFlavour] = (),
         caps: Mapping[str, int] | None = None,
+        pin_labels: PinLabelScope | None = None,
     ) -> None:
         self._l2n = l2n
+        self._pin_labels = pin_labels
         self._label_layers = pin_label_layers(l2n) if enabled else {}
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
@@ -338,7 +341,8 @@ class ResistanceGraphCollector:
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
             external_pins = net.pin_count() + net.subcircuit_pin_count()
-            graph, port_owners = _resistance_graph_and_owners(
+            build = partial(
+                _resistance_graph_and_owners,
                 mos_roles + self._roles[net],
                 contacts,
                 vias,
@@ -346,7 +350,6 @@ class ResistanceGraphCollector:
                 entry["resistance_ohm"],
                 self._r_cut_ohm,
                 deck=self._deck,
-                pin_site=promoted_pin_site(self._l2n, net, self._label_layers),
                 gates=shared_net_gates(self._l2n, net),
                 mos_ports=mos_ports,
                 device_count=net.terminal_count(),
@@ -354,10 +357,14 @@ class ResistanceGraphCollector:
                 contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
                 caps=self._caps,
             )
+            labels = (self._l2n, net, self._label_layers)
+            graph, port_owners = build(pin_site=promoted_pin_site(*labels))
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
+            if self._pin_labels is not None:
+                self._pin_labels.attach(entry, *labels, dbu, build)
 
 
 def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> None:
@@ -418,6 +425,7 @@ def _resistance_graph_and_owners(
     external_pins: int = 0,
     contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
     caps: Mapping[str, int] | None = None,
+    add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
@@ -448,7 +456,10 @@ def _resistance_graph_and_owners(
     ]
     lone_face = device_count == len(ports) == 1 and ports[0].name.startswith("device@")
     # A grouped reduction must keep the external pin independent of every card.
-    if lone_face or ambiguous_pair or (len(ports) >= 3 and len(ports) > device_count):
+    if add_pins is not None:
+        add_pins(ports, role_inputs)
+        external_pins = sum(port.name.startswith("pin:") for port in ports)
+    elif lone_face or ambiguous_pair or len(ports) > max(2, device_count):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
     # Card ownership applies to both device faces and one-sided contacts.
     graph, grouping = build_admitted_graph(

@@ -69,6 +69,7 @@ from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
 from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_ports import ResistanceGraphCollector, copy_resistance_graph
+from .extract_network_mapping import _lumped_resistance_ohm
 from .extract_parasitic_body import (
     ALL_NETS as ALL_NETS,
 )
@@ -102,6 +103,7 @@ from .extract_parasitics_emit import (
     emit_star_topology,
 )
 from .extract_parasitics_roles import _build_non_metal_roles
+from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
@@ -697,6 +699,7 @@ def _measure_ground_roles(
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None,
+    pin_labels: PinLabelScope | None,
     parasitics_top_cell_only: bool,
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
@@ -734,6 +737,7 @@ def _measure_ground_roles(
         parasitics_deck,
         mos_flavours=deck.mos_flavours,
         caps=resistance_graph_caps,
+        pin_labels=pin_labels,
     )
 
     for net in nets:
@@ -799,6 +803,7 @@ def _compute_parasitics(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    pin_labels: PinLabelScope | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -932,7 +937,9 @@ def _compute_parasitics(
     landing's per-cut resistance resolves from the deck (issue #6917; see
     :func:`~klayout_tools.extract_cut_resistance.cut_resistance_resolver`), so
     a net whose landing types are curated solves without
-    ``--resistance-graph-r-cut``.
+    ``--resistance-graph-r-cut``. ``pin_labels`` (``klt pex
+    --resistance-network`` only, issue #10720) also solves each net with two or
+    more pin labels with one port per label position.
 
     Returns a 2-tuple:
 
@@ -1022,6 +1029,7 @@ def _compute_parasitics(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
     )
     deduction_um2, coupled_pairs = compute_coupling(
@@ -1385,22 +1393,6 @@ def _attach_network_integrity(
     return integrity
 
 
-def _lumped_resistance_ohm(entry: dict[str, Any], emit_selected: bool) -> float:
-    """A net's lumped R (issue #4037): the terminal-aware
-    ``selected_resistance_ohm`` when ``emit_selected`` and the net's
-    ``resistance_source`` is ``"graph"`` (and no MoM-RLC override), else
-    ``resistance_ohm``."""
-    graph_report = entry.get("resistance_graph")
-    if (
-        emit_selected
-        and graph_report is not None
-        and graph_report.get("resistance_source") == "graph"
-        and not entry.get("mom_rlc_r_override")
-    ):
-        return graph_report["selected_resistance_ohm"]
-    return entry["resistance_ohm"]
-
-
 def _inject_parasitics(
     kdb: Any,
     circuit: kdb.Circuit,
@@ -1616,6 +1608,7 @@ def _inject_parasitics(
         _emitted_capacitance_ff,
         safe_spice_names,
     )
+    ctx.existing_names |= split_pin_names(parasitic_nets)
     nets_by_id = {net.cluster_id: net for net in circuit.each_net()}
     options = _NetOptions(
         distributed_rc_nets,

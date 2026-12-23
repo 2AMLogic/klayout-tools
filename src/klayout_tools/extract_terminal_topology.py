@@ -312,6 +312,20 @@ def _distributed_rc_segments(
     return order, segment_r_ohm, node_c_ff
 
 
+def _separate_pin_nets(circuit: Any, net: Any, names: tuple[str, ...]) -> list[Any]:
+    """One pin net per name (issue #10720): ``net`` and its pin take the first,
+    and each other name gets a new net and a pin after the existing ports, so
+    ``nets[].pin_index`` keeps matching the written port positions."""
+    net.name = names[0]
+    for pin_id in [ref.pin().id() for ref in net.each_pin()]:
+        circuit.rename_pin(pin_id, names[0])
+    pin_nets = [net]
+    for name in names[1:]:
+        pin_nets.append(circuit.create_net(name))
+        circuit.connect_pin(circuit.create_pin(name), pin_nets[-1])
+    return pin_nets
+
+
 def emit_reduced_network(
     circuit: Any,
     res_class: Any,
@@ -340,8 +354,9 @@ def emit_reduced_network(
     -- no hub, no star legs, no series-summed stub resistance in the
     current path.
 
-    An explicitly mapped pin keeps the original net and its own node.
-    Otherwise the middle device terminal keeps the original net, which
+    An explicitly mapped pin keeps the original net and its own node. A net
+    with several pins gets one more pin net for each of the others (issue
+    #10720). Otherwise the middle device terminal keeps the original net, which
     also serves as the coupling attachment point. The net's
     ground capacitance splits equally across the N terminal nodes (the
     documented first-increment rule; per-node capacitance from the graph
@@ -352,16 +367,20 @@ def emit_reduced_network(
     is named after ``leg_base``, the node the written deck gives the net
     (issue #9557).
     """
-    terminal_count = len(terminal_refs) + int(mapping.pin_index is not None)
-    hub_index = (
-        terminal_count - 1 if mapping.pin_index is not None else terminal_count // 2
-    )
+    first_pin = len(terminal_refs)
+    terminal_count = first_pin + len(mapping.pin_indices)
+    hub_index = first_pin if mapping.pin_indices else terminal_count // 2
     legs = [net] * terminal_count
     leg_names = [entry["net"]] * terminal_count
     leg_uids = [net_uid] * terminal_count
     leg_of_graph = {graph: i for i, graph in enumerate(mapping.graph_indices)}
-    if mapping.pin_index is not None:
-        leg_of_graph[mapping.pin_index] = hub_index
+    leg_of_graph.update((g, i) for i, g in enumerate(mapping.pin_indices, first_pin))
+    if mapping.pin_names:
+        legs[first_pin:] = _separate_pin_nets(circuit, net, mapping.pin_names)
+        leg_names[first_pin:] = mapping.pin_names
+        for i in range(first_pin + 1, terminal_count):
+            _tag_slice_origin(legs[i], origin_id, record_slice_topology)
+            leg_uids[i] = integ.add_node(spice_safe_net_name(leg_names[i]), origin_id)
     node_c_farad = entry["capacitance_ff"] * 1e-15 / terminal_count
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []

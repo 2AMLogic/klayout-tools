@@ -9761,6 +9761,15 @@ the full group and `graph_terminal` names its representative.
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
 
+A pin net with several labels gets a second graph with one port per label
+position (issue #10720). When it maps and reduces, it becomes the net's
+`resistance_graph` and each position is written as its own `.SUBCKT` pin.
+Otherwise the net keeps its ordinary graph and joined pin. `nets[]` and
+`pin_count` still count the net once, under its joined name. See
+[pex.md](pex.md) for the pin list, the `network.pin_labels` report and the
+refusal reasons. `klt extract --parasitics` itself always writes the joined
+pin.
+
 The graph report retains the full `pair_resistance_ohm` matrix. Reduction
 applies the terminal ties and selects the retained pairs. For `T` retained
 terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve

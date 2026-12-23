@@ -240,10 +240,7 @@ def _reduce_mapped_network(
     An open port draws zero current, so removing its row/column from an
     effective-resistance matrix already eliminates it electrically.
     """
-    keep = list(mapping.graph_indices)
-    if mapping.pin_index is not None:
-        keep.append(mapping.pin_index)
-    keep.sort()
+    keep = sorted((*mapping.graph_indices, *mapping.pin_indices))
     if len(keep) == len(pairs):
         return reduce_terminal_network(pairs, minimum_ohm=_MIN_PARASITIC_R_OHM)
     if _pair_matrix_unavailable(pairs):
@@ -399,10 +396,12 @@ def reduced_network_plan(
     Only a solved multi-terminal graph with a verified terminal mapping and
     reduction replaces the star. MoM and parasitic-variant overrides take
     precedence. All other nets retain their existing model and report why.
+    A net whose labels can be separate pins takes its graph with one port per
+    pin instead (issue #10720, :mod:`klayout_tools.extract_pin_split`).
     """
     if not emit_resistance_network:
         return None, None
-    graph_report = entry.get("resistance_graph")
+    from .extract_pin_split import split_pin_plan
 
     reason: str | None = None
     network: ReducedNetwork | None = None
@@ -411,8 +410,14 @@ def reduced_network_plan(
         reason = "mom_rlc_override"
     elif variant_dropped_r or variant_dropped_c:
         reason = "parasitic_variant"
-    elif (
-        isinstance(graph_report, dict)
+    else:
+        network, mapping = split_pin_plan(entry, terminal_refs)
+    override = reason
+    graph_report = entry.get("resistance_graph")
+    if (
+        reason is None
+        and network is None
+        and isinstance(graph_report, dict)
         and graph_report.get("status") == "ok"
         and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
         and terminal_refs
@@ -435,4 +440,8 @@ def reduced_network_plan(
             emit_selected_resistance=emit_selected_resistance
             and not (entry.get("mom_rlc_r_override") or variant_dropped_r),
         )
+        if "_split_pins" in entry:
+            graph_report["network"]["pin_labels"] = entry["_split_pins"].report(
+                override
+            )
     return network, mapping
