@@ -25,6 +25,11 @@ FILES = {
     "local.lib": f"* lib\n.lib tt\n.subckt o a b\n{LIBRARY_DUT}.ends\n.endl tt\n",
     "outer.lib": "* lib\n.lib tt\n.subckt outer a b\nR1 a b 1k\n.ends\n.endl tt\n",
     "dut.inc": f"* inc\n{LIBRARY_DUT}",
+    "single_quoted.lib": f"* lib\n.lib 'tt'\n{LIBRARY_DUT}.endl tt\n",
+    "double_quoted.lib": f'* lib\n.lib "TT"\n{LIBRARY_DUT}.endl tt\n',
+    "nested_quoted.lib": "* lib\n.lib tt\n.lib 'm.lib' \"tt\"\n.endl tt\n",
+    "quoted_nested.lib": "* lib\n.lib 'tt'\n.lib m.lib tt\n.endl tt\n",
+    "nested_unselected.lib": "* lib\n.lib tt\n.lib m.lib 'ss'\n.endl tt\n",
     "repl.cir": REPLACEMENT,
 }
 _NESTED = f".subckt outer a b\n{NETLIST_DUT}X1 a b dut\n.ends\nV1 d 0 1\nXR d 0 outer\n"
@@ -44,6 +49,23 @@ LAYOUTS = {
     "local to a library cell": (f".lib local.lib tt\n{NETLIST_DUT}{BENCH}", False),
     "netlist's own is local": (f".lib m.lib tt\n{_NESTED}", False),
     "enclosing cell in a library": (f".lib outer.lib tt\n{_NESTED}", True),
+    **{
+        f"spelled {card}": (f"{card}\n{NETLIST_DUT}{BENCH}", shadowed)
+        for card, shadowed in {
+            '.lib "m.lib" "tt"': True,
+            ".lib m.lib 'tt'": True,
+            ".lib m.lib 'ss'": False,
+            '.lib m.lib"tt"': True,
+            '.lib "m.lib""tt"': True,
+            '.lib m.lib tt"': True,
+            ".lib single_quoted.lib tt": True,
+            ".lib double_quoted.lib tt": True,
+            '.lib single_quoted.lib "tt"': True,
+            ".lib nested_quoted.lib tt": True,
+            '.lib quoted_nested.lib "tt"': True,
+            ".lib nested_unselected.lib 'tt'": False,
+        }.items()
+    },
 }
 
 
@@ -149,6 +171,20 @@ def test_unread_references_ahead_of_the_replacement_are_disclosed(
         {"target": "gone.lib", "reason": "unresolved"},
         {"target": "$KLT_TEST_UNSET/x.inc", "reason": "env_var"},
     ]
+
+
+@requires_ngspice(min_major=47)
+def test_library_card_with_further_words_is_disclosed(tmp_path):
+    """ngspice ignores the extra word; klt's walk reads the two-word form only."""
+    report, current = _run(tmp_path, f".lib m.lib tt x\n{NETLIST_DUT}{BENCH}")
+    assert current == pytest.approx(-1e-3)
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert entry["not_scanned"] == [{"target": "m.lib", "reason": "unresolved"}]
+
+
+def test_include_without_a_file_name_is_left_to_the_engine(tmp_path):
+    _, (entry,) = _apply(tmp_path, f".include\n{NETLIST_DUT}{BENCH}")
+    assert "not_scanned" not in entry
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")

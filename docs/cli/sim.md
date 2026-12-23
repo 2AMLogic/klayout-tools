@@ -6780,7 +6780,8 @@ file ahead of the replacement that `klt` could not read, as `{target, reason}`
 entries (`reason` is `unresolved`, `unreadable` or `env_var`). The override is
 then **unverified**: ngspice may find the file where `klt` does not look (a
 `sourcepath` in `.spiceinit`, or `$NGSPICE_INPUT_DIR`), and a definition in it
-would win.
+would win. A `.lib` line with further words after the section, which ngspice
+ignores and `klt` does not resolve, is listed the same way.
 
 **Backends.** Local only (`local`, `local-parallel`): the rewritten closure
 is not forwarded to `remote`/`batch` workers, so an explicit off-host

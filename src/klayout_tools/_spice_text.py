@@ -224,4 +224,12 @@ def spice_lib_tokens(
     return tokens
 
 
-_LIB_TOKEN = re.compile(r""""[^"]*"|'[^']*'|\S+""")
+#: A quoted word may follow the one before it with no space (``m.lib"tt"``).
+_LIB_TOKEN = re.compile(
+    r""""[^"]*"|'[^']*'|[^\s"']+(?=(?:"[^"]*"|'[^']*')(?:\s|$))|\S+"""
+)
+
+
+def spice_lib_section(token: str) -> str:
+    """A ``.lib`` section name as ngspice compares it: quotes and case ignored."""
+    return token.strip("\"' \t").lower()

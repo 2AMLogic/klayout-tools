@@ -7,9 +7,10 @@ report to show for it. :func:`read_definitions` lists the definitions in that
 order and :func:`shadowing` finds the one that wins.
 
 Measured on ngspice-47: only the selected section counts, nested ``.lib`` cards
-and a library's own ``.include`` count where they stand, a name may follow on a
-``+`` line, and a ``.subckt`` inside another one is local to it. The files are
-found by :class:`~klayout_tools.sim_netlist_includes._ClosureWalk`.
+and a library's own ``.include`` count where they stand, quotes around a section
+name and words after it are ignored, a name may follow on a ``+`` line, and a
+``.subckt`` inside another one is local to it. The files are found by
+:class:`~klayout_tools.sim_netlist_includes._ClosureWalk`.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from ._spice_text import spice_directive_text, spice_lib_tokens
+from ._spice_text import spice_directive_text, spice_lib_section, spice_lib_tokens
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
     _ClosureWalk,
@@ -106,7 +107,7 @@ def _directives(lines: list[str], selected: str | None) -> Iterator[tuple[int, s
         elif selected is not None and directive == ".lib":
             tokens = spice_lib_tokens(lines, index)
             if len(tokens) == 1:
-                section = tokens[0][1].group().lower()
+                section = spice_lib_section(tokens[0][1].group())
         if section == selected:
             yield index, directive
 
@@ -145,8 +146,9 @@ class _Reader:
         for index, directive in _directives(source.lines, selected):
             if directive == ".lib":
                 tokens = [t.group() for _, t in spice_lib_tokens(source.lines, index)]
-                if len(tokens) == 2:
-                    yield from self._follow(key, index, tokens[0], tokens[1].lower())
+                if len(tokens) >= 2:  # the walk resolves exactly two
+                    section = spice_lib_section(tokens[1])
+                    yield from self._follow(key, index, tokens[0], section)
             elif directive in (".include", ".inc"):
                 match = _NETLIST_INCLUDE_RE.match(source.lines[index])
                 if match is not None:
