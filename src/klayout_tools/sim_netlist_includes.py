@@ -183,6 +183,9 @@ class _ClosureWalk:
             else:
                 hit, content, child_strict, section = child
                 stack.append(self._scan(hit, content, child_strict, libs, section))
+        if not library:
+            # The generated corner deck includes the whole request netlist.
+            self.search.finish_include(path)
         return libs
 
     def _scan(
@@ -206,7 +209,7 @@ class _ClosureWalk:
                 if child is not None:
                     hit, content, child_strict = child
                     yield hit, content, child_strict, section
-                    self.search.finished_include(hit)
+                    self.search.finish_include(hit)
                 elif source.refs and source.refs[-1].index == index:
                     included = os.path.realpath(source.refs[-1].hit)
                     libs.extend(
@@ -333,7 +336,7 @@ class _ClosureWalk:
         if os.path.realpath(ref.hit) in self.sources:
             # ngspice reads it again, and searches the directory of this path too.
             self.search.visit(ref.hit)
-            self.search.finished_include(ref.hit)
+            self.search.finish_include(ref.hit)
             return None
         if self.skip and self.skip(ref.hit):
             return None

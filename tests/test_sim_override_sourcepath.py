@@ -193,3 +193,46 @@ def test_carrier_precedes_the_previous_include_directory(tmp_path):
         assert _op_current(
             str(path), tmp_path / path.stem, 1, source="v1"
         ) == pytest.approx(expected)
+
+
+@requires_ngspice(min_major=46)
+def test_library_include_falls_back_to_the_completed_request_netlist(tmp_path):
+    root = tmp_path / "top,dir"
+    header = _write(tmp_path, "models/h.cir", "* header\n")
+    _write(tmp_path, "models/lib.spi", layout.SECTION.format(".include params.cir\n"))
+    _write(root, "params.cir", layout.NEAR)
+    deck = layout.body(
+        root, f".include {header}", ".lib lib.spi tt", layout.DUT.rstrip()
+    )
+    override, gated = _copies(root, deck)
+    for path, expected in ((deck, -1e-3), (override, -0.25e-3), (gated, -1e-3)):
+        assert _op_current(
+            str(path), tmp_path / path.stem, 1, source="v1"
+        ) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_staged_model_uses_the_completed_netlist_directory(tmp_path, captured):
+    root = tmp_path / "top,dir"
+    body = _write(root, "body.cir", "* design\n")
+    params = _write(root, "params.cir", layout.NEAR)
+    _write(tmp_path, "model/top.lib", ".include params.cir\n")
+    request = {
+        "models": {"lib": "model/top.lib"},
+        "corners": {"process": ["tt"]},
+        "options": {"stage_model_inputs": True},
+    }
+    snapshot = (
+        staging.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+        if captured
+        else None
+    )
+    job = staging.stage_sim_job(
+        request,
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend="batch",
+        captured_netlist=snapshot,
+    )
+    assert str(params) in [item.source_path for item in job.files]

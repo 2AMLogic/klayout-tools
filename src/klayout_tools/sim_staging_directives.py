@@ -222,7 +222,7 @@ class _DirectiveRewriter:
         )
         if self.inline_pending is None:
             # An already-staged model include has no read frame to finish.
-            self.search.finished_include(resolved)
+            self.search.finish_include(resolved)
         return f'{match.group("lead")}"{name}"{tail}'
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:

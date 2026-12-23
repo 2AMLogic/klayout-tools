@@ -208,6 +208,7 @@ class StagedNetlist:
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
+    last_include_dir: str | None = None
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -376,6 +377,7 @@ def _stage_netlist_with(
         netlist=netlist,
         includes=tuple(includes),
         search_dirs=tuple(stager.search.dirs),
+        last_include_dir=stager.search.last_include,
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -527,6 +529,7 @@ def stage_sim_job(
             netlist = captured_netlist
             # Model inputs share the flat filename namespace and staging caps.
             stager.search.dirs.extend(netlist.search_dirs)
+            stager.search.last_include = netlist.last_include_dir
             stager.used_names.update(item.staged_name for item in netlist.includes)
             stager.total_files = len(netlist.includes)
             stager.total_bytes = sum(

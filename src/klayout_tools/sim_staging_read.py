@@ -11,6 +11,7 @@ from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
     _MODE_MODEL,
+    _MODE_NETLIST,
     IncludeStagingError,
     StagedFile,
     _Pending,
@@ -148,7 +149,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child, scope
-            stager.search.finished_include(child.local_path)
+            stager.search.finish_include(child.local_path)
 
 
 def _scan_tree(
@@ -264,6 +265,8 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    if item.mode == _MODE_NETLIST:
+        stager.search.finish_include(item.local_path)
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

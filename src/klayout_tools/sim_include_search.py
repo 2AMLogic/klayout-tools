@@ -38,7 +38,7 @@ class IncludeSearchPath:
 
     def __init__(self) -> None:
         self.dirs: list[str] = []
-        self._recent: str | None = None
+        self.last_include: str | None = None
 
     def visit(self, path: str) -> None:
         directory = os.path.dirname(os.path.abspath(path))
@@ -46,8 +46,8 @@ class IncludeSearchPath:
             if word not in self.dirs:
                 self.dirs.append(word)
 
-    def finished_include(self, path: str) -> None:
-        self._recent = os.path.dirname(os.path.abspath(path))
+    def finish_include(self, path: str) -> None:
+        self.last_include = os.path.dirname(os.path.abspath(path))
 
     def resolve(self, target: str, origin: str, *, library: bool = False) -> str:
         """First existing target, defaulting to the carrier for diagnostics."""
@@ -56,8 +56,8 @@ class IncludeSearchPath:
             return os.path.abspath(expanded)
         own = os.path.dirname(os.path.abspath(origin))
         directories = [*self.dirs, own]
-        if self._recent is not None and not library:
-            directories.append(self._recent)
+        if self.last_include is not None and not library:
+            directories.append(self.last_include)
         for directory in directories:
             candidate = os.path.abspath(os.path.join(directory, expanded))
             if os.path.isfile(candidate):
