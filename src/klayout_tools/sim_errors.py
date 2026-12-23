@@ -25,11 +25,21 @@ class SimError(Exception):
     the CLI emits as the error envelope's ``error.code`` -- e.g.
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
+
+    ``carried`` (issue #10741) names the caller's strings the message
+    interpolates verbatim -- a request file's name, its ``engine`` -- for the
+    CLI's ``--format text`` error line to show each of their control
+    characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
+    and the JSON envelope's ``error.message`` are the message as composed.
+    Empty for an error that names none.
     """
 
-    def __init__(self, *args: object, code: str | None = None) -> None:
+    def __init__(
+        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+    ) -> None:
         super().__init__(*args)
         self.code = code
+        self.carried = tuple(carried)
 
 
 class ShardDispatchClosed(SimError):

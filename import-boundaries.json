@@ -1442,6 +1442,7 @@
         "klayout_tools.cli.parsers.sim_shards",
         "klayout_tools.cli.sim_check_cmd",
         "klayout_tools.cli.sim_cmd",
+        "klayout_tools.cli.sim_error",
         "klayout_tools.cli.sim_job_cancel",
         "klayout_tools.cli.sim_job_list",
         "klayout_tools.cli.sim_job_status",
