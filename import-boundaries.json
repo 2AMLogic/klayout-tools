@@ -824,6 +824,7 @@
         "klayout_tools.lvs_power",
         "klayout_tools.lvs_power_domains",
         "klayout_tools.lvs_power_pins",
+        "klayout_tools.lvs_progress",
         "klayout_tools.lvs_reference_parse_hint",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
