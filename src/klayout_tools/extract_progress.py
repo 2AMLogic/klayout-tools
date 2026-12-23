@@ -48,6 +48,7 @@ class StageTimer:
         progress: bool | str = False,
         stream: TextIO | None = None,
         heartbeat_s: float = HEARTBEAT_INTERVAL_S,
+        label: str = "klt extract",
     ) -> None:
         # `True`: stage start/finish lines plus heartbeat. `"heartbeat"`: the
         # heartbeat only, so a short run (and any stderr error envelope that
@@ -56,6 +57,8 @@ class StageTimer:
         self._narrate_stages = progress is True
         self._stream = stream if stream is not None else sys.stderr
         self._heartbeat_s = heartbeat_s
+        # Prefix of every line: the verb whose timer this is (issue #10074).
+        self._label = label
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
         self._current: _Stage | None = None
@@ -70,12 +73,16 @@ class StageTimer:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Open `heartbeat_paused` blocks: the heartbeat thread is stopped for
+        # the outermost one and restarted when it exits, unless closed since.
+        self._pauses = 0
+        self._closed = False
 
     def _emit(self, message: str) -> None:
         if not self._progress:
             return
         try:
-            print(f"klt extract: {message}", file=self._stream, flush=True)
+            print(f"{self._label}: {message}", file=self._stream, flush=True)
         except (OSError, ValueError):
             # A closed/broken stderr must never fail an extraction.
             pass
@@ -107,8 +114,8 @@ class StageTimer:
             f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
         )
 
-    def _heartbeat(self) -> None:
-        while not self._stop.wait(self._heartbeat_s):
+    def _heartbeat(self, stop: threading.Event) -> None:
+        while not stop.wait(self._heartbeat_s):
             with self._lock:
                 line = self._heartbeat_line()
                 if line is not None and self._narrate_stages:
@@ -128,18 +135,53 @@ class StageTimer:
                 # never a stage transition in the extraction thread.
                 self._emit(line)
 
+    @contextlib.contextmanager
+    def heartbeat_paused(self) -> Iterator[None]:
+        """Stop the heartbeat for a block that reports its own.
+
+        The open stage stays open and timed; only its ``still running`` lines
+        stop, so a caller that writes a periodic line of its own for the block
+        does not get a second one for the same interval (issue #10074). The
+        heartbeat thread itself is stopped, so a block that forks does so
+        without it, and is started again when the block exits: the next line
+        comes a full interval later, never right behind the caller's last.
+        Blocks nest: the heartbeat resumes when the outermost one exits.
+        """
+        self._pauses += 1
+        resume = self._pauses == 1 and self._halt()
+        try:
+            yield
+        finally:
+            self._pauses -= 1
+            if resume and not self._closed:
+                self.start()
+
     def start(self) -> None:
+        self._closed = False
         if self._progress and self._thread is None:
+            # A fresh event per thread, so one that `_halt` could not join in
+            # time still ends on its own and never beats alongside this one.
+            self._stop = threading.Event()
             self._thread = threading.Thread(
-                target=self._heartbeat, name="klt-extract-heartbeat", daemon=True
+                target=self._heartbeat,
+                args=(self._stop,),
+                name="klt-extract-heartbeat",
+                daemon=True,
             )
             self._thread.start()
 
-    def close(self) -> None:
+    def _halt(self) -> bool:
+        """Stop the heartbeat thread; whether there was one to stop."""
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-            self._thread = None
+        if self._thread is None:
+            return False
+        self._thread.join(timeout=1.0)
+        self._thread = None
+        return True
+
+    def close(self) -> None:
+        self._closed = True
+        self._halt()
         if self._cursor is not None:
             self._close(self._cursor)
             self._cursor = None
@@ -312,6 +354,21 @@ def stage_count(done: int, total: int, *, unit: str) -> None:
     timer = _active.get()
     if timer is not None:
         timer.stage_count(done, total, unit=unit)
+
+
+@contextlib.contextmanager
+def heartbeat_paused() -> Iterator[None]:
+    """Pause the active timer's heartbeat for the block; a no-op without one.
+
+    :meth:`StageTimer.heartbeat_paused` for a caller that reports the block
+    periodically itself, like the ``klt lvs`` compare (issue #10074).
+    """
+    timer = _active.get()
+    if timer is None:
+        yield
+        return
+    with timer.heartbeat_paused():
+        yield
 
 
 def _staged(name: str, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

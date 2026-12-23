@@ -17,8 +17,8 @@ import shlex
 from typing import Any
 
 from . import sim_staging
+from ._spice_text import spice_directive_text
 from .sim_errors import SimError
-from .sim_staging_directives import _directive_text
 
 #: A ``pre_osdi <file>`` control command, classified like an include
 #: target. The staged file is a binary shared library, so it is shipped but
@@ -64,7 +64,7 @@ def closure_directive_target(
     open a library file named ``tt``), so it is refused by name there; the
     bare form is kept as the no-file line it always was. ``pre_osdi`` is
     a control command and is read as written."""
-    directive = _directive_text(line)
+    directive = spice_directive_text(line)
     match = sim_staging._INCLUDE_RE.match(directive)
     if match is not None:
         return "`.include`", sim_staging._unquote(match.group("target"))

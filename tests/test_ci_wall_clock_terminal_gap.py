@@ -41,7 +41,7 @@ def test_recorded_job_excludes_only_its_terminal_gap_and_checkout(tmp_path, job)
     assert row["terminal_gap_seconds"] == report["total_terminal_gap_seconds"] == 90
     assert row["checkout_seconds"] == 3
     assert report["breaches"] == []
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 79}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 79}, [], [])
 
 
 def test_timed_post_job_work_still_breaches(tmp_path, job):
@@ -57,7 +57,7 @@ def test_timed_post_job_work_still_breaches(tmp_path, job):
         169,
         150,
     )
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [], [])
 
 
 @pytest.mark.parametrize(
@@ -78,7 +78,7 @@ def test_uncertain_terminal_marker_keeps_time_chargeable(tmp_path, job, change):
     job["steps"][-1].update(change)
     report = _report(tmp_path, job, EXIT_BREACH)
     assert report["total_job_seconds"] == 169
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [], [])
 
 
 def test_running_peer_keeps_elapsed_lower_bound_even_with_terminal_step(job):
@@ -86,20 +86,21 @@ def test_running_peer_keeps_elapsed_lower_bound_even_with_terminal_step(job):
     assert job_durations({"jobs": [job]}, now=JOB_END) == (
         {job["name"]: 169},
         [job["name"]],
+        [],
     )
 
 
 def test_unfinished_post_step_makes_terminal_marker_ambiguous(tmp_path, job):
     job["steps"][-2].update(status="in_progress", completed_at=None)
     assert _report(tmp_path, job, EXIT_BREACH)["total_job_seconds"] == 169
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 169}, [], [])
 
 
 def test_inter_step_gap_stays_in_compute(tmp_path, job):
     clippy = job["steps"][5]
     clippy["completed_at"] = clippy["started_at"]  # 24 s until the next step
     assert _report(tmp_path, job, EXIT_OK)["total_job_seconds"] == 79
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 79}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: 79}, [], [])
 
 
 @pytest.mark.parametrize(("rebuild_count", "expected"), [(1, 48), (4, 0)])
@@ -120,4 +121,8 @@ def test_terminal_gap_with_cache_miss_and_checkout(
         + row["terminal_gap_seconds"]
     )
     assert excluded + row["seconds"] == row["total_seconds"] == 172
-    assert job_durations({"jobs": [job]}, now=JOB_END) == ({job["name"]: expected}, [])
+    assert job_durations({"jobs": [job]}, now=JOB_END) == (
+        {job["name"]: expected},
+        [],
+        [],
+    )

@@ -74,12 +74,15 @@ def publish(
     artifacts_dir: str,
     workers: int,
 ) -> None:
-    """Publish after grading and retries, independently of local resume/retention."""
-    from .sim_batch_shard_map import _publish_batch_json
+    """Publish after grading and retries, independently of local resume/retention.
 
-    root = Path(artifacts_dir)
-    directory = root / point.slug
+    The record is optional evidence. Failing to build or write it warns and
+    leaves the corner run to continue."""
     try:
+        from .sim_batch_shard_map import _publish_batch_json
+
+        root = Path(artifacts_dir)
+        directory = root / point.slug
         names = _references(result, directory)
         names.update(name for name in _COMPANIONS if (directory / name).is_file())
         files = {name: sha256_file_required(str(directory / name)) for name in names}
@@ -97,9 +100,10 @@ def publish(
             payload_sha256=_digest(payload),
         )
         _publish_batch_json(str(root.parent / _RECORDS / f"{point.slug}.json"), record)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         _warn.warn(
-            f"klt sim: could not record completed corner {point.corner_id}: {exc}"
+            f"klt sim: could not record completed corner {point.corner_id}: "
+            f"{type(exc).__name__}: {exc}"
         )
 
 

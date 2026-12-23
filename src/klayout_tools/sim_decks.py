@@ -93,6 +93,7 @@ from . import (
     sim_decks_launch,
     sim_decks_record,
     sim_decks_staging,
+    sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
     sim_xspice_bridge,
@@ -287,19 +288,14 @@ def plan_deck_units(
     # way and by name in the check every backend funnels through.
     _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
-    seen_ids: set[str] = set()
+    seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
     for index, entry in enumerate(decks):
         where = f"request.{DECKS_FIELD}[{index}]"
         if not isinstance(entry, dict):
             raise _deck_error(f"{where} must be a JSON object")
         unit_id = _validate_unit_id(entry.get("id"), where)
-        if unit_id in seen_ids:
-            raise _deck_error(
-                f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
-                "unit ids must be unique"
-            )
-        seen_ids.add(unit_id)
+        seen_ids.claim(unit_id, where)
         units.append(
             _plan_one_unit(
                 entry,
@@ -1344,10 +1340,9 @@ def _run_decks_remote(
         success_exit_codes=_REMOTE_DECK_SUCCESS_EXIT_CODES,
         artifacts_relative_dir=remote_transport.DEFAULT_ARTIFACTS_RELATIVE_DIR,
     )
-    # The worker writes every unit under its default artifacts directory
-    # (`.klt/sim` beside the pushed request), which
-    # `artifacts_relative_dir` above collects -- streams are the result, so
-    # there is no keep_artifacts switch on this path.
+    # The worker writes every unit under its default artifacts directory (`.klt/sim`
+    # beside the pushed request), which `artifacts_relative_dir` above collects --
+    # streams are the result, so there is no keep_artifacts switch on this path.
     ssh_timeout_s = remote_spec.get(
         "ssh_timeout_s",
         sum(unit["timeout_s"] for unit in units) + 120.0,
@@ -1711,6 +1706,7 @@ def _run_decks_offhost(
             outdir=outdir,
             artifacts_dir=artifacts_dir,
             report_out=report_out,
+            capacity_wait_flag=capacity_wait_flag,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split

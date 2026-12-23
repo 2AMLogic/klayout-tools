@@ -69,7 +69,17 @@ def open_resume_checkpoint(
     return completed, engine_version, checkpoint
 
 
+_NOTICE_FIELD_MAX = 300
+
+
 def _describe_engine(identity: Any) -> str:
+    """``identity`` as the notice prints it: each field cut to
+    :data:`_NOTICE_FIELD_MAX` characters (a longer one ends in ``...``), then
+    its control characters shown as escapes. A ``checkpoint.json`` may be
+    edited or written by anything, so a recorded path must neither drive the
+    terminal nor flood the log (issue #10359)."""
+    from .cli._stdout_encoding import escaped
+
     if not isinstance(identity, dict):
         return "an executable the checkpoint does not record (written before #10329)"
 
@@ -77,9 +87,14 @@ def _describe_engine(identity: Any) -> str:
         value = identity.get(name)
         return value if isinstance(value, str) and value else "?"
 
-    build = engine_version(field("version_banner")) or "?"
-    digest = field("binary_sha256")[:12]
-    return f"{field('ngspice_binary')} ngspice-{build} sha256 {digest}"
+    def shown(text: str) -> str:
+        if len(text) > _NOTICE_FIELD_MAX:
+            text = text[: _NOTICE_FIELD_MAX - 3] + "..."
+        return escaped(text)
+
+    build = shown(engine_version(field("version_banner")) or "?")
+    digest = shown(field("binary_sha256")[:12])
+    return f"{shown(field('ngspice_binary'))} ngspice-{build} sha256 {digest}"
 
 
 def _notice_discarded(completed: int, recorded: Any, current: Any) -> None:

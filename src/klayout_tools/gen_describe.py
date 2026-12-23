@@ -104,7 +104,7 @@ from .gen_res_head import _res_end_contact_um, _res_head_note, _res_unit_head_le
 from .gen_res_metal_floors import _res_spacing_widen_reason
 from .gen_res_rounding import (
     _res_array_rounding,
-    _res_hres_width_warnings,
+    _res_hres_warnings,
     _res_min_length_floor_um,
     _res_short_length_warnings,
 )
@@ -1132,7 +1132,7 @@ def _res_array_describe(
             )
             + _res_short_length_warnings(family, params)
             + _res_narrow_width_warnings(family, params)
-            + _res_hres_width_warnings(family, params)
+            + _res_hres_warnings(family, params, info, dbu)
         ),
     }
 
