@@ -156,9 +156,12 @@ def _cell(runs: list[dict[str, Any]]) -> dict[str, Any]:
     margins = [
         r["score"]["sim_margin"] for r in valid if r["score"]["sim_margin"] is not None
     ]
+    tokens = [_tokens(r) for r in runs]
+    runtimes = [r["runtime_s"] for r in runs if "runtime_s" in r]
     return {
         "runs": len(runs),
         "valid_runs": len(valid),
+        "pass_rate": _r(len(valid) / len(runs)),
         "failures": {
             s: n for s, n in sorted(statuses.items()) if s != layout.SCORED_STATUS
         },
@@ -171,7 +174,42 @@ def _cell(runs: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "utilization_mean": _mean(utils),
         "sim_margin_mean": _mean(margins),
+        "cost": {
+            "input_tokens": sum(t[0] for t in tokens)
+            if any(t for t in tokens)
+            else None,
+            "output_tokens": sum(t[1] for t in tokens)
+            if any(t for t in tokens)
+            else None,
+            "runtime_s_total": _r(sum(runtimes)) if runtimes else None,
+            "runtime_s_mean": _mean(runtimes),
+        },
+        "klt_verbs": _verb_counts(runs),
     }
+
+
+_TOKEN_KEYS = {
+    "input_tokens": ("input_tokens", "prompt_tokens"),
+    "output_tokens": ("output_tokens", "completion_tokens"),
+}
+
+
+def _tokens(record: dict[str, Any]) -> tuple[int, int]:
+    usage = record.get("usage") or {}
+    return tuple(  # type: ignore[return-value]
+        sum(usage[k] for k in keys if isinstance(usage.get(k), (int, float)))
+        for keys in _TOKEN_KEYS.values()
+    )
+
+
+def _verb_counts(runs: list[dict[str, Any]]) -> dict[str, int]:
+    """How many recorded ``klt`` calls used each verb, refused attempts
+    included: what an arm actually did with the toolkit."""
+    counts: dict[str, int] = {}
+    for r in runs:
+        for call in r["tool_calls"]:
+            counts[call["verb"]] = counts.get(call["verb"], 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _tables(
@@ -187,12 +225,14 @@ def _tables(
 
 
 def _pair_exclusion(
-    base: dict[str, Any] | None, other: dict[str, Any] | None
+    base: dict[str, Any] | None,
+    other: dict[str, Any] | None,
+    baseline: str = BASELINE_ARM,
 ) -> str | None:
     """Why this (task, agent, replicate) pair is not comparable, else ``None``."""
     if base is None or other is None:
-        return "missing_" + (BASELINE_ARM if base is None else "arm")
-    for run, label in ((base, BASELINE_ARM), (other, "arm")):
+        return "missing_" + (baseline if base is None else "arm")
+    for run, label in ((base, baseline), (other, "arm")):
         if run["status"] != layout.SCORED_STATUS:
             return f"{label}_{run['status']}"
     if (base["protocol_sha256"], base["task_sha256"]) != (
@@ -204,12 +244,14 @@ def _pair_exclusion(
 
 
 def _comparisons(
-    final: dict[tuple[str, str, str, int], dict[str, Any]], arms: list[str]
+    final: dict[tuple[str, str, str, int], dict[str, Any]],
+    arms: list[str],
+    baseline: str = BASELINE_ARM,
 ) -> list[dict[str, Any]]:
     units = sorted({(t, a, rep) for (t, _, a, rep) in final})
     rows = []
     for arm in arms:
-        if arm == BASELINE_ARM:
+        if arm == baseline:
             continue
         for agent in sorted({u[1] for u in units}):
             comparable: list[tuple[str, int, float]] = []
@@ -217,11 +259,11 @@ def _comparisons(
             for task, unit_agent, replicate in units:
                 if unit_agent != agent:
                     continue
-                base = final.get((task, BASELINE_ARM, agent, replicate))
+                base = final.get((task, baseline, agent, replicate))
                 other = final.get((task, arm, agent, replicate))
                 if base is None and other is None:
                     continue
-                reason = _pair_exclusion(base, other)
+                reason = _pair_exclusion(base, other, baseline)
                 if reason or base is None or other is None:
                     excluded.append(
                         {
@@ -247,7 +289,7 @@ def _comparisons(
                 {
                     "arm": arm,
                     "agent_id": agent,
-                    "baseline": BASELINE_ARM,
+                    "baseline": baseline,
                     "metric": "area_um2",
                     "geomean_ratio": geomean(ratios),
                     "denominator": {
@@ -288,7 +330,12 @@ def _provenance(
             versions[name].add(value)
     agents = sorted(
         {
-            (r["agent"]["id"], r["agent"]["provider"], r["agent"]["model"] or "")
+            (
+                r["agent"]["id"],
+                r["agent"]["provider"],
+                r["agent"]["model"] or "",
+                r["agent"].get("observed_model") or "",
+            )
             for r in records
         }
     )
@@ -301,7 +348,10 @@ def _provenance(
         "mixed_fingerprints": len(protocols) > 1
         or any(len(h) > 1 for h in task_hashes.values()),
         "versions": {name: sorted(values) for name, values in sorted(versions.items())},
-        "agents": [{"id": i, "provider": p, "model": m or None} for i, p, m in agents],
+        "agents": [
+            {"id": i, "provider": p, "model": m or None, "observed_model": o or None}
+            for i, p, m, o in agents
+        ],
         "first_started_at": min(
             (t["started_at"] for t in times.values() if "started_at" in t), default=None
         ),
@@ -327,6 +377,13 @@ def _run_index(
             "seed_sha256": r["seed_sha256"],
             "seed_from": r["seed_from"],
             "area_um2": r["score"]["area_um2"] if r["score"] else None,
+            "model": r["agent"].get("model"),
+            "observed_model": r["agent"].get("observed_model"),
+            "tokens": dict(zip(_TOKEN_KEYS, _tokens(r), strict=False))
+            if r.get("usage")
+            else None,
+            "runtime_s": r.get("runtime_s"),
+            "klt_verbs": _verb_counts([r]),
             "started_at": times.get(r["run_id"], {}).get("started_at"),
             "finished_at": times.get(r["run_id"], {}).get("finished_at"),
         }
@@ -362,6 +419,7 @@ def build_report(
         [r for r in accepted if r["status"] != _UNCOUNTED]
     )
     tables = _tables(final)
+    baseline = protocol["score"]["relative_to"]
     return {
         "schema": REPORT_SCHEMA,
         "protocol_version": protocol["protocol_version"],
@@ -369,7 +427,7 @@ def build_report(
         "score": {
             "primary": protocol["score"]["primary"],
             "direction": protocol["score"]["direction"],
-            "relative_to": protocol["score"]["relative_to"],
+            "relative_to": baseline,
             "sim_margin": _sim_margin_note(protocol, tables),
         },
         "provenance": _provenance(accepted, times),
@@ -385,7 +443,7 @@ def build_report(
             ),
         },
         "tables": tables,
-        "comparisons": _comparisons(final, arms),
+        "comparisons": _comparisons(final, arms, baseline),
         "integrity": {
             "valid": not (rejected or duplicate_errors or run_set["errors"]),
             "rejected_records": rejected,
@@ -447,19 +505,28 @@ def to_markdown(report: dict[str, Any]) -> str:
         "",
         "## Per-task / per-arm",
         "",
-        "| task | agent | arm | runs | valid | best um2 | mean um2 | failures |",
-        "|---|---|---|---|---|---|---|---|",
+        "| task | agent | arm | runs | valid | pass rate | tokens in/out | "
+        "time s | best um2 | mean um2 | klt verbs | failures |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for t in report["tables"]:
         failures = ", ".join(f"{k}={v}" for k, v in t["failures"].items()) or "-"
+        cost = t["cost"]
+        tokens = (
+            f"{cost['input_tokens']}/{cost['output_tokens']}"
+            if cost["input_tokens"] is not None
+            else "-"
+        )
+        verbs = ", ".join(f"{v}={n}" for v, n in t["klt_verbs"].items()) or "-"
         lines.append(
             f"| {t['task_id']} | {t['agent_id']} | {t['arm']} | {t['runs']} | "
-            f"{t['valid_runs']} | {_fmt(t['area_um2']['best'])} | "
-            f"{_fmt(t['area_um2']['mean'])} | {failures} |"
+            f"{t['valid_runs']} | {t['pass_rate']} | {tokens} | "
+            f"{_fmt(cost['runtime_s_total'])} | {_fmt(t['area_um2']['best'])} | "
+            f"{_fmt(t['area_um2']['mean'])} | {verbs} | {failures} |"
         )
     lines += [
         "",
-        f"## Geometric-mean area ratio vs `{BASELINE_ARM}`",
+        f"## Geometric-mean area ratio vs `{report['score']['relative_to']}`",
         "",
         "| arm | agent | geomean | comparable | excluded | attempted |",
         "|---|---|---|---|---|---|",

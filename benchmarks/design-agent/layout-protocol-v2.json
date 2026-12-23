@@ -10,7 +10,7 @@
     "draw": ["clip", "draw"],
     "simulate": ["characterize", "eval", "sim", "sim-merge", "sim-plan", "yield", "yield-campaign", "yield-csv", "yield-samples", "yield-sensitivity", "yield-threshold"],
     "netlist": ["netlist"],
-    "harness": ["evidence", "mcp", "reset-coverage"]
+    "harness": ["evidence", "klt", "mcp", "reset-coverage"]
   },
   "tool_recording": {
     "mechanism": "klt-shim",

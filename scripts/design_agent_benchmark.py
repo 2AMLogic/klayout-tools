@@ -3077,7 +3077,7 @@ def _cmd_run_layout(args: argparse.Namespace) -> int:
             agents=[
                 (executor.AgentSpec(agent_id, args.provider, args.model), provider)
             ],
-            arms=args.arm or executor.ARM_ORDER,
+            arms=args.arm or None,
             replicates=args.replicates,
             out_dir=Path(args.out_dir),
             repo_root=repo_root,
@@ -3294,7 +3294,8 @@ def main(argv: list[str] | None = None) -> int:
         "run-layout",
         help=(
             "run (or resume) the layout-flow benchmark executor (issue #3026): "
-            "draw-only / gen-only / gen+refine over the frozen layout corpus"
+            "the arms of --protocol over the frozen layout corpus; with "
+            "layout-protocol-v2.json, klt and bare"
         ),
     )
     run_layout_parser.add_argument(
@@ -3324,8 +3325,7 @@ def main(argv: list[str] | None = None) -> int:
         "--arm",
         action="append",
         default=[],
-        choices=["draw-only", "gen-only", "gen+refine"],
-        help="restrict to these arms (repeatable)",
+        help="restrict to these arms of --protocol (repeatable; default: all)",
     )
     run_layout_parser.add_argument("--replicates", type=int, default=1)
     run_layout_parser.add_argument("--agent-timeout-s", type=float, default=None)

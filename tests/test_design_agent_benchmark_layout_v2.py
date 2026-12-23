@@ -86,6 +86,9 @@ def test_v2_tool_classes_cover_the_whole_cli(protocol: dict[str, Any]) -> None:
     ]
     verbs = set(subparsers[0].choices)
     declared = set(layout._class_of_verb(protocol))
+    # ``klt`` itself is not a verb: it is how a bare arm records an attempt
+    # whose subcommand it did not recognise.
+    declared -= {"klt"}
     assert verbs <= declared, f"unclassified klt verbs: {sorted(verbs - declared)}"
     assert declared <= verbs, f"declared verbs klt lacks: {sorted(declared - verbs)}"
 
