@@ -1,4 +1,5 @@
-"""Fleet-wide capacity-wait / launch-progress view of a sharded batch run.
+"""Fleet-wide capacity-wait / launch-progress view of a sharded batch run,
+and the one-line report of a capacity refusal a lone job's launch waits out.
 
 Split from :mod:`klayout_tools.sim_batch` (file-size ratchet, issue #5567);
 ``sim_batch._CapacityWatch`` re-exports it.
@@ -6,11 +7,13 @@ Split from :mod:`klayout_tools.sim_batch` (file-size ratchet, issue #5567);
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Collection
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from ._broken_pipe import ignore_closed_stderr
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
 from .sim_batch_transport import _RETRYABLE_LAUNCH_CODES
@@ -345,3 +348,106 @@ class _CapacityWatch:
             if self._states.get(index) == "launched":
                 self._states[index] = "collected"
                 self._progress_locked()
+
+
+#: Longest provisioner reason one refusal line carries, in characters: room for
+#: a message naming every pool, without letting one line fill a stderr pipe.
+_REASON_LIMIT = 2000
+
+
+def _one_line_reason(detail: str) -> str:
+    """``detail`` as one bounded line a terminal can be given (issue #10649).
+
+    The text is the provisioner's own, so each unprintable character (ESC,
+    backspace, BEL) becomes a space and each run of whitespace one space. Past
+    :data:`_REASON_LIMIT` the middle is dropped and counted: the message opens
+    with what failed and ends with the limit klt read it as."""
+    text = "".join(char if char.isprintable() else " " for char in detail)
+    reason = " ".join(text.split())
+    omitted = len(reason) - _REASON_LIMIT
+    if omitted <= 0:
+        return reason
+    half = _REASON_LIMIT // 2
+    return f"{reason[:half]} ... [{omitted} characters omitted] ... {reason[-half:]}"
+
+
+class _SingleJobRefusal:
+    """The stderr line for a capacity refusal a lone job's launch is about to
+    wait out (issue #10649): what :class:`_CapacityWatch` prints for a run of
+    shards, for a launch that runs alone (``--submit-only``, the one-job
+    blocking path, a deck list, a command list). It is the ``on_refusal``
+    :func:`launch_single_job` hands :func:`sim_batch.launch_job`.
+
+    ``klt sim: waiting for capacity: job <id>: launch refused [<code>] --
+    <the provisioner's reason>; attempt <n>, <left>s of <budget>s capacity
+    wait left``. It prints on the first refusal, again as soon as the reason
+    changes, and otherwise at most once per
+    :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S` -- the sharded heartbeat's
+    cadence. A refusal that ends the launch is not reported here: nothing is
+    waited out, and the caller's error carries it.
+
+    :func:`sim_batch.launch_job` calls this inside its retry loop, so a line
+    that cannot be written (stderr's reader has gone) is dropped: a progress
+    line never decides whether the job launches.
+    """
+
+    def __init__(
+        self,
+        job_id: str,
+        capacity_wait_s: float,
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
+        emit: Callable[[str], None] | None = None,
+    ) -> None:
+        self._job_id = job_id
+        self._capacity_wait_s = capacity_wait_s
+        self._monotonic = monotonic
+        self._started = monotonic()
+        self._emit = emit if emit is not None else _progress
+        self._last_reason: str | None = None
+        self._last_emit: float | None = None
+
+    def __call__(self, exc: BatchError, attempts: int) -> None:
+        """Report ``exc``, the refusal of launch attempt ``attempts`` (1-based)."""
+        reason = _one_line_reason(exc.detail)
+        now = self._monotonic()
+        if (
+            reason == self._last_reason
+            and self._last_emit is not None
+            and now - self._last_emit < _heartbeat_interval_s()
+        ):
+            return
+        self._last_reason = reason
+        self._last_emit = now
+        with contextlib.suppress(OSError), ignore_closed_stderr():
+            self._emit(
+                "klt sim: waiting for capacity: "
+                f"job {self._job_id}: launch refused [{exc.code}] -- {reason}; "
+                f"attempt {attempts}, "
+                f"{max(0.0, self._capacity_wait_s - (now - self._started)):.0f}s of "
+                f"{self._capacity_wait_s:g}s capacity wait left"
+            )
+
+
+def launch_single_job(
+    config: BatchConfig, job_id: str, **kwargs: Any
+) -> CapacityWaitObserved:
+    """:func:`sim_batch.launch_job` for a job that launches alone, with the
+    single-job refusal line wired in (issue #10649): a capacity refusal the
+    launch waits out prints :class:`_SingleJobRefusal`'s line before each
+    backoff, its budget measured on the launch's own clock. A caller's own
+    ``on_refusal`` (a fleet shard's watch, :meth:`_CapacityWatch.launch`)
+    reports instead, so nothing is printed twice. Every other keyword is
+    :func:`sim_batch.launch_job`'s own."""
+    from . import sim_batch
+
+    on_refusal: Callable[[BatchError, int], None] | None = kwargs.pop(
+        "on_refusal", None
+    )
+    if on_refusal is None:
+        on_refusal = _SingleJobRefusal(
+            job_id,
+            config.capacity_wait_s,
+            monotonic=kwargs.get("monotonic") or sim_batch.time.monotonic,
+        )
+    return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)

@@ -49,10 +49,11 @@ CORPUS = (
 #: on issue #10032 when the unmodeled MiM rule inventory was reconciled with
 #: the native decks, on issue #10072 when the inductor definitions joined
 #: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
-#: added rpm.3 and rpm.7, and on #10385 when the latch-up and ESD
+#: added rpm.3 and rpm.7, on issue #10389 when the edge-direction
+#: disclosures were added, and on #10385 when the latch-up and ESD
 #: disclosures and five area markers joined the deck.
 SKY130_DECK_HASH = (
-    "sha256:c399c730b434a74266fbe1292fbf7cac476c01ed0a1237d5000a399b2a5ae7e7"
+    "sha256:f6fa90f01765ad9ca6ed1c13a8f429e0e72fbf222d2ddb03cb107d9c978994c4"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

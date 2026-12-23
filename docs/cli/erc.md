@@ -12,7 +12,7 @@ the antenna + ERC signoff epic
 ```
 klt erc <file> <spec> [--top <cell>] [--pdk <name>] [--deck <name>]
                       [--findings-only] [--omit-antenna-tables]
-                      [--format text|json] [-o PATH]
+                      [--progress|--no-progress] [--format text|json] [-o PATH]
 klt erc --check <report> [--rerun] [--format text|json]
 klt erc --validate-spec <spec> [--format text|json]
 klt erc --pnr-response <run.json> [--format json]
@@ -74,6 +74,18 @@ klt erc --pnr-response <run.json> [--format json]
   [#2965](https://github.com/2AMLogic/klayout-tools/issues/2965)). Requires
   `--findings-only` (exit 1 otherwise). See "Compact findings-only
   reports" below.
+- `--progress` / `--no-progress` — stderr liveness for long runs (issue
+  [#10717](https://github.com/2AMLogic/klayout-tools/issues/10717)), the same
+  flag `klt extract` and `klt lvs` take. `--progress` writes a
+  `klt erc: <stage> started|finished …` line per stage and a
+  `<stage> still running (…)` heartbeat every 30 s; the per-gate loop's
+  heartbeat and `finished` lines carry `-- n/total nets`. `--no-progress`
+  writes nothing. Unset (the default) is heartbeat-only and only when stderr
+  is not a TTY, so a short run leaves stderr empty (the error envelope lives
+  there) while an agent or CI log still shows life on a long one. stdout is
+  never touched and the JSON report is the same under every setting — no
+  `timing` object is added, unlike `klt extract`. See "Progress output"
+  below. `--check` accepts the flag and ignores it.
 - `--check <report>` / `--rerun` (issue
   [#3060](https://github.com/2AMLogic/klayout-tools/issues/3060)) — verify a
   previously committed `--format json` report still reproduces, instead of
@@ -1998,6 +2010,12 @@ both, and list no precomputed `boxes - well` rectangles:
 - **Each merged polygon needs its own tap.** A well that cuts a box in two
   leaves two polygons, and a connected tap in one does not clear the other. A
   tap inside a subtracted layer counts for neither.
+- **Pieces that meet only at a corner are one polygon**, so one connected tap
+  clears both, as under `well_complement_of` alone. One database unit of
+  separation makes them two.
+- **No piece is too small to grade.** There is no minimum-area filter: a strip
+  one database unit wide left between two nearly touching wells is its own
+  polygon and needs its own tap.
 - **The boxes are not clipped to the top cell.** A part of a box outside the
   cell's extent is graded too, so a well that separates it from the rest
   reports it as untapped.
@@ -4597,8 +4615,8 @@ field-path error a normal run gives.
 `--validate-spec` is mutually exclusive with the positional `<file>` and with
 `--check` (argparse usage error, exit 2). The layout-only flags `--output`,
 `--top`, `--pdk`, `--deck`, `--findings-only`, `--omit-antenna-tables`,
-`--compact` and `--rerun` are rejected with a clean exit-1 error rather than
-ignored.
+`--compact`, `--rerun` and `--progress` are rejected with a clean exit-1
+error rather than ignored.
 
 ```json
 {
@@ -4613,6 +4631,63 @@ ignored.
 `status` is always `"valid"` on success (a spec that fails to validate exits
 `1` with the error envelope instead). **Exit codes:** `0` valid; `1` invalid
 or unreadable spec, or a conflicting flag; `2` usage error.
+
+## Progress output (`--progress`, issue #10717)
+
+A dense routed layout can keep `klt erc` busy for many minutes with nothing
+on stderr, which a caller cannot tell from a hang. Under `--progress` each
+phase is announced on entry and on exit, all on stderr:
+
+```
+klt erc: run started (0s total)
+klt erc: connectivity_extraction started (0s total)
+klt erc: l2n_extract_netlist started (2s total) -- no further output until it returns
+klt erc: l2n_extract_netlist finished in 5.1s (7s total)
+klt erc: connectivity_extraction finished in 9.6s (10s total)
+klt erc: gate_loop started (10s total)
+klt erc: gate_loop still running (30s in stage, 40s total) -- 12034/20053 nets
+klt erc: gate_loop finished in 45.3s (55s total) -- 20053/20053 nets
+klt erc: net_findings started (55s total)
+klt erc: net_findings finished in 0.6s (56s total)
+klt erc: tie_extraction started (56s total)
+klt erc: l2n_extract_netlist started (58s total) -- no further output until it returns
+klt erc: l2n_extract_netlist finished in 4.9s (63s total)
+klt erc: tie_extraction finished in 7.2s (63s total)
+klt erc: substrate_pass started (64s total)
+klt erc: substrate_pass finished in 0.4s (64s total)
+klt erc: run finished in 64.9s (65s total)
+```
+
+- `run` encloses the whole run, so the heartbeat also covers the work no
+  other stage names: reading the layout and assembling the report.
+- `connectivity_extraction` builds the net graph. `l2n_extract_netlist`
+  inside it is KLayout's own `LayoutToNetlist.extract_netlist()` call, which
+  holds the interpreter lock for most or all of its run, so the heartbeat
+  may print nothing meanwhile. Its `started` line says so: no output is
+  expected until the matching `finished` line, and that silence is not a
+  hang signal — a `finished` line that never arrives is (as for `klt
+  extract`, issue #8469).
+- `gate_loop` is the per-gate loop, and its count is of **extracted nets**,
+  not gates: the total is every net the loop visits, including one it skips
+  for having no gate-role area, so `finished` reads `total/total nets` even
+  when `gate_count` is smaller. The count is printed on the heartbeat and on
+  the `finished` line only, never once per net.
+- `net_findings` is the `nets[]`-driven connectivity rules.
+- `tie_extraction` (the separate tie graph, with its own
+  `l2n_extract_netlist` call) and `substrate_pass` appear only when the spec
+  declares `ties`.
+
+In the default heartbeat-only mode the `started`/`finished` lines are
+omitted and only the heartbeat prints, naming whichever stage is open, count
+included; a run that ends before the first 30 s heartbeat prints nothing.
+`--no-progress` prints nothing. stdout is the pure report under every
+setting, and the report itself, JSON schema included, does not change.
+
+Progress never changes how a run ends. If whatever reads stderr has gone, or
+has stopped reading and the pipe is full, the lines it cannot take are
+dropped: the run neither fails nor waits, and stdout and the exit code are
+those of a run whose stderr is read. Lines resume once there is room again.
+`klt extract` and `klt lvs` stage lines share this behaviour (issue #10747).
 
 ## Exit codes
 

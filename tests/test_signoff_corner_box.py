@@ -149,6 +149,7 @@ def test_every_key_needs_coverage_skipped_rows_are_inapplicable(tmp_path):
             {"extraction": {"engine": "klayout-runset", "parasitics_carried": False}},
             "no_parasitics",
         ),
+        ({"model_mismatch": {"kind": "model_set"}}, "model_set_mismatch"),
         ({"metrics": {"drc__error__count": 1}}, "check_failed"),
         ({"errored": 2}, "check_failed"),
         ({"error": {"message": "whole request aborted"}}, "check_errored"),
