@@ -2371,8 +2371,9 @@ Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
 If the inventory read fails, a reported field is invalid, or the provisioner
 lacks JSON status support, the command exits with
-`batch_fleet_status_unreadable`. Missing reservation fields are not an error:
-the jobs are still listed and the exit code is 0. The command conflicts with
+`batch_fleet_status_unreadable`. An inventory without `vcpus_reserved` is not an
+error: the jobs are still listed and the exit code is 0. `vcpus_reserved` without
+a valid `reservation_count` is an error. The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
 
