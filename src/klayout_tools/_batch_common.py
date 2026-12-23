@@ -239,10 +239,15 @@ def apply_unrun_signal(
     state = manifest if os.path.exists(manifest) else checkpoint_path
     environment, hint = with_unrun_signal(environment, unrun, state)
     if hint:
+        collect = (
+            f" Collect finished jobs with --attach {manifest} --collect-partial."
+            if state == manifest
+            else ""
+        )
         print(
             f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
-            f"shard); rerun with --resume and the same outdir to finish them "
-            f"(state: {state})",
+            f"shard). For verifiable inputs, rerun with --resume and the same "
+            f"outdir to finish them (state: {state}).{collect}",
             file=sys.stderr,
         )
     return environment

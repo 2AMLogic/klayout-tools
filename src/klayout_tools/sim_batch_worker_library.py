@@ -101,20 +101,20 @@ def refuse_retained_results(
 
 
 def may_reattach(checkpoint: Any, netlist: Any, artifacts_dir: str) -> bool:
-    """Whether an unsharded run may re-attach to the job its submit receipt
-    names: only on ``--resume`` (it has a ``checkpoint``), and not when a
-    worker-resolved library makes that job's results unverifiable. The run
-    then submits afresh, naming the job it left alone."""
+    """Refuse an unverifiable receipt before polling or submitting a job."""
+    from . import sim_batch
+
     if checkpoint is None:
         return False
     libraries = unverifiable_libraries(netlist)
     if not libraries:
         return True
     job_id = (sim_batch_receipt._read_receipt(artifacts_dir) or {}).get("job_id")
-    if job_id:
-        _warn.warn(
-            f"klt sim: notice: --resume did not re-attach to batch job {job_id}: "
-            f"{_describe(libraries)} -- submitting a new job; "
-            f"--attach {job_id} still collects the earlier one"
+    if isinstance(job_id, str) and job_id:
+        raise SimError(
+            f"--resume: cannot reuse batch job {job_id}: {_describe(libraries)}; "
+            f"use --attach {job_id} with the original request to collect it, "
+            "or drop --resume to submit a new job",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     return False

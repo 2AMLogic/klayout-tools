@@ -17,14 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import uploaded_request_of
-from klayout_tools import sim, sim_set, sim_staging
+from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from klayout_tools import sim, sim_batch_worker_library, sim_set, sim_staging
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
-from test_sim_batch import _launches, _sim_report
+from klayout_tools.sim_checkpoint import restore_checkpoint
+from test_sim_batch import _launches, _sim_report, _status
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
+from test_sim_set_partial_capacity_retry import _corner_fleet
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -113,7 +115,9 @@ def _refused_resume(run, runner, submitted) -> str:
 
 
 @pytest.mark.parametrize("form", WORKER)
-def test_resume_refuses_the_shard_map_of_a_cut_off_run(tmp_path, monkeypatch, form):
+def test_resume_refuses_the_shard_map_of_a_cut_off_run(
+    tmp_path, monkeypatch, capsys, form
+):
     runner, run, submitted, artifacts, named = _fleet(
         tmp_path, monkeypatch, form, cut_off=True
     )
@@ -121,6 +125,7 @@ def test_resume_refuses_the_shard_map_of_a_cut_off_run(tmp_path, monkeypatch, fo
     assert first["environment"]["remote"]["unrun_units"] == 2
     shard_map = artifacts / sb.BATCH_SHARDS_FILENAME
     recorded = shard_map.read_bytes()
+    assert f"--attach {shard_map} --collect-partial" in capsys.readouterr().err
 
     message = _refused_resume(run, runner, submitted)
 
@@ -242,28 +247,77 @@ def test_resume_of_a_finished_single_job(tmp_path, monkeypatch, capsys, form):
     runner.calls.clear()
     capsys.readouterr()
 
-    report = run(resume=True)
-
-    job = report["environment"]["remote"]["job_id"]
-    notice = capsys.readouterr().err
     if named is None:
-        assert job == old_job and _launches(runner) == []
-        assert f"re-attaching to batch job {old_job}" in notice
+        report = run(resume=True)
+        assert report["environment"]["remote"]["job_id"] == old_job
+        assert _launches(runner) == []
+        assert f"re-attaching to batch job {old_job}" in capsys.readouterr().err
         return
-    assert job != old_job and len(_launches(runner)) == 1
-    assert f"did not re-attach to batch job {old_job}" in notice and named in notice
-    assert "re-attaching to" not in notice
 
-    # The job left alone can still be collected, as the notice says.
-    assert f"--attach {old_job}" in notice
-    runner.calls.clear()
+    message = _refused_resume(run, runner, submitted)
+    assert named in message and f"--attach {old_job}" in message
     old = run(attach_job_id=old_job)
     assert old["environment"]["remote"]["job_id"] == old_job
     assert _launches(runner) == []
 
+    assert run()["environment"]["remote"]["job_id"] != old_job
+    assert len(_launches(runner)) == 1
 
-def test_a_first_resume_run_has_nothing_to_announce(tmp_path, monkeypatch, capsys):
-    _, run, submitted, _, _ = _fleet(tmp_path, monkeypatch, WORKER[0], hosts=1)
+
+@pytest.mark.parametrize("state", ["running", "interrupted"])
+@pytest.mark.parametrize("batch_set", [False, True], ids=["single", "set"])
+def test_repeated_resume_leaves_the_original_job_alone(
+    tmp_path, monkeypatch, state, batch_set
+):
+    runner, run, submitted, artifacts, named = _fleet(
+        tmp_path, monkeypatch, WORKER[0], hosts=1
+    )
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["batch"].update(poll_timeout_s=0.1, interrupted_grace_s=0.001)
+    path.write_text(json.dumps(request))
+    runner.default = fake_completed(_status(state))
+
+    def member(**kwargs):
+        return sim_set.run_sim_set(
+            [str(path)], outdir=str(tmp_path / "set"), hosts=1, **kwargs
+        )["requests"][0]
+
+    if batch_set:
+        entry = member()
+        report = json.loads(Path(entry["report"]).read_text())
+        artifacts = Path(entry["report"]).parent
+    else:
+        report = run()
+    code = "batch_poll_timeout" if state == "running" else "batch_job_interrupted"
+    assert report["corners"][0]["diagnostics"][0]["code"] == code
+    job = report["environment"]["remote"]["job_id"]
+    receipt = artifacts / sb.BATCH_RECEIPT_FILENAME
+    saved = receipt.read_bytes()
+    assert len(_launches(runner)) == 1
+    for _ in range(2):
+        if batch_set:
+            error = member(resume=True)["error"]
+            assert error["code"] == REFUSED
+            message = error["message"]
+        else:
+            with pytest.raises(SimError) as exc:
+                run(resume=True)
+            assert exc.value.code == REFUSED
+            message = str(exc.value)
+        assert named in message and f"--attach {job}" in message
+        assert len(_launches(runner)) == len(submitted) == 1
+        assert receipt.read_bytes() == saved
+
+
+@pytest.mark.parametrize("receipt", [None, {"job_id": 12}])
+def test_resume_without_a_recorded_job_submits_once(
+    tmp_path, monkeypatch, capsys, receipt
+):
+    _, run, submitted, artifacts, _ = _fleet(tmp_path, monkeypatch, WORKER[0], hosts=1)
+    if receipt is not None:
+        artifacts.mkdir()
+        (artifacts / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
 
     assert _finished(run(resume=True))
 
@@ -381,3 +435,44 @@ def test_retry_interrupted_keeps_the_units_its_own_run_finished(tmp_path, monkey
     submitted.clear()
     entry = run_set(resume=True)["requests"][0]
     assert entry["error"]["code"] == REFUSED and submitted == []
+
+
+def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):
+    models, _ = _write_deck(tmp_path, monkeypatch, WORKER[0])
+    netlist = BatchNetlist.capture({"models": models}, str(tmp_path / "body.spice"))
+    path = tmp_path / "checkpoint.json"
+    _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
+    checkpoint.record("old", {"status": "pass"}, "46")
+    _, _, restored = restore_checkpoint(str(path), "fingerprint")
+
+    assert sim_batch_worker_library.set_aside_checkpoint(restored, netlist)
+    restored.record("fresh", {"status": "pass"}, None)
+
+    saved = json.loads(path.read_text())
+    assert set(saved["completed"]) == {"fresh"}
+    assert saved["engine_version"] is None
+
+
+def test_capacity_retry_preserves_its_checkpoint_and_collected_shard(
+    tmp_path, monkeypatch, capsys
+):
+    path, submitted, jobs, cancelled = _corner_fleet(tmp_path, monkeypatch, retries=1)
+    models, _ = _write_deck(tmp_path, monkeypatch, WORKER[0])
+    request = json.loads(path.read_text())
+    path.write_text(json.dumps({**request, "models": models}))
+
+    entry = sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(tmp_path / "set"),
+        capacity_wait_s=0,
+        capacity_retries=1,
+        member_capacity_retries=0,
+        resume=True,
+        sleep=lambda _: None,
+    )["requests"][0]
+
+    assert entry["error"] is None and entry["capacity_retries"] == 1
+    assert json.loads(Path(entry["report"]).read_text())["errored"] == 0
+    assert len(jobs) == 3 and cancelled == jobs[1:2]
+    assert submitted[jobs[2]] == submitted[jobs[1]] != submitted[jobs[0]]
+    assert "does not reuse" not in capsys.readouterr().err

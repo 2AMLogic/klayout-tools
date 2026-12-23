@@ -2658,8 +2658,10 @@ records when its `request_sha256`, `unit_count`, and (when recorded)
 `netlist_sha256` and `netlist_closure` match the run about to be
 dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 [#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
-any mismatch, or no receipt, submits afresh. So does a netlist `.lib` the
-worker reads from its own PDK ([rule](#resume-worker-resolved-lib)).
+a mismatch or a missing receipt normally starts a new job. If the receipt
+names a job and the worker reads a netlist `.lib` from its own PDK,
+`--resume` refuses before a launch and gives the `--attach <job-id>` command
+([rule](#resume-worker-resolved-lib)).
 When the run resumes a **partial
 slice** of the expanded grid -- a subset of the points dispatched as explicit
 points through the single-job path -- a fourth criterion applies: the
@@ -6383,8 +6385,10 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
     `--attach <batch-shards.json> --collect-partial` still reports the jobs
     that finished;
   - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
-  - submits a new job for an unsharded request instead of re-attaching through
-    `batch-receipt.json`. The stderr notice names the earlier job.
+  - refuses an unsharded request whose `batch-receipt.json` names an earlier
+    job, with `resume_fingerprint_mismatch`. The error names the library and
+    job ID. Use `--attach <job-id>` to collect that submission, or drop
+    `--resume` to submit a new job. Repeated resume attempts launch nothing.
 
   This holds even when nothing changed, and for state written by an older klt.
   `environment.remote.resumable: true` still means only that the state was kept.

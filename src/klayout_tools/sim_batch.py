@@ -3444,7 +3444,7 @@ class _BatchFleetRun:
         self.abort.set()
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
-            "marking the rest lost (re-run with --resume to finish them; "
+            "marking the rest lost (verifiable inputs can resume in the same outdir; "
             "launched jobs keep running -- the fleet has no cancel)"
         )
         return "interrupted by client before this shard finished"

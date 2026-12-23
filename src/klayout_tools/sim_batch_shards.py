@@ -289,7 +289,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     raise sim_batch.BatchError(
         f"shard still unfinished (--collect-partial): remote job {job_id} "
         f"is {state}; re-run --attach (without --collect-partial) or "
-        "--resume to finish it",
+        "--resume with verifiable inputs to finish it",
         code="batch_shard_unfinished",
     )
 
@@ -351,8 +351,8 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
         return
     print(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched; rerun with --resume and the "
-        f"same outdir to launch them (shard map: {manifest.path})",
+        f"submitted but never launched. For verifiable inputs, rerun with "
+        f"--resume and the same outdir to launch them (shard map: {manifest.path})",
         file=sys.stderr,
     )
 

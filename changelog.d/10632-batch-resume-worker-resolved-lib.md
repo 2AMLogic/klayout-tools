@@ -6,7 +6,7 @@
   put old corners beside new ones, or replay a finished run, without a word. It
   now refuses the retained shard map or completion record with
   `resume_fingerprint_mismatch` and names the library, runs checkpointed
-  corners again, and submits a new job instead of re-attaching to a finished
-  one. This applies even when the library did not change, as it already did for
-  an `.include`. `--attach` still collects an unchanged submission, and decks
-  whose libraries ship with the job resume as before.
+  corners again, and refuses an unsharded resume when a receipt names a
+  previous job. It gives the `--attach <job-id>` command to collect that job
+  without a new launch. This applies even when the library did not change.
+  Decks whose libraries ship with the job resume as before.
