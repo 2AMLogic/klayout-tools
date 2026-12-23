@@ -414,7 +414,9 @@ def run_pex_dry_run(
         body_paths.append(body)
         dut_paths.append(dut)
     _require_single_dut(dut_paths)
-    _dip.switching_sources(dip, list(zip(testbench_paths, body_paths, strict=True)))
+    _dip.switching_sources(
+        dip, list(zip(testbench_paths, body_paths, strict=True)), requests
+    )
     reference_netlist_path = _resolve_reference_netlist_path(
         extract_only, reference_netlist, dut_paths
     )
