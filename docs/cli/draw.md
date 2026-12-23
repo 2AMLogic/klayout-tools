@@ -127,7 +127,9 @@ annotations — see ["Unrecognised keys"](#unrecognised-keys) below.
 For OASIS output, the x and y spans of a cell must each fit within
 **2,147,483,647 database units** after rounding. Measure each span from the
 smallest to the largest coordinate, including zero, all shape edges, label
-anchors and array copies. In a preserved hierarchy the check uses each cell's
+anchors and array copies. For a path kept from `base_gds`, include its
+centerline points too, since a negative end extension leaves an end point
+outside the path's edges. In a preserved hierarchy the check uses each cell's
 local coordinates and includes child placement origins. This conservative
 bound keeps dimensions and relative offsets representable by KLayout. If
 an entry exceeds it, draw names the entry and exits before writing the file.

@@ -137,6 +137,64 @@ def test_oversize_shape_in_base(tmp_path, capsys, keep_hierarchy):
     assert not output.exists()
 
 
+def _path_base(tmp_path, axis, start):
+    """A base whose negative end extensions keep both end points off its box."""
+    ends = [(start, 0), (start + 160, 0)]
+    points = [kdb.Point(*(p if axis == "x" else p[::-1])) for p in ends]
+    layout = kdb.Layout()
+    layout.dbu = 1
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(66, 20)).insert(kdb.Path(points, 4, -20, -20))
+    base = tmp_path / "base.gds"
+    layout.write(str(base))
+    return base, points
+
+
+def _read_path(stream):
+    layout = kdb.Layout()
+    layout.read(str(stream))
+    (shape,) = layout.top_cell().shapes(layout.find_layer(66, 20)).each()
+    path = shape.path
+    return list(path.each_point()), path.width, path.bgn_ext, path.end_ext
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("keep_hierarchy", [False, True])
+@pytest.mark.parametrize("seeded", [False, True])
+def test_base_path_point_beyond_its_box(tmp_path, capsys, axis, keep_hierarchy, seeded):
+    base, points = _path_base(tmp_path, axis, -(2**31))
+    assert _read_path(base) == (points, 4, -20, -20)
+    output = tmp_path / "existing.oas"
+    small = {**_shape("rect_um", "x", -1, 0), "layer": [2, 0]}
+    if seeded:
+        assert _run(output, [small]) == 0
+        original = output.read_bytes()
+        capsys.readouterr()
+
+    assert _run(output, [small], base_gds=str(base), keep_hierarchy=keep_hierarchy) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    message = json.loads(captured.err)["error"]["message"]
+    assert "base cell 'TOP' layer 66/20 shape[0]" in message
+    assert f"OASIS {axis} span 2147483648 database units" in message
+    if seeded:
+        assert output.read_bytes() == original
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("start", [-_LIMIT, _LIMIT - 160])
+def test_base_path_points_at_limit(tmp_path, axis, start):
+    base, points = _path_base(tmp_path, axis, start)
+    output = tmp_path / "out.oas"
+    # Stay on the path's side of the origin so the path alone sets the span.
+    corners = [0, 0, 1, 1] if start > 0 else [-1, -1, 0, 0]
+    small = {"layer": [2, 0], "rect_um": corners}
+    assert _run(output, [small], base_gds=str(base)) == 0
+    assert _read_path(output) == (points, 4, -20, -20)
+
+
 def test_base_array_checks_placement_origins(tmp_path, capsys):
     base = tmp_path / "base.gds"
     layout = kdb.Layout()

@@ -125,7 +125,13 @@ def _oasis_bounds(output_format: str, layout, top) -> _OasisBounds | None:
         for layer in layout.layer_indexes():
             layer_source = f"{source} layer {layout.get_info(layer)}"
             for i, shape in enumerate(cell.shapes(layer).each()):
-                bounds.include_geometry(shape.bbox(), f"{layer_source} shape[{i}]")
+                shape_source = f"{layer_source} shape[{i}]"
+                if shape.is_path():
+                    # OASIS stores centerline points. A negative end extension
+                    # puts the end point outside the physical bounding box.
+                    for point in shape.each_point():
+                        bounds.include(point.x, point.y, point.x, point.y, shape_source)
+                bounds.include_geometry(shape.bbox(), shape_source)
         for i, inst in enumerate(cell.each_inst()):
             # Placement records encode origins, even for an off-centre child.
             anchor = inst.cplx_trans.disp
