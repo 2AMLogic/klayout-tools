@@ -106,6 +106,10 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   deck's family in the root is recorded (never an unrelated family's), and a
   `--pdk`/`$PDK` of a different family, or a root with no variant of the
   deck's family, fails with a `DrcError` naming both families.
+  For `--engine curated` the resolved variant can also rebind deck rules
+  (issue #10758): gf180mcu's `MT.1`/`MT.2a` move onto `Metal5` at the 9K/11K
+  thresholds when the variant is `gf180mcuC` or `gf180mcuD` — see
+  "Variant-bound rules" below.
   With `--check --rerun`, these flags select the PDK the fresh re-run
   resolves into `provenance.pdk` (issue #6986) — see "Full mode (`--rerun`)"
   below.
@@ -5719,6 +5723,7 @@ for which skipped rules make a run partial and which do not.
 | `unmodeled_rules`                  | array\<string\> | Official foundry-runset rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998); gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`/`V1.4b` and `V2`–`V4` equivalents (issue #3968; the conditional side overlap `Vn.3d`/`Vn.4c` left the list with issue #10348), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`HRES.*`, `LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (736 ids in all). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
 | `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers. Curated sky130 only: the `implant_enclosure_overlap` note says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`). A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap or either implant. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
 | `approximated_rules`               | array\<object\> | `{"rule": string, "class": string, "description": string}` — one entry per approximation a **checked** rule declares (`DrcRule.approximations`, issue #5805; gf180mcu's four `comp.tap_distance.*` rules are the first, disclosing the deck's D1 whole-polygon selection — a count of 0 is not the DRM `DF.13`/`DF.14` universal form — and D3 non-complement voltage selection). Describes the rule's fidelity, not the outcome: disclosed on `clean` and `violations` runs alike, so it is populated on exactly the zero-violation runs the caveat matters for. Skipped/inapplicable rules contribute nothing. The key is **absent** (not `[]`) when no checked rule declares any, so decks without approximations emit an unchanged `coverage` block. Purely informational: does not change `status`, violations or the exit code. Sorted by rule id, declaration order within a rule. Additive. Curated engine only. |
+| `variant_rules`                    | array\<object\>                  | Curated engine only (issue #10758); **absent** unless the resolved PDK variant rebound deck rules. `{"rule": string, "layer": "<layer>/<datatype>", "threshold_um": number, "source_rule": string}` — one entry per rebound rule, sorted by rule id: the layer and threshold the run used and the official rule id the deck cites for it. Today gf180mcu's `MT.1`/`MT.2a` on `Metal5` (`81/0`) for `gf180mcuC`/`gf180mcuD`. Present whether or not the layer was drawn: it describes the deck, not the stream. Purely informational: does not change `status`, violations or the exit code. See "Variant-bound rules" below. Additive. |
 | `rule_categories`                  | array\<string\> | KLayout engine only: declared RDB categories, never execution proof. |
 | `nothing_checked`                  | boolean         | Whether this run checked *nothing at all*, so its `status` says nothing about the layout — the shared convention in [`../json-contract.md`](../json-contract.md). See below. |
 | `nothing_checked_reasons`          | array\<string\> | Why, using the shared reason codes. Empty exactly when `nothing_checked` is `false`. |
@@ -5917,6 +5922,42 @@ point of the per-rule gate: an *empty* `voltage_domain_warnings` on a layout
 that draws the marker means every rule that touched marked geometry read the
 marker, not that the marker was ignored quietly.
 
+#### Variant-bound rules (`coverage.variant_rules`)
+
+A curated rule table is static, but a rule can depend on which PDK variant
+was built (issue #10758). gf180mcu's `MT.1`/`MT.2a` (`metaltop.width.1`/
+`metaltop.space.1`) govern the stack's **top metal**, and the DRM publishes
+two values each, selected by the MetalTop thickness option: 0.36/0.38 µm at
+6K and 0.44/0.46 µm at 9K/11K. The static deck carries the 6K values on
+`MetalTop` (`53/0`), the top metal only of a 6LM stack. `gf180mcuC` (5LM,
+9K) and `gf180mcuD` (5LM, 11K) draw their top metal on `Metal5` (`81/0`),
+where the foundry deck measures 0.44/0.46 µm. Until issue #10758 the curated
+deck graded `Metal5` only by `metal5.width.1`/`metal5.space.1` (0.28 µm) and
+listed both `MT.*` rules as `no_applicable_geometry`, so a 0.28 µm top-metal
+route read `clean`.
+
+When `--pdk`, `$PDK` or a `--pdk-root` holding a single variant resolves the
+run to `gf180mcuC` or `gf180mcuD`, `--engine curated` rebinds the two rules
+to `Metal5` at the 9K/11K values and lists them under `coverage.variant_rules`:
+
+```json
+"variant_rules": [
+  {"rule": "metaltop.space.1", "layer": "81/0", "threshold_um": 0.46, "source_rule": "MT.2a"},
+  {"rule": "metaltop.width.1", "layer": "81/0", "threshold_um": 0.44, "source_rule": "MT.1"}
+]
+```
+
+Findings carry the rebound rule id on layer `Metal5`, with a description
+naming the thickness option. Rule ids, scopes and the `MT.1`/`MT.2a`
+provenance are unchanged, so `--rules` selectors, waivers and the crosscheck
+keep naming the same rules. The key is present whether or not `Metal5` was
+drawn, and **absent** for every other variant and whenever no PDK was
+resolved: those runs use the static deck exactly as before, and
+`provenance.deck.content_hash` keeps pinning the static deck sources alone.
+Purely informational: it does not change `status`, `violations` or the exit
+code. `MT.2b`, `MT.3` and `MT.4` stay in `coverage.unmodeled_rules`, and
+gf180mcuA/B keep the static deck.
+
 #### `coverage.unmodeled_rules`
 
 `deck_scope` says what a deck claims; `unmodeled_rules` says what it knowingly
@@ -6038,7 +6079,8 @@ rules (DRM 7.15, 7.16, 14.6.3), plus (issue #3968) Metal1–5 wide-metal spacing
 `M1.2b`–`M5.2b` (DRM `Mn.2b`) and the narrow-line end-of-line rules `CO.6a`/`CO.6b`,
 `V1.3c`/`V1.4b` and `V2`–`V4` equivalents; the conditional via side overlap
 `Vn.3d`/`Vn.4c` is transcribed since issue #10348. The curated deck has no PDK-variant selection
-and models only standard-thickness MetalTop (`MT.1`/`MT.2a`), so `0 violations`
+beyond the 5LM `MT.1`/`MT.2a` rebind of issue #10758, and
+models only standard-thickness MetalTop (`MT.1`/`MT.2a`), so `0 violations`
 on e.g. `--pdk gf180mcuA` (30K) does not cover them. The same list is reported
 by `klt deck info` and `klt deck rules` (`unmodeled_rules`, kept apart from the
 enforced `rules`), and `klt drc`'s text output prints a one-line warning when it

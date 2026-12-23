@@ -546,6 +546,7 @@ from .gf180mcu_lvs_provenance import (
     _gf180mcu_lvs_provenance,
 )
 from .gf180mcu_metal import metal_rules
+from .gf180mcu_metaltop import deck_for_variant  # noqa: F401  (`decks.get_deck` hook, #10758)
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_sab import sab_rules
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES, UNMODELED_NATIVE_RULES
@@ -558,6 +559,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_diodes",
     "gf180mcu_inductor",
     "gf180mcu_metal",
+    "gf180mcu_metaltop",
     "gf180mcu_sab",
     "gf180mcu_unsalicided_resistors",
     "gf180mcu_via_side_overlap",
@@ -1217,9 +1219,8 @@ DECK: list[DrcRule] = [
         check="width",
         threshold_dbu=360,  # 0.36 um
         # DRM 7.15 MetalTop, rule "MT.1": "Width" -> 0.36 (standard/unstarred
-        # value; the DRM's "0.36/0.44*" lists a second value for the 9K/11K
-        # angstrom MetalTop thickness option, which -- like the 5V/6V variant
-        # elsewhere in this deck -- is not modeled here).
+        # value of "0.36/0.44*"; 0.44 is the 9K/11K thickness option, applied
+        # to Metal5 by the 5LM rebind of #10758, `gf180mcu_metaltop`).
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.1"),
     ),
@@ -1229,9 +1230,8 @@ DECK: list[DrcRule] = [
         layer=(53, 0),  # MetalTop
         check="space",
         threshold_dbu=380,  # 0.38 um
-        # DRM 7.15 MetalTop, rule "MT.2a": "Space" -> 0.38 (standard/
-        # unstarred value; see metaltop.width.1's note on the thickness
-        # option not modeled here).
+        # DRM 7.15 MetalTop, rule "MT.2a": "Space" -> 0.38 (standard/unstarred
+        # value; rebound to Metal5 at 0.46 on a resolved 5LM variant, #10758).
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.2a"),
     ),
@@ -2345,11 +2345,11 @@ _EFUSE_UNMODELED_RULES: dict[str, str] = {
 #: (DRM sections 7.15, 7.16, 14.6.3; the PDK's native
 #: `metaltop_30k.rb`/`mslot.rb`/`density.rb` decks encode them). This deck
 #: models only standard-thickness MetalTop (`metaltop.width.1` = MT.1,
-#: `metaltop.space.1` = MT.2a) and has no PDK-variant selection, so a layout
-#: that is `klt drc --deck gf180mcu` clean can still fail these on a 30K
-#: variant such as `gf180mcuA`. `coverage.unmodeled_rules` (and `klt deck
-#: info`/`klt deck rules`) list them rather than let a clean verdict read as
-#: full coverage. Remove an id here when its rule is added.
+#: `metaltop.space.1` = MT.2a) and, outside the 5LM rebind of #10758, selects
+#: no PDK variant, so a layout that is `klt drc --deck gf180mcu` clean can
+#: still fail these on a 30K variant such as `gf180mcuA`. `coverage.unmodeled_rules`
+#: (and `klt deck info`/`klt deck rules`) list them rather than let a clean
+#: verdict read as full coverage. Remove an id here when its rule is added.
 _MT_MSLOT_UNMODELED_RULES: tuple[str, ...] = (
     "MSLOT.1",
     "MSLOT.2",
