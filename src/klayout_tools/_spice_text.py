@@ -27,6 +27,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Sequence
 
+#: The characters ngspice splits a line's tokens on: C ``isspace`` in the "C"
+#: locale (verified on ngspice 47), a narrower set than Python's ``\s``.
+SPICE_WS = " \t\n\v\f\r"
+
 #: The package's shared inline-comment rule, as one pattern for every
 #: netlist reader (issue #5417). Two markers:
 #:
@@ -210,12 +214,16 @@ def spice_directive_text(body: str) -> str:
 def spice_lib_tokens(
     lines: Sequence[str], index: int
 ) -> list[tuple[int, re.Match[str]]]:
-    """Token spans on a library card, including continuation lines."""
+    """Token spans on a library card, including continuation lines.
+
+    One UTF-8 BOM may open the card, as in the readers' directive
+    patterns."""
     tokens: list[tuple[int, re.Match[str]]] = []
     row = index
     while row < len(lines):
         line = spice_directive_text(lines[row].rstrip("\r\n"))
-        start = len(line) - len(line.lstrip())
+        text = line.removeprefix("\ufeff") if row == index else line
+        start = len(line) - len(text.lstrip())
         if row != index and not line[start:].startswith("+"):
             break
         start += 4 if row == index else 1

@@ -3,7 +3,8 @@
 :mod:`klayout_tools.sim_staging` walks a netlist's include closure; this
 module decides what each ``.include``/``.inc``/``.lib`` line of it means and
 how it is rewritten. It holds the directive patterns, the rule for a trailing
-``;``/``$`` comment and a ``+`` continuation (issue #10268), and the rewrite
+``;``/``$`` comment and a ``+`` continuation (issue #10268), which token of
+an unquoted target is the filename (issue #10343), and the rewrite
 methods ``sim_staging._Stager`` inherits from :class:`_DirectiveRewriter`.
 The staging errors and the queued-file record live here too, so the
 dependency runs one way only: ``sim_staging`` imports this module.
@@ -18,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ._spice_text import spice_directive_text
+from ._spice_text import SPICE_WS, spice_directive_text
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
     IncludeSearchPath,
@@ -26,24 +27,42 @@ from .sim_netlist_includes import (
 )
 
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
-#: either quoted or bare. Deliberately the same shape ``pex.py``'s own
-#: ``_INCLUDE_RE`` matches (the directive `klt pex` re-points for its
+#: either quoted or bare. Recognizes the lines ``pex.py``'s own
+#: ``_INCLUDE_RE`` recognizes (the directive `klt pex` re-points for its
 #: extracted-side leg), so the file `klt pex` rewrites and the file this
 #: module stages are recognized by one convention, not two. Matched against
 #: the line without its trailing comment (:func:`spice_directive_text`).
+#:
+#: An unquoted ``target`` is the first token after the keyword -- exactly
+#: the filename ngspice reads, which ignores the rest of the line whatever
+#: it is (verified on ngspice 47, issue #10343). A quoted ``target`` is the
+#: whole rest of the directive. The stager's rewrite reads the line again
+#: through ``_NETLIST_INCLUDE_RE``, which splits off what follows the target
+#: so that it is written back verbatim. One UTF-8 BOM may open the line:
+#: ngspice 47 skips it (46 stops there), so a directive behind one is still
+#: a directive.
+#:
+#: The token is delimited as ngspice delimits it, by ``SPICE_WS`` on both
+#: sides. Python's ``\s`` also takes U+00A0, U+2003 and the like, which
+#: ngspice keeps in the filename: ``.include device<U+00A0>rev.inc`` loads
+#: that file, not ``device``. A keyword followed only by such a character
+#: names no file in ngspice ("filename missing"), so it is no directive here.
 _INCLUDE_RE = re.compile(
-    r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>\S.*?)\s*$", re.IGNORECASE
+    rf"^(?P<prefix>\ufeff?\s*\.(?:include|inc)[{SPICE_WS}]+)"
+    rf"(?P<target>[\"'].*|[^{SPICE_WS}]+).*$",
+    re.IGNORECASE,
 )
 
 #: A ``.lib`` directive line (issue #2668, followed only inside a staged
-#: *model* closure). ``rest`` -- the arguments after the keyword -- is
+#: *model* closure), a leading UTF-8 BOM allowed like ``_INCLUDE_RE``'s.
+#: ``rest`` -- the arguments after the keyword -- is
 #: tokenized by :meth:`_DirectiveRewriter._parse_lib`: one token is a section
 #: *definition* (``.lib tt`` ... ``.endl``), left verbatim; two tokens are a
 #: file-bearing ``.lib <file> <section>`` reference, staged and rewritten;
 #: anything else is refused by name. ``sim_deck_expand`` reads both groups
 #: for the deck writer's own closure scan, so the shape is shared.
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
-_LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
+_LIB_RE = re.compile(r"^(?P<prefix>\ufeff?\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
 
 _MODE_NETLIST = "netlist"
 _MODE_LIBRARY = "netlist_library"
@@ -416,8 +435,11 @@ class _DirectiveRewriter:
 
 
 def _unquote(target: str) -> str:
+    bare = target.strip(SPICE_WS)
+    if bare[:1] not in ('"', "'"):
+        return bare  # a bare token keeps any other space, as in ngspice
     text = target.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+    if len(text) >= 2 and text[0] == text[-1]:
         text = text[1:-1].strip()
     return text
 
