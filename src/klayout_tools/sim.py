@@ -4534,11 +4534,11 @@ def _run_local_corners_sequentially(
     each corner in list order, on the calling thread.
 
     ``deadline``/``initial_ppid`` (issue #473) are checked before *starting*
-    each corner: once either fires, every remaining corner is reported via
-    :func:`_unrun_corner_report` (``budget_exceeded``/``orphaned``) instead
-    of being run -- a corner already in flight is never interrupted (there
-    is only ever one, for this sequential backend). ``checkpoint``, when
-    given, records each corner as it completes for a later ``--resume``.
+    each corner, except that the deadline alone spares the first (#10724):
+    once either fires, the rest are reported via :func:`_unrun_corner_report`
+    (``budget_exceeded``/``orphaned``) instead of being run -- a corner
+    already in flight is never interrupted (there is only ever one, here).
+    ``checkpoint``, when given, records each corner for a later ``--resume``.
     """
     del max_workers  # unused: sequential local run, see docstring
     engine_version: str | None = None
@@ -4546,7 +4546,7 @@ def _run_local_corners_sequentially(
     stop_reason: str | None = None
     for point in corner_points:
         if stop_reason is None:
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and corners and time.monotonic() >= deadline:
                 stop_reason = "budget_exceeded"
             elif initial_ppid is not None and os.getppid() != initial_ppid:
                 stop_reason = "orphaned"
@@ -4603,14 +4603,14 @@ def _run_local_corners_pooled(
     pool's own internal queue keep draining corners regardless of how long
     the sweep has been running), corners are dispatched through a bounded
     window -- never more than ``max_workers`` in flight at once -- refilled
-    only when neither condition has fired. A worker that is already running
-    when the deadline/orphan check fires is left to finish (see this
-    module's docstring/``run_sim`` for why an already-launched ``ngspice``
-    is not preemptively killed here); every corner that never got a slot is
-    reported via :func:`_unrun_corner_report` instead. ``checkpoint``, when
-    given, records each corner the instant its future resolves -- not
-    batched at the end -- so a crash mid-sweep loses at most the corners
-    still in flight at that moment.
+    only while neither condition has fired; the deadline alone never refuses
+    the first corner (#10724). A worker already running when the check fires
+    is left to finish (see this module's docstring/``run_sim`` for why an
+    already-launched ``ngspice`` is not preemptively killed here); every
+    corner that never got a slot is reported via :func:`_unrun_corner_report`
+    instead. ``checkpoint``, when given, records each corner the instant its
+    future resolves -- not batched at the end -- so a crash mid-sweep loses
+    at most the corners still in flight at that moment.
     """
     total = len(corner_points)
     results: list[tuple[dict[str, Any], str | None] | None] = [None] * total
@@ -4620,7 +4620,7 @@ def _run_local_corners_pooled(
     def _stopped() -> str | None:
         nonlocal stop_reason
         if stop_reason is None:
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and next_index and time.monotonic() >= deadline:
                 stop_reason = "budget_exceeded"
             elif initial_ppid is not None and os.getppid() != initial_ppid:
                 stop_reason = "orphaned"
