@@ -317,6 +317,48 @@ def _resume_or_submit_one_job(
     )
 
 
+_ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
+
+def _mark_collected(
+    manifest: _ShardManifest | None, index: int, result: _ShardResult
+) -> None:
+    """Record a shard whose outputs were actually collected (issue #3896);
+    a failed or timed-out job returns unrun corners and stays ``launched``.
+    Moved from :mod:`sim_batch` (issue #10613) so its size ratchet stays
+    green; re-imported there under the same name."""
+    environment = result[2]
+    if manifest is not None and environment and environment.get("client_collected_at"):
+        manifest.mark(index, "collected")
+
+
+def _mark_unstarted_waited(
+    manifest: _ShardManifest | None,
+    index: int,
+    prior: dict[str, Any] | None,
+    result: _ShardResult,
+) -> None:
+    """Record a resumed re-attach that waited a shard out without one
+    ``status.json`` to show (issue #10613): nothing was collected and no
+    state was ever observed. A job that showed a state -- running, then a
+    poll that gave up -- is never stamped: it may still be running, and the
+    next ``--resume`` polls it again."""
+    environment = result[2]
+    if manifest is None or prior is None or environment is None:
+        return
+    if not environment.get("client_collected_at") and environment.get("state") is None:
+        manifest.mark_unstarted_waited(index)
+
+
+def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
+    """Stamp the additive ``resumed`` flag on a shard's ``fleet[]`` entry.
+    Moved from :mod:`sim_batch` (issue #10613), unchanged."""
+    corners, engine_version, environment = result
+    if environment is not None:
+        environment = {**environment, "resumed": resumed}
+    return corners, engine_version, environment
+
+
 def resumes_a_recorded_shard(
     artifacts_dir: str,
     fingerprint: str | None,

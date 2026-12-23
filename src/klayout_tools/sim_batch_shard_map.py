@@ -213,6 +213,23 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     return updated
 
 
+def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> None:
+    """Set ``field`` on shard ``index`` to the current UTC time and publish
+    the map: a fact observed about the job that never advances its ``state``
+    -- ``interrupted_at`` (issue #8518), ``unstarted_waited_at`` (issue
+    #10613) -- so the entry keeps its ``job_id``. A stamp already set is
+    kept."""
+    key = str(index)
+    with manifest._lock:
+        entry = manifest._entries.get(key) or manifest.prior.get(key)
+        if entry is None:
+            return
+        entry = manifest._entries.setdefault(key, dict(entry))
+        if entry.get(field) is None:
+            entry[field] = datetime.now(timezone.utc).isoformat()
+        manifest._flush_locked()
+
+
 def confirm_finished_allocation(path: str, job_id: str, *, sharded: bool) -> None:
     """Merge a late sighting into the current record under output ownership.
 
