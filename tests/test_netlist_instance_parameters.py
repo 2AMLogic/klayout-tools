@@ -217,8 +217,10 @@ def test_a_read_parameter_changes_the_card_and_a_dropped_one_does_not(deck):
                     buckets = [name in row.read, name in row.ignored]
                     assert sum([*buckets, name in row.dropped]) == 1, case
                     changed = reference is None or text != reference[0]
+                    neutral = value == "1" and name in (*_MULTIPLICITY_PARAMS, "ng")
+                    if neutral:
+                        assert name in row.read, case
                     if name in row.read:
-                        neutral = value == "1" and name in _MULTIPLICITY_PARAMS
                         assert changed or neutral, case
                         checked["read"] += 1
                     else:
@@ -227,20 +229,15 @@ def test_a_read_parameter_changes_the_card_and_a_dropped_one_does_not(deck):
     assert all(checked.values()), checked
 
 
-def test_mos_parasitic_estimates_and_mult_are_ignored_not_dropped():
-    """A schematic exporter writes these on every MOS card and the conversion
-    documents them as not carried, so they are listed apart from a dropped
-    parameter. ``mult`` is consulted (``netlist_normalize._check_mos_mult``
-    checks it is numeric) and still ignored: no value of it changes the card."""
+def test_mos_parasitic_estimates_are_ignored_not_dropped():
     result, classes = _convert(_SKY130_MOS, deck="sky130")
     assert "M1 y a vss vss nfet L=0.15U W=1U" in result.text
     row = classes["nfet"]
     assert row.kind == "mos"
-    assert row.read == ("l", "m", "nf", "w")
+    assert row.read == ("l", "m", "mult", "nf", "w")
     assert row.ignored == (
         "ad",
         "as",
-        "mult",
         "nrd",
         "nrs",
         "pd",
@@ -250,6 +247,26 @@ def test_mos_parasitic_estimates_and_mult_are_ignored_not_dropped():
         "sd",
     )
     assert row.dropped == {}
+
+
+def test_non_unit_mos_mult_is_still_ignored():
+    _, classes = _convert(_SKY130_MOS.replace("mult=1", "mult=2"), deck="sky130")
+    row = classes["nfet"]
+    assert "mult" in row.ignored
+    assert "mult" not in row.read
+    assert row.dropped == {}
+
+
+@pytest.mark.parametrize(
+    ("kind", "nodes"), [("inductor", "a b s"), ("varactor", "a b w s")]
+)
+def test_a_unit_multiplier_is_read_on_a_mapped_passive(kind, nodes):
+    _, classes = _convert(
+        f"X1 {nodes} cell m=1 nf=1 mf=1 mult=1 ng=1\n",
+        device_map={"cell": {"kind": kind, "class": "device"}},
+    )
+    assert classes["device"].read == ("m", "mf", "mult", "nf", "ng")
+    assert classes["device"].dropped == {}
 
 
 def test_a_mos_parameter_off_the_ignored_list_is_dropped():

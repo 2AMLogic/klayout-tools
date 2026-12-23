@@ -14,11 +14,12 @@
   error that forces `status: "mismatch"`; the option is echoed only when on
   and replayed by `klt lvs --check --rerun`. The ignored list is the one the
   conversion already documented for MOS cards: the parasitic estimates
-  `ad`/`as`/`pd`/`ps`/`nrd`/`nrs`/`sa`/`sb`/`sd` and `mult`. They are listed
+  `ad`/`as`/`pd`/`ps`/`nrd`/`nrs`/`sa`/`sb`/`sd` and non-unit `mult`. They are listed
   and raise no entry, so a reference whose MOS cards carry only those keeps
   its counts. An existing `subckt-call` report whose reference states any
   other unread parameter gains one warning per such device class, and
   `mismatch_count` and `category_counts` grow by that entry. A multiplier the
   conversion checks but does not use (`m=0.5` on a resistor, where only a
   value above 1 is refused) and a diode's `pj` beside `perim` count as
-  dropped too. Applies to `"engine": "klayout"` and `"netgen"`.
+  dropped too. Unit counts and a bipolar `m` that repeats its emitter count
+  (`mult`) are reported as read. Applies to `"engine": "klayout"` and `"netgen"`.

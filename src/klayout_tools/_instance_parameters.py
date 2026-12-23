@@ -12,18 +12,14 @@ This module records what was dropped, so a caller can say so. Inside a
 to :func:`tracked`, which returns a map that remembers each value the
 converter then consults. Each parameter a card states is then one of:
 
-* **read** -- its value was consulted and the converted card stands for it: it
-  shaped the card, or it is a multiplier of exactly 1, which asks for
-  nothing the card does not say;
+* **read** -- its value shaped the converted card, or it states a unit multiplier
+  or repeats a multiplier the card already carries;
 * **ignored** -- it is on :data:`_IGNORED`, the short list of parameters the
   conversion documents as not carried for that device kind;
 * **dropped** -- anything else: the conversion never looked at it, or it
   checked the value and then left it off the card (a resistor's ``m=0.5``:
   only a multiplier above 1 is refused), which the converter states by
   calling :func:`unused`.
-
-Read and dropped follow the converter's own accesses, less the ones it
-declares unused.
 
 Outside a :func:`recording` nothing is recorded and :func:`tracked` returns
 its argument, so every other caller of the converter is unaffected. The
@@ -38,13 +34,14 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple
 
 #: Parameters the conversion documents as not carried, per device kind
 #: (``netlist_normalize``'s module docstring; docs/cli/lvs.md, "Conversion
 #: (opt-in)"). For a MOS call these are the schematic symbol's estimates of
 #: layout-dependent parasitics, which ``klt extract`` does not carry either,
-#: and ``mult``, which is only checked to be numeric
+#: and non-unit ``mult``, which is only checked to be numeric
 #: (``netlist_normalize._check_mos_mult``) because in the sky130 model it
 #: feeds the mismatch expressions and never the device card. A schematic
 #: exporter writes them on every MOS card, so they are reported apart from
@@ -114,6 +111,28 @@ class _Card(NamedTuple):
     params: _Tracked
 
 
+def _represented_multiplier(card: _Card, name: str, raw: str) -> bool:
+    """A unit count needs no expansion. Sky130 bipolar symbols also write
+    the same emitter count twice, as ``m`` and the ``mult`` carried onto NE.
+    """
+    if name not in {"m", "nf", "mf", "mult", "ng"}:
+        return False
+    try:
+        value = Decimal(raw)
+        if not value.is_finite():
+            return False
+        if value == 1:
+            return True
+        return (
+            card.kind == "bipolar"
+            and name == "m"
+            and "mult" in card.params.consulted
+            and value == Decimal(card.params["mult"])
+        )
+    except InvalidOperation:
+        return False
+
+
 class InstanceParameters:
     """The cards one :func:`recording` saw converted."""
 
@@ -139,12 +158,12 @@ class InstanceParameters:
             dropped: dict[str, list[CardRef]] = {}
             for card in cards:
                 not_carried = _IGNORED.get(card.kind, frozenset())
-                used = card.params.consulted - card.params.unused
-                for name in card.params:
-                    if name in not_carried:
-                        ignored.add(name)
-                    elif name in used:
+                used = card.params.consulted - card.params.unused - not_carried
+                for name, value in card.params.items():
+                    if name in used or _represented_multiplier(card, name, value):
                         read.add(name)
+                    elif name in not_carried:
+                        ignored.add(name)
                     else:
                         dropped.setdefault(name, []).append(card.ref)
             rows.append(

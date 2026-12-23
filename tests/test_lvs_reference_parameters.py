@@ -58,7 +58,7 @@ MOS_REFERENCE = (
     "XM2 Y A VPWR VPWR sky130_fd_pr__pfet_01v8 L=0.15u W=1.0u\n"
     ".ends\n"
 )
-MOS_IGNORED = ["ad", "as", "mult", "nrd", "nrs", "pd", "ps", "sa", "sb", "sd"]
+MOS_IGNORED = ["ad", "as", "nrd", "nrs", "pd", "ps", "sa", "sb", "sd"]
 
 
 _SUBCKT_CALL = {"form": "subckt-call", "deck": "gf180mcu"}
@@ -349,9 +349,6 @@ def _mos(tmp_path: Path, extra: str = "", **options) -> dict:
 
 @pytest.mark.parametrize("strict", [False, True])
 def test_a_schematic_mos_card_stays_a_clean_match(tmp_path, strict):
-    """The parasitic estimates and ``mult`` a symbol writes on every MOS card
-    are on the conversion's documented not-carried list: they are listed as
-    ignored and raise no entry, also under the strict option."""
     options = {"strict_reference_parameters": True} if strict else {}
     report = _mos(tmp_path, **options)
     assert report["status"] == "match"
@@ -361,7 +358,7 @@ def test_a_schematic_mos_card_stays_a_clean_match(tmp_path, strict):
             "class": "nfet",
             "device_kind": "mos",
             "cards": 1,
-            "read": ["l", "m", "nf", "w"],
+            "read": ["l", "m", "mult", "nf", "w"],
             "ignored": MOS_IGNORED,
             "dropped": [],
         },
@@ -375,6 +372,47 @@ def test_a_schematic_mos_card_stays_a_clean_match(tmp_path, strict):
         },
     }
     validate_schema(report)
+
+
+def _strict_device(tmp_path, deck, pins, layout_card, reference_card):
+    layout = f".subckt top {pins}\n{layout_card}\n.ends\n"
+    reference = f".subckt top {pins}\n{reference_card}\n.ends\n"
+    conversion = {"form": "subckt-call", "deck": deck}
+    request = _request(
+        tmp_path, layout, reference, "top", conversion, strict_reference_parameters=True
+    )
+    return run_lvs(request)
+
+
+@pytest.mark.parametrize(("ng", "dropped"), [("1", []), ("2", ["ng"])])
+def test_ihp_mos_gate_count_in_strict_mode(tmp_path, ng, dropped):
+    ref = f"X1 d g s b sg13_lv_nmos w=1u l=0.13u ng={ng} m=1"
+    report = _strict_device(
+        tmp_path, "sg13cmos5l", "d g s b", "M1 d g s b nfet L=0.13U W=1U", ref
+    )
+    assert report["status"] == ("mismatch" if dropped else "match")
+    assert _coverage(report)["nfet"]["dropped"] == dropped
+
+
+@pytest.mark.parametrize(
+    ("params", "ne", "dropped"),
+    [
+        ("m=1", 1, []),
+        ("m=1 mult=1", 1, []),
+        ("m=8.0 mult=8e0", 8, []),
+        ("m=8", 1, ["m"]),
+        ("m=8 mult=2", 2, ["m"]),
+        ("m={unknown} mult=8", 8, ["m"]),
+    ],
+)
+def test_sky130_bipolar_multiplier_in_strict_mode(tmp_path, params, ne, dropped):
+    layout = f"Q1 c b e pnp AE=11.56P PE=13.6U NE={ne}"
+    ref = f"X1 c b e sky130_fd_pr__pnp_05v5_W3p40L3p40 {params}"
+    report = _strict_device(tmp_path, "sky130", "c b e", layout, ref)
+    assert report["status"] == ("mismatch" if dropped else "match")
+    row = _coverage(report)["pnp"]
+    assert row["dropped"] == dropped
+    assert ("m" in row["read"]) == (not dropped)
 
 
 def test_a_mos_parameter_off_the_ignored_list_is_reported(tmp_path):

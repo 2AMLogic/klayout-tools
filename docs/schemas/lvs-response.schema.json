@@ -852,8 +852,8 @@
         "class": {"type": "string"},
         "device_kind": {"enum": ["mos", "resistor", "capacitor", "bipolar", "diode", "inductor", "varactor"]},
         "cards": {"type": "integer", "minimum": 1, "description": "Reference cards of this class the conversion converted."},
-        "read": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names whose value the conversion used on at least one card: it shaped the converted card, or is a multiplier of exactly 1."},
-        "ignored": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names, stated on at least one card, on the conversion's stated not-carried list for the device kind (mos: ad, as, pd, ps, nrd, nrs, sa, sb, sd, mult; [] for every other kind). Not compared, and never the subject of a reference.parameter_dropped entry."},
+        "read": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names whose value shaped at least one converted card, stated a unit multiplier, or repeated a multiplier carried by that card."},
+        "ignored": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names, stated on at least one card, on the conversion's stated not-carried list for the device kind (mos: ad, as, pd, ps, nrd, nrs, sa, sb, sd, non-unit mult; [] for every other kind). Not compared, and never the subject of a reference.parameter_dropped entry."},
         "dropped": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased names of every other parameter, on at least one card: the conversion never looked at it, or checked its value and left it off the converted card (a resistor m=0.5, a diode pj beside perim). A name can also be in read, from another card."}
       },
       "additionalProperties": true

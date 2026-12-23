@@ -28,8 +28,8 @@ The conversion now records what it did with each card's parameters
   ``error`` that forces ``status: "mismatch"``.
 
 An *ignored* parameter is on the conversion's documented not-carried list: a
-MOS card's parasitic estimates (``ad``/``as``/``pd``/``ps``/...) and its
-``mult``. A schematic exporter writes them on every MOS card, so they are
+MOS card's parasitic estimates (``ad``/``as``/``pd``/``ps``/...) and a
+non-unit ``mult``. A schematic exporter writes them on every MOS card, so they are
 listed in the block and raise no entry: a clean compare of such a reference
 keeps ``mismatch_count: 0``, and the strict option stays usable on it.
 

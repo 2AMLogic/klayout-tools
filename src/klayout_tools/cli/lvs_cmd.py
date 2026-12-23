@@ -306,6 +306,17 @@ def _run_check(args: argparse.Namespace) -> int:
     )
 
 
+def _say(line: str) -> None:
+    """Print one line of the text report, each control character in it as a
+    visible escape (issue #10580).
+
+    Netlist, layout and request strings reach these lines, so a raw ESC in a
+    device class name would drive the terminal and a newline would forge a
+    report line. Every caller passes a single line with no break of its own,
+    so the whole line is fitted and a later field needs no call of its own."""
+    print(escaped(line))
+
+
 def _print_report_notices(report: dict) -> None:
     """Show optional mismatch-compaction and extraction notices."""
     if report.get("mismatches_omitted"):
@@ -439,10 +450,7 @@ def _print_text(report: dict) -> None:
 
     print()
     for entry in mismatches:
-        # Issue #10538: a description names what the reference file states (a
-        # dropped parameter's own spelling), so a control character in it is
-        # shown as an escape rather than sent to the terminal.
-        print(
+        _say(
             f"[{entry['severity']}] {entry['category']}  ({entry['side']})  "
-            f"{escaped(entry['description'])}"
+            f"{entry['description']}"
         )
