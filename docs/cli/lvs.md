@@ -8058,7 +8058,7 @@ compare therefore has a limit:
   first: when only a few numbers differ, the first fails early, while the
   second gets no help from any `$n` name. With 12 of the 6,144 net numbers
   shuffled in an array of 4,096 transistors, the first took under 0.2 s and
-  the second several seconds.
+  the whole run 17 s on one machine and 38 s on another.
 - `options.compare_timeout_s`, when set, is the limit instead. Raise it if a
   large design runs out of time here.
 - When the limit runs out, the first compare's `mismatch` and findings are
