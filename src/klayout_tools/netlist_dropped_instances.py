@@ -20,6 +20,7 @@ export or xschem's output alone.
 from __future__ import annotations
 
 import os
+import platform
 import re
 from collections.abc import Iterable, Iterator
 
@@ -31,7 +32,7 @@ INCOMPLETE_INSTANCE_RECORD_CODE = "incomplete_instance_record"
 #: xschem's report of one dropped record (``load_inst()`` in 3.4.7's
 #: ``save.c``). The reports it prints while loading a symbol say ``COMPONENT``
 #: or ``INST`` instead, and do not match.
-_DROPPED_INSTANCE_WARNING = "WARNING: missing fields for INSTANCE object"
+_DROPPED_INSTANCE_WARNING = "WARNING: missing fields for INSTANCE object, ignoring."
 
 #: How many records the message and ``error.incomplete_instance_records`` carry.
 _MAX_REPORTED_RECORDS = 20
@@ -44,19 +45,34 @@ _RECORD_TAG_RE = re.compile(r"[^ \t\n\r\f\v]")
 #: Where a record can end: at a newline, unless a ``{...}`` string opens first.
 _RECORD_BREAK_RE = re.compile(r"[{\n]")
 _STRING_BREAK_RE = re.compile(r"[\\}]")
-#: The spellings ``%lf`` and ``%hd`` convert. glibc also converts an exponent
-#: with no digits, such as ``1e`` (measured). Each field is matched on its
-#: own, in order, because ``fscanf`` never gives back what an earlier field took.
-_DOUBLE_RE = re.compile(
-    _WS + r"[+-]?(?:inf(?:inity)?|nan(?:\(\w*\))?"
-    r"|0x(?:[0-9a-f]+\.?[0-9a-f]*|\.[0-9a-f]+)(?:p[+-]?\d*)?"
-    r"|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d*)?)",
-    re.ASCII | re.IGNORECASE,
+# Number of braced strings per known non-instance record. xschem ignores
+# the rest of the line after the last string, including unmatched braces.
+_RECORD_STRINGS = {**dict.fromkeys("vGKVSENLPAB", 1), "T": 2, "#": 0, "F": 0}
+
+
+def _placement_fields(*, allow_bare_exponent: bool) -> tuple[re.Pattern[str], ...]:
+    """The two doubles and two shorts that xschem reads with fscanf."""
+    digits = r"\d*" if allow_bare_exponent else r"\d+"
+    double = re.compile(
+        _WS + r"[+-]?(?:inf(?:inity)?|nan(?:\(\w*\))?"
+        rf"|0x(?:[0-9a-f]+\.?[0-9a-f]*|\.[0-9a-f]+)(?:p[+-]?{digits})?"
+        rf"|(?:\d+\.?\d*|\.\d+)(?:e[+-]?{digits})?)",
+        re.ASCII | re.IGNORECASE,
+    )
+    short = re.compile(_WS + r"[+-]?\d+", re.ASCII)
+    return double, double, short, short
+
+
+# glibc converts a dangling exponent such as "1e+"; macOS rejects it.
+_PLACEMENT_FIELD_RES = _placement_fields(
+    allow_bare_exponent=platform.libc_ver()[0] == "glibc"
 )
-_SHORT_RE = re.compile(_WS + r"[+-]?\d+", re.ASCII)
-_PLACEMENT_FIELD_RES = (_DOUBLE_RE, _DOUBLE_RE, _SHORT_RE, _SHORT_RE)
 #: The schematic xschem expanded for a subcircuit (``** sch_path: /abs/x.sch``).
-_SCH_PATH_RE = re.compile(rb"^\*\*[ \t]*sch_path:[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE)
+_SCH_PATH_RE = re.compile(
+    rb"^(?:\* expanding[ \t]+symbol:[ \t]+([^\r\n]+?) # of pins=\d+\r?\n"
+    rb"\*\* sym_path:[^\n]*\n)?\*\*[ \t]*sch_path:[ \t]*(.*?)[ \t]*\r?$",
+    re.MULTILINE,
+)
 
 
 def _string_end(text: str, pos: int) -> int | None:
@@ -73,28 +89,56 @@ def _string_end(text: str, pos: int) -> int | None:
     return None
 
 
-def _record_end(text: str, pos: int) -> int:
-    """Offset just past the record being read at ``pos``: its first newline
-    outside a ``{...}`` string. A string that never closes runs to the end."""
-    while (found := _RECORD_BREAK_RE.search(text, pos)) is not None:
+def _line_end(text: str, pos: int) -> int:
+    newline = text.find("\n", pos)
+    return len(text) if newline < 0 else newline + 1
+
+
+def _record_end(text: str, pos: int, strings: int | None = None) -> int:
+    """Skip a record's braced strings and discard the rest of its last line.
+
+    Unknown tags can have any number of strings. Comments and F records
+    have none. A text has two (text and properties), and an ordinary drawing
+    or header record has one. Braces in trailing garbage do not open strings.
+    """
+    while strings != 0 and (found := _RECORD_BREAK_RE.search(text, pos)):
         if found.group() == "\n":
             return found.end()
         closed = _string_end(text, found.start())
         if closed is None:
-            break
+            return len(text)
         pos = closed
-    return len(text)
+        if strings is not None:
+            strings -= 1
+    return _line_end(text, pos)
 
 
-def _placement_end(text: str, pos: int) -> int | None:
-    """Offset just past four placement fields read from ``pos``, or ``None``
-    when fewer than four convert."""
+def _instance_end(text: str, start: int) -> tuple[int, str | None]:
+    """Return the next record offset and a snippet if xschem drops this one."""
+    brace = text.find("{", start)
+    reference_end = _string_end(text, brace) if brace >= 0 else None
+    if reference_end is None:
+        return len(text), None
+    # load_inst returns before reading placement when the symbol name is empty.
+    reference = text[brace + 1 : reference_end - 1].lstrip("\r")
+    if not reference or reference.startswith("\0"):
+        return _line_end(text, reference_end), None
+    pos = reference_end
     for field in _PLACEMENT_FIELD_RES:
         converted = field.match(text, pos)
         if converted is None:
-            return None
+            # fscanf has skipped whitespace (possibly a newline). xschem
+            # discards the line where conversion failed. For display, keep
+            # the original record, including any multiline attribute string.
+            failed = _RECORD_TAG_RE.search(text, pos)
+            end = _line_end(text, failed.start()) if failed else len(text)
+            snippet_end = _record_end(text, reference_end, strings=1)
+            return end, " ".join(text[start:snippet_end].split())[:200]
         pos = converted.end()
-    return pos
+    # load_ascii_string reads the next braced string even across newlines.
+    attrs = text.find("{", pos)
+    closed = _string_end(text, attrs) if attrs >= 0 else None
+    return _line_end(text, closed) if closed is not None else len(text), None
 
 
 def _incomplete_instance_records(text: str) -> list[tuple[int, str]]:
@@ -108,36 +152,59 @@ def _incomplete_instance_records(text: str) -> list[tuple[int, str]]:
     space as one space, cut to 200 characters.
     """
     found: list[tuple[int, str]] = []
-    pos = 0
+    pos = previous = 0
+    line = 1
     while (tag := _RECORD_TAG_RE.search(text, pos)) is not None:
         start = tag.start()
-        if tag.group() != "C":
-            pos = _record_end(text, start)
-            continue
-        brace = text.find("{", start)
-        reference_end = _string_end(text, brace) if brace >= 0 else None
-        if reference_end is None:
-            break
-        fields_end = _placement_end(text, reference_end)
-        if fields_end is not None:
-            pos = _record_end(text, fields_end)
-            continue
-        pos = _record_end(text, brace)
-        line = text.count("\n", 0, start) + 1
-        found.append((line, " ".join(text[start:pos].split())[:200]))
+        kind = tag.group()
+        if kind == "C":
+            pos, record = _instance_end(text, start)
+            if record is not None:
+                line += text.count("\n", previous, start)
+                previous = start
+                found.append((line, record))
+        else:
+            pos = _record_end(text, start, _RECORD_STRINGS.get(kind))
     return found
 
 
-def _schematic_texts(paths: Iterable[str]) -> Iterator[tuple[str, str]]:
-    """``(path, text)`` of each distinct file in ``paths`` that can be read."""
+def _exported_sources(
+    work_dir: str, exported: Iterable[str]
+) -> Iterator[tuple[str, bool]]:
+    """Yield each sch_path and whether its expansion explicitly calls a generator."""
+    for name in exported:
+        with open(os.path.join(work_dir, name), "rb") as handle:
+            for symbol, path in _SCH_PATH_RE.findall(handle.read()):
+                command, opening, _ = symbol.partition(b"(")
+                generated = (
+                    bool(opening)
+                    and symbol.endswith(b")")
+                    and (os.path.basename(command) == os.path.basename(path))
+                )
+                yield os.fsdecode(path), generated
+
+
+def _schematic_texts(
+    paths: Iterable[tuple[str, bool]],
+) -> Iterator[tuple[str, str | None]]:
+    """Yield distinct readable schematics. A generator has no on-disk schematic text."""
     seen: set[str] = set()
-    for path in paths:
+    for path, generated in paths:
         try:
             real = os.path.realpath(path)
             if real in seen:
                 continue
-            with open(real, "rb") as handle:
-                text = handle.read().decode("utf-8", errors="replace")
+            if generated:
+                text = None
+            else:
+                with open(real, "rb") as handle:
+                    # is_xschem_file in xschem.tcl also recognizes generator
+                    # scripts by their shebang, regardless of file extension.
+                    text = (
+                        None
+                        if handle.peek(2).startswith(b"#!")
+                        else handle.read().decode("utf-8", errors="replace")
+                    )
         except (OSError, ValueError):  # ValueError: a NUL byte in the path
             continue
         seen.add(real)
@@ -162,16 +229,20 @@ def check_no_dropped_instance(
     dropped with the same warning. xschem drops the record before it loads
     the symbol, so nothing says whether the instance would have been netlisted.
     """
-    warned = stderr.count(_DROPPED_INSTANCE_WARNING)
+    warned = sum(
+        line.removesuffix("\r") == _DROPPED_INSTANCE_WARNING
+        for line in stderr.split("\n")
+    )
     if not warned:
         return
-    paths = [schematic]
-    for name in exported:
-        with open(os.path.join(work_dir, name), "rb") as handle:
-            paths += [os.fsdecode(raw) for raw in _SCH_PATH_RE.findall(handle.read())]
+    paths = [(schematic, False), *_exported_sources(work_dir, exported)]
     read: list[str] = []
+    generators: list[str] = []
     located: list[dict[str, object]] = []
     for path, text in _schematic_texts(paths):
+        if text is None:
+            generators.append(path)
+            continue
         read.append(path)
         located += [
             {"schematic": path, "line": line, "record": record}
@@ -184,8 +255,12 @@ def check_no_dropped_instance(
             f"{found['schematic']} line {found['line']}: {found['record']!r}"
             for found in shown
         ) + (f"; ... and {more} more" if more else "")
-    else:
+    elif read:
         where = "klt found no such record in " + ", ".join(read)
+    else:
+        where = "klt could not locate the record in a readable schematic"
+    if generators and len(located) < warned:
+        where += ". Check the generator output for " + ", ".join(generators)
     raise NetlistError(
         f"xschem dropped {warned} instance record(s) that lack placement "
         f"fields: {where}. An instance record is 'C {{symbol}} x y rotation "

@@ -282,8 +282,11 @@ default; there is no flag. The error carries:
 The warning decides the failure, and it does not say which record xschem
 dropped. So klt then reads the schematic, and each subcircuit schematic that
 the exported netlist names in a `** sch_path:` comment, and reports the
-instance records there that lack their fields. The run fails on the warning
-even when klt locates no record; the message then lists the files it read.
+instance records there that lack their fields. If a subcircuit comes from a
+generator such as `schematic=gen.py(1)`, xschem names the program in the deck.
+The generated schematic has no source line on disk. If warnings remain after
+scanning the sheets, the message lists the generators whose output to inspect.
+The warning still fails the run when klt cannot locate a record.
 
 **Measured (xschem 3.4.7, local backend):**
 
@@ -291,6 +294,10 @@ even when klt locates no record; the message then lists the files it read.
   a subcircuit's schematic. A subcircuit used twice warns once.
 - The fields can continue on the next line: `C {sym} 0 0`, then
   `0 0 {...}`, is a complete record.
+- A coordinate with an incomplete exponent, such as `1e` or `1e+`, depends on
+  the C library linked to xschem. glibc accepts it and macOS rejects it. klt
+  follows xschem's warning in either case. The line lookup assumes that klt
+  and xschem use the same C library. Write `1` or `1e0` for portable input.
 - Rotation and flip are integers: `C {sym} 0 0 0.5 0 {...}` is dropped.
 - The run fails whether or not the dropped instance would have reached the
   netlist. A `devices/title.sym` record and one with `spice_ignore=true` are

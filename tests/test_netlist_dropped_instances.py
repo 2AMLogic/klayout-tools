@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import netlist as netlist_module
+from klayout_tools import netlist_dropped_instances as dropped_instances
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_dropped_instances import (
@@ -132,12 +133,23 @@ _RECORDS = {
         f"{_TWO_FIELDS}\nC {{devices/code_shown.sym 0 0\n",
         [7],
     ),
+    "comment-with-brace": (f"# bias {{\n{_TWO_FIELDS}\n", [8]),
+    "floater-with-brace": (f"F {{\n{_TWO_FIELDS}\n", [8]),
+    "brace-after-wire": (f"N 0 0 10 0 {{}} {{\n{_TWO_FIELDS}\n", [8]),
+    "brace-after-text": (f"T {{a\nb}} 0 0 0 0 .4 .4 {{}} {{\n{_TWO_FIELDS}\n", [9]),
+    "brace-after-instance": (f"{_FOUR_FIELDS} {{\n{_TWO_FIELDS}\n", [8]),
+    "echoed-warning": (f"{_FOUR_FIELDS} {_WARNING}\n", []),
+    "empty-reference-then-incomplete": (f"C {{}} 0 0 {{}}\n{_TWO_FIELDS}\n", [8]),
+    "bare-tag-after-missing-fields": (
+        f"{_SYM} 0 0\nC\n{_TWO_FIELDS}\n{_KEPT}\n",
+        [7, 9],
+    ),
+    "attributes-on-next-line": (f"{_SYM} 0 0 0 0\nC {{props}}\n{_TWO_FIELDS}\n", [9]),
     "four-fields": (_FOUR_FIELDS + "\n", []),
     "fields-on-the-next-line": (f"{_SYM} 0 0\n0 0 {_ATTRS}\n", []),
     "tabs": (f"{_SYM}\t0\t0\t0\t0\t{_ATTRS}\n", []),
     "exponents-and-signs": (f"{_SYM} 1e1 -2.5E+1 +1 -0 {_ATTRS}\n", []),
     "x-with-two-points": (f"{_SYM} 1.5.5 0 0 {_ATTRS}\n", []),
-    "bare-exponent": (f"{_SYM} 1e 0 0 0 {_ATTRS}\n", []),
     "hexadecimal-x": (f"{_SYM} 0x10 0 0 0 {_ATTRS}\n", []),
     "inf-and-nan": (f"{_SYM} inf nan 0 0 {_ATTRS}\n", []),
     "escaped-character-in-the-reference": (
@@ -359,6 +371,8 @@ def test_no_warning_reads_nothing(tmp_path):
         "l_s_d(): WARNING: missing fields for COMPONENT object, ignoring",
         "sym_vs_sch_pins() WARNING: missing fields for INST object, filename=/x.sch",
         "WARNING:  missing fields for WIRE object, ignoring",
+        f"SKIPPING | {_WARNING}|",
+        f"SKIPPING |\v{_WARNING}\v|",
     ],
 )
 def test_other_missing_fields_reports_do_not_match(tmp_path, report):
@@ -377,6 +391,20 @@ def test_scan_names_the_records_xschem_drops(records, dropped_lines):
     found = _incomplete_instance_records(_HEADER + records)
 
     assert [line for line, _ in found] == dropped_lines
+
+
+@pytest.mark.parametrize("allow_bare_exponent", [False, True])
+def test_incomplete_exponent_among_other_dropped_records(
+    monkeypatch, allow_bare_exponent
+):
+    fields = dropped_instances._placement_fields(
+        allow_bare_exponent=allow_bare_exponent
+    )
+    monkeypatch.setattr(dropped_instances, "_PLACEMENT_FIELD_RES", fields)
+    records = f"{_SYM} 1e+ 0 0 0 {_ATTRS}\n{_TWO_FIELDS}\n"
+    found = _incomplete_instance_records(_HEADER + records)
+
+    assert [line for line, _ in found] == ([8] if allow_bare_exponent else [7, 8])
 
 
 def test_scan_reports_the_record_on_one_line_and_cuts_it():
@@ -415,7 +443,26 @@ def test_schematic_texts_reads_each_file_once_and_skips_what_it_cannot_read(tmp_
         str(latin),
     ]
 
-    assert list(_schematic_texts(paths)) == [
+    assert list(_schematic_texts((path, False) for path in paths)) == [
         (first, "first"),
         (str(latin), "caf\ufffd"),
     ]
+
+
+def test_generator_sources_are_skipped_with_and_without_expansion_metadata(tmp_path):
+    # A shebang distinguishes a script even when its name ends in .sch.
+    script = _schematic(tmp_path, "#!/bin/sh\nC {source only} 0 0 {}\n", "gen.sch")
+    # An explicit generator call can also run a shell script with no shebang.
+    command = _schematic(tmp_path, "C=1\nopts={}\n", "gen")
+    deck = tmp_path / "child.spice"
+    deck.write_text(
+        f"* expanding   symbol:  gen(1) # of pins=1\n** sym_path: child.sym\n"
+        f"** sch_path: {command}\n"
+    )
+
+    with pytest.raises(NetlistError) as excinfo:
+        check_no_dropped_instance(_WARNING, script, str(tmp_path), [deck.name])
+
+    assert excinfo.value.details["incomplete_instance_records"] == []
+    assert "generator output" in str(excinfo.value)
+    assert script in str(excinfo.value) and command in str(excinfo.value)

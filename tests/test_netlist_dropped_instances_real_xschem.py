@@ -19,9 +19,11 @@ from klayout_tools import netlist as netlist_module
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from test_netlist_dropped_instances import (
+    _ATTRS,
     _FOUR_FIELDS,
     _HEADER,
     _RECORDS,
+    _SYM,
     _TWO_FIELDS,
     _WARNING,
     _error,
@@ -85,7 +87,7 @@ def test_real_xschem_netlists_the_record_with_all_four_fields(tmp_path, real):
     payload = run_netlist(schematic, str(output), block=True, **real)
 
     assert payload["status"] == "generated"
-    assert _WARNING not in payload["diagnostics"]["stderr"]
+    assert _WARNING not in payload["diagnostics"]["stderr"].splitlines()
     assert ".param gain=7" in output.read_text(encoding="utf-8").splitlines()
 
 
@@ -102,7 +104,7 @@ def test_real_xschem_drops_the_records_the_scan_names(
 
     if not dropped_lines:
         payload = run_netlist(schematic, str(output), block=True, **real)
-        assert _WARNING not in payload["diagnostics"]["stderr"]
+        assert _WARNING not in payload["diagnostics"]["stderr"].splitlines()
         return
     with pytest.raises(NetlistError) as excinfo:
         run_netlist(schematic, str(output), block=True, **real)
@@ -115,9 +117,31 @@ def test_real_xschem_drops_the_records_the_scan_names(
     assert not output.exists()
 
 
-def test_real_xschem_drops_a_record_in_a_subcircuit_schematic(tmp_path, real):
-    """A hierarchy whose child schematic holds the record: xschem warns once
-    though the child is used twice, and the error names the child's line."""
+@pytest.mark.parametrize("coordinate", ["1e", "1e+", "1e-"])
+def test_real_xschem_incomplete_exponent(tmp_path, real, monkeypatch, coordinate):
+    record = f"{_SYM} {coordinate} 0 0 0 {_ATTRS}"
+    schematic = _schematic(tmp_path, _HEADER + record + "\n")
+    output = tmp_path / "block.spice"
+    with monkeypatch.context() as probe:
+        probe.setattr(netlist_module, "check_no_dropped_instance", lambda *_: None)
+        result = run_netlist(
+            schematic, str(tmp_path / "probe.spice"), block=True, **real
+        )
+
+    if _WARNING in result["diagnostics"]["stderr"].splitlines():
+        with pytest.raises(NetlistError) as excinfo:
+            run_netlist(schematic, str(output), block=True, **real)
+        assert excinfo.value.details["incomplete_instance_records"] == [
+            {"schematic": schematic, "line": 7, "record": record}
+        ]
+        assert not output.exists()
+    else:
+        run_netlist(schematic, str(output), block=True, **real)
+        assert ".param gain=7" in output.read_text().splitlines()
+
+
+@pytest.fixture
+def child_symbol(tmp_path, real):
     _schematic(
         tmp_path,
         "v {xschem version=3.4.7 file_version=1.2}\nG {}\n"
@@ -125,6 +149,54 @@ def test_real_xschem_drops_a_record_in_a_subcircuit_schematic(tmp_path, real):
         "V {}\nS {}\nE {}\nB 5 -2.5 -2.5 2.5 2.5 {name=A dir=inout}\n",
         "child.sym",
     )
+    Path(real["rcfile"]).write_text(
+        f"set XSCHEM_LIBRARY_PATH {{{tmp_path}}}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("bad_in_generator", [True, False])
+def test_real_xschem_generated_schematic_has_no_source_line(
+    tmp_path, real, child_symbol, bad_in_generator
+):
+    child = _HEADER + "C {devices/iopin.sym} 0 0 0 0 {name=p1 lab=A}\n"
+    _schematic(tmp_path, child, "child.sch")
+    generated = child + (_TWO_FIELDS if bad_in_generator else _FOUR_FIELDS)
+    generator = tmp_path / "gen.py"
+    generator.write_text(
+        '#!/usr/bin/env python3\nCELL = "devices/res.sym"\nattrs = {}\n'
+        f"print({generated!r})\n"
+    )
+    generator.chmod(0o755)
+    top = _HEADER + "C {child.sym} 0 0 0 0 {name=x1 schematic=gen.py(1)}\n"
+    schematic = _schematic(
+        tmp_path, top if bad_in_generator else top + _TWO_FIELDS + "\n"
+    )
+    output = tmp_path / "block.spice"
+
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(schematic, str(output), block=True, **real)
+
+    expected = (
+        []
+        if bad_in_generator
+        else [{"schematic": schematic, "line": 8, "record": _TWO_FIELDS}]
+    )
+    assert excinfo.value.details == {
+        "incomplete_instance_records": expected,
+        "incomplete_instance_record_count": len(expected),
+        "xschem_warning_count": 1,
+    }
+    if bad_in_generator:
+        assert "generator output" in str(excinfo.value)
+        assert str(generator) in str(excinfo.value)
+    assert not output.exists()
+
+
+def test_real_xschem_drops_a_record_in_a_subcircuit_schematic(
+    tmp_path, real, child_symbol
+):
+    """A hierarchy whose child schematic holds the record: xschem warns once
+    though the child is used twice, and the error names the child's line."""
     child = _schematic(
         tmp_path,
         _HEADER
@@ -137,11 +209,6 @@ def test_real_xschem_drops_a_record_in_a_subcircuit_schematic(tmp_path, real):
         tmp_path,
         _HEADER
         + "C {child.sym} 0 0 0 0 {name=x1}\nC {child.sym} 100 0 0 0 {name=x2}\n",
-    )
-
-    # ``child.sym`` resolves through the rc file; klt appends the stock library.
-    Path(real["rcfile"]).write_text(
-        f"set XSCHEM_LIBRARY_PATH {{{tmp_path}}}\n", encoding="utf-8"
     )
 
     with pytest.raises(NetlistError) as excinfo:
