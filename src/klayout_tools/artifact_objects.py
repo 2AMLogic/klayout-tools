@@ -10,7 +10,8 @@ and verification -- lives in :mod:`.artifact_verify`, a stdlib-only module
 that also runs standalone so chip repos can vendor it (issue #5958). This
 module imports the shared broker machinery from there and adds everything
 ``put``/``get``/``delete`` need around it; the upload of one object to a
-presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`.
+presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`, and
+the download of one into a verified local file is :mod:`.artifact_fetch`.
 ``klt artifact put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin
 adapter over them.
 
@@ -60,9 +61,10 @@ import os
 import re
 import subprocess
 import tempfile
-from typing import IO, Any
+from typing import Any
 
 from . import build_identity
+from .artifact_fetch import fetch_to as fetch_to  # re-exported: `store.fetch_to`
 from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
@@ -73,7 +75,6 @@ from .artifact_verify import (
     BrokerClient,
     FetchTarget,
     _check_key,
-    _integrity_problem,
     check_repo,
     key_digest,
     load_manifest,
@@ -241,23 +242,31 @@ def build_entry(
 # --------------------------------------------------------------------------
 
 
-def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
-    """Merge ``entries`` into the manifest at ``path`` (created if absent).
-    An entry with the same ``sha256`` and ``name`` as an existing one replaces
-    it in place; the file is rewritten atomically."""
+def add_entries(
+    path: str, entries: list[dict[str, Any]], *, keep_existing: bool = False
+) -> dict[str, Any]:
+    """Merge ``entries`` into the manifest at ``path`` (created if absent,
+    rewritten atomically) and return them as written, plus counts: ``appended``,
+    or ``restamped`` when one replaces the entry of its ``sha256`` and ``name``
+    under another producer. ``keep_existing`` leaves such an entry as it is."""
     if os.path.exists(path):
         manifest = load_manifest(path)
     else:
         manifest = {"schema_version": MANIFEST_SCHEMA_VERSION, "entries": []}
     current: list[dict[str, Any]] = manifest["entries"]
-    for entry in entries:
-        identity = (entry["sha256"], entry.get("name"))
-        for index, existing in enumerate(current):
-            if (existing["sha256"], existing.get("name")) == identity:
-                current[index] = entry
-                break
-        else:
-            current.append(entry)
+    where: dict[tuple[str, str | None], int] = {}
+    for index, existing in enumerate(current):
+        where.setdefault((existing["sha256"], existing.get("name")), index)
+    merged: dict[str, Any] = {"entries": [], "appended": 0, "restamped": 0}
+    for new in entries:
+        index = where.setdefault((new["sha256"], new.get("name")), len(current))
+        if index == len(current):
+            current.append(new)
+            merged["appended"] += 1
+        elif not keep_existing:
+            merged["restamped"] += current[index]["producer"] != new["producer"]
+            current[index] = new
+        merged["entries"].append(current[index])
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
     try:
@@ -269,6 +278,7 @@ def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    return merged
 
 
 def select_entry(
@@ -344,47 +354,6 @@ def put_file(
         media_type=media_type,
     )
     return {"entry": entry, "key": answer.key, "uploaded": uploaded}
-
-
-def fetch_to(
-    client: BrokerClient, target: FetchTarget, output: IO[bytes] | str
-) -> dict[str, Any]:
-    """Fetch ``target`` and deliver it to ``output`` (a path or a binary
-    stream) **only** once its recomputed sha256 matches the requested digest
-    and the key's. The bytes land in a temporary file first; a mismatch
-    deletes it and raises, so nothing unverified is ever written out."""
-    directory = (
-        os.path.dirname(os.path.abspath(output)) if isinstance(output, str) else None
-    )
-    if directory is not None:
-        os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".klt-artifact-", suffix=".part", dir=directory)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            observed = client.fetch_into(target, handle.write)
-        problem = _integrity_problem(target, observed)
-        if problem is not None:
-            raise ArtifactError(
-                f"refusing to write {target.sha256}: fetched bytes fail "
-                f"{problem.replace('_', ' ')} "
-                f"(got sha256 {observed['sha256']}, {observed['size']} bytes)",
-                problem,
-                {
-                    "expected_sha256": target.sha256,
-                    "observed_sha256": observed["sha256"],
-                },
-            )
-        if isinstance(output, str):
-            os.replace(tmp, output)
-        else:
-            with open(tmp, "rb") as handle:
-                while chunk := handle.read(_CHUNK):
-                    output.write(chunk)
-            output.flush()
-        return observed
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
 
 
 def referenced_digests(keep_manifests: list[str]) -> dict[str, str]:

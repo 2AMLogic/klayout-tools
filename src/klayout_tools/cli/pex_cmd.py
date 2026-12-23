@@ -20,7 +20,10 @@ Exit codes (see ``docs/cli/pex.md`` for the full table):
         reports a named ``flat_dut_mismatch`` block the same way (issue
         #1255, Gap 2), and a same-pins-different-order mismatch, which
         reports a named ``pin_order_mismatch`` block the same way (issue
-        #2890)
+        #2890) -- or no row failed or errored but nothing can be called
+        checked: no comparison ran, or the two legs instantiate different
+        device model sets (``status: "not_checked"`` with a ``warnings[]``
+        entry beside ``model_mismatch.kind: "model_set"``, issue #9443)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent -- see
 docs/cli/sim.md's "Exit codes" section.)

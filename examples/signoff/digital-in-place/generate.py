@@ -31,7 +31,10 @@ committed, so nothing here can drift from what `klt` emits:
 - `pex.request.json` -- the `klt sim` request: one corner, two spec rows on
   the analog output (`vout_avg`, `vout_delay`).
 - `manifest.json` -- a `mixed-signal` block manifest whose analog item 7
-  cites the coupled report with `require_digital_in_place: true`.
+  cites the coupled report with `require_digital_in_place: true` and names
+  the digital cell it expects, `digital_in_place_cell: "INV"` (issue
+  #10301): `ANALOG_R` is placed under the top too, so a run declaring it
+  would otherwise grade the same.
 
 No PDK required, no ngspice required to *generate*; running the example
 (README.md) needs ngspice, which CI installs.
@@ -206,6 +209,7 @@ MANIFEST = {
         "7.analog": {
             "file": "examples/signoff/digital-in-place/pex.json",
             "require_digital_in_place": True,
+            "digital_in_place_cell": "INV",
         }
     },
 }
