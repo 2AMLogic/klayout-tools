@@ -111,6 +111,7 @@ from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
+from .drc_variant_rules import bind_deck_variant, variant_rule_coverage
 from .drc_via_side_overlap import (
     _run_enclosing_adjacent_check,
     run_via_side_overlap,
@@ -1233,6 +1234,7 @@ class _DrcSetup:
     tile: tuple[int, int] | None = None
     tile_windows: dict[str, tuple[str, Any]] = field(default_factory=dict)
     top: str | None = None
+    variant_bound_ids: frozenset[str] = frozenset()  # per-PDK-variant rebind (#10758)
 
 
 @dataclass
@@ -1396,12 +1398,8 @@ def _prepare_drc(
 ) -> _DrcSetup:
     """The setup phase of :func:`run_drc`: PDK/path/deck resolution, rule
     selection, the layout load and the deck-static layer inventory."""
-    # Resolved only when `--pdk`/`--pdk-root` was given -- this engine's
-    # rules come entirely from `deck_name`, so the resolved PDK is used for
-    # nothing but `provenance.pdk` (issue #1901). Mirrors extract.py's own
-    # `pdk_variant is not None or pdk_root is not None` guard so an omitted
-    # `--pdk` still yields `provenance.pdk: null`, not a spuriously-resolved
-    # default PDK.
+    # Resolved only when `--pdk`/`--pdk-root` was given: `provenance.pdk` (issue
+    # #1901) and the deck's per-variant rebind (#10758); omitted, `pdk: null`.
     pdk_info: dict[str, Any] | None = None
     if pdk_variant is not None or pdk_root is not None:
         try:
@@ -1422,6 +1420,7 @@ def _prepare_drc(
         nominal_dbu_um = get_nominal_dbu(deck_name)
     except UnknownDeckError as exc:
         raise DrcError(str(exc)) from exc
+    deck, variant_bound_ids = bind_deck_variant(deck_name, deck, pdk_info)
     layer_names = get_layer_names(deck_name)
 
     # Issue #2768: resolved against the full deck before the layout is read,
@@ -1465,6 +1464,7 @@ def _prepare_drc(
         tile=tile,
         tile_windows=tile_windows,
         top=top,
+        variant_bound_ids=variant_bound_ids,
     )
 
 
@@ -1956,6 +1956,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         "voltage_domain_warnings": voltage_domain_warnings,
         "unchecked_rules": unchecked_rules,
         **implant_coverage(setup),
+        **variant_rule_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
         "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
         **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
@@ -2325,13 +2326,12 @@ def run_drc(
     replay; an unscoped run omits the field.
 
     ``pdk_variant``/``pdk_root`` (the ``--pdk``/``--pdk-root`` flags, issue
-    #1901) resolve no rule content -- this curated engine's rules come
-    entirely from ``deck_name`` -- but, when either is given, are resolved
-    via :func:`klayout_tools.pdk.find_pdk` purely so ``provenance.pdk`` can
-    record which PDK revision the run was evidence for (the same shape
-    ``klt extract``/``klt sta``/``klt place-and-route`` already populate).
-    Omitting both (the default) leaves ``provenance.pdk`` ``None``, matching
-    every prior release's behaviour.
+    #1901) are resolved via :func:`klayout_tools.pdk.find_pdk` when either is
+    given, so ``provenance.pdk`` can record which PDK revision the run was
+    evidence for (the shape ``klt extract``/``klt sta``/``klt place-and-route``
+    already populate) and the deck can be rebound to that variant's stack,
+    reported as ``coverage.variant_rules`` (:mod:`~klayout_tools.drc_variant_rules`,
+    issue #10758). Omitting both (the default) leaves ``provenance.pdk`` ``None``.
 
     ``rules`` (issue #2768, the ``--rules`` flag) is a list of selector
     tokens -- exact rule ids or case-sensitive shell-style globs, already
