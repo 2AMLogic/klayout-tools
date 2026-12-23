@@ -291,6 +291,29 @@ def test_source_module_name_recognises_plain_and_parameter_derived_keys():
     assert decl.source_module_name("$paramod\\W=8", declared) is None
 
 
+def test_split_used_modules_permutes_only_what_is_declared_exactly_once():
+    text = (
+        "module top;\nendmodule\nmodule leaf;\nendmodule\n"
+        "`ifdef A\nmodule twice;\nendmodule\n"
+        "`else\nmodule twice;\nendmodule\n`endif\n"
+    )
+    source = decl.SourceText("top.v", text.split("\n"), decl.comment_free_lines(text))
+    keys = [
+        "\\twice",
+        "\\leaf",
+        "\\leaf.x",
+        "$paramod\\inc\\W=s32'1000",
+        "$paramod\\W=8\\old",
+        "$paramod$0a1b\\hashed",
+        "$paramod\\W=8",
+    ]
+
+    assert decl.split_used_modules(keys, [source], "top") == (
+        ["top", "leaf"],
+        ["$paramod\\W=8", "hashed", "inc", "leaf.x", "old", "twice"],
+    )
+
+
 def test_module_seed_keeps_the_top_on_the_seed_and_streams_each_other_module():
     assert decl.module_seed(5, "top", "top") == 5
 
@@ -347,6 +370,25 @@ def test_reorderings_list_neither_an_unused_module_nor_one_without_eligible_line
     (alone,) = _plan(_HIER_RTL, ["top"])
     assert [module.name for module in alone.modules] == ["top"]
     assert (alone.count(), alone.permutable()) == (1, False)
+
+
+def test_a_variant_reorders_every_module_of_the_file():
+    text = (
+        "module top;\n    reg a1;\n    reg a2;\n    reg a3;\nendmodule\n"
+        "module leaf;\n    reg b1;\n    reg b2;\n    reg b3;\nendmodule\n"
+    )
+    lines = text.split("\n")
+    (entry,) = _plan(text, ["top", "leaf"])
+    variants = [entry.variant(index) for index in range(6)]
+
+    assert any(variant[1:4] != lines[1:4] for variant in variants)
+    assert any(variant[6:9] != lines[6:9] for variant in variants)
+    for index, variant in enumerate(variants):
+        for module in entry.modules:
+            order = decl.variant_permutation(module.stream, index, 3)
+            assert [variant[slot] for slot in module.movable] == [
+                lines[module.movable[source]] for source in order
+            ]
 
 
 def test_equal_sized_modules_do_not_move_in_lockstep():

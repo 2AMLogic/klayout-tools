@@ -30,7 +30,8 @@ independent re-check a caller runs before trusting one. Which line goes
 where is :func:`variant_permutation`, a pure function of
 ``(seed, index, size)`` -- the same seed gives the same permutations.
 
-Every module the design uses is reordered within its own body, never across
+Every module the design uses that the sources declare exactly once
+(:func:`split_used_modules`) is reordered within its own body, never across
 modules (issue #10756): :func:`reorderings` pairs each such module of a
 source with its eligible lines and its own permutation stream, and
 :class:`Reordering.variant` applies them together to the file.
@@ -49,7 +50,7 @@ import hashlib
 import os
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 
 #: Comments and string literals, blanked to spaces rather than deleted so
@@ -140,6 +141,42 @@ def source_module_name(key: str, declared: Collection[str]) -> str | None:
     else:
         return None
     return name if name in declared else None
+
+
+def unresolved_module_name(key: str) -> str:
+    """The name to report one of ``stat -json``'s ``modules`` keys under
+    when :func:`source_module_name` resolves it to no declaration: the key
+    without its leading ``\\``, or, for a derived ``$paramod`` name, the
+    field that is not a parameter assignment. Any other key is kept whole."""
+    if key.startswith("\\"):
+        return key[1:]
+    if key.startswith(_DERIVED_MODULE_PREFIX):
+        fields = key[len(_DERIVED_MODULE_PREFIX) :].split("\\")[1:]
+        return next((field for field in fields if "=" not in field), key)
+    return key
+
+
+def split_used_modules(
+    keys: Iterable[str], sources: Sequence[SourceText], top: str
+) -> tuple[list[str], list[str]]:
+    """``(permutable, not_permuted)``: the modules the design uses (``top``
+    and ``stat -json``'s ``modules`` ``keys``), split by whether the sources
+    declare each exactly once. No declaration means the module comes from
+    an `` `include `` or a macro, or has an escaped name; more than one
+    means this scanner, which does not evaluate `` `ifdef ``, cannot tell
+    which is compiled. ``permutable`` has ``top`` first, ``not_permuted``
+    is sorted."""
+    declared = Counter(
+        name for source in sources for name, _ in top_level_modules(source.code_lines)
+    )
+    used = dict.fromkeys([top])
+    for key in keys:
+        name = source_module_name(key, declared) or unresolved_module_name(key)
+        used[name] = None
+    return (
+        [name for name in used if declared[name] == 1],
+        sorted(name for name in used if declared[name] != 1),
+    )
 
 
 def _header_end(code_lines: list[str], first: int, offset: int) -> int:

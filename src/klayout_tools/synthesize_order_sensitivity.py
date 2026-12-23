@@ -29,7 +29,9 @@ The used modules are the ``modules`` keys of the as-written run's own
 so a module the design does not use is left unchanged and not counted, and
 one elaborated under several parameterisations is the single declaration
 its source holds. A design whose only module is the top is permuted as it
-was.
+was. A used module the sources declare zero or several times is neither
+permuted nor counted; it is listed in ``modules_not_permuted``, since a band
+that left it out says nothing about its declarations.
 
 Which lines move, and how they are reordered, is
 :mod:`klayout_tools.synthesize_declaration_order`: whole lines, only
@@ -71,7 +73,7 @@ from .synthesize_declaration_order import (
     copy_names,
     reorderings,
     same_line_multiset,
-    source_module_name,
+    split_used_modules,
     top_level_modules,
 )
 
@@ -177,11 +179,11 @@ def _stats_path(directory: str, top: str) -> str:
     return os.path.join(directory, f"{top}_stats.json")
 
 
-def _used_module_names(stats_path: str, top: str, declared: set[str]) -> list[str]:
-    """The modules the design uses, by the names their sources declare them,
-    the top first: the ``modules`` keys of the as-written run's captured
-    ``stat -json``, each mapped through :func:`source_module_name`. A key
-    that names no declared module (one a techmap generated) is skipped."""
+def _used_modules(
+    stats_path: str, top: str, sources: list[SourceText]
+) -> tuple[list[str], list[str]]:
+    """:func:`split_used_modules` over the ``modules`` keys of the
+    as-written run's captured ``stat -json``."""
     try:
         with open(stats_path, encoding="utf-8") as handle:
             modules = json.load(handle).get("modules")
@@ -195,25 +197,27 @@ def _used_module_names(stats_path: str, top: str, declared: set[str]) -> list[st
         raise SynthesizeError(
             f"could not read stats output '{stats_path}': {exc}"
         ) from exc
-    names = [top]
-    for key in modules or ():
-        name = source_module_name(key, declared)
-        if name is not None and name not in names:
-            names.append(name)
-    return names
+    return split_used_modules(modules or (), sources, top)
 
 
-def _nothing_to_move(plan: list[Reordering]) -> str:
+def _nothing_to_move(plan: list[Reordering], not_permuted: list[str]) -> str:
     listed = ", ".join(
         f"{module.name}: {len(module.movable)}"
         for reordering in plan
         for module in reordering.modules
     )
-    return (
-        "no module the design uses has 2 or more single-line reg "
-        f"declaration(s) eligible to move ({listed}); at least 2 are needed "
-        "in one module -- nothing was permuted"
+    scope = "klt could permute" if not_permuted else "the design uses"
+    reason = (
+        f"no module {scope} has 2 or more single-line reg declaration(s) "
+        f"eligible to move{f' ({listed})' if listed else ''}; at least 2 are "
+        "needed in one module -- nothing was permuted"
     )
+    if not_permuted:
+        reason += (
+            "; not examined, as the sources do not declare each exactly once: "
+            f"{', '.join(not_permuted)}"
+        )
+    return reason
 
 
 def measure(
@@ -248,7 +252,9 @@ def measure(
             "top_module_not_found",
             f"no source declares module '{top}' literally -- nothing was permuted",
         )
-    used = _used_module_names(_stats_path(context.output_dir, top), top, declared)
+    used, not_permuted = _used_modules(
+        _stats_path(context.output_dir, top), top, sources
+    )
     plan = reorderings(sources, used, seed, top=top)
     movable = sum(reordering.count() for reordering in plan)
     rewritten = [reordering for reordering in plan if reordering.permutable()]
@@ -260,13 +266,14 @@ def measure(
             [],
             control,
             "no_movable_declarations",
-            _nothing_to_move(plan),
+            _nothing_to_move(plan, not_permuted),
+            not_permuted=not_permuted,
         )
     trial_root = os.path.join(context.output_dir, "order_sensitivity")
     variants = [
         _measure_variant(index, rewritten, context, trial_root) for index in range(n)
     ]
-    return _block(n, seed, movable, variants, control)
+    return _block(n, seed, movable, variants, control, not_permuted=not_permuted)
 
 
 def _block(
@@ -277,9 +284,12 @@ def _block(
     control: dict[str, Any],
     status: str | None = None,
     reason: str | None = None,
+    *,
+    not_permuted: list[str] | None = None,
 ) -> dict[str, Any]:
     """Assemble the block. ``status``/``reason`` come from the caller when
-    nothing was run; with variants they follow the measured count."""
+    nothing was run; with variants they follow the measured count.
+    ``modules_not_permuted`` is present once the stats have been read."""
     measured = [variant for variant in variants if variant["status"] == "ok"]
     if status is None:
         status = "ok" if measured else "all_variants_failed"
@@ -295,6 +305,7 @@ def _block(
         "status": status,
         "reason": reason,
         "movable_declarations": movable_count,
+        **({} if not_permuted is None else {"modules_not_permuted": not_permuted}),
         "as_written": control,
         "variants": variants,
         "measured": len(measured),

@@ -273,7 +273,7 @@ def test_an_unreadable_source_or_control_stats_file_is_reported_cleanly():
     with pytest.raises(SynthesizeError, match="could not read RTL source"):
         sensitivity._read_sources(("/nonexistent/top.v",))
     with pytest.raises(SynthesizeError, match="could not read stats output"):
-        sensitivity._used_module_names("/nonexistent/top_stats.json", "top", {"top"})
+        sensitivity._used_modules("/nonexistent/top_stats.json", "top", [])
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")

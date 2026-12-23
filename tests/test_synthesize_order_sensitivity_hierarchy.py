@@ -258,6 +258,7 @@ def test_a_parameterized_module_is_permuted_once_however_it_is_instantiated(
     block = run_synthesize(request, order_sensitivity=2)["sensitivity"]
 
     assert (block["status"], block["movable_declarations"]) == ("ok", 4)
+    assert block["modules_not_permuted"] == ["$genmodule\\x"]
     original = (tmp_path / "counter.v").read_text().split("\n")
     for variant in block["variants"]:
         index = variant["index"]
@@ -303,6 +304,58 @@ def test_one_eligible_line_in_each_module_is_still_a_single_ordering(
         )
 
 
+_TOP_REGS = "    reg [7:0] t1;\n    reg [7:0] t2;\n"
+_GUARDED_LEAF = f"`ifdef ALT\n{_LEAF_RTL}`else\n{_LEAF_RTL}`endif\n"
+_UNREADABLE_LEAVES = {
+    "include": ("leaf", '`include "leaf.vh"\n', "\\leaf"),
+    "macro": (
+        "leaf",
+        "`define LEAF(n) module n (input clk); endmodule\n`LEAF(leaf)\n",
+        "\\leaf",
+    ),
+    "escaped": (
+        "\\leaf.x ",
+        _LEAF_RTL.replace("module leaf ", "module \\leaf.x "),
+        "\\leaf.x",
+    ),
+    "declared_twice": ("leaf", _GUARDED_LEAF, "\\leaf"),
+}
+
+
+@pytest.mark.parametrize("case", list(_UNREADABLE_LEAVES))
+def test_a_used_module_klt_cannot_permute_is_reported(tmp_path, monkeypatch, case):
+    cell, leaf, key = _UNREADABLE_LEAVES[case]
+    name = key[1:]
+    top = _wrapper(cell).replace(");\n", ");\n" + _TOP_REGS, 1)
+    request = _design(tmp_path, monkeypatch, {"top.v": top + leaf})
+    _stub_design(monkeypatch, {key: _BELOW})
+
+    block = run_synthesize(request, order_sensitivity=2)["sensitivity"]
+
+    assert (block["status"], block["reason"]) == ("ok", None)
+    assert block["modules_not_permuted"] == [name]
+    assert block["movable_declarations"] == 2
+    original = (top + leaf).split("\n")
+    for variant in block["variants"]:
+        _assert_reordered(
+            original, _staged(tmp_path, variant["index"], "top.v"), [1, 2]
+        )
+
+    request = _request(
+        tmp_path, monkeypatch, run="bare", rtl=_wrapper(cell) + leaf, hdl_toplevel="top"
+    )
+    block = run_synthesize(request, order_sensitivity=2)["sensitivity"]
+
+    assert (block["status"], block["movable_declarations"]) == (
+        "no_movable_declarations",
+        0,
+    )
+    assert block["modules_not_permuted"] == [name]
+    assert block["reason"].startswith("no module klt could permute has 2 or more")
+    assert block["reason"].endswith(f"exactly once: {name}")
+    assert "()" not in block["reason"]
+
+
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
 @pytest.mark.skipif(
     _REAL_SKY130_VARIANT is None,
@@ -333,6 +386,7 @@ def test_integration_real_yosys_permutes_the_modules_below_the_top(
         0,
     )
     assert block["as_written"]["instance_count"] == plain["instance_count"]
+    assert block["modules_not_permuted"] == []
     counts = [v["instance_count"] for v in block["variants"]]
     assert block["instance_count"] == {
         "min": min(counts),

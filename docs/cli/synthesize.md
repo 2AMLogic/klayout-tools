@@ -74,8 +74,10 @@ flag line carries cleanly — not positional RTL file args.
   the **order of the `reg` declarations in the source** by several percent
   (see "Declaration-order sensitivity" below), so the flag re-runs this
   run's own mapping on `N` seeded permutations of the eligible declarations
-  of every module the design uses — each reordered within its own module —
-  and reports `min`/`median`/`max` of both figures beside the as-written
+  of every module the design uses — each reordered within its own module;
+  one the `sources` do not declare literally and exactly once is listed in
+  `modules_not_permuted` instead — and reports `min`/`median`/`max` of both
+  figures beside the as-written
   run in an additive `sensitivity` block. Only complete single-line `reg`
   declarations with no initializer, outside comments and conditionals,
   move; the top-level figures stay the as-written run's. Each variant is
@@ -1979,7 +1981,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
 | `arithmetic` | object \| null | `null` unless `request.arithmetic` was given (issue #1722) — the arithmetic-architecture substitution and, in `"auto"` mode, the per-candidate delay/area table it selected from: `{mode, requested, min_width, status, reason, adder_widths, target_period_ns, selected_architecture, candidates, selected_measured}`. See "Arithmetic architecture" above for the full field-by-field description; each `candidates[].measured.netlist_path`/`script_path` is the same `{path, scope}` shape as the top-level fields (issue #1844). |
 | `baseline` | object \| null | `null` unless `request.baseline` was given (issue #1588) — a comparison against a prior run: `{ref, instance_count, area_um2, critical_path_ns, delta_pct}`. `ref` identifies what was compared against — `request.baseline.ref` when given, else (issue #1844) the resolved `response_path`/`netlist_path`'s repo-relative form (or `<outside repo>` when it resolves outside the invocation's repo) — never the literal, potentially-absolute request string. `ref` itself stays a plain string either way. `area_um2`/`critical_path_ns` (and their `delta_pct` siblings) are present only when both this run and the baseline produced a number; `instance_count` is always present. `delta_pct` is `(current - baseline) / baseline * 100` per metric — see "`baseline`" below. |
-| `sensitivity` | object, optional | **Present only when `--order-sensitivity N` was given** (issue #10226) — without the flag the response is unchanged. The band `instance_count`/`area_um2` move over when only the order of the eligible `reg` declarations changes, in every module the design uses and within each module alone (issue #10756): `{n, seed, status, reason, movable_declarations, as_written, variants, measured, failed, instance_count, area_um2}`. `as_written` is the control (this run's own two figures); `instance_count`/`area_um2` are `{min, median, max}` over the measured permutations, or `null` when none was measured. `status` is `"ok"`, `"no_movable_declarations"`, `"top_module_not_found"` or `"all_variants_failed"` (each with a free-text `reason`, `null` for `"ok"`); on an exit-4 `inconclusive` response the block is `{status: "not_run", reason: "abc_timeout"}`. `variants[]` has one row per permutation — `{index, status, instance_count, area_um2, reason, source_path, source_paths, script_path, netlist_path}` — and a variant whose run failed is listed with `status: "failed"` and the engine's message, excluded from the band and counted in `failed`, never dropped. The paths use the `{path, scope}` shape of `netlist_path`; `netlist_path` is `null` for a failed variant. `source_paths` (issue #10756) lists the staged copy of every source the variant rewrote, in the request's `sources` order, and `source_path` is its first entry. See "Declaration-order sensitivity" below. Additive; no `schema_version` bump. |
+| `sensitivity` | object, optional | **Present only when `--order-sensitivity N` was given** (issue #10226) — without the flag the response is unchanged. The band `instance_count`/`area_um2` move over when only the order of the eligible `reg` declarations changes, in every module the design uses that the `sources` declare literally and exactly once, within each module alone (issue #10756; the rest are named in `modules_not_permuted`, absent only under `"top_module_not_found"` and `"not_run"`): `{n, seed, status, reason, movable_declarations, modules_not_permuted, as_written, variants, measured, failed, instance_count, area_um2}`. `as_written` is the control (this run's own two figures); `instance_count`/`area_um2` are `{min, median, max}` over the measured permutations, or `null` when none was measured. `status` is `"ok"`, `"no_movable_declarations"`, `"top_module_not_found"` or `"all_variants_failed"` (each with a free-text `reason`, `null` for `"ok"`); on an exit-4 `inconclusive` response the block is `{status: "not_run", reason: "abc_timeout"}`. `variants[]` has one row per permutation — `{index, status, instance_count, area_um2, reason, source_path, source_paths, script_path, netlist_path}` — and a variant whose run failed is listed with `status: "failed"` and the engine's message, excluded from the band and counted in `failed`, never dropped. The paths use the `{path, scope}` shape of `netlist_path`; `netlist_path` is `null` for a failed variant. `source_paths` (issue #10756) lists the staged copy of every source the variant rewrote, in the request's `sources` order, and `source_path` is its first entry. See "Declaration-order sensitivity" below. Additive; no `schema_version` bump. |
 
 ## `structural`: latches, combinational loops, multiply-driven nets
 
@@ -2494,6 +2496,7 @@ klt synthesize request.json --order-sensitivity 6 --seed 0 --format json
   "status": "ok",
   "reason": null,
   "movable_declarations": 24,
+  "modules_not_permuted": [],
   "as_written": { "instance_count": 1558, "area_um2": 14866.7584 },
   "variants": [
     {
@@ -2568,6 +2571,20 @@ one entry, and one elaborated with overridden parameters appears there
 under a derived `$paramod…` name that is resolved to the declaration its
 source holds — it is reordered once, however many ways it was instantiated.
 `movable_declarations` is the total of eligible lines over those modules.
+
+klt reads declarations from the text of the files in `sources`, so a module
+is permuted only if they declare it literally and exactly once. A module
+that comes from an `` `include `` or a macro, or has an escaped name, is not
+permuted; nor is one declared more than once (say under
+`` `ifdef ``/`` `else ``), since klt does not evaluate which is compiled.
+Such modules are neither reordered nor counted, and are listed by name in
+`modules_not_permuted`. **The band says nothing about their declarations**:
+while that list is non-empty, a flat or narrow band is not evidence that the
+design is insensitive to them. Two limits are not detected or listed:
+declarations that an `` `include `` or macro writes *inside* a module's body
+stay where they are, and a module declared once in an inactive `` `ifdef ``
+branch, the compiled definition coming from an include or macro, is counted
+and reordered in the inactive text.
 When several source files carry them, one copy of each is staged in the
 variant's directory under the source's basename (a position prefix, `1_leaf.v`, only
 when two sources share a name), and each copy is read with `` -I `` its *own* original
@@ -2589,8 +2606,10 @@ failure.
 
 **Statuses.** `"ok"` — at least one variant measured; the band covers
 exactly the measured ones. `"no_movable_declarations"` — no module the
-design uses has two or more eligible lines, so there is only one ordering
-(`reason` gives each module's count).
+design uses and klt can permute has two or more eligible lines, so there is
+only one ordering to run (`reason` gives each such module's count and names
+those in `modules_not_permuted`). `modules_not_permuted` is present, possibly
+empty, under every status but `"top_module_not_found"` and `"not_run"`.
 `"top_module_not_found"` — no source declares `module <hdl_toplevel>`
 literally (a macro or an `` `include `` produces it). `"all_variants_failed"`
 — every variant was excluded. In each of the last three cases `variants[]`
