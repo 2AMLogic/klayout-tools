@@ -48,6 +48,7 @@ from . import (
     sim_decks_attach,
     sim_decks_batch,
     sim_decks_collect,
+    sim_decks_inputs,
     sim_decks_pool,
     sim_decks_reattach,
     sim_decks_resume,
@@ -240,7 +241,7 @@ def _record_slices(
             sim_batch.new_job_id(),
             units_digest(ids),
             job_ceiling=ceiling,  # per-shard ceiling (#10200)
-            deck_inputs=sim_decks_reattach.input_digests(chunk, request_dir),
+            deck_inputs=sim_decks_inputs.input_digests(chunk, request_dir),
         )
 
 
@@ -280,7 +281,9 @@ def run_split(
     config0 = prepared[-1][2]
     manifest: Any = _open_map(request, prepared, follow, outdir)
     if sim_decks_resume.retry_shards():
-        # Preserve the completed rows and replace only the refused slices.
+        # Preserve the completed rows and replace only the refused slices. The
+        # new indexes cannot shift ``follow[index]`` below: ``plan`` follows no
+        # job during a capacity retry.
         document = _load_shard_map(request, manifest.path)
         manifest = DeckShardManifest.from_document(manifest.path, document)
         indexes = {tuple(ids): i for i, ids in enumerate(document[SLICES_KEY])}

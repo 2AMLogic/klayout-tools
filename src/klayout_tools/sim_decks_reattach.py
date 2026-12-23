@@ -8,7 +8,8 @@ its job runs: a split run in its shard map, a single job in the
 (:class:`JobReceipt`). The record holds a digest of every deck's inputs, the
 same key that decides whether a finished deck is skipped
 (:func:`sim_decks._unit_input_key`), so an edited deck never picks up the
-result of the old one.
+result of the old one. A record without digests gets them from the inputs
+the job uploaded (:mod:`sim_decks_inputs`).
 
 :func:`plan` splits the decks left to run into those a recorded job may still
 answer for and those to submit. :func:`collect_job` and
@@ -40,6 +41,7 @@ from . import (
     sim_batch_shards,
     sim_decks,
     sim_decks_collect,
+    sim_decks_inputs,
     sim_decks_resume,
 )
 from .sim_batch_cancel import terminal_or_cancelled
@@ -66,16 +68,6 @@ DECK_INPUTS_KEY = "deck_inputs"
 #: Map entry states of a job no launch was accepted for. ``failed`` is a shard
 #: held back after a runner version refusal.
 _NEVER_LAUNCHED = ("pending", "submitted", "failed")
-
-
-def input_digests(units: list[dict[str, Any]], request_dir: str) -> dict[str, str]:
-    """Deck id -> digest of everything ``--resume`` compares for that deck."""
-    return {
-        unit["id"]: sim_batch_shards._canonical_sha256(
-            sim_decks._unit_input_key(unit, staging_root=request_dir)
-        )
-        for unit in units
-    }
 
 
 class JobReceipt:
@@ -155,7 +147,7 @@ def is_settled(report: dict[str, Any], state: str) -> bool:
 class RecordedJob:
     """A job an earlier run recorded. ``entry`` has a shard map entry's shape
     whichever file it came from; ``inputs`` maps each deck to its digest,
-    ``None`` where a file written before issue #10669 has none."""
+    ``None`` in a file from before issue #10669."""
 
     entry: dict[str, Any]
     inputs: dict[str, str | None]
@@ -175,8 +167,19 @@ class RecordedJob:
         entry = self.entry
         return entry.get("launched_at") or entry.get("launch_started_at") or ""
 
-    def covers(self, deck_id: str, digest: str) -> bool:
-        return deck_id in self.inputs and self.inputs[deck_id] in (None, digest)
+    def shared_with(self, left: dict[str, str]) -> dict[str, str]:
+        """The decks of ``left`` this job runs as they are now. A deck without
+        a recorded digest counts until :meth:`with_submitted_digests`."""
+        ran = self.inputs
+        return {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
+
+    def with_submitted_digests(self, config: sim_batch.BatchConfig) -> RecordedJob:
+        """This job with every digest known, from the inputs it uploaded where
+        the record has none: a deck may have been edited since."""
+        if None not in self.inputs.values():
+            return self
+        ran = sim_decks_inputs.submitted_digests(config, self.job_id)
+        return replace(self, inputs={i: ran[i] for i in self.inputs if i in ran})
 
     def limited_to(self, inputs: dict[str, str]) -> RecordedJob:
         entry = {
@@ -252,8 +255,8 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
 
 
 def _never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
-    """A job whose launch outcome is unknown and that has published no status
-    for as long as a poll waits for a first one (issue #9100)."""
+    """An unknown launch outcome, and no status for as long as a poll waits
+    for a first one (issue #9100)."""
     started = job.entry.get("launch_started_at")
     if job.entry["state"] != "launching" or not isinstance(started, str):
         return False
@@ -311,24 +314,26 @@ def plan(
     jobs = {job.job_id: job for job in reversed(found)}
     if not jobs or sim_batch_observer.capacity_retry_report() is not None:
         return [], pending
-    left = input_digests(pending, request_dir)
+    left = sim_decks_inputs.input_digests(pending, request_dir)
     follow: list[RecordedJob] = []
     config = None
     for job in sorted(jobs.values(), key=lambda j: j.launched_at, reverse=True):
-        inputs = {i: digest for i, digest in left.items() if job.covers(i, digest)}
+        inputs = job.shared_with(left)
         if not inputs or sim_batch_observer.is_retired_job(job.job_id):
             continue
         try:
             config = config or _collect_config(request, pending)
             state = _state_to_follow(config, job)
+            if state is not None:
+                inputs = job.with_submitted_digests(config).shared_with(left)
         except sim_batch.BatchError as exc:
             raise SimError(
-                f"--resume: cannot tell whether batch job {job.job_id} is still "
-                f"running {len(inputs)} of the unfinished deck(s), so nothing was "
+                f"--resume: cannot tell whether batch job {job.job_id} may still "
+                f"return {len(inputs)} of the unfinished deck(s), so nothing was "
                 f"submitted: {exc}",
                 code=exc.code,
             ) from exc
-        if state is None:
+        if state is None or not inputs:
             continue
         print(
             f"klt sim: notice: --resume found {len(inputs)} unfinished deck(s) in "
@@ -445,11 +450,9 @@ def attach_shard(
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found).
-    ``policy`` is the submitter's request, whose PDK policy grades a
-    collected shard (issue #9399). A run's only job has no ``manifest``. A
-    job the fleet cancelled is one failed shard -- its decks carry the
-    ``batch_job_cancelled`` diagnostic and the other shards are still
-    collected (issue #9906)."""
+    ``policy`` is the submitter's request, whose PDK policy grades the shard
+    (issue #9399). A run's only job has no ``manifest``. A cancelled job is one
+    failed shard, with ``batch_job_cancelled`` on its decks (issue #9906)."""
     job_id = str(entry["job_id"])
     if entry.get("state") == "failed" and (
         message := entry.get("runner_version_refusal")

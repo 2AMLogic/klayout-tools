@@ -136,7 +136,12 @@ def run_pending(
     first gives units to the recorded jobs that may still be running them and
     submits only the rest (issue #10669). ``capacity_wait_flag`` reaches every
     launch's report (issue #9944)."""
-    from . import sim_decks_reattach, sim_decks_shard_map, sim_decks_split
+    from . import (
+        sim_decks_inputs,
+        sim_decks_reattach,
+        sim_decks_shard_map,
+        sim_decks_split,
+    )
 
     follow: list[sim_decks_reattach.RecordedJob] = []
     if resume:
@@ -170,7 +175,7 @@ def run_pending(
         worker_request,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
-        deck_inputs=sim_decks_reattach.input_digests(pending, request_dir),
+        deck_inputs=sim_decks_inputs.input_digests(pending, request_dir),
     )
 
 

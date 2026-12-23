@@ -5555,8 +5555,13 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   `resume_fingerprint_mismatch`, because the jobs it names may be running.
 - **Records from an older klt** have no `deck_inputs`. A shard map or
   `--submit-only` receipt without them counts when its `request_sha256`
-  matches the request. An older blocking run with one job left no receipt, so
-  that job is not found: collect it with `--attach <job id>`.
+  matches the request. That hash does not cover the deck files, so `--resume`
+  first downloads the inputs the job was submitted with and computes the
+  missing digests from them. A deck edited since then is submitted, as above.
+  So is every deck of a job whose uploaded inputs are incomplete. If the
+  download fails, the resume exits `1` and submits nothing. An older blocking
+  run with one job left no receipt, so that job is not found: collect it with
+  `--attach <job id>`.
 
 With `--batch-set` the rule applies to each member in its own directory.
 

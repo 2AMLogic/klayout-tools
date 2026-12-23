@@ -24,7 +24,7 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
-    sim_decks_reattach,
+    sim_decks_inputs,
     sim_decks_shard_map,
     sim_decks_split,
 )
@@ -73,7 +73,7 @@ def submit(
     as the CLI gave it, so a shard's recorded ``capacity_wait.source`` says
     ``flag`` (issue #10200), as a blocking split run's does."""
     map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
-    digests = sim_decks_reattach.input_digests(units, request_dir)
+    digests = sim_decks_inputs.input_digests(units, request_dir)
     with hold_output_dir(outdir):
         document = None
         if os.path.lexists(map_path):

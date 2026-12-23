@@ -7,6 +7,7 @@
   `batch-shards.json` (a split run). `--resume` waits for a job that is running
   or whose status cannot be read, collects one that has ended, and submits only
   the decks no job may still return. An edited deck is submitted while the
-  others stay with their job. If a job cannot be looked up at all, the resume
-  is refused and nothing is submitted. The rule also holds for each member of
-  `--batch-set`.
+  others stay with their job, also when an older klt recorded the job without
+  digests: they are then computed from the inputs the job uploaded. If a job
+  cannot be looked up at all, the resume is refused and nothing is submitted.
+  The rule also holds for each member of `--batch-set`.

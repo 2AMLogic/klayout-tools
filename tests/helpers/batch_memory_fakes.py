@@ -10,6 +10,7 @@ provision script, or the network.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed, read_job_contract
 
@@ -142,6 +143,18 @@ def _status_read(fleet, job_id):
     return fake_completed(json.dumps(status))
 
 
+def _inputs_read(fleet, job_id, local_dir):
+    """A download of the ``inputs/`` a job uploaded. A job that has none
+    leaves the directory empty and still succeeds, as the real CLI does."""
+    spec = fleet.specs.get(job_id)
+    for item in spec.inputs if spec else ():
+        content = item.content
+        if item.local_path is not None:
+            content = Path(item.local_path).read_text(encoding="utf-8")
+        (Path(local_dir) / item.name).write_text(content, encoding="utf-8")
+    return fake_completed()
+
+
 def install_fake_batch(monkeypatch, fleet):
     from klayout_tools import sim_batch as sb
 
@@ -152,6 +165,10 @@ def install_fake_batch(monkeypatch, fleet):
     def run(argv, _timeout_s):
         if str(argv[-2]).endswith("/status.json"):
             return _status_read(fleet, argv[-2].split("/")[-2])
+        if "--recursive" in argv:
+            source, local_dir = argv[argv.index("cp") + 1 :][:2]
+            assert source.endswith("/inputs/")
+            return _inputs_read(fleet, source.split("/")[-3], local_dir)
         return deck_fleet_read(argv, fleet.specs)
 
     monkeypatch.setattr(sb, "_run_subprocess", run)

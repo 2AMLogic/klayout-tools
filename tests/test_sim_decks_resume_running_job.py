@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,14 +23,27 @@ DONE = {"state": "done", "exit_code": "0"}
 
 class _Fleet(_MultiFleet):
     """A job reports the state set for one of its decks in ``decks``, or for
-    its id in ``jobs``; ``done`` otherwise. ``None`` is an unreadable status."""
+    its id in ``jobs``; ``done`` otherwise. ``None`` is an unreadable status.
+    It runs the files as they were at submit, kept under ``uploads``."""
 
-    def __init__(self) -> None:
+    def __init__(self, uploads: Path) -> None:
         super().__init__(dict(DONE))
+        self.uploads = uploads
         self.decks: dict[str, str | None] = {}
         self.jobs: dict[str, str | None] = {}
         self.launched: list[str] = []
         self.gone: set[str] = set()
+
+    def submit(self, config, job_id, spec, **kwargs):
+        inputs = []
+        for item in spec.inputs:
+            if item.local_path is not None:
+                copy = self.uploads / job_id / item.name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item.local_path, copy)
+                item = replace(item, local_path=str(copy))
+            inputs.append(item)
+        super().submit(config, job_id, replace(spec, inputs=tuple(inputs)), **kwargs)
 
     def launch(self, config, job_id, *, on_phase=lambda state: None, **kwargs):
         on_phase("launching")
@@ -60,9 +75,8 @@ class _Fleet(_MultiFleet):
         return sorted(_staged_ids(self.specs[job]) for job in jobs)
 
 
-@pytest.fixture
-def fleet(monkeypatch):
-    fake = _Fleet()
+def install_fleet(monkeypatch, uploads: Path) -> _Fleet:
+    fake = _Fleet(uploads)
     install_fake_batch(monkeypatch, fake)
     monkeypatch.setattr(
         sb, "job_exists", lambda c, job: job in fake.specs and job not in fake.gone
@@ -70,6 +84,11 @@ def fleet(monkeypatch):
     for name in ("submit_job", "launch_job"):  # bound at import by --submit-only
         monkeypatch.setattr(sim_batch_async, name, getattr(sb, name))
     return fake
+
+
+@pytest.fixture
+def fleet(monkeypatch, tmp_path_factory):
+    return install_fleet(monkeypatch, tmp_path_factory.mktemp("uploads"))
 
 
 def _request(tmp_path: Path, **batch) -> Path:
@@ -118,6 +137,13 @@ def _receipt(path: Path) -> dict:
 
 def _map(path: Path) -> Path:
     return path.parent / "out" / sb.BATCH_SHARDS_FILENAME
+
+
+def _deck_digests(path: Path) -> list[str]:
+    return [
+        hashlib.sha256((path.parent / f"{i}.spice").read_bytes()).hexdigest()
+        for i in IDS
+    ]
 
 
 @pytest.mark.parametrize("run", [_run, _run_set], ids=["single", "batch-set"])
@@ -176,7 +202,9 @@ def test_only_decks_without_a_job_are_submitted_beside_a_running_one(tmp_path, f
     path = _request(tmp_path, max_units_per_job=1)
     fleet.decks = {"d1": "failed", "d2": "running", "d3": None}
     _run(path, resume=False)
-    running = [j for j in fleet.launched if _staged_ids(fleet.specs[j]) != ["d1"]][1:]
+    # The four jobs launch in parallel, so ``launched`` is in no fixed order.
+    by_deck = {_staged_ids(fleet.specs[j])[0]: j for j in fleet.launched}
+    assert sorted(by_deck) == IDS
     fleet.new_jobs()
 
     fleet.decks = {"d2": "running", "d3": None}
@@ -190,7 +218,7 @@ def test_only_decks_without_a_job_are_submitted_beside_a_running_one(tmp_path, f
     }
     # The new map still lists the running jobs, so --attach finds them too.
     recorded = {s["job_id"] for s in json.loads(_map(path).read_text())["shards"]}
-    assert recorded > set(running)
+    assert recorded > {by_deck["d2"], by_deck["d3"]}
     fleet.decks = {}
     attached = _run(path, resume=False, attach_job_id=str(_map(path)))
     assert _statuses(attached) == dict.fromkeys(["d1", "d2", "d3"], "pass")
@@ -216,10 +244,7 @@ def test_an_edited_deck_is_submitted_and_the_others_stay_with_their_job(
     assert [u["id"] for u in attached["units"]] == IDS
     for collected in (attached, _run(path)):
         assert _statuses(collected) == dict.fromkeys(IDS, "pass")
-        assert [u["deck_sha256"] for u in collected["units"]] == [
-            hashlib.sha256((tmp_path / f"{i}.spice").read_bytes()).hexdigest()
-            for i in IDS
-        ]
+        assert [u["deck_sha256"] for u in collected["units"]] == _deck_digests(path)
     assert fleet.new_jobs() == []
 
 

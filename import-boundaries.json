@@ -1536,6 +1536,7 @@
         "klayout_tools.sim_decks_batch",
         "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_engine",
+        "klayout_tools.sim_decks_inputs",
         "klayout_tools.sim_decks_launch",
         "klayout_tools.sim_decks_pool",
         "klayout_tools.sim_decks_reattach",
