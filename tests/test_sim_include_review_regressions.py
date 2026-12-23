@@ -239,6 +239,108 @@ def test_unused_library_section_cannot_move_a_selected_dependency(tmp_path, capt
     assert _currents(tmp_path, [staged], "staged") == pytest.approx([-0.5e-3])
 
 
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize(
+    "layout", ["unused-section", "top-level", "nested", "only-in-x"]
+)
+def test_library_reads_all_includes_before_expanding_selected_cards(
+    tmp_path, captured, layout
+):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    early = ".include x/u.cir\n"
+    if layout != "top-level":
+        early = ".lib ss\n" + early + ".endl ss\n"
+    _write(tmp_path, "models/x/u.cir", "Ru d 0 3k\n")
+    _write(tmp_path, "models/x/inner.cir", "Rx d 0 1k\n")
+    active = ".include inner.cir\n"
+    expected = -1.001e-3
+    if layout != "only-in-x":
+        _write(tmp_path, "models/y/f.cir", "Rf d 0 1k\n")
+        _write(tmp_path, "models/y/inner.cir", "Ry d 0 2k\n")
+        active = ".include y/f.cir\n" + active
+        expected = -2.001e-3
+    library = early + ".lib tt\n" + active + ".endl tt\n"
+    if layout == "nested":
+        _write(tmp_path, "models/nested.lib", library)
+        library = ".lib tt\n.lib nested.lib tt\n.endl tt\n"
+    _write(tmp_path, "models/top.lib", library)
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(expected)
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    staged = _staged_deck(root, job, ["tt"])
+    assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(expected)
+
+
+@requires_ngspice(min_major=46)
+def test_library_cards_in_included_fragments_inherit_the_calling_section(tmp_path):
+    body = _section_tree(tmp_path)
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib ss\n.include unused.inc\n.endl ss\n"
+        ".lib tt\n.include selected.inc\n.endl tt\n",
+    )
+    _write(tmp_path, "models/unused.inc", ".lib x/other.lib ss\n")
+    _write(tmp_path, "models/selected.inc", ".lib y/active.lib tt\n")
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    current = _op_current(str(raw), tmp_path / "raw", 1)
+    assert current == pytest.approx(-0.5e-3)
+    root, job = _model_job(body, tmp_path / "job", captured=False)
+    assert _op_current(
+        str(_staged_deck(root, job, ["tt"])), tmp_path / "staged", 1
+    ) == pytest.approx(current)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("process", [["tt", "ss"], ["ss", "tt"]])
+@pytest.mark.parametrize("active_in_ss", [False, True])
+def test_inactive_include_resolution_does_not_bind_another_corner(
+    tmp_path, process, active_in_ss
+):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    section = "use" if active_in_ss else "empty"
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib tt\n.lib x/seed.lib tt\n.lib shared.lib empty\n.lib tt.lib tt\n.endl tt\n"
+        f".lib ss\n.lib y/seed.lib ss\n.lib shared.lib {section}\n"
+        ".lib ss.lib ss\n.endl ss\n",
+    )
+    _write(tmp_path, "models/x/seed.lib", ".lib tt\n* seed\n.endl tt\n")
+    _write(tmp_path, "models/y/seed.lib", ".lib ss\n* seed\n.endl ss\n")
+    _write(
+        tmp_path,
+        "models/shared.lib",
+        ".lib use\n.include spare/inner.cir\n.endl use\n"
+        ".lib empty\n* empty\n.endl empty\n",
+    )
+    _write(tmp_path, "models/x/spare/inner.cir", "Rx d 0 1k\n")
+    _write(tmp_path, "models/y/spare/inner.cir", "Ry d 0 2k\n")
+    # Even a discarded include must visit the actual directory for this corner.
+    _write(tmp_path, "models/x/spare/load.cir", "Rload d 0 1k\n")
+    _write(tmp_path, "models/y/spare/load.cir", "Rload d 0 2k\n")
+    for corner in process:
+        _write(
+            tmp_path,
+            f"models/{corner}.lib",
+            f".lib {corner}\n.include load.cir\n.endl\n",
+        )
+    raw = [
+        _deck(tmp_path, f"raw{n}.cir", [corner], "models/top.lib")
+        for n, corner in enumerate(process)
+    ]
+    currents = {"tt": -1.001e-3, "ss": -1.001e-3 if active_in_ss else -0.501e-3}
+    expected = [currents[corner] for corner in process]
+    assert _currents(tmp_path, raw, "raw") == pytest.approx(expected)
+    root, job = _model_job(body, tmp_path / "job", captured=False, process=process)
+    staged = [
+        _staged_deck(root, job, [corner], f"corner{n}.cir")
+        for n, corner in enumerate(process)
+    ]
+    assert _currents(tmp_path, staged, "staged") == pytest.approx(expected)
+
+
 _CORNERS = [
     # (corners.process, the current each corner's deck measures raw)
     (["ss"], (-1e-3,)),
@@ -294,9 +396,24 @@ def test_netlist_library_directory_follows_the_corner_models(tmp_path, captured)
     assert _currents(tmp_path, [staged], "staged") == pytest.approx([-0.5e-3])
 
 
+def _included_section_tree(tmp_path):
+    body = _shared_tree(tmp_path)
+    _write(
+        tmp_path, "models/shared.lib", "* sections defined inline\n.include inner.cir\n"
+    )
+    for directory, resistance in [("x", "1k"), ("y", "2k")]:
+        _write(
+            tmp_path,
+            f"models/{directory}/inner.cir",
+            f".lib common\n.param RVAL={resistance}\n.endl common\n",
+        )
+    return body
+
+
 _AMBIGUOUS = [
     # (tree, corners.process, raw current per deck, conflicting file, section)
     (_shared_tree, ["tt", "ss"], (-0.5e-3, -1e-3), "shared.lib", "ss"),
+    (_included_section_tree, ["tt", "ss"], (-0.5e-3, -1e-3), "shared.lib", "ss"),
     (
         lambda tmp_path: _section_tree(tmp_path, ss_includes=True),
         ["tt", {"name": "ss_tt", "sections": ["ss", "tt"]}],
@@ -312,7 +429,7 @@ _AMBIGUOUS = [
 @pytest.mark.parametrize(
     "tree, process, expected, carrier, section",
     _AMBIGUOUS,
-    ids=["shared-library", "corner-and-bundle"],
+    ids=["shared-library", "included-section", "corner-and-bundle"],
 )
 def test_dependency_resolving_differently_per_corner_is_refused(
     tmp_path, captured, tree, process, expected, carrier, section

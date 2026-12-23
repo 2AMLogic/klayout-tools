@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
 from .sim_staging import (
@@ -21,7 +21,7 @@ from .sim_staging import (
     _Stager,
     _unquote,
 )
-from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY, _ModelHit
+from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
 
 
 @dataclass
@@ -32,23 +32,15 @@ class _FileRead:
     decodable: bool
     raw_bytes: bytes
     changed: bool = False
-    #: A model file's file-bearing directive lines (issue #10324): what
-    #: each names and, once a corner has met it, what it was rewritten to.
-    cards: dict[int, _Card] = field(default_factory=dict)
-    hits: dict[int, _ModelHit] = field(default_factory=dict)
 
     def rewrite(self, stager: _Stager, index: int) -> _Pending | None:
         raw_line = self.lines[index]
         body = raw_line.rstrip("\r\n")
         ending = raw_line[len(body) :]
-        rewritten, hit = stager._rewrite_line(
-            body, self.item, index + 1, self.decodable, lines=self.lines
-        )
+        rewritten = stager._rewrite_line(body, self.item, index + 1, self.decodable)
         if rewritten is not None:
             self.lines[index] = rewritten + ending
             self.changed = True
-        if hit is not None:
-            self.hits[index] = hit
         child = stager.inline_pending
         stager.inline_pending = None
         return child
@@ -62,18 +54,6 @@ class _FileRead:
             source_path=self.item.local_path,
             source_bytes=self.raw_bytes if capture_bytes else None,
         )
-
-
-@dataclass(frozen=True)
-class _Card:
-    """One file-bearing directive of a model file: ``"include"`` or
-    ``"lib"``, the section it sits in (``None`` outside every section), its
-    target as written and, for ``.lib <file> <section>``, that section."""
-
-    kind: str
-    scope: str | None
-    target: str
-    section: str | None = None
 
 
 @dataclass

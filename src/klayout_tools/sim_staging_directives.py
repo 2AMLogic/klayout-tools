@@ -89,16 +89,6 @@ class _Pending:
     depth: int = 0
 
 
-@dataclass(frozen=True)
-class _ModelHit:
-    """A rewritten model directive (issue #10324): its ``target`` as written,
-    the file it first ``resolved`` to for some corner, and its ``staged`` name."""
-
-    target: str
-    resolved: str
-    staged: str
-
-
 class _DirectiveRewriter:
     """The per-line half of ``sim_staging._Stager``, which supplies the
     closure bookkeeping and the host-resolution rules declared below."""
@@ -119,26 +109,15 @@ class _DirectiveRewriter:
         def _resolve(self, target: str, *, origin: str) -> str | None: ...
 
     def _rewrite_line(
-        self,
-        body: str,
-        item: _Pending,
-        index: int,
-        decodable: bool,
-        *,
-        lines: Sequence[str],
-    ) -> tuple[str | None, _ModelHit | None]:
-        """The rewritten directive line (``None`` keeps it verbatim) and the
-        model dependency it resolved to (``None`` for a netlist file)."""
-        if _INCLUDE_RE.match(body) is not None:
-            match, comment = self._include_card(body, item, index)
-            if match is None:
-                return None, None
-            if item.mode == _MODE_MODEL:
-                return self._model_include(match, comment, item, index, decodable)
-            return self._rewrite_include(match, comment, item, index, decodable), None
-        if item.mode != _MODE_MODEL or _LIB_RE.match(body) is None:
-            return None, None  # a netlist's libraries expand after its inline includes
-        return self._model_lib(body, item, index, decodable, lines=lines)
+        self, body: str, item: _Pending, index: int, decodable: bool
+    ) -> str | None:
+        """Rewrite a netlist include. Library cards expand after the inline reads."""
+        if _INCLUDE_RE.match(body) is None:
+            return None
+        match, comment = self._include_card(body, item, index)
+        if match is None:
+            return None
+        return self._rewrite_include(match, comment, item, index, decodable)
 
     @staticmethod
     def _include_card(
@@ -178,67 +157,6 @@ class _DirectiveRewriter:
         if len(tokens) == 1:
             self._refuse_split_model_lib(tokens[0], item=item, index=index, lines=lines)
         return prefix, body[len(directive) :], tokens
-
-    def _model_include(
-        self,
-        match: re.Match[str],
-        comment: str,
-        item: _Pending,
-        index: int,
-        decodable: bool,
-    ) -> tuple[str, _ModelHit]:
-        """A model file's ``.include``: resolved here, staged and rewritten."""
-        name, hit = self._stage_model_target(
-            _split_include_target(match)[1],
-            item=item,
-            index=index,
-            decodable=decodable,
-            directive="`.include`",
-            where=f"included from '{item.local_path}' line {index}",
-        )
-        return f'{match.group("lead")}"{name}"{match.group("tail") + comment}', hit
-
-    def _model_lib(
-        self,
-        body: str,
-        item: _Pending,
-        index: int,
-        decodable: bool,
-        *,
-        lines: Sequence[str],
-    ) -> tuple[str | None, _ModelHit | None]:
-        """A model file's ``.lib`` line: a section definition stays intact;
-        a file-bearing reference is resolved here, staged and rewritten."""
-        prefix, comment, tokens = self._lib_card(body, item, index, lines=lines)
-        if len(tokens) == 1:
-            return None, None  # `.lib <section>` -- a section definition, kept intact
-        name, hit = self._stage_model_target(
-            tokens[0],
-            item=item,
-            index=index,
-            decodable=decodable,
-            directive="`.lib`",
-            where=f"referenced by `.lib` in '{item.local_path}' line {index}",
-        )
-        return f'{prefix} "{name}" {tokens[1]}{comment}', hit
-
-    def _stage_model_target(
-        self,
-        target: str,
-        *,
-        item: _Pending,
-        index: int,
-        decodable: bool,
-        directive: str,
-        where: str,
-    ) -> tuple[str, _ModelHit]:
-        """Resolve one model dependency in the current search state and stage it."""
-        resolved = self._resolve_model_target(
-            target, item=item, index=index, directive=directive
-        )
-        self._require_decodable(item, index, decodable)
-        name = self._read_include(item, resolved, mode=_MODE_MODEL, where=where)
-        return name, _ModelHit(target, resolved, name)
 
     def _rewrite_include(
         self,
