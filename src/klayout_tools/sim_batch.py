@@ -2872,6 +2872,7 @@ def _run_batch(
     deadline: float | None = None,
     initial_ppid: int | None = None,
     checkpoint: _Checkpoint | None = None,
+    retry_jobs: set[str] | None = None,
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
@@ -2975,6 +2976,7 @@ def _run_batch(
                 shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
+                retry_jobs=retry_jobs,
                 batch_netlist=batch_netlist,
             )
         except BatchError as exc:
@@ -3463,39 +3465,23 @@ def _run_batch_fleet(
     shard_fingerprint: str | None = None,
     resume: bool = False,
     attach_only: bool = False,
+    retry_jobs: set[str] | None = None,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
-    Structurally the ``remote`` fleet's shape (:func:`sim_remote._run_remote_fleet`)
-    with the provisioning half removed -- ``remote`` must launch, guard, and
-    tear down K instances itself, whereas a batch shard is K independent job
-    contracts the fleet schedules on its own diversified Spot capacity. That
-    leaves exactly the shard/merge engine, so this reuses
-    :func:`sim_remote._run_sharded` unmodified: contiguous shards in global
-    unit order, concurrent dispatch, deterministic merge by shard index, and
-    a shard whose job raises reported unit-by-unit via
-    :func:`sim_remote._lost_shard_corner` instead of aborting its siblings.
-    ``environment.remote`` becomes the same ``fleet[]`` array a sharded
-    ``remote`` run produces.
+    :func:`sim_remote._run_sharded` dispatches concurrently, merges in shard
+    order and reports a failed shard's units via `sim_remote._lost_shard_corner`.
+    Each job consumes a fleet allocation, so ``hosts`` must fit the unit count.
+    ``config`` may supply the caller's already checked configuration (#3446).
 
-    ``hosts`` exceeding the unit count is rejected up front, mirroring
-    ``_run_remote_fleet``: every shard is a real billed instance, so there
-    is no benign reading of "more hosts than units".
-
-    ``config`` can carry the caller's already checked configuration (#3446).
-
-    ``shard_fingerprint`` (issue #3300) is the request's resume fingerprint;
-    given, each shard's job id is recorded in ``batch-shards.json`` under
-    ``artifacts_dir`` *before* the shard is submitted. With ``resume`` a
-    shard the manifest already maps is re-attached
-    (``_run_batch_job(attach=True)``) -- ``done`` collected, live polled --
-    and only a shard with no usable job (never submitted, outputs gone, or
-    terminally failed) is submitted again under a fresh id. A manifest from a
-    different request is refused (:data:`BATCH_SHARD_MANIFEST_CODE`) before
-    any S3 write. Every ``environment.remote.fleet[]`` entry carries
-    ``resumed: true|false``.
+    With a ``shard_fingerprint``, the manifest records each job ID before
+    submission (#3300). Resume collects finished jobs and polls live ones.
+    A shard with no usable job gets a fresh ID, as does a job in ``retry_jobs``
+    whose confirmed worker skips are eligible to retry. A fingerprint mismatch
+    raises :data:`BATCH_SHARD_MANIFEST_CODE` before any S3 write.
+    Each ``environment.remote.fleet[]`` entry records whether it was resumed.
 
     ``attach_only`` (issue #4620; ``--attach <shard map>``) only re-attaches:
     every shard must be in the manifest (a shard it cannot reach is reported
@@ -3527,6 +3513,14 @@ def _run_batch_fleet(
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:
         staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
+        if manifest is not None and retry_jobs:
+            # Harvest identified terminal worker skips whose limits changed.
+            # Even an identical partition now needs fresh job contracts.
+            manifest.prior = {
+                index: entry
+                for index, entry in manifest.prior.items()
+                if entry["job_id"] not in retry_jobs
+            }
         _prerecord_shards(manifest, shards, retain=True)
 
     fleet = _BatchFleetRun(

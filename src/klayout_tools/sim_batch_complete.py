@@ -48,6 +48,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_observer, sim_batch_resume, sim_closure_paths
 from .sim_batch_knobs import _resolve_capacity
+from .sim_batch_worker_skips import legacy_probe_skips
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -113,20 +114,17 @@ def _refuse(path: str, reason: str) -> SimError:
     )
 
 
+_StoredRun = tuple[
+    dict[str, dict[str, Any]], str | None, dict[str, Any] | None, dict[str, Any] | None
+]
+
+
 def load(
     path: str,
     fingerprint: str,
     corner_points: Sequence[Any],
     netlist_sha: str | None,
-) -> (
-    tuple[
-        dict[str, dict[str, Any]],
-        str | None,
-        dict[str, Any] | None,
-        dict[str, Any] | None,
-    ]
-    | None
-):
+) -> _StoredRun | None:
     """``({corner_id: report}, engine_version, remote, history)`` from the
     record at ``path``, or ``None`` when there is none. ``remote`` and
     ``history`` are the provenance the completing run reported -- its
@@ -283,6 +281,39 @@ def _discard(path: str) -> None:
         pass
 
 
+def _restore_record(
+    path: str,
+    loaded: _StoredRun,
+    pre_completed: dict[str, dict[str, Any]],
+    checkpoint: Any,
+    request: dict[str, Any],
+    timeout_s: float,
+) -> bool:
+    """A true completion is reusable offline. Older writers also saved probe skips."""
+    corners, version, remote, _ = loaded
+    ran = {unit: c for unit, c in corners.items() if sim_batch_resume._corner_ran(c)}
+    if len(ran) == len(corners):
+        pre_completed.update(corners)
+        print(
+            f"klt sim: --resume reused all {len(corners)} unit(s) of a "
+            f"completed run from {path}; nothing submitted",
+            file=sys.stderr,
+        )
+        return True
+    recovered = [corner for unit, corner in ran.items() if unit not in pre_completed]
+    pre_completed.update((corner["corner_id"], corner) for corner in recovered)
+    sim_batch_resume._record_batch_checkpoint(checkpoint, "batch", recovered, version)
+    # A later retry may have published a new map. Harvest its jobs before
+    # deciding whether any of the old skips still applies.
+    if os.path.isfile(
+        os.path.join(os.path.dirname(path), sim_batch.BATCH_SHARDS_FILENAME)
+    ):
+        return False
+    for unit, corner in legacy_probe_skips(corners, remote, request, timeout_s).items():
+        pre_completed.setdefault(unit, corner)
+    return True
+
+
 def reuse_or_harvest(
     *,
     resume: bool | None,
@@ -337,16 +368,22 @@ def reuse_or_harvest(
             return version, {"fleet": fleet} if fleet else None, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
+            sim_batch_resume.discard_checkpoint_skips(pre_completed, checkpoint)
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
-            if loaded is not None:
-                corners, engine_version, remote, history = loaded
-                pre_completed.update(corners)
-                print(
-                    f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-                    f"completed run from {path}; nothing submitted",
-                    file=sys.stderr,
+            if loaded is not None and _restore_record(
+                path,
+                loaded,
+                pre_completed,
+                checkpoint,
+                harvest_kwargs["request"],
+                harvest_kwargs["timeout_s"],
+            ):
+                _, engine_version, remote, history = loaded
+                return (
+                    engine_version,
+                    remote,
+                    history if len(pre_completed) == len(corner_points) else None,
                 )
-                return engine_version, remote, history
         elif not resume:
             _discard(path)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(

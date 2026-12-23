@@ -2845,6 +2845,7 @@ def _run_sim_corners(
         checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
     )
 
+    retry_jobs: set[str] = set()
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
         resume=resume,
@@ -2863,6 +2864,7 @@ def _run_sim_corners(
         measurements_spec=per_corner_specs,
         request_dir=request_dir,
         pre_completed=pre_completed,
+        retry_jobs=retry_jobs,
     )
     if loaded_engine_version is None:
         # An all-harvested rerun dispatches nothing, so the harvested jobs'
@@ -3161,6 +3163,7 @@ def _run_sim_corners(
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": capacity_wait_s,
                     "explicit_points": dispatch_points if resume_subset else None,
+                    "retry_jobs": retry_jobs,
                 }
                 if backend == "batch"
                 else {}
@@ -3183,6 +3186,7 @@ def _run_sim_corners(
                 "config": config,
                 "shard_fingerprint": shard_fingerprint(),
                 "resume": bool(resume),
+                "retry_jobs": retry_jobs,
                 "batch_netlist": netlist_digests,
             }
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
@@ -3259,16 +3263,11 @@ def _run_sim_corners(
         engine_version_pin, backend, engine, engine_version
     )
 
-    budget_exceeded = any(
-        diag["code"] == "budget_exceeded"
-        for corner in corners
-        for diag in corner["diagnostics"]
-    )
-    orphaned = any(
-        diag["code"] == "orphaned"
-        for corner in corners
-        for diag in corner["diagnostics"]
-    )
+    # Count every diagnostic, including warnings on corners that passed (#2491).
+    diagnostic_counts = _diagnostic_counts(corners)
+    by_code = diagnostic_counts["by_code"]
+    budget_exceeded = "budget_exceeded" in by_code
+    orphaned = "orphaned" in by_code
     corners_skipped = sum(
         1
         for corner in corners
@@ -3283,17 +3282,9 @@ def _run_sim_corners(
     # `environment.budget.corners_skipped`) to leave its meaning unchanged.
     corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
 
-    # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`
-    # entry -- including one downgraded to `severity: "warning"` by
-    # `_recovered_from_stepping` on an otherwise-`pass`ed corner (issue
-    # #205). Pure visibility: counted across *all* corners regardless of
-    # that corner's final `status`, so a caller reading only the top-level
-    # report can see a fifth of a 100%-`pass` grid recovered from a
-    # convergence warning along the way, without walking every corner's own
-    # `diagnostics` list. Always present, even when empty (a zero-
-    # diagnostic grid reports empty dicts and a zero count, never omits the
-    # field) -- see docs/cli/sim.md's report schema.
-    diagnostic_counts = _diagnostic_counts(corners)
+    outstanding = corners_skipped + corners_lost
+    if backend == "batch":
+        outstanding += by_code.get("timeout_budget_unreachable", 0)
 
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
@@ -3309,13 +3300,13 @@ def _run_sim_corners(
         sim_batch_complete.netlist_identity(report_netlist_digests),
         backend=backend,
         attach_job_id=attach_job_id,
-        outstanding=corners_skipped + corners_lost,
+        outstanding=outstanding,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
     )
 
     if checkpoint is not None:
-        if corners_skipped == 0 and corners_lost == 0:
+        if outstanding == 0:
             # Nothing left to resume -- remove the checkpoint rather than
             # leave a stale file a future --resume could misread (its
             # fingerprint guard makes that safe even if left behind, but a
