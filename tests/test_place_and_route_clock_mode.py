@@ -239,14 +239,13 @@ def test_a_resumed_cts_stage_carries_its_mode_forward(tmp_path, monkeypatch, dro
 
 
 def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
-    """It needs propagated clocks. With every net skipped (``CTS-0041``) each
-    measurement hands them back ideal, so the repairs and the stage's own
-    reports time the ideal clocks the stage then says it has."""
+    """When CTS skips every net, setup and hold repair still need the
+    divider's CLK->Q delay. Restore ideal clocks for the stage report."""
     result = _under_tclsh(tmp_path, FAKE_ENGINE.replace("set tree 1", "set tree 0"))
     assert result.returncode == 0, result.stderr
     assert "|".join(result.stderr.splitlines()) == (
         "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
-        "cts|connect inv/A div_q|estimate|propagate|measure after|ideal|repair |"
+        "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
         "repair -hold|propagate|measure residual|ideal|clock__propagated 0"
     )
     assert parse_feedback_paths(result.stdout) == {"feedback_paths": [FEEDBACK_PATH]}

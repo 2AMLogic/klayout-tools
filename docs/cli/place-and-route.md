@@ -1979,9 +1979,11 @@ The three slacks come back on the `cts` entry of `stages[]`:
 - The tree-side pair brackets `clock_tree_synthesis` alone — before the
   repair can mask it — and both run under propagated clocks: CTS switches
   to them, and an ideal clock leaves the divider's own CLK->Q arc out of
-  the path. When CTS builds no tree, the clocks go back to ideal after each
-  measurement (see "Clock mode" below). `setup_slack_after_repair_ns` is measured once the stage's
-  setup and hold repair have run, so it is the residual the stage leaves.
+  the path. The pre-tree measurement restores ideal clocks before CTS runs.
+  The post-tree measurement keeps clocks propagated through setup and hold
+  repair so both see the divider's CLK->Q delay. The stage then measures
+  `setup_slack_after_repair_ns`. If CTS built no tree, it restores ideal
+  clocks before reporting the stage's timing (see "Clock mode" below).
 - `cts_changed_slack` is `true` when the pair differs by at least 0.01 ns
   (the tree the issue describes moved the path by hundreds of ps; the root
   net's own load change moves it by a few ps), `false` below that, `null`
@@ -2034,8 +2036,8 @@ mode. The top-level field restates the last stage's.
 The `cts` mode is read from OpenSTA (`get_property <clock> is_propagated`), not
 inferred. `clock_tree_synthesis` marks every clock propagated once it builds a
 tree. When it builds none — no clock, no clocked register, or only nets it
-skips, such as a net with a single register — the clocks stay ideal, the run
-reports `"ideal"` throughout and no later script changes. A constrained `cts`
+skips, such as a net with a single register — the run reports `"ideal"` for
+every stage and later sessions use ideal clocks. A constrained `cts`
 stage that does not report the measurement is an error.
 
 Each session is a separate OpenROAD process and `read_db` restores no clock

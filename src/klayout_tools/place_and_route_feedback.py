@@ -20,9 +20,10 @@ The ``cts`` stage, for every declared generated clock:
 The two tree-side measurements run under propagated clocks: CTS itself
 switches to propagated clocks, and under an ideal clock the divider's own
 CLK->Q arc is left out of the path, so an ideal "before" would not compare
-with the "after". The switch is the measurement's own: the clocks go back to
-the mode the stage would have without it (issue #10681), so a stage whose
-nets TritonCTS all skipped still ends, and is reported, with ideal clocks.
+with the "after". Restore ideal clocks before CTS so the tree builder sets
+its own mode. After CTS, keep clocks propagated through setup and hold repair
+so both see the divider's CLK->Q delay. If CTS skipped every net, restore
+ideal clocks after measuring the residual slack, before the stage reports.
 One tab-separated stdout row per path inside
 :data:`FEEDBACK_BEGIN`/:data:`FEEDBACK_END` carries the clock, the pins and
 the three slacks; :func:`parse_feedback_paths` reads them onto the ``cts``
@@ -160,7 +161,6 @@ def feedback_after_lines(generated: tuple[dict[str, Any], ...]) -> list[str]:
         "        lassign $entry name pin inputs loads",
         "        lappend klt_feedback_after [klt_feedback_slack $pin $inputs]",
         "    }",
-        "    if {!$klt_tree_built} {unset_propagated_clock [all_clocks]}",
         "}",
     ]
 
