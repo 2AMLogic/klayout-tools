@@ -12,7 +12,11 @@ Two content gates then read the exported SPICE itself, because xschem writes
 a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_expr`
 (issue #3482; downgraded to a ``warnings`` entry by
 ``--allow-unevaluated-expr``, issue #4305) and
-:func:`_check_no_unresolved_symbol` (issue #3964). Each raises
+:func:`_check_no_unresolved_symbol` (issue #3964). A custom format can hide
+that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
+stderr for the run as a whole. That report also fails a run whose only user
+of the symbol is an instance xschem leaves out of the netlist
+(``spice_ignore``); the function's docstring says why. Each raises
 :class:`NetlistError` with a machine-readable ``code``.
 
 One gate reads the schematics instead, because the export carries no trace
@@ -28,7 +32,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from .netlist_export import NetlistError
@@ -62,6 +66,11 @@ _ERC_LINE_RE = re.compile(r"^\s*Error:", re.MULTILINE)
 
 _UNEVALUATED_EXPR_RE = re.compile(rb"\bexpr\s*\(")
 _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
+# A generator or rc file can leave stderr mid-line before xschem's report.
+# Keep the name on that line, including an empty name after token expansion.
+_SYMBOL_LOOKUP_FAILURE_RE = re.compile(
+    r"l_s_d\(\): (?:Symbol not found|unable to open file to read schematic): (.*)"
+)
 
 # xschem consumes this many braced strings before discarding the line's
 # tail. For unknown record types it reads strings up to the end of the line.
@@ -195,30 +204,119 @@ def _unevaluated_expr_warnings(
     ]
 
 
+def _unresolved_symbol_error(
+    finding: str,
+    remedy: str,
+    rcfile: str | None,
+    exported_pdk_env: dict[str, str] | None,
+) -> NetlistError:
+    return NetlistError(
+        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}{remedy}",
+        code=UNRESOLVED_SYMBOL_CODE,
+    )
+
+
 def _check_no_unresolved_symbol(
     data: bytes,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
 ) -> None:
-    """Fail when xschem could not resolve a symbol (issue #3964).
+    """Fail on the missing-symbol marker in one SPICE deck (issue #3964).
 
-    xschem still writes a "fresh" ``.spice`` for an instance whose symbol does
-    not exist, marking it only with a comment line such as
-    ``*  E1 -  no_such_device  IS MISSING !!!!``. Unlike the expr gate this one
-    must match comment lines: the marker lives in one.
+    The marker is a comment such as ``*  E1 -  no_such_device  IS MISSING !!!!``,
+    so unlike the expr gate this one reads comment lines.
     """
     for number, line in enumerate(data.split(b"\n"), start=1):
-        if not _UNRESOLVED_SYMBOL_RE.search(line):
-            continue
-        snippet = line.decode("utf-8", errors="replace").strip()
-        raise NetlistError(
-            f"the netlist has an unresolved symbol at line {number}: "
-            f"{snippet!r}. xschem could not find a symbol an instance refers "
-            "to, so the device is missing from the netlist and none was "
-            f"written. {_pdk_env_note(rcfile, exported_pdk_env)}"
-            "Fix the symbol path or library.",
-            code=UNRESOLVED_SYMBOL_CODE,
+        if _UNRESOLVED_SYMBOL_RE.search(line):
+            snippet = line.decode("utf-8", errors="replace").strip()
+            raise _unresolved_symbol_error(
+                f"the netlist has an unresolved symbol at line {number}: "
+                f"{snippet!r}. xschem could not netlist the instance correctly, "
+                "so nothing was written.",
+                "Fix the symbol path or library.",
+                rcfile,
+                exported_pdk_env,
+            )
+
+
+def _check_no_symbol_lookup_failure(
+    stderr: str,
+    rcfile: str | None = None,
+    exported_pdk_env: dict[str, str] | None = None,
+) -> None:
+    """Fail on xschem's stderr diagnostic for a symbol it could not load.
+
+    An instance-level format can replace the SPICE marker with a device card
+    whose pins are missing. A schematic used as a symbol can also lose a pin
+    when xschem reports that it could not open the pin's symbol file. Both
+    diagnostics describe the whole run and name no deck. Call this after
+    :func:`_check_no_unresolved_symbol` has read every deck being delivered,
+    so that a marked deck reports its own line.
+
+    xschem prints the diagnostic while it loads a schematic, before it decides
+    which instances to netlist, and the text is the same whether or not the
+    instance has ``spice_ignore`` set. So this fails a run even when every
+    instance that uses the symbol is left out of the netlist, and the message
+    says so. Measured on xschem 3.4.7: with ``spice_ignore=true`` or ``open``
+    the netlist is the one a loaded symbol gives, but with
+    ``spice_ignore=short`` it is not, because a symbol that did not load has
+    no pins for xschem to short together.
+
+    xschem prints the reference after expanding its ``@`` tokens, and that can
+    leave no name on the line. Measured on xschem 3.4.7: ``@lib/nfet.sym``
+    (even when the instance sets ``lib``), ``@model.sym``, ``@sym`` and a
+    reference that starts with a line break. Such a run fails too. The
+    message gives the first name that any report carries. When no report
+    carries one, it says that xschem printed no name.
+    """
+    names = _SYMBOL_LOOKUP_FAILURE_RE.findall(stderr)
+    if not names:
+        return
+    named = [name for name in names if name.strip()]
+    if named:
+        report = f"xschem could not load {named[0]!r}, so nothing was written."
+        remedy = "Fix the symbol path or library, or remove the instance."
+    else:
+        report = (
+            "xschem reported a symbol it could not load and printed no name "
+            "for it, so nothing was written. xschem 3.4.7 does that for a "
+            "symbol reference such as '@lib/nfet.sym' or '@model.sym', and "
+            "for one that starts with a line break."
         )
+        remedy = "Fix the symbol reference, or remove the instance."
+    raise _unresolved_symbol_error(
+        f"the schematic has an unresolved symbol: {report} An instance that "
+        "xschem leaves out of the netlist (spice_ignore) counts too, "
+        "because xschem's report does not say which instances use the "
+        "symbol.",
+        remedy,
+        rcfile,
+        exported_pdk_env,
+    )
+
+
+def content_gates(
+    version: str | None,
+    allow_unevaluated_expr: bool,
+    rcfile: str | None,
+    exported_pdk_env: dict[str, str] | None,
+    stderr: str,
+) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
+    """Return the gate for one delivered deck and the gate for the xschem run.
+
+    The deck gate returns that deck's ``warnings`` entries. Call the run gate
+    once the deck gate has read every deck being delivered.
+    """
+
+    def check_content(data: bytes) -> list[dict[str, Any]]:
+        warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
+        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+        return warnings
+
+    def check_run() -> None:
+        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env)
+
+    return check_content, check_run
 
 
 def _line_end(text: str, pos: int) -> int:

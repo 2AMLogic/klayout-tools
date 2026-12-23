@@ -1340,6 +1340,38 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Worker pool width and recovered corners in `klt sim` batch reports (issues
+#10376, #10420).** For a corner-mode `batch` job that the client saw reach a
+terminal state, `environment.remote` (or the job's `fleet[]` member in a
+sharded run) carries two additive fields. `requested_max_workers` is the
+submitted `options.max_workers`, or `null` when the request sets none.
+`worker_max_workers` is the pool width the worker observed: the
+`environment.max_workers` of its collected report, or the width stated by a
+verified completion record of a job that timed out. It is `null` when
+neither supplies a positive integer, as for an older runner or a failed job
+with no recovered corner. The effective width is then unknown, and the
+requested value is never substituted. Both keys are absent from a block
+built before the job was terminal, which is the case for a client-side
+`batch_poll_timeout` or `batch_job_interrupted`.
+
+A job that ended `state: "timeout"` and had at least one unit recovered from
+a verified completion record gains `recovered_corners` on its own block
+(`environment.remote`, or its `fleet[]` member). The value is the positive
+count of that job's recovered units; the key is absent, never `0`, when
+none was recovered. `runner_engine_version` (string) sits beside it only
+when a recovered record states the worker's engine version. A single-job
+report's `environment.engine_version` is then that value instead of `null`.
+
+**A recovered job still fails the report.** When any job with
+`state: "timeout"` carries `recovered_corners`, the report's `status` is
+`"error"` (exit 4) whatever the per-corner verdicts are. A report can
+therefore have every corner graded (`passed + failed == corner_count`,
+`errored: 0`) and still be `"error"`. Read `status` or the exit code; do not
+derive the outcome from the counts. Additive fields only; no `schema_version`
+bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
+the diagnostic you get", for the recovery rules and what the record check
+covers.
+
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
 `output_sha256` maps every declared unit-relative output path to its raw-byte
@@ -2658,7 +2690,10 @@ and the two coexist deliberately rather than by oversight:
   `"repo"` path must be joined to *the invoking repo's* root (the cwd `klt`
   was run from), except for the request-anchored fields whose table rows
   below name their own resolution root (#6762, #6764) — those join to that
-  root instead; `"external"`/`"absent"` carry no usable path at all.
+  root instead; `"external"`/`"absent"` carry no usable path at all. One
+  field can carry a fourth value, and only on request: `"repo-ignored"` in
+  `klt sim`'s `environment.netlist_closure[]` (#10246; see "`scope:
+  "repo-ignored"`" below).
 - **Plain string** — a bare absolute filesystem path (or `null` before the
   artifact exists), with no `scope` alongside it. The historical shape every
   path field used before the envelope existed.
@@ -2861,6 +2896,40 @@ and `--check --rerun` rewrites its own fresh report by the same rule.
 No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will
 not resolve in the committed checkout.
+
+**`scope: "repo-ignored"` (issue #10246).** The rule above stays the default
+for every field of every verb. `klt sim --closure-ignored-paths` is the one
+opt-in exception, and it touches one field: a hashed
+`environment.netlist_closure[]` entry whose file is inside the checkout root
+and excluded by git is recorded as `{"path": "<repo-relative POSIX path>",
+"scope": "repo-ignored", "sha256": ...}` instead of `{"path": null, "scope":
+"external", ...}`.
+
+- The path is relative to the same root as a `repo` path, and the value is
+  never `repo`. `repo` promises that the path resolves in any clone of the
+  committed checkout; `repo-ignored` says git does not carry the file, so a
+  clone may not have it.
+- A path outside the root is still `external` with no path, a tracked or
+  un-ignored one still `repo`, and everything git cannot answer for is
+  unchanged. Order and every `sha256` are the default report's. The
+  top-level `netlist`, `models_lib`, `param_file`, the model files and every
+  other verb never carry the value.
+- From the `.git`-less sandbox copy above, the excluded path is relative to
+  the *enclosing* repository, so it carries the sandbox prefix
+  (`loom-nt/<id>/<run>/baseline/...`). That is the disclosure the default
+  prevents and the reason the value is written only when the caller asks.
+- Readers: `klt sim --check` joins the path to the report's own checkout (or
+  `--root`) as it does for `repo` and re-hashes the file, reporting it
+  missing by name where it is absent. `klt signoff --manifest` does not read
+  it; the include is `unverifiable` (`reason: "ignored"`).
+
+No `schema_version` bump: the entry's shape is unchanged, and the value is
+additive and opt-in (see "Pre-1.0 caveat: value sets within an unchanged
+shape can grow"). A report written without the flag is byte-identical to
+before, so a consumer meets the value only when the report's producer asked
+for it. A reader that does not know the value should treat the entry as it
+treats `external` — a path it cannot rely on — which is what `klt` readers
+that predate it do.
 
 **The layout-anchored verbs ask the same question of the layout (issue
 #9457).** `klt drc`/`extract`/`lvs`/`erc`/`pex`/`array-check` anchor their
@@ -3819,6 +3888,14 @@ attest`'s stream checks.
 - `error.command` — the subcommand name (e.g. `"layers"`).
 - `error.message` — a concise, human-readable description of what went wrong.
   No Python traceback is ever emitted.
+- A capacity refusal from a `klt sim` batch launch includes three fields under
+  `error`, also present on a batch-set member that reports that launch error.
+  `image_profile` is the submitted image profile (default `sim`). `limit` is
+  one of `spot_pools`, `shared_vcpu_budget`, `profile_vcpu_slice`, `instance_cap`
+  or `unidentified` (unrecognized temporary refusal). `pool_error_counts` maps
+  each printed Spot error code to a positive integer count for the final
+  launch call. It is `{}` for other limits or when no pool rows were printed.
+  See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure
@@ -4163,6 +4240,17 @@ Failed or incomplete runs use `stimulus.planned_legs` to identify the
 requested legs, including any skipped in preflight. `klt signoff` quotes the block as
 `citation.digital_in_place` on a `pex` citation. All are additive, so **no
 `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
+Issue #10301 adds `tran_stop_s` (number or `null`) to each
+`stimulus.cards[]` entry: the transient stop time the card's first edge was
+checked against. On the `klt signoff` side it adds the optional
+evidence-entry key `digital_in_place_cell` (string) and, beside a
+`digital_not_in_place` refusal for a cell mismatch, `detail.expected_cell`
+and `detail.reported_cell`. All additive, **no `schema_version` bump**. Two
+verdicts tighten: `require_digital_in_place: true` on item 7 of a block that
+is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
+quoted switching card is provably static is now `digital_not_in_place`. See
+[`cli/signoff.md`](cli/signoff.md).
 
 ### `klt pex` schematic-side content digests (issue #2875)
 
