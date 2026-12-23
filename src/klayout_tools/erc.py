@@ -2805,7 +2805,9 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
 
     Reports written before #7022 use automatic top selection and can replay
     a single-top stream. A top-level field a report predates is left out of
-    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`.
+    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`
+    naming the recorded input, which the error carries for the text error
+    line (issue #10771).
     """
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
@@ -2815,21 +2817,12 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
         raise ErcError(f"committed report has no 'spec' field to rerun: {report_path}")
     if "top" in committed and not isinstance(committed["top"], str):
         raise ErcError("committed report field 'top' must name a cell")
-    deck = get_path(committed, ("provenance", "deck"))
-    fresh = run_erc(
-        file_path,
-        committed["spec"],
-        top=committed.get("top"),
-        pdk=committed.get("pdk"),
-        deck=deck.get("name") if isinstance(deck, dict) else None,
-        findings_only=bool(committed.get("findings_only")),
-        omit_antenna_tables=bool(committed.get("antenna_tables_omitted")),
-        compact="compact" in committed,
-    )
+    from .erc_rerun import rerun_recorded_inputs
+
     return rerun_result_for(
         "erc",
         report_path,
         committed=committed,
-        fresh=fresh,
+        fresh=rerun_recorded_inputs(committed, file_path),
         extra_exclude=erc_gate_population.fields_predating(committed),
     )
