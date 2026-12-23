@@ -5351,10 +5351,24 @@ cannot be combined with `--resume`.
   `$` starts a comment. For example, `.include x.inc $ models` stages
   `x.inc`, and `.lib $PDK_ROOT/x.lib tt ; corner` records `$PDK_ROOT/x.lib`
   in `host_resolved`. The shipped deck keeps its original bytes.
-  A `.lib <section>` … `.endl` definition names no file. Deck-list requests
-  reject a trailing comment on the opening `.lib <section>` line by name.
-  Put that comment on a separate `*` line. Other unsupported `.lib` forms
-  (no arguments, more than two, or unbalanced quotes) are also rejected by name.
+  A `.lib <section>` … `.endl` definition names no file. Where its opening
+  line sits decides a trailing comment on it
+  ([#10374](https://github.com/2AMLogic/klayout-tools/issues/10374)). Inside
+  a library file, one the deck reaches through a `.lib <file> <section>`
+  reference at any nesting depth, ngspice reads `.lib tt $ c` as the section
+  definition and finds it, so the scan stages the library and looks for no
+  file named `tt`. For example, with `.lib x.lib tt` in the deck and `x.lib`
+  holding `.lib tt ; typical`, `x.lib` is the only staged include and its
+  bytes are unchanged. That context comes from the incoming reference alone:
+  a file reached by `.include`, even from inside a library section, is read
+  like the deck itself. If both directives name the same file, the scan
+  checks both contexts in either order and stages a valid file once.
+  In the deck, or in an included file, a trailing
+  comment on the opening `.lib <section>` line is rejected by name (at the
+  deck's top level ngspice reads `.lib tt $ c` as a reference to a library
+  file named `tt`). Put that comment on a separate `*` line. Other
+  unsupported `.lib` forms (no arguments, more than two, or unbalanced
+  quotes) are also rejected by name.
 - **Identical staged files are uploaded once per job.** A grid sweeps
   corners against one model set, so every unit stages the same closure.
   On `remote` and `batch`, files whose bytes are identical (sha256) are
