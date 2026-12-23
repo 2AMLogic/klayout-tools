@@ -91,6 +91,42 @@ def test_real_xschem_netlists_the_record_with_all_four_fields(tmp_path, real):
     assert ".param gain=7" in output.read_text(encoding="utf-8").splitlines()
 
 
+def _ungated_stderr(monkeypatch, schematic: str, output: Path, real) -> list[str]:
+    """xschem's stderr lines for ``schematic``, from a run without the gate."""
+    with monkeypatch.context() as ungated:
+        ungated.setattr(netlist_module, "check_no_dropped_instance", lambda *_: None)
+        payload = run_netlist(schematic, str(output), block=True, **real)
+    return payload["diagnostics"]["stderr"].splitlines()
+
+
+def test_real_xschem_warns_on_the_line_an_rc_file_left_open(
+    tmp_path, real, monkeypatch
+):
+    """An rc file that leaves text on stderr with no newline. xschem prints
+    its warning on that same line, and the run fails as it does without the
+    text."""
+    Path(real["rcfile"]).write_text(
+        'puts -nonewline stderr "loading my rc"; flush stderr\n', encoding="utf-8"
+    )
+    schematic = _schematic(tmp_path, _HEADER + _TWO_FIELDS + "\n")
+    output = tmp_path / "block.spice"
+    stderr = _ungated_stderr(monkeypatch, schematic, tmp_path / "probe.spice", real)
+    assert "loading my rc" + _WARNING in stderr
+    assert _WARNING not in stderr
+
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(schematic, str(output), block=True, **real)
+
+    assert excinfo.value.details == {
+        "incomplete_instance_records": [
+            {"schematic": schematic, "line": 7, "record": _TWO_FIELDS}
+        ],
+        "incomplete_instance_record_count": 1,
+        "xschem_warning_count": 1,
+    }
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "records, dropped_lines", _RECORDS.values(), ids=list(_RECORDS)
 )
@@ -186,9 +222,50 @@ def test_real_xschem_generated_schematic_has_no_source_line(
         "incomplete_instance_record_count": len(expected),
         "xschem_warning_count": 1,
     }
+    fixed_in_generator = "A record in generator output is fixed in the generator."
     if bad_in_generator:
-        assert "generator output" in str(excinfo.value)
-        assert str(generator) in str(excinfo.value)
+        # The sheets klt read (the top one and child.sym's own), then the
+        # generator whose output it cannot read.
+        assert f"klt found no such record in {schematic}, " in str(excinfo.value)
+        assert f". Check the generator output for {generator}. " in str(excinfo.value)
+        assert str(excinfo.value).endswith(fixed_in_generator)
+    else:
+        assert "generator output" not in str(excinfo.value)
+    assert not output.exists()
+
+
+def test_real_xschem_warns_on_the_line_a_generator_left_open(
+    tmp_path, real, child_symbol, monkeypatch
+):
+    """A generator that writes progress text to stderr with no newline, and
+    prints a schematic with an incomplete record. xschem's warning follows
+    the generator's text on the same line."""
+    child = _HEADER + "C {devices/iopin.sym} 0 0 0 0 {name=p1 lab=A}\n"
+    _schematic(tmp_path, child, "child.sch")
+    generator = tmp_path / "gen.py"
+    generator.write_text(
+        "#!/usr/bin/env python3\nimport sys\n"
+        'sys.stderr.write("generating...")\n'
+        f"print({child + _TWO_FIELDS!r})\n"
+    )
+    generator.chmod(0o755)
+    schematic = _schematic(
+        tmp_path, _HEADER + "C {child.sym} 0 0 0 0 {name=x1 schematic=gen.py(1)}\n"
+    )
+    output = tmp_path / "block.spice"
+    stderr = _ungated_stderr(monkeypatch, schematic, tmp_path / "probe.spice", real)
+    assert "generating..." + _WARNING in stderr
+    assert _WARNING not in stderr
+
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(schematic, str(output), block=True, **real)
+
+    assert excinfo.value.details == {
+        "incomplete_instance_records": [],
+        "incomplete_instance_record_count": 0,
+        "xschem_warning_count": 1,
+    }
+    assert f"Check the generator output for {generator}. " in str(excinfo.value)
     assert not output.exists()
 
 

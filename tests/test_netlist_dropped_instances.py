@@ -12,7 +12,8 @@ module docstring): the stub writes the deck and the stderr text that real
 xschem 3.4.7 produced for the same schematic. The live cases, which run real
 xschem, are in ``test_netlist_dropped_instances_real_xschem.py``. ``_RECORDS``
 is one table for both: the scan that names a dropped record must pick the
-records xschem itself drops.
+records xschem itself drops. Which files that scan reads, and what the error
+says about a generator, is in ``test_netlist_dropped_instances_sources.py``.
 
 Split from ``test_netlist.py``, which is at its file-size ceiling.
 """
@@ -33,7 +34,6 @@ from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_dropped_instances import (
     _incomplete_instance_records,
     _record_end,
-    _schematic_texts,
     check_no_dropped_instance,
 )
 from test_netlist import (  # noqa: F401  (argv_log is a fixture)
@@ -162,6 +162,13 @@ _RECORDS = {
         "0 0 0 0 0.4 0.4 {}\n",
         [],
     ),
+    # The line is inside the text's second string, its properties.
+    "record-like-line-inside-a-text's-properties": (
+        f"{_FOUR_FIELDS}\n"
+        "T {label} 0 0 0 0 0.4 0.4 {layer=4\n"
+        "C {devices/code_shown.sym\\} 0 0 \\{name=X\\}\n}\n",
+        [],
+    ),
     "wire-with-three-fields": (f"{_FOUR_FIELDS}\nN 0 0 10 {{lab=A}}\n", []),
     "tag-with-no-reference": (f"{_FOUR_FIELDS}\nC 0 0 0 0\n", []),
     "unclosed-reference": (f"{_FOUR_FIELDS}\nC {{devices/code_shown.sym 0 0\n", []),
@@ -286,6 +293,51 @@ def test_the_warning_decides_not_the_scan(tmp_path, dropped, monkeypatch):
     )
 
     assert payload["status"] == "generated"
+
+
+@pytest.mark.parametrize("in_front", ["loading my rc", "generating..."])
+def test_text_in_front_of_the_warning_does_not_hide_it(
+    tmp_path, dropped, monkeypatch, in_front
+):
+    """xschem does not start a line for its warning. An rc file or a
+    generator that leaves text on stderr with no newline puts that text in
+    front of it, and the device is as absent as when the warning stands alone.
+    Both are measured with real xschem 3.4.7 in the live module."""
+    schematic, binary = dropped
+    monkeypatch.setenv("STUB_STDERR", in_front + _DROPPED_STDERR)
+    output = tmp_path / "block.spice"
+
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(schematic, str(output), block=True, xschem_binary=binary)
+
+    assert excinfo.value.code == "incomplete_instance_record"
+    assert excinfo.value.details == {
+        "incomplete_instance_records": [
+            {"schematic": schematic, "line": 7, "record": _TWO_FIELDS}
+        ],
+        "incomplete_instance_record_count": 1,
+        "xschem_warning_count": 1,
+    }
+    assert not output.exists()
+
+
+def test_each_warning_is_counted_once_wherever_its_line_starts(tmp_path):
+    stderr = "\n".join(
+        [
+            _WARNING,
+            "loading my rc" + _WARNING,
+            _WARNING + "\r",
+            # xschem's echo of a record's leftover text is not a warning.
+            f"SKIPPING | {_WARNING}|",
+            # The last line, with no newline after it.
+            "generating..." + _WARNING,
+        ]
+    )
+
+    with pytest.raises(NetlistError) as excinfo:
+        check_no_dropped_instance(stderr, str(tmp_path / "absent.sch"), "", [])
+
+    assert excinfo.value.details["xschem_warning_count"] == 4
 
 
 def test_a_warning_fails_the_run_when_no_record_is_located(tmp_path, dropped):
@@ -426,43 +478,3 @@ def test_record_end_is_the_first_newline_outside_a_string():
     # A string that never closes, and one that ends on a backslash.
     assert _record_end("T {a\nb", 0) == len("T {a\nb")
     assert _record_end("T {a\\", 0) == len("T {a\\")
-
-
-def test_schematic_texts_reads_each_file_once_and_skips_what_it_cannot_read(tmp_path):
-    first = _schematic(tmp_path, "first")
-    link = tmp_path / "link.sch"
-    link.symlink_to(first)
-    latin = tmp_path / "latin.sch"
-    latin.write_bytes(b"caf\xe9")
-    paths = [
-        first,
-        str(link),
-        str(tmp_path / "absent.sch"),
-        "nul\0byte.sch",
-        str(tmp_path),
-        str(latin),
-    ]
-
-    assert list(_schematic_texts((path, False) for path in paths)) == [
-        (first, "first"),
-        (str(latin), "caf\ufffd"),
-    ]
-
-
-def test_generator_sources_are_skipped_with_and_without_expansion_metadata(tmp_path):
-    # A shebang distinguishes a script even when its name ends in .sch.
-    script = _schematic(tmp_path, "#!/bin/sh\nC {source only} 0 0 {}\n", "gen.sch")
-    # An explicit generator call can also run a shell script with no shebang.
-    command = _schematic(tmp_path, "C=1\nopts={}\n", "gen")
-    deck = tmp_path / "child.spice"
-    deck.write_text(
-        f"* expanding   symbol:  gen(1) # of pins=1\n** sym_path: child.sym\n"
-        f"** sch_path: {command}\n"
-    )
-
-    with pytest.raises(NetlistError) as excinfo:
-        check_no_dropped_instance(_WARNING, script, str(tmp_path), [deck.name])
-
-    assert excinfo.value.details["incomplete_instance_records"] == []
-    assert "generator output" in str(excinfo.value)
-    assert script in str(excinfo.value) and command in str(excinfo.value)

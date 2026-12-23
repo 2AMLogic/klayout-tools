@@ -285,13 +285,18 @@ the exported netlist names in a `** sch_path:` comment, and reports the
 instance records there that lack their fields. If a subcircuit comes from a
 generator such as `schematic=gen.py(1)`, xschem names the program in the deck.
 The generated schematic has no source line on disk. If warnings remain after
-scanning the sheets, the message lists the generators whose output to inspect.
+scanning the sheets, the message lists the generators whose output to inspect,
+and says that a record there is fixed in the generator.
 The warning still fails the run when klt cannot locate a record.
 
 **Measured (xschem 3.4.7, local backend):**
 
 - xschem prints one warning for each dropped record, on the top sheet and in
   a subcircuit's schematic. A subcircuit used twice warns once.
+- xschem does not start a new line for the warning. Text that an rc file or
+  a generator left on stderr without a newline comes first on the same line:
+  `generating...WARNING: missing fields for INSTANCE object, ignoring.`
+  klt looks for the warning at the end of a line, so that run fails too.
 - The fields can continue on the next line: `C {sym} 0 0`, then
   `0 0 {...}`, is a complete record.
 - A coordinate with an incomplete exponent, such as `1e` or `1e+`, depends on

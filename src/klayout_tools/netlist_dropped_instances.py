@@ -32,6 +32,12 @@ INCOMPLETE_INSTANCE_RECORD_CODE = "incomplete_instance_record"
 #: xschem's report of one dropped record (``load_inst()`` in 3.4.7's
 #: ``save.c``). The reports it prints while loading a symbol say ``COMPONENT``
 #: or ``INST`` instead, and do not match.
+#:
+#: xschem ends the report with a newline but does not start a line for it.
+#: Text that an rc file or a generator left on stderr without a newline is in
+#: front of it on the same line, so the report is matched at a line's end.
+#: xschem's echo of a record's leftover text (``SKIPPING |...|``) ends in
+#: ``|`` and does not match.
 _DROPPED_INSTANCE_WARNING = "WARNING: missing fields for INSTANCE object, ignoring."
 
 #: How many records the message and ``error.incomplete_instance_records`` carry.
@@ -230,7 +236,7 @@ def check_no_dropped_instance(
     the symbol, so nothing says whether the instance would have been netlisted.
     """
     warned = sum(
-        line.removesuffix("\r") == _DROPPED_INSTANCE_WARNING
+        line.removesuffix("\r").endswith(_DROPPED_INSTANCE_WARNING)
         for line in stderr.split("\n")
     )
     if not warned:
@@ -259,15 +265,16 @@ def check_no_dropped_instance(
         where = "klt found no such record in " + ", ".join(read)
     else:
         where = "klt could not locate the record in a readable schematic"
+    remedy = "Add the missing fields, or remove the record."
     if generators and len(located) < warned:
         where += ". Check the generator output for " + ", ".join(generators)
+        remedy += " A record in generator output is fixed in the generator."
     raise NetlistError(
         f"xschem dropped {warned} instance record(s) that lack placement "
         f"fields: {where}. An instance record is 'C {{symbol}} x y rotation "
         "flip {attributes}', and xschem ignores one without all four fields "
         "(its warning: 'missing fields for INSTANCE object'), so the instance "
-        "would be missing from the netlist and nothing was written. Add the "
-        "missing fields, or remove the record.",
+        f"would be missing from the netlist and nothing was written. {remedy}",
         code=INCOMPLETE_INSTANCE_RECORD_CODE,
         details={
             "incomplete_instance_records": shown,
