@@ -1,0 +1,210 @@
+"""``netlist_overrides.subckt`` when another ``.subckt`` of the same name comes
+first (issue #10626): a netlist ``.lib`` section can hold the definition ngspice
+uses. Tests marked ``requires_ngspice`` compare klt's verdict with the engine."""
+
+import json
+import os
+
+import pytest
+
+from helpers.tool_probes import requires_ngspice
+from klayout_tools import sim
+from klayout_tools import sim_subckt_override as ovr
+
+NETLIST_DUT = ".subckt dut a b\nR1 a b 2k\n.ends\n"
+LIBRARY_DUT = ".subckt dut a b\nR1 a b 1k\n.ends\n"
+REPLACEMENT = ".subckt dut a b\nR9 a b 4k\n.ends\n"
+BENCH = "V1 d 0 1\nXR d 0 dut\n"
+
+FILES = {
+    "m.lib": f"* lib\n.lib tt\n{LIBRARY_DUT}.endl tt\n.lib ss\n.param q=1\n.endl ss\n",
+    "nested.lib": "* lib\n.lib tt\n.lib m.lib tt\n.endl tt\n.lib ss\n.endl ss\n",
+    "including.lib": "* lib\n.lib tt\n.include dut.inc\n.endl tt\n",
+    "outside.lib": f"* lib\n{LIBRARY_DUT}.lib tt\n.param q=1\n.endl tt\n",
+    "split_name.lib": "* lib\n.lib tt\n.subckt\n+ DUT a b\nR1 a b 1k\n.ends\n.endl\n",
+    "local.lib": f"* lib\n.lib tt\n.subckt o a b\n{LIBRARY_DUT}.ends\n.endl tt\n",
+    "outer.lib": "* lib\n.lib tt\n.subckt outer a b\nR1 a b 1k\n.ends\n.endl tt\n",
+    "dut.inc": f"* inc\n{LIBRARY_DUT}",
+    "repl.cir": REPLACEMENT,
+}
+_NESTED = f".subckt outer a b\n{NETLIST_DUT}X1 a b dut\n.ends\nV1 d 0 1\nXR d 0 outer\n"
+
+#: Netlist body -> whether ngspice uses the library's definition (1k) and not
+#: the netlist's own (2k), the one an override replaces.
+LAYOUTS = {
+    "library first": (f".lib m.lib tt\n{NETLIST_DUT}{BENCH}", True),
+    "library last": (f"{NETLIST_DUT}.lib m.lib tt\n{BENCH}", False),
+    "upper-case section": (f".lib m.lib TT\n{NETLIST_DUT}{BENCH}", True),
+    "card split by +": (f".lib\n+ m.lib tt\n{NETLIST_DUT}{BENCH}", True),
+    "name split by +": (f".lib split_name.lib tt\n{NETLIST_DUT}{BENCH}", True),
+    "unselected section": (f".lib m.lib ss\n{NETLIST_DUT}{BENCH}", False),
+    "outside any section": (f".lib outside.lib tt\n{NETLIST_DUT}{BENCH}", False),
+    "nested library": (f".lib nested.lib tt\n{NETLIST_DUT}{BENCH}", True),
+    "include in a library": (f".lib including.lib tt\n{NETLIST_DUT}{BENCH}", True),
+    "local to a library cell": (f".lib local.lib tt\n{NETLIST_DUT}{BENCH}", False),
+    "netlist's own is local": (f".lib m.lib tt\n{_NESTED}", False),
+    "enclosing cell in a library": (f".lib outer.lib tt\n{_NESTED}", True),
+}
+
+
+def _write(tmp_path, body, **files):
+    for name, text in {**FILES, **files}.items():
+        (tmp_path / name).write_text(text)
+    netlist = tmp_path / "body.cir"
+    netlist.write_text("* body\n" + body)
+    return str(netlist)
+
+
+def _apply(tmp_path, body, names=("dut",), replacements=("repl.cir",), **kwargs):
+    netlist = _write(tmp_path, body)
+    entries = [
+        {"name": name, "replacement": replacement}
+        for name, replacement in zip(names, replacements, strict=True)
+    ]
+    specs = ovr.parse_spec({"subckt": entries}, str(tmp_path))
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    return ovr.apply_overrides(netlist, specs, work_dir=str(work), **kwargs)
+
+
+def _run(tmp_path, body, *, override=True):
+    _write(tmp_path, body)
+    request = {
+        "netlist": "body.cir",
+        "analysis": {"kind": "op", "args": ""},
+        "measurements": [{"name": "i", "expr": "i(v1)"}],
+    }
+    if override:
+        request["netlist_overrides"] = {
+            "subckt": [{"name": "dut", "replacement": "repl.cir"}]
+        }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+    report = sim.run_sim(str(path), backend="local")
+    assert report["status"] == "pass", report["corners"][0]["diagnostics"]
+    (measured,) = report["corners"][0]["measurements"]
+    return report, measured["value"]
+
+
+@pytest.mark.parametrize("body, shadowed", LAYOUTS.values(), ids=LAYOUTS)
+def test_override_is_refused_only_when_an_earlier_definition_wins(
+    tmp_path, body, shadowed
+):
+    if shadowed:
+        with pytest.raises(ovr.OverrideError, match="ambiguous.*would have no effect"):
+            _apply(tmp_path, body)
+        return
+    path, (entry,) = _apply(tmp_path, body)
+    assert "repl.cir" in open(path).read()
+    assert "not_scanned" not in entry
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("body, shadowed", LAYOUTS.values(), ids=LAYOUTS)
+def test_the_verdict_matches_the_definition_ngspice_uses(tmp_path, body, shadowed):
+    """Without an override the current names the definition in effect. With one,
+    a run that is not refused measures the replacement's 4k resistor."""
+    _, current = _run(tmp_path, body, override=False)
+    assert current == pytest.approx(-1e-3 if shadowed else -0.5e-3)
+
+    if shadowed:
+        with pytest.raises(sim.SimError, match="ambiguous"):
+            _run(tmp_path, body)
+        return
+    report, current = _run(tmp_path, body)
+    assert current == pytest.approx(-0.25e-3)
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert entry["name"] == "dut" and "not_scanned" not in entry
+
+
+def test_the_refusal_names_the_library_line_and_section(tmp_path):
+    with pytest.raises(ovr.OverrideError) as refused:
+        _apply(tmp_path, LAYOUTS["library first"][0])
+    assert f"'{tmp_path / 'm.lib'}' line 3 (.lib section tt)" in str(refused.value)
+
+
+def test_absolute_library_under_the_exported_pdk_root_is_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path))
+    body = f".lib {tmp_path / 'm.lib'} tt\n{NETLIST_DUT}{BENCH}"
+    with pytest.raises(ovr.OverrideError, match="ambiguous"):
+        _apply(tmp_path, body)
+
+
+def test_include_left_to_the_pdk_root_is_read(tmp_path):
+    body = f'.include "$PDK_ROOT/dut.inc"\n{NETLIST_DUT}{BENCH}'
+    with pytest.raises(ovr.OverrideError, match=r"dut\.inc' line 2 comes before"):
+        _apply(tmp_path, body, pdk_root=str(tmp_path))
+
+
+def test_unread_references_ahead_of_the_replacement_are_disclosed(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("KLT_TEST_UNSET", raising=False)
+    body = (
+        f".lib 'gone.lib' tt\n.include $KLT_TEST_UNSET/x.inc\n{NETLIST_DUT}"
+        f".lib later.lib tt\n{BENCH}"
+    )
+    _, (entry,) = _apply(tmp_path, body)
+    assert entry["not_scanned"] == [
+        {"target": "gone.lib", "reason": "unresolved"},
+        {"target": "$KLT_TEST_UNSET/x.inc", "reason": "env_var"},
+    ]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_library_without_read_permission_is_disclosed(tmp_path):
+    _write(tmp_path, "")
+    (tmp_path / "secret.lib").write_text(FILES["m.lib"])
+    (tmp_path / "secret.lib").chmod(0)
+    _, (entry,) = _apply(tmp_path, f".lib secret.lib tt\n{NETLIST_DUT}{BENCH}")
+    assert entry["not_scanned"] == [{"target": "secret.lib", "reason": "unreadable"}]
+
+
+@requires_ngspice(min_major=47)
+def test_library_only_ngspice_can_find_is_disclosed_in_the_report(
+    tmp_path, monkeypatch
+):
+    """``NGSPICE_INPUT_DIR`` adds a directory klt does not search, so this run
+    passes with the library's definition; the report has to say so."""
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "hidden.lib").write_text(FILES["m.lib"])
+    monkeypatch.setenv("NGSPICE_INPUT_DIR", str(hidden))
+    report, current = _run(tmp_path, f".lib hidden.lib tt\n{NETLIST_DUT}{BENCH}")
+    assert current == pytest.approx(-1e-3)
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert entry["not_scanned"] == [{"target": "hidden.lib", "reason": "unresolved"}]
+
+
+def test_replacement_defining_another_overridden_name_first_is_refused(tmp_path):
+    body = f".subckt amp a b\nR1 a b 1\n.ends\n{NETLIST_DUT}{BENCH}"
+    _write(tmp_path, body)
+    (tmp_path / "amp.cir").write_text(f".subckt amp a b\n.ends\n{LIBRARY_DUT}")
+    with pytest.raises(ovr.OverrideError, match=r"amp\.cir' line 3 comes before"):
+        _apply(tmp_path, body, ("amp", "dut"), ("amp.cir", "repl.cir"))
+
+
+def test_the_outermost_definition_of_the_replacement_file_is_judged(tmp_path):
+    body = LAYOUTS["library first"][0]
+    _write(tmp_path, body)
+    (tmp_path / "both.cir").write_text(
+        f".subckt cell a b\n{NETLIST_DUT}.ends\n{REPLACEMENT}"
+    )
+    with pytest.raises(ovr.OverrideError, match="ambiguous"):
+        _apply(tmp_path, body, replacements=("both.cir",))
+
+
+def test_replacement_inside_another_replaced_subckt_is_refused(tmp_path):
+    _write(tmp_path, _NESTED)
+    (tmp_path / "outer.cir").write_text(".subckt outer a b\nR1 a b 3k\n.ends\n")
+    with pytest.raises(ovr.OverrideError, match="not read by the rewritten netlist"):
+        _apply(tmp_path, _NESTED, ("dut", "outer"), ("repl.cir", "outer.cir"))
+
+
+def test_library_that_reads_itself_ends_the_walk(tmp_path):
+    _write(tmp_path, "")
+    (tmp_path / "loop.lib").write_text(
+        ".lib tt\n.subckt x a b\n.lib loop.lib tt\n.ends\n.endl\n"
+    )
+    _, (entry,) = _apply(tmp_path, f".lib loop.lib tt\n{NETLIST_DUT}{BENCH}")
+    assert "not_scanned" not in entry
