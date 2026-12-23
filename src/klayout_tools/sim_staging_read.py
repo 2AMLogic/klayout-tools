@@ -11,6 +11,7 @@ from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
     _MODE_MODEL,
+    _MODE_NETLIST,
     IncludeStagingError,
     StagedFile,
     _Pending,
@@ -113,8 +114,8 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.local_path)
     text, decodable, raw_bytes = _read_source(item.local_path)
+    stager.search.read_file(item.local_path, text)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
     for index, line in enumerate(frame.lines):
@@ -148,6 +149,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child, scope
+            stager.search.finish_include(child.local_path)
 
 
 def _scan_tree(
@@ -215,7 +217,10 @@ def _expand_libraries(
             continue
         rewritten.add(card)
         target = _unquote(entry.target.group())
-        path, worker_name = stager.netlist_library(target, item, entry.index + 1)
+        with stager.search.card(
+            item.local_path, entry.index + 1, include=False, error=IncludeStagingError
+        ):
+            path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
@@ -263,6 +268,9 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    if item.mode == _MODE_NETLIST:
+        # The generated corner deck includes the request netlist.
+        stager.search.finish_include(item.local_path)
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

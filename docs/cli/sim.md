@@ -1663,22 +1663,24 @@ same on `local` and `batch`. An include that cannot be found yields a
 "no value" errors.
 
 **A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
-A relative `.include`/`.inc` inside an *included* file is resolved the way
-ngspice 46 and 47 load it: the engine keeps the directory of every file it
-has read so far -- the top-level deck's first, then each included file's as
-its directive is met, in the deck's textual order -- and tries the working
-directory, then those directories in that order, loading the first file that
-exists. The carrying file's own directory is one of them, not a priority: a
-copy beside the netlist, or in a directory an earlier sibling include
-brought, beats the copy beside the carrying file, and a name that exists
-only there is found. `klt sim` runs the engine with its working directory and
-its top-level deck (the generated corner deck) in a per-corner artifact
-directory that holds no netlist file, so for a request netlist the search
-starts at the netlist's own directory. The off-host stager, the
-`monte_carlo.instances` gated copy and the report's
-`environment.netlist_closure` walk the closure in the same read order and
-resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
-request load the same files.
+ngspice searches its working directory and then its `sourcepath` in read order.
+Each file contributes its directory as ngspice reads it. With ordinary names,
+a copy beside the netlist or in an earlier sibling's directory wins over a
+copy beside the file carrying the directive. The generated corner deck runs
+in a klt-owned directory, so the request netlist supplies the first design
+directory.
+
+ngspice parses these directory names into words even when the original
+filename was quoted. For example, reading `"b b/common.cir"`, `"b;b/common.cir"`
+or `"b,b/common.cir"` can add the absolute path ending in `/b` to the search.
+If the search list has no match, ngspice tries the carrying file's directory
+whole. For `.include` and `.inc`, it then tries the directory of the last inline
+include that finished reading. A file-bearing `.lib` uses only the carrier
+fallback. The off-host stager, relocated deck copies and resume keys follow
+this order. If staging encounters search-path syntax it cannot reproduce,
+it reports the card, line and directory before upload. Staging also refuses
+a repeated include with dependencies if a split directory changes the search
+context and the same staged copy could require two different rewrites.
 
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the

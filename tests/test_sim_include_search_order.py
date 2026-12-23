@@ -152,8 +152,5 @@ def test_model_dependency_follows_the_same_order(tmp_path):
 def test_sim_staging_docstring_states_the_measured_search_order():
     doc = " ".join(st.__doc__.split())
     assert "ngspice 46/47" in doc
-    assert (
-        "the working directory, then the directory of every file read so far in "
-        "textual depth-first order, first existing file wins" in doc
-    )
+    assert "searches sourcepath words in textual depth-first order" in doc
     assert "IncludeSearchPath" in doc

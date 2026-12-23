@@ -94,6 +94,7 @@ class _DirectiveRewriter:
 
     if TYPE_CHECKING:
         host_directives: list[tuple[str, str, str]]
+        inline_pending: _Pending | None
         search: IncludeSearchPath
         design_only: bool
         local_libraries: bool
@@ -128,9 +129,12 @@ class _DirectiveRewriter:
                         "names no file"
                     )
                 return None
-            return self._rewrite_include(
-                match, body[len(directive) :], item, index, decodable
-            )
+            with self.search.card(
+                local_path, index, include=True, error=IncludeStagingError
+            ):
+                return self._rewrite_include(
+                    match, body[len(directive) :], item, index, decodable
+                )
 
         if item.mode != _MODE_MODEL:
             return None  # file-bearing libraries are expanded after inline includes
@@ -154,9 +158,12 @@ class _DirectiveRewriter:
             self._refuse_split_model_lib(tokens[0], item=item, index=index, lines=lines)
             return None  # `.lib <section>` -- a section definition, kept intact
         target, section = tokens
-        resolved = self._resolve_model_target(
-            target, item=item, index=index, directive="`.lib`"
-        )
+        with self.search.card(
+            local_path, index, include=False, error=ModelStagingError
+        ):
+            resolved = self._resolve_model_target(
+                target, item=item, index=index, directive="`.lib`"
+            )
         self._require_decodable(item, index, decodable)
         name = self._read_include(
             item,
@@ -188,11 +195,13 @@ class _DirectiveRewriter:
             env_form = self._client_pdk_root_form(target, origin=local_path)
             if env_form is not None:
                 self._require_decodable(item, index, decodable)
+                self.search.last_include = None
                 self.host_directives.append(("include", env_form, "env_var"))
                 return f'{match.group("lead")}"{env_form}"{tail}'
             resolved = self._resolve(target, origin=local_path)
             if resolved is None:
                 reason = "env_var" if "$" in target else "pdk_root"
+                self.search.last_include = None
                 self.host_directives.append(("include", target, reason))
                 if target != written:
                     self._require_decodable(item, index, decodable)
@@ -202,21 +211,27 @@ class _DirectiveRewriter:
                 raise IncludeStagingError(
                     f"netlist '{local_path}' line {index}: `.include` target "
                     f"{target!r} does not resolve to a readable file on this "
-                    f"host (looked for '{resolved}'). An off-host backend "
-                    "stages the netlist's whole include closure, so it cannot "
-                    "ship a file it cannot read -- fix the path, inline the "
-                    "file into the netlist, or, if the target is meant to be "
-                    "resolved by the executing host, name it under the PDK "
+                    f"host (looked for '{resolved}'"
+                    f"{self.search.split_directory_note()}). "
+                    "An off-host backend stages the netlist's whole include closure, "
+                    "so it cannot ship a file it cannot read -- fix the path, "
+                    "inline the file into the netlist, or, if the target is meant to "
+                    "be resolved by the executing host, name it under the PDK "
                     "root or through an environment variable (e.g. "
                     "`$PDK_ROOT/...`)"
                 )
         self._require_decodable(item, index, decodable)
+        # ngspice searches the directory of each .include spelling, even when
+        # another spelling of the same file already has a staged name.
+        self.search.visit_include(resolved, local_path, index, IncludeStagingError)
         name = self._read_include(
             item,
             resolved,
             mode=_MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode,
             where=f"included from '{local_path}' line {index}",
         )
+        if self.inline_pending is None:
+            self.search.finish_include(resolved)
         return f'{match.group("lead")}"{name}"{tail}'
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:

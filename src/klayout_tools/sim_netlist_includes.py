@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
+from .sim_include_search import IncludeSearchPath
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -34,53 +35,6 @@ def _split_include_target(match: re.Match[str]) -> tuple[str, str]:
     raw = match.group("target")
     quote = raw[0] if raw[0] in "\"'" else ""
     return quote, (raw[1:-1] if quote else raw)
-
-
-class IncludeSearchPath:
-    """ngspice's include search, as klt reproduces it (issue #10229).
-
-    Measured on ngspice-46 and ngspice-47 (``inp_read`` and
-    ``inp_pathresolve_at``): the engine keeps a ``sourcepath`` list -- the
-    directory of every file it has read so far, in first-appearance order,
-    the top-level deck's first -- and resolves a relative ``.include``/
-    ``.inc``/``.lib`` target by trying the working directory, then each
-    list entry in order, loading the first file that exists. A file's
-    directory joins the list when the file is read: an included file as its
-    directive is met (so the order is the deck's textual, depth-first read
-    order, and a directory met through an earlier sibling include is
-    searched too), a ``.lib`` file when its section is expanded after the
-    deck. The carrying file's own directory is one entry of that list, not
-    a priority: the directory read first wins.
-
-    ``klt sim`` starts the engine with its working directory and its
-    top-level deck (the generated ``corner.cir``) in a klt-owned directory
-    that holds no netlist file, so for a request netlist the list starts at
-    the netlist's own directory.
-    """
-
-    def __init__(self) -> None:
-        self.dirs: list[str] = []
-
-    def visit(self, path: str) -> None:
-        """The file ``path`` is being read: its directory joins the list."""
-        directory = os.path.dirname(os.path.abspath(path))
-        if directory not in self.dirs:
-            self.dirs.append(directory)
-
-    def resolve(self, target: str, origin: str) -> str:
-        """Find the first existing target, defaulting to the carrier for diagnostics."""
-        expanded = os.path.expanduser(target)
-        if os.path.isabs(expanded):
-            return os.path.abspath(expanded)
-        own = os.path.dirname(os.path.abspath(origin))
-        candidates = [
-            os.path.abspath(os.path.join(directory, expanded))
-            for directory in (*self.dirs, own)
-        ]
-        for candidate in candidates:
-            if os.path.isfile(candidate):
-                return candidate
-        return candidates[-1]
 
 
 def _unset_include_diagnostic(
@@ -138,7 +92,7 @@ class IncludeRelocationError(ValueError):
 def _quote(path: str, quote: str) -> str:
     """``path`` in ``quote``'s own quoting; an unquoted path is quoted only
     once it needs it."""
-    if not quote and any(char.isspace() for char in path):
+    if not quote and any(char.isspace() or char == ";" for char in path):
         quote = '"'
     return f"{quote}{path}{quote}"
 
@@ -233,6 +187,8 @@ class _ClosureWalk:
             else:
                 hit, content, child_strict, section = child
                 stack.append(self._scan(hit, content, child_strict, libs, section))
+        if not library:
+            self.search.finish_include(path)
         return libs
 
     def _scan(
@@ -244,7 +200,7 @@ class _ClosureWalk:
         section: str | None,
         library: bool = False,
     ) -> Iterator[tuple[str, str, bool, str | None]]:
-        self.search.visit(path)
+        self.search.read_file(path, text)
         source = _Source(path, text.split("\n"), [])
         key = os.path.realpath(path)
         self.sources[key] = source
@@ -256,8 +212,11 @@ class _ClosureWalk:
                 if child is not None:
                     hit, content, child_strict = child
                     yield hit, content, child_strict, section
+                    self.search.finish_include(hit)
                 elif source.refs and source.refs[-1].index == index:
-                    included = os.path.realpath(source.refs[-1].hit)
+                    hit = source.refs[-1].hit
+                    self.search.finish_include(hit)
+                    included = os.path.realpath(hit)
                     libs.extend(
                         replace(entry, section=section)
                         for entry in self.inline_libraries.get(included, ())
@@ -321,7 +280,7 @@ class _ClosureWalk:
     def write_dependencies(self, dest_dir: str, top_name: str) -> dict[str, str]:
         """Write the dependencies whose meaning changes on relocation."""
         top_key = os.path.realpath(self.netlist_path)
-        copied = _files_to_copy(self.sources, self.search.dirs) - {top_key}
+        copied = _files_to_copy(self.sources, self.search.relocation_dirs()) - {top_key}
         stem = os.path.splitext(top_name)[0]
         destinations = {top_key: os.path.join(dest_dir, top_name)}
         for number, key in enumerate((k for k in self.sources if k in copied), 1):
@@ -344,6 +303,13 @@ class _ClosureWalk:
         target = self._expand_target(source, target)
         if not target or "$" in target:
             return None
+        with self.search.card(
+            source.path,
+            card_index + 1,
+            include=_NETLIST_INCLUDE_RE.match(source.lines[card_index]) is not None,
+            error=IncludeRelocationError,
+        ):
+            hit = self.search.resolve(target, source.path)
         return _Reference(
             index,
             card_index,
@@ -351,7 +317,7 @@ class _ClosureWalk:
             span,
             quote,
             target,
-            self.search.resolve(target, source.path),
+            hit,
         )
 
     def _expand_target(self, source: _Source, target: str) -> str:
@@ -375,6 +341,9 @@ class _ClosureWalk:
                     "directory ngspice searches (" + ", ".join(self.search.dirs) + ")"
                 )
             return None
+        self.search.visit_include(
+            ref.hit, source.path, index + 1, IncludeRelocationError
+        )
         source.refs.append(ref)
         if os.path.realpath(ref.hit) in self.sources or (
             self.skip and self.skip(ref.hit)
@@ -389,14 +358,14 @@ class _ClosureWalk:
         return ref.hit, text, strict
 
 
-def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
+def _moves(source: _Source, ref: _Reference, dirs: list[str] | None) -> bool:
     """Whether ``ref`` could name another file once the netlist has moved: only
     a target found beside its carrier, and in no other searched directory,
     resolves the same from any deck."""
     if not ref.relative:
         return False
     own = os.path.abspath(os.path.join(os.path.dirname(source.path), ref.target))
-    if ref.hit != own:
+    if dirs is None or ref.hit != own:
         return True
     others = (os.path.join(directory, ref.target) for directory in dirs)
     return any(
@@ -404,7 +373,7 @@ def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
     )
 
 
-def _files_to_copy(sources: dict[str, _Source], dirs: list[str]) -> set[str]:
+def _files_to_copy(sources: dict[str, _Source], dirs: list[str] | None) -> set[str]:
     """Keys of the files that cannot be read where they lie: one with a
     reference that :func:`_moves`, or one that includes such a file."""
     copied = {
