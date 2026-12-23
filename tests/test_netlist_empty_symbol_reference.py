@@ -29,7 +29,6 @@ from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_diagnostics import (
     _empty_symbol_references,
-    _record_end,
     check_no_empty_symbol_reference,
 )
 from test_netlist import (  # noqa: F401  (argv_log is a fixture)
@@ -186,7 +185,7 @@ def test_empty_reference_in_a_subcircuit_schematic_is_reported(
     schematic = _schematic(tmp_path, _HEADER + "C {child.sym} 0 0 0 0 {name=x1}\n")
     child = _schematic(
         tmp_path,
-        _HEADER + "C {devices/iopin.sym} 0 0 0 0 {name=p1 lab=A}\n" + _M1 + "\n",
+        _HEADER + "# bias devices {\n" + _M1 + "\n",
         "child.sch",
     )
     monkeypatch.setenv(
@@ -235,6 +234,7 @@ def test_split_export_reads_the_schematics_its_sibling_decks_name(
     [
         pytest.param(_HEADER + _M1 + "\n", [(7, _M1)], id="the-issue-fixture"),
         pytest.param(_HEADER + _M1, [(7, _M1)], id="no-final-newline"),
+        pytest.param("C {}", [(1, "C {}")], id="only-empty-reference-at-eof"),
         pytest.param(_CONTROL, [], id="valid-instance-then-spaces"),
         pytest.param(_CONTROL + _M1 + "\n", [(8, _M1)], id="beside-a-valid-instance"),
         pytest.param(
@@ -287,11 +287,52 @@ def test_which_records_have_an_empty_symbol_reference(text, expected):
     assert _empty_symbol_references(text) == expected
 
 
-def test_a_string_with_no_closing_brace_runs_to_the_end_of_the_file():
-    text = "v {x}\nK {type=x\nN 0 0 1 1\n"
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "# bias devices {",
+        "F {",
+        "N 0 0 10 0 {} {",
+        "K {} {",
+        _CODE + " {",
+        "T {label} 0 0 0 0 1 1 {} {",
+    ],
+)
+def test_stray_open_brace_does_not_hide_the_next_instance(prefix):
+    assert _empty_symbol_references(prefix + "\n" + _M1) == [(2, _M1)]
 
-    assert _record_end(text, 0) == len("v {x}\n")
-    assert _record_end(text, len("v {x}\n")) == len(text)
+
+def test_escaped_close_brace_keeps_instance_like_text_inside_the_label():
+    text = "T {note \\}\nC {}\nend} 0 0 0 0 1 1 {}\n" + _M1
+    assert _empty_symbol_references(text) == [(4, _M1)]
+
+
+def test_unterminated_string_consumes_the_rest_of_the_file():
+    assert _empty_symbol_references("v {x}\nK {type=x\nC {}\n") == []
+
+
+def test_instances_in_an_embedded_symbol_are_not_sheet_instances():
+    embedded = "C {child.sym} 0 0 0 0 {embed=true}\n[\nK {}\nC {}\n]\n"
+    assert _empty_symbol_references(embedded * 2 + _M1) == [(11, _M1)]
+
+
+@pytest.mark.parametrize(
+    ("reference", "dropped"),
+    [
+        (b"{\r}", True),
+        (b"{\x00}", True),
+        (b"{\r\n}", False),
+        (b"{\n}", False),
+    ],
+)
+def test_reference_as_read_from_disk(tmp_path, reference, dropped):
+    schematic = tmp_path / "block.sch"
+    schematic.write_bytes(b"C " + reference + b" 0 0 0 0 {name=M1}\r\n")
+    if dropped:
+        with pytest.raises(NetlistError, match="empty symbol reference"):
+            check_no_empty_symbol_reference(str(schematic), str(tmp_path), [])
+    else:
+        check_no_empty_symbol_reference(str(schematic), str(tmp_path), [])
 
 
 def test_a_long_record_is_reported_by_its_first_200_characters():
@@ -341,10 +382,11 @@ def test_the_report_lists_the_first_twenty_records_and_counts_the_rest(tmp_path)
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("prefix", ["", "# note {\n", "F {\n", "N 0 0 10 0 {} {\n"])
 def test_real_xschem_drops_the_instance_and_the_run_now_fails(
-    tmp_path, stock_library, monkeypatch
+    tmp_path, stock_library, monkeypatch, prefix
 ):
-    schematic = _schematic(tmp_path, _HEADER + _M1 + "\n")
+    schematic = _schematic(tmp_path, _HEADER + prefix + _M1 + "\n")
     output = tmp_path / "block.spice"
     with monkeypatch.context() as before:
         _without_the_gate(before)
@@ -366,7 +408,7 @@ def test_real_xschem_drops_the_instance_and_the_run_now_fails(
     with pytest.raises(NetlistError) as excinfo:
         run_netlist(schematic, str(fresh), block=True)
     assert excinfo.value.details["empty_symbol_references"] == [
-        {"schematic": schematic, "line": 7, "record": _M1}
+        {"schematic": schematic, "line": 7 + prefix.count("\n"), "record": _M1}
     ]
     assert not fresh.exists()
 
@@ -380,3 +422,68 @@ def test_real_xschem_control_with_trailing_spaces_generates(tmp_path, stock_libr
     assert report["status"] == "generated"
     assert "SKIPPING |  |" in report["diagnostics"]["stderr"]
     assert ".param gain=7" in output.read_text(encoding="utf-8").splitlines()
+
+
+_GENERATED_CHILD = (
+    _HEADER
+    + "C {devices/iopin.sym} 0 0 0 0 {name=p1 lab=A}\n"
+    + "C {devices/res.sym} 0 90 0 0 {name=R1 value=1k}\n"
+)
+_GENERATOR = (
+    '#!/usr/bin/env python3\nCELL = "devices/res.sym"\nattrs = {}\n'
+    + f"print({_GENERATED_CHILD!r})\n"
+)
+
+
+@pytest.mark.parametrize(
+    "program",
+    [_GENERATOR, "COLUMNS=1\noptions='{}'\ncat child.sch\n"],
+    ids=["python-shebang", "shell-without-shebang"],
+)
+def test_generator_source_named_in_deck_is_skipped(tmp_path, program):
+    schematic = _schematic(tmp_path, _HEADER)
+    generator = _schematic(tmp_path, program, "gen.sch")
+    Path(generator).chmod(0o755)
+    (tmp_path / "block.spice").write_text(f"** sch_path: {generator}\n")
+    check_no_empty_symbol_reference(schematic, str(tmp_path), ["block.spice"])
+
+
+def test_executable_headerless_child_is_still_a_schematic(tmp_path):
+    schematic = _schematic(tmp_path, _HEADER)
+    child = _schematic(tmp_path, "# comment\n\n" + _M1, "child.data")
+    Path(child).chmod(0o755)
+    (tmp_path / "block.spice").write_text(f"** sch_path: {child}\n")
+    with pytest.raises(NetlistError) as excinfo:
+        check_no_empty_symbol_reference(schematic, str(tmp_path), ["block.spice"])
+    assert excinfo.value.details["empty_symbol_references"] == [
+        {"schematic": child, "line": 3, "record": _M1}
+    ]
+
+
+def test_real_xschem_keeps_the_generated_child(tmp_path, stock_library):
+    (tmp_path / "child.sch").write_text(
+        _HEADER + "C {devices/iopin.sym} 0 0 0 0 {name=p1 lab=A}\n"
+    )
+    (tmp_path / "gen.py").write_text(_GENERATOR)
+    (tmp_path / "gen.py").chmod(0o755)
+    (tmp_path / "child.sym").write_text(
+        _HEADER.replace(
+            "K {}",
+            'K {type=subcircuit format="@name @pinlist @symname" template="name=x1"}',
+        )
+        + "B 5 -2.5 -2.5 2.5 2.5 {name=A dir=inout}\n"
+    )
+    schematic = _schematic(
+        tmp_path, _HEADER + "C {child.sym} 0 0 0 0 {name=x1 schematic=gen.py(1)}\n"
+    )
+    output = tmp_path / "block.spice"
+
+    rcfile = tmp_path / "xschemrc"
+    rcfile.write_text(f"set XSCHEM_LIBRARY_PATH {{{tmp_path}}}\n")
+    report = run_netlist(schematic, str(output), rcfile=str(rcfile))
+
+    assert report["status"] == "generated"
+    deck = output.read_text()
+    assert f"** sch_path: {tmp_path}/gen.py" in deck
+    assert ".subckt gen_py_1 A" in deck
+    assert "R1 net1 net2 1k" in deck

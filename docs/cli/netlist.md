@@ -261,7 +261,13 @@ by default; there is no flag.
 
 The top schematic is read, and so is each subcircuit schematic the export
 names in a `** sch_path:` comment. A named file that cannot be read on this
-host is skipped. A reference that holds only spaces (`C { }`) is not empty:
+host is skipped. For a generated subcircuit, xschem records the path to the
+generator program. Its emitted schematic exists only during export, so an
+empty reference in that output can still produce a `generated` or `match`
+result. The check skips scripts starting with `#!`. For other executable
+subcircuit files, it checks for a schematic data record at the start of the file.
+
+A reference that holds only spaces (`C { }`) is not empty:
 xschem looks for a symbol of that name, so the instance is an
 [unresolved symbol](#an-unresolved-symbol-is-a-failure-not-a-netlist) and
 this check does not report it.
