@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from . import sim_analysis_overrides as _sao
 from . import sim_batch_observer, sim_mismatch_scale
 from ._provenance import sha256_file, sha256_file_required
+from .sim_batch_reuse import recorded_libraries, recorded_payload
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
@@ -49,7 +50,7 @@ def restore_checkpoint(
     differs, the checkpoint reports the corners set aside through
     ``discarded_corners`` and ``recorded_engine_identity``.
     """
-    completed, loaded_engine_version, recorded = _load_checkpoint(
+    completed, loaded_engine_version, recorded, libraries = _load_checkpoint(
         checkpoint_path, fingerprint
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
@@ -65,6 +66,7 @@ def restore_checkpoint(
         checkpoint.recorded_engine_identity = recorded
         completed, loaded_engine_version = {}, None
     checkpoint.completed = dict(completed)
+    checkpoint.worker_models_lib = libraries
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
 
@@ -362,27 +364,33 @@ def resume_fingerprint(
 
 def _load_checkpoint(
     path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None, Any]:
+) -> tuple[dict[str, dict[str, Any]], str | None, Any, dict[str, str]]:
     """Read a checkpoint file, returning ``({corner_id: corner_report},
-    engine_version, engine_identity)`` -- all empty/``None`` when the file is
-    missing, unreadable, not valid JSON, or its own fingerprint does not
-    match ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises:
-    a corrupt or stale checkpoint degrades to "nothing completed yet", the
-    same outcome as no checkpoint at all, rather than aborting the sweep.
+    engine_version, engine_identity, {corner_id: models_lib_sha256})`` -- all
+    empty/``None`` when the file is missing, unreadable, not valid JSON, or
+    its own fingerprint does not match ``fingerprint`` (see
+    :func:`_checkpoint_fingerprint`). Never raises: a corrupt or stale
+    checkpoint degrades to "nothing completed yet", the same outcome as no
+    checkpoint at all, rather than aborting the sweep.
     """
     if not os.path.isfile(path):
-        return {}, None, None
+        return {}, None, None, {}
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
-        return {}, None, None
+        return {}, None, None, {}
     if not isinstance(data, dict) or data.get("fingerprint") != fingerprint:
-        return {}, None, None
+        return {}, None, None, {}
     completed = data.get("completed")
     if not isinstance(completed, dict):
-        return {}, None, None
-    return completed, data.get("engine_version"), data.get("engine_identity")
+        return {}, None, None, {}
+    return (
+        completed,
+        data.get("engine_version"),
+        data.get("engine_identity"),
+        recorded_libraries(data),
+    )
 
 
 class _Checkpoint:
@@ -427,6 +435,9 @@ class _Checkpoint:
         self.engine_identity: dict[str, Any] | None = None
         self.discarded_corners = 0
         self.recorded_engine_identity: Any = None
+        #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
+        #: the corners it produced (issue #10653).
+        self.worker_models_lib: dict[str, str] = {}
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -438,20 +449,28 @@ class _Checkpoint:
             self._flush_locked()
 
     def record_many(
-        self, items: Iterable[tuple[str, dict[str, Any]]], engine_version: str | None
+        self,
+        items: Iterable[tuple[str, dict[str, Any]]],
+        engine_version: str | None,
+        worker_models_lib: dict[str, str] | None = None,
     ) -> None:
         """Record ``(corner_id, report)`` pairs as :meth:`record` would, under
         one lock acquisition and one flush (issue #9507). The file ends up
         exactly where the same pairs recorded one at a time would leave it.
         An empty ``items`` records nothing: no flush, no file, and
         ``engine_version`` untouched -- a set with nothing to record must not
-        create a checkpoint that did not exist."""
+        create a checkpoint that did not exist.
+
+        ``worker_models_lib`` (issue #10653) is the ``{corner_id: sha256}``
+        the batch jobs reported; only entries whose corner is recorded reach
+        the file."""
         with self._lock:
             items = list(items)
             if not items:
                 return
             for corner_id, report in items:
                 self.completed[corner_id] = report
+            self.worker_models_lib.update(worker_models_lib or {})
             if engine_version is not None:
                 self.engine_version = engine_version
             self._flush_locked()
@@ -464,6 +483,7 @@ class _Checkpoint:
         but there is no reason to keep it around either)."""
         with self._lock:
             self.completed = {}
+            self.worker_models_lib = {}
             try:
                 os.remove(self._path)
             except OSError:
@@ -479,6 +499,7 @@ class _Checkpoint:
         }
         if self.engine_identity is not None:
             payload["engine_identity"] = self.engine_identity
+        payload.update(recorded_payload(self.worker_models_lib, self.completed))
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, self._path)

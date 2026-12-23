@@ -178,6 +178,7 @@ class AsyncLegs:
             raise PexError(
                 f"{flag}: cannot read pex submit manifest '{path}': {exc!r}",
                 code=MANIFEST_INVALID_CODE,
+                carried=(path,) if path else (),
             ) from exc
         return manifest
 

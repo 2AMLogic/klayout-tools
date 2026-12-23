@@ -1,0 +1,1 @@
+- A closed stdout reader now preserves the exit code for a report in JSON or text: `klt drc --check report.json | head -1` exits with the verdict (`0` or `3`) rather than `120` from a failed shutdown flush, or `1` with a `BrokenPipeError` traceback when stdout is unbuffered (#10424).

@@ -25,13 +25,15 @@ in a recorded path drives the terminal and a newline forges an output line.
 from ``ENVELOPE`` (issue #10302) -- a committed file, so one a contributor's
 PR can shape -- and written raw, an ESC in a carried ``error`` drives the
 terminal and a CR in a carried output tail forges an output row. So each
-control character in such a value is shown as the escape ``repr`` gives it,
-before ``print`` and whatever the stream's handler is; the renderers are
+control character in such a value, and each invisible format character or
+separator beside them (issue #10444), is shown as the escape ``repr`` gives
+it, before ``print`` and whatever the stream's handler is; the renderers are
 :func:`klayout_tools.cli.output.render_check_text`,
 :func:`klayout_tools.cli.output.render_rerun_drift`, ``klt sim --check``'s
 own ``error`` / ``diagnosis`` / ``note`` lines, the lines
 ``klt signoff --attest --check`` adds after the drift render, and
-``klt signoff --attest``'s generate-mode text report.
+``klt signoff --attest``'s generate-mode text report, whose ``description:``
+line shows a disclosure from a committed inventory (issue #10332).
 """
 
 from __future__ import annotations
@@ -44,10 +46,32 @@ from typing import cast
 #: The one handler this module fits a value for; see the module docstring.
 _FITTED_HANDLER = "surrogateescape"
 
-#: Every Unicode ``Cc`` character -- C0, DEL, then C1 -- as the escape ``repr``
-#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issues #10263, #10302).
+#: The characters outside ``Cc`` that a terminal shows as nothing (issue
+#: #10444): the soft hyphen; the bidi marks, embeddings, overrides and
+#: isolates; the zero-width space, word joiner and ``FEFF``; and the line and
+#: paragraph separators. :func:`escaped` says which, and why it leaves the
+#: two joiners out.
+_INVISIBLE_CODES: tuple[int, ...] = (
+    0x00AD,
+    0x061C,
+    0x200B,
+    0x200E,
+    0x200F,
+    0x2028,
+    0x2029,
+    *range(0x202A, 0x202F),
+    0x2060,
+    *range(0x2066, 0x206A),
+    0xFEFF,
+)
+
+#: Every Unicode ``Cc`` character -- C0, DEL, then C1 -- and every character
+#: in ``_INVISIBLE_CODES``, each as the escape ``repr`` gives it: ``\t``,
+#: ``\n``, ``\x1b``, ``\x7f``, ``\x9b``, ``\u202e``, ``\u200b``, ``\u2028``
+#: (issues #10263, #10302, #10444).
 _CONTROL_ESCAPES: dict[int, str] = {
-    code: repr(chr(code))[1:-1] for code in (*range(0x20), 0x7F, *range(0x80, 0xA0))
+    code: repr(chr(code))[1:-1]
+    for code in (*range(0x20), 0x7F, *range(0x80, 0xA0), *_INVISIBLE_CODES)
 }
 
 
@@ -96,18 +120,36 @@ def encodable_on_stdout(text: str) -> str:
 
 
 def escaped(value: object) -> str:
-    """``value`` as ``str`` shows it, each control character as a visible
-    escape (issues #10263, #10302).
+    """``value`` as ``str`` shows it, each control character and each invisible
+    character as a visible escape (issues #10263, #10302, #10444).
 
-    Exactly the C0, DEL and C1 characters (Unicode ``Cc``) are replaced, by
-    the escape ``repr`` gives them: a recorded path holding an ANSI sequence
-    shows ``a\\x1b[0m.gds``, one holding a newline shows ``x\\n.gds`` on the
-    line it was printed on, a carried output tail's CR shows ``\\r`` on the
-    row it was printed on. Every other character is left as it is, printable
-    non-ASCII included, so ``café.gds`` stays ``café.gds``. The escapes are
-    ASCII, so they pass a strict legacy stdout and any handler unchanged, and
-    they compose with :func:`encodable_on_stdout`, which is about what the
-    stream can encode rather than what a terminal should be given.
+    Exactly these are replaced, by the escape ``repr`` gives them:
+
+    - the C0, DEL and C1 characters (Unicode ``Cc``): a recorded path holding
+      an ANSI sequence shows ``a\\x1b[0m.gds``, one holding a newline shows
+      ``x\\n.gds`` on the line it was printed on, a carried output tail's CR
+      shows ``\\r`` on the row it was printed on;
+    - the bidi controls, which reorder the text after them: the embeddings,
+      overrides and pops U+202A to U+202E, the isolates U+2066 to U+2069, and
+      the marks U+200E, U+200F and U+061C. An attestation ``description:``
+      line holding a U+202E showed the rest of the disclosure reversed, and
+      now shows ``\\u202e``;
+    - the zero-width space U+200B, the word joiner U+2060 and U+FEFF, which
+      made two different values look alike, and the soft hyphen U+00AD, each
+      invisible on a terminal: ``\\u200b``;
+    - the line and paragraph separators U+2028 and U+2029, which split the
+      line for a reader using ``str.splitlines``: ``\\u2028``.
+
+    Everything else is left as it is. The zero-width joiner U+200D and the
+    zero-width non-joiner U+200C are left as they are everywhere: emoji
+    sequences and Persian and Indic text are built on them, and nothing tells
+    one inside such a sequence from a stray one, so an emoji sequence keeps
+    its joiner and ``café.gds`` stays ``café.gds``. This is a list of
+    characters, not a category: the ``Cf`` tag characters of a flag emoji
+    sequence pass. The escapes are ASCII, so they pass a strict legacy stdout
+    and any handler unchanged, and they compose with
+    :func:`encodable_on_stdout`, which is about what the stream can encode
+    rather than what a terminal should be given.
 
     A renderer fits each recorded value or carried row on its own, as here, never the
     line it prints: the line breaks ``klt`` itself writes stay line breaks.

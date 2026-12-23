@@ -204,7 +204,7 @@
 use num_complex::Complex64;
 
 use crate::contract::{ConductorRequest, FullWavePoint, PortRequest, SParameters};
-use crate::geometry::{self, FullWaveBarLayout};
+use crate::geometry::{self, FullWaveBarLayout, FullWaveConductorGeom};
 
 /// Vacuum permeability, H/m -- see `peec.rs`'s identical constant for the
 /// pre-/post-2019-SI note.
@@ -324,12 +324,12 @@ fn build_mesh(
 
     let mut meshes: Vec<ConductorMesh> = Vec::with_capacity(layout.conductors.len());
     let mut total_segments: usize = 0;
-    for (c, winding) in layout.conductors.iter().zip(&layout.windings) {
+    for geom in &layout.conductors {
         let mut cells = Vec::new();
-        match winding {
+        match geom {
             // A series winding: every electrical leg is its own straight run,
             // centreline vertex to centreline vertex, in traversal order.
-            Some(path) => {
+            FullWaveConductorGeom::Winding(path) => {
                 for leg in &path.segments {
                     mesh_run(
                         leg.segment_index,
@@ -341,11 +341,11 @@ fn build_mesh(
                     )?;
                 }
             }
-            None => mesh_run(
+            FullWaveConductorGeom::Wire(wire) => mesh_run(
                 0,
-                c.start_um,
-                c.end_um,
-                c.area_um2,
+                wire.start_um,
+                wire.end_um,
+                wire.area_um2,
                 segment_size_um,
                 &mut cells,
             )?,
@@ -681,7 +681,7 @@ pub fn solve_full_wave_sweep(
         // A port position is an offset along one straight axial span, and the
         // de-embedding cascades uniform-line ABCD sections; neither has a
         // validated meaning on a bent path (issue #2730).
-        if layout.windings.iter().any(Option::is_some) {
+        if layout.conductors.iter().any(|c| c.winding().is_some()) {
             return Err(
                 "ports/S-parameter extraction and de-embedding are not supported for a series \
                  winding conductor -- a port position is an offset along one straight axial \
@@ -1082,7 +1082,7 @@ mod tests {
         let layout = geometry::classify_full_wave_bars(&conductors).unwrap();
 
         assert_eq!(layout.conductors.len(), 1);
-        let geom = layout.conductors[0];
+        let geom = *layout.conductors[0].wire().unwrap();
         assert!(
             (geom.area_um2 - 12.0).abs() < 1e-9,
             "expected combined area 4 + 8 = 12um^2, got {}",
@@ -1224,7 +1224,7 @@ mod tests {
     #[test]
     fn winding_is_classified_as_a_path_not_a_straight_wire() {
         let layout = geometry::classify_full_wave_bars(&[u_winding()]).unwrap();
-        assert_eq!(layout.windings[0].as_ref().unwrap().segments.len(), 3);
+        assert_eq!(layout.conductors[0].winding().unwrap().segments.len(), 3);
         assert!(layout.shared_axial_span.is_none());
         let meshes = build_mesh(&layout, 10.0).unwrap();
         // 100 + 120 + 100 um of centreline at 10 um cells.
