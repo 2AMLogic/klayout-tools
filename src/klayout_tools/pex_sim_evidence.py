@@ -189,7 +189,10 @@ def unfinished_legs(
 ) -> list[dict[str, Any]]:
     """``unfinished[]`` entries (schematic leg first, device-only last, issue
     #10787) for one testbench."""
-    legs = (("schematic", schematic_report), ("extracted", extracted_report))
+    legs: tuple[tuple[str, Mapping[str, Any] | None], ...] = (
+        ("schematic", schematic_report),
+        ("extracted", extracted_report),
+    )
     if device_only_report is not None:
         legs += ((DEVICE_ONLY_SIDE, device_only_report),)
     entries = (unfinished_leg(testbench, side, report) for side, report in legs)

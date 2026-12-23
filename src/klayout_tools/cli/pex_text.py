@@ -9,6 +9,8 @@ ratchet, issue #5464).
 from __future__ import annotations
 
 import shlex
+from collections.abc import Mapping
+from typing import Any
 
 from .. import pex_sim_evidence
 from ..env_provenance import render_path_field
@@ -49,7 +51,9 @@ def _stage_and_code(code: str | None, text: str) -> str:
     return f"stage {_error_stage(code, text)}" + (f", {code}" if code else "")
 
 
-def _first_device_only_diagnostic(report: dict) -> tuple[str, str, dict] | None:
+def _first_device_only_diagnostic(
+    report: dict,
+) -> tuple[str, str, Mapping[str, Any]] | None:
     """``(testbench, corner_id, diagnostic)`` for the first device-only corner
     that produced no value and carries a diagnostic (issue #10787), else
     ``None``. The diagnostic is chosen as an errored row's own is."""

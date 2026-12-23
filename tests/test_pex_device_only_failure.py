@@ -58,9 +58,10 @@ _FAILED = {
 
 
 def _cli(resistor_layout, *flags: str, fmt: str = "json") -> int:
-    """``klt pex <layout> --deck sky130 --format <fmt> <flags>``."""
-    argv = ["pex", str(resistor_layout), "--deck", "sky130", "--format", fmt]
-    return main([*argv, *flags])
+    """``klt pex <layout> <flags> --deck sky130 --format <fmt>``. ``flags``
+    come first: older argparse rejects a testbench that follows an option."""
+    argv = ["pex", str(resistor_layout), *flags]
+    return main([*argv, "--deck", "sky130", "--format", fmt])
 
 
 def _leg_sim(monkeypatch, *, device_only):
