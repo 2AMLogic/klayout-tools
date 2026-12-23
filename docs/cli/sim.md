@@ -2772,6 +2772,31 @@ twice should the fleet's `reconcile` later re-launch the old one; the exposure
 is bounded by the grace the first run already waited. A `batch_poll_timeout`
 job is never resubmitted -- it may still be running on the fleet.
 
+<a id="resume-worker-read-include"></a>
+**`--resume` never starts a second job beside a deck with a worker-read
+`.include`** ([#10652](https://github.com/2AMLogic/klayout-tools/issues/10652)).
+When the worker reads an include from its own PDK (a path under
+`models.pdk_root`, or a `$PDK_ROOT/...` target), this host cannot verify the
+file, so the receipt's `netlist_closure` matches no later run and `--resume`
+cannot re-attach. If everything else in the receipt matches, `--resume` reads
+the recorded job's `status.json` once:
+
+- **Finished** (`done`, `failed`, `timeout` or `cancelled`): a new job is
+  submitted, as for any other mismatch.
+- **Anything else**, such as `running`, `interrupted` or a status that cannot
+  be read: nothing is submitted. The command ends with `error.code:
+  "resume_fingerprint_mismatch"` (exit `1`), or with that error in the member's
+  entry under `--batch-set`. The receipt is kept, so repeating the command
+  gives the same answer while the job is unfinished.
+
+The message names the job. `klt sim <request> --job-status <job_id> --format
+json` shows when it finishes and gives its `job_uri`; then `aws s3 cp --recursive
+<job_uri>/outputs/ <dir>` copies its report and logs. `--attach` with the same
+`-o` is refused for such a deck
+([why](#environmentnetlist_closure_scope-issue-8400)). To submit a new job
+without waiting, drop `--resume`. The passes of `--retry-interrupted` continue
+the job their own command submitted, so they still collect or replace it.
+
 **Terminating the client does not cancel the job.** The fleet has no cancel
 primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
 the job id, bucket and region and stating that the job is left running, then
@@ -15883,7 +15908,9 @@ pin the closure:
   `host_resolved` / `unresolved` entry, since those are keyed to never match
   a later run -- restoring files cannot change that. `--resume` applies the
   same rule to implicit reuse: a changed closure submits afresh and grades the
-  edited deck instead of re-attaching. Attach captures the source and staged
+  edited deck instead of re-attaching. A closure that differs only in its
+  unverifiable entries is [refused while the recorded job is
+  unfinished](#resume-worker-read-include). Attach captures the source and staged
   inputs before polling. Resume takes receipt evidence from the receipt that
   selected the job.
 - **The runner's report decides when the receipt cannot.** No receipt (an
