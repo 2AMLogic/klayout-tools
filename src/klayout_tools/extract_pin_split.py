@@ -252,6 +252,12 @@ def _usable_sites(
     return once
 
 
+def _is_point(port: PortInput) -> bool:
+    """Whether the label got a 2 x 2 dbu point instead of a cross section,
+    because its metal is exactly as wide as it is tall there (a square pad)."""
+    return all(max(box.width(), box.height()) <= 2 for _role, box in port.patches)
+
+
 def _place_pins(
     ports: list[PortInput],
     roles: list[RoleInput],
@@ -260,7 +266,11 @@ def _place_pins(
     tied: bool,
 ) -> tuple[SplitPin, ...]:
     """Add one graph port per label position. Labels that attach at the same
-    cross section share a port, and so a pin."""
+    cross section share a port, and so a pin.
+
+    A label that attaches at a point keeps the whole net joined, ``tied`` or
+    not: the mesh around it is far coarser than the point, so the solved
+    resistance can read tens of times too high."""
     labels_at: dict[str, list[str]] = {}
     port_at: dict[Any, str] = {}
     for site in sites:
@@ -271,6 +281,8 @@ def _place_pins(
                 continue
             raise _StaysJoined("unplaced_label")
         port = ports[-1]
+        if _is_point(port):
+            raise _StaysJoined("equal_span_label")
         holder = port_at.setdefault(port.patches, port.name)
         if holder != port.name:
             ports.pop()

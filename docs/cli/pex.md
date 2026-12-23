@@ -529,6 +529,7 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   | `repeated_label` | A name is drawn at more than one position, or two names differ only in letter case. |
   | `coincident_labels` | All the labels are at one position. |
   | `unplaced_label` | A name in the joined pin is not drawn on the net (a DEF, LVS or substrate name), or a label has no single cross section on a solved conductor. |
+  | `equal_span_label` | The metal is exactly as wide as it is tall at a label, as in a square pad. The label then attaches at a point, where the solved resistance can read tens of times too high. With `--tie-declared-pins`, the whole net keeps its ties. |
   | `name_unavailable` | Another net already carries the name, or the name contains `.`. |
   | `subcircuit_pins` | The net also connects to an abstracted cell. |
 
