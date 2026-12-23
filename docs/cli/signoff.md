@@ -2899,6 +2899,65 @@ below describes).
 > regenerate it with the checking version and update the citing manifest's
 > `content_hash` to the regenerated envelope's `provenance.input.content_hash`.
 
+#### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
+
+**A `sources` entry is bound by its whole file, and has no `attest` mode.**
+Every byte of a listed source is hashed into the input set, so an edit that
+touches no value the flow consumes still drifts the evidence. A comment-only
+edit to a helper script listed in `sources` leaves `--attest --check` at
+`status: "drifted"` (exit `3`) with three `drift[]` entries for that one
+file -- its own `present` check, `provenance.input.paths` and the combined
+`provenance.input.content_hash` -- while `fresh_status` is still `pass`;
+`--manifest` grades the row `unmet` / `stale_evidence` without `--check`
+ever running. The `presence` and `yaml` modes described under item 10 below
+do not reach this far: both are refused on an item-1 source (exit `1`,
+naming the entry). No mode binds one named assignment of a script, and that
+is deliberate. The `yaml` mode is sound because YAML has a parse whose
+selected subtree *is* the value; a shell file has none. A later
+reassignment, an override from the environment or a sourced file can change
+the value a caller reads while the selected assignment is untouched, so such
+a mode could report `match` on a changed input.
+
+**Put the consumed value in a committed file of its own, and bind that.**
+Run the reader once, commit its output as a value file, and list the value
+file as a `derived` entry -- bound by its bytes, like a source -- whose
+`check` re-runs the reader and compares. Leave the helper out of `sources`:
+
+```json
+{
+  "schema_version": 1,
+  "kind": "t1-attestation-inventory",
+  "t1_item": 1,
+  "sources": ["design/ota.sch"],
+  "derived": [
+    {"path": "deps/upstream.rev", "generator": "tools/dep_rev.sh",
+     "check": {"argv": ["sh", "-c", "sh tools/dep_rev.sh | cmp - deps/upstream.rev"],
+               "timeout_s": 30}}
+  ]
+}
+```
+
+A comment-only edit to the helper is then not drift: it is not a member, no
+hash moves, and the freshness command still passes, so `--check` reports
+`match` (exit `0`). Change the value the helper prints and the same `check`
+fails -- `--check` exits `3` with `[FAIL] freshness deps/upstream.rev` --
+until the value file is regenerated and re-attested. The helper needs no
+restructuring: it is taken as it stands, and several inventories can share
+it.
+
+**What that leaves unbound is the helper's own bytes.** `generator` is a
+label recorded beside the check, not a bound member: `provenance.input.paths`
+holds the `sources`, the `derived` files and the inventory, nothing else.
+Only the `check` exercises the helper, and only `--attest` and
+`--attest --check` run it. `--manifest` re-hashes the recorded files and
+runs no command, so grading never reads the helper.
+
+**Keep the helper in `sources` when the helper itself is a design source** --
+a generator, a netlister wrapper, a file whose logic is part of the evidence.
+Its bytes are then the attested property, and any edit to them, a comment or
+not, needs a re-attest. That is the intended signal, not drift to arrange
+away.
+
 #### Item 10: what belongs in a hygiene inventory, and who re-attests (issue #4839)
 
 Every `hygiene` path is hashed as raw bytes (`sha256-raw-bytes`) and bound
