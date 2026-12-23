@@ -103,6 +103,7 @@ from .erc_disclosure import (
 )
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
 from .erc_provenance import build_erc_provenance
+from .erc_short_location import _cross_name_short_findings, metal_short_locator
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -345,6 +346,15 @@ from .evidence_canonicalize import rerun_result_for
 #: checked well of a tie whose verdict rests on ``tap_is_dedicated`` alone,
 #: the evidence that its own tap sites carry more than one tap class. No
 #: finding, no skip, no effect on ``erc_status``. No bump.
+#: Issue #10716 gives a metal ``erc.supply_short`` its location (see
+#: :mod:`klayout_tools.erc_short_location`): the finding's ``bbox`` /
+#: ``layer`` go from ``null`` to the merged island's extent and dominant
+#: role, and it gains ``labels`` / ``label_count`` / ``path`` /
+#: ``path_shape_count`` / ``path_bbox``. Additive on the field set, and
+#: reachable only for a report that already carried the short -- every
+#: layout with no metal short is byte-identical, and nothing feeds a
+#: verdict. A committed report with a metal short therefore reads
+#: ``drifted`` under ``--check --rerun`` (its ``bbox`` changed). No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -1292,48 +1302,6 @@ def _expected_short_findings(
     return findings
 
 
-def _cross_name_short_findings(
-    cluster_to_names: dict[int, list[str]],
-    kind_by_name: dict[str, str],
-    group_by_name: dict[str, int],
-) -> list[dict[str, Any]]:
-    """``erc.supply_short`` / ``erc.multiply_driven_net`` findings: two
-    *different* declared net names whose matched nets share a
-    ``cluster_id`` are electrically the very same net regardless of their
-    separate labels. Reported per unordered pair (deterministic, sorted):
-    ``erc.supply_short`` when both are declared ``"kind": "supply"``, else
-    the more general ``erc.multiply_driven_net``.
-
-    A pair the spec declared as one net (``nets[].same_net_as``, issue
-    #2463 -- ``group_by_name``) is skipped: the short *is* the design, and
-    its **absence** is what gets reported instead, by
-    :func:`_expected_short_findings`. Every undeclared pair reports exactly
-    as it did before that key existed."""
-    findings: list[dict[str, Any]] = []
-    for names in cluster_to_names.values():
-        distinct = sorted(set(names))
-        for i in range(len(distinct)):
-            for j in range(i + 1, len(distinct)):
-                a, b = distinct[i], distinct[j]
-                if group_by_name[a] == group_by_name[b]:
-                    continue
-                both_supply = (
-                    kind_by_name[a] == "supply" and kind_by_name[b] == "supply"
-                )
-                rule = "erc.supply_short" if both_supply else "erc.multiply_driven_net"
-                finding = _finding(
-                    rule,
-                    f"declared nets {a!r} and {b!r} are electrically "
-                    "the same net (shorted together)",
-                    net=a,
-                    other_net=b,
-                )
-                if both_supply:
-                    finding["via"] = "metal"  # substrate-path findings: erc_substrate
-                findings.append(finding)
-    return findings
-
-
 def _expected_conductor_region(
     kdb: Any, boxes: list[tuple[float, float, float, float]], dbu: float, field: str
 ) -> Any:
@@ -1392,6 +1360,7 @@ def _net_connectivity_findings(
     circuit: Any,
     layer_index: dict[str, int],
     nets_decl: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Grade the declared nets against the full-layout label matches.
 
@@ -1405,6 +1374,9 @@ def _net_connectivity_findings(
     Footprint checks measure drawn conductor and reachability from this
     particular name. Return the findings, the per-net measurements and
     the exclusions used to grade the whole-role checks.
+
+    ``vias`` is the spec's ``vias[]``: a metal short's conductor path
+    crosses layers only through them (issue #10716).
     """
     if not nets_decl:
         return [], [], []
@@ -1510,11 +1482,14 @@ def _net_connectivity_findings(
             cluster_to_names.setdefault(net.cluster_id, []).append(decl["name"])
 
     pairs = _declared_same_net_pairs(nets_decl)
+    # (issue #10716) A metal short says where it is: the island, its
+    # labels, and a conductor path between the closest pair of them.
     findings.extend(
         _cross_name_short_findings(
             cluster_to_names,
             {decl["name"]: decl["kind"] for decl in nets_decl},
             _same_net_group_ids(nets_decl, pairs),
+            locate=metal_short_locator(l2n, circuit, layer_index, vias),
         )
     )
     findings.extend(_expected_short_findings(pairs, clusters_by_name))
@@ -2480,7 +2455,7 @@ def run_erc(
     # `nets[].unlabelled_allowed_boxes` carve-out, for the same reason: it is
     # measured in the same pass.
     connectivity_findings, declared_nets, net_exclusions = _net_connectivity_findings(
-        l2n, circuit, layer_index, nets_decl
+        l2n, circuit, layer_index, nets_decl, vias
     )
     erc_findings.extend(connectivity_findings)
 
