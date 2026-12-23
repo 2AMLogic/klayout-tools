@@ -59,11 +59,11 @@ def test_resumed_deck_keeps_unit_fields_on_their_rows(tmp_path, capsys):
 def test_command_list_unit_rows(tmp_path, capsys, monkeypatch):
     unit = {"id": "u1", "status": "pass", "missing_outputs": [], **_unit_fields()}
     skipped = {
-        "id": "u2",
-        "status": "error",
+        "id": "u2\n",
+        "status": "error\x1b",
         "exit_code": None,
         "stdout": "u2/stdout.bin",
-        "missing_outputs": ["a.txt", "b.txt"],
+        "missing_outputs": ["a\r.txt", "b.txt"],
         "diagnostics": [],
     }
     report = {
@@ -87,11 +87,9 @@ def test_command_list_unit_rows(tmp_path, capsys, monkeypatch):
         "remote: batch job job-1",
         r"  u1 [pass] exit=0\t  café/\nstdout.bin",
         *_DIAGNOSTIC_ROWS,
-        "  u2 [error] exit=-  u2/stdout.bin",
-        "    missing outputs: a.txt, b.txt",
+        r"  u2\n [error\x1b] exit=-  u2/stdout.bin",
+        r"    missing outputs: a\r.txt, b.txt",
     ]
 
     assert main([*args, "--format", "json"]) == 4
-    rendered = json.loads(capsys.readouterr().out)["units"][0]
-    for key, value in _unit_fields().items():
-        assert rendered[key] == value
+    assert json.loads(capsys.readouterr().out)["units"] == [unit, skipped]
