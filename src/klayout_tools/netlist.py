@@ -88,6 +88,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from . import pdk as pdk_module
@@ -96,7 +97,6 @@ from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re
     _check_no_unresolved_symbol,
     content_gates,
     diagnostics_block,
-    symbol_search_path,
 )
 from .netlist_diff import (  # noqa: F401 -- the comparison helpers stay importable from here
     MAX_DIFF_LINES,
@@ -142,6 +142,7 @@ from .netlist_pdk import (
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -159,7 +160,6 @@ from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported f
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
-    without_library_path_report,
 )
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command).
@@ -324,11 +324,13 @@ def run_netlist(
         # Netlist_pdk (size split); snapshot pre-dates the symbol-path merge.
         xschem_env, exported_pdk_env = _pdk_xschem_env(pdk_block, resolved_symbol_path)
         xschem_env = _with_writable_home(xschem_env, work_dir)
+        report_file = Path(work_dir) / REPORT_PATH
+        child_env = dict(os.environ if xschem_env is None else xschem_env)
+        child_env[REPORT_ENV] = str(report_file)
         exit_status, stdout, stderr, duration_s = _launch_xschem(
-            argv, timeout_s, xschem_env
+            argv, timeout_s, child_env
         )
-        search_path = symbol_search_path(stdout, resolved_symbol_path)
-        stdout = without_library_path_report(stdout)
+        search_path = symbol_search_path(report_file, resolved_symbol_path)
         fresh = _fresh_files(work_dir, started_at)
         produced = _resolve_produced_netlist(
             work_dir,

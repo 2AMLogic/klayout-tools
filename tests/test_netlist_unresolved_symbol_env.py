@@ -16,7 +16,6 @@ docstring.
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,10 +23,9 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.netlist import NetlistError, run_netlist
+from klayout_tools.netlist_search_path import REPORT_ENV
 from klayout_tools.netlist_xschem import (
     FORCED_XSCHEM_TCL,
-    LIBRARY_PATH_MARK,
-    STOCK_LIBRARY_TCL,
 )
 from test_netlist import (
     _MISSING_BODY,
@@ -41,18 +39,18 @@ from test_netlist import (
 )
 from test_netlist_stock_library import stock_library  # noqa: F401 (pytest fixture)
 
-#: Prints what the forced ``--tcl`` makes xschem print -- the search path an
-#: rc file leaves (``KLT_PATH_BEFORE``), then the path with klt's additions
-#: (``KLT_PATH_AFTER``) -- plus whatever ``STUB_STDOUT`` / ``STUB_STDERR``
-#: hold, then netlists ``NETLIST_BODY`` like the normal stub.
+# Write the two already-encoded snapshots to the private report file. Both
+# output streams are reserved for the stub's own diagnostics.
 _STUB_REPORTS_PATH = (
     _STUB_PREAMBLE
-    + "printf '%s\\n' \"$KLT_PATH_MARK$KLT_PATH_BEFORE\" "
-    + '"$KLT_PATH_MARK$KLT_PATH_AFTER"\n'
-    + '[ -n "${STUB_STDOUT-}" ] && echo "$STUB_STDOUT"\n'
-    + '[ -n "${STUB_STDERR-}" ] && echo "$STUB_STDERR" >&2\n'
-    + 'printf \'%s\\n\' "$NETLIST_BODY" > "$out_dir/$stem.spice"\n'
-    + "exit 1\n"
+    + r"""
+mkdir -p "$(dirname "$KLT_XSCHEM_PATH_REPORT")"
+printf '%s' "$STUB_PATH_REPORT" > "$KLT_XSCHEM_PATH_REPORT"
+[ -n "${STUB_STDOUT-}" ] && echo "$STUB_STDOUT"
+[ -n "${STUB_STDERR-}" ] && echo "$STUB_STDERR" >&2
+printf '%s\n' "$NETLIST_BODY" > "$out_dir/$stem.spice"
+exit 1
+"""
 )
 
 _STOCK = "/opt/xschem/share/xschem/xschem_library"
@@ -67,7 +65,6 @@ def argv_log(tmp_path, monkeypatch) -> Path:
     log = tmp_path / "argv.log"
     monkeypatch.setenv("ARGV_LOG", str(log))
     monkeypatch.setenv("NETLIST_BODY", _NETLIST_BODY)
-    monkeypatch.setenv("KLT_PATH_MARK", LIBRARY_PATH_MARK)
     return log
 
 
@@ -149,8 +146,8 @@ def _run_with_report(
     ``stub_stdout`` / ``stub_stderr`` are what the stub itself prints, as
     xschem's own output would be.
     """
-    monkeypatch.setenv("KLT_PATH_BEFORE", before)
-    monkeypatch.setenv("KLT_PATH_AFTER", after)
+    encoded = f"{before.encode().hex()}\n{after.encode().hex()}\n"
+    monkeypatch.setenv("STUB_PATH_REPORT", kwargs.pop("stub_report", encoded))
     stub_stdout = kwargs.pop("stub_stdout", "")
     stub_stderr = kwargs.pop("stub_stderr", "")
     monkeypatch.setenv("STUB_STDOUT", stub_stdout)
@@ -190,10 +187,10 @@ def test_unresolved_symbol_lists_the_search_path_in_order_with_its_sources(
 
     assert (
         "Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): "
-        f"1. {_PDK_DIR} (xschem default or rc file); "
-        f"2. {syms} (klt: --symbol-path); "
-        "3. . (klt: working directory); "
-        f"4. {_STOCK} (klt: stock devices library). "
+        f"1. {_PDK_DIR!r} (xschem default or rc file); "
+        f"2. {syms!r} (klt: --symbol-path); "
+        "3. '.' (klt: working directory); "
+        f"4. {_STOCK!r} (klt: stock devices library). "
         "Fix the symbol path or library."
     ) in str(error)
     assert error.details == {
@@ -219,9 +216,9 @@ def test_search_path_lists_a_symbol_path_dir_only_when_an_rc_added_it(
     )
 
     assert (
-        f"1. {_PDK_DIR} (xschem default or rc file); "
-        "2. . (klt: working directory); "
-        f"3. {_STOCK} (klt: stock devices library). "
+        f"1. {_PDK_DIR!r} (xschem default or rc file); "
+        "2. '.' (klt: working directory); "
+        f"3. {_STOCK!r} (klt: stock devices library). "
     ) in str(error)
     assert syms not in str(error)
 
@@ -236,8 +233,8 @@ def test_search_path_does_not_call_the_rc_files_own_stock_dir_klt_addition(
     error = _reported_error(tmp_path, monkeypatch, before, before)
 
     assert (
-        f"1. {_PDK_DIR} (xschem default or rc file); "
-        f"2. {_STOCK} (xschem default or rc file). "
+        f"1. {_PDK_DIR!r} (xschem default or rc file); "
+        f"2. {_STOCK!r} (xschem default or rc file). "
     ) in str(error)
     assert "klt" not in str(error).split("Symbol search path")[1]
 
@@ -262,11 +259,11 @@ def test_stderr_lookup_failure_lists_the_search_path_too(
 
     assert "could not load 'no_such_lib/nfet_03v3.sym'" in str(error)
     assert (
-        f"1. {_PDK_DIR} (xschem default or rc file); "
-        "2. . (xschem default or rc file); "
-        f"3. {_STOCK} (xschem default or rc file); "
-        "4. . (klt: working directory); "
-        f"5. {_STOCK} (klt: stock devices library). "
+        f"1. {_PDK_DIR!r} (xschem default or rc file); "
+        "2. '.' (xschem default or rc file); "
+        f"3. {_STOCK!r} (xschem default or rc file); "
+        "4. '.' (klt: working directory); "
+        f"5. {_STOCK!r} (klt: stock devices library). "
     ) in str(error)
     assert [entry["source"] for entry in error.details["symbol_search_path"]] == [
         "xschem_default_or_rc_file",
@@ -284,7 +281,7 @@ def test_search_path_of_only_klt_entries_lists_them_alone(
     error = _reported_error(tmp_path, monkeypatch, "", _KLT_ADDED)
 
     assert (
-        f"1. . (klt: working directory); 2. {_STOCK} (klt: stock devices library). "
+        f"1. '.' (klt: working directory); 2. {_STOCK!r} (klt: stock devices library). "
     ) in str(error)
 
 
@@ -302,35 +299,38 @@ def test_search_path_report_is_empty_when_nothing_is_on_the_path(
 
 
 @pytest.mark.parametrize(
-    "lines",
-    [
-        pytest.param([], id="no-report"),
-        pytest.param([LIBRARY_PATH_MARK + _PDK_DIR], id="one-line"),
-        pytest.param(["xschem says " + LIBRARY_PATH_MARK + _PDK_DIR], id="prefix"),
-        pytest.param(["", " " + LIBRARY_PATH_MARK + _PDK_DIR], id="indented"),
-    ],
+    "report", ["", "41\n", "41\n41", "zz\n41\n", "ff\n41\n", "41\n41\nx"]
 )
 def test_unresolved_symbol_says_when_the_search_path_is_unavailable(
-    tmp_path, argv_log, monkeypatch, lines
+    tmp_path, argv_log, monkeypatch, report
 ):
-    """No complete report, no list: the run still fails and says so (#10845)."""
     monkeypatch.setenv("NETLIST_BODY", _MISSING_BODY)
-    printed = "".join(f"echo {shlex.quote(line)}\n" for line in lines)
-    body = _STUB_PREAMBLE + printed + _STUB_NONZERO_EXIT.removeprefix(_STUB_PREAMBLE)
-    output = tmp_path / "b.spice"
-
     with pytest.raises(NetlistError) as excinfo:
-        run_netlist(
-            _write_schematic(tmp_path),
-            str(output),
-            xschem_binary=_write_stub(tmp_path, body),
-        )
+        _run_with_report(tmp_path, monkeypatch, stub_report=report)
 
     message = str(excinfo.value)
     assert excinfo.value.code == "unresolved_symbol"
     assert "The symbol search path is unavailable" in message
     assert "Symbol search path (" not in message
     assert excinfo.value.details is None
+    assert not (tmp_path / "b.spice").exists()
+
+
+def test_report_alone_cannot_be_published_as_a_netlist(tmp_path, argv_log):
+    stub = (
+        _STUB_PREAMBLE
+        + """
+mkdir -p "$(dirname "$KLT_XSCHEM_PATH_REPORT")"
+printf '41\\n41\\n' > "$KLT_XSCHEM_PATH_REPORT"
+"""
+    )
+    output = tmp_path / "block.spice"
+    with pytest.raises(NetlistError, match="produced no fresh netlist"):
+        run_netlist(
+            _write_schematic(tmp_path),
+            str(output),
+            xschem_binary=_write_stub(tmp_path, stub),
+        )
     assert not output.exists()
 
 
@@ -353,13 +353,6 @@ def test_search_path_report_stays_out_of_diagnostics_and_the_netlist(
     assert Path(report["output"]).read_text(encoding="utf-8") == _written(
         _NETLIST_BODY + "\n"
     )
-
-
-def test_forced_tcl_reports_the_path_around_the_stock_library():
-    """One ``--tcl`` value, as xschem keeps only the last: the report both
-    precedes and follows the command it measures."""
-    before, after = FORCED_XSCHEM_TCL.split(STOCK_LIBRARY_TCL)
-    assert LIBRARY_PATH_MARK in before and LIBRARY_PATH_MARK in after
 
 
 @pytest.mark.skipif(shutil.which("tclsh") is None, reason="requires a Tcl interpreter")
@@ -386,8 +379,10 @@ def test_forced_tcl_reports_the_path_before_and_after_klt_adds_to_it(
         encoding="utf-8",
     )
 
+    report = tmp_path / ".klt" / "report"
     proc = subprocess.run(
         [shutil.which("tclsh"), str(script)],
+        env={**os.environ, REPORT_ENV: str(report)},
         capture_output=True,
         text=True,
         check=True,
@@ -396,10 +391,11 @@ def test_forced_tcl_reports_the_path_before_and_after_klt_adds_to_it(
 
     before = configured or ""
     after = before + (os.pathsep.join(["", ".", stock]) if stock_installed else "")
-    assert proc.stdout.splitlines() == [
-        LIBRARY_PATH_MARK + before,
-        LIBRARY_PATH_MARK + after,
-    ]
+    assert proc.stdout == ""
+    assert (
+        report.read_bytes()
+        == f"{before.encode().hex()}\n{after.encode().hex()}\n".encode()
+    )
 
 
 @pytest.mark.skipif(shutil.which("xschem") is None, reason="xschem not on PATH")
@@ -443,10 +439,10 @@ def test_real_xschem_missing_symbol_lists_the_search_path(
     assert exc.value.code == "unresolved_symbol"
     assert ("could not load 'nothere.sym'" if formatted else "IS MISSING") in message
     assert (
-        f"1. {searched} (xschem default or rc file); "
-        f"2. {os.path.realpath(via_flag)} (klt: --symbol-path); "
-        "3. . (klt: working directory); "
-        f"4. {stock_library} (klt: stock devices library). "
+        f"1. {str(searched)!r} (xschem default or rc file); "
+        f"2. {os.path.realpath(via_flag)!r} (klt: --symbol-path); "
+        "3. '.' (klt: working directory); "
+        f"4. {str(stock_library)!r} (klt: stock devices library). "
     ) in message
     assert [entry["source"] for entry in exc.value.details["symbol_search_path"]] == [
         "xschem_default_or_rc_file",

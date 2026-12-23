@@ -17,10 +17,7 @@ that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
 stderr for the run as a whole. That report also fails a run whose only user
 of the symbol is an instance xschem leaves out of the netlist
 (``spice_ignore``); the function's docstring says why. Each raises
-:class:`NetlistError` with a machine-readable ``code``. Both
-unresolved-symbol gates also list the symbol search path xschem reported
-(:func:`symbol_search_path`, issue #10845): "fix the symbol path" names a
-path only once the error says which one was searched.
+:class:`NetlistError` with a machine-readable ``code``.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -31,12 +28,12 @@ import from ``.netlist`` existed only to dodge a cycle (issue #8678).
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 from .netlist_export import NetlistError
 from .netlist_pdk import _pdk_env_note
-from .netlist_xschem import library_path_report
+from .netlist_search_path import search_path_note
 
 #: ``error.code`` of the ``--erc`` gate.
 ERC_FINDINGS_CODE = "erc_findings"
@@ -46,21 +43,6 @@ UNEVALUATED_EXPR_CODE = "unevaluated_expr"
 
 #: ``error.code`` of the content gate (:func:`_check_no_unresolved_symbol`).
 UNRESOLVED_SYMBOL_CODE = "unresolved_symbol"
-
-#: ``error.symbol_search_path[i].source``: who put a search-path entry there
-#: (issue #10845). klt knows its own additions; everything else was set by
-#: xschem's default or by an rc file, and klt does not guess which line.
-SEARCH_SOURCE_RC_OR_DEFAULT = "xschem_default_or_rc_file"
-SEARCH_SOURCE_SYMBOL_PATH = "klt_symbol_path"
-SEARCH_SOURCE_WORKING_DIRECTORY = "klt_working_directory"
-SEARCH_SOURCE_STOCK_LIBRARY = "klt_stock_library"
-
-_SEARCH_SOURCE_LABELS = {
-    SEARCH_SOURCE_RC_OR_DEFAULT: "xschem default or rc file",
-    SEARCH_SOURCE_SYMBOL_PATH: "klt: --symbol-path",
-    SEARCH_SOURCE_WORKING_DIRECTORY: "klt: working directory",
-    SEARCH_SOURCE_STOCK_LIBRARY: "klt: stock devices library",
-}
 
 #: Per-stream cap (bytes of tail kept) for the ``diagnostics`` payload block.
 DIAGNOSTICS_TAIL_BYTES = 4096
@@ -190,64 +172,6 @@ def _unevaluated_expr_warnings(
     ]
 
 
-def symbol_search_path(
-    stdout: str, symbol_path: Sequence[str]
-) -> list[dict[str, str]] | None:
-    """The entries of xschem's symbol search path, in order, each with its
-    source; ``None`` when xschem reported no path (issue #10845).
-
-    Reads the two report lines the forced ``--tcl`` printed
-    (:func:`klayout_tools.netlist_xschem.library_path_report`). The second
-    is the first plus klt's own append, so an entry at or past the first
-    report's length is klt's (``.`` or the stock library), an entry equal to
-    a ``--symbol-path`` directory was exported by klt and placed by an rc
-    file, and every other entry is xschem's default or an rc file's. Empty
-    entries -- a leading or doubled separator -- are not directories and are
-    dropped. A directory that does not exist is kept: xschem searched for it
-    and skipped it, which is the thing to notice. ``--pdk`` is never a
-    source: it adds no entry, an rc file adds one through ``PDK_ROOT``/``PDK``.
-    """
-    report = library_path_report(stdout)
-    if report is None:
-        return None
-    before, after = report
-    entries: list[dict[str, str]] = []
-    for index, path in enumerate(after):
-        if not path:
-            continue
-        if index >= len(before):
-            source = (
-                SEARCH_SOURCE_WORKING_DIRECTORY
-                if path == "."
-                else SEARCH_SOURCE_STOCK_LIBRARY
-            )
-        elif path in symbol_path:
-            source = SEARCH_SOURCE_SYMBOL_PATH
-        else:
-            source = SEARCH_SOURCE_RC_OR_DEFAULT
-        entries.append({"path": path, "source": source})
-    return entries
-
-
-def _search_path_note(entries: list[dict[str, str]] | None) -> str:
-    """The search path as the ``unresolved_symbol`` message states it."""
-    if entries is None:
-        return "The symbol search path is unavailable: klt could not read it. "
-    if not entries:
-        return (
-            "Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): "
-            "empty, so xschem searched only its working directory. "
-        )
-    listed = "; ".join(
-        f"{number}. {entry['path']} ({_SEARCH_SOURCE_LABELS[entry['source']]})"
-        for number, entry in enumerate(entries, start=1)
-    )
-    return (
-        "Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): "
-        f"{listed}. "
-    )
-
-
 def _unresolved_symbol_error(
     finding: str,
     remedy: str,
@@ -257,7 +181,7 @@ def _unresolved_symbol_error(
 ) -> NetlistError:
     return NetlistError(
         f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}"
-        f"{_search_path_note(search_path)}{remedy}",
+        f"{search_path_note(search_path)}{remedy}",
         code=UNRESOLVED_SYMBOL_CODE,
         details=None if search_path is None else {"symbol_search_path": search_path},
     )

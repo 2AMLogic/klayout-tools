@@ -6,9 +6,8 @@
   `IS MISSING` marker and the stderr lookup failure, and labels what klt
   itself added: a `--symbol-path` directory, the working directory and the
   stock `devices/` library. Other entries are xschem's default or an rc
-  file's. The forced `--tcl` command reports the path before and after it
-  appends the stock library; its report lines are kept out of
-  `diagnostics`, and netlist bytes do not change. Under `--format json` the
+  file's. The forced `--tcl` command records the path in a private file
+  before and after it appends the stock library. Under `--format json` the
   list is `error.symbol_search_path`. Where no path could be read, the error
   says the search path is unavailable instead.
   `docs/cli/netlist.md` now states the version floors for PDK symbol
