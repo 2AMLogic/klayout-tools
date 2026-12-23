@@ -473,22 +473,6 @@ def test_closure_key_follows_a_non_utf8_include_chain(tmp_path):
     assert _key(tmp_path) != key
 
 
-def test_closure_key_sees_an_include_behind_a_utf8_bom(tmp_path):
-    """``parts.inc`` opens with a BOM and a first-line include: read by
-    ngspice 47, missed by the stager, so an edit to ``load.inc`` used to
-    leave the local resume key unchanged."""
-    (tmp_path / "body.spice").write_text(BODY)
-    (tmp_path / "parts.inc").write_bytes(b'\xef\xbb\xbf.include "load.inc"\n')
-    (tmp_path / "load.inc").write_text("R2 out 0 1000\n")
-
-    key = _local_key(tmp_path)
-
-    assert [set(e) for e in key] == [{"sha256"}, {"sha256"}]
-    assert _local_key(tmp_path) == key
-    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
-    assert _local_key(tmp_path) != key
-
-
 @needs_ngspice
 @pytest.mark.parametrize("files", [64, 65])
 def test_edit_past_the_staging_cap_never_resumes_stale_corners(

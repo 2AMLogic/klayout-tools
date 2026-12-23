@@ -29,6 +29,7 @@ from klayout_tools import sim_checkpoint
 from klayout_tools import sim_staging as st
 from klayout_tools.sim_deck_expand import closure_directive_target
 from klayout_tools.sim_local_closure import local_closure
+from klayout_tools.sim_netlist_includes import absolutize_closure
 from test_sim_staging import _job, _materialize, _stage, _write
 
 needs_ngspice = pytest.mark.skipif(
@@ -216,6 +217,75 @@ def test_include_behind_a_utf8_bom_is_staged_and_the_bom_stays(tmp_path):
         == b'\xef\xbb\xbf.include "leaf.spice" $ the leaf\n.subckt mid a b\n'
     )
     assert staged.host_resolved_detail == ()
+
+
+def test_closure_key_sees_an_include_behind_a_utf8_bom(tmp_path):
+    """``parts.inc`` opens with a BOM and a first-line include: read by
+    ngspice 47, missed by the stager, so an edit to ``load.inc`` used to
+    leave the local resume key unchanged."""
+    body = _write(tmp_path, "body.spice", ".include parts.inc\n")
+    (tmp_path / "parts.inc").write_bytes(b'\xef\xbb\xbf.include "load.inc"\n')
+    _write(tmp_path, "load.inc", "R2 out 0 1000\n")
+
+    def key():
+        return sim_checkpoint.netlist_closure_key({}, str(body), local=True)
+
+    before = key()
+
+    assert [set(entry) for entry in before] == [{"sha256"}, {"sha256"}]
+    assert key() == before
+    _write(tmp_path, "load.inc", "R2 out 0 900\n")
+    assert key() != before
+
+
+#: Decks reaching ``leaf.lib`` only through a first line that follows a BOM:
+#: a nested file's ``.lib <file> <section>``, and a library whose own first
+#: line opens the section that holds the nested reference.
+BOM_LED_LIBRARIES = [
+    (".include parent.inc", "\ufeff.lib leaf.lib ss\n"),
+    (".lib parent.inc tt", "\ufeff.lib tt\n.lib leaf.lib ss\n.endl\n"),
+]
+
+
+def _bom_led_library(directory: Path, line: str, parent: str, tail: str = "") -> Path:
+    (directory / "parent.inc").write_text(parent, encoding="utf-8")
+    _write(directory, "leaf.lib", ".lib ss\n.param res=2k\n.endl\n")
+    return _utf8_deck(directory, "tb.spice", line, tail)
+
+
+@pytest.mark.parametrize("line, parent", BOM_LED_LIBRARIES)
+def test_lib_behind_a_utf8_bom_is_read_like_the_plain_line(tmp_path, line, parent):
+    """The BOM is no part of the ``.lib`` card's arguments. Counting it as
+    one shifted them all, so ``.lib leaf.lib ss`` read as three arguments and
+    ``.lib tt`` as a reference to a file."""
+    netlist = _bom_led_library(tmp_path, line, parent)
+
+    staged = _stage(netlist)
+    local = local_closure(str(netlist))
+
+    names = ["leaf.lib", "parent.inc"]
+    assert sorted(item.staged_name for item in staged.includes) == names
+    assert sorted(item.staged_name for item in local.includes) == names
+    shipped = next(i for i in staged.includes if i.staged_name == "parent.inc")
+    assert shipped.content == parent.replace("leaf.lib", '"leaf.lib"')
+
+
+@pytest.mark.parametrize("directive", [".include {}", ".lib {} ss"])
+def test_relocated_deck_repoints_a_directive_behind_a_utf8_bom(tmp_path, directive):
+    """A deck copy written elsewhere keeps the file its first line names."""
+    leaf = _write(tmp_path, "leaf.lib", ".lib ss\n.endl\n")
+    text = f"\ufeff{directive.format('leaf.lib')}\n"
+    (tmp_path / "tb.spice").write_text(text, encoding="utf-8")
+    dest = tmp_path / "corner"
+    dest.mkdir()
+
+    copy = absolutize_closure(
+        str(tmp_path / "tb.spice"), text, str(dest), top_name="copy.cir"
+    )
+
+    assert Path(copy).read_text(encoding="utf-8") == (
+        f"\ufeff{directive.format(leaf)}\n"
+    )
 
 
 def _unicode_space_directory(directory: Path, space: str) -> str:

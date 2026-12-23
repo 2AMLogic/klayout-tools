@@ -26,7 +26,7 @@ _NETLIST_INCLUDE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_LIB_DIRECTIVE = re.compile(r"^\s*\.lib(?:\s|$)", re.IGNORECASE)
+_LIB_DIRECTIVE = re.compile(r"^\ufeff?\s*\.lib(?:\s|$)", re.IGNORECASE)
 
 
 def _split_include_target(match: re.Match[str]) -> tuple[str, str]:

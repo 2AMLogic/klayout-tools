@@ -13767,7 +13767,8 @@ an em space (U+2003) is part of the filename, and a keyword followed only by
 one names no file, so that line is left as written. A
 quoted filename is still read whole. A UTF-8 byte-order mark in front of a
 directive is ignored when the line is matched, so a nested file that opens
-with one keeps its first-line `.include` in the closure. In a netlist,
+with one keeps its first-line `.include` or `.lib <file> <section>` in the
+closure. In a netlist,
 ngspice does not load a file-bearing `.lib` split across `+` continuation
 lines. Staging refuses a submitter-local absolute path on such a card at
 the starting `.lib` line
