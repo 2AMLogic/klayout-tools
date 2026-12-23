@@ -22,6 +22,7 @@ from test_place_and_route import (
     _base_request,
     _setup_success_env,
     _stub_merge_def_to_gds,
+    _stub_openroad_success,
     _stub_openroad_success_with_post_route_spef,
     _stub_run_extract_for_post_route_spef,
     _write_request,
@@ -56,14 +57,17 @@ def _measured(*names: str) -> dict[str, float]:
     }
 
 
-def _stub_engine(monkeypatch, propagated: int | None) -> None:
+def _stub_engine(monkeypatch, propagated: int | None, **sweep) -> None:
     """A stubbed engine whose ``cts`` session reports ``propagated``."""
     metrics = {
         stage: {**values, **_measured("aux", "klt_gen_clk_0")}
         for stage, values in _STAGE_METRICS.items()
     }
     metrics["cts"]["clock__propagated"] = propagated
-    _stub_openroad_success_with_post_route_spef(monkeypatch, stage_metrics=metrics)
+    if sweep:
+        _stub_openroad_success(monkeypatch, stage_metrics=metrics, **sweep)
+    else:
+        _stub_openroad_success_with_post_route_spef(monkeypatch, stage_metrics=metrics)
     _stub_run_extract_for_post_route_spef(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
 
@@ -161,6 +165,41 @@ def test_runs_without_a_clock_port_stay_ideal(
     assert not any(PROPAGATE in lines for lines in scripts.values())
 
 
+def _slacks(setup: float | None, hold: float | None) -> dict[str, float]:
+    values = {"timing__setup__ws": setup, "timing__hold__ws": hold}
+    return {key: value for key, value in values.items() if value is not None}
+
+
+@pytest.mark.parametrize(
+    ("fast_hold", "worst_hold"), [(0.20188, 0.20188), (None, None)]
+)
+def test_the_sweep_aggregates_are_the_worst_corners(
+    tmp_path, monkeypatch, fast_hold, worst_hold
+):
+    """The session that loads every corner can pair one corner's divider delay
+    with another's data path. Its slack, which no corner has, is not reported,
+    and a corner that measured nothing leaves no worst value to state."""
+    request = _env(tmp_path, monkeypatch, 1, DIVIDED)
+    spec = json.loads(Path(request).read_text())
+    del spec["post_route_spef"]
+    slow, fast = CORNERS
+    _stub_engine(
+        monkeypatch,
+        1,
+        corner_sweep_metrics=_slacks(-3.42, -1.83686),
+        per_corner_sweep_metrics={
+            slow: _slacks(-2.56, 0.35962),
+            fast: _slacks(1.5, fast_hold),
+        },
+    )
+    report = run_place_and_route(_write_request(Path(request), spec))
+    assert report["clock_mode"] == "propagated"
+    assert [corner["name"] for corner in report["corners"]] == CORNERS
+    for scope in (report, report["stages"][-1]):
+        assert scope["worst_setup_slack_ns"] == -2.56
+        assert scope.get("worst_hold_slack_ns") == worst_hold
+
+
 def test_the_target_stage_decides_the_top_level_mode(tmp_path, monkeypatch):
     for target, mode in (("place", "ideal"), ("cts", "propagated")):
         run = tmp_path / target
@@ -256,14 +295,16 @@ def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def _live_request(tmp_path, body: str, constraints: dict, **overrides) -> str:
+def _live_request(
+    tmp_path, body: str, constraints: dict, corners=("tt_025C_1v80",), **overrides
+) -> str:
     (tmp_path / "ring.v").write_text(
         f"module ring(input clk, input d, output q);\n{body}endmodule\n"
     )
     request = _base_request(
         netlist="ring.v", hdl_toplevel="ring", constraints=constraints, **overrides
     )
-    request["pdk"]["sweep_corners"] = ["tt_025C_1v80"]
+    request["pdk"]["sweep_corners"] = list(corners)
     return _write_request(tmp_path / "ring.json", request)
 
 
@@ -322,3 +363,41 @@ def test_live_single_register_builds_no_tree_and_stays_ideal(tmp_path, monkeypat
     assert report["clock_roots"][0]["clocked_registers"] == 1
     assert _modes(report) == {"floorplan": "ideal", "place": "ideal", "cts": "ideal"}
     assert report["clock_mode"] == "ideal"
+
+
+@_LIVE_ONLY
+def test_live_sweep_reports_no_slack_that_no_corner_has(tmp_path, monkeypatch):
+    """A divider clocking eight flops, over three corners. The session that
+    loads all three reports a hold violation, and every corner on its own is
+    clean."""
+    monkeypatch.setenv("PDK", "sky130A")
+    monkeypatch.chdir(tmp_path)
+    body = "  wire dq, dn;\n  wire [8:0] r;\n  assign r[0] = d;\n  assign q = r[8];\n"
+    body += "  sky130_fd_sc_hd__inv_1 inv(.A(dq), .Y(dn));\n"
+    body += _flop("div_ff", "dn", "dq")
+    body += "".join(
+        _flop(f"f{i}", f"r[{i}]", f"r[{i + 1}]").replace("(clk)", "(dq)")
+        for i in range(8)
+    )
+    delays = {"clock_period_ns": 10, "input_delay_ns": 0.2, "output_delay_ns": 0.2}
+    request = Path(
+        _live_request(
+            tmp_path,
+            body,
+            {**DIVIDED, **delays},
+            corners=("ff_n40C_1v95", "tt_025C_1v80", "ss_n40C_1v28"),
+            outputs={"dir": "out"},
+        )
+    )
+    spec = json.loads(request.read_text())
+    spec["floorplan"]["utilization_pct"] = 10
+    report = run_place_and_route(_write_request(request, spec))
+    assert report["clock_mode"] == "propagated"
+    combined = json.loads(
+        (tmp_path / "out/ring_route_corners_metrics.json").read_text()
+    )
+    holds = [corner["hold_slack_ns"] for corner in report["corners"]]
+    assert combined["timing__hold__ws"] < 0 < min(holds)
+    assert report["worst_hold_slack_ns"] == min(holds)
+    setups = [corner["setup_slack_ns"] for corner in report["corners"]]
+    assert report["worst_setup_slack_ns"] == min(setups)

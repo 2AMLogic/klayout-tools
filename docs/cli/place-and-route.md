@@ -2162,7 +2162,10 @@ across every **loaded** corner — confirmed live (against a real
 install, 2026-08-13) that this automatically worst-cases setup at the
 slowest loaded corner and hold at the fastest, the standard "setup at slow
 PVT, hold at fast PVT" sign-off convention — no manual slow/fast corner
-classification is needed on the Python side.
+classification is needed on the Python side. With more than one corner the
+response does not use that session's slack: the two aggregates are the worst
+of the per-corner sessions' values (issue #10681, see "Which session the
+aggregates come from" below).
 
 - **A separate session, not more Tcl in the route stage's own script.**
   `define_corners` must run before any `read_liberty` in a session
@@ -2226,7 +2229,7 @@ classification is needed on the Python side.
   read (`0.57555` ns at `tt`, `0.06326` ns at `ss`). The two-corner sweep
   made two measurements, each checked against those: its per-corner
   breakdown — one single-corner session per corner — reported the same two
-  numbers, and its combined session's own `worst_setup_slack_ns`, a
+  numbers, and its combined session's own worst setup slack, a
   separate figure, was `0.06326` ns, the smaller of the two. The first
   alone would not show the combined session read the right liberty at each
   corner, since it does not come from that session. With the real
@@ -2257,13 +2260,15 @@ never operates at. Issue #1092 closes both gaps additively:
   came from; likewise the lowest `hold_slack_ns` for `worst_hold_slack_ns`.
   When exactly one corner is swept (today's common case — a single-supply
   library, or a `sweep_corners` request naming one corner), `corners` is a
-  one-element array built directly from the combined sweep's own aggregate
+  one-element array built directly from the combined sweep's own numbers
   — **no extra OpenROAD invocation**. When more than one corner is swept,
   each corner's own setup/hold slack is measured via its own lightweight
   single-corner OpenROAD invocation (reusing the exact same single-corner
   session shape the combined sweep already reduces to at one corner) — one
   additional subprocess launch per swept corner, on top of the combined
-  sweep's own single invocation that still produces the two aggregates.
+  sweep's own single invocation. The two aggregates are the lowest values in
+  `corners`, and `null` if any corner did not report one; see "Which session
+  the aggregates come from" below.
   This design was chosen over adding a `-corner` argument to
   `report_worst_slack_metric` inside the existing combined session because
   this module's own live-verified finding (above) is that
@@ -2280,6 +2285,29 @@ never operates at. Issue #1092 closes both gaps additively:
   `list_lib_corners` enumeration. The tool validates the names at request
   validation, before any stage runs (issue #9346). An unknown name raises
   `PlaceAndRouteError` listing the unknown names and all available corners.
+
+**Which session the aggregates come from (issue #10681).** With several
+corners, `worst_setup_slack_ns` and `worst_hold_slack_ns` are the lowest
+values in `corners`, not the combined session's own. With propagated clocks
+that session can report a slack no corner has: it times a generated clock with
+one corner's divider delay against another corner's data path. Measured on
+2026-12-23 on a divide-by-2 flop clocking eight flops (sky130A, 10 ns clock,
+OpenROAD `26Q3-1510-g6cb3f2b704`):
+
+| Session | Worst hold slack (ns) | Divider CLK->Q on the `ff_n40C_1v95` hold path (ns) |
+|---|---:|---:|
+| combined, three corners loaded | -1.82395 | 2.2619 |
+| `ff_n40C_1v95` alone | 0.20317 | 0.1967 |
+| `tt_025C_1v80` alone | 0.22331 | |
+| `ss_n40C_1v28` alone | 0.40043 | |
+
+2.2619 ns is the `ss_n40C_1v28` delay. The response now reports `0.20317`.
+
+The top-level design-rule counts still come from the combined session, which
+counts a pin once however many corners it violates at. On the same design,
+with limits tight enough to list every pin, that session listed the same 36
+slew pins and 16 capacitance pins as each corner alone, each with the worst
+corner's value.
 
 **Wall-clock cost, updated.** A `sweep_corners`-scoped or naturally
 single-corner run pays exactly the original #949 cost above (one combined
@@ -4629,7 +4657,7 @@ uncapped.
 | `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The single, nominal-corner hold WNS (`report_worst_slack_metric -hold`), mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
 | `antenna_violation_count` | integer \| null | The post-repair antenna-*violating-net* count from `check_antennas`, run right after `repair_antennas`'s own reroute pass. `null` before the `"route"` stage — this is a DRC-signoff concern (`klt drc` on the merged GDS is the gate this metric tracks), not a connectivity one; `klt lvs` is unaffected by antenna repair. |
 | `route_drc_violation_count` | integer \| null | The violation count from `detailed_route -output_drc <rpt>`'s own report (TritonRoute's routing-legality check — short/spacing/via/etc. violations, distinct from the antenna check above), counting distinct complete `(type, sources, bbox, layer)` records from the **final** routing pass. Identical repeated records count once; incomplete records count individually. `0` for a DRC-clean route (a real `-output_drc` report is a 0-byte file in that case, not absent). `null` before the `"route"` stage — no `detailed_route` call has run yet (issue #938). |
-| `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack — see "Multi-corner setup/hold sweep" below. `null` before the `"route"` stage; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
+| `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
 | `library_limit_report_path` | string \| null | Per-pin slew and capacitance rows from the combined library-only route sweep. Also available on the route stage and for each swept corner. The path is null before route, with no library violations, or if report retention failed. |
 | `max_transition_violation_count_vs_library` / `max_capacitance_violation_count_vs_library` | integer \| null | Additive fields (issue #2357). The **library-only** counterpart of the pair above — the same check, run a second time in the same invocation *before* any caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` override is applied, so it reflects only what the loaded liberty decks themselves declare. Same `null`-before-`"route"`/present-but-zero-when-clean gating as the pair above. Lets a caller tell a guard-band overrun (this pair `0`, the effective pair above nonzero) apart from a genuine library violation (both pairs nonzero) directly from the report — see "Library-only counterpart" below. Identical to the pair above whenever the caller sets neither constraint field. |

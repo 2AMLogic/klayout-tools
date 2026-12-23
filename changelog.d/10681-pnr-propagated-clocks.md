@@ -11,4 +11,7 @@
   `clock_mode` field (`"ideal"` or `"propagated"`) states the mode at top
   level, on every `stages[]` entry and in `spef_sta`. `--resume` over an older
   work directory runs `cts` and `route` again when the request declares a
-  clock. Additive: no `schema_version` bump.
+  clock. With several sweep corners, `worst_setup_slack_ns` and
+  `worst_hold_slack_ns` are now the worst values in `corners[]`: the session
+  that loads every corner at once mixes corners when it times a propagated
+  generated clock. Additive: no `schema_version` bump.
