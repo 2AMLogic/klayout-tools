@@ -6,6 +6,7 @@ use super::oriented_path::{
 };
 use super::{
     classify_bars, classify_full_wave_bars, discretize_bars, plan_conductor, ConductorTopology,
+    FullWaveConductorGeom,
 };
 use crate::contract::PolygonRequest;
 
@@ -109,12 +110,16 @@ fn a_mixed_request_keeps_request_order_and_index_attribution_through_both_mesher
     assert_eq!(winding_legs, [0, 0, 0, 2, 2, 2]);
 
     let fw = classify_full_wave_bars(&conductors).unwrap();
-    let is_winding: Vec<bool> = fw.windings.iter().map(Option::is_some).collect();
+    let is_winding: Vec<bool> = fw
+        .conductors
+        .iter()
+        .map(|c| c.winding().is_some())
+        .collect();
     assert_eq!(is_winding, [true, false, true, false]);
     let winding_indices: Vec<usize> = fw
-        .windings
+        .conductors
         .iter()
-        .flatten()
+        .filter_map(FullWaveConductorGeom::winding)
         .map(|p| p.conductor_index)
         .collect();
     assert_eq!(winding_indices, [0, 2]);
@@ -122,11 +127,55 @@ fn a_mixed_request_keeps_request_order_and_index_attribution_through_both_mesher
     // centroid and area, and the shield's area-weighted centroid
     // (walls at y in [30, 32] and [34, 36] give y = 33).
     assert_eq!(fw.conductors.len(), 4);
-    assert_eq!(fw.conductors[1].start_um[1], -29.0);
-    assert_eq!(fw.conductors[1].area_um2, 4.0);
-    assert_eq!(fw.conductors[3].start_um[1], 33.0);
-    assert_eq!(fw.conductors[3].area_um2, 8.0);
+    let wire = |index: usize| *fw.conductors[index].wire().unwrap();
+    assert_eq!(wire(1).start_um[1], -29.0);
+    assert_eq!(wire(1).area_um2, 4.0);
+    assert_eq!(wire(3).start_um[1], 33.0);
+    assert_eq!(wire(3).area_um2, 8.0);
     assert!(fw.shared_axial_span.is_none());
+}
+
+#[test]
+fn the_common_span_is_the_first_conductors_first_box_span() {
+    let span = |conductors: &[_]| {
+        classify_full_wave_bars(conductors)
+            .unwrap()
+            .shared_axial_span
+    };
+    // Low endpoints sit at zero so EPS_UM is represented exactly.
+    let eps = super::EPS_UM;
+    let bar = |lo: f64, y: f64| conductor(vec![bx(lo, y, 100.0, y + 2.0)]);
+    let shield =
+        |lo: f64, lo2: f64| conductor(vec![bx(lo, 8.0, 100.0, 9.0), bx(lo2, -9.0, 100.0, -8.0)]);
+
+    assert_eq!(span(&[bar(0.0, 20.0)]), Some((0.0, 100.0)));
+    // Inclusive at EPS_UM against the first conductor, whose span is reported.
+    assert_eq!(span(&[bar(0.0, 20.0), bar(eps, 30.0)]), Some((0.0, 100.0)));
+    assert_eq!(span(&[bar(eps, 30.0), bar(0.0, 20.0)]), Some((eps, 100.0)));
+    assert_eq!(span(&[bar(0.0, 20.0), bar(2.0 * eps, 30.0)]), None);
+    // Every later conductor is compared to the first, not to its neighbour.
+    let drifting = [bar(0.0, 20.0), bar(eps, 30.0), bar(2.0 * eps, 40.0)];
+    assert_eq!(span(&drifting), None);
+    // A bundle is represented by its first box, in request box order: the
+    // last shield's second wall alone would be out of tolerance.
+    let first_box = |c| span(&[c, bar(0.0, 20.0)]);
+    assert_eq!(first_box(shield(0.0, eps)), Some((0.0, 100.0)));
+    assert_eq!(first_box(shield(eps, 0.0)), Some((eps, 100.0)));
+    assert_eq!(
+        span(&[bar(0.0, 20.0), shield(eps, 2.0 * eps)]),
+        Some((0.0, 100.0))
+    );
+    // A different axis leaves no common span, and neither does a winding
+    // anywhere in the request, beside bars that share one without it.
+    let cross = conductor(vec![bx(50.0, 200.0, 52.0, 300.0)]);
+    assert_eq!(span(&[bar(0.0, 20.0), cross]), None);
+    let pair = || [bar(0.0, 20.0), bar(0.0, 30.0)];
+    assert_eq!(span(&pair()), Some((0.0, 100.0)));
+    let [a, b] = pair();
+    assert_eq!(span(&[a, b, conductor(u_path())]), None);
+    let [a, b] = pair();
+    assert_eq!(span(&[conductor(u_path()), a, b]), None);
+    assert_eq!(span(&[conductor(u_path())]), None);
 }
 
 #[test]

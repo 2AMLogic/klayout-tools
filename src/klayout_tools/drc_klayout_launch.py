@@ -8,6 +8,7 @@ Split out of :mod:`klayout_tools.drc_klayout_engine` so the verdict run
 share **one** ``klayout -b -r`` invocation shape rather than two copies that
 can drift -- the deck-var ordering, the ``input``/``report`` pair and the
 three launch failure modes are a contract, not an implementation detail.
+:func:`deck_input` names the stream the deck reads;
 :func:`launch_klayout_deck` starts the process; :func:`_check_klayout_run`
 judges the result and :func:`_klayout_deck_output` keeps its scrubbed stdout
 (issue #8696, the completion half split out of the engine).
@@ -22,6 +23,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ._c_stdout import output_dbu_problem
 from .drc import CODE_KLAYOUT_UNAVAILABLE, DrcError
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -31,6 +33,32 @@ from .drc_klayout_abort import (
 )
 from .drc_klayout_artifacts import run_with_raw_logs
 from .pdk_native_drc import gf180_main_path
+
+
+def deck_input(
+    work_dir: str, path: str, layout: Any, top_cells: list, top: str | None
+) -> str:
+    """The stream the deck reads for ``path``: the file itself, or -- for a
+    ``top`` that is not the stream's sole top cell (one of several tops, or a
+    child of a single top) -- a temporary GDS2 stream holding only that
+    cell's subtree (issue #3788). The caller's file is untouched.
+
+    Raises :class:`DrcError` before that stream is written for a database
+    unit GDS2 cannot carry (issue #10527): KLayout's writer accepts one and
+    leaves a stream that reads back at a zero unit, which the deck would
+    then check.
+    """
+    if top is None or [cell.name for cell in layout.top_cells()] == [top]:
+        return path
+    input_path = os.path.join(work_dir, "input-top.gds")
+    problem = output_dbu_problem(input_path, layout.dbu)
+    if problem:
+        raise DrcError(
+            f"cannot write the '{top}' subtree of '{path}' for the deck: "
+            f"the database unit ({layout.dbu!r} um) {problem}"
+        )
+    top_cells[0].write(input_path)
+    return input_path
 
 
 def launch_klayout_deck(

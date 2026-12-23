@@ -31,11 +31,14 @@ name: CI
 #     main-scoped caches (uv, cargo, klayout debs, tool builds) warm: a
 #     covered push skips the jobs holding them. Accepted cost: after a
 #     cache-key change (lockfile, install script, runner-image digest in the
-#     `klayout-debs` key) PRs rebuild until the next scheduled run. Caches
-#     are NOT saved from `merge_group`: GitHub scopes a cache to the ref that
-#     saved it, and a PR restores only from its own ref, its base or the
-#     default branch -- a `gh-readonly-queue/*` ref is none of those (see
-#     #2559 below).
+#     `klayout-debs` key) PRs rebuild until the next scheduled run. One
+#     exception: `native-extraction-cross-check` restores that cache on a
+#     `restore-keys` pin prefix too, so a rolled key still reuses the cached
+#     pinned .deb (re-hashed) and costs only the apt install of the closure,
+#     not the klayout.org download (#10714). Caches are NOT saved from
+#     `merge_group`: GitHub scopes a cache to the ref that saved it, and a
+#     PR restores only from its own ref, its base or the default branch --
+#     a `gh-readonly-queue/*` ref is none of those (see #2559 below).
 #   * The wall-clock budget's baseline reads `merge_group` runs for the same
 #     reason: a covered push has nothing to measure.
 #   * Skips are visible as `skipped` plus a `::notice::` naming the covering
@@ -358,7 +361,7 @@ jobs:
             src/klayout_tools/wave.py src/klayout_tools/cli/wave_cmd.py
             tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
             tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
-            tests/test_mom_layered.py tests/test_mom_layered_spec.py
+            tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
@@ -442,7 +445,7 @@ jobs:
             # locally.
             test_paths: >-
               tests/test_mom.py tests/test_mom_validation.py
-              tests/test_mom_layered.py tests/test_mom_layered_spec.py
+              tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
               tests/test_mom_ports_validation.py
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py
@@ -1731,9 +1734,13 @@ jobs:
         # the merge queue (the group is ejected), not on the PR. Config lives
         # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
+        #
+        # scripts/ci-pytest-memory.sh prints the runner's peak memory after
+        # pytest's own output and exits with pytest's status (issue #10648).
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
-          uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
+          scripts/ci-pytest-memory.sh \
+            uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
@@ -2658,33 +2665,51 @@ jobs:
         # `asap7-drc-deck` keeps under `klayout-0.28.16-...`, and a bump of
         # the pin rolls it. The cached klayout .deb is re-hashed against the
         # pin before use, so the cache is not a trust root.
+        #
+        # `restore-keys` (issue #10714): the key also rolls with the runner
+        # image digest and with the hash of the install scripts, and neither
+        # changes the .deb. Once `a46b8b391` changed `ci-apt-install.sh`
+        # (on `main` since 2026-12-23) the key no longer matched the only
+        # entry `main` held, so every PR and merge-group run re-downloaded
+        # the 66 MB file the cache already had -- until a klayout.org connect
+        # timeout turned one red. The fallback is the pin alone (version and
+        # sha256), so it reaches entries of this pin only, never the apt
+        # 0.28.16 closure, and a pin bump rolls it like the key. It leaves
+        # `cache-hit` false (`true` only for an exact match), so the offline
+        # closure install still needs an exact hit; a partial match saves
+        # only the fetch step's download. Unlike the PDK store's #5658 rule
+        # this is safe: the .deb is taken from the cache by its sha256, not
+        # by its key.
         id: klayout-debs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/klayout-debs
           key: klayout-${{ env.KLAYOUT_VERSION }}-${{ env.KLAYOUT_DEB_SHA256 }}-ubuntu24.04-${{ steps.klayout-runner.outputs.digest }}-${{ hashFiles('scripts/ci-apt-*.sh') }}
+          restore-keys: klayout-${{ env.KLAYOUT_VERSION }}-${{ env.KLAYOUT_DEB_SHA256 }}-
 
       - name: Fetch the pinned klayout .deb
         # Issue #9466. Leaves a sha256-verified $KLAYOUT_DEB in
         # $RUNNER_TEMP/klayout-fetch for the install step, or fails. A cached
         # copy that still hashes to the pin is used as is (`fetched=false`, no
-        # network); anything else -- no cache, or a cached file that no longer
-        # matches -- is downloaded from klayout.org over https and checked
-        # before the install step can see it. A mismatch fails here and
-        # nothing falls back to the apt klayout. Its own step, so its backstop
-        # does not widen the install step's apt sizing (issues #4059, #2662):
-        # at most 3 x 60s + 2 x 5s = 190s of fetching (typically ~3s for the
-        # 66 MB file) under a 5-minute cap.
+        # network), whether the restore step matched the whole key or only its
+        # `restore-keys` pin prefix: the step decides on the file, never on
+        # `cache-hit` (issue #10714). Anything else -- no cache, or a cached
+        # file that no longer matches -- is downloaded from klayout.org over
+        # https and checked before the install step can see it. A mismatch
+        # fails here and nothing falls back to the apt klayout. Its own step,
+        # so its backstop does not widen the install step's apt sizing (issues
+        # #4059, #2662): at most 3 x 60s + 2 x 5s = 190s of fetching
+        # (typically ~3s for the 66 MB file) under a 5-minute cap.
         id: klayout-fetch
         timeout-minutes: 5
         run: |
-          HIT="${{ steps.klayout-debs.outputs.cache-hit }}"
           verify() {
             printf '%s  %s\n' "$KLAYOUT_DEB_SHA256" "$1" | sha256sum --check --strict -
           }
           FETCH="$RUNNER_TEMP/klayout-fetch"
           rm -rf "$FETCH" && mkdir -p "$FETCH"
-          if [ "$HIT" = "true" ] && verify "$HOME/.cache/klayout-debs/$KLAYOUT_DEB"; then
+          if [ -f "$HOME/.cache/klayout-debs/$KLAYOUT_DEB" ] \
+             && verify "$HOME/.cache/klayout-debs/$KLAYOUT_DEB"; then
             cp "$HOME/.cache/klayout-debs/$KLAYOUT_DEB" "$FETCH/"
             echo "fetched=false" >> "$GITHUB_OUTPUT"
             echo "the cached $KLAYOUT_DEB matches the pinned sha256; no download"
@@ -2709,10 +2734,13 @@ jobs:
         # fetched one are each re-hashed here against the pin immediately
         # before they are installed, and `klayout -v` must report exactly the
         # pinned version afterwards, so a binary already on the runner cannot
-        # satisfy the job. Cache hit: install offline from the restored .debs;
-        # any failure falls through to the apt path. Sizing as in
-        # `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 = 365s
-        # fits inside the 380s deadline under the 420s backstop.
+        # satisfy the job. Offline means an exact key match (`cache-hit`
+        # true): a `restore-keys` partial match (#10714) takes the apt path
+        # like a miss, with the .deb the fetch step verified, and `main`
+        # then saves the rolled key. Cache hit: install offline from the
+        # restored .debs; any failure falls through to the apt path. Sizing
+        # as in `asap7-drc-deck` (issues #4059, #2662): 60 + 150 + 5 + 150 =
+        # 365s fits inside the 380s deadline under the 420s backstop.
         timeout-minutes: 7
         env:
           DEBIAN_FRONTEND: noninteractive
