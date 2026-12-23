@@ -273,6 +273,7 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_register_nets as _register_nets
 from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -1422,9 +1423,7 @@ def _run_corner_session(
         # and every register is clocked in this session -- independent of
         # `timing_status`, which only says whether the slack numbers are
         # measurements. See `_parse_constraint_completeness`.
-        "constraint_completeness": _parse_constraint_completeness(
-            completed.stdout or ""
-        ),
+        "constraint_completeness": _parse_constraint_completeness(stdout),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
         "setup_violation_count": setup_violation_count,
@@ -1498,17 +1497,13 @@ def _run_corner_session(
     # stay applied in each "without" baseline).
     corner_fields.update(
         _multicycle_session_fields(
-            completed.stdout or "",
-            run.multicycle,
-            lines,
-            output_dir,
-            script_tag,
-            has_def,
+            stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
     )
 
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
     corner_fields.update(_generated.response(clock_extras, stdout, stderr))
+    _register_nets.fill_register_nets(corner_fields, stdout)
     return corner_fields, resolution
 
 
@@ -2535,6 +2530,7 @@ def _port_path_lines(report_ports: list[str] | None) -> list[str]:
             f'            if {{$klt_rp_dir ne "{excluded}"}} {{',
             f"                foreach klt_pe [{query.format(flag=flag)}] {{",
             f"                    {row}",
+            f"                    {_register_nets.note_path_pins('klt_pe')}",
             "                }",
             "            }",
         ]
@@ -2892,11 +2888,13 @@ def _build_sta_session_lines(
         "report_clock_skew_metric -setup",
     ]
     lines += _violation_count_lines()
+    lines += _register_nets.path_pin_note_setup_lines()  # issue #10689
     lines += _worst_path_lines()
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
+    lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()
