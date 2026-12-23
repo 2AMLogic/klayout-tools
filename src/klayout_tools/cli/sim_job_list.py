@@ -50,16 +50,20 @@ def _print_fleet(report: dict) -> None:
     fleet = report["fleet"]
     print(f"Fleet at {report['observed_at']}")
     print(
-        f"Instances: {fleet['instance_count']} of {fleet['instance_cap']} "
-        f"({fleet['instance_headroom']} free)"
+        f"Instance cap: {fleet['instance_count']} of {fleet['instance_cap']} "
+        f"({fleet['instance_headroom']} remaining)"
     )
     budget = fleet["vcpu_budget"]
     limit = (
         " (budget unavailable)"
         if budget is None
-        else f" of {budget} ({fleet['vcpu_headroom']} free)"
+        else f" of {budget} ({fleet['vcpu_headroom']} remaining)"
     )
-    print(f"vCPUs in use: {fleet['vcpus_in_use']}{limit}")
+    print(f"Shared vCPU budget: {fleet['vcpus_in_use']}{limit}")
+    print(
+        "These budgets do not show Spot capacity or whether a job fits "
+        "its profile vCPU slice."
+    )
     for job in report["jobs"]:
         print(
             f"{job['job_id'] or '(untagged)'}: {job['instance_count']} instance(s), "
