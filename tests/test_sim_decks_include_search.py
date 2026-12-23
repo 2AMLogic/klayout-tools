@@ -99,7 +99,47 @@ def _fixture_h(root: Path) -> str:
     return ".include p/a.inc\n.include q/b.inc\n"
 
 
+def _two_spellings(root: Path) -> str:
+    """``b/common.inc`` is ``a/common.inc`` by a second path. Only the second
+    path brings ``b/``, which holds the right ``leaf.inc``, ahead of ``c/``."""
+    _write(root, "a/common.inc", "* common\n")
+    _write(root, "b/leaf.inc", LOAD_1K)
+    (root / "b/common.inc").symlink_to("../a/common.inc")
+    _write(root, "c/bias.inc", "* bias\n")
+    _write(root, "c/leaf.inc", LOAD_2K)
+    return ".include b/common.inc\n.include c/bias.inc\n.include leaf.inc\n"
+
+
+def _fixture_i(root: Path) -> str:
+    return ".include a/common.inc\n" + _two_spellings(root)
+
+
+def _fixture_j(root: Path) -> str:
+    _write(root, "x.lib", f".lib tt\n{_two_spellings(root)}.endl tt\n")
+    return ".include a/common.inc\n.lib x.lib tt\n"
+
+
+def _fixture_k(root: Path) -> str:
+    _write(root, "p/x.lib", ".lib tt\n* x\n.endl tt\n")
+    _write(root, "q/y.lib", ".lib tt\n.include leaf.inc\n.endl tt\n")
+    _write(root, "p/leaf.inc", LOAD_1K)
+    _write(root, "q/leaf.inc", LOAD_2K)
+    return ".lib p/x.lib tt\n.lib q/y.lib tt\n"
+
+
+def _fixture_l(root: Path) -> str:
+    _write(root, "top.lib", ".lib tt\n.lib p/m.lib tt\n.lib q/n.lib tt\n.endl tt\n")
+    _write(root, "p/m.lib", ".lib tt\n* m\n.endl tt\n")
+    _write(root, "q/n.lib", ".lib tt\n* n\n.endl tt\n")
+    _write(root, "r/z.lib", ".lib tt\n.include leaf.inc\n.endl tt\n")
+    _write(root, "p/leaf.inc", LOAD_1K)
+    _write(root, "q/leaf.inc", LOAD_2K)
+    _write(root, "r/leaf.inc", LOAD_2K)
+    return ".lib top.lib tt\n.lib r/z.lib tt\n"
+
+
 _PARTS = "sub/parts.inc"
+_TWO_SPELLINGS = ("a/common.inc", "b/common.inc", "c/bias.inc", "b/leaf.inc")
 _FIXTURES: dict[str, tuple] = {
     "A": (_fixture_a, (_PARTS, "deep/load.inc")),
     "B": (_fixture_b, (_PARTS, "deep/load.inc")),
@@ -109,6 +149,10 @@ _FIXTURES: dict[str, tuple] = {
     "F": (_fixture_f, ("l/x.lib", "q/b.inc", "q/leaf.inc")),
     "G": (_fixture_g, ()),
     "H": (_fixture_h, ("p/a.inc", "q/b.inc", "r/c.inc", "r/leaf.inc")),
+    "I": (_fixture_i, _TWO_SPELLINGS),
+    "J": (_fixture_j, ("x.lib", *_TWO_SPELLINGS)),
+    "K": (_fixture_k, ("p/x.lib", "q/y.lib", "p/leaf.inc")),
+    "L": (_fixture_l, ("top.lib", "p/m.lib", "q/n.lib", "r/z.lib", "p/leaf.inc")),
 }
 _RUNNABLE = sorted(set(_FIXTURES) - {"G"})
 

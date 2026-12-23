@@ -11,7 +11,8 @@ directory and those directories
 this module reads the deck in the engine's order (measured on ngspice 46 and
 47, ``inp_read`` and ``read_a_lib``):
 
-- a file's directory joins the search when the file is read;
+- a file's directory joins the search when the file is read, and a file
+  included by two paths (a symlink) brings the directory of each;
 - an ``.include``/``.inc`` is read where its directive stands, depth-first
   in text order;
 - a ``.lib <file> <section>`` reference is expanded once the whole deck has
@@ -225,11 +226,12 @@ class _Closure:
                     refs.append(_LibraryReference(path, site, target, selected))
                 continue
             hit = self._follow(directive, target, path, site)
-            if (
-                directive != _OSDI
-                and hit is not None
-                and self._begin(hit, None, state.active)
-            ):
+            if directive == _OSDI or hit is None:
+                continue
+            # A file read before joins the search again by this path. Its own
+            # includes need no second look: the search only grows at its end.
+            self.search.visit(hit)
+            if self._begin(hit, None, state.active):
                 refs.extend(self._scan(hit, site.order, None, state.active))
         return refs
 
