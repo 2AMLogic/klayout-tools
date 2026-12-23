@@ -2338,11 +2338,32 @@ value zero on a class with no bulk terminal (the metal resistors above, and
 sg13g2's `res_metal1`/`res_metal2`): the card is already valued and is read
 two-terminal, as written. A *valued* card under that model name — what `klt
 extract --deck sky130 --pdk` writes for a marked metal resistor, `R$1 RA RB
-0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U` (issue #10380) — is likewise read
+0.72 sky130_fd_pr__res_generic_m1 L=6 W=1` (issue #10380) — is likewise read
 as `res_generic_m1`, on the layout side and the reference side alike, so a
 `--pdk` layout netlist reaches `match` against a reference that spells the
 device either way, valueless or valued; `options.compare_parameters` then
-compares `R`/`L`/`W` as for any other resistor. On a class that a `.subckt` can
+compares `R`/`L`/`W` as for any other resistor. That card's bare `L=6 W=1`
+is micrometres, the unit the model's own library sets with `.option
+scale=1.0u` (issue #10429): under the model name a literal with no unit
+suffix and no exponent reads as micrometres, and a suffixed or exponent one
+as absolute SI, so `L=6 W=1`, `L=6U W=1U` and `L=6e-6 W=1e-6` are all the
+6 µm × 1 µm bar and compare equal on `R`, `L` and `W`. An unquoted semicolon ends
+the card, so assignments in its trailing comment have no effect.
+
+KLayout uses the evaluated SI value of an expression. In a hand-written
+reference, `L=6 * 1e-6` and `L=6*1e-6` both mean six micrometres.
+Braced and quoted expressions such as `L={6}` and `L='6'` each mean six
+metres. In `L=6 W={L}`, KLayout evaluates
+the expression before the model's bare-literal conversion, giving a length
+of 6 µm and a width of six metres. Use `L=6U W={L}` for a 6 µm square.
+A netlist with a non-unit `.option scale` uses that scale for both dimensions.
+KLayout reports the same scale for `.option scale=1` and an omitted directive,
+so both use the model's bare-micrometre rule. To specify six metres under a
+unit scale, write `L=6e0`.
+
+The rule applies on a side that names `deck`. Under the bare class token
+(`res_generic_m1`, the card `klt extract` writes without `--pdk`) a bare
+number stays SI metres. On a class that a `.subckt` can
 give a bulk pin (`res_high_po`, every gf180mcu class) the same `0` is a
 grounded bulk node and the card is rewritten with three terminals. If the
 request already carries `form: "subckt-call"` and `deck` and a valueless card
@@ -2795,7 +2816,7 @@ convention instead: sky130's standard cells ship `w=420000u l=150000u` and
 rely on an ambient `.option scale=1.0u`, which ngspice applies to every
 geometry value after parsing it, whatever its spelling. `form: "subckt-call"`
 does the same **when the reference netlist itself carries the directive**:
-each geometry literal on a device card — bare, suffixed or exponent — is read
+with a non-unit scale, each geometry literal on a device card is read
 as `value * scale` in SI units, so `w=420000u l=150000u` is 0.42 µm × 0.15 µm
 and `w=0.42 l=0.15` gives the same device. A length-style parameter (`l`, `w`,
 `perim`, `r_length`, ...) scales by `scale` and an `area=` by `scale²`, the
@@ -2803,7 +2824,9 @@ rule ngspice applies to a MOS card's `l`/`w` and `ad`/`as`. The directive is
 deck-independent and read wherever its line appears in the reference file —
 top level or inside a `.subckt`, before or after the device cards; equal
 repeats are one declaration. This also applies to multiple assignments on
-one options card, including its `+` continuation lines.
+one options card, including its `+` continuation lines. With an explicit
+`.option scale=1`, a valued sky130 metal-resistor card under its PDK model
+name still reads bare `L=` and `W=` in micrometres.
 
 ```spice
 .option scale=1.0u

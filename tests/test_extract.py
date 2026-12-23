@@ -6325,10 +6325,9 @@ def test_pdk_resolved_writes_sky130_metal_resistor_under_its_pdk_model(
     (sky130's `sky130_fd_pr__model__r+c.model.spice` wraps none around their
     `.model` cards, #1621), so under `--pdk` each stays the primitive `R`
     card, never an `X` call, but its model token becomes the `.model` the
-    PDK's own `sky130.lib.spice` corners define. That token is the *only*
-    byte that differs from the no-`--pdk` deck, which keeps the bare class
-    token: value, nodes, `L=`/`W=`, the class comment and `devices[].class`/
-    `device_counts` are unchanged (sg13g2's `res_metal1`/`res_metal2` too)."""
+    PDK's own `sky130.lib.spice` corners define, with `L=`/`W=` in the bare
+    micrometres its `.option scale=1.0u` expects (issue #10429). The no-`--pdk`
+    deck keeps the class token and the unit suffix; all else is the same."""
     path = _write_gds(
         _make_sky130_metal_resistor_layout(metal_gds_layer), tmp_path / "r.gds"
     )
@@ -6341,7 +6340,8 @@ def test_pdk_resolved_writes_sky130_metal_resistor_under_its_pdk_model(
     bound_text = Path(bound["netlist_path"]).read_text()
     plain_text = Path(plain["netlist_path"]).read_text()
     assert plain_text.count(f"R$1 RA RB {r_ohm} {name} L=6U W=1U") == 1
-    assert bound_text == plain_text.replace(f" {name} ", f" sky130_fd_pr__{name} ")
+    bound_tail = f" sky130_fd_pr__{name} L=6 W=1"
+    assert bound_text == plain_text.replace(f" {name} L=6U W=1U", bound_tail)
 
 
 # --------------------------------------------------------------------------- #

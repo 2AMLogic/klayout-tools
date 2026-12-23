@@ -2940,10 +2940,13 @@ sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
 sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` never turns them into a
 guessed `X` subcircuit call. They keep the plain `R`-card form, and under
-`--pdk` the card's model token is that `.model` name (issue #10380):
-`R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, which the PDK's own
-`sky130.lib.spice` corner sections resolve. Without `--pdk` the token is the
-bare class name (`res_generic_m1`), as before; see "SPICE model
+`--pdk` the card's model token is that `.model` name (issue #10380) and its
+`L=`/`W=` are bare micrometres (issue #10429):
+`R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6 W=1`, which the PDK's own
+`sky130.lib.spice` corner sections resolve. The explicit value fixes the
+nominal resistance, so those corners do not move it. Without `--pdk` the
+token is the bare class name and the geometry keeps its unit suffix
+(`res_generic_m1 L=6U W=1U`), as before; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
 flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
 `tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
@@ -6541,8 +6544,8 @@ future epic):
   verification (including the milliohm/ohm unit-convention mismatch between
   `sky130.lvs`'s metal- and poly-resistor blocks). **The card's model token
   is that `.model` name** (issue #10380): `R$1 RA RB 0.72
-  sky130_fd_pr__res_generic_m1 L=6U W=1U` — value, nodes and `L=`/`W=` are
-  the same card the bare form writes, and `devices[].class` and
+  sky130_fd_pr__res_generic_m1 L=6 W=1` — value and nodes are those of the
+  card the bare form writes, and `devices[].class` and
   `device_counts` still report `res_generic_m1`. Before #10380 the token was
   the bare class name, which nothing under `libs.tech/ngspice` defines, so
   `klt sim` stopped at netlist load on every `sky130.lib.spice` corner with
@@ -6552,6 +6555,65 @@ future epic):
   the extracted layout compares against a schematic that spells the device
   either way (see [`docs/cli/lvs.md`](lvs.md), the foundry-style `R` card
   note under `reference.form: "subckt-call"`).
+- **That card's value is a fixed nominal: process corners do not move it,
+  temperature does** (issue #10429). The card states the resistance
+  explicitly, and ngspice lets an explicit value win over the model's own
+  `rsh · L / W`:
+
+  ```spice
+  R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6 W=1
+  *         |    |                            '-- bare micrometres (6 um x 1 um)
+  *         |    '-- the PDK .model: only its tc1r/tc2r (tnom = 30 C) apply
+  *         '-- extracted value: 6 squares x the deck's 0.120 ohm/sq
+  ```
+
+  Every `sky130.lib.spice` section (`tt`, `ff`, `ss`, `ll`, `hh`, `hl`, `lh`)
+  therefore simulates the same resistance for the bar, and a corner sweep
+  shows no variation in these devices. The model still scales the value
+  with temperature. Measured for issue #10429 with ngspice 47 against a real
+  sky130A install, 1 V across this 6 µm × 1 µm met1 bar:
+
+  | | −40 °C | 27 °C | 30 °C | 125 °C |
+  |---|---|---|---|---|
+  | Card as written, every section | 0.5609 Ω | 0.7131 Ω | 0.7200 Ω | 0.9395 Ω |
+  | Model alone (value token removed), `tt` | | | 0.780 Ω | |
+  | Model alone, `ll` / `hh` | | | 0.681 Ω / 0.884 Ω | |
+
+  The model's own figure is not the extracted one: its `rsh` is 0.125 Ω/□
+  against the LVS deck's 0.120, and its width correction narrows the drawn
+  bar, so the model alone sits 8 % above the card for this bar and 44 % above
+  it for a 1000.02 µm × 0.14 µm one (1237.6 Ω against 857.16 Ω). The
+  extracted value can thus lie outside the PDK's corner spread for a narrow
+  bar. It stays on the card because it is the figure `klt lvs` compares and
+  `devices[].params.r_ohm` reports; budget a metal resistor's process spread
+  separately. Whenever one or more of these cards are written, `klt extract`
+  says so in **one aggregate `warnings[]` entry** naming the count, the
+  classes and their models:
+
+  ```text
+  1 drawn resistor ('res_generic_m1') written as a valued 'R' card under the
+  PDK model ('sky130_fd_pr__res_generic_m1') -- the explicit value (the
+  deck's nominal sheet-resistance figure) fixes the nominal resistance, so
+  PDK process corners do not move it and a corner sweep shows no variation in
+  these devices; the model still applies its temperature coefficients. ...
+  ```
+
+  A poly-only deck raises no such entry (its `X` calls let the PDK subcircuit
+  compute the value, corners included), and neither does an extraction
+  without `--pdk`, whose card names no PDK model at all.
+- **That card's `L=`/`W=` are bare micrometres, like the family's `X`
+  calls** (issue #10429). Every MOS corner file of `sky130.lib.spice`
+  includes `all.spice`, which sets `.option scale=1.0u`, and ngspice applies
+  the scale to a primitive `R` card's geometry too. The unit-suffixed
+  `L=6U W=1U` this card carried before #10429 therefore reached the model as
+  6 pm × 1 pm (measured: `@r[l] = 6e-12`), where `L=6 W=1` reaches it as
+  6 µm × 1 µm — the same dimensions the poly call `X$1 RA RB
+  sky130_fd_pr__res_generic_po l=6 w=1` hands its own resistor. With the
+  explicit value present the simulated resistance is the same under either
+  spelling; with the value removed, the mis-scaled geometry evaluated to a
+  *negative* resistance. The unbound card (no `--pdk`) names no PDK model, so
+  no library scales it, and it keeps the absolute `L=6U W=1U`. `klt lvs`
+  reads both spellings as the same bar (see [`docs/cli/lvs.md`](lvs.md)).
 - **Three curated decks** (`sky130`, `gf180mcu`, `sg13g2` — the last as of
   issue #1231, resolved from the `ihp-sg13g2` variant name IHP-Open-PDK
   installs use); a resolved PDK whose
@@ -10605,9 +10667,11 @@ testbench adds a matching `.model res_generic_po r`. (Unrelated to
 *bare* `R`/`C` cards with no model token and no `L=`/`W=` — see "Drawn
 resistors" below for the scope of the geometry suffix.) **One family needs no
 testbench model under `--pdk`** (issue #10380): a sky130 drawn metal resistor
-is written as `R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, the
-`.model` name the PDK's own `sky130_fd_pr__model__r+c.model.spice` defines,
-so a testbench that `.lib`s `sky130.lib.spice` resolves it directly; the bare
+is written as `R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6 W=1`, the
+`.model` name the PDK's own `sky130_fd_pr__model__r+c.model.spice` defines
+and the bare-micrometre geometry its `.option scale=1.0u` expects (issue
+#10429), so a testbench that `.lib`s `sky130.lib.spice` resolves it directly
+(at the extracted value on every corner — see "SPICE model binding"); the bare
 class token it used to carry (`res_generic_m1`) is defined nowhere in that
 library, and ngspice stopped at load with `unknown parameter
 (res_generic_m1)`. Without `--pdk` the token is still the class name, and
