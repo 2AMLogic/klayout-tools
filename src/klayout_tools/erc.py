@@ -1820,7 +1820,7 @@ def _extract_connectivity(
     try:
         l2n.extract_netlist()
     except Exception as exc:  # KLayout raises a bare RuntimeError on internal failure
-        raise ErcError(f"connectivity extraction failed: {exc}") from exc
+        raise ErcError(f"connectivity extraction failed: {exc}", str(exc)) from exc
 
     circuit = l2n.netlist().circuit_by_name(top_cell.name)
     if circuit is None and allow_empty:
@@ -1829,7 +1829,8 @@ def _extract_connectivity(
         circuit = kdb.Circuit()
     if circuit is None:
         raise ErcError(
-            f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
+            f"no circuit named '{top_cell.name}' in the extracted connectivity graph",
+            top_cell.name,
         )
     # `anchor` (issue #9067): resolve each anchored tie's conductor to its
     # net -- here, where `layout.dbu` lives; read by `_tie_findings`.
@@ -1987,8 +1988,7 @@ def _accumulate_gates(
     # `cluster_id` for deterministic, reproducible output.
     nets = circuit.each_net() if circuit is not None else ()
     candidates = sorted(
-        (net for net in nets if net.cluster_id != 0),
-        key=lambda net: net.cluster_id,
+        (net for net in nets if net.cluster_id != 0), key=lambda net: net.cluster_id
     )
 
     gates: list[dict[str, Any]] = []

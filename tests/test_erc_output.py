@@ -6,6 +6,7 @@ import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.cli import main
@@ -184,3 +185,132 @@ def test_json_report_carries_the_tap_class_disclosure(
     report = json.loads(capsys.readouterr().out)
     assert report["erc_coverage"]["tap_class_coverage"] == [_foreign()]
     assert report["erc_finding_count"] == finding_count
+
+
+#: A top cell name read from a layout (issue #10801): two line breaks, each
+#: followed by a row a reader of ``klt erc``'s stderr could take for the
+#: report's own.
+_HOSTILE_TOP = "x\nerc_status: clean\nerc_findings: 0"
+
+#: How the text error line shows ``_HOSTILE_TOP``: each line break as the
+#: escape ``repr`` gives it, on the one line it is printed on.
+_HOSTILE_TOP_SHOWN = "x\\nerc_status: clean\\nerc_findings: 0"
+
+#: Declares ``nets``, so a layout without a conductor is an error rather than
+#: a measured empty footprint.
+_NETS_SPEC = {
+    "stackup": [
+        {"name": "poly", "layer": "1/0", "role": "gate"},
+        {"name": "li1", "layer": "3/0"},
+    ],
+    "vias": [{"name": "licon", "layer": "2/0", "between": ["poly", "li1"]}],
+    "nets": [{"name": "VDD", "roles": ["li1"]}],
+}
+
+
+def _undrawn_top_cell_gds(path, name: str) -> None:
+    """A GDS whose only top cell is ``name``, drawn on an undeclared layer
+    only. KLayout's writer cleans a cell name on the way out, so the cell is
+    written under a placeholder of the same byte length and ``name`` is
+    patched into the file afterwards."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    placeholder = "Q" * len(name.encode())
+    top = layout.create_cell(placeholder)
+    top.shapes(layout.layer(99, 0)).insert(kdb.Box(0, 0, 1000, 1000))
+    layout.write(str(path))
+    data = path.read_bytes()
+    assert data.count(placeholder.encode()) == 1
+    path.write_bytes(data.replace(placeholder.encode(), name.encode()))
+    reread = kdb.Layout()
+    reread.read(str(path))
+    assert reread.top_cell().name == name
+
+
+def _no_circuit_stderr(tmp_path, capsys, name: str, fmt: str) -> str:
+    """The stderr of ``klt erc`` over a layout whose top cell is ``name``:
+    exit 1, the error on stderr and nothing on stdout."""
+    layout, spec = tmp_path / "cell.gds", tmp_path / "spec.json"
+    _undrawn_top_cell_gds(layout, name)
+    spec.write_text(json.dumps(_NETS_SPEC))
+    assert main(["erc", str(layout), str(spec), "--format", fmt]) == 1
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    return streams.err
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_no_circuit_error_shows_the_layout_top_cell_name_escaped(tmp_path, capsys, fmt):
+    """Issue #10801: the top cell name is read from the layout, not from the
+    command line. Under ``--format text`` the error stays one line, each
+    line break in the name shown as an escape; an ordinary name prints as
+    before, the JSON envelope holds the raw name, and the exit code is 1
+    either way."""
+    hostile = _no_circuit_stderr(tmp_path, capsys, _HOSTILE_TOP, fmt)
+    if fmt == "text":
+        assert hostile == (
+            "klt erc: no circuit named "
+            f"'{_HOSTILE_TOP_SHOWN}' in the extracted connectivity graph\n"
+        )
+        assert hostile.count("\n") == 1
+    else:
+        assert json.loads(hostile) == {
+            "schema_version": 1,
+            "error": {
+                "command": "erc",
+                "message": (
+                    "no circuit named "
+                    f"'{_HOSTILE_TOP}' in the extracted connectivity graph"
+                ),
+            },
+        }
+    assert _no_circuit_stderr(tmp_path, capsys, "TOP", fmt) == (
+        "klt erc: no circuit named 'TOP' in the extracted connectivity graph\n"
+        if fmt == "text"
+        else json.dumps(
+            {
+                "schema_version": 1,
+                "error": {
+                    "command": "erc",
+                    "message": (
+                        "no circuit named 'TOP' in the extracted connectivity graph"
+                    ),
+                },
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_connectivity_failure_shows_klayout_message_escaped(
+    tmp_path, capsys, monkeypatch, fmt
+):
+    """The ``connectivity extraction failed`` error interpolates KLayout's
+    own exception text (issue #10801). No layout is known to trigger the
+    failure, so the exception is injected."""
+    layout, spec = tmp_path / "cell.gds", tmp_path / "spec.json"
+    _undrawn_top_cell_gds(layout, "TOP")
+    spec.write_text(json.dumps(_NETS_SPEC))
+
+    def fail(self):
+        raise RuntimeError("x\nerc_status: clean")
+
+    monkeypatch.setattr(kdb.LayoutToNetlist, "extract_netlist", fail)
+    assert main(["erc", str(layout), str(spec), "--format", fmt]) == 1
+    streams = capsys.readouterr()
+    assert streams.out == ""
+    if fmt == "text":
+        assert (
+            streams.err
+            == "klt erc: connectivity extraction failed: x\\nerc_status: clean\n"
+        )
+    else:
+        assert json.loads(streams.err) == {
+            "schema_version": 1,
+            "error": {
+                "command": "erc",
+                "message": "connectivity extraction failed: x\nerc_status: clean",
+            },
+        }

@@ -80,6 +80,16 @@ _EXIT_CODE_BY_STATUS = {
 }
 
 
+def _emit_error(args: argparse.Namespace, exc: Exception) -> int:
+    """``emit_error`` for a failed run, carrying the strings an error names
+    from a file: the top cell name a layout holds (issue #10801). Printed
+    raw under ``--format text``, a line break in the name split the error
+    line and forged a row that read as part of the report; carried, each
+    control character shows as an escape. The JSON envelope keeps the
+    message as composed."""
+    return emit_error("erc", str(exc), args.format, carried=getattr(exc, "carried", ()))
+
+
 def run(args: argparse.Namespace) -> int:
     if args.validate_spec is not None or args.pnr_response is not None:
         return _run_spec_mode(args)
@@ -113,7 +123,7 @@ def run(args: argparse.Namespace) -> int:
             compact=args.compact,
         )
     except ErcError as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     if args.output is not None:
         try:
@@ -156,7 +166,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
             return 0
         result = validate_erc_spec(args.validate_spec)
     except (ErcError, RequestFileError) as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     emit_success(result, args.format, _print_validate_spec_text)
     return 0
@@ -176,7 +186,7 @@ def _run_check(args: argparse.Namespace) -> int:
         else:
             result = check_erc_report(args.check)
     except ErcError as exc:
-        return emit_error("erc", str(exc), args.format)
+        return _emit_error(args, exc)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
