@@ -25,8 +25,15 @@ comments, ``+`` continuation folding) runs *before* this one;
 
 from __future__ import annotations
 
+import re
 
-def _lex(line: str) -> list[str]:
+_DEPTH_CHANGE = {"{": 1, "(": 1, "}": -1, ")": -1}
+# What ends an unbraced value: the next parameter (``name=``) or ``PARAMS:``.
+# A comparison's ``==1`` / ``>=5`` / ``x==y`` holds a ``=`` and starts neither.
+_PARAMETER_START = re.compile(r"(?:[a-z_.$][a-z0-9_.$]*=(?!=)|params:)", re.IGNORECASE)
+
+
+def _lex(line: str, *, semicolon_comments: bool) -> list[str]:
     """Whitespace split keeping quoted/braced/parenthesised expressions whole."""
     tokens: list[str] = []
     current: list[str] = []
@@ -41,10 +48,10 @@ def _lex(line: str) -> list[str]:
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch
-        elif ch in "{(":
-            depth += 1
-        elif ch in "})":
-            depth = max(depth - 1, 0)
+        elif semicolon_comments and ch == ";":
+            break
+        elif ch in _DEPTH_CHANGE:
+            depth = max(0, depth + _DEPTH_CHANGE[ch])
         elif ch.isspace() and depth == 0:
             if current:
                 tokens.append("".join(current))
@@ -56,10 +63,11 @@ def _lex(line: str) -> list[str]:
     return tokens
 
 
-def split_spice_tokens(line: str) -> list[str]:
+def split_spice_tokens(line: str, *, semicolon_comments: bool = False) -> list[str]:
     """:func:`_lex`, then re-join ``name = value`` / ``name= value`` /
-    ``name =value`` spellings into one ``name=value`` token."""
-    tokens = _lex(line)
+    ``name =value`` spellings into one ``name=value`` token. When reading a
+    raw KLayout card, ``semicolon_comments`` ends it at an unquoted ``;``."""
+    tokens = _lex(line, semicolon_comments=semicolon_comments)
     merged: list[str] = []
     index = 0
     while index < len(tokens):
@@ -91,22 +99,27 @@ def spice_nodes(tokens: list[str]) -> list[str]:
 
 
 def split_card_assignments(
-    tokens: list[str],
+    tokens: list[str], *, unbraced_expressions: bool = False
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Return assignments in source order and the model immediately before them.
 
     Pass tokens after the card name. The parameter tail begins at an optional
     ``PARAMS:`` separator or the first assignment. Preserve spelling and order
     so callers can apply last-assignment-wins with case-insensitive names
-    while still reporting the original parameter names.
+    while still reporting the original parameter names. For a KLayout card,
+    ``unbraced_expressions`` keeps the whole value of assignments like
+    ``L=6 * 1e-6`` or ``L=6 >= 5 ? 6U : 7U`` up to the next parameter.
     """
     for index, token in enumerate(tokens):
         if token.lower() == "params:" or "=" in token:
-            return _assignments(tokens[index:]), tokens[index - 1] if index else None
+            pairs = _assignments(tokens[index:], unbraced_expressions)
+            return pairs, tokens[index - 1] if index else None
     return [], None
 
 
-def _assignments(tokens: list[str]) -> list[tuple[str, str]]:
+def _assignments(
+    tokens: list[str], unbraced_expressions: bool
+) -> list[tuple[str, str]]:
     """Read ``name=value`` tokens, including brace-wrapped parameter lists."""
     pairs = []
     pending = list(reversed(tokens))
@@ -117,5 +130,10 @@ def _assignments(tokens: list[str]) -> list[tuple[str, str]]:
             continue
         name, sep, value = token.partition("=")
         if sep and name:
+            if unbraced_expressions:
+                parts = [value]
+                while pending and not _PARAMETER_START.match(pending[-1]):
+                    parts.append(pending.pop())
+                value = " ".join(parts)
             pairs.append((name, value))
     return pairs

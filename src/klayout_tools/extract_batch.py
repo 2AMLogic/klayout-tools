@@ -142,7 +142,7 @@ def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
         raise ExtractError("--backend batch requires an input layout file")
     layout = _abs(layout, base_dir)
     if not os.path.isfile(layout):
-        raise ExtractError(f"layout file not found: {layout}")
+        raise ExtractError(f"layout file not found: {layout}", carried=(layout,))
     return layout
 
 

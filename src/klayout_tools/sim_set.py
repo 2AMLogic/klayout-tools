@@ -278,6 +278,7 @@ def _preflight_set(
     """Collect built-in dry-run plans in order and report all preflight failures."""
     plans: dict[int, dict[str, Any]] = {}
     failures: list[str] = []
+    carried: list[str] = []  # the callers' strings the refusal names (#10741)
     for i, (path, attach) in enumerate(zip(paths, attaches, strict=True)):
         options = run_kwargs
         if preflight is preflight_batch_request:
@@ -290,11 +291,13 @@ def _preflight_set(
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
+            carried += [path, *getattr(exc, "carried", ())]
     if failures:
         raise SimError(
             f"--batch-set refused before submitting anything: {len(failures)} of "
             f"{len(paths)} request(s) failed validation:\n  " + "\n  ".join(failures),
             code=SET_PREFLIGHT_CODE,
+            carried=carried,
         )
     return plans
 

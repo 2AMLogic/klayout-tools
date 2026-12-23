@@ -122,7 +122,7 @@ from .remote_launcher import (
 )
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
-from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -2638,16 +2638,12 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
+    observed = launch_single_job(
         config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
     )
     timestamps["client_launched_at"] = now()
     notify("launched")
-    # Emit the job id before polling so an interrupted client can attach.
-    print_diagnostic(
-        f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
-    )
+    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2658,6 +2654,10 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
+    print_diagnostic(
+        f"klt sim: batch job {job_id} launched; "
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
+    )
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
@@ -2797,9 +2797,9 @@ def _poll_and_collect(
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        environment.update(collected_report_env(status, report))
-        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         corners = report.get("corners") or []
+        environment.update(collected_report_env(status, report, corners))
+        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))

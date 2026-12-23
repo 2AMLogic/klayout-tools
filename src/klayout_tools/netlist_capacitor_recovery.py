@@ -37,7 +37,7 @@ from .extract_passive_regions import mom_capacitor_device_class
 from .lvs_resistor_bends import attach_reference_bend_parameters
 from .netlist_class_registry import shared_device_class as _shared_device_class
 from .netlist_inductor_recovery import recover_inductor_x_card
-from .netlist_plain_r_cards import r_card_model
+from .netlist_plain_r_cards import bare_um_r_cards, r_card_model
 from .netlist_resistor_recovery import (
     bulk_resistor_device_class as bulk_resistor_device_class,
 )
@@ -268,7 +268,6 @@ def _recover_mom_x_card(
 def _mom_feed_code(value: object) -> int:
     """The ``MOM_FEED_*`` code for a card's ``FEED=`` value (issue #2445), or
     ``0`` ("unstated") for an absent/unrecognised one."""
-
     token = str(value).strip().lower() if value is not None else ""
     for code, name in MOM_FEED_TOKENS.items():
         if name == token:
@@ -433,7 +432,7 @@ def make_capacitor_class_recovery_reader(
     a real 3-terminal ``DeviceClassResistor`` device; ``None``/``{}`` leaves
     every such card to the default handling, unchanged. A *valued* ``R`` card
     naming a key of ``resistor_model_classes`` is read under that key's class
-    (issue #10380; :func:`~klayout_tools.netlist_plain_r_cards.r_card_model`).
+    (issues #10380, #10429; :mod:`~klayout_tools.netlist_plain_r_cards`).
 
     ``inductor_classes`` (issue #6726, see
     :func:`~klayout_tools.netlist_inductor_recovery.inductor_classes_for_deck`)
@@ -497,4 +496,5 @@ def make_capacitor_class_recovery_reader(
                 _attach_bend_parameters(circuit, name, params)
             return handled
 
-    return kdb.NetlistSpiceReader(_CapacitorClassRecoveringDelegate())
+    cls = bare_um_r_cards(_CapacitorClassRecoveringDelegate, resistor_model_classes)
+    return kdb.NetlistSpiceReader(cls())

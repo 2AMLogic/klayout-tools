@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import Any, TextIO
 
-from ._broken_pipe import print_best_effort
+from ._broken_pipe import accepts_line, print_best_effort
 
 # Seconds between "still running" lines while one stage is open.
 HEARTBEAT_INTERVAL_S = 30.0
@@ -81,10 +81,11 @@ class StageTimer:
         self._closed = False
 
     def _emit(self, message: str) -> None:
-        if not self._progress:
-            return
-        # A closed/broken stderr must never fail an extraction.
-        print_best_effort(f"{self._label}: {message}", self._stream)
+        # Progress must never change a run's outcome: a line that a full,
+        # unread stderr cannot take now is skipped, not waited for (issue
+        # #10747), and a closed or broken stderr never fails the run.
+        if self._progress and accepts_line(self._stream):
+            print_best_effort(f"{self._label}: {message}", self._stream)
 
     def _elapsed(self) -> float:
         return time.monotonic() - self._t0
@@ -123,15 +124,16 @@ class StageTimer:
                     # line sampled from the stage is written before the stage
                     # can finish or be replaced. It then never lands after
                     # `finished`, and a count never goes backwards. The
-                    # extraction thread's own writes already wait on stderr,
-                    # so this adds no new way to stall it.
+                    # extraction thread writes to the same stderr itself, so
+                    # this adds no new way to stall it.
                     self._emit(line)
                     line = None
             if line is not None:
                 # Heartbeat-only: this thread is the sole writer, so its lines
                 # stay in sample order without the lock. Written after the
-                # release, so a full stderr pipe stalls only this thread and
-                # never a stage transition in the extraction thread.
+                # release, so a stderr that still blocks (one `accepts_line`
+                # cannot ask) stalls only this thread and never a stage
+                # transition in the extraction thread.
                 self._emit(line)
 
     @contextlib.contextmanager

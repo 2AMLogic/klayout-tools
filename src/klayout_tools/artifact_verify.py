@@ -83,8 +83,7 @@ class ArtifactError(Exception):
     """A failure with a machine-readable ``code`` and optional ``details``.
 
     Messages never contain a presigned URL: every place that builds one
-    describes the failure (status, error code), not the request.
-    """
+    describes the failure (status, error code), not the request."""
 
     def __init__(
         self, message: str, code: str, details: dict[str, Any] | None = None
@@ -364,6 +363,7 @@ def _transfer(
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
     schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
+    consume = sink if sink is not None else (lambda chunk: None)  # an upload has none
     for attempt, cap in enumerate(schedule, start=1):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
@@ -374,19 +374,19 @@ def _transfer(
                 with contextlib.suppress(OSError, http.client.HTTPException):
                     raw = response.read(_MAX_ERROR_BODY)
                 raise _TransferRejected(method, response.status, raw, attempt)
+            total = response.length  # counted down per read; a short body is no error
             while chunk := response.read(_CHUNK):
-                if sink is not None:
-                    sink(chunk)
-            return
+                consume(chunk)
+            if method == "PUT" or not total or not response.length:
+                return  # complete; an upload's answer is not checked, nothing reads it
+            why = f"short read, got {total - response.length} of {total} bytes"
         except (OSError, http.client.HTTPException) as exc:
-            if cap is None:  # the last attempt's failure is the error
-                raise ArtifactError(
-                    f"presigned {method} transfer failed: {type(exc).__name__}",
-                    "transfer_failed",
-                    {"attempts": attempt},
-                ) from None
+            why = type(exc).__name__
         finally:
             conn.close()
+        if cap is None:  # the last attempt's failure is the error
+            message = f"presigned {method} transfer failed: {why}"
+            raise ArtifactError(message, "transfer_failed", {"attempts": attempt})
         assert body is not None  # only a PUT is retried, and it carries the file
         body.seek(0)  # the next attempt sends it whole again
         _sleep(_jitter(cap))
