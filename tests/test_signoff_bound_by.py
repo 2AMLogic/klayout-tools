@@ -164,6 +164,7 @@ def test_two_inventories_binding_one_file_are_both_named(tmp_path, monkeypatch, 
                 },
             ],
             "unbound": [],
+            "not_tracked": [],
             "unreadable": [],
         },
     )
@@ -326,6 +327,38 @@ def test_what_does_not_bind_a_working_file_is_not_reported(
         ("other.txt", "item1.json", ["sources"]),
         ("other.txt", "item10.json", ["hygiene"]),
     ]
+
+
+@pytest.mark.parametrize("item", [1, 2, 8, 9, 10])
+def test_the_inventory_itself_is_bound(tmp_path, monkeypatch, capsys, item):
+    """Attestation hashes the inventory's own bytes, so editing it drifts the
+    envelope whatever its lists name."""
+    _checkout(tmp_path, monkeypatch, {"inv.json": _inventory(item)})
+
+    _, payload = _query(capsys, "inv.json")
+
+    assert _found(payload, "path", "inventory", "t1_item", "lists", "mode") == [
+        ("inv.json", "inv.json", item, ["inventory"], "content")
+    ]
+
+
+def test_an_inventory_listing_itself_yields_one_content_record(
+    tmp_path, monkeypatch, capsys
+):
+    """The raw bytes are hashed even where an entry asks only for presence."""
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "inv.json": _inventory(
+                10, hygiene=[{"path": "inv.json", "attest": "presence"}]
+            )
+        },
+    )
+
+    _, payload = _query(capsys, "inv.json")
+
+    assert _found(payload, "lists", "mode") == [(["hygiene", "inventory"], "content")]
 
 
 # --------------------------------------------------------------------------- #

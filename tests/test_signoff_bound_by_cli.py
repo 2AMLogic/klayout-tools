@@ -52,8 +52,61 @@ def test_text_names_each_binding_with_its_item_list_and_mode(
         "helper.sh is bound by 2 inventories:\n"
         "  inv.json   item 10  hygiene  content\n"
         "  inv1.json  item 1   sources  content\n"
-        "notes.md is bound by no inventory\n",
+        "notes.md is bound by no git-tracked inventory (not a git-tracked file; "
+        "paths start at the repository root)\n",
     )
+    assert _query(capsys, "other.txt", "rev.txt", "inv.json", format="text")[0] == 0
+
+
+def test_text_says_a_tracked_unbound_path_plainly(tmp_path, monkeypatch, capsys):
+    _checkout(tmp_path, monkeypatch, {"inv.json": ITEM10, "notes.md": "n\n"})
+
+    assert _query(capsys, "notes.md", format="text") == (
+        0,
+        "notes.md is bound by no git-tracked inventory\n",
+    )
+
+
+def test_text_escapes_control_characters_in_names(tmp_path, monkeypatch, capsys):
+    """A name holding a newline must not print a line that reads as an answer
+    of its own."""
+    forged = "e\x1b[2J\ninv.json is bound by no inventory"
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "i\nv.json": {
+                "schema_version": 2,
+                "kind": "t1-attestation-inventory",
+                "t1_item": 10,
+                "hygiene": [{"path": "a.yml", "attest": "yaml", "select": "j\x1b[2J"}],
+            },
+            "b\nad.json": '{"kind": "t1-attestation-inventory"',
+        },
+    )
+
+    exit_code, out = _query(capsys, forged, "a.yml", format="text")
+
+    assert exit_code == 0
+    assert "\x1b" not in out
+    lines = out.splitlines()
+    assert lines[0].startswith("e\\x1b[2J\\ninv.json is bound by no inventory is ")
+    assert lines[1:3] == [
+        "a.yml is bound by 1 inventory:",
+        "  i\\nv.json  item 10  hygiene  yaml j\\x1b[2J",
+    ]
+    assert lines[4].startswith("  b\\nad.json: is not valid JSON: ")
+    assert len(lines) == 5
+
+
+def test_a_text_refusal_escapes_the_path_it_names(tmp_path, monkeypatch, capsys):
+    _checkout(tmp_path, monkeypatch, {"inv.json": ITEM10})
+
+    assert main(["signoff", "--bound-by", "/a\x1b[2J\nb"]) == 2
+
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert "'/a\\x1b[2J\\nb' is absolute" in err
 
 
 def test_text_shows_the_mode_and_a_yaml_select(tmp_path, monkeypatch, capsys):

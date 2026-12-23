@@ -1372,6 +1372,7 @@
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
         "klayout_tools.signoff_bound_by",
+        "klayout_tools.signoff_bound_by_tree",
         "klayout_tools.signoff_candidate",
         "klayout_tools.signoff_characterization",
         "klayout_tools.signoff_classify",

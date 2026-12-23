@@ -28,6 +28,7 @@ from test_signoff_bound_by import (
     REPRO,
     _checkout,
     _found,
+    _git,
     _inventory,
     _query,
 )
@@ -192,6 +193,7 @@ def test_a_path_bound_by_nothing_says_so_and_exits_zero(tmp_path, monkeypatch, c
             "paths": ["notes.md"],
             "bound_by": [],
             "unbound": ["notes.md"],
+            "not_tracked": ["notes.md"],
             "unreadable": [],
         },
     )
@@ -293,18 +295,14 @@ def test_files_that_are_not_inventories_are_passed_over(tmp_path, monkeypatch, c
     assert payload["unreadable"] == []
 
 
-def test_a_symlinked_or_absent_inventory_path_attests_nothing(
-    tmp_path, monkeypatch, capsys
-):
-    """``--attest`` refuses both, so neither binds: the real file behind the
-    symlink is scanned under its own path instead."""
+def test_a_symlinked_inventory_path_attests_nothing(tmp_path, monkeypatch, capsys):
+    """``--attest`` refuses a symlink, so it binds nothing: the real file
+    behind it is scanned under its own path instead."""
     repo = _checkout(
-        tmp_path,
-        monkeypatch,
-        {"inv.json": ITEM10, "old.json": ITEM1, "attest/item10.json": ITEM10},
+        tmp_path, monkeypatch, {"inv.json": ITEM10, "attest/item10.json": ITEM10}
     )
     (repo / "alias.json").symlink_to("inv.json")
-    (repo / "old.json").unlink()
+    _git(repo, "add", "alias.json")
 
     _, payload = _query(capsys, "helper.sh")
 
@@ -313,6 +311,150 @@ def test_a_symlinked_or_absent_inventory_path_attests_nothing(
         "inv.json",
     ]
     assert payload["unreadable"] == []
+
+
+# --------------------------------------------------------------------------- #
+# Inventories under any name, in or out of the working tree
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("name", ["t1.inventory", "INV.JSON", "attest/item10"])
+def test_an_inventory_need_not_be_named_json(tmp_path, monkeypatch, capsys, name):
+    """``--attest`` takes any file name. Docs and sources that merely mention
+    the kind are neither inventories nor unreadable ones."""
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            name: ITEM10,
+            "docs.md": f"An inventory declares kind `{KIND}`.\n",
+            "tool.py": f'KIND = "{KIND}"\n',
+        },
+    )
+
+    _, payload = _query(capsys, "helper.sh")
+
+    assert _found(payload, "inventory") == [(name,)]
+    assert payload["unreadable"] == []
+
+
+def test_a_broken_inventory_not_named_json_is_named(tmp_path, monkeypatch, capsys):
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {"t1.inventory": _conflicted(), "t2.inventory": "\n" + _conflicted()},
+    )
+
+    _, payload = _query(capsys, "helper.sh")
+
+    assert [entry["inventory"] for entry in payload["unreadable"]] == [
+        "t1.inventory",
+        "t2.inventory",
+    ]
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_a_tracked_inventory_absent_from_the_tree_is_read_from_the_index(
+    tmp_path, monkeypatch, capsys, sparse
+):
+    """Deleted but unstaged, or left out by a sparse checkout: the committed
+    envelope is still checked in a full checkout."""
+    repo = _checkout(
+        tmp_path,
+        monkeypatch,
+        {"a.json": ITEM10, "b.inventory": ITEM1, "broken.json": _conflicted()},
+    )
+    for name in ("a.json", "b.inventory", "broken.json"):
+        if sparse:
+            _git(repo, "update-index", "--skip-worktree", name)
+        (repo / name).unlink()
+
+    _, payload = _query(capsys, "helper.sh")
+
+    assert _found(payload, "inventory") == [("a.json",), ("b.inventory",)]
+    assert [entry["inventory"] for entry in payload["unreadable"]] == ["broken.json"]
+
+
+def test_a_submodule_and_an_absent_non_inventory_are_passed_over(
+    tmp_path, monkeypatch, capsys
+):
+    """A submodule is a directory, not a tracked file."""
+    repo = _checkout(tmp_path, monkeypatch, {"inv.json": ITEM10, "gone.json": {"x": 1}})
+    (repo / "gone.json").unlink()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendored")
+
+    _, payload = _query(capsys, "vendored")
+
+    assert payload["not_tracked"] == ["vendored"]
+    assert payload["unreadable"] == []
+
+
+def test_a_deeply_nested_json_file_does_not_stop_the_query(
+    tmp_path, monkeypatch, capsys
+):
+    """The parser's ``RecursionError`` is not a ``ValueError``. Only a file
+    that names the kind is taken for an inventory."""
+    nested = "[" * 1_000_000 + "]" * 1_000_000
+    _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "inv.json": ITEM10,
+            "nested.json": nested,
+            "nested-inventory.json": f'{{"kind": "{KIND}", "x": {nested}}}',
+        },
+    )
+
+    exit_code, payload = _query(capsys, "helper.sh")
+
+    assert exit_code == 0
+    assert _found(payload, "inventory") == [("inv.json",)]
+    assert payload["unreadable"] == [
+        {
+            "inventory": "nested-inventory.json",
+            "reason": "is nested too deeply to read",
+        }
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Paths git does not know
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "a.txt",  # typed inside sub/
+        '"caf\\303\\251 x.txt"',  # as `git diff --name-only` quotes it
+        "SUB/A.TXT",
+        "cafe\u0301 x.txt",  # decomposed
+        "lnk/a.txt",
+        "sub",
+    ],
+)
+def test_an_unbound_path_git_does_not_track_is_said_to_be_so(
+    tmp_path, monkeypatch, capsys, typed
+):
+    """Each was meant to name a bound file; none may read as a plain "none"."""
+    repo = _checkout(
+        tmp_path,
+        monkeypatch,
+        {
+            "inv.json": _inventory(10, hygiene=["sub/a.txt", "caf\u00e9 x.txt"]),
+            "sub/a.txt": "a\n",
+            "caf\u00e9 x.txt": "x\n",
+            "notes.md": "unbound\n",
+        },
+    )
+    (repo / "lnk").symlink_to("sub")
+    _git(repo, "add", "lnk")
+    monkeypatch.chdir(repo / "sub")
+
+    _, payload = _query(capsys, typed, "notes.md", "lnk")
+
+    assert payload["unbound"] == [typed, "notes.md", "lnk"]
+    assert payload["not_tracked"] == [typed]
 
 
 def test_a_member_that_is_not_a_path_names_nothing(tmp_path, monkeypatch, capsys):

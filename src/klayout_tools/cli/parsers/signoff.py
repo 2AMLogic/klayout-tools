@@ -223,8 +223,8 @@ def add_signoff_parser(
             "mode -- so the cost of editing it is known before the edit "
             "(issue #10832): the read-only reverse of the binding --attest "
             "records. A path bound by nothing says so and exits 0. Several "
-            "paths may be given (git diff --name-only is a natural feed for "
-            "a hook). Mutually exclusive with <file>/--manifest/--fleet/"
+            "paths may be given (git diff --name-only -z is a natural feed "
+            "for a hook). Mutually exclusive with <file>/--manifest/--fleet/"
             "--attest/--check/--describe-grader/--diff-reports/-o. See "
             "docs/cli/signoff.md's '--bound-by' section."
         ),

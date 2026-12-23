@@ -8,12 +8,15 @@
   its path, T1 item, the list naming the file (`sources`,
   `derived[].path`, `inputs`, `report`, `citations`, `external_records`,
   `testbenches`, `testbenches[].sources`, `testbenches[].depends_on`,
-  `hygiene`) and the entry's mode (`content`, `presence`, or `yaml` with its
+  `hygiene`, or `inventory` for the inventory file itself) and the entry's
+  mode (`content`, `presence`, or `yaml` with its
   `select`). A `{"glob": ...}` entry matches by pattern, so a member that is
   deleted or not yet tracked is found; several paths can be given in one
-  call (`git diff --name-only` is a natural feed for a hook); a path bound by
+  call (`git diff --name-only -z` is a natural feed for a hook); a path bound by
   nothing says so and exits `0`. `--format json` emits one record per
-  `(path, inventory)` pair. An inventory the query cannot read is named in
+  `(path, inventory)` pair, and `not_tracked[]` lists the unbound paths git
+  does not track. Inventories are found under any file name, and from the
+  index when absent from the working tree. An inventory the query cannot read is named in
   `unreadable[]` instead of being skipped, so a merge-conflicted or
   truncated inventory never reads as *bound by nothing*. Item-9 `pins`
   `{"from", "key"}` references and pinned Git sources are not reported: the
