@@ -63,12 +63,12 @@ def load_json_path_or_inline(
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise error_cls(f"could not read {flag} file '{value}': {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise error_cls(f"{flag} file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise error_cls(
                 f"{flag} must be a path to a JSON file or {inline_hint}: {exc}"
             ) from exc
@@ -137,7 +137,7 @@ def load_region(
 
     try:
         data = json.loads(value)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise error_cls(
             f"{flag} must be an inline JSON array of four numbers "
             f"[left, bottom, right, top] in micrometres: {exc}"
