@@ -1747,7 +1747,9 @@ host's own `$PDK_ROOT` is not forwarded, so an absolute include under it
 root, and is reported in `host_resolved_detail` with the `env_var` reason.
 Any other absolute path under a PDK install the runner may not share fails
 with ngspice's `Could not find include file ...`. Includes *outside* both
-roots are staged from the submitting host. When the runner cannot
+roots are staged from the submitting host. So is a library reached through a
+link into the PDK, such as `.lib models/pdk.lib.spice tt` with `models/` linked
+there, together with every file it names by a relative path. When the runner cannot
 resolve an include, the per-corner `diagnostics[]` carries a
 `missing_include` entry naming the file (when the engine log is retrieved,
 which needs `keep_artifacts`), not only `measurement ... produced no value`.

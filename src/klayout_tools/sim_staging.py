@@ -806,7 +806,7 @@ class _Stager(_DirectiveRewriter):
         self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
         self.deferred: dict[str, list[Any]] = {}  # library cards of each file read
-        self.search = IncludeSearchPath(IncludeStagingError)
+        self.search = IncludeSearchPath(IncludeStagingError, self._in_pdk)
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
@@ -935,7 +935,7 @@ class _Stager(_DirectiveRewriter):
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
-        if not _is_under(resolved, client):
+        if not _is_under(resolved, client) or self.search.beside_link(origin):
             return None
         rel = os.path.relpath(resolved, client)
         if rel == ".":
@@ -949,8 +949,12 @@ class _Stager(_DirectiveRewriter):
             return None
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
-            return None
+            return resolved if self.search.beside_link(origin) else None
         return resolved
+
+    def _in_pdk(self, path: str) -> bool:
+        roots = (*self.roots, client_pdk_root())
+        return any(root and _is_under(path, root) for root in roots)
 
 
 def resolve_include_target(

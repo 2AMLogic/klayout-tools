@@ -175,10 +175,9 @@ class _ClosureWalk:
         skip: Callable[[str], bool] | None = None,
         read_file: Callable[[str], str] | None = None,
     ) -> None:
-        self.skip = skip
         self.read_file = read_file or _read
         self.netlist_path = netlist_path
-        self.search = IncludeSearchPath(IncludeRelocationError)
+        self.search = IncludeSearchPath(IncludeRelocationError, skip, netlist_path)
         self.sources: dict[str, _Source] = {}
         self.inline_libraries: dict[str, list[_LibraryReference]] = {}
 
@@ -216,7 +215,7 @@ class _ClosureWalk:
         section: str | None,
         library: bool = False,
     ) -> Iterator[tuple[_Reference, str, bool, str | None]]:
-        self.search.visit(origin)
+        self.search.visit(origin, shipped=path not in self.search.left)
         source = _Source(path, text.split("\n"), [], origin, strict)
         key = os.path.realpath(path)
         self.sources[key] = source
@@ -276,7 +275,7 @@ class _ClosureWalk:
                 continue  # ngspice stops at the first miss, so never pin it later
             self.search.record(entry.source.path, entry.card_index + 1)
             entry.source.refs.append(ref)
-            if self.skip and self.skip(ref.hit):
+            if self._leaves(entry.source, ref):
                 continue
             key = os.path.realpath(ref.hit)
             section = entry.selected
@@ -345,6 +344,9 @@ class _ClosureWalk:
             self.search.written if include else hit,
         )
 
+    def _leaves(self, source: _Source, ref: _Reference) -> bool:
+        return self.search.leaves(source.path, source.origin, ref.hit)
+
     def _expand_target(self, source: _Source, target: str) -> str:
         if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
             return os.path.expandvars(target)
@@ -373,7 +375,7 @@ class _ClosureWalk:
             self.search.reread(key, ref.written, source.path, index + 1, source.strict)
             return None
         self.search.visit(ref.written)
-        if self.skip and self.skip(ref.hit):
+        if self._leaves(source, ref):
             return None
         try:
             text = self.read_file(ref.hit)

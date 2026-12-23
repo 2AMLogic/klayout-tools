@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -103,15 +103,28 @@ class IncludeSearchPath:
     ``library`` is the library being expanded. Its directory is the one
     fallback of every ``.lib`` card read through it, also of a card in a file
     it includes. The netlist's own ``.lib`` cards (``None``) have no fallback.
+
+    ``in_pdk`` says whether a path lies in a PDK the executing host has. Such a
+    file stays there, unless a shipped file needs it (:meth:`beside_link`).
     """
 
-    def __init__(self, error: type[Exception] = ValueError) -> None:
+    def __init__(
+        self,
+        error: type[Exception] = ValueError,
+        in_pdk: Callable[[str], bool] | None = None,
+        netlist: str | None = None,
+    ) -> None:
         self.error = error  # raised for a search the caller must not guess
         self.dirs: list[str] = []
         self.last_include: str | None = None
         self.target = ""
         self.written = ""
         self.library: str | None = None
+        self.in_pdk = in_pdk
+        # Files the executing host has, and the netlist: no link led to these.
+        self.left: set[str | None] = {netlist}
+        self._base: str | None = None  # where a relative target was found
+        self._linked: set[str] = set()  # PDK directories of shipped files
         # Copies with a card that some later read did not find beside its carrier.
         self.displaced: set[str] = set()
         self._library_card = False
@@ -119,10 +132,35 @@ class IncludeSearchPath:
         self._fallback: str | None = None
         self._cards: dict[str, dict[int, _Card]] = {}
 
-    def visit(self, path: str) -> None:
+    def visit(self, path: str, *, shipped: bool = False) -> None:
+        """Add the directory of ``path``. ``shipped``: the file is one the
+        netlist brings along, so finding it in the PDK means a link led there."""
         directory = os.path.dirname(as_written(path))
         if directory not in self.dirs:
             self.dirs.append(directory)
+        if shipped and self.in_pdk and self.in_pdk(os.path.abspath(path)):
+            self._linked.add(directory)
+
+    def beside_link(self, origin: str) -> bool:
+        """Whether the target just resolved for a card of ``origin`` ships
+        although it lies in the PDK.
+
+        A ``.lib`` is searched from its real path. If the netlist reaches it
+        through a link into the PDK, the library ships, and its relative
+        dependencies must too: the executing host may lack that path. A target
+        the user spells into the PDK, absolute or not, is not one of them."""
+        own = os.path.dirname(as_written(origin))
+        return self._base is not None and not self._linked.isdisjoint((own, self._base))
+
+    def leaves(self, carrier: str, origin: str, hit: str) -> bool:
+        """Whether the executing host supplies ``hit``, just resolved for a
+        card of the file ``carrier``. Everything it needs in the PDK is there."""
+        if self.in_pdk is None or not self.in_pdk(hit):
+            return False
+        if carrier not in self.left and self.beside_link(origin):
+            return False
+        self.left.add(hit)
+        return True
 
     def record(
         self,
@@ -303,15 +341,18 @@ class IncludeSearchPath:
         return os.path.abspath(self.written)
 
     def _find(self, expanded: str, origin: str) -> str:
+        self._base = None
         if os.path.isabs(expanded):
             return expanded
         for directory in self.words():
             candidate = os.path.join(directory, expanded)
             if os.path.isfile(candidate):
+                self._base = directory
                 return candidate
         if self._library_card and self.library is not None:
             origin = self.library
-        own = os.path.join(os.path.dirname(as_written(origin)), expanded)
+        self._base = os.path.dirname(as_written(origin))
+        own = os.path.join(self._base, expanded)
         if self._library_card and self.library is None and os.path.isfile(own):
             raise UnsearchedLibrary(own)
         if self._fallback is not None and not os.path.isfile(own):
@@ -319,5 +360,6 @@ class IncludeSearchPath:
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])
             recent = os.path.join(directory, expanded)
             if os.path.isfile(recent):
+                self._base = directory
                 return recent
         return own
