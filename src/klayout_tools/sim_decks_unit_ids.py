@@ -7,16 +7,12 @@ default; Windows and SMB shares) the two are one directory: the later unit's
 run removed and recreated it, the earlier unit's outputs were gone, and the
 report still listed both units as ``pass`` with their declared ``outputs``.
 
-:func:`claim_deck_id` is the planner's uniqueness check. Two ids are one id
-when they are a *canonical caseless match* (Unicode D145): equal after NFD,
-``casefold()`` and NFD again, which is the comparison :mod:`output_lock`
-makes for a name on a case-insensitive filesystem. Deck ids are not limited
-to ASCII (any single path segment is accepted), so letter case is not the
-only difference such a filesystem can ignore: the precomposed and the
-decomposed spelling of ``é`` are distinct strings that ``casefold()`` alone
-keeps apart, and Apple documents APFS as treating them as one name. A
-matching pair is refused on every filesystem and every backend, so whether a
-request is valid does not depend on the host it is submitted from.
+The planner refuses ids that match under plain ``casefold()`` or Unicode's
+canonical caseless match (NFD, ``casefold()``, NFD). The canonical comparison
+also catches the precomposed and decomposed spellings of ``é``, which can
+name one directory on APFS. Both comparisons are needed because decomposing
+before folding can reorder combining marks in Greek ids. The planner uses
+the same rules on every filesystem and backend.
 
 The match is wider than some filesystems' own (``straße`` and ``STRASSE``
 match), which only refuses a pair that would have been safe there. It is
@@ -41,33 +37,33 @@ def _caseless_key(unit_id: str) -> str:
     return unicodedata.normalize("NFD", folded)
 
 
-def claim_deck_id(seen: dict[str, tuple[str, str]], unit_id: str, where: str) -> None:
-    """Record the deck id declared at ``where``, refusing one an earlier deck
-    already took -- exactly, or as a canonical caseless match.
+class DeckIdClaims:
+    """Index the original spelling and location of each id in one request."""
 
-    ``seen`` maps each claimed id's caseless form to the ``(where, id)`` that
-    claimed it; the planner keeps one per request. The refusal of a match
-    names both entries, and prints both ids with non-ASCII characters escaped:
-    two spellings of one accented letter are otherwise the same on screen.
-    """
-    key = _caseless_key(unit_id)
-    earlier = seen.get(key)
-    if earlier is None:
-        seen[key] = (where, unit_id)
-        return
-    earlier_where, earlier_id = earlier
-    if earlier_id == unit_id:
+    def __init__(self) -> None:
+        self._by_casefold: dict[str, tuple[str, str]] = {}
+        self._by_canonical: dict[str, tuple[str, str]] = {}
+
+    def claim(self, unit_id: str, where: str) -> None:
+        folded = unit_id.casefold()
+        canonical = _caseless_key(unit_id)
+        earlier = self._by_casefold.get(folded) or self._by_canonical.get(canonical)
+        if earlier is None:
+            self._by_casefold[folded] = self._by_canonical[canonical] = (where, unit_id)
+            return
+        earlier_where, earlier_id = earlier
+        if earlier_id == unit_id:
+            raise SimError(
+                f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
+                "unit ids must be unique"
+            )
+        difference = "letter case"
+        if not (unit_id.isascii() and earlier_id.isascii()):
+            difference = "letter case or Unicode normalization"
         raise SimError(
-            f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
-            "unit ids must be unique"
+            f"{where}.id ({unit_id!a}) differs only by {difference} from "
+            f"{earlier_where}.id ({earlier_id!a}): a unit id names the unit's "
+            "directory under the output directory, and on a case-insensitive "
+            "filesystem the two can be one directory -- give each deck a distinct "
+            "id"
         )
-    difference = "letter case"
-    if not (unit_id.isascii() and earlier_id.isascii()):
-        difference = "letter case or Unicode normalization"
-    raise SimError(
-        f"{where}.id ({unit_id!a}) differs only by {difference} from "
-        f"{earlier_where}.id ({earlier_id!a}): a unit id names the unit's "
-        "directory under the output directory, and on a case-insensitive "
-        "filesystem the two can be one directory -- give each deck a distinct "
-        "id"
-    )

@@ -171,8 +171,8 @@ class TestCaseVariantDeckIds:
 
 class TestNonAsciiDeckIds:
     """A deck id is any single path segment, so letter case is not the only
-    difference a case-insensitive filesystem can ignore. The comparison is
-    Unicode's canonical caseless match: NFD, ``casefold()``, NFD."""
+    difference a case-insensitive filesystem can ignore. In addition to
+    plain casefolding the planner checks for canonical caseless matches."""
 
     def test_two_spellings_of_one_accented_letter_are_refused(self, tmp_path):
         """The precomposed and the decomposed ``é`` are one name to a
@@ -251,13 +251,11 @@ class TestIdsDifferingOtherwise:
             assert len(written) == index + 1
 
 
-def _run_cli(tmp_path: Path, backend: str, fmt: str) -> int:
-    """``klt sim <request> --backend <backend> --outdir <out> --format <fmt>``
-    for a request whose two unit ids are ``A`` and ``a``."""
+def _run_cli(tmp_path: Path, backend: str, fmt: str, *ids: str) -> int:
     return main(
         [
             "sim",
-            str(id_request(tmp_path, backend, "A", "a")),
+            str(id_request(tmp_path, backend, *ids)),
             "--backend",
             backend,
             "--outdir",
@@ -273,10 +271,19 @@ class TestCliCaseVariantDeckIds:
     refusal an exact duplicate id already gets."""
 
     @pytest.mark.parametrize("backend", BACKENDS)
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ("A", "a"),
+            # Plain casefold matches. Decomposing before the fold moves the
+            # acute accent onto the alpha in the first id, away from the iota.
+            pytest.param("\u1fb3\u0301", "\u03b1\u03b9\u0301", id="plain-casefold"),
+        ],
+    )
     def test_json_envelope_names_both_entries(
-        self, tmp_path, capsys, transport, engine_runs, backend
+        self, tmp_path, capsys, transport, engine_runs, backend, first, second
     ):
-        assert _run_cli(tmp_path, backend, "json") == 1
+        assert _run_cli(tmp_path, backend, "json", first, second) == 1
 
         captured = capsys.readouterr()
         assert captured.out == ""
@@ -286,14 +293,14 @@ class TestCliCaseVariantDeckIds:
         assert set(envelope["error"]) == {"command", "message"}
         assert envelope["error"]["command"] == "sim"
         message = envelope["error"]["message"]
-        assert "request.decks[1].id ('a')" in message
-        assert "request.decks[0].id ('A')" in message
+        assert f"request.decks[1].id ({second!a})" in message
+        assert f"request.decks[0].id ({first!a})" in message
         assert engine_runs == []
         assert transport == []
         assert not (tmp_path / "out").exists()
 
     def test_text_mode_is_the_klt_sim_line(self, tmp_path, capsys, engine_runs):
-        assert _run_cli(tmp_path, "local", "text") == 1
+        assert _run_cli(tmp_path, "local", "text", "A", "a") == 1
 
         captured = capsys.readouterr()
         assert captured.out == ""
