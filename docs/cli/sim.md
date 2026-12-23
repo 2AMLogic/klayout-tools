@@ -5988,11 +5988,54 @@ directory under `--outdir`. If removal fails, the error names the probe
 directory left behind and the job is never submitted. The check preserves
 existing entries, including unit directories from earlier runs. Installation
 replaces those unit directories. A block that appears while the job runs is
-still refused at the install, and collected outputs that could not be
-installed are discarded when the temporary collection directory is removed.
-A local run or collected unit install requires a fresh unit directory: one
-that an earlier run left behind and could not have removed is refused by
-name.
+still refused at the install. A local run or collected unit install requires
+a fresh unit directory: one that an earlier run left behind and could not
+have removed is refused by name.
+
+A refusal at the install comes after the job has run, so its collected
+outputs are kept
+([#10402](https://github.com/2AMLogic/klayout-tools/issues/10402)). The
+whole collected tree is moved to `<outdir>/.klt-collected-<job-id>/`, with
+each unit's files under `units/<id>/`, including the units the install had
+not reached. The error message names the blocked path and then that
+directory (`...; the batch job had already run, and its collected outputs
+were kept in '<path>'`). A unit id cannot start with `.`, so the directory is
+never a unit's path. If `--outdir` cannot take the tree either, it is left
+where it was collected, in `klt-sim-commands-*/.klt-collected-<job-id>/` under
+the system temporary directory, and the message names that location instead.
+klt then does not remove that temporary directory, which also holds the
+archive of the request's inputs (`tree.tar.gz`). Leaving the tree where it is
+needs no new directory, so a full disk under both `--outdir` and the
+temporary directory does not lose it. klt does not remove a kept tree or read
+it on a later run: copy what you need from it, then delete it.
+
+A copy that fails during the install (a full disk, for example) is reported
+the same way: exit `1` and the error envelope, with the collected tree kept.
+The message starts `cannot copy collected outputs into '<outdir>/<id>':
+<cause>` and ends with where the tree is. The unit directory the copy had
+started is removed, so a cut-short directory is not left to pass for the
+unit's outputs, and the message says `the incomplete directory was removed`.
+If it cannot be removed, the message says `the directory is incomplete and
+could not be removed` instead. Units installed before the failure stay in
+place.
+
+When `--outdir` is not on the same filesystem as the system temporary
+directory, keeping the tree in `--outdir` means copying it, and that copy can
+stop part-way too. klt then removes the partial `.klt-collected-<job-id>/`
+from `--outdir` and keeps the complete tree in the temporary directory. If
+the partial copy cannot be removed, the message names it after the kept
+location: `(an incomplete copy was left in '<path>')`. An entry that already
+has the kept tree's name in `--outdir` is never changed or removed.
+
+None of this covers a run that is stopped after the job's outputs are
+collected and before the install has finished. A run that is killed
+(`SIGKILL` or `SIGTERM`) reports nothing and removes nothing: a unit
+directory in `--outdir` can be cut short, and the complete collected tree is
+still in the system temporary directory, at
+`klt-sim-commands-*/.klt-collected-<job-id>/`. An interrupt (Ctrl-C) removes
+that temporary directory as the run unwinds, and the collected outputs with
+it; if it arrives while the tree is being moved, an empty
+`.klt-collected-<job-id>/` can be left in `--outdir`.
 
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`
