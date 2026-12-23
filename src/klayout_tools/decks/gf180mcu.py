@@ -388,18 +388,24 @@ are always the real, unmodified DRM values:
   over-flag COMP that is legitimately part of the same BJT structure.
 - ``mim.space.1``: scoped to the real virtual bottom plate as of #1033 (see
   the note immediately below), so it no longer over-flags ordinary
-  ``Metal4`` routing. One narrow approximation remains, in the "adjacent
-  MiM" half of ``MIMTM.1`` only: plate-to-plate spacing is measured between
-  the *whole* ``Metal4`` polygons that carry a virtual bottom plate, not
-  between the sized-``FuseTop`` plate outlines themselves, so two
-  neighbouring MiM capacitors whose plate metals face each other across
-  routing tails (metal that is part of neither virtual plate) closer than
-  1.2um are flagged even though the plates proper clear the rule. This is
-  deliberately the conservative direction, and is confined to ``Metal4``
-  that already touches a ``FuseTop`` shape -- measuring the clipped plate
-  outlines instead would falsely split one *shared* bottom plate carrying
-  two top plates more than 2 x 1.06um apart into two "plates" with a gap
-  between them, reporting a violation across continuous metal. Threshold
+  ``Metal4`` routing. Since #10759 it reports three measurements under the
+  one rule id: unrelated ``Metal4`` against the virtual bottom plate, the
+  plate-bearing polygons against each other, and each plate-bearing polygon
+  against its own virtual bottom plate. Two deviations from the PDK deck
+  remain. In the "adjacent MiM" half only, plate-to-plate spacing is
+  measured between the *whole* ``Metal4`` polygons that carry a virtual
+  bottom plate, not between the sized-``FuseTop`` plate outlines
+  themselves, so two neighbouring MiM capacitors whose plate metals face
+  each other across routing tails (metal that is part of neither virtual
+  plate) closer than 1.2um are flagged even though the plates proper clear
+  the rule. This is deliberately the conservative direction, and is
+  confined to ``Metal4`` that already touches a ``FuseTop`` shape --
+  measuring the clipped plate outlines instead would falsely split one
+  *shared* bottom plate carrying two top plates more than 2 x 1.06um apart
+  into two "plates" with a gap between them, reporting a violation across
+  continuous metal. And a lead that meets its own plate at an angle is not
+  reported at the join, where the PDK deck reports a zero-distance edge
+  pair: continuous metal touching itself, not a spacing gap. Threshold
   value unmodified.
 
 ``MIMTM.1`` (transcribed below as ``mim.space.1``) and ``MIMTM.2``
@@ -431,14 +437,30 @@ along with this rule's own plate). ``run_drc()`` therefore measures that
 half separately, as a peer-to-peer ``isolated_check`` among the excluded
 plate-bearing polygons, reported under the same ``mim.space.1`` rule id --
 ``isolated_check`` (spacing between *different* polygons) rather than
-``space_check``, so a slot cut into one cap's own wide plate metal, a
-routine density/stress-relief feature and not "spacing to another bottom
-plate", is not reported. See ``tests/test_drc.py``'s
+``space_check``, so a slot never splits one plate into two "plates". See
+``tests/test_drc.py``'s
 ``test_run_drc_gf180mcu_mim_space_adjacent_mim_violation`` (the covered
-half), ``..._slotted_bottom_plate_clean`` and
+half), ``..._slot_clear_of_virtual_plate_clean`` and
 ``..._shared_plate_two_top_plates_clean`` (the two false positives that
 choice avoids), and the ``mim.space.1`` bullet above for the residual
 conservatism it accepts in exchange.
+
+The same exclusion used to drop a third case as well: a plate's *own*
+lead. A lead that leaves the bottom plate and runs back beside it closer
+than 1.2um is merged into the plate's polygon, so the plate was excluded
+wholesale and the lead was never measured, while the PDK deck reports it
+(#10759). ``run_drc()`` now also measures each plate-bearing polygon against
+the part of itself that is the virtual bottom plate -- the PDK deck's own
+``topmin1_metal.separation(mimtm_virtual)`` operand pair, one polygon at a
+time and on the uncut polygon, since cutting the plate out would leave a
+zero-gap seam at the sizing cutoff. That includes the far wall of a slot
+within 1.2um of the virtual bottom plate, which the PDK deck reports too
+(``MIMTM.1`` x2 on ``..._slotted_bottom_plate_matches_native``'s layout).
+#1033 kept that layout clean on the assumption that a slot is not "spacing
+to another bottom plate", but a slot and a returning lead are the same
+shape, a notch in one polygon, so no geometry reports the second without
+the first. Zero-distance pairs are dropped: those are a lead meeting its
+own plate at an angle, not a spacing gap.
 
 An *unscoped* approximation of ``MIMTM.2`` (checking raw ``Metal4``
 enclosure of every ``Via4``) would have been actively wrong, not merely
@@ -1266,10 +1288,13 @@ DECK: list[DrcRule] = [
         # "separation" check's `other_layer` side to exclude Metal4 that is
         # itself part of the same virtual-bottom-plate construction (issue
         # #1033), so this rule reports zero violations for a design with no
-        # recognised MiM structures -- and measures the rule's "whether
-        # adjacent MiM" half, which that exclusion would otherwise drop, as a
-        # peer-to-peer `isolated_check` among those excluded plate-bearing
-        # polygons, reported under this same rule id. Threshold value
+        # recognised MiM structures -- and measures what that exclusion
+        # would otherwise drop, under this same rule id: the rule's "whether
+        # adjacent MiM" half as a peer-to-peer `isolated_check` among those
+        # excluded plate-bearing polygons, and each plate-bearing polygon
+        # against its own virtual bottom plate (#10759: a lead that leaves
+        # the plate and runs back beside it is merged into the plate's own
+        # polygon, so the peer check cannot see it). Threshold value
         # unmodified.
         scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.1"),

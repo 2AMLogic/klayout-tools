@@ -1503,11 +1503,20 @@ def _record_violation(
 
 
 def _separate_peer_plates(
-    rule: DrcRule, other_region: Any, base_region: Any, dbu_scale: float
+    rule: DrcRule,
+    region: Any,
+    other_region: Any,
+    base_region: Any,
+    dbu_scale: float,
 ) -> tuple[Any, Any]:
     """Split ``other_region`` for a ``derived_layer`` ``"separation"`` rule
     whose ``other_layer`` is the same drawn layer ``derived_layer.intersect_with``
-    reads (issue #1033); returns ``(other_region, peer_edge_pairs)``."""
+    reads (issue #1033); returns ``(other_region, peer_edge_pairs)``.
+
+    ``region`` is the derived region the main check measures; the plate-bearing
+    polygons of ``other_region`` are measured against it here."""
+    import klayout.db as kdb
+
     # A `derived_layer` "separation" rule whose `other_layer` is
     # the *same* drawn layer `derived_layer.intersect_with` reads
     # (issue #1033, e.g. gf180mcu's `mim.space.1`: `region` is the
@@ -1553,12 +1562,11 @@ def _separate_peer_plates(
     #
     # `isolated_check` (spacing between *different* polygons of
     # one region), not `space_check` (which also measures
-    # intra-polygon notches): a single MiM's own bottom plate
-    # metal is one polygon after `.merged()`, and a legitimate
-    # slot in wide plate metal (a routine density/stress-relief
-    # feature, typically ~1um wide) is not "spacing to another
-    # bottom plate" -- `space_check` would flag it, a fresh
-    # false positive of exactly the kind this issue is about.
+    # intra-polygon notches): the peer half is spacing to
+    # *another* plate, and a single MiM's own bottom plate metal
+    # is one polygon after `.merged()` -- `space_check` would read
+    # a slot in it as a second plate. The plate's own metal is
+    # measured separately below.
     #
     # Measured on the *whole* plate-bearing polygons rather than
     # the sizing-clipped virtual plates, which is deliberate:
@@ -1570,7 +1578,42 @@ def _separate_peer_plates(
     # polygons whose *facing* metal is routing tail rather than
     # virtual plate on both sides -- is documented in the deck's
     # own `mim.space.1` note.
-    peer_edge_pairs = peer_region.isolated_check(round(rule.threshold_dbu * dbu_scale))
+    distance = round(rule.threshold_dbu * dbu_scale)
+    peer_edge_pairs = peer_region.isolated_check(distance)
+
+    # That peer check is between *different* polygons, so it cannot
+    # see a plate's own lead: `MIMTM.1` is spacing to bottom-plate
+    # metal "whether adjacent MiM or routing metal", and a lead that
+    # leaves the plate and runs back beside it closer than the
+    # threshold is that metal, merged into the plate's own polygon
+    # (issue #10759). Measure each plate-bearing polygon against the
+    # fragments of `region` carved out of it, and nothing else.
+    #
+    # The uncut polygon, never `polygon - region`: the cut edge would
+    # touch `region` at the sizing cutoff with zero gap, the synthetic
+    # seam above. This is the PDK deck's own operand pair
+    # (`topmin1_metal.separation(mimtm_virtual)`), one polygon at a
+    # time -- pairing every polygon with every plate instead would
+    # report a neighbouring cap a second time, on top of the peer
+    # check.
+    #
+    # Unshielded, like the PDK deck's: a shielded check also drops
+    # pairs it decides another feature obstructs, among them a lead
+    # that returns beside the plate near one of its corners.
+    #
+    # A zero-distance pair is the join, where the lead meets its own
+    # plate: two edges of one continuous shape touching, not metal
+    # spaced from the plate -- every real gap is wider than zero. The
+    # PDK deck reports them for a lead leaving at an angle; they are
+    # dropped here.
+    for polygon in peer_region.each():
+        plate_metal = kdb.Region(polygon)
+        own_plates = region.interacting(plate_metal)
+        for edge_pair in plate_metal.separation_check(
+            own_plates, distance, shielded=False
+        ).each():
+            if edge_pair.distance() != 0:
+                peer_edge_pairs.insert(edge_pair)
     return other_region, peer_edge_pairs
 
 
@@ -1617,6 +1660,10 @@ def _cell_check_regions(
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
 
+    # Issue #5442: whole checked polygons interacting with a text-recognised
+    # device drop out here, as the PDK runset's own operand drops them.
+    region = text_exempt(rule, cell, region)
+
     # Supplementary edge pairs reported under the same rule id, alongside whatever
     # `_run_check` returns -- the same additive pattern `_run_check`'s own
     # `outside_region` escape term already uses (#318). Only ever set for the
@@ -1630,12 +1677,10 @@ def _cell_check_regions(
         and rule.other_layer == rule.derived_layer.intersect_with
     ):
         other_region, peer_edge_pairs = _separate_peer_plates(
-            rule, other_region, base_region, dbu_scale
+            rule, region, other_region, base_region, dbu_scale
         )
 
-    # Issue #5442: whole checked polygons interacting with a text-recognised
-    # device drop out here, as the PDK runset's own operand drops them.
-    return text_exempt(rule, cell, region), other_region, base_region, peer_edge_pairs
+    return region, other_region, base_region, peer_edge_pairs
 
 
 def _record_polygons(

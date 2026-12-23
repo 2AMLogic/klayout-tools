@@ -2067,13 +2067,26 @@ def test_run_drc_gf180mcu_mim_space_adjacent_mim_violation(tmp_path):
     assert violation["layer"] == "Metal4"
 
 
-def test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_clean(tmp_path):
-    """The adjacent-MiM half of `mim.space.1` uses `isolated_check`
-    (different-polygon spacing), not `space_check` (which also measures
-    intra-polygon notches): a 1000 dbu slot cut into one MiM's own wide
-    bottom plate -- a routine density/stress-relief feature, not "spacing to
-    another bottom plate" -- must not be reported, or #1033's fix would have
-    traded one false-positive class for another."""
+def test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_matches_native(tmp_path):
+    """A 1000 dbu slot cut into one MiM's own wide bottom plate, open at the
+    plate's top edge with its near wall on the virtual bottom plate's edge, is
+    reported -- exactly as the PDK's own deck reports this layout (`MIMTM.1`
+    x2, running its `main.drc` on KLayout 0.30.12): once for the slot's far
+    wall against the near wall, 1.0um apart across the slot, and once for that
+    far wall against the virtual bottom plate's edge at the sizing cutoff.
+
+    Issue #1033 kept this layout clean on the assumption that a slot is a
+    routine density feature and not "spacing to another bottom plate". That
+    does not hold against the PDK's own deck, and a slot and a lead that runs
+    back beside its plate (issue #10759) are the same shape -- a notch in one
+    polygon -- so no geometry reports the second without the first. The deck
+    follows the PDK deck here (#10759).
+
+    Neither finding comes from the slot splitting the plate in two: the
+    adjacent-MiM half still measures between *different* polygons only (see
+    `..._slot_clear_of_virtual_plate_clean` below), and both findings carry
+    the separation check's identity.
+    """
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -2091,6 +2104,44 @@ def test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_clean(tmp_path):
     top.shapes(fusetop).insert(kdb.Box(700, 700, 3000, 5300))
 
     path = tmp_path / "mim_space_slotted_plate.gds"
+    layout.write(str(path))
+
+    report = run_drc(str(path), "gf180mcu")
+
+    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
+    violations = [v for v in report["violations"] if v["rule"] == "mim.space.1"]
+    assert len(violations) == 2
+    assert {v["check"] for v in violations} == {"separation"}
+    assert {v["layer"] for v in violations} == {"Metal4"}
+    assert sorted(tuple(v["bbox"].values()) for v in violations) == [
+        (3500, 2000, 4500, 6000),  # slot far wall against its near wall
+        (4060, 884, 4500, 3116),  # far wall against the sizing cutoff
+    ]
+
+
+def test_run_drc_gf180mcu_mim_space_slot_clear_of_virtual_plate_clean(tmp_path):
+    """The adjacent-MiM half of `mim.space.1` measures between *different*
+    polygons only, so a slot never reads as "spacing to another bottom plate":
+    a 1000 dbu slot in one wide bottom plate, here more than 1.2um clear of
+    the virtual bottom plate, is not reported and does not split the plate
+    into two peers. `isolated_check`, not `space_check`, which would also
+    measure the slot's own 1.0um width as an intra-polygon notch."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal4 = layout.layer(46, 0)
+    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
+    fusetop = layout.layer(75, 0)
+    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
+
+    slotted = kdb.Region(kdb.Box(0, 0, 12000, 6000)) - kdb.Region(
+        kdb.Box(8000, 2000, 9000, 6001)
+    )
+    for polygon in slotted.each():
+        top.shapes(metal4).insert(polygon)
+    top.shapes(fusetop).insert(kdb.Box(700, 700, 3000, 5300))
+
+    path = tmp_path / "mim_space_slot_clear.gds"
     layout.write(str(path))
 
     report = run_drc(str(path), "gf180mcu")
@@ -2129,7 +2180,158 @@ def test_run_drc_gf180mcu_mim_space_shared_plate_two_top_plates_clean(tmp_path):
     assert report["rule_counts"].get("mim.space.1", 0) == 0
 
 
-# --- mim.enclosing.via4.1 (MIMTM.2) (#345) --------------------------------
+def _mim_space_lane_reproducer(path, *, gap_um, joined):
+    """Write issue #10759's reproducer and return its ``run_drc`` report.
+
+    One MiM capacitor -- ``FuseTop`` over a ``Metal4`` bottom plate drawn
+    exactly to the virtual bottom plate (``FuseTop`` oversized by 1.06um) --
+    with a ``Metal4`` lane ``gap_um`` to the right of the plate. ``joined``
+    connects the lane to the plate at one end, which makes plate and lane a
+    single merged ``Metal4`` polygon.
+    """
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal4 = layout.layer(46, 0)
+    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
+    fusetop = layout.layer(75, 0)
+    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
+    top.shapes(fusetop).insert(kdb.Box(0, 0, 10000, 10000))
+    top.shapes(metal4).insert(kdb.Box(-1060, -1060, 11060, 11060))
+    lane_left = 11060 + round(gap_um * 1000)
+    top.shapes(metal4).insert(kdb.Box(lane_left, -6000, lane_left + 600, 8000))
+    if joined:
+        top.shapes(metal4).insert(kdb.Box(11000, 7400, lane_left + 600, 8000))
+    layout.write(str(path))
+    return run_drc(str(path), "gf180mcu")
+
+
+@pytest.mark.parametrize(
+    "joined, gap_um, expected",
+    [
+        pytest.param(False, 0.8, 1, id="disconnected-0.8"),
+        pytest.param(True, 0.8, 1, id="connected-0.8"),
+        pytest.param(True, 1.3, 0, id="connected-1.3"),
+    ],
+)
+def test_run_drc_gf180mcu_mim_space_lane_beside_own_plate(
+    tmp_path, joined, gap_um, expected
+):
+    """Regression for issue #10759: `MIMTM.1` is spacing to bottom-plate metal
+    "whether adjacent MiM or routing metal", and a lead that leaves the bottom
+    plate and runs back beside it closer than 1.2um is such metal even though
+    it is part of the plate's own polygon.
+
+    Before #10759 the "other" side dropped every `Metal4` polygon overlapping a
+    `FuseTop`, so the connected 0.8um lane -- merged into the plate's polygon
+    -- was never measured and the layout passed, where the PDK's own deck
+    reports `MIMTM.1` x1. The lane is now measured against the part of its own
+    polygon that is the virtual bottom plate, and the finding sits at the real
+    gap: from the plate's right edge to the lane's left edge.
+    """
+    path = tmp_path / f"mim_space_lane_{joined}_{gap_um}.gds"
+
+    report = _mim_space_lane_reproducer(path, gap_um=gap_um, joined=joined)
+
+    assert report["rule_counts"].get("mim.space.1", 0) == expected
+    if not expected:
+        return
+    (violation,) = [v for v in report["violations"] if v["rule"] == "mim.space.1"]
+    assert violation["check"] == "separation"
+    assert violation["layer"] == "Metal4"
+    # One finding only -- the join where the lane meets the plate is not a
+    # spacing gap -- and it spans exactly the gap between plate and lane.
+    assert violation["bbox"]["left"] == 11060
+    assert violation["bbox"]["right"] == 11060 + round(gap_um * 1000)
+
+
+def test_run_drc_gf180mcu_mim_space_lead_join_not_reported(tmp_path):
+    """The join where a lead meets its own plate is not a spacing gap, whatever
+    the angle the lead leaves at. A 45 degree lead shares a corner with the
+    plate edge it leaves from, and a separation check pairs its angled edge
+    with the plate edge above that corner at zero distance -- the PDK's own
+    deck reports `MIMTM.1` there (x1, running its `main.drc` on KLayout
+    0.30.12). That pair is two edges of one continuous shape touching, not
+    metal spaced from the plate, so it is not reported: every real gap is
+    wider than zero.
+    """
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal4 = layout.layer(46, 0)
+    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
+    fusetop = layout.layer(75, 0)
+    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
+
+    top.shapes(metal4).insert(kdb.Box(0, 0, 6560, 6560))
+    top.shapes(metal4).insert(
+        kdb.Polygon(
+            [
+                kdb.Point(6560, 2000),
+                kdb.Point(7500, 2850),
+                kdb.Point(12000, 7350),
+                kdb.Point(11060, 8290),
+                kdb.Point(6560, 3940),
+            ]
+        )
+    )
+    top.shapes(fusetop).insert(kdb.Box(500, 500, 5500, 5500))
+    path = tmp_path / "mim_space_lead_join.gds"
+    layout.write(str(path))
+
+    report = run_drc(str(path), "gf180mcu")
+
+    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
+    assert report["rule_counts"].get("mim.space.1", 0) == 0
+
+
+def _lead(x0, y0, x1, y1):
+    return [
+        kdb.Box(round(x0 * 1000), round(y0 * 1000), round(x1 * 1000), round(y1 * 1000))
+    ]
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        pytest.param(_lead(6.56, 2.85, 14, 3.15), id="straight-from-side"),
+        pytest.param(_lead(6.56, 6.26, 14, 6.56), id="straight-from-corner"),
+        pytest.param(_lead(2.85, 6.56, 3.15, 14), id="straight-from-top"),
+        pytest.param(_lead(6.56, 0, 12, 6.56), id="as-wide-as-the-side"),
+        pytest.param(
+            _lead(6.56, 2.85, 9, 3.15) + _lead(8.7, 2.85, 9.0, 14),
+            id="exits-then-turns-away",
+        ),
+    ],
+)
+def test_run_drc_gf180mcu_mim_space_ordinary_lead_not_reported(tmp_path, lead):
+    """A lead that simply leaves the bottom plate is not reported, whatever
+    side or corner it leaves from and however wide it is: none of its edges
+    faces the virtual bottom plate back. Measuring the plate's own polygon
+    must cost these layouts nothing (the PDK deck reports `MIMTM.1` zero
+    times on each). The plate is drawn exactly to the virtual bottom plate,
+    so its edge is the edge the lead is measured against."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal4 = layout.layer(46, 0)
+    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
+    fusetop = layout.layer(75, 0)
+    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
+
+    top.shapes(metal4).insert(kdb.Box(0, 0, 6560, 6560))
+    for box in lead:
+        top.shapes(metal4).insert(box)
+    top.shapes(fusetop).insert(kdb.Box(500, 500, 5500, 5500))
+    path = tmp_path / "mim_space_ordinary_lead.gds"
+    layout.write(str(path))
+
+    report = run_drc(str(path), "gf180mcu")
+
+    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
+    assert report["rule_counts"].get("mim.space.1", 0) == 0
+
+
 #
 # MIMTM.2 ("min. MiM bottom-plate overlap of Via4", 0.4um / 400 dbu) is
 # scoped to the MiM stack's "virtual bottom plate" -- FuseTop sized/oversized
@@ -5966,8 +6168,8 @@ def test_run_drc_sky130_nwell_space_same_polygon_notch_clean(tmp_path):
     violations)."""
     # A 8000x6000 dbu box with a 1000 dbu wide notch (< 1270 dbu threshold)
     # cut in from the top edge -- a single merged polygon, not two distinct
-    # ones, modeled on the identical gf180mcu `mim.space.1` slotted-plate
-    # reproducer (`test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_clean`
+    # ones, modeled on the gf180mcu `mim.space.1` slotted-plate reproducer
+    # (`test_run_drc_gf180mcu_mim_space_slot_clear_of_virtual_plate_clean`
     # above).
     notched = kdb.Region(kdb.Box(0, 0, 8000, 6000)) - kdb.Region(
         kdb.Box(3500, 2000, 4500, 6001)
