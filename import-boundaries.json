@@ -1551,6 +1551,7 @@
         "klayout_tools.sim_decks_split_failure",
         "klayout_tools.sim_decks_split_submit",
         "klayout_tools.sim_decks_staging",
+        "klayout_tools.sim_decks_unit_ids",
         "klayout_tools.sim_derive",
         "klayout_tools.sim_derive_rollup",
         "klayout_tools.sim_diagnostic_patterns",
