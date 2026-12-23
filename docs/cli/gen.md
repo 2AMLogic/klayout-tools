@@ -4046,7 +4046,65 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default.
+  vendor default. The names are the vendor's as well, and one pair is easy to
+  misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
+  `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
+  The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
+  `{"l": 12, "w": 2}` extracts as a resistor 2 µm long and 12 µm wide, and
+  with `{"l": 2, "w": 12}` as one 12 µm long and 2 µm wide. Check
+  `--list-pdk-pcells`' `description` before sizing one.
+
+### PDK-variant environment variable
+
+A vendor PCell library is written to be loaded by the PDK's own KLayout
+autoload macro, and that macro can set process state the PCells then read.
+gf180mcu's `cap_mim` and `metal_resistor` read `GF_PDK_OPTION` — the
+variant's option letter — while drawing, to refuse a stack option the variant
+does not offer. The macro sets it; klt imports the packages without running
+the macro, so with the variable unset those two cells used to fail with
+`KeyError: 'GF_PDK_OPTION'`.
+
+`--pdk-pcell` supplies the variable from the variant `--pdk` resolved (issue
+#10492), so the caller exports nothing:
+
+| Family | Variable | Value |
+| --- | --- | --- |
+| `gf180mcu` | `GF_PDK_OPTION` | the letter that ends the variant name: `D` for `gf180mcuD`, `A` for `gf180mcuA` |
+
+- **Only when it is unset.** A value already in the environment is left alone
+  and reaches the PCell unchanged. If it differs from the resolved variant's
+  (`GF_PDK_OPTION=C` with `--pdk gf180mcuD`), the cell is still drawn for the
+  exported option, and `warnings` carries one entry naming both values.
+- **Only for the draw.** klt removes the value it supplied as soon as the
+  vendor has drawn, so nothing stays in the process environment and a later
+  draw for another variant gets that variant's own value.
+- **Nothing is guessed.** A variant name that is not the family name plus one
+  letter gets no value, and a PCell that reads the variable fails as before.
+- **A failed draw names it.** When a gf180mcu PCell fails while drawing, the
+  error message ends with the variable, the value the PCell saw and where
+  that came from: `klt set GF_PDK_OPTION=A for this draw, from PDK variant
+  'gf180mcuA'`, or the exported value next to the one the variant corresponds
+  to. The vendor's own reason is the `ERROR:` line on stderr (`Current stack
+  (A) doesn't allow this option`).
+- **The vendor draws for it, or nothing is written.** KLayout keeps a
+  library's PCell variant for as long as any layout in the process uses it,
+  keyed by the PCell and its parameters only, and answers a matching request
+  from that variant without running the vendor code again — so the variable
+  is not read, whatever it holds. This only arises in one process that keeps
+  a layout alive across requests (the Python API, an embedding application);
+  one `klt gen` run holds none. There, a request that would reuse a live
+  variant succeeds only if a live klt layout holds a validated draw for the
+  same option and the proposed geometry matches its static copy of the cell
+  hierarchy. Refreshing the vendor library can redraw the same cell under a
+  different option. If klt cannot verify the geometry, it exits `1` with
+  `… was not drawn …` before writing a file. Release the layout holding the
+  shared variant or run the request in a fresh process.
+
+The value is the resolved variant's, where the PDK's macro assumes `D`
+whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`
+`cap_mim` draws and a `MIM-B` one is refused; an assumed `D` would have done
+the opposite. `--list-pdk-pcells` does not mark which cells read the variable
+— klt does not inspect vendor code — and every gf180mcu draw gets it.
 
 ### Choice parameters
 
