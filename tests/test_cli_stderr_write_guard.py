@@ -34,6 +34,7 @@ import klayout_tools
 #: Where the package may write to ``sys.stderr`` or hand it on, by module and
 #: enclosing function, and what keeps each safe once the reader has gone.
 _GUARDED = {
+    ("_broken_pipe.py", "ensure_stderr"): "opens the null device for a missing stderr",
     ("_broken_pipe.py", "ignore_closed_stderr"): "silences the stream on EPIPE",
     ("_broken_pipe.py", "print_diagnostic"): "writes inside ignore_closed_stderr",
     ("_broken_pipe.py", "print_best_effort"): "silences its stream on EPIPE",

@@ -74,3 +74,17 @@ def ignore_closed_stderr() -> Iterator[None]:
 def print_diagnostic(message: str) -> None:
     with ignore_closed_stderr():
         print(message, file=sys.stderr, flush=True)
+
+
+def ensure_stderr() -> None:
+    """Give a process started with descriptor 2 closed (``klt ... 2>&-``) the
+    null device for its stderr.
+
+    CPython leaves ``sys.stderr`` as ``None`` then. A write through it raises
+    ``AttributeError`` in place of the command's exit code, and to ``print``
+    and to argparse ``file=None`` means *stdout*, where a ``--format json``
+    report must stay one document (issue #10415). Nobody can read this stderr,
+    so what is written to it is dropped, as it is once a reader has gone."""
+    if sys.stderr is None:
+        # The error handler is the one CPython gives the stderr it creates.
+        sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="backslashreplace")
