@@ -6147,6 +6147,13 @@ or contradictory counts cannot qualify either. These checks apply to both
 plain aggregation and digital manifest citations (items 5 and 7). Optional
 Verilator code-coverage percentages are not required or consulted.
 
+The functional half of digital item 5 can come from a cocotb module
+(`testbench.module`), a self-checking Verilog bench (`testbench.verilog_top`),
+or a caller-supplied runner that scores its simulation against a model
+(`testbench.command`). Pair its passing report with passing STA evidence.
+A scoring command always produces `environment.sdf: null`, so it cannot
+supply the SDF evidence for digital item 7.
+
 Whether the run was SDF-annotated is **not** a pass/fail input — an
 unannotated regression is a perfectly valid pre-layout check, and satisfies
 item 5 on its own terms. It only gates item 7, via `not_post_layout` (see

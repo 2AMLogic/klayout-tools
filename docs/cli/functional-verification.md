@@ -1,8 +1,8 @@
 # `klt functional-verification`
 
-Run a cocotb testbench against RTL sources through Icarus Verilog or
-Verilator, and report a per-test pass/fail/skip breakdown plus optional
-coverage — Phase 3 of
+Run a cocotb testbench, a self-checking Verilog bench, or a caller-supplied
+scoring command against declared RTL sources. The report includes a per-test
+pass/fail/skip breakdown plus optional coverage. This verb is Phase 3 of
 [Epic #391](https://github.com/2AMLogic/klayout-tools/issues/391) ("adopt the
 digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow"), and the hard gate behind
@@ -84,6 +84,7 @@ run artifacts.
 | --- | --- |
 | `provenance.request_sha256` | SHA-256 of the complete parsed request serialized as compact JSON with sorted object keys. Formatting and object key order can change. Array order is significant. |
 | `environment.sources[i].sha256` | Bytes of each resolved source in build order, including any resolved PDK cell models. |
+| `environment.command.inputs[i].sha256` | Bytes of each declared scoring-command input, in request order. The check runs entirely offline. |
 | `provenance.input.content_hash` | The shared source-role hash for an RTL run. For multiple sources, the check also accepts the digest recorded through 0.10.0 when the bytes and relative path sort order are preserved. `actual` holds the current digest. |
 | `from_synthesize.netlist_sha256` | Bytes of the current synthesized netlist against the digest captured by the FV run, even if synthesis has since produced a new report. |
 | `provenance.sdf_sha256` | Bytes of the original `options.sdf.file` before simulator-specific rewrites. Present on SDF runs. |
@@ -333,7 +334,7 @@ The spike observed the *same* deliberately-failing regression exit `2`, `1`,
 and `0` through three different invocation paths — a `make`-wrapped run
 reports Make's own convention, not the simulator's, and cocotb's own
 `Runner.test()` may either `sys.exit()` or return normally on a run with
-failing tests. So this verb:
+failing tests. klt handles cocotb results in three steps.
 
 - invokes cocotb's Python `Runner` API (`build()` → `test()`), never a
   generated Makefile;
@@ -450,12 +451,76 @@ is still exit 1.
 Worked example: `examples/functional-verification/verilog-tb/`
 (`request-rtl.json` and `request-sdf.json`).
 
+## Caller-scored regressions with `testbench.command`
+
+Use a scoring command when a replay bench prints observations and a separate
+runner compares them to a golden model. This request runs a Python scorer
+from the suite directory.
+
+```json
+{
+  "hdl_toplevel": "and2",
+  "sources": ["and2.v", "tb_and2.v"],
+  "testbench": {
+    "command": {
+      "argv": ["python3", "runner.py"],
+      "cwd": "suite",
+      "timeout_s": 60,
+      "inputs": ["suite/runner.py", "suite/model.py", "suite/stimulus.txt"]
+    }
+  }
+}
+```
+
+`argv` is an argument array passed directly to the executable without a
+shell. `cwd` defaults to the request directory, and `timeout_s` defaults to
+600 seconds. Both `cwd` and the required, non-empty list of `inputs` resolve
+against the request directory (or `--base-dir`). Include all files the runner
+uses to decide the verdict. The runner inherits the invoking user's permissions
+and environment. Use trusted requests and runners. **Keep credentials out of
+`argv`** because the report echoes it verbatim.
+
+klt supplies a fresh absolute filename in the `KLT_FV_SUMMARY` environment
+variable. Write one UTF-8 JSON object there before exiting, including on a
+test failure. This example records one passing test and one skip.
+
+```json
+{
+  "tests": [
+    {"name": "truth_table", "status": "passed"},
+    {"name": "extended_replay", "status": "skipped"}
+  ],
+  "test_count": 2, "passed_count": 1, "failed_count": 0, "skipped_count": 1
+}
+```
+
+Each test needs a non-empty name and a status of `passed`, `failed`, or
+`skipped`. The four integer counts must match the entries, and at least one
+test must have executed. With a valid summary, klt exits **0** only when the
+runner exits zero and every executed test passed. A nonzero runner exit or
+any failed entry produces `status: "fail"` and exit **3**. A launch error,
+timeout, absent or malformed summary, or zero executed tests produces the
+shared error envelope and exit **1**. The raw summary and combined runner
+output are kept together in a fresh `command-*` subdirectory of the outdir.
+
+The report identifies the scorer with `engine: "command"` and
+`environment.command`, which records `argv`, `exit_code`, and a SHA-256
+digest for each declared input. The usual request and source pins also
+participate in `--check`. klt cannot verify that the runner actually simulated
+the listed `sources` or used the declared model.
+
+Use `command` as the only field in `testbench`. The runner owns simulator
+setup, so omit `engine`, simulation options (including SDF, initial state,
+coverage and trace), `parameters`, `env`, `requires_tools`, and PDK settings.
+`--mutations` is unsupported. A passing report supplies the functional half
+of digital signoff item 5. Its `environment.sdf` is always `null`.
+
 ## What was simulated: `environment.sources`
 
-Every report (cocotb and Verilog-top path alike) carries `environment.sources`,
-an additive array (no `schema_version` bump, issue #5771) naming the files the
-run simulated, in build order — the resolved `request.sources`, preceded by the
-verified netlist when `options.from_synthesize` is used:
+Every report carries `environment.sources`, an array naming the resolved
+`request.sources` in order, preceded by the verified netlist when
+`options.from_synthesize` is used. For a scoring command the array records
+the caller's declared sources.
 
 ```json
 "sources": [
@@ -2196,7 +2261,8 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `engine` | string | `"icarus"` (default) or `"verilator"`. An unsupported value is an application error (exit 1). Icarus 13.0 does **not** implement the full SystemVerilog-2012 subset (e.g. packed-struct named-field assignment patterns), so modern SV IP — lowRISC/OpenTitan primitives, Ibex, OpenHW cores — commonly requires `"verilator"`; today that is discovered only as a raw `iverilog` syntax error in the build log, never as a structured field. This is a per-request, not a per-project, choice — see "Which engine for which sources". |
 | `sources` | array\<string\> | RTL source file paths, resolved relative to the request. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable, so a committed request naming `$PDK_ROOT/...` runs as-is. Required, non-empty. May point at original RTL. Pointing it at `klt synthesize`'s `netlist_path` **by hand** is the *unverified* route — nothing ties the file to the run that produced it, so a stale netlist left in the build tree re-simulates cleanly; use `options.from_synthesize` instead. May be empty or omitted **only** when `options.from_synthesize` is present; otherwise required and non-empty. |
 | `hdl_toplevel` | string | The DUT module name. Required. |
-| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required — this verb does not synthesize testbenches; the module is human- or generator-authored. |
+| `testbench.command` | object | Caller-run regression with a structured per-test summary. See [Caller-scored regressions](#caller-scored-regressions-with-testbenchcommand). |
+| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
 | `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded when running (the same convention `sources` entries already use). With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
 | `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. |
@@ -2291,10 +2357,10 @@ finding in a serialized report.
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema_version` | integer | Per-command version, per [`docs/json-contract.md`](../json-contract.md). `4` since #6005 reports a hashed `coverage.info_path`. In version 3 (#5784), the echoed *inputs* — `environment.sdf.file` and `environment.initial_state.netlist` — became the hashed `{path, scope, sha256}` envelope, and `environment.source_defines` became a list of `{"source": <envelope>, "defines"}` (these fields omit absolute paths; `--format text` still prints the real paths). `2` was #4279: `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml` and `mutation_testing.results[].log_path` changed from absolute strings to the `{path, scope}` envelope. |
-| `engine` | string | Echo of the request's engine. |
-| `hdl_toplevel` / `testbench` | string | Echo of the request's DUT / testbench-module identifiers. |
-| `status` | string | `"pass"` (`passed_count > 0` and `failed_count == 0`) or `"fail"` (`failed_count > 0`). Skips alongside executed tests are allowed. Never `"error"` in-band — a run that failed to *run*, including zero executed tests, emits no envelope at all (see "Exit codes"). |
-| `test_count` / `passed_count` / `failed_count` / `skipped_count` | integer | Nonnegative counts derived from `results.xml`'s own `<testcase>`/`<failure>`/`<skipped>` structure, matching the individual `tests` records. `test_count` includes skipped tests, so `passed + failed + skipped == test_count == len(tests)`. |
+| `engine` | string | Simulator selected by the request, or `command` for a caller-scored regression. |
+| `hdl_toplevel` / `testbench` | string | DUT and bench identifiers. For a scoring command, `testbench` is the executable in `argv[0]`. |
+| `status` | string | `"pass"` (`passed_count > 0` and `failed_count == 0`) or `"fail"` (`failed_count > 0` or a nonzero scoring-command exit). A scoring command must also exit zero to pass. Skips alongside executed tests are allowed. Never `"error"` in-band — a run that failed to *run*, including zero executed tests, emits no envelope at all (see "Exit codes"). |
+| `test_count` / `passed_count` / `failed_count` / `skipped_count` | integer | Nonnegative counts validated against the scoring-command summary, or derived from `results.xml`'s own `<testcase>`/`<failure>`/`<skipped>` structure, matching the individual `tests` records. `test_count` includes skipped tests, so `passed + failed + skipped == test_count == len(tests)`. |
 | `tests` | array\<object\> | One entry per `@cocotb.test()`, in the order cocotb ran them. `status` is `"passed"`/`"failed"`/`"skipped"`; `sim_time_ns`/`real_time_s` are `null` when the simulator did not report them. `sim_time_ns` is read from whichever shape the installed cocotb writes into `results.xml` — the `<testcase sim_time_ns="...">` attribute cocotb 2.0.x emitted, or the `<properties>` block (`sim_time_duration` scaled by the reported `sim_time_unit`, never assumed to be `ns`) cocotb 2.1.0 replaced it with (issue #2592) — so the field carries the same nanosecond value either way. `error_type` and `error_message` appear only on `"failed"` entries. The message comes from the JUnit `error_msg` attribute, then `message`, then the failure element’s text. If all are empty, the value is `null`. |
 | `coverage` | object \| null | `null` unless `options.coverage: true`; otherwise `line_pct`/`toggle_pct`/`branch_pct`/`expr_pct` (numbers, or `null` for a category `verilator_coverage` did not report) plus `info_path`, a hashed `{path, scope, sha256}` envelope for the LCOV file. An artifact inside the request repository carries a relative path. An external artifact carries `path: null` and its digest. Text output prints the local absolute filename. |
 | `trace` | object \| null | `null` unless `options.trace: true` (Epic #1585 Phase 3, issue #1845); otherwise `path` (absolute), `format` (`"vcd"` or `"fst"` — resolved from which engine ran, never a request choice), and `size_bytes`. Copy `path` and `format` into the [wave-build request](wave.md). `options.trace: true` with no waveform file produced by the run is exit 1, not a silent `null` (indistinguishable from "not requested" otherwise). |
@@ -2320,14 +2386,14 @@ reproducibility surface.
 
 ## Exit codes
 
-For `--check` exit codes, see [Checking a committed report](#checking-a-committed-report).
+For scoring commands, a pass also requires a zero runner exit. See [Caller-scored regressions](#caller-scored-regressions-with-testbenchcommand) for summary errors. For `--check` exit codes, see [Checking a committed report](#checking-a-committed-report).
 
 | Code | Meaning |
 | --- | --- |
 | `0` | At least one test executed and every executed test passed (`status: "pass"`); skipped tests are allowed. |
 | `1` | Failed to run — bad request, a `request.requires_tools` entry that is unmet (`error.code` `missing_tool`; `error.unmet_tools` lists every unmet tool with what was wanted and what was found, and no build starts), unresolvable RTL source or testbench module, a `pdk` block that cannot resolve cell models (`error.code` `pdk_no_verilog_view`, `pdk_no_cell_models`, `pdk_ambiguous_install`, or — against an `options.from_synthesize` report's deck — `pdk_cell_library_mismatch`; see "Gate-level cell models: `request.pdk`"), coverage requested on an engine that has none, `options.sdf` on an engine (or an Icarus older than 13.0) that has no usable `$sdf_annotate` path, `options.sdf` alongside a `FUNCTIONAL` define, an unresolvable/unreadable SDF file, an SDF annotation that did not fully apply (`SDF WARNING`/`SDF ERROR` in the transcript; the error envelope then also carries `error.sdf.dropped` — the same per-class `{count, reason[, arcs]}` shape the success path reports as `environment.sdf.dropped` — omitted when no class was dropped, so the fidelity accounting survives the refusal instead of having to be reconstructed from the outdir's intermediate SDFs), `options.trace` requested but the run produced no waveform file, a bad `options.initial_state` (bad shape, `verilator`, a state element it cannot drive, an ambiguous clock, a DUT it cannot locate inside a Verilog bench), missing cocotb/simulator install, build or elaboration error, simulator crash, no `results.xml` produced, or a regression that registered zero tests or skipped every test. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
-| `3` | Ran successfully; at least one test failed (`status: "fail"`). |
+| `3` | At least one test failed or the scoring command returned nonzero with a valid summary (`status: "fail"`). |
 
 This is the same `0`/`1`/`2`/`3` trichotomy [`klt lvs`](lvs.md) and
 [`klt drc`](drc.md) use — **not** `klt sim`'s four-way split. A cocotb
