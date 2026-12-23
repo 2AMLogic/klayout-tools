@@ -5899,6 +5899,9 @@ analog item-7 entry may set `require_digital_in_place` to make the block
 load-bearing. A report without it, including an undeclared enclosing-top run,
 is `unmet` / `digital_not_in_place`. So is a coupled report of another cell
 than the one the entry names with `digital_in_place_cell` (issue #10301).
+Since #10445 every testbench of a declared run is a transient one with a
+readable stop time, so a mixed suite cites a declared run beside an ordinary
+one, with the opt-in on the declared report's member only.
 See "Item 7: a coupled run grades the digital-in-place claim" below.
 
 Only the literal JSON boolean `true` in `environment.sdf.annotated` grants
@@ -7329,8 +7332,9 @@ blocks' parent> --digital-in-place <digital cell> --digital-switch-source
 `klt pex` refuses the declaration before anything simulates unless the cell
 is instantiated under the extracted top and every testbench drives every
 named source with a `PULSE`/`PWL` card that changes value before the
-request's transient stop time, and its report then carries the additive
-`digital_in_place` block:
+request's transient stop time — which, since #10445, every testbench has to
+state, so a declared run is made of transient benches alone — and its report
+then carries the additive `digital_in_place` block:
 
 - that the **digital cell was in the extracted layout** — `cell` and
   `instance_count`, counted off the layout hierarchy, never the caller's
@@ -7406,9 +7410,14 @@ Semantics:
     level checks need only the card, so they also reach a report committed
     before #10301, which may change its verdict. The first-edge check needs
     `tran_stop_s`: a report written before #10301 does not carry it, so its
-    delay is not re-checked and it grades as it did. A `tran_stop_s` that is
-    present must be `null` or a positive number. A level or time written as
-    an expression is not evaluated, exactly as in `klt pex`
+    delay is not re-checked and it grades as it did. Since #10445 a declared
+    run refuses a bench whose request states no readable stop time, so every
+    card of a report written from then on carries a number; one saved between
+    the two issues, with `tran_stop_s: null` on the cards of an `ac`, `dc`,
+    `op` or step-sequence bench, is not re-graded either — signoff grades a
+    saved report as saved and does not demand the field. A `tran_stop_s`
+    that is present must be `null` or a positive number. A level or time
+    written as an expression is not evaluated, exactly as in `klt pex`
     ([`pex.md`](pex.md#a-switching-digital-block-beside-the-analog-cell---digital-in-place)).
     Every testbench reports both schematic and extracted sides.
     `legs` lists those two legs, optionally followed by `device-only` when
@@ -7455,6 +7464,46 @@ Semantics:
   analog-only one: a gap is the manifest author's statement that the claim is
   not being made. Retire the row when the coupled run is cited — it is no
   longer needed then — and item 7 grades on the report alone.
+
+**A mixed suite is two runs** ([#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)).
+Every testbench of a declared run has to be a transient one. `klt pex`
+refuses an `ac`, `dc` or `op` bench, a step sequence, a `commands` / `decks`
+request, or a `tran` whose stop time is not a plain positive number, naming
+the request, in a run and in `--dry-run` alike
+([`pex.md`](pex.md#a-switching-digital-block-beside-the-analog-cell---digital-in-place)).
+An analog suite that carries such benches is therefore cited as two reports,
+a per-cell list under the analog item-7 key:
+
+```json
+{
+  "block": "adc-core",
+  "kind": "mixed-signal",
+  "evidence": {
+    "7.analog": [
+      {"file": "pex/declared.json", "require_digital_in_place": true, "digital_in_place_cell": "INV"},
+      "pex/ac.json"
+    ]
+  }
+}
+```
+
+- `pex/declared.json` is the `klt pex --digital-in-place` run over the
+  transient benches. It is graded under the opt-in as described above, and
+  every `stimulus.cards[]` entry carries a numeric `tran_stop_s`.
+- `pex/ac.json` is a second `klt pex` **without** the declaration over the
+  remaining analyses — an ordinary post-layout report whose
+  `digital_in_place` is `null`. Set `require_digital_in_place` on the
+  declared report's member only: the opt-in is read per member, so this
+  member grades on its own verdict, and the same opt-in on it would be
+  `digital_not_in_place`.
+
+The item grades `met` only if every member does, as for any per-cell list.
+List the declared report first: the item-level `citation`, and the
+`digital in place:` text line, are the leading member's, while
+`citations[]` carries each member's own. Signoff does not check that the two
+reports together cover the suite, any more than it checks that a per-cell
+list covers a hierarchy — the manifest is the record of which benches were
+cited.
 
 Item 7's kind restriction is untouched: only a `pex` report, never a `generic`
 assertion, and the declared-gap ruling is unchanged. The block is quoted,

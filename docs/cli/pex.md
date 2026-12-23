@@ -1299,6 +1299,14 @@ Refused with exit `1` **before extraction**:
   hierarchy, every element of an array instance counted — or naming the top
   itself: the digital block has to be *placed in* the extracted layout, which
   is the first thing the claim asserts;
+- a testbench whose request states no readable transient stop time
+  ([#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)): **every**
+  testbench of a declared run has to be a transient one — a scalar `tran`
+  analysis whose stop time is a plain, finite, positive number (see "The
+  transient stop time" below). An `ac`, `dc` or `op` request holds a `PULSE`
+  card at its initial value, and `analysis_steps`, `commands` and `decks`
+  requests state no single window to hold a first edge against, so the bench
+  cannot be shown to switch. The message names the request;
 - a named source missing from **any** testbench, or carried there without a
   `PULSE` or `PWL` function (`DC`, `AC`, `SIN`, a bare value, a `{...}`
   expression). The claim covers the whole analog suite, so one bench that
@@ -1322,8 +1330,13 @@ request's own window: a scalar `analysis` of kind `tran`, whose second
 `args` token is the stop time. When `analysis_overrides` give some corners
 another window, the **longest** declared window is the bound, so a refused
 card is static in every corner. A request with no single readable window —
-any other analysis kind, `analysis_steps`, a `commands` / `decks` request —
-states no stop time: its cards get the level checks only.
+any other analysis kind, `analysis_steps`, a `commands` / `decks` request, a
+stop time (base or overridden) that is not a plain, finite, positive number —
+states no stop time, and a declared run **refuses it**, naming the request
+([#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)): its
+cards would get the level checks only, and a first edge past the end of the
+run would go unnoticed. Before #10445 such a bench was accepted, with
+`tran_stop_s: null` on its cards.
 
 **What is not evaluated.** Only a *provably* static card is refused. A level
 or a time that is not a plain SPICE number — `{vdd}`, `'2*t'`, a bare
@@ -1349,10 +1362,52 @@ value:
   it expects: `digital_in_place_cell` on the `klt signoff` entry (below).
 - **Expressions are not evaluated**, as above, and a card is not followed
   past its first edge: one edge inside the run is enough.
-- **An analysis that is not transient never switches a source.** In an
-  `ac`, `dc` or `op` request a `PULSE` card sits at its initial value. Such a
-  bench passes on the form and the levels of its cards; `tran_stop_s` is
-  `null` for it in the report, which is how a reader tells.
+
+**Every bench has to be transient.** An analysis that is not transient never
+switches a source: in an `ac`, `dc` or `op` request a `PULSE` card sits at
+its initial value for the whole run, so such a bench would leave the digital
+block quiescent while the report listed it under `stimulus.cards[]` like a
+switching one. Since [#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)
+a declared run refuses it, in a run and in `--dry-run` alike, before
+anything extracts; the same refusal covers a request with no single readable
+window. A report saved before then may carry `tran_stop_s: null` on a
+card, which is how a reader tells.
+
+**Mixed suites: two runs.** An analog suite commonly carries benches that
+are not transient — an AC sweep, an operating point, a `dc` transfer curve —
+or a step sequence, and none of them can sit in a declared run. Split the
+suite, each half an ordinary `klt pex` invocation on the same layout and
+`--top`:
+
+1. **The declared run**, over the transient benches alone, each a scalar
+   `tran` request with a readable stop time:
+
+   ```bash
+   klt pex mixed.gds tran_bench.json ... --deck sky130 --top MIXED_TOP \
+       --digital-in-place INV --digital-switch-source Vclk
+   ```
+
+   This report makes the digital-in-place claim, and every card in it
+   carries a numeric `tran_stop_s`.
+2. **A second run without the declaration**, over the remaining analyses:
+
+   ```bash
+   klt pex mixed.gds ac_bench.json op_bench.json ... --deck sky130 \
+       --top MIXED_TOP
+   ```
+
+   It is an ordinary post-layout report: `digital_in_place` is `null` and no
+   card is held to a stop time. The declaration is checked per bench, so the
+   two cannot be combined into one declared run.
+
+Cite both reports for item 7 as a per-cell list, with `require_digital_in_place`
+(and `digital_in_place_cell`) on the declared report's member only: the
+opt-in is read per member, so the other member grades on its own verdict.
+A declared-gap row for item 7, if the manifest carried one, is retired once
+the declared run is cited: it would keep item 7 `unmet` / `partial_coverage`
+beside the coupled report.
+[`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244)
+has the manifest shape and how the two members grade.
 
 **What the report says.** The additive `digital_in_place` block — `null`
 when nothing was declared, every other field then byte-identical to before
@@ -1389,7 +1444,7 @@ this option existed:
 | `instance_count` | integer | How many times that cell is placed under `top`, every element of an array instance counted. Never `0`: the run refused otherwise. |
 | `stimulus.sources` | array\<string\> | The declared source names, in declaration order, deduplicated. |
 | `stimulus.cards` | array\<object\> | One `{testbench, source, card, tran_stop_s}` per declared source per testbench, in `<testbench>` order then declaration order; `testbench` is the 0-based index into the report's `testbenches[]`, `card` the source's SPICE card verbatim (`+` continuations joined, comments removed). |
-| `stimulus.cards[].tran_stop_s` | number \| null | Issue #10301 (additive). The transient stop time, in seconds, the card's first edge was compared with: the longest window that testbench's request declares. `null` when the request states no single readable window (see "The transient stop time" above), in which case only the card's levels were checked. `klt signoff` re-applies the first-edge check with it. |
+| `stimulus.cards[].tran_stop_s` | number \| null | Issue #10301 (additive). The transient stop time, in seconds, the card's first edge was compared with: the longest window that testbench's request declares. A number on every card of a report written since #10445, which refuses a bench whose request states no readable window (see "The transient stop time" above). `null` only on a report saved before then for such a bench, whose card's levels alone were checked. `klt signoff` re-applies the first-edge check with it. |
 | `stimulus.legs` | array\<string\> | On a passing run, the legs that returned simulation reports for every testbench. Includes `schematic` and `extracted`, plus `device-only` when that optional leg also returned a report for each bench. |
 | `stimulus.planned_legs` | array\<string\> | On a failed or incomplete run, replaces `legs` and lists the requested legs. A preflight failure can skip the extracted simulation. |
 | `stimulus.verification` | string | Always `"source_cards_only"`: the cards were checked, the logic was not observed to toggle. |
@@ -1410,9 +1465,9 @@ coupled claim. The block is reported beside `status`, never folded into it: a
 run whose `delta[]` rows fail still reports `fail`.
 
 **`--dry-run`** makes the same declaration refusals, the placement check and
-the switching-card check — static cards included, against the same stop
-time — since all three are engine-free; its report gains no
-`digital_in_place` field.
+the switching-card check — the per-bench transient window included, and
+static cards against the same stop time — since all of them are engine-free;
+its report gains no `digital_in_place` field.
 
 **`klt signoff`** quotes the block verbatim on an item-7 `pex` citation and
 renders it as a `digital in place:` text line. An analog partition's item 7
@@ -2846,9 +2901,10 @@ the same input, rather than a lookalike that can drift:
    extraction has already been paid for: the request loads, its body netlist
    exists, the body carries exactly one `.include`/`.inc`, that target
    plausibly declares a circuit, and every testbench agrees on one schematic
-   DUT — plus, under `--digital-in-place`, that every testbench drives every
+   DUT — plus, under `--digital-in-place`, that every testbench's request is
+   a scalar `tran` with a readable stop time (issue #10445) and drives every
    declared switching source with a `PULSE`/`PWL` card that changes value
-   before the request's transient stop time (issue #10301) — plus, when two or
+   before that stop time (issue #10301) — plus, when two or
    more `--top` values are given (issue #5511), that
    the schematic DUT declares a `.SUBCKT` for every `--top`. In
    `--measure-command` mode, and in `--extract-only` mode with an explicit
@@ -3371,6 +3427,9 @@ citation, and an analog partition's item-7 entry may set
 `require_digital_in_place` so that a passing `pex` report *without* the
 block, including an undeclared enclosing-top run, renders `unmet` /
 `digital_not_in_place` instead of `met`. Without the opt-in nothing changes.
+Every testbench of such a run is a transient one (issue #10445), so a mixed
+suite is a declared run over its transient benches beside an ordinary run
+for the rest, cited together with the opt-in on the declared report alone.
 See [`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244).
 
 ## Relationship to Epic #709's later phases

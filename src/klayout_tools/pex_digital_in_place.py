@@ -17,11 +17,12 @@ This is the enclosing-top route, and it adds no extraction engine:
 - **Declaration.** ``--digital-in-place CELL`` names the routed digital cell
   and ``--digital-switch-source NAME`` (repeatable) the testbench sources that
   switch it. :func:`placement_count` checks the cell is instantiated under the
-  extracted top, and :func:`switching_sources` that every testbench drives
+  extracted top, and :func:`switching_sources` that every testbench's request
+  is a readable transient (:func:`tran_stop_s`, issue #10445) and drives
   every named source with a time-varying card -- one that changes value
-  before the request's transient stop time (:func:`tran_stop_s`, issue
-  #10301). Either failing is a
-  :class:`~klayout_tools.pex_errors.PexError` before anything simulates.
+  before that transient's stop time (issue #10301). Either failing is a
+  :class:`~klayout_tools.pex_errors.PexError` before anything simulates, so a
+  declared run is never graded on a bench that could not switch.
 - **Stimulus.** The same testbench runs on both legs -- the schematic DUT
   declares the enclosing top's pins and contains both blocks -- so the
   exactly-one-``.include`` rule is untouched and nothing is injected into the
@@ -243,7 +244,8 @@ def _window_stop_s(kind: object, args: object) -> float | None:
 def tran_stop_s(request: Mapping[str, Any] | None) -> float | None:
     """The transient stop time a switching card's first edge is held to
     (issue #10301): the longest window the request declares, in seconds --
-    or ``None`` when it states none this check can read.
+    or ``None`` when the request states none this check can read, which a
+    declared run refuses (issue #10445).
 
     Read off a scalar ``analysis`` of kind ``tran`` and every
     ``analysis_overrides`` rule, which replaces its ``args`` for the corners
@@ -251,8 +253,9 @@ def tran_stop_s(request: Mapping[str, Any] | None) -> float | None:
     for every corner: a first edge at or past it is static in all of them.
     ``None`` for any other analysis kind, an ``analysis_steps`` /
     ``commands`` / ``decks`` request (no single window), and a stop time or
-    an override that is not readable -- the card's levels are still checked
-    then, and its delay is not compared.
+    an override that is not readable. A declared run refuses such a request
+    (issue #10445, :func:`switching_sources`), so this is ``None`` only for
+    a bench no declared run carried.
     """
     if not isinstance(request, Mapping):
         return None
@@ -292,15 +295,38 @@ def switching_sources(
     So is a card of the right form that provably never switches during the
     run (issue #10301, :func:`static_waveform_reason`): equal ``PULSE``
     levels, all-equal ``PWL`` values, or a first edge at or past
-    ``tran_stop_s`` (:func:`tran_stop_s`), which each entry then carries so
-    ``klt signoff`` can hold the quoted card to the same window. Without
-    ``requests`` no stop time is known and only the levels are compared.
+    ``tran_stop_s``, which each entry then carries so ``klt signoff`` can
+    hold the quoted card to the same window.
+
+    And so is a testbench whose request states no readable transient stop
+    time (issue #10445), refused before its cards are read: an ``ac``,
+    ``dc`` or ``op`` request holds a ``PULSE`` card at its initial value for
+    the whole analysis, and a request with no single window -- a step
+    sequence, a ``commands`` / ``decks`` list, a stop time that is not a
+    plain positive number -- has nothing to hold a first edge against.
+    Either way the bench cannot have switched the digital block, so a
+    declared run carries transient benches only and every entry reports a
+    numeric ``tran_stop_s``. The message names the request, so a mixed
+    suite can be split: the transient benches under the declaration, the
+    other analyses in a separate ordinary run. Without ``requests`` no stop
+    time is known and only the levels are compared.
     """
     if declaration is None:
         return None
     found: list[dict[str, Any]] = []
     for index, (request_path, body_path) in enumerate(bodies):
         stop = tran_stop_s(requests[index]) if requests is not None else None
+        if requests is not None and stop is None:
+            raise PexError(
+                f"--digital-in-place: testbench '{request_path}' states no "
+                "readable transient stop time -- a declared bench requires a "
+                "scalar `tran` analysis with a readable, finite, positive "
+                "stop time (the longest `analysis_overrides` window when "
+                "corners differ). An `ac`, `dc` or `op` request never "
+                "switches the source, and `analysis_steps`, `commands` and "
+                "`decks` requests state no single window: run such a bench "
+                "in a separate `klt pex` without the declaration"
+            )
         with open(body_path, encoding="utf-8") as handle:
             cards = _source_cards(handle.read(), declaration.sources, request_path)
         for name in declaration.sources:
