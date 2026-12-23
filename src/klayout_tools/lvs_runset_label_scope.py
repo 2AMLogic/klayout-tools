@@ -118,7 +118,8 @@ def refuse_unsupported_scope(layout_spec: dict[str, Any]) -> None:
 def _call_argument_spans(text: str, start: int) -> list[tuple[int, int]]:
     """Spans of the top-level arguments of the call whose ``(`` ends at
     ``start``; ``[]`` when it is never closed."""
-    spans, depth, begin = [], 0, start
+    spans: list[tuple[int, int]] = []
+    depth, begin = 0, start
     for i in range(start, len(text)):
         char = text[i]
         if char in "([{":
@@ -198,10 +199,14 @@ def deck_label_layers(deck_file: str) -> list[DeckLabelLayer]:
         if token == _UNREAD_TOKEN:
             continue
         layer, datatype = token.removeprefix(_TOKEN).split("_")
-        name = next((t for t, value in aliases if value == token), None)
+        deck_name = next((t for t, value in aliases if value == token), None)
         out.append(
             DeckLabelLayer(
-                int(layer), int(datatype), name, token in connected, token in read
+                int(layer),
+                int(datatype),
+                deck_name,
+                token in connected,
+                token in read,
             )
         )
     return out
