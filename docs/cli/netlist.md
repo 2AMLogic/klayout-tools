@@ -105,7 +105,7 @@ wrapper and rediscovering the same tool behaviours, one of which is silent
 caller supply their own. The invocation is always:
 
 ```
-<xschem> -n -s -q -x -r [--rcfile <path>] --tcl <stock library Tcl> -o <private temp dir> <schematic>
+<xschem> -n -s -q -x -r [--rcfile <path>] --tcl <forced Tcl> -o <private temp dir> <schematic>
 ```
 
 | Flag | Why it is forced |
@@ -115,9 +115,9 @@ caller supply their own. The invocation is always:
 | `-q` | Quit once the command line has been processed. |
 | `-x` | Do **not** use X. The load-bearing one — see below. |
 | `-r` | Do not use readline, so a batch run can never block on an interactive Tcl prompt. |
-| `--tcl` | Adds xschem's stock `devices/` library to the search path. See [Stock `devices/` symbols](#stock-devices-symbols). |
+| `--tcl` | Adds xschem's stock `devices/` library to the search path and reports the path it leaves. See [Stock `devices/` symbols](#stock-devices-symbols) and [The search path in the error](#the-search-path-in-the-error). |
 
-`--tcl` is forced like the five flags, and like them it is not a caller-supplied option: its value is always the same one-line Tcl command, shown in [`xschem.argv`](#json-output).
+`--tcl` is forced like the five flags, and like them it is not a caller-supplied option: its value is always the same one-line Tcl command, shown in [`xschem.argv`](#json-output) and in [Stock `devices/` symbols](#stock-devices-symbols).
 
 **`-x` is forced because omitting it does not fail — it hangs, after
 appearing to succeed.** Without `-x`, xschem initialises its full Tk GUI
@@ -239,7 +239,8 @@ A marker or diagnostic triggers exit `1` with
 `error.code: "unresolved_symbol"` before writing output or comparing a
 committed netlist with `--check`. The message gives the first marked SPICE line
 and its number when present, or the symbol name from stderr when xschem printed
-one, along with the rc file and PDK environment. This check is always active,
+one, along with the rc file, the PDK environment and the symbol search path
+([next section](#the-search-path-in-the-error)). This check is always active,
 including on a batch runner. The batch client also checks the collected SPICE
 for the marker.
 For xschem's stock `devices/` symbols, see
@@ -280,6 +281,51 @@ A run fails on a report without a name as it does on one with a name. The
 message then says that xschem printed no name, and gives `@lib/nfet.sym`,
 `@model.sym` and a leading line break as forms to look for. When xschem names
 one missing symbol and not another, the message gives the first name.
+
+### The search path in the error
+
+"Fix the symbol path" is not actionable without the path. Under the local
+backend the `unresolved_symbol` error therefore also lists the symbol search
+path xschem used: every entry of its `XSCHEM_LIBRARY_PATH` in search order,
+as it stands after all rc files have run. Both forms of the error carry it,
+the `IS MISSING` marker and the stderr lookup failure (issue #10845):
+
+```
+klt netlist: the netlist has an unresolved symbol at line 6: '*  R2 -  nothere  IS MISSING !!!!'. xschem could not netlist the instance correctly, so nothing was written. xschem ran with --rcfile design/xschemrc and PDK_ROOT=/pdks PDK=sky130A (exported by klt). Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): 1. /pdks/sky130A/libs.tech/xschem (xschem default or rc file); 2. /project/design/syms (klt: --symbol-path); 3. . (klt: working directory); 4. /share/xschem/xschem_library (klt: stock devices library). Fix the symbol path or library.
+```
+
+Each entry names who put it there:
+
+- `klt: --symbol-path`: a directory given with `--symbol-path`. klt exports
+  those as `XSCHEM_USER_LIBRARY_PATH` and an rc file that honours the
+  variable is what places one on the path, so a directory the rc file leaves
+  out is not listed either.
+- `klt: working directory` (the entry `.`) and `klt: stock devices library`:
+  appended by the forced `--tcl` command
+  ([Stock `devices/` symbols](#stock-devices-symbols)).
+- `xschem default or rc file`: every other entry. klt does not guess which rc
+  line added one, and `--pdk` is never the source of an entry: it adds none;
+  an rc file adds the PDK's directory through `PDK_ROOT`/`PDK`.
+
+An entry that does not exist on disk is listed as it was given. xschem 3.4.7
+looks only in entries that exist, so such an entry contributes nothing to the
+search. A path with no entry at all is reported as `empty, so xschem searched
+only its working directory`.
+
+Under `--format json` the same list is `error.symbol_search_path`, an array of
+`{"path": "<entry>", "source": "<label>"}` objects in search order, with
+`source` one of `xschem_default_or_rc_file`, `klt_symbol_path`,
+`klt_working_directory` and `klt_stock_library`. Additive.
+
+Where the path cannot be read, the run still fails with `unresolved_symbol`
+and the message says `The symbol search path is unavailable: klt could not
+read it.`; `error.symbol_search_path` is then absent. That is the outcome for
+an `--xschem-binary` that prints no report (a wrapper or a stub), and for the
+`--backend batch` client's own check of the collected SPICE, which has no
+xschem run to read. The lines the forced `--tcl` command prints to report the
+path are klt's own: klt removes them from `diagnostics.stdout`, so a
+successful run writes the netlist it wrote before and its payload changes
+only in `xschem.argv`.
 
 ## `diagnostics` and `--erc`
 
@@ -549,7 +595,7 @@ envelope's `error.code` classifies it:
 | `batch_job_timeout` | The harness stopped the job at its `timeout_seconds`. |
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
-| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend. |
+| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend, whose error additionally lists the symbol search path ([above](#the-search-path-in-the-error)). |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot
@@ -877,9 +923,10 @@ process is launched with `PDK_ROOT` set to the resolved install root and `PDK`
 to the resolved variant, overriding any inherited values, so an `xschemrc`
 that reads `$env(PDK_ROOT)`/`$env(PDK)` agrees with `--pdk`/`--pdk-root`. With
 no PDK in play, xschem inherits klt's environment unchanged. The
-`unresolved_symbol` error names the `--rcfile` used and the `PDK_ROOT`/`PDK`
-xschem was given (or "inherited / not set"). The `--backend batch` runner
-resolves its own `$PDK_ROOT`.
+`unresolved_symbol` error names the `--rcfile` used, the `PDK_ROOT`/`PDK`
+xschem was given (or "inherited / not set") and the
+[symbol search path](#the-search-path-in-the-error). The `--backend batch`
+runner resolves its own `$PDK_ROOT`.
 
 - `--pdk`/`--pdk-root` given: strict — an unresolvable PDK is an error (exit `1`).
 - Neither given, `--rcfile` given, and `$PDK`/`$PDK_ROOT` set: best effort — an
@@ -906,6 +953,36 @@ through unchanged, so `~/.xschem/xschemrc` is still read, and klt's own
 environment is never modified. Under the fallback that file is not read, so
 give the project's rc file with `--rcfile`.
 
+### Version floors for PDK symbol resolution
+
+Whether a PDK's symbols resolve depends on the klt version, not only on the
+schematic, `--pdk` and `--rcfile`, and a repository that pins klt for CI and
+signoff needs to pin above both floors to regenerate and `--check` its
+netlists with that pin. In every version `--pdk` itself adds no entry to
+xschem's search path: an rc file adds the PDK's symbol directory, through
+`PDK_ROOT`/`PDK`.
+
+| Floor | What it fixes |
+| --- | --- |
+| `>= 0.9.0` | A resolved PDK reaches the rc file. `klt netlist` exports `PDK_ROOT` and `PDK` to the xschem process (#4186, first in `v0.9.0`). |
+| `>= 0.10.8` | xschem's stock `devices/` symbols resolve under an rc file that resets `XSCHEM_LIBRARY_PATH` (#10029, first in `v0.10.8`). See [Stock `devices/` symbols](#stock-devices-symbols). |
+
+**On 0.8.0**, `--pdk` resolved and reported the PDK and cross-checked the rc
+file, but the xschem process did not receive `PDK_ROOT`/`PDK`. An rc file that
+adds the PDK's symbol directory through `$env(PDK_ROOT)`/`$env(PDK)`, the
+usual sky130 `xschemrc`, then had no PDK directory to add unless the calling
+shell had exported both. The same schematic, `--pdk` and `--rcfile` that
+resolve on 0.9.0 and later came out `unresolved_symbol`, and no netlist was
+written.
+That was a gap in 0.8.0, fixed in 0.9.0; it is not a behaviour change in the
+later releases. **Workaround on a 0.8.0 pin:** export the install root and
+the variant before running `klt netlist`:
+
+```bash
+PDK_ROOT=/path/to/pdks PDK=sky130A klt netlist design/block.sch -o design/block.spice \
+    --block --check --pdk sky130A --rcfile design/xschemrc
+```
+
 ## Stock `devices/` symbols
 
 xschem's stock symbols — `devices/ipin.sym`, `devices/opin.sym`,
@@ -921,27 +998,41 @@ build prefix — and under any rc file that starts with
 `set XSCHEM_LIBRARY_PATH {}`, the usual shape of a PDK rc (issue #10029).
 
 `klt netlist` therefore passes one fixed `--tcl` command, which xschem
-evaluates after every rc file:
+evaluates after every rc file. Shown over several lines here; it is one line
+on the command line, as [`xschem.argv`](#json-output) shows:
 
 ```tcl
+puts "klt-xschem-library-path:[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]";
 if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} {
     append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"
-}
+};
+puts "klt-xschem-library-path:[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]";
+flush stdout
 ```
 
 `XSCHEM_SHAREDIR` is the *running* xschem's own Tcl variable — the environment
 override, its source tree or its compile-time prefix, in xschem's order — so
 the directory added is the one that xschem loads its own files from, never a
-path klt guessed. The command appends two entries using Tcl's path separator
+path klt guessed. The `if` appends two entries using Tcl's path separator
 (`;` on Windows and `:` on Unix). xschem searches the configured paths first,
 then its working directory (`.`), then the added stock library. A project-local
 `devices/res.sym` therefore keeps its pin connections and SPICE parameters
 while missing port symbols can resolve from stock. klt still passes
 `XSCHEM_USER_LIBRARY_PATH`, `PDK_ROOT` and `PDK` to xschem as before.
 Where the stock library is not
-installed under the share directory the command does nothing. It has to be
+installed under the share directory the `if` does nothing. It has to be
 Tcl, not an exported variable: xschem ignores an `XSCHEM_LIBRARY_PATH` set in
 its environment.
+
+The two `puts` report the search path on stdout, before and after the `if`:
+the first line is the path as the rc files left it, the second the path with
+klt's additions. That is what lets [the `unresolved_symbol`
+error](#the-search-path-in-the-error) label klt's own entries without
+guessing which rc line set the others. An unset `XSCHEM_LIBRARY_PATH` is
+reported as empty rather than failing, because xschem stops at the first
+error in a `--tcl` command and the `if` after it must still run. The report
+and the `if` share one `--tcl` value because xschem keeps only the last
+`--tcl` it is given.
 
 ## JSON output
 
@@ -953,7 +1044,7 @@ its environment.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "puts \"klt-xschem-library-path:[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]\"; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; puts \"klt-xschem-library-path:[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]\"; flush stdout", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
@@ -996,7 +1087,7 @@ its environment.
 | --- | --- | --- |
 | `binary` | string | The executable that was run (`--xschem-binary`). |
 | `version` | string \| null | xschem's version (e.g. `"3.4.7"`), from a bounded `<binary> --version` probe run after the export. `null` — never an error — when the probe fails, times out, or prints nothing parseable. Always `null` for a `--backend batch` runner whose `klt` predates this field. |
-| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library ([Stock `devices/` symbols](#stock-devices-symbols)). |
+| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)). |
 | `forced_flags` | array\<string\> | The flags this verb always passes, in a fixed order. |
 | `exit_status` | integer | xschem's own exit status. **Not the verdict** — non-zero on success. |
 | `exit_status_trusted` | boolean | Always `false`, stated in the payload so a consumer is not left to infer it. |
