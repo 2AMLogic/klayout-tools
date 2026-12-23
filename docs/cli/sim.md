@@ -1802,7 +1802,8 @@ does not repeat the launch, even with `--wait-for-capacity`. A single-job
 request exits 1 with `error.code` set to `batch_launch_unknown` and the
 original ID in `error.job_id`. Use the commands in the message to check
 the job with `--job-status`, collect it with `--attach`, or stop it with
-`--cancel`. Submitting a fresh job can pay twice.
+`--cancel`. Without a matching receipt, `--resume` can submit a new job
+and pay twice. Use the original job ID with `--attach` to collect it.
 
 An unconfirmed shard stays `launching` in `batch-shards.json`. A split
 deck-list `--submit-only` can also report `batch_launch_unknown` when it

@@ -742,6 +742,8 @@ def test_launch_failure_raises_batch_error(tmp_path):
     # Not the capacity-refusal text: unclassified, so never retried and never
     # surfaced as `error.code` (issue #2721).
     assert excinfo.value.code is None
+    (launch,) = runner.calls
+    assert "--apply" in launch
 
 
 # --------------------------------------------------------------------------- #

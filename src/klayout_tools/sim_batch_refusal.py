@@ -115,7 +115,8 @@ class BatchLaunchUnknown(BatchError):
         )
         return (
             f"Check `{command} --job-status {job}`, collect with `{attach}`, "
-            f"or cancel with `{command} --cancel {job}`."
+            f"or cancel with `{command} --cancel {job}`. "
+            "Without a matching receipt or shard map, `--resume` can submit a new job."
         )
 
 

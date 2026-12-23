@@ -18,6 +18,7 @@ from test_sim_batch import (
     _shard_resume_fixture,
     _sim_report,
     _status,
+    _unlaunch,
     _write_body,
     _write_request,
 )
@@ -96,6 +97,19 @@ def test_inventory_confirms_only_the_requested_job(tmp_path):
     assert len(runner.calls) == 3
 
 
+def test_finished_job_confirms_launch_after_instance_leaves_fleet(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", fake_completed(_status("done", job_id="job-a")))
+    runner.queue("status --json", fake_completed(json.dumps(inventory())))
+
+    observed = sb.launch_job(_config(tmp_path), "job-a", runner=runner)
+
+    assert observed.allocated
+    assert len(runner.argvs_matching("--apply")) == 1
+    assert len(runner.argvs_matching("status --json")) == 1
+
+
 @pytest.mark.parametrize("wait", [0, 300])
 @pytest.mark.parametrize(
     "status, fleet",
@@ -117,6 +131,7 @@ def test_unknown_job_has_recovery_commands_and_never_relaunches(
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     runner.queue("--apply", timed_out())
     runner.queue("status.json", status)
+    runner.queue("status.json", AssertionError("an unconfirmed job must not be polled"))
     runner.queue("status --json", fleet)
     path = _write_request(tmp_path, _request(tmp_path, count=1))
     assert (
@@ -128,6 +143,7 @@ def test_unknown_job_has_recovery_commands_and_never_relaunches(
     job = apply[3]
     assert error["code"] == "batch_launch_unknown" and error["job_id"] == job
     assert "may still start" in error["message"]
+    assert "`--resume` can submit a new job" in error["message"]
     for flag in ("--job-status", "--attach", "--cancel"):
         assert f"{flag} {job}" in error["message"]
     assert (
@@ -219,3 +235,29 @@ def test_applied_launch_timeout_reconciles_the_shard(
     assert len(runner.argvs_matching("status --json")) == 1
     # "launching" (outcome unknown) is not counted as never-launched.
     assert "never launched" not in capsys.readouterr().err
+
+
+def test_resume_keeps_submitted_shard_after_unconfirmed_launch(tmp_path, monkeypatch):
+    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
+    fleet()
+    job = _unlaunch(manifest_path, 1, "submitted")
+    runner.calls.clear()
+    # Missing before launch, and still missing when the timed-out launch is checked.
+    for _ in range(2):
+        runner.queue(f"{job}/status.json", fake_completed(returncode=1))
+    runner.queue("--apply", timed_out())
+    runner.queue("status --json", fake_completed(json.dumps(inventory())))
+
+    fleet(resume=True)
+
+    assert [argv[3] for argv in runner.argvs_matching("--apply")] == [job]
+    shard = json.loads(manifest_path.read_text())["shards"][1]
+    assert (shard["job_id"], shard["state"]) == (job, "launching")
+
+    # The fixture now serves the original job's finished status and outputs.
+    runner.calls.clear()
+    corners, _, env = fleet(resume=True)
+    assert all(corner["status"] == "pass" for corner in corners)
+    assert env["fleet"][1]["job_id"] == job
+    assert json.loads(manifest_path.read_text())["shards"][1]["state"] == "collected"
+    assert not runner.argvs_matching("--apply")
