@@ -8,9 +8,10 @@ Exit codes (see ``docs/cli/cut.md`` for the full table):
     0 - the cut copy was written
     1 - failed to run (bad file, unknown --remove-cell/--top/--remove-layer,
         a malformed or degenerate --remove-box, rules that removed nothing,
-        an --output that is the input or cannot be written) -- returned by
-        ``emit_error`` as ``output.ERROR_EXIT_CODE``; the removed-nothing
-        case carries ``error.code`` ``nothing_removed``
+        an --output whose name selects Magic output, that is the input or
+        that cannot be written) -- returned by ``emit_error`` as
+        ``output.ERROR_EXIT_CODE``; the removed-nothing case carries
+        ``error.code`` ``nothing_removed``
     (2 is reserved for argparse usage errors, as with every other ``klt``
     subcommand.)
 """

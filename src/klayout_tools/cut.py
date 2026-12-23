@@ -35,6 +35,11 @@ renumbering, the same database unit, and the remaining records where the
 reader put them. What the copy can carry is therefore what KLayout's reader
 held, as for every ``klt``-written stream.
 
+The copy is one GDSII or OASIS file. An output name that selects KLayout's
+Magic writer is refused (issue #10748): a Magic layout is one file per cell,
+each written beside the output path under the cell's own name, so beside a
+Magic input the copy is the input's own cell files rewritten.
+
 Headless invariant: uses only the pip ``klayout`` package's batch database
 API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 ``klayout`` application binary.
@@ -46,6 +51,7 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from ._c_stdout import magic_output_problem
 from ._jsonnum import is_finite_number, is_int
 from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
@@ -58,11 +64,12 @@ CODE_NOTHING_REMOVED = "nothing_removed"
 
 class CutError(Exception):
     """Raised when no cut copy can be written: an unreadable input, an output
-    path that is the input, a request naming no layer, an unknown
-    ``cell``/``top``/layer, a malformed or degenerate ``box_um``, rules that
-    removed nothing, or a write failure. ``code`` is the envelope's
-    ``error.code`` -- set only for the removed-nothing case. The CLI turns
-    this into a clean stderr message + exit code 1, never a traceback.
+    path that is the input or whose name selects Magic output, a request
+    naming no layer, an unknown ``cell``/``top``/layer, a malformed or
+    degenerate ``box_um``, rules that removed nothing, or a write failure.
+    ``code`` is the envelope's ``error.code`` -- set only for the
+    removed-nothing case. The CLI turns this into a clean stderr message +
+    exit code 1, never a traceback.
     """
 
     def __init__(self, message: str, code: str | None = None) -> None:
@@ -103,6 +110,13 @@ def run_cut(
     zero width or height at the layout's database unit is refused rather than
     read as "nothing is there".
 
+    ``output_path`` is written in the stream format its name selects, GDSII
+    or OASIS. A name that selects KLayout's Magic writer (``.mag``, ``.MAG``,
+    ``.mag.gz``) raises :class:`CutError` before the input is read (issue
+    #10748): KLayout would write one file per cell beside ``output_path``
+    under each cell's own name, so beside a Magic input the copy is that
+    input's cell files rewritten.
+
     Returns a dict matching the schema ``docs/cli/cut.md`` documents::
 
         {
@@ -132,6 +146,9 @@ def run_cut(
     """
     pairs = _distinct_layers(layers)
     box = _validated_box(box_um)
+    problem = magic_output_problem(output_path)
+    if problem:
+        raise CutError(problem)
     if os.path.realpath(output_path) == os.path.realpath(layout_path):
         raise CutError(
             "--output must differ from the input: klt cut writes a copy, it "
