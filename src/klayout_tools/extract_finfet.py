@@ -769,8 +769,8 @@ def extract_finfet_netlist(
     return netlist, warnings
 
 
-#: ``(ground_nets, coupled_pairs)`` as ``_compute_parasitics`` returns them.
-_ParasiticNets = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+#: What ``_compute_parasitics`` returns: ground nets, coupled pairs, overlap fields.
+_ParasiticNets = tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]
 
 
 def _parasitics_for(

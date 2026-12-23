@@ -12892,6 +12892,8 @@ def test_parasitics_summary_block_shape(tmp_path):
         # summary -- present on every `--parasitics` run for schema
         # stability, exactly like the blocks above.
         "integrity",
+        "unmodelled_overlaps",
+        "unmodelled_overlap_by_layer_pair",  # issue #10570
     }
     # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
     # carries the knob values the per-net checks ran with (echoed verbatim from
@@ -12911,10 +12913,9 @@ def test_parasitics_summary_block_shape(tmp_path):
         "capacitance_mismatches": 0,
         "poly_dominant_nets": 0,
     }
-    # `substrate_spreading` (issue #2561): `None` unless
-    # `--substrate-spreading <net>` was given -- present in every
-    # `--parasitics` run for schema stability, exactly like
-    # `mom_crosscheck`/`mom_rlc_override` above.
+    # `substrate_spreading` (issue #2561): `None` unless `--substrate-spreading <net>`
+    # was given -- present in every `--parasitics` run for schema stability, exactly
+    # like `mom_crosscheck`/`mom_rlc_override` above.
     assert para["substrate_spreading"] is None
     # `substrate_dc_tie` (issue #1263): every synthesized substrate identity
     # this extraction produced, plus the shunt resistance used to give it a
@@ -12931,10 +12932,9 @@ def test_parasitics_summary_block_shape(tmp_path):
     # `mom_crosscheck` (issue #798) is `None` unless `--mom-net` was given --
     # additive, present but empty here (this test does not pass `mom_net`).
     assert para["mom_crosscheck"] is None
-    # `mom_rlc_override` (issue #988) is `None` unless `--mom-rlc-net` was
-    # given -- additive, present but empty here (this test does not pass
-    # `mom_rlc_net`). `l_count`/`total_inductance_nh` default to `0`/`0.0`
-    # the same way, unless `--mom-rlc-inductance-nh` was also given.
+    # `mom_rlc_override` (issue #988) is `None` unless `--mom-rlc-net` was given:
+    # additive, present but empty here (this test passes no `mom_rlc_net`), like
+    # `l_count`/`total_inductance_nh` (`0`/`0.0` unless `--mom-rlc-inductance-nh`).
     assert para["mom_rlc_override"] is None
     assert para["l_count"] == 0
     assert para["total_inductance_nh"] == 0.0
