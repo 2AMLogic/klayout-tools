@@ -250,9 +250,7 @@ class _DirectiveRewriter:
                 "klt) and klt rewrites it for the runner, or add the section "
                 "via corners.process[].sections[]"
             )
-        if self.design_only and (
-            "$" in target or not os.path.isabs(os.path.expanduser(target))
-        ):
+        if self.design_only:  # uploads nothing: any library is the engine's to read
             return None, None
         resolved = self._resolve(target, origin=item.local_path)
         if resolved is None:
