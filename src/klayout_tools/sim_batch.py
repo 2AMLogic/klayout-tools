@@ -194,6 +194,7 @@ from .sim_batch_unstarted import (
 from .sim_batch_version_remedy import older_client_remedy
 from .sim_batch_warn import warn_over_serial_bound_once
 from .sim_batch_worker_engine_build import _compare_engine_builds
+from .sim_batch_worker_library import may_reattach
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_exit_reason import status_exit_code as status_exit_code
@@ -2899,10 +2900,9 @@ def _run_batch(
     ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
     enforced or reported as configured (issue #2833).
 
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
-    a split reroute that has no checkpoint (a run without ``--resume``): it
-    makes the split write its shard map anyway, so a stopped client leaves
-    a record of which jobs were submitted and which launched.
+    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
+    split reroute without a checkpoint (no ``--resume``): the split still writes its
+    shard map, so a stopped client leaves a record of which jobs were launched.
 
     ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
     instead of submitting a new one: no job-ceiling assessment, no upload, no
@@ -3000,7 +3000,7 @@ def _run_batch(
                 artifacts_dir,
                 request,
                 len(corner_points),
-                checkpoint is not None,
+                may_reattach(checkpoint, batch_netlist, artifacts_dir),
                 batch_netlist.sha256,
                 units_sha256=sim_batch_receipt.units_digest(corner_points),
                 require_units_digest=explicit_points is not None,

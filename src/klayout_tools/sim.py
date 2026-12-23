@@ -2672,13 +2672,13 @@ def _prepare_sim_request(
 
 def _open_resume_checkpoint(
     checkpoint_path: str,
-    *,
     resume: bool | None,
     fingerprint: Callable[[], str],
     run: _ResolvedSimRequest,
+    netlist: Any,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run)
+    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
 
 
 def _run_sim_corners(
@@ -2792,12 +2792,11 @@ def _run_sim_corners(
     waveform_decimate = resolved.waveform_decimate
     waveform_vectors = resolved.waveform_vectors
 
-    # `pre_completed` holds corner reports already recorded by a prior,
-    # interrupted run of this *same* request (fingerprint-matched, and for a
-    # local ngspice sweep under the same executable, #10329); those units are
-    # never re-dispatched. `checkpoint` (when not None) is handed to the
-    # backend to persist each newly-completed corner, so an interrupted run
-    # loses only the corners completed here, not the whole sweep.
+    # `pre_completed` holds corner reports a prior, interrupted run of this
+    # *same* request recorded (fingerprint-matched; same executable for local
+    # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
+    # never re-dispatched. The backend persists each newly-completed corner to
+    # `checkpoint`, so an interrupted run loses only the corners completed here.
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
@@ -2842,11 +2841,12 @@ def _run_sim_corners(
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
-        checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
+        checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
+        batch_netlist=netlist_digests,
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,

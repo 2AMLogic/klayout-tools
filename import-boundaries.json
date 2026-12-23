@@ -1510,6 +1510,7 @@
         "klayout_tools.sim_batch_runner_version",
         "klayout_tools.sim_batch_warn",
         "klayout_tools.sim_batch_worker_engine_build",
+        "klayout_tools.sim_batch_worker_library",
         "klayout_tools.sim_commands",
         "klayout_tools.sim_cause",
         "klayout_tools.sim_case_names",

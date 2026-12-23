@@ -196,9 +196,8 @@ class StagedFile:
 class StagedNetlist:
     """Netlist, staged includes and directives left for the worker to resolve.
 
-    Reports describe both include and library directives. The shared resume
-    key only uses the include directives.
-    """
+    Reports use ``host_resolved_detail``. The shared resume key uses only the includes;
+    ``--resume`` also checks ``worker_libraries`` (:mod:`sim_batch_worker_library`)."""
 
     netlist: StagedFile
     includes: tuple[StagedFile, ...] = ()
@@ -207,6 +206,7 @@ class StagedNetlist:
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
+    worker_libraries: tuple[str, ...] = ()  # every `.lib` file the worker reads
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
 
     @property
@@ -377,9 +377,8 @@ def _stage_netlist_with(
         includes=tuple(includes),
         search_dirs=tuple(stager.search.dirs),
         host_resolved=tuple(target for _, target, _ in directives),
-        host_resolved_detail=tuple(
-            (target, reason) for _, target, reason in directives
-        ),
+        host_resolved_detail=tuple((name, why) for _, name, why in directives),
+        worker_libraries=tuple(dict.fromkeys(stager.worker_libraries)),
         host_resolved_includes=tuple(
             (target, reason) for kind, target, reason in directives if kind == "include"
         ),
@@ -809,6 +808,7 @@ class _Stager(_DirectiveRewriter):
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
         self.search = IncludeSearchPath()
         self.host_directives: list[tuple[str, str, str]] = []
+        self.worker_libraries: list[str] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
         self.total_files = 0
