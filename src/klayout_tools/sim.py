@@ -1852,7 +1852,7 @@ def _dispatch_deck_request(
         report_out=report_out,
     )
     settle_deck_engine_version_pin(
-        engine_version_pin, resolved_backend, report, dry_run, submit_only
+        engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
     return sim_list_report.scope_list_outdir(report, outdir, request_dir)
 

@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Sequence
-from typing import NoReturn
+from typing import Any, NoReturn
 
 
 class SimError(Exception):
@@ -25,11 +25,22 @@ class SimError(Exception):
     the CLI emits as the error envelope's ``error.code`` -- e.g.
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
+
+    ``details`` (issue #10833) is an optional mapping of further fields the
+    CLI emits under ``error`` beside ``code`` -- today the path of the deck
+    report an ``engine_version`` pin refused and klt kept. ``None``, like an
+    empty mapping, emits nothing.
     """
 
-    def __init__(self, *args: object, code: str | None = None) -> None:
+    def __init__(
+        self,
+        *args: object,
+        code: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(*args)
         self.code = code
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):
