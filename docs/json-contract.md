@@ -1340,6 +1340,38 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Worker pool width and recovered corners in `klt sim` batch reports (issues
+#10376, #10420).** For a corner-mode `batch` job that the client saw reach a
+terminal state, `environment.remote` (or the job's `fleet[]` member in a
+sharded run) carries two additive fields. `requested_max_workers` is the
+submitted `options.max_workers`, or `null` when the request sets none.
+`worker_max_workers` is the pool width the worker observed: the
+`environment.max_workers` of its collected report, or the width stated by a
+verified completion record of a job that timed out. It is `null` when
+neither supplies a positive integer, as for an older runner or a failed job
+with no recovered corner. The effective width is then unknown, and the
+requested value is never substituted. Both keys are absent from a block
+built before the job was terminal, which is the case for a client-side
+`batch_poll_timeout` or `batch_job_interrupted`.
+
+A job that ended `state: "timeout"` and had at least one unit recovered from
+a verified completion record gains `recovered_corners` on its own block
+(`environment.remote`, or its `fleet[]` member). The value is the positive
+count of that job's recovered units; the key is absent, never `0`, when
+none was recovered. `runner_engine_version` (string) sits beside it only
+when a recovered record states the worker's engine version. A single-job
+report's `environment.engine_version` is then that value instead of `null`.
+
+**A recovered job still fails the report.** When any job with
+`state: "timeout"` carries `recovered_corners`, the report's `status` is
+`"error"` (exit 4) whatever the per-corner verdicts are. A report can
+therefore have every corner graded (`passed + failed == corner_count`,
+`errored: 0`) and still be `"error"`. Read `status` or the exit code; do not
+derive the outcome from the counts. Additive fields only; no `schema_version`
+bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
+the diagnostic you get", for the recovery rules and what the record check
+covers.
+
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
 `output_sha256` maps every declared unit-relative output path to its raw-byte
