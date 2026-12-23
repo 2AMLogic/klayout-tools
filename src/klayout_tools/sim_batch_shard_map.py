@@ -27,10 +27,11 @@ from . import sim_batch
 #: dispatch that follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
 
-#: Entry field a resumed dispatch stamps once it has waited out a shard whose
-#: job never published a ``status.json`` (issue #10613, the bound of #9100).
-#: The shard keeps its ``job_id`` -- a late ``done`` is still harvested by id
-#: -- and a later ``--resume`` that still cannot read it submits the units again.
+#: Entry field a resumed dispatch stamps once it has waited out a ``launching``
+#: shard that never published a ``status.json`` (issue #10613, the bound of
+#: #9100). It keeps its ``job_id`` -- a late ``done`` is still harvested by id --
+#: and a later ``--resume`` that still cannot read it submits the units again;
+#: one that reads any state clears the stamp.
 UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 
 #: Map states of a shard whose job is not running: never launched, or its
@@ -42,12 +43,13 @@ _UNPROBED = object()
 
 
 def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
-    """Whether a resume already waited out a shard that never started and
-    nothing since showed its job alive (issue #10613): neither kept nor
-    reused, its units take a new job. ``probed`` is the harvest's record."""
-    if not entry.get(UNSTARTED_WAITED_FIELD):
+    """Whether a resume already waited out a ``launching`` shard and this
+    one's harvest (``probed``) could not read it either (issue #10613): its
+    units take a new job. Never a ``launched`` shard, whose job was paid for,
+    nor one no harvest read."""
+    if entry.get("state") != "launching" or not entry.get(UNSTARTED_WAITED_FIELD):
         return False
-    return probed.get(str(entry["job_id"]), _UNPROBED) in (None, _UNPROBED)
+    return probed.get(str(entry["job_id"]), _UNPROBED) is None
 
 
 def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:

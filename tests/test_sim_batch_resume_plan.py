@@ -6,11 +6,13 @@ end to end lives in test_sim_batch_resume_running_shard.py."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_reattach as sbre
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _corner_points
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture
@@ -30,7 +32,7 @@ UNPROBED = object()
         ("launching", None, False, True),
         ("launching", None, True, False),
         ("launching", "running", True, True),
-        ("launched", None, True, False),
+        ("launched", None, True, True),
         ("launched", None, False, True),
         ("launched", "running", False, True),
         ("launched", "interrupted", False, True),
@@ -38,6 +40,7 @@ UNPROBED = object()
         ("launched", "done", False, False),
         ("launched", UNPROBED, False, False),
         ("launching", UNPROBED, False, False),
+        ("launching", UNPROBED, True, False),
         (None, None, False, True),
     ],
 )
@@ -46,7 +49,8 @@ def test_a_shard_is_kept_while_its_job_may_still_be_running(
 ):
     """``observed`` is what the harvest read (``None``: unreadable;
     ``UNPROBED``: it did not read this shard); ``waited`` says a resume
-    already waited the shard out."""
+    already waited the shard out, which counts against a ``launching`` one
+    alone: a ``launched`` job was paid for."""
     entry = {
         "job_id": "klt-sim-prior-0",
         "state": state,
@@ -230,3 +234,73 @@ def test_fleet_shards_without_a_retained_map_splits_as_before():
     assert sbm.fleet_shards(None, points, 2, False) == [points[:3], points[3:]]
     assert sbm.fleet_shards(empty, points, 2, False) == [points[:3], points[3:]]
     assert sbm.fleet_shards(None, points, 2, True) == [points[:3], points[3:]]
+
+
+def test_the_units_left_over_are_split_under_the_hosts_the_kept_shards_leave(tmp_path):
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["launched"] + ["failed"] * 4)
+    manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 3, resume=True)
+    manifest.probed = {"klt-sim-prior-0": "running"}
+
+    shards = sbm.fleet_shards(manifest, points, 3, False)
+
+    assert shards == [points[:1], points[1:3], points[3:]]
+    assert manifest.hosts == 3
+
+
+@pytest.mark.parametrize("second", ["repeats", "names-a-finished-unit"])
+def test_an_entry_the_plan_cannot_keep_is_passed_over(tmp_path, second):
+    """Two attached entries: the later one repeats the first one's unit, or
+    names a unit that is not outstanding. Its other unit is dispatched."""
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["launched", "launched", "launched"])
+    manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 2, resume=True)
+    del manifest.prior["2"]
+    shared = points[0] if second == "repeats" else points[2]
+    units = [shared.corner_id, points[1].corner_id]
+    manifest.prior["1"].update(units=units, units_sha256=sb._ids_digest(units))
+    manifest.probed = {"klt-sim-prior-0": "running", "klt-sim-prior-1": "running"}
+
+    kept, rest = sbm.kept_groups(manifest.prior, manifest.probed, points[:2])
+
+    assert (kept, rest) == ([points[:1]], points[1:2])
+
+
+@pytest.mark.parametrize(
+    ("wanted", "recorded"), [(slice(0, 2), True), (slice(0, 1), False)]
+)
+def test_one_job_left_takes_the_fleet_path_only_for_a_shard_it_covers(
+    tmp_path, wanted, recorded
+):
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["collected", "launched"])
+    document = json.loads(path.read_text())
+    document[sbm.PROBED_KEY] = {"klt-sim-prior-1": "running"}
+    path.write_text(json.dumps(document))
+    checkpoint = SimpleNamespace(fingerprint="fp-truncate")
+
+    answer = sbre.resumes_a_recorded_shard(
+        str(tmp_path), None, checkpoint, points[wanted]
+    )
+
+    assert answer is recorded
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_run_without_a_shard_map_to_resume_never_resolves_the_fingerprint(
+    tmp_path, resume
+):
+    """Fingerprinting reads every input, so an unsharded run must not pay for
+    it: not on a first run beside an old map, nor on a resume without one."""
+    points = _corner_points(1)
+    if not resume:
+        _prior_map(tmp_path / sb.BATCH_SHARDS_FILENAME, ["launched"])
+
+    def unwanted():
+        raise AssertionError("the fingerprint was resolved")
+
+    checkpoint = object() if resume else None
+
+    assert not sbre.resumes_a_recorded_shard(
+        str(tmp_path), unwanted, checkpoint, points
+    )

@@ -169,6 +169,8 @@ def _collect_resume_entry(
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
     probed[job_id] = (status or {}).get("state")
+    if probed[job_id] is not None:  # the job started: an earlier wait is moot
+        entry[sim_batch_shard_map.UNSTARTED_WAITED_FIELD] = None
     state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"

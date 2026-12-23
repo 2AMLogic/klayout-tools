@@ -2390,10 +2390,10 @@ class _ShardManifest:
         sim_batch_shard_map.stamp_entry(self, index, "interrupted_at")
 
     def mark_unstarted_waited(self, index: int) -> None:
-        """Stamp ``unstarted_waited_at`` -- a resume waited out a shard whose
-        job never published a ``status.json`` (issue #10613) -- without
-        advancing ``state``: the entry keeps its ``job_id``, and the next resume
-        that still cannot read it submits its units again rather than wait twice."""
+        """Stamp ``unstarted_waited_at`` -- a resume waited out a ``launching``
+        shard whose job never published a ``status.json`` (issue #10613) --
+        without advancing ``state``: the entry keeps its ``job_id``, and the next
+        resume that still cannot read it submits its units again."""
         from . import sim_batch_shard_map
 
         sim_batch_shard_map.stamp_entry(
@@ -2977,14 +2977,13 @@ def _run_batch(
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
     )
-    fingerprint = shards.resolve_fingerprint(shard_fingerprint) or (
-        None if checkpoint is None else checkpoint.fingerprint
-    )
-    retrying = sim_batch_observer.capacity_retry_report() is not None
-    recorded = resumes_a_recorded_shard(
-        artifacts_dir, fingerprint, corner_points, resume=checkpoint is not None
-    )
-    if effective_hosts > 1 or retrying or recorded:
+    if (
+        effective_hosts > 1
+        or sim_batch_observer.capacity_retry_report() is not None
+        or resumes_a_recorded_shard(
+            artifacts_dir, shard_fingerprint, checkpoint, corner_points
+        )
+    ):
         try:
             corners, engine_version, environment = _run_batch_fleet(
                 corner_points=corner_points,
@@ -2998,7 +2997,8 @@ def _run_batch(
                 measurements_spec=measurements_spec,
                 request_dir=request_dir,
                 config=config,
-                shard_fingerprint=fingerprint,
+                shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
+                or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
                 batch_netlist=batch_netlist,
             )

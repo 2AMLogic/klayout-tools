@@ -3637,7 +3637,7 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 | `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown), `launched`, `collected` |
 | `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
-| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a shard whose job never published a `status.json` ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)); additive, schema_version stays 1. It never advances `state` and the entry keeps its `job_id`, so a late `done` is still harvested by id; the next `--resume` that still cannot read the job submits those units again instead of waiting a second time. A stamp already set by a prior run is kept |
+| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard that never published a `status.json` ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)); additive, schema_version stays 1. It never advances `state` and the entry keeps its `job_id`, so a late `done` is still harvested by id; the next `--resume` that still cannot read the job submits those units again instead of waiting a second time. A `--resume` that reads any state of the job sets it back to `null`. A `launched` shard is never stamped: its job was paid for, so one that is still queued, or whose status reads fail, is polled again by every `--resume` |
 
 A map that a `--resume`'s harvest has just rewritten also carries `probed`,
 a top-level object mapping each launched shard's `job_id` to what the harvest
@@ -3662,8 +3662,8 @@ stamped `unstarted_waited_at`) -- and only a shard with no usable job (never
 submitted, outputs gone, a terminally `failed` job, one still `interrupted`
 after Spot reclaimed it -- the prior run already waited out
 `interrupted_grace_s`, so the resume reports it after about one poll instead
-of another full window -- or one a resume has already waited out and still
-cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
+of another full window -- or a `launching` one a resume has already waited out
+and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
 is submitted again under a new id, overwriting its entry. A shard whose
 `job.json` is confirmed gone is such a shard: re-attaching finds nothing to
 poll, and its recorded group is submitted once. The units submitted again are

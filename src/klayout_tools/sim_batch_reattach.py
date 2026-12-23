@@ -28,6 +28,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
     from .sim_batch import BatchConfig, _ShardManifest
     from .sim_batch_netlist import BatchNetlist
+    from .sim_batch_shards import ShardFingerprint
 
 #: Grace applied to a resumed re-attach (issue #5371): the prior run already
 #: waited out ``interrupted_grace_s``, so a job still ``interrupted`` is
@@ -338,13 +339,16 @@ def _mark_unstarted_waited(
     prior: dict[str, Any] | None,
     result: _ShardResult,
 ) -> None:
-    """Record a resumed re-attach that waited a shard out without one
-    ``status.json`` to show (issue #10613): nothing was collected and no
-    state was ever observed. A job that showed a state -- running, then a
-    poll that gave up -- is never stamped: it may still be running, and the
-    next ``--resume`` polls it again."""
+    """Record a resumed re-attach that waited a ``launching`` shard out
+    without one ``status.json`` to show (issue #10613): nothing was collected
+    and no state was ever observed. A job that showed a state -- running, then
+    a poll that gave up -- is never stamped, and neither is a shard in any
+    other map state: a ``launched`` job was paid for, so one still queued, or
+    whose status reads fail, is polled again by every later ``--resume``."""
     environment = result[2]
     if manifest is None or prior is None or environment is None:
+        return
+    if prior.get("state") != "launching":
         return
     if not environment.get("client_collected_at") and environment.get("state") is None:
         manifest.mark_unstarted_waited(index)
@@ -361,23 +365,26 @@ def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
 
 def resumes_a_recorded_shard(
     artifacts_dir: str,
-    fingerprint: str | None,
+    shard_fingerprint: ShardFingerprint | None,
+    checkpoint: Any,
     corner_points: list[Any],
-    *,
-    resume: bool,
 ) -> bool:
     """Whether a retained shard map holds a job these units must re-attach to
     (issue #10613): an attached entry -- one whose job may still be running,
     :func:`sim_batch_shard_map.attached` -- whose recorded units are all among
     ``corner_points``. The one-job path reads the submit receipt alone and
     would submit again beside that job; told, it takes the fleet path, whose
-    plan keeps the recorded group. The harvest already checked the map
-    against ``fingerprint``."""
+    plan keeps the recorded group. Without ``--resume`` (no ``checkpoint``) or
+    a retained map the answer is no before the fingerprint is resolved: an
+    unsharded run has no use for it and must not pay to compute it. The
+    harvest already checked the map against that fingerprint."""
     from . import sim_batch, sim_batch_shard_map
+    from .sim_batch_shards import resolve_fingerprint
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    if not resume or fingerprint is None or not os.path.isfile(path):
+    if checkpoint is None or not os.path.isfile(path):
         return False
+    fingerprint = resolve_fingerprint(shard_fingerprint) or checkpoint.fingerprint
     manifest = sim_batch._ShardManifest.open(artifacts_dir, fingerprint, 1, resume=True)
     wanted = {point.corner_id for point in corner_points}
     return any(

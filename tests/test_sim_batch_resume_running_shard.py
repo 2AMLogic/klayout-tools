@@ -21,6 +21,7 @@ from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
     _batch_request,
@@ -43,8 +44,14 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 #: Three fake poll intervals of ``POLL_INTERVAL_S``: the first run gives up.
 POLL_TIMEOUT_S = 90.0
 POLL_INTERVAL_S = 30.0
-#: A ``status.json`` read that fails.
+#: A ``status.json`` read that fails: there is none yet, or the read is
+#: throttled.
 UNREADABLE = "?"
+THROTTLED = "~"
+_FAILED_READS = {
+    UNREADABLE: "404 Not Found",
+    THROTTLED: "An error occurred (SlowDown) when calling the GetObject operation",
+}
 #: How the AWS CLI reports a ``head-object`` of a key that is not there.
 _NO_SUCH_OBJECT = (
     "An error occurred (404) when calling the HeadObject operation: Not Found"
@@ -135,8 +142,8 @@ class _Fleet:
         self.reads[job] = self.reads.get(job, 0) + 1
         script = self.scripts.get(job, self.default)
         state = script[min(self.reads[job], len(script)) - 1]
-        if state == UNREADABLE:
-            return fake_completed("", returncode=1, stderr="404 Not Found")
+        if state in _FAILED_READS:
+            return fake_completed("", returncode=1, stderr=_FAILED_READS[state])
         failed = {"exit_code": "1"} if state == "failed" else {}
         return fake_completed(_status(state, job_id=job, **failed))
 
@@ -147,6 +154,19 @@ class _Fleet:
 
     def read_map(self):
         return json.loads(self.map_path.read_text())
+
+    def entry(self, job):
+        """The map entry of ``job``."""
+        (entry,) = [e for e in self.read_map()["shards"] if e["job_id"] == job]
+        return entry
+
+    def set_launching(self, job):
+        """Rewrite ``job``'s entry as a submit that stopped mid-launch."""
+        document = self.read_map()
+        for entry in document["shards"]:
+            if entry["job_id"] == job:
+                entry.update(state="launching", launched_at=None)
+        self.map_path.write_text(json.dumps(document))
 
     def run(self, **options):
         self.reads = {}
@@ -335,9 +355,11 @@ def test_resume_with_another_hosts_count_keeps_every_running_shard(
     tmp_path, monkeypatch, units, before, after
 ):
     """Changing ``--hosts`` between the runs has the same cause: the recorded
-    groups stay, so each running job is polled, whatever the new count."""
+    groups stay, so each running job is polled, whatever the new count. No
+    shard is terminal at the harvest, so its probe record alone says so."""
     fleet = _Fleet(tmp_path, monkeypatch, units=units, hosts=before)
     _abandoned(fleet)
+    fleet.default = ["running", "running", "done"]
     fleet.hosts = after
     launches = len(_launches(fleet.runner))
 
@@ -381,3 +403,84 @@ def test_a_launching_shard_waits_once_after_its_sibling_was_harvested(
     assert all(c["status"] == "pass" for c in second["corners"])
     assert len(runner.argvs_matching("launch", "--apply")) == launches + 1
     assert not os.path.exists(manifest_path)
+
+
+@pytest.mark.parametrize("read", [UNREADABLE, THROTTLED], ids=["queued", "throttled"])
+@pytest.mark.parametrize("sibling", ["done", "running", None])
+def test_a_launched_shard_without_a_status_is_polled_by_every_resume(
+    tmp_path, monkeypatch, read, sibling
+):
+    """A ``launched`` job was paid for. While it is still queued, or its status
+    reads fail, each ``--resume`` waits for it again and none launches its
+    units; the one that finds it done collects it. ``None``: the sibling
+    cannot be read either."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    fleet.default = [read]
+    assert _codes(fleet.run()) == {"batch_poll_timeout"}
+    other, silent = fleet.job(_unit(0)), fleet.job(_unit(2))
+    fleet.scripts = {other: [sibling or read], silent: [read]}
+    launches = len(_launches(fleet.runner))
+
+    for _ in range(2):
+        report = fleet.run(resume=True)
+
+        assert _exit_code_for(report, False) == 4
+        assert len(_launches(fleet.runner)) == launches
+        entry = fleet.entry(silent)
+        assert (entry["state"], entry["units"]) == ("launched", [_unit(2), _unit(3)])
+        assert entry[sbm.UNSTARTED_WAITED_FIELD] is None
+
+    fleet.scripts = {other: ["done"], silent: ["done"]}
+
+    last = fleet.run(resume=True)
+
+    assert all(c["status"] == "pass" for c in last["corners"])
+    assert len(_launches(fleet.runner)) == launches
+    assert len(fleet.submitted) == 2
+
+
+def test_a_waited_out_shard_later_read_running_is_not_launched_again(
+    tmp_path, monkeypatch
+):
+    """A ``launching`` shard is stamped by the resume that waits it out. Once a
+    later one reads its job ``running``, the stamp is gone: a status read that
+    fails after that starts a new wait, never a second launch."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    late = fleet.job(_unit(2))
+    fleet.set_launching(late)
+    launches = len(_launches(fleet.runner))
+
+    fleet.scripts[late] = [UNREADABLE]
+    fleet.run(resume=True)
+    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD]
+
+    fleet.scripts[late] = ["running"]
+    fleet.run(resume=True)
+    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD] is None
+
+    fleet.scripts[late] = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + ["done"]
+    last = fleet.run(resume=True)
+
+    assert all(c["status"] == "pass" for c in last["corners"])
+    assert len(_launches(fleet.runner)) == launches
+    assert len(fleet.submitted) == 2
+
+
+def test_submitting_again_does_not_launch_a_waited_out_shard(tmp_path, monkeypatch):
+    """``--submit-only`` runs no harvest, so nothing says the stamped job is
+    gone: it keeps its job id, as a ``launching`` shard does (issue #4686)."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    late = fleet.job(_unit(2))
+    fleet.set_launching(late)
+    fleet.scripts = {fleet.job(_unit(0)): ["running"], late: [UNREADABLE]}
+    fleet.run(resume=True)
+    assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD]
+    launches = len(_launches(fleet.runner))
+
+    payload = fleet.run(submit_only=True)
+
+    assert payload["shards"][1]["job_id"] == late
+    assert len(_launches(fleet.runner)) == launches
+    assert len(fleet.submitted) == 2
