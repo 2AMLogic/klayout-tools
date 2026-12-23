@@ -1602,7 +1602,8 @@ extracted `.spice` snapshot by hand and comparing model tokens (issue
 A reference that is a thin `.subckt` wrapper around `.include`/`.inc` cards
 is tallied through those includes (resolved relative to the including file;
 nested and cyclic includes terminate). An `X` call to a device recognised by
-the deck’s model bindings or instantiated by the extraction counts once.
+the deck’s model bindings, instantiated by the extraction, or defined in one
+of the PDK’s own device libraries counts once.
 Cards inside that device’s definition and its private helpers are excluded.
 For example, a call to `sky130_fd_pr__nfet_01v8` in each leg still matches
 when the reference includes the PDK definition containing an internal
@@ -1712,7 +1713,13 @@ netlist is hierarchical. The hierarchy is read through the same resolvable
 `.include`s the model counts are, so a user-defined design cell in a file the
 schematic DUT includes is recognised exactly like one defined in the DUT
 file itself. The rerun advice names only design cells. PDK device definitions
-can stay in the model library. Treat a hierarchical-shaped `detail` as
+can stay in the model library, including a device `klt extract` never
+produces, such as `sky130_fd_pr__esd_nfet_g5v0d10v5` (issue #10493). A
+library is recognised by its location in an open_pdks install:
+`libs.tech/ngspice`, `libs.tech/combined`, `libs.tech/xyce` or
+`libs.ref/<name>_pr`. Standard, IO and SRAM cells under `libs.ref` are
+circuits and still count as hierarchy, and so does an unbound device in a
+model file copied out of the install. Treat a hierarchical-shaped `detail` as
 inconclusive on its own and take the hierarchy out before discarding the
 run's `delta[]` evidence. An inconclusive `model_set` finding is qualified
 like any other (`status: "not_checked"`, exit `4`), and both its `detail`
