@@ -1862,6 +1862,7 @@
         "klayout_tools.yield_csv_reader",
         "klayout_tools.yield_provenance",
         "klayout_tools.yield_readers",
+        "klayout_tools.yield_report_check",
         "klayout_tools.yield_samples",
         "klayout_tools.yield_sampling_fields"
       ]
