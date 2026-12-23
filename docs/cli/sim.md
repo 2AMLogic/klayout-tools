@@ -8631,13 +8631,14 @@ measure it output-referred and divide by the gain); `analysis.args` without
 lowered to `let` lines: the contributor vector names are hierarchical
 flattened instance paths unknown until the run, and `expr` has no vector glob.
 Instead the corner's deck dumps ngspice's spectra plot to a rawfile beside its
-other artifacts and `klt` reduces it in Python inside the corner run, so only
-the scalar leaves the corner. This reduction needs no artifact retention
-(`options.keep_artifacts: false`), removing that structural constraint on
-`batch`/`remote`. End-to-end batch verification remains tracked in
-[#6470](https://github.com/2AMLogic/klayout-tools/issues/6470). A request with
-no `mechanism` (or `top_n`) entry emits a byte-identical deck and an
-unchanged report.
+other artifacts and `klt` reduces it in Python inside the corner run. The
+report carries the scalar and its `noise` evidence with
+`options.keep_artifacts: false`. A three-temperature local run verified this
+for thermal and flicker measurements. The batch submission stopped before
+worker launch because the submit host lacked the AWS profile. See the
+[local values and batch diagnostic](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-7989684228).
+A request with no `mechanism` (or `top_n`) entry emits a byte-identical deck
+and an unchanged report.
 
 ### Largest contributors (`noise.top_n`)
 
@@ -8653,10 +8654,9 @@ name:
 ]
 ```
 
-End-to-end verification of `top_n` on the `batch` backend is pending and
-remains tracked in
-[#6470](https://github.com/2AMLogic/klayout-tools/issues/6470), the same item
-as for `mechanism`.
+The [three-temperature local reports](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-7989684228)
+show the full ranking and the thermal- and flicker-only rankings with artifact
+retention disabled. Comparison with a collected batch report is still pending.
 
 `value`, `status`, `margin` and grading are **exactly** what the same entry
 returns without `top_n` (with or without `mechanism`): the list is an
@@ -8723,11 +8723,9 @@ no limits or grading on an individual contributor.
 ### Runner version
 
 Noise measurements are evaluated by `klt sim` itself, on whichever host runs
-the corner. A `remote`/`batch` runner executing a `mechanism` entry must carry
-a `klt` release that includes `noise.mechanism`. As of 2026-11-18, no released
-version includes it (the latest release, v0.9.2, lacks it). A runner lacking
-`noise.mechanism` cannot execute mechanism benches; there is no `.meas`-card
-form that older runners could accept. The batch version-skew check rejects a
+the corner. `klt` v0.10.0 is the first release with both `noise.mechanism`
+and `noise.top_n`. A `remote` or `batch` runner needs v0.10.0 or later to
+evaluate these entries. The batch version-skew check rejects a
 known runner/client version mismatch with `batch_runner_version_mismatch`
 under `batch.runner_version_check: "enforce"` (see "Runner/client `klt`
 version skew"); passing that check does not establish mechanism support.
