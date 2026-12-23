@@ -1998,6 +1998,12 @@ both, and list no precomputed `boxes - well` rectangles:
 - **Each merged polygon needs its own tap.** A well that cuts a box in two
   leaves two polygons, and a connected tap in one does not clear the other. A
   tap inside a subtracted layer counts for neither.
+- **Pieces that meet only at a corner are one polygon**, so one connected tap
+  clears both, as under `well_complement_of` alone. One database unit of
+  separation makes them two.
+- **No piece is too small to grade.** There is no minimum-area filter: a strip
+  one database unit wide left between two nearly touching wells is its own
+  polygon and needs its own tap.
 - **The boxes are not clipped to the top cell.** A part of a box outside the
   cell's extent is graded too, so a well that separates it from the rest
   reports it as untapped.

@@ -143,6 +143,7 @@ from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
     _find_engine_logs,
     attribute_modelname,
+    engine_log_unavailable_note,
     hint_existing_fatal,
     with_runner_hints,
 )
@@ -1239,9 +1240,8 @@ def launch_job(
     Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
     capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
     ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). All other failures (including
-    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
-    dispatch, applies the scoped AWS metadata timeout/attempt defaults.
+    ``history`` (#9729). Other failures raise immediately, including credential
+    failures. Sharded dispatch applies scoped AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
     """
@@ -1272,6 +1272,7 @@ def launch_job(
                         _BATCH_LAUNCH_TIMEOUT_S,
                         "batch-fleet-provision.sh launch",
                         classify=_classify_launch_failure,
+                        launch_profile=config.image_profile,
                         redact=config.bucket,
                     )
             allocated = sim_batch_observer.report_launched(job_id, result.stdout)
@@ -1951,17 +1952,13 @@ def _engine_log_note(
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a readable engine-log tail and its worker-attributed fatal cause.
     A job without a collected log gets an explanation and no diagnostic."""
-    logs = _find_engine_logs(collected)
+    logs = found = _find_engine_logs(collected)
     if unit_dirs is not None:
         logs = [
             p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
         ]
     if not logs:
-        return (
-            "engine log unavailable: no ngspice.log/xyce.log in the collected "
-            "outputs (engine logs are retrieved only when artifacts are kept)",
-            None,
-        )
+        return engine_log_unavailable_note(len(found)), None
     text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])

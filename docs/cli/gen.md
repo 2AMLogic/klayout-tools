@@ -183,7 +183,10 @@ availability on your install and `--list-pdk-pcells` to list the cells.
   `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
   the vendor seal ring generated and read back. The volare `gf180mcuD` build
   ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
-  `0`).
+  `0`). `klayout_api_cells` reads the `USER` environment variable when it is
+  imported; a service or CI environment that sets none still loads it,
+  because klt supplies the account name for the load (issue #10500, see
+  [`unavailable[].reason`](#--list-pdk-pcells-json)).
 - **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
   The PDK's own `pycell4klayout-api` submodule must be populated; on a release
   tarball or an uninitialized submodule the packages that need that shim are
@@ -1503,7 +1506,14 @@ die-level density rules; all 16 bodies enter the selector (a copy with each
 `HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
 reports every unit, `width_um` is never widened, and the request carries a
 `warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
-space between neighbouring high-sheet poly bars. `HRES.12b`'s `20` µm spacing between
+space between neighbouring high-sheet Poly2 bars, including dummies. If a
+drawn gap falls below the limit, `warnings[]` reports the smallest gap and
+the number of HRES.3 markers (issue #10273). The check also measures across
+folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
+clearance into `0.399` µm. Bars that abut form a single polygon for this check.
+The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
+at `0.4`. The warning leaves the drawn geometry unchanged.
+`HRES.12b`'s `20` µm spacing between
 `RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
@@ -3830,6 +3840,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
@@ -3934,7 +3966,7 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
   the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
   for it — see [Choice parameters](#choice-parameters). For every other type
   `choices` is reported for information only; the type check is unchanged.
-- `unavailable[].reason` — distinguishes three causes, never the same generic
+- `unavailable[].reason` — distinguishes four causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
     `missing_dependency` non-`null`): `"requires Python module '<name>', which
@@ -3957,6 +3989,19 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
     third-party PyPI dependency klt would need to add."` — the fix here is
     the same re-fetch-with-submodules fix as the previous case, never a
     third-party `pip install`.
+  - a **package that reads `USER` when it is imported, with no `USER` set
+    and no account entry for the process's uid** (issue #10500 — open_pdks
+    gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+    `os.environ["USER"]` at module scope): `"KeyError: 'USER' -- the package
+    reads the USER environment variable when it is imported, USER is unset,
+    and no account name could be looked up for this process to supply one;
+    set USER to the local service account name and retry"`. This is the
+    fallback. When `USER` is unset, klt supplies the process's account name
+    (Python's `getpass.getuser()`) while each vendor package loads and
+    removes it again afterwards, so the library loads as it does in a login
+    shell; the reason appears only where that lookup fails, such as a
+    container running under a uid with no passwd entry. A `USER` the caller
+    sets is passed through unchanged.
 
   See
   [`klt pdk pcell-check`'s "The `reason` string" section](pdk.md#the-reason-string-missing-dependency-vs-empty-vendored-directory)
@@ -4001,7 +4046,65 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default.
+  vendor default. The names are the vendor's as well, and one pair is easy to
+  misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
+  `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
+  The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
+  `{"l": 12, "w": 2}` extracts as a resistor 2 µm long and 12 µm wide, and
+  with `{"l": 2, "w": 12}` as one 12 µm long and 2 µm wide. Check
+  `--list-pdk-pcells`' `description` before sizing one.
+
+### PDK-variant environment variable
+
+A vendor PCell library is written to be loaded by the PDK's own KLayout
+autoload macro, and that macro can set process state the PCells then read.
+gf180mcu's `cap_mim` and `metal_resistor` read `GF_PDK_OPTION` — the
+variant's option letter — while drawing, to refuse a stack option the variant
+does not offer. The macro sets it; klt imports the packages without running
+the macro, so with the variable unset those two cells used to fail with
+`KeyError: 'GF_PDK_OPTION'`.
+
+`--pdk-pcell` supplies the variable from the variant `--pdk` resolved (issue
+#10492), so the caller exports nothing:
+
+| Family | Variable | Value |
+| --- | --- | --- |
+| `gf180mcu` | `GF_PDK_OPTION` | the letter that ends the variant name: `D` for `gf180mcuD`, `A` for `gf180mcuA` |
+
+- **Only when it is unset.** A value already in the environment is left alone
+  and reaches the PCell unchanged. If it differs from the resolved variant's
+  (`GF_PDK_OPTION=C` with `--pdk gf180mcuD`), the cell is still drawn for the
+  exported option, and `warnings` carries one entry naming both values.
+- **Only for the draw.** klt removes the value it supplied as soon as the
+  vendor has drawn, so nothing stays in the process environment and a later
+  draw for another variant gets that variant's own value.
+- **Nothing is guessed.** A variant name that is not the family name plus one
+  letter gets no value, and a PCell that reads the variable fails as before.
+- **A failed draw names it.** When a gf180mcu PCell fails while drawing, the
+  error message ends with the variable, the value the PCell saw and where
+  that came from: `klt set GF_PDK_OPTION=A for this draw, from PDK variant
+  'gf180mcuA'`, or the exported value next to the one the variant corresponds
+  to. The vendor's own reason is the `ERROR:` line on stderr (`Current stack
+  (A) doesn't allow this option`).
+- **The vendor draws for it, or nothing is written.** KLayout keeps a
+  library's PCell variant for as long as any layout in the process uses it,
+  keyed by the PCell and its parameters only, and answers a matching request
+  from that variant without running the vendor code again — so the variable
+  is not read, whatever it holds. This only arises in one process that keeps
+  a layout alive across requests (the Python API, an embedding application);
+  one `klt gen` run holds none. There, a request that would reuse a live
+  variant succeeds only if a live klt layout holds a validated draw for the
+  same option and the proposed geometry matches its static copy of the cell
+  hierarchy. Refreshing the vendor library can redraw the same cell under a
+  different option. If klt cannot verify the geometry, it exits `1` with
+  `… was not drawn …` before writing a file. Release the layout holding the
+  shared variant or run the request in a fresh process.
+
+The value is the resolved variant's, where the PDK's macro assumes `D`
+whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`
+`cap_mim` draws and a `MIM-B` one is refused; an assumed `D` would have done
+the opposite. `--list-pdk-pcells` does not mark which cells read the variable
+— klt does not inspect vendor code — and every gf180mcu draw gets it.
 
 ### Choice parameters
 

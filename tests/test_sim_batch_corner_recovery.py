@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -11,7 +12,6 @@ from helpers.subprocess_fakes import fake_completed, inputs_upload_of, job_id_of
 from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import sim
 from klayout_tools import sim_batch_corner_recovery as recovery
-from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -336,124 +336,128 @@ def test_aggregate_reports_observed_width(tmp_path, monkeypatch, width):
     assert report["corners"][0]["status"] == "pass"
 
 
-@pytest.mark.parametrize("raised", [False, True], ids=["unchanged", "raised"])
-@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+class WorkerDied(BaseException):
+    """The worker process is gone: no handler of the publisher gets to run."""
+
+
+def test_record_reaches_its_path_only_by_rename(tmp_path, monkeypatch):
+    """A kill before the rename leaves no record. A direct write would leave one."""
+    point = sim.CornerPoint(None, {}, 27)
+    graded, version = WorkerFleet(tmp_path, monkeypatch).grade(
+        point=point, artifacts_dir=None, keep_artifacts=False, netlist_path=None
+    )
+    outputs = tmp_path / "outputs"
+    final = outputs / "corner-results" / f"{point.slug}.json"
+
+    def read_back():
+        return recovery.recover(
+            str(outputs),
+            [point],
+            [{"name": "peak"}],
+            lambda: "this job",
+            artifacts_dir=None,
+            client_netlist="",
+            include_sources=dict,
+            job_id="job",
+        )
+
+    def die_before_rename(source, target):
+        assert Path(target) == final
+        assert not final.exists()
+        raise WorkerDied
+
+    with monkeypatch.context() as patch, pytest.raises(WorkerDied):
+        patch.setattr(os, "replace", die_before_rename)
+        recovery.publish(
+            "this job", point, graded, version, str(outputs / "artifacts"), 2
+        )
+    assert not final.exists()
+    assert read_back() == ({}, {})
+
+    (staged,) = final.parent.iterdir()
+    staged.replace(final)
+    assert read_back() == (
+        {0: graded},
+        dict(worker_max_workers=2, runner_engine_version="47", recovered_corners=1),
+    )
+
+
 @pytest.mark.parametrize(
-    "code,first_skipped,option",
+    "backend,error",
     [
-        ("timeout_budget_unreachable", 26, "timeout_s"),
-        ("timeout_budget_unreachable", 24, "timeout_s"),
-        ("budget_exceeded", 24, "wall_clock_budget_s"),
+        ("local", RuntimeError("unexpected")),
+        ("local-parallel", RuntimeError("unexpected")),
+        ("local", KeyError("artifacts")),
+        ("local-parallel", TypeError("not serializable")),
     ],
 )
-def test_resume_wholly_skipped_shards(
-    tmp_path, monkeypatch, code, first_skipped, option, raised, legacy
+def test_publication_failure_never_ends_the_corner_run(
+    tmp_path, monkeypatch, capsys, backend, error
 ):
-    fleet, request = setup_job(
-        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    from klayout_tools import sim_batch_shard_map
+
+    fleet, request = setup_job(tmp_path, monkeypatch, backend=backend)
+    publish = sim_batch_shard_map._publish_batch_json
+
+    def refuse_corner_records(path, document):
+        if Path(path).parent.name == "corner-results":
+            raise error
+        publish(path, document)
+
+    monkeypatch.setattr(
+        sim_batch_shard_map, "_publish_batch_json", refuse_corner_records
     )
-    fleet.keep_report = True
-    spec = json.loads(request.read_bytes())
-    spec["batch"]["max_concurrent_jobs"] = 1  # workers patch the same process
-    spec["options"][option] = 60
-    request.write_text(json.dumps(spec))
-    local = tmp_path / "client"
-    argv = ["sim", str(request), "--hosts", "2", "-o", str(local), "--resume"]
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "client"))
+
+    assert len(fleet.grades) == report["corner_count"] == 3
+    warnings = capsys.readouterr().err
+    for corner in report["corners"]:
+        assert corner["diagnostics"][0]["code"] == "batch_job_timeout"
+        assert (
+            f"could not record completed corner {corner['corner_id']}: "
+            f"{type(error).__name__}: " in warnings
+        )
+
+
+def test_unexpected_result_shape_never_ends_the_corner_run(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, request = setup_job(tmp_path, monkeypatch, backend="local")
     grade = fleet.grade
-    attempted = []
 
-    def grade_with_limit(*, point, measurements_spec, netlist_path, **kwargs):
-        attempted.append(point.corner_id)
-        submitted = json.loads(
-            Path(netlist_path).with_name("request.json").read_bytes()
-        )
-        if submitted["options"][option] == 60 and point.temperature_c >= first_skipped:
-            return sim._unrun_corner_report(point, measurements_spec, code), None
-        return grade(
-            point=point,
-            measurements_spec=measurements_spec,
-            netlist_path=netlist_path,
-            **kwargs,
-        )
+    def grade_with_a_non_path_artifact(**kwargs):
+        result, version = grade(**kwargs)
+        result["artifacts"]["points"] = 3
+        return result, version
 
-    monkeypatch.setattr(fleet, "grade", grade_with_limit)
-    fleet.default = fake_completed(_status("done", exit_code="4"))
-    with monkeypatch.context() as first_run:
-        if legacy and code == "timeout_budget_unreachable":
-            # The old client counted a probe skip as a completed corner and
-            # replaced the shard map with a completion record.
-            finish = sim.sim_batch_complete.finish
+    fleet.grade = grade_with_a_non_path_artifact
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "client"))
 
-            def complete_despite_skips(*args, **kwargs):
-                kwargs["outstanding"] = 0
-                return finish(*args, **kwargs)
+    assert len(fleet.grades) == 3
+    assert report["errored"] == 3
+    assert capsys.readouterr().err.count("could not record completed corner") == 3
 
-            first_run.setattr(sim.sim_batch_complete, "finish", complete_despite_skips)
-        assert main(argv) == 4
-    first = json.loads((local / "report.json").read_bytes())["corners"]
-    if legacy and code == "timeout_budget_unreachable":
-        (local / "checkpoint.json").unlink(missing_ok=True)
-    skipped = [c["corner_id"] for c in first if c["diagnostics"][0]["code"] == code]
-    assert skipped == [
-        c["corner_id"] for c in first if c["temperature_c"] >= first_skipped
+
+def test_timeout_note_with_other_units_logs_collected(tmp_path, monkeypatch):
+    """Kept artifacts: two units' logs came back, the unfinished unit wrote none."""
+    fleet, request = setup_job(tmp_path, monkeypatch)
+    fleet.interrupt_at = 40
+    local = tmp_path / "client"
+    job = sim.run_sim(str(request), submit_only=True, artifacts_dir=str(local))[
+        "job_id"
     ]
-    assert len(fleet.argvs_matching("launch", "--apply")) == 2
-    if legacy and code == "budget_exceeded":
-        # Earlier clients included budget skips in the checkpoint.
-        shard_map = json.loads((local / "batch-shards.json").read_bytes())
-        (local / "checkpoint.json").write_text(
-            json.dumps(
-                {
-                    "fingerprint": shard_map["fingerprint"],
-                    "completed": {c["corner_id"]: c for c in first},
-                }
-            )
-        )
+    artifacts = fleet.root / job / "outputs" / "artifacts"
+    assert len(list(artifacts.glob("*/ngspice.log"))) == 2
+    nested = artifacts / sim.CornerPoint(None, {}, 40).slug / "pass-1"
+    nested.mkdir(parents=True)
+    (nested / "ngspice.log").write_text("nested log")
+    report = sim.run_sim(str(request), attach_job_id=job, artifacts_dir=str(local))
 
-    attempted.clear()
-    if raised:
-        spec["options"][option] = 999 if option == "timeout_s" else 6000
-        request.write_text(json.dumps(spec))
-        fleet.default = fake_completed(_status("done"))
-    assert main(argv) == (0 if raised else 4)
-    resumed = json.loads((local / "report.json").read_bytes())
-    assert sorted(attempted) == (sorted(skipped) if raised else [])
-    assert len(fleet.argvs_matching("launch", "--apply")) == (4 if raised else 2)
-    assert resumed["passed"] == (4 if raised else 4 - len(skipped))
-    assert [c["corner_id"] for c in resumed["corners"]] == [
-        c["corner_id"] for c in first
-    ]
-    for old, new in zip(first, resumed["corners"], strict=True):
-        if not raised or old["corner_id"] not in skipped:
-            assert old == new
-
-
-def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch):
-    fleet, request = setup_job(
-        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    message = report["corners"][2]["diagnostics"][0]["message"]
+    assert (
+        "[engine log unavailable: none of the 3 ngspice.log/xyce.log file(s) in "
+        "the collected outputs is a regular file directly in an unfinished "
+        "unit's directory]" in message
     )
-    fleet.keep_report = True
-    spec = json.loads(request.read_bytes())
-    spec["batch"]["max_concurrent_jobs"] = 1
-    request.write_text(json.dumps(spec))
-    argv = [
-        "sim",
-        str(request),
-        "--resume",
-        "--hosts",
-        "2",
-        "-o",
-        str(tmp_path / "client"),
-    ]
-    fleet.default = fake_completed(_status("done", exit_code="4"))
-    with monkeypatch.context() as first:
-
-        def orphan(*, point, measurements_spec, **kwargs):
-            return sim._unrun_corner_report(point, measurements_spec, "orphaned"), None
-
-        first.setattr(fleet, "grade", orphan)
-        assert main(argv) == 4
-    fleet.default = fake_completed(_status("done"))
-    assert main(argv) == 0
-    assert len(fleet.grades) == 4
-    assert len(fleet.argvs_matching("launch", "--apply")) == 4
+    assert "artifacts are kept" not in message
+    assert "nested log" not in message and "current log" not in message

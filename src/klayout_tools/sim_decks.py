@@ -93,6 +93,7 @@ from . import (
     sim_decks_launch,
     sim_decks_record,
     sim_decks_staging,
+    sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
     sim_xspice_bridge,
@@ -287,19 +288,14 @@ def plan_deck_units(
     # way and by name in the check every backend funnels through.
     _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
-    seen_ids: set[str] = set()
+    seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
     for index, entry in enumerate(decks):
         where = f"request.{DECKS_FIELD}[{index}]"
         if not isinstance(entry, dict):
             raise _deck_error(f"{where} must be a JSON object")
         unit_id = _validate_unit_id(entry.get("id"), where)
-        if unit_id in seen_ids:
-            raise _deck_error(
-                f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
-                "unit ids must be unique"
-            )
-        seen_ids.add(unit_id)
+        seen_ids.claim(unit_id, where)
         units.append(
             _plan_one_unit(
                 entry,

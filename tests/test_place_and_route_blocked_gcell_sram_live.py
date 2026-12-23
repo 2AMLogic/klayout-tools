@@ -106,7 +106,7 @@ def _sram_stack_request(tmp_path, nets: int) -> str:
 
 @_LIVE_ONLY
 def test_live_sram_stack_pin_nets_cross_blocked_interiors_and_detour_fails(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     """32 nets per bus: more pin nets need the channel's east end than it
     holds. FastRoute sends them through the SRAM interiors -- the diagnostic
@@ -144,6 +144,22 @@ def test_live_sram_stack_pin_nets_cross_blocked_interiors_and_detour_fails(
     assert "KLT_REJECTED_GCELL_DETOUR" in log
     assert "CUGR did not report zero fractional overflow" in log
     assert "KLT_VERIFIED_GCELL_DETOUR" not in log
+    # Issue #10486: the named read-data net leaves bank 0's north pin edge,
+    # the edge the floorplan stage flagged before this route started.
+    entry = next(entry for entry in block["nets"] if entry["net"] == named)
+    index = named[len("u0_out") :]
+    assert entry["macro_pins"] == [
+        {"instance": "u0", "pin": f"dout1{index}", "side": "north"}
+    ]
+    assert ("u0", "north") in {
+        (edge["instance"], edge["side"]) for edge in block["by_macro_edge"]
+    }
+    assert "Their macro pins sit on " in error.args[0]
+    assert (
+        "macro pin gap (issue #10486): u0.north (32 of 32 pins wired) and u1.south "
+        "(32 of 32 pins wired) face each other across 15.435 um: 2 whole GCell rows "
+        "offer 62 horizontal routing tracks"
+    ) in capsys.readouterr().err
 
 
 @_LIVE_ONLY
@@ -161,6 +177,8 @@ def test_live_sram_stack_within_channel_demand_routes_clean(tmp_path, monkeypatc
     global_route = report["congestion"]["global_route"]
     assert global_route["total_overflow"] == 0
     assert global_route["blocked_gcell_segments"] is None
+    # Issue #10486: 48 wired pins against the channel's 62 tracks, no warning.
+    assert report["stages"][0]["macro_pin_gaps"]["undersized_count"] == 0
 
 
 #: Builds FastRoute's adjusted capacity grid without routing anything, then

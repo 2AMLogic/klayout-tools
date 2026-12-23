@@ -1118,7 +1118,7 @@ def load_waivers(path: str) -> list[dict[str, str]]:
             data = json.load(handle)
     except OSError as exc:
         raise DrcError(f"could not read {label}: {exc.strerror or exc}") from exc
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise DrcError(f"{label} is not valid JSON: {exc}") from exc
     entries = data.get("waivers") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not entries:

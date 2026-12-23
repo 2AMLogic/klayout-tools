@@ -248,7 +248,9 @@ def test_split_label_legs_simulate_under_their_deck_names(tmp_path):
     )
 
     assert report["device_cards_match"] is True
-    assert report["status"] == "pass"
+    # The stand-in schematic is resistors only, so the legs' model sets
+    # differ and the passing rows are not a checked comparison (#9443).
+    assert report["status"] == "not_checked"
     assert [
         (row["extracted_status"], row["device_only_status"]) for row in report["delta"]
     ] == [("pass", "pass"), ("pass", "pass")]
