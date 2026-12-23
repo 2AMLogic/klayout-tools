@@ -1,4 +1,5 @@
-"""Completion records and runner-time content hashes for deck unit reports."""
+"""Completion records and runner-time content hashes for deck unit reports,
+and the resume key a record carries (``unit_input_key``)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,60 @@ UNIT_RECORD_FILENAME = "unit.json"
 #: Bumped only when the record's own shape changes incompatibly; a record
 #: carrying any other value is "not complete" (the unit re-runs).
 UNIT_RECORD_VERSION = 1
+
+
+def unit_input_key(
+    unit: dict[str, Any],
+    *,
+    staging_root: str,
+    path_field: str = "staged",
+    hash_host_resolved: bool = True,
+) -> dict[str, Any]:
+    """The engine-independent part of a unit's resume key: the content
+    hashes of its deck, declared inputs and staged include closure (by
+    unit-relative name), its declared outputs, and its timeout. A seed the
+    caller bakes into the deck is part of ``deck_sha256``. Resume checks
+    the source paths. Execution hashes the copies staged in the unit directory
+    before launch configuration or the engine can modify them.
+
+    ``hash_host_resolved`` (issue #10656) also keys ``host_resolved``: one
+    ``{"target", "sha256"}`` per target the deck leaves to this host, in the
+    unit's ``host_resolved`` order -- an ``.include``/``.lib`` file under the
+    PDK root or behind ``$VAR`` is read in place, never staged, so nothing
+    else in the key covers what it holds. The digest is of the file
+    ``sim_deck_expand.host_target_path`` resolved for the target when the
+    unit was planned (``unit["host_resolved_paths"]``; ``None`` where the
+    target names none here). Only a unit that lists such a target gains the
+    field, so a record written without it still matches every other unit. A
+    worker-form unit (an off-host job's request document) carries no paths
+    and gains none either. A lookup on a host that cannot vouch for those
+    files passes ``False``: on ``batch`` they are the worker's (issue
+    #10639)."""
+
+    def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
+        return {
+            ref["name"]: _provenance.sha256_file(
+                os.path.join(staging_root, ref[path_field])
+            )
+            for ref in refs
+        }
+
+    key: dict[str, Any] = {
+        "engine": "ngspice",
+        "deck": unit["deck"]["name"],
+        "deck_sha256": hashes([unit["deck"]])[unit["deck"]["name"]],
+        "inputs": hashes(unit["inputs"]),
+        "includes": hashes(unit["includes"]),
+        "outputs": sorted(unit.get("outputs", ())),
+        "timeout_s": unit["timeout_s"],
+    }
+    paths = unit.get("host_resolved_paths") if hash_host_resolved else None
+    if paths:
+        key["host_resolved"] = [
+            {"target": target, "sha256": _provenance.sha256_file(path)}
+            for target, path in zip(unit["host_resolved"], paths, strict=True)
+        ]
+    return key
 
 
 def content_hashes(

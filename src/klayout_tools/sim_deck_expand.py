@@ -105,7 +105,7 @@ def expand_directive_line(line: str) -> str:
     target = found[1]
     if "$" not in target and not target.startswith("~"):
         return line
-    expanded = os.path.expanduser(os.path.expandvars(target))
+    expanded = expand_target(target)
     if "$" in expanded or not expanded.strip():
         return line
     index = body.find(target)
@@ -118,6 +118,29 @@ def expand_directive_line(line: str) -> str:
             index -= 1
             target = body[index] + target + body[index]
     return body[:index] + expanded + body[index + len(target) :] + ending
+
+
+def expand_target(target: str) -> str:
+    """A directive target with ``$VAR`` and ``~`` expanded on this host: the
+    form :func:`expand_directive_line` writes for the engine. One naming an
+    unset variable keeps its ``$``."""
+    return os.path.expanduser(os.path.expandvars(target))
+
+
+def host_target_path(target: str, *, origin_dir: str) -> str | None:
+    """The file a host-resolved target (``$VAR``-bearing, or under the PDK
+    root) names on *this* host -- what the engine reads in place, never a
+    staged copy -- or ``None`` when it names none here, as an unset
+    variable does. Resolved as the deck scan classified it
+    (``sim_decks._classify_include_target``): an absolute path as written, a
+    relative one against ``origin_dir``, the directory of the file carrying
+    the directive."""
+    expanded = expand_target(target)
+    if "$" in expanded or not expanded.strip():
+        return None
+    if os.path.isabs(expanded):
+        return os.path.abspath(expanded)
+    return os.path.normpath(os.path.join(origin_dir, expanded))
 
 
 def expand_text(text: str) -> str:

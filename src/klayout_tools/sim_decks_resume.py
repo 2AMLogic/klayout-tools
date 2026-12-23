@@ -14,7 +14,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
+from . import (
+    _digest,
+    sim_batch_observer,
+    sim_batch_pdk,
+    sim_batch_shards,
+    sim_decks_record,
+)
 from .sim_batch_knobs import _resolve_capacity
 from .sim_errors import SimError
 
@@ -76,15 +82,21 @@ def _find_resumable(
     staging_root: str,
     outdir: str,
     engine_version: str | None,
+    hash_host_resolved: bool,
 ) -> dict[int, dict[str, Any]]:
     """Index -> recorded result for every unit already complete under
-    ``outdir``."""
+    ``outdir``. ``hash_host_resolved`` says whether the files the decks
+    leave to the executing host are part of the key
+    (:func:`sim_decks_record.unit_input_key`): true where this host is the
+    executing host, false on ``batch``, where they are the worker's."""
     from . import sim_decks
 
     resumed: dict[int, dict[str, Any]] = {}
     for index, unit in enumerate(units):
         key = {
-            **sim_decks._unit_input_key(unit, staging_root=staging_root),
+            **sim_decks_record.unit_input_key(
+                unit, staging_root=staging_root, hash_host_resolved=hash_host_resolved
+            ),
             "engine_version": engine_version,
         }
         done = sim_decks._load_complete_unit(
@@ -242,4 +254,5 @@ def resolve_resumed(
             if backend == "batch"
             else _probe_engine_version("ngspice", ngspice_binary)
         ),
+        hash_host_resolved=backend in ("local", "local-parallel"),
     )
