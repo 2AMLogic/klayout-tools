@@ -86,6 +86,12 @@ class _Pending:
     mode: str
     field: str
     depth: int = 0
+    library_origin: str | None = None
+
+    @property
+    def search_origin(self) -> str:
+        """Model .lib cards search from the real path and report the named path."""
+        return self.library_origin or self.local_path
 
 
 class _DirectiveRewriter:
@@ -329,7 +335,7 @@ class _DirectiveRewriter:
             return
         expanded = os.path.expanduser(os.path.expandvars(target))
         if not os.path.isabs(expanded) and not os.path.isfile(
-            os.path.join(os.path.dirname(item.local_path), expanded)
+            os.path.join(os.path.dirname(item.search_origin), expanded)
         ):
             return
         raise ModelStagingError(
@@ -391,7 +397,7 @@ class _DirectiveRewriter:
                 "options.stage_model_inputs resolves the model closure on the "
                 "submitting host, so set the variable or use a literal path"
             )
-        resolved = self.search.resolve(expanded, item.local_path)
+        resolved = self.search.resolve(expanded, item.search_origin)
         if not os.path.isfile(resolved):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} does "

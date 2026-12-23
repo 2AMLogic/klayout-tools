@@ -278,6 +278,19 @@ PARAM_LAYOUTS = {
         },
         -1.001e-3,
     ),
+    # The netlist also reaches common/ by a plain path, so it stays searchable.
+    "split_dir_revisited_by_netlist": (
+        {
+            "p,f/p.cir": ".include ../common/q.cir\n",
+            "common/q.cir": "* empty\n",
+            "body.cir": ".include common/n.cir\n" + PARAM_DIVIDER,
+            "common/n.cir": "* empty\n",
+            "common/i.cir": "R1 d 0 500\n",
+            "models/i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -2.001e-3,
+    ),
     # The parameter file's own library is read just before `models.lib`.
     "split_library_dir": (
         {
@@ -343,14 +356,7 @@ def _param_job(body, *, captured, param_file="pf/p.cir"):
     )
 
 
-@requires_ngspice(min_major=46)
-@pytest.mark.parametrize("captured", [False, True])
-@pytest.mark.parametrize("layout", sorted(PARAM_LAYOUTS))
-def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
-    files, expected = PARAM_LAYOUTS[layout]
-    body = _param_tree(tmp_path, files)
-    request, stage = _param_job(body, captured=captured, param_file=_param_file(files))
-    job = stage()
+def _assert_param_decks(tmp_path, body, request, job, expected):
     root = tmp_path / "job"
     root.mkdir()
     _materialize(job.files, root)
@@ -360,6 +366,76 @@ def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
     )
     assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(expected)
     assert _op_current(staged, tmp_path / "staged-op", 1) == pytest.approx(expected)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("layout", sorted(PARAM_LAYOUTS))
+def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
+    files, expected = PARAM_LAYOUTS[layout]
+    body = _param_tree(tmp_path, files)
+    request, stage = _param_job(body, captured=captured, param_file=_param_file(files))
+    _assert_param_decks(tmp_path, body, request, stage(), expected)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize(
+    "linked, dependency_dir, expected",
+    [
+        (False, "pf/ln", -2.001e-3),
+        (True, "models", -1.001e-3),
+        (True, "real", -4.001e-3),
+    ],
+)
+def test_param_library_search_directory(
+    tmp_path, captured, linked, dependency_dir, expected
+):
+    body = _param_tree(
+        tmp_path,
+        {
+            "pf/p.cir": ".lib ln/l.lib tt\n",
+            "pf/ln/i.cir": "R1 d 0 500\n",
+            "models/i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+    )
+    library = body.parent / "pf/ln/l.lib"
+    if linked:
+        _write(body.parent, "real/l.lib", PARAM_NO_DEPS)
+        library.symlink_to("../../real/l.lib")
+    else:
+        library.write_text(PARAM_NO_DEPS)
+    if dependency_dir == "real":
+        _write(body.parent, "real/i.cir", "R1 d 0 250\n")
+
+    request, stage = _param_job(body, captured=captured)
+    job = stage()
+    _assert_param_decks(tmp_path, body, request, job, expected)
+    sources = {Path(asset.source_path) for asset in job.model_assets}
+    assert library in sources
+    assert {path for path in sources if path.name == "i.cir"} == {
+        body.parent / dependency_dir / "i.cir"
+    }
+
+
+def test_missing_include_in_symlinked_model_library(tmp_path):
+    body = _param_tree(
+        tmp_path,
+        {
+            "pf/p.cir": ".lib ln/l.lib tt\n",
+            "real/l.lib": PARAM_TOP,
+            "pf/ln/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+    )
+    (body.parent / "pf/ln/l.lib").symlink_to("../../real/l.lib")
+    # Only the link has a sibling named i.cir. The error reports the named
+    # library and the location ngspice actually searched.
+    with pytest.raises(sim.SimError) as exc:
+        _param_job(body, captured=False)[1]()
+    assert str(body.parent / "pf/ln/l.lib") in str(exc.value)
+    assert str(body.parent / "real/i.cir") in str(exc.value)
 
 
 @pytest.mark.parametrize("captured", [False, True])

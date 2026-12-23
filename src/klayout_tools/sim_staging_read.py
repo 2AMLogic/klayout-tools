@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -113,7 +114,7 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.local_path)
+    stager.search.visit(item.search_origin)
     text, decodable, raw_bytes = _read_source(item.local_path)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
@@ -204,6 +205,9 @@ def _expand_libraries(
             frame, index = entry
             child = frame.rewrite(stager, index)
             if child is not None:
+                child = replace(
+                    child, library_origin=os.path.realpath(child.local_path)
+                )
                 nested = _scan_tree(
                     stager, child, f"model {child.staged_name}", frames, includes
                 )
