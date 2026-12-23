@@ -29,12 +29,16 @@ _SINGLE_LAYER_CHECKS = {"width", "space", "notch", "isolated"}
 # `_validate_threshold_max`/`_run_width_max_check` below.
 _MAX_BOUND_CHECKS = {"width"}
 # Check kinds that compare a region against another region (other_layer required).
+# "enclosing_adjacent" and "via_side_overlap" (issue #10348) are evaluated on
+# the cut's adjacent edges rather than by one `Region.*_check` call, both in
+# `drc_via_side_overlap`.
 _TWO_LAYER_CHECKS = {
     "separation",
     "enclosing",
     "enclosed",
     "overlap",
     "enclosing_adjacent",
+    "via_side_overlap",
 }
 # Single-layer check kind (issue #812) whose native primitive
 # (`Region.with_area`) returns violating *polygons* directly (a `Region`),
