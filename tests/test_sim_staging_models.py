@@ -213,3 +213,84 @@ def test_dependency_two_corners_resolve_differently_is_refused_by_name(tmp_path)
         f"selection staged it as '{tmp_path / 'models/y/inner.cir'}'"
     )
     assert "one staged copy of the file cannot read both" in message
+
+
+_COMMON = ".lib common\nRs d 0 1k\n.endl common\n"
+_ABOVE = ".include inner.cir\n" + _COMMON
+_INSIDE = ".lib common\n.include inner.cir\n.endl common\n"
+
+
+def _shared_include(tmp_path, shared, y_inner, x_inner):
+    """``tt`` finds ``y/inner.cir`` and ``ss`` finds ``x/inner.cir`` at the
+    one include in ``shared``."""
+    _tree(tmp_path, shared=True)
+    _write(tmp_path, "models/y/active.lib", ".lib tt\n* tt\n.endl tt\n")
+    _write(tmp_path, "models/shared.lib", shared)
+    _write(tmp_path, "models/y/inner.cir", y_inner)
+    _write(tmp_path, "models/x/inner.cir", x_inner)
+
+
+@pytest.mark.parametrize(
+    "shared, y_inner, x_inner",
+    [
+        (_ABOVE, "Ri d 0 5k\n", "Ri d 0 7k\n"),
+        (_ABOVE, _COMMON, _COMMON),
+        (_INSIDE, "* same\n", "* same\n"),
+        (_ABOVE, ".lib other\n* y\n.endl\n", ".lib other\n* x\n.endl\n"),
+        (_COMMON + ".include inner.cir\n", "Ri d 0 5k\n", _COMMON),
+        (".include first.inc\n.include inner.cir\n", "Ri d 0 5k\n", _COMMON),
+    ],
+    ids=[
+        "no-definition",
+        "same-definition",
+        "same-text",
+        "other-definition",
+        "defined-above",
+        "defined-by-earlier-include",
+    ],
+)
+def test_corners_share_the_first_copy_when_the_choice_is_immaterial(
+    tmp_path, shared, y_inner, x_inner
+):
+    _shared_include(tmp_path, shared, y_inner, x_inner)
+    _write(tmp_path, "models/first.inc", _COMMON)
+
+    texts = _texts(_stage(tmp_path, _request(["tt", "ss"])))
+
+    assert '.include "inner.cir"\n' in texts["shared.lib"]
+    assert texts["inner.cir"] == y_inner
+
+
+@pytest.mark.parametrize(
+    "shared, y_inner, x_inner",
+    [
+        (_ABOVE, "Ri d 0 5k\n", _COMMON),
+        (_ABOVE, _COMMON, "Ri d 0 5k\n"),
+        (_ABOVE, "* y\n", ".include deep.cir\n"),
+        (".lib unused\n.include inner.cir\n.endl\n" + _COMMON, "* y\n", _COMMON),
+        (_INSIDE, "* y\n", "* x\n"),
+        # One text, but each names the file beside it.
+        (_INSIDE, ".include near.cir\n", ".include near.cir\n"),
+        (".include open.inc\n.include inner.cir\n.endl\n", "* y\n", "* x\n"),
+    ],
+    ids=[
+        "second-defines",
+        "first-defines",
+        "nested-definition",
+        "unused-section-definition",
+        "different-text",
+        "same-text-with-includes",
+        "section-opened-by-include",
+    ],
+)
+def test_corners_that_need_different_copies_are_refused(
+    tmp_path, shared, y_inner, x_inner
+):
+    _shared_include(tmp_path, shared, y_inner, x_inner)
+    _write(tmp_path, "models/x/deep.cir", _COMMON)
+    _write(tmp_path, "models/open.inc", ".lib common\n")
+    _write(tmp_path, "models/x/near.cir", "* x\n")
+    _write(tmp_path, "models/y/near.cir", "* y\n")
+
+    with pytest.raises(sim.SimError, match="one staged copy of the file cannot"):
+        _stage(tmp_path, _request(["tt", "ss"]))

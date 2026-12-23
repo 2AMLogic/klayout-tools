@@ -11238,10 +11238,13 @@ them with the job
   search path as it is read. The engine then expands the nested `.lib` cards
   of the selected section, including cards in files included by that section.
   Staging follows this order and ships the remaining libraries afterward.
-  An include inside an unused section can resolve differently across corners.
-  If two corners need different files at the same active directive or shared
-  top-level include, staging reports the library, section, line and both paths
-  before upload. ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324))
+  Two corners can find different files at the same directive. They share one
+  staged copy when the choice cannot change either circuit: the files have the
+  same bytes and contain no `.include` or file-bearing `.lib` line, or the
+  include is outside the selected section and cannot supply it. An include
+  cannot supply a section that is already defined above it, or one that neither
+  file defines directly or through its own includes. Otherwise staging reports
+  the library, section, line and both paths before upload. ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324))
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under

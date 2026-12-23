@@ -6,5 +6,6 @@
   section’s library early could change which `inner.cir` the staged job
   shipped, changing a measured current from −0.5 mA to −1 mA.
   Fresh and captured jobs follow the same order, including for multi-section
-  bundles. The full model closure ships. When two corners need different
-  targets for a shared directive, staging reports both paths before upload.
+  bundles. The full model closure ships. When two corners find different files
+  at a shared directive, they share one staged copy if the choice cannot change
+  either circuit. Otherwise staging reports both paths before upload.

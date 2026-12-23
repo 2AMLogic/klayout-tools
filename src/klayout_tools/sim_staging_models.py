@@ -3,7 +3,9 @@
 For each corner, ngspice reads all inline includes in a library before
 expanding the nested library cards in the selected section. Each file read
 adds its directory to that corner's search path. The staged references must
-reproduce the dependencies used by each selected circuit.
+reproduce the dependencies used by each selected circuit. Corners that read
+different files at one directive share a staged copy only when it gives each
+of them its own circuit.
 """
 
 from __future__ import annotations
@@ -94,6 +96,18 @@ def stage_model_closure(
     )
 
 
+@dataclass(frozen=True)
+class _Use:
+    """A file one corner read at a directive, and the ``section`` it was still
+    looking for there (``None`` once found). ``inside`` marks a directive whose
+    text belongs to the selected section; any other include matters only if its
+    file defines ``section``."""
+
+    name: str
+    section: str | None
+    inside: bool
+
+
 @dataclass
 class _Card:
     """An original directive, its staged spelling and the scope that uses it."""
@@ -104,12 +118,14 @@ class _Card:
     suffix: str
     section: str | None = None  # file-bearing .lib card, otherwise .include
     staged: str | None = None
-    selected: bool = False
+    uses: dict[_Use, str] = field(default_factory=dict)  # each with its selection
 
 
 @dataclass
 class _ModelFile(_FileRead):
     cards: dict[int, _Card] = field(default_factory=dict)
+    sections: dict[str | None, int] = field(default_factory=dict)  # first lines
+    left_open: bool = False  # its last section continues in the including file
 
 
 def _scan_model(
@@ -134,6 +150,7 @@ def _scan_model(
             )
             if len(tokens) == 1:
                 scope = tokens[0].lower()
+                frame.sections.setdefault(scope, index)
                 continue
             frame.cards[index] = _Card(
                 scope,
@@ -153,6 +170,7 @@ def _scan_model(
                 match.group("lead"),
                 match.group("tail") + comment + line[len(body) :],
             )
+    frame.left_open = scope is not None
     return frame
 
 
@@ -278,6 +296,10 @@ class _ModelClosure:
             for directory in self.stager.search.dirs:
                 if directory not in self.dirs:
                     self.dirs.append(directory)
+        for frame in self.frames:
+            for index, card in frame.cards.items():
+                if card.uses:
+                    self._bind(frame, index, self._shared_copy(frame, index))
         self._rest(libraries)
 
     def _begin(self, done: set[tuple[str, str | None]]) -> None:
@@ -313,8 +335,9 @@ class _ModelClosure:
                 stack.pop()
                 continue
             line, index = cards.pop(0)
-            library = self._dependency(line, index, selected=True)
-            self._push(stack, library, line.cards[index].section)
+            wanted = line.cards[index].section
+            library = self._dependency(line, index, wanted, inside=True)
+            self._push(stack, library, wanted)
 
     def _push(
         self,
@@ -334,6 +357,7 @@ class _ModelClosure:
         file inherits its caller's scope. Only library cards in the selected
         scope expand after the inline reads finish."""
         cards: list[tuple[_ModelFile, int]] = []
+        left_open = defined = False
         active = {frame.item.staged_name}
         stack: list[tuple[_ModelFile, Iterator[tuple[int, _Card]], str | None]] = [
             (frame, iter(frame.cards.items()), None)
@@ -344,6 +368,8 @@ class _ModelClosure:
             if found is None:
                 stack.pop()
                 active.remove(current.item.staged_name)
+                left_open = left_open or current.left_open
+                defined = defined or section in current.sections
                 continue
             index, card = found
             scope = parent_scope or card.scope
@@ -351,18 +377,22 @@ class _ModelClosure:
                 if scope == section:
                     cards.append((current, index))
                 continue
-            # A top-level include can supply the section definition itself.
-            child = self._dependency(current, index, selected=scope in (None, section))
+            # After a file that leaves its section open, any include may be in it.
+            inside = scope == section or left_open
+            # The engine takes the first definition of a section it finds.
+            defined = defined or current.sections.get(section, index) < index
+            wanted = None if defined else section
+            child = self._dependency(current, index, wanted, inside=inside)
             if child.item.staged_name not in active:
                 active.add(child.item.staged_name)
                 stack.append((child, iter(child.cards.items()), scope))
         return cards
 
     def _dependency(
-        self, carrier: _ModelFile, index: int, *, selected: bool
+        self, carrier: _ModelFile, index: int, section: str | None, *, inside: bool
     ) -> _ModelFile:
-        """Walk the file this corner actually reads. An inactive include supplies
-        a fallback spelling until a selected circuit needs this directive."""
+        """Walk the file this corner actually reads. A corner's use is recorded,
+        and :meth:`read` picks the staged copy once every corner is known."""
         card = carrier.cards[index]
         if not self.checking and card.staged is not None:
             return self.by_name[card.staged]
@@ -380,24 +410,75 @@ class _ModelClosure:
             where=f"{directive} in '{item.local_path}' line {index + 1}",
         )
         self.stager.search.visit(path)
-        if selected and card.selected and card.staged != name:
-            assert card.staged is not None
-            earlier = self.by_name[card.staged].item.local_path
-            raise ModelStagingError(
-                f"{item.field}: {directive} {card.target!r} in "
-                f"'{item.local_path}' line {index + 1} resolves to '{path}' "
-                f"when {self.selecting}, but an earlier selection staged it as "
-                f"'{earlier}' -- one staged copy of the file cannot read "
-                "both. Name the dependency so it resolves the same way from every "
-                "selected section (an absolute path, or a file that exists in only "
-                "one searched directory), or stage the sections in separate requests"
-            )
-        if card.staged is None or selected:
-            card.staged = name
-            card.selected = selected
-            carrier.lines[index] = f'{card.prefix}"{name}"{card.suffix}'
-            carrier.changed = True
+        if self.checking:
+            card.uses.setdefault(_Use(name, section, inside), self.selecting)
+        else:
+            self._bind(carrier, index, name)
         return self._file(name)
+
+    @staticmethod
+    def _bind(carrier: _ModelFile, index: int, name: str) -> None:
+        card = carrier.cards[index]
+        card.staged = name
+        carrier.lines[index] = f'{card.prefix}"{name}"{card.suffix}'
+        carrier.changed = True
+
+    def _shared_copy(self, carrier: _ModelFile, index: int) -> str:
+        """The first file read at this directive that gives every corner its
+        own circuit, or a refusal naming the first corner none can serve."""
+        card = carrier.cards[index]
+        uses = list(card.uses)
+        chosen = uses[0].name
+        for count, use in enumerate(uses, start=1):
+            if self._serves(chosen, use):
+                continue
+            names = dict.fromkeys(earlier.name for earlier in uses[:count])
+            for name in names:
+                if all(self._serves(name, earlier) for earlier in uses[:count]):
+                    chosen = name
+                    break
+            else:
+                item = carrier.item
+                directive = "`.lib`" if card.section is not None else "`.include`"
+                raise ModelStagingError(
+                    f"{item.field}: {directive} {card.target!r} in "
+                    f"'{item.local_path}' line {index + 1} resolves to "
+                    f"'{self.by_name[use.name].item.local_path}' "
+                    f"when {card.uses[use]}, but an earlier selection staged it as "
+                    f"'{self.by_name[chosen].item.local_path}' -- one staged copy of "
+                    "the file cannot read both. Name the dependency so it resolves "
+                    "the same way from every selected section (an absolute path, or a "
+                    "file that exists in only one searched directory), or stage the "
+                    "sections in separate requests"
+                )
+        return chosen
+
+    def _serves(self, name: str, use: _Use) -> bool:
+        """Whether a corner that read ``use.name`` measures the same circuit
+        when the staged directive reads ``name`` instead."""
+        if name == use.name:
+            return True
+        copy, read = self.by_name[name], self.by_name[use.name]
+        if not copy.cards and not read.cards and copy.raw_bytes == read.raw_bytes:
+            return True
+        # The corner's own file and its replacement must both leave the section
+        # undefined: a definition in either would decide what the engine reads.
+        return not use.inside and not self._defines([name, use.name], use.section)
+
+    def _defines(self, names: list[str], section: str | None) -> bool:
+        """Whether any of ``names``, or a file one includes, defines ``section``."""
+        pending = list(names)
+        seen = set(pending)
+        while pending:
+            frame = self.by_name[pending.pop()]
+            if section in frame.sections:
+                return True
+            for card in frame.cards.values():
+                for use in card.uses if card.section is None else ():
+                    if use.name not in seen:
+                        seen.add(use.name)
+                        pending.append(use.name)
+        return False
 
     def _rest(self, libraries: dict[str, str]) -> None:
         """Read what no corner selects, so the whole closure still ships.
