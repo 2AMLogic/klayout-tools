@@ -1872,6 +1872,15 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
     "sky130_fd_sc_hd__a211o_1": 1,
     "sky130_fd_sc_hd__dfrtp_1": 50
   },
+  "modules": [
+    {
+      "module": "gcd",
+      "instances": 1,
+      "area_um2": 3238.1056,
+      "sequential_area_um2": 1251.2,
+      "instance_count": 347
+    }
+  ],
   "macros": [
     {
       "cell": "sram_8x8",
@@ -1969,9 +1978,10 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `run_id` | string | Identifier of this invocation's retained directory, relative to `<request_dir>/.klt/synthesize/`. Additive; includes failed-run collision protection when supplied in a request. |
 | `status` | string | `"ok"` on completed mapping, including structural findings (exit 3). A generic ABC timeout with a checkpoint produces `"inconclusive"` (exit 4). |
 | `instance_count` | integer | Total standard-cell instances after liberty mapping, rolled up over the **whole design hierarchy** — `stat -json`'s per-module `num_cells` aggregated recursively across every sub-module Yosys left un-flattened, each level scaled by its instance count (issue #821; the top module's own `num_cells` alone is `0` for a design whose top is a pure wrapper). Matches `stat -json`'s own `design.num_cells` rollup. **Deliberately not named `cell_count`**: `klt layout-metrics`'s existing `cell_count` field counts *distinct cell definitions* in a GDS hierarchy, a different concept. **A property of the design *and* of the order of its `reg` declarations** (issue #10226): reordering only those lines moves this figure by several percent in either direction, so a difference of that size between two single runs is not, by itself, a result — `--order-sensitivity` reports the band, see "Declaration-order sensitivity" below. |
-| `area_um2` | number | `stat -json`'s `area`, in µm² (the liberty's own unit). `0.0` for a design whose only cells are internal, non-liberty primitives (e.g. an inferred latch — Yosys's own `stat -liberty ... -json` omits the `area` key entirely in that case; verified live, issue #1588). Depends on declaration order as `instance_count` does, and not monotonically with it: the smallest count is not the smallest area (issue #10226). |
+| `area_um2` | number | `stat -json`'s `area` for the whole design hierarchy, in µm² (the liberty's own unit). Yosys 0.67+ writes that figure in the top module's own block; Yosys 0.33 writes each module's own cells there, and the per-module figures are summed down the hierarchy instead (issue #10755, see "`modules`" below). `0.0` for a design whose only cells are internal, non-liberty primitives (e.g. an inferred latch — Yosys's own `stat -liberty ... -json` omits the `area` key entirely in that case; verified live, issue #1588). Depends on declaration order as `instance_count` does, and not monotonically with it: the smallest count is not the smallest area (issue #10226). |
 | `sequential_area_um2` | number \| null | `stat -json`'s `sequential_area` — a floorplan hint for a future P&R step. `null` when the resolved Yosys build's `stat -json` output omits the field (distro-packaged Yosys < ~0.67, e.g. Ubuntu 24.04's 0.33 — see #560); present as a number on Yosys 0.67+. |
 | `instance_counts_by_type` | object\<string, int\> | `stat -json`'s `num_cells_by_type`, rolled up over the whole hierarchy the same way `instance_count` is, keys sorted for determinism — the synthesis analogue of `klt drc`'s `rule_counts` / `klt extract`'s `device_counts`. Keys are always real leaf standard-cell types; a sub-module *name* (which `stat -json` reports as a pseudo cell type in the parent module's own block) is never reported as one, it is expanded into the cells it instantiates (issue #821). Includes every declared macro's own cell type — see `macro_instance_counts_by_type`/`macro_instance_count` below for the split-out view. |
+| `modules` | array\<object\> | **Present on every completed mapping** (issue #10755) — one row per module definition under `hdl_toplevel`, sorted by `module`: `{module, instances, area_um2, sequential_area_um2, instance_count}`. Every figure is for **one instance of the module, its submodules included**, so the top module's row carries this run's own `instance_count`, `area_um2` and `sequential_area_um2`, and summing rows does not give the design's total. `module` is spelled as `memory_mapping.modules[].module` spells it, so the two lists join by name. A blackbox (declared macro, `(* blackbox *)` module, liberty cell) and a definition nothing under the top instantiates have no row. `sequential_area_um2` is `null` on every row when the Yosys build writes that field nowhere, as the top-level field is; either figure is `null` for a module with submodules when the stats document does not establish which cells the per-module figure covers. See "`modules`: per-module area and cell counts" below. Additive field, no `schema_version` bump. |
 | `macros` | array\<object\> | **Always present** (issue #2635) — echo of `request.macros`, each entry's `lef`/`lib`/`gds`/`verilog_blackbox` paths in the `{path, scope}` shape (same convention as `netlist_path`), plus `blackbox_source` (`"liberty"` \| `"verilog_blackbox"` \| `"lef"` — which of the three ways this run made the macro visible to Yosys, see "Hard macros" below) and `blackbox_path` (the file actually `read_liberty -lib`/`read_verilog -lib`'d, including a `"lef"`-sourced run's generated stub). `[]` when the request declared none. |
 | `macro_instance_counts_by_type` / `macro_instance_count` | object\<string, int\> / integer | **Always present** (issue #2635). The subset of `instance_counts_by_type` whose cell type is one of `request.macros[].cell` — macro instances reported *separately* from standard cells, so a caller can compare a standard-cell count/budget without first subtracting out the macros by hand. `{}`/`0` when the request declared no macros. |
 | `cells_without_area` | array\<string\> \| null | **Always present** (issue #2635). Every instantiated cell type (standard cell or macro) for which the resolved standard-cell liberty reports no `area` — i.e. every type whose instances contribute a silent `0` to `area_um2`. A blackboxed hard macro is always in this list (its real area lives in its own macro liberty/LEF, never in the standard-cell liberty); see `macros_response`'s `cells_without_area` note in `warnings` below. `[]` when every instantiated type does have an area (or the design instantiates nothing); `null` when this cannot be established from the resolved liberty at all. |
@@ -2396,6 +2406,99 @@ accounting belong to #2635.
   fixtures in `tests/test_synthesize_memory.py`. A Yosys build that lowered
   memories before `fine` would report them as `optimized_away`. Re-run those
   fixtures when changing the pinned Yosys.
+
+## `modules`: per-module area and cell counts
+
+[Issue #10755](https://github.com/2AMLogic/klayout-tools/issues/10755). `area_um2`
+and `instance_count` describe the whole design. `modules` says what each
+module contributes: the cost of the module whose memory `memory_mapping`
+reports as `lowered_to_logic`, for example, without reading
+`<top>_stats.json` from the run directory, which is Yosys's own format and
+not part of this contract. The rows come from the same final `stat` as those
+totals — no extra Yosys invocation — so the script, the netlist and every
+other figure are what they were before the field existed.
+
+| `modules[]` field | Type | Description |
+| --- | --- | --- |
+| `module` | string | The module definition's name with its leading `\` dropped, spelled as `memory_mapping.modules[].module` spells it. A parameterised instance is a definition of its own: `leaf #(.W(6))` is `$paramod\leaf\W=s32'00000000000000000000000000000110`. |
+| `instances` | integer | How many times the definition is instantiated under `hdl_toplevel`, through every level. The top module is `1`. |
+| `area_um2` | number \| null | The liberty area of **one instance of the module, its submodules included**. |
+| `sequential_area_um2` | number \| null | The sequential part of that area, with the meaning the top-level field has. |
+| `instance_count` | integer | The cells of one instance of the module, submodules included, counted as the top-level `instance_count` counts them: leaf standard cells only, so a submodule instance is not one cell and a blackbox instance is. |
+
+`top` instantiates `mid` once and `leaf #(.W(6))` once, and owns one
+flip-flop and five XOR gates; `mid` instantiates `leaf` twice; `leaf` holds a
+flip-flop and an XOR gate per bit. On Yosys 0.67+post against gf180mcu
+`gf180mcu_fd_sc_mcu9t5v0`:
+
+```json
+"modules": [
+  {"module": "$paramod\\leaf\\W=s32'00000000000000000000000000000110", "instances": 1, "area_um2": 762.048, "sequential_area_um2": 474.1632, "instance_count": 12},
+  {"module": "leaf", "instances": 2, "area_um2": 508.032, "sequential_area_um2": 316.1088, "instance_count": 8},
+  {"module": "mid", "instances": 1, "area_um2": 1016.064, "sequential_area_um2": 632.2176, "instance_count": 16},
+  {"module": "top", "instances": 1, "area_um2": 2097.0432, "sequential_area_um2": 1185.408, "instance_count": 34}
+]
+```
+
+**Every figure is per instance and includes submodules.** `top`'s row is this
+run's own `instance_count`, `area_um2` and `sequential_area_um2`. The rows do
+not sum to those totals: `leaf` has one row although the design holds three
+instances of it, and each of their cells is in `mid`'s row and in `top`'s
+too. To attribute area to exactly one module, take its row and subtract each
+direct submodule's row multiplied by how many times the module instantiates
+it. `memory_mapping`'s counts are per definition in the same way, and its
+rows join these on `module`.
+
+**What has a row.** Every module definition under `hdl_toplevel` has one. A
+blackbox has none: a declared macro, a `(* blackbox *)` module or a liberty
+cell gets no block from `stat` (checked on both builds below), and its
+instance is a cell with no area of the module that instantiates it
+(`blackbox_modules` names the ones that survived). A definition nothing under
+the top instantiates has none either; Yosys removes it before `stat`. `[]`
+when `stat` names no module block for the top module.
+
+**Which cells a module's figure covers is read off the run, not off the
+Yosys version.** `stat`'s per-module `area` does not mean the same thing on
+every supported Yosys build. Both readings were captured live (2026-12-23)
+on the example above:
+
+| | Yosys 0.67+post (`b8e7da6f4`) | Yosys 0.33 (`2584903a0`, Ubuntu 24.04) |
+| --- | --- | --- |
+| `top`'s own block | `area: 2097.0432`, the whole design | `area: 248.3712`, its own cells only |
+| `mid`'s own block (`mid` owns no cell) | `area: 1016.064`, two `leaf` | no `area` key |
+| `sequential_area` | written per module, submodules included | written nowhere |
+| `design` block | `area: 2097.0432` | `area: 1828.9152` |
+
+`design` is the hierarchy-wide rollup, scaled by instance count, on both.
+`modules` uses it to read the scope off the document. A top block whose
+figure equals `design`'s already covers submodules, and each row passes
+Yosys's figure through. Any other top block covers its own cells, and each
+row is that module's own figure plus its submodules' rows, each scaled by its
+count: on Yosys 0.33 above, `mid` is `2 × 451.584` and `top` is
+`248.3712 + 903.168 + 677.376`, which is `design.area`. If that sum does not
+reproduce `design`, or if there is no `design` block and no module of the
+design shows which reading holds, a module with submodules has two candidate
+scopes and both its figures are `null`; a module without submodules has one
+scope and keeps its figure. No Yosys build checked produces that case.
+
+The same rollup corrects the top-level `area_um2`. Before this field, a
+Yosys 0.33 run whose top module owned cells reported their area alone as the
+design's — `248.3712` above, for a `1828.9152` design — while
+`instance_count` was already the hierarchy-wide count. A top that owns no
+cell was already covered by the `design` fallback. A report written by an
+earlier release on such a build carries the own-cell figure.
+
+**`0.0` and `null`.** `0.0` is a reported zero. Yosys omits `area` from a
+block with no liberty-recognised cell, an inferred latch for example, and
+that is zero, as it is for the top-level `area_um2`. `sequential_area_um2` is
+`null` on every row when the build writes that field nowhere, as the
+top-level field is; where the build writes it, a module without a flip-flop
+has `0.0`.
+
+The rows describe a completed mapping. The exit-4 `inconclusive` response,
+which has no mapped figures, does not carry the field. `--rerun` against a
+report committed before this field lists `modules` as drift, as it does any
+field a report grows.
 
 ## `warnings`: engine diagnostics and missing library capabilities
 
