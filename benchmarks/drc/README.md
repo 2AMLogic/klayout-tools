@@ -45,6 +45,18 @@ Reference fixture (defaults plus `--array-rows 20 --array-cols 20`):
 
 The stream is not committed; regenerate it with the command above.
 
+All three verbs need `klayout.db`. Started by a Python without it (a batch
+image's system `python3`), the script runs itself once more under the
+interpreter on the `#!` line of the `klt` on `PATH`, with the checkout's `src`
+first on `PYTHONPATH`. The line must give the interpreter by absolute path or
+as `#!/usr/bin/env python3` (also `env -S python3 ...`), which is looked up on
+`PATH`. Only an executable named `python`, `python3` or `python3.N` (ABI
+letters such as `t` may follow the version) that imports `klayout.db` in a
+probe is started (`klt_interpreter.py`). A `klt` that is compiled, a shell
+wrapper or unreadable, an `env` line with options or `NAME=value` words, or a
+Python that is missing or lacks `klayout`, ends the run with a one-line
+message and exit 1: start the script with a Python that has `klayout`.
+
 ### Fixture derived from `die_top`
 
 ```
