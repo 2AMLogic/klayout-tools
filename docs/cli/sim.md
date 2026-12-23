@@ -5767,10 +5767,14 @@ each unit's files under `units/<id>/`, including the units the install had
 not reached. The error message names the blocked path and then that
 directory (`...; the batch job had already run, and its collected outputs
 were kept in '<path>'`). A unit id cannot start with `.`, so the directory is
-never a unit's path. If `--outdir` cannot take the tree either, it is left in
-a new `klt-collected-*` directory under the system temporary directory, and
-the message names that location instead. klt does not remove a kept tree or
-read it on a later run: copy what you need from it, then delete it.
+never a unit's path. If `--outdir` cannot take the tree either, it is left
+where it was collected, in `klt-sim-commands-*/.klt-collected-<job-id>/` under
+the system temporary directory, and the message names that location instead.
+klt then does not remove that temporary directory, which also holds the
+archive of the request's inputs (`tree.tar.gz`). Leaving the tree where it is
+needs no new directory, so a full disk under both `--outdir` and the
+temporary directory does not lose it. klt does not remove a kept tree or read
+it on a later run: copy what you need from it, then delete it.
 
 A copy that fails during the install (a full disk, for example) is reported
 the same way: exit `1` and the error envelope, with the collected tree kept.
@@ -5789,6 +5793,16 @@ from `--outdir` and keeps the complete tree in the temporary directory. If
 the partial copy cannot be removed, the message names it after the kept
 location: `(an incomplete copy was left in '<path>')`. An entry that already
 has the kept tree's name in `--outdir` is never changed or removed.
+
+None of this covers a run that is stopped after the job's outputs are
+collected and before the install has finished. A run that is killed
+(`SIGKILL` or `SIGTERM`) reports nothing and removes nothing: a unit
+directory in `--outdir` can be cut short, and the complete collected tree is
+still in the system temporary directory, at
+`klt-sim-commands-*/.klt-collected-<job-id>/`. An interrupt (Ctrl-C) removes
+that temporary directory as the run unwinds, and the collected outputs with
+it; if it arrives while the tree is being moved, an empty
+`.klt-collected-<job-id>/` can be left in `--outdir`.
 
 The report has `mode: "commands"`, `status`, `unit_count`, `passed`,
 `errored`, `timed_out`, `outdir`, and per unit: `id`, `status`

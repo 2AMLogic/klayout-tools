@@ -1613,6 +1613,7 @@
         "klayout_tools.sim_request_overrides",
         "klayout_tools.sim_resume_engine",
         "klayout_tools.sim_save_diagnostic",
+        "klayout_tools.sim_scratch",
         "klayout_tools.sim_search",
         "klayout_tools.sim_search_analysis",
         "klayout_tools.sim_search_param",

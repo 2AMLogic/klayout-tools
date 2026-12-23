@@ -36,6 +36,12 @@ class ShardDispatchClosed(SimError):
     """The set closed this member before its fleet command could start."""
 
 
+class OutputsLeftInPlace(SimError):
+    """A refusal that could move a batch job's collected outputs nowhere, so
+    they are still in the scratch directory they were collected into:
+    :func:`klayout_tools.sim_scratch.scratch_directory` does not remove it."""
+
+
 def request_options(request: dict) -> dict:
     """The request's top-level ``options`` object, ``{}`` when omitted or null.
 
@@ -175,40 +181,41 @@ def _place_at(tree: str, claimed: str) -> None:
     """Put the directory ``tree`` at the empty directory ``claimed``:
     renamed over it, or -- on another filesystem -- copied into it. ``tree``
     is never removed here, so a copy that fails has lost nothing; one that
-    succeeds leaves ``tree`` to the temporary directory that holds it."""
+    succeeds leaves ``tree`` to the scratch directory that holds it."""
     try:
         os.rename(tree, claimed)
     except OSError:
         shutil.copytree(tree, claimed, symlinks=True, dirs_exist_ok=True)
 
 
-def _keep_beside(tree: str, path: str) -> str:
-    """Take the directory ``tree`` out of the temporary directory holding it
-    and return how an error message names where it now is: beside ``path``
-    under its own name, or -- where that fails -- inside a new temporary
-    directory that nothing removes.
+def _keep_beside(tree: str, path: str) -> tuple[str, bool]:
+    """Take the directory ``tree`` out of the scratch directory holding it,
+    to beside ``path`` under its own name. Return how an error message names
+    where the tree now is, and whether that is still the scratch directory.
 
     The name beside ``path`` is claimed by creating it. An entry already
     there is therefore never touched, and what this call removes is only
     what it made: a copy onto another filesystem that stopped part-way (a
     full disk), which would otherwise fill that disk and pass for the whole
-    tree. Where even that cannot be removed, the returned text names it."""
+    tree. Where even that cannot be removed, the returned text names it.
+
+    A tree that cannot be put beside ``path`` is left exactly where it is,
+    which asks nothing of the filesystem. Moving it to a temporary directory
+    of its own would need that directory created, and the full disk that
+    refused the name beside ``path`` refuses a new one there too: the only
+    complete copy would then go with the scratch directory."""
     beside = os.path.join(os.path.dirname(path), os.path.basename(tree))
-    left = ""
     try:
         os.mkdir(beside)
     except OSError:
-        pass
-    else:
-        try:
-            _place_at(tree, beside)
-            return repr(beside)
-        except OSError:
-            shutil.rmtree(beside, ignore_errors=True)
-            if os.path.lexists(beside):
-                left = f" (an incomplete copy was left in {beside!r})"
-    kept = shutil.move(tree, tempfile.mkdtemp(prefix="klt-collected-"))
-    return repr(kept) + left
+        return repr(tree), True
+    try:
+        _place_at(tree, beside)
+    except OSError:
+        shutil.rmtree(beside, ignore_errors=True)
+        left = f" (an incomplete copy was left in {beside!r})"
+        return repr(tree) + (left if os.path.lexists(beside) else ""), True
+    return repr(beside), False
 
 
 def ensure_fresh_dir(
@@ -227,10 +234,13 @@ def ensure_fresh_dir(
     ``path`` is where part of it is installed (issue #10402), and ``source``
     is that part: a directory whose contents are copied into the fresh
     ``path``, or a path where nothing was collected and nothing is copied.
-    The job has run by then, and the caller's temporary directory would take
+    The job has run by then, and the caller's scratch directory would take
     the tree with it as a refusal, or a copy that failed, unwinds. It is kept
-    instead -- beside ``path`` under its own name, or in a temporary
-    directory of its own where that fails -- and the error says where.
+    instead, and the error says where: beside ``path`` under its own name,
+    or -- where that fails -- still in the scratch directory, with the error
+    an :class:`OutputsLeftInPlace` so that the directory is not removed. The
+    caller therefore holds ``keep`` in a
+    :func:`klayout_tools.sim_scratch.scratch_directory`.
     """
     try:
         shutil.rmtree(path, ignore_errors=True)
@@ -243,8 +253,8 @@ def ensure_fresh_dir(
     except SimError as exc:
         if keep is None:
             raise
-        where = _keep_beside(keep, path)
-        raise SimError(
+        where, in_place = _keep_beside(keep, path)
+        raise (OutputsLeftInPlace if in_place else SimError)(
             f"{exc}; the batch job had already run, and its collected outputs "
             f"were kept in {where}",
             code=exc.code,
