@@ -16,7 +16,10 @@
   nothing says so and exits `0`. `--format json` emits one record per
   `(path, inventory)` pair, and `not_tracked[]` lists the unbound paths git
   does not track. Inventories are found under any file name, and from the
-  index when absent from the working tree. An inventory the query cannot read is named in
+  index when absent from the working tree, including ones marked
+  `--skip-worktree`, `--assume-unchanged` or unmerged. A member an inventory
+  lists in another case or Unicode form (as a macOS disk accepts) is reported
+  with `spelled_as`. An inventory the query cannot read is named in
   `unreadable[]` instead of being skipped, so a merge-conflicted or
   truncated inventory never reads as *bound by nothing*, even one cut short
   before it names its `kind`. Item-9 `pins`

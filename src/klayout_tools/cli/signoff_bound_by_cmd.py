@@ -178,6 +178,11 @@ def _record_lines(records: list[dict[str, Any]]) -> list[str]:
 
 
 def _mode_label(record: dict[str, Any]) -> str:
-    """The mode as a line prints it: a ``yaml`` entry's ``select`` follows it."""
+    """The mode as a line prints it: a ``yaml`` entry's ``select`` follows it,
+    then how the inventory spells the path if it does so differently."""
     select = record.get("select")
-    return f"{record['mode']} {_shown(select)}" if select else record["mode"]
+    label = f"{record['mode']} {_shown(select)}" if select else record["mode"]
+    spelled = record.get("spelled_as")
+    if spelled:
+        label += f" (listed as {', '.join(map(_shown, spelled))})"
+    return label

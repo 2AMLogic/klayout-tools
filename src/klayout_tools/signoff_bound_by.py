@@ -34,6 +34,10 @@ already made unattestable.
 - A ``{"glob": ...}`` entry matches the queried path with the ``fnmatch`` rule
   attestation expands it by, applied to the path instead of to ``git
   ls-files`` -- so a member that is deleted, or not yet tracked, is found.
+- A case- or Unicode-form-insensitive disk (the macOS default) attests a file
+  under another spelling of its name. A listed path that is no tracked file
+  binds a queried path it differs from only so; the record says how it is
+  listed (``spelled_as``).
 - An inventory this build cannot read *as an inventory* is reported in
   ``unreadable[]`` rather than skipped, because it may bind the queried path:
   one whose text names the inventory ``kind`` but cannot be parsed (a merge
@@ -54,8 +58,9 @@ from __future__ import annotations
 import fnmatch
 import os
 import reprlib
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ._jsonnum import is_int
@@ -99,6 +104,8 @@ class _Entry:
     mode: str = CONTENT
     select: str | None = None
     glob: bool = False
+    #: The inventory's spelling, on a match that is not letter for letter.
+    spelled: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -300,13 +307,22 @@ def queried_path(raw: Any) -> str:
     return normalized
 
 
+def _fold(path: str) -> str:
+    """``path`` as a case- and Unicode-form-insensitive disk compares it."""
+    folded = unicodedata.normalize("NFD", path).casefold()
+    return unicodedata.normalize("NFD", folded)
+
+
 def _hits(
-    entries: Sequence[_Entry], queries: Sequence[str]
+    entries: Sequence[_Entry], queries: Sequence[str], files: Collection[str]
 ) -> list[tuple[str, _Entry]]:
     """``(queried path, entry)`` for every entry that binds a queried path: a
     literal by its normalised name, a glob by the rule attestation expands
-    it with."""
-    wanted = set(queries)
+    it with. A literal that is not one of the tracked ``files`` also binds a
+    path it differs from only in case or Unicode form."""
+    wanted: dict[str, list[str]] = {}
+    for path in queries:
+        wanted.setdefault(_fold(path), []).append(path)
     hits: list[tuple[str, _Entry]] = []
     for entry in entries:
         if entry.glob:
@@ -315,8 +331,12 @@ def _hits(
                 for path in queries
                 if fnmatch.fnmatchcase(path, entry.path)
             ]
-        elif entry.path in wanted:
-            hits.append((entry.path, entry))
+            continue
+        for path in wanted.get(_fold(entry.path), ()):
+            if path == entry.path:
+                hits.append((path, entry))
+            elif entry.path not in files:
+                hits.append((path, replace(entry, spelled=entry.path)))
     return hits
 
 
@@ -330,7 +350,8 @@ def _record(
     may be another bench's ``depends_on`` -- so ``lists`` is sorted and
     complete. ``mode`` is the one every hit agrees on, else ``content``, the
     mode that treats an edit as drift; ``select`` rides along only for a
-    ``yaml`` entry whose hits name one subtree."""
+    ``yaml`` entry whose hits name one subtree, and ``spelled_as`` only when
+    no entry names the path letter for letter."""
     modes = {hit.mode for hit in hits}
     mode = modes.pop() if len(modes) == 1 else CONTENT
     record: dict[str, Any] = {
@@ -343,6 +364,8 @@ def _record(
     selects = {hit.select for hit in hits if hit.mode == YAML}
     if mode == YAML and len(selects) == 1 and None not in selects:
         record["select"] = selects.pop()
+    if all(hit.spelled for hit in hits):
+        record["spelled_as"] = sorted({str(hit.spelled) for hit in hits})
     return record
 
 
@@ -362,7 +385,7 @@ def _bind(
         if found is None:
             continue
         item, entries = found
-        for path, entry in _hits(entries, queries):
+        for path, entry in _hits(entries, queries, checkout.files):
             hits = records.setdefault((path, name), (item, []))
             hits[1].append(entry)
     return records, unreadable
@@ -382,7 +405,8 @@ def bound_by(
     ``paths`` is the queried paths normalised and in the order given;
     ``bound_by`` holds one record per ``(path, inventory)`` pair -- the
     inventory path, ``t1_item``, the sorted ``lists`` naming the file and the
-    entry's ``mode`` (plus ``select`` for a ``yaml`` entry with one) -- in
+    entry's ``mode`` (plus ``select`` for a ``yaml`` entry with one, and
+    ``spelled_as`` for a match only up to case or Unicode form) -- in
     ``paths`` order, then by inventory path; ``unbound`` names the queried
     paths no inventory binds, and ``not_tracked`` those of them that are not
     git-tracked files; ``unreadable`` names, with a reason, each tracked

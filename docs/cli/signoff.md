@@ -3127,11 +3127,22 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
   `git diff --name-only --no-renames -z` supplies.
 - **Which files are searched.** Every tracked `*.json`, and any other tracked
   file whose text names the inventory `kind` — spelled out or with JSON
-  `\u` escapes — since `--attest` takes an inventory under any name. A tracked file absent from the working tree
+  `\u` escapes — in the working tree, the index or `HEAD`, since `--attest`
+  takes an inventory under any name. `--skip-worktree`,
+  `--assume-unchanged` and unmerged files are looked at too, although a plain
+  `git grep` passes over them. A tracked file absent from the working tree
   (deleted but not staged, or outside a sparse checkout) is read from the
-  index. Untracked inventories are not searched. Neither are the inventories
-  of a parent repository when the command runs inside a submodule, nor those
-  inside a submodule when it runs in the parent.
+  index; an unmerged inventory that is absent has no one copy to read, so it
+  is named in `unreadable[]`. Untracked inventories are not searched. Neither
+  are the inventories of a parent repository when the command runs inside a
+  submodule, nor those inside a submodule when it runs in the parent.
+- **Another spelling in an inventory.** A case- or Unicode-form-insensitive
+  disk (the macOS default) lets `--attest` take `Board.TXT`, or the
+  decomposed form of `café.txt`, for a file git tracks as `board.txt`. When a
+  listed path is not itself a tracked file, it binds a queried path that
+  differs from it only so, and the record carries the inventory's spelling in
+  `spelled_as` (in text, `(listed as Board.TXT)`). On a case-sensitive disk
+  such an entry names a missing member.
 - **Read, not validated.** The query does not run the attestation validator,
   which refuses exactly the inventories whose bindings matter most here: one
   with a missing member, a duplicate path or a glob that expands to nothing
@@ -3144,9 +3155,9 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
   not named `*.json` is reported this way only if it starts like a JSON
   object or a merge conflict, so that docs and sources quoting the kind are
   not.) A damaged file that no longer names the kind — emptied, or truncated
-  before it — is reported too when its staged or committed copy was an
-  inventory. A tracked symlink, which `--attest` refuses, is passed over; the real
-  file behind it is scanned under its own path.
+  before it — is reported too when its staged, committed or unmerged copy was
+  an inventory. A tracked symlink, which `--attest` refuses, is passed over;
+  the real file behind it is scanned under its own path.
 - **Read-only.** No envelope is minted or changed and no command is run, so
   the owner-only re-attest rule above is untouched.
 
@@ -3185,7 +3196,7 @@ gate on the payload:
 | `schema_version` | `1` — this mode's own, as every `klt signoff` mode versions its own shape. |
 | `mode` | `"bound-by"`. |
 | `paths` | The queried paths, normalised, in the order given. |
-| `bound_by` | One record per `(path, inventory)` pair, in `paths` order then by inventory path: `path`, `inventory` (repo-relative), `t1_item`, `lists` (sorted), `mode` (`content`/`presence`/`yaml`), and `select` — only for a `yaml` entry that declares one. |
+| `bound_by` | One record per `(path, inventory)` pair, in `paths` order then by inventory path: `path`, `inventory` (repo-relative), `t1_item`, `lists` (sorted), `mode` (`content`/`presence`/`yaml`), `select` — only for a `yaml` entry that declares one — and `spelled_as` (the inventory's spellings) — only when no entry names the path letter for letter. |
 | `unbound` | The queried paths no readable git-tracked inventory binds. |
 | `not_tracked` | The paths in `unbound` that are not git-tracked files. |
 | `unreadable` | One `{inventory, reason}` per tracked inventory that could not be read; each may bind any queried path. |
