@@ -438,3 +438,23 @@ def test_retry_reports_capacity_wait_for_the_recorded_job(
     )
     assert any(f"shard 1 ({job}): launch refused" in line for line in lines)
     assert json.loads(path.read_bytes())["shards"][1]["state"] == "submitted"
+
+
+@pytest.mark.parametrize(
+    ("detached", "message"),
+    [
+        ({"submit_only": True}, "--submit-only cannot be combined with --resume"),
+        (
+            {"attach_job_id": "klt-sim-deadbeef"},
+            "--resume/options.resume cannot be combined with --submit-only or --attach",
+        ),
+    ],
+)
+def test_resume_is_refused_on_a_detached_run_before_any_command(
+    tmp_path, monkeypatch, detached, message
+):
+    monkeypatch.setattr(sb, "submit_job", Mock(side_effect=AssertionError("upload")))
+    monkeypatch.setattr(sb, "_run_subprocess", Mock(side_effect=AssertionError("ran")))
+
+    with pytest.raises(sim.SimError, match=message):
+        _run(tmp_path, _request(tmp_path), resume=True, **detached)
