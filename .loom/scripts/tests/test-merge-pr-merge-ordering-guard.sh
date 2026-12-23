@@ -544,17 +544,15 @@ assert_contains "$src" "STACKED_CHILDREN_PIN_WRITTEN=true" \
 assert_contains "$src" '"${STACKED_CHILDREN_PIN_WRITTEN:-}" == "true"' \
   "merge-pr.sh gates the item-3 re-pin on STACKED_CHILDREN_PIN_WRITTEN"
 
-# Assert the guard is invoked BEFORE the auto-merge path (line ordering): the
-# _check_no_open_stacked_children invocation must precede `# Handle auto-merge mode`.
-guard_line="$(grep -n '^_check_no_open_stacked_children$' "$MERGE_PR_SRC" | head -1 | cut -d: -f1)"
-automerge_line="$(grep -n '^# Handle auto-merge mode' "$MERGE_PR_SRC" | head -1 | cut -d: -f1)"
-if [[ -n "$guard_line" && -n "$automerge_line" && "$guard_line" -lt "$automerge_line" ]]; then
-    ordered="yes"
-else
-    ordered="no (guard=$guard_line automerge=$automerge_line)"
-fi
-assert_eq "yes" "$ordered" \
-  "guard is invoked before both merge paths (before '# Handle auto-merge mode')"
+# The guard is invoked before both merge paths. That used to be pinned by
+# scanning THIS script's source for its call and comparing line numbers
+# against `# Handle auto-merge mode`; #8191's orchestrator slice moved the
+# invocation into `_run_pre_merge_guards` (loom-daemon merge-pr
+# pre-merge-guards), so the call is no longer a line of its own.
+retired "merge-pr.sh's source invokes _check_no_open_stacked_children on its own line, before '# Handle auto-merge mode'" \
+  "the merge-ordering guard must run before the merge is attempted, or the parent tip is pinned too late for the post-merge reconcile" \
+  "the invocation is now the first guard of the sequence in loom-daemon/src/merge_pr/pre_merge_guards.rs, reached through _run_pre_merge_guards; this function remains only as the fallback a daemon predating the verb takes, and the scan above cannot see the call inside that dispatch" \
+  "merge_pr::pre_merge_guards::tests::open_children_pin_the_parent_tip_and_name_each_child records the host calls and requires the child query, then the pin, to precede the version-policy and workflow-scope guards, and a_tip_that_cannot_be_pinned_blocks_before_the_later_guards requires a refused pin to stop the sequence. merge_pr_pre_merge_guards_differential::live_wrapper_refuses_on_block_and_exits_one drives the real wrapper under set -euo pipefail and requires a refusal to exit 1 there, so nothing after the dispatch runs; differential_corpus_matches_the_retired_shell_byte_for_byte compares every forge call, in order, with the frozen shell that this assertion used to guard."
 
 # --- Summary ---
 echo ""

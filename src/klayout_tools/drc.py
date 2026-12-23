@@ -110,6 +110,12 @@ from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
+from .drc_via_side_overlap import (
+    _run_enclosing_adjacent_check,
+    run_via_side_overlap,
+    validate_via_side_overlap,
+    via_side_overlap_fields,
+)
 from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
@@ -1063,6 +1069,7 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 **rule_threshold_fields(rule, nominal_dbu_um),
                 **edge_band_fields(rule, nominal_dbu_um),
                 **butted_fields(rule),
+                **via_side_overlap_fields(rule, nominal_dbu_um),
             }
         )
         if rule.layer_selection:
@@ -1637,9 +1644,12 @@ def _record_polygons(
     layer_label: str,
     cell: Any,
     polygons: Any,
+    merge: bool = True,
 ) -> None:
-    """Record one violation per merged polygon in ``polygons``."""
-    for polygon in polygons.each_merged():
+    """Record one violation per polygon in ``polygons``, strictly merged
+    unless ``merge`` is false (``via_side_overlap`` hands over the runset's
+    own markers)."""
+    for polygon in polygons.each_merged() if merge else polygons.each():
         bbox = polygon.bbox()
         points = [[pt.x, pt.y] for pt in polygon.each_point_hull()]
         _record_violation(state, rule, layer_label, cell, bbox, points)
@@ -1708,6 +1718,8 @@ def _edge_pairs_for_rule(
         # Vertex checks use the layout grid directly and return edge pairs
         # without an outside region (#2642).
         return _run_vertex_check(region, rule, setup.layout.dbu), None
+    if rule.via_side_overlap_spec is not None:
+        return run_via_side_overlap(setup, rule, region, other_region)
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
 
@@ -1769,6 +1781,11 @@ def _check_rule_on_cell(
     #   holds the merged cuts whose bounding box exceeds the *upper*
     #   bound of a fixed-size rule like gf180mcu's `CO.1`/`Vn.1`
     #   (#2370) -- the half no `Region` check primitive reports.
+    #
+    # `via_side_overlap` records its term unmerged: it is the runset's own
+    # `l1.or(l2).output`, whose marker count `each_merged()` can change -- a
+    # cut whose triggering corner marks the whole cut and whose adjacent side
+    # falls short of the minimum is two markers there, the cut and the strip.
     polygon_terms = [
         term
         for term in (
@@ -1777,8 +1794,9 @@ def _check_rule_on_cell(
         )
         if term is not None
     ]
+    merge = rule.check != "via_side_overlap"
     for polygon_term in polygon_terms:
-        _record_polygons(state, rule, layer_label, cell, polygon_term)
+        _record_polygons(state, rule, layer_label, cell, polygon_term, merge)
 
 
 def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
@@ -1796,6 +1814,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_layer_selection(rule)
     validate_edge_band(rule)
     validate_implant_extension(rule)
+    validate_via_side_overlap(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -2851,37 +2870,6 @@ def _run_net_space_check(
         False,
         kdb.Region.DifferentPropertiesConstraint,
     )
-
-
-def _run_enclosing_adjacent_check(
-    region: Any, other_region: Any, d: int
-) -> tuple[Any, Any]:
-    """``check="enclosing_adjacent"``: sky130's two-adjacent-edges enclosure
-    rules (``via.5a``, ``m2.5``, ``via2.5``, ``via3.5``, #3316).
-
-    Mirrors ``sky130A_mr.drc``: the cut edges whose enclosure is below ``d``
-    (``enclosing_check(...).second_edges``) are tested for a *corner* --
-    two short edges meeting at an angle under 100 degrees -- and every cut
-    touching such a corner is a violation. So a cut passes when its short
-    sides (< ``d``) are at most one side or two opposite sides; it fails
-    when two adjacent sides are both short. A cut with no facing edge at
-    all yields no edge pair and is not reported here (the sibling
-    ``enclosing`` rule already reports an escape).
-
-    Returns ``(empty EdgePairs, cuts)``: one polygon per offending cut
-    (reported through ``run_drc``'s polygon-term path), not one entry per
-    corner, which is the official deck's per-cut counting.
-    """
-    import klayout.db as kdb
-
-    short_edges = region.enclosing_check(
-        other_region, d, metrics=kdb.Metrics.Projection
-    ).second_edges()
-    corners = short_edges.width_check(
-        1, metrics=kdb.Metrics.Euclidian, ignore_angle=100
-    )
-    bad_cuts = other_region.interacting(corners.polygons(1))
-    return kdb.EdgePairs(), bad_cuts
 
 
 def _voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:

@@ -25,7 +25,8 @@ Exit codes:
         get --all adds: nothing to restore (``entry_not_found``), an entry
         name that escapes the output directory (``name_escapes_root``), two
         entries with different digests claiming one file (``duplicate_name``)
-        and an output path that cannot be written (``write_failed``).
+        and -- like a single get -- an output path that cannot be written
+        (``write_failed``).
     (delete: 0 - dry run reported, or objects deleted / already absent; 1 - a
         referenced object, a broker refusal or an unreachable broker -- a
         broker without a delete op (404/405/501) is code
@@ -101,6 +102,9 @@ def run_put(args: argparse.Namespace) -> int:
     names = _put_entry_names(args)
     if isinstance(names, str):
         return emit_error("artifact put", names, args.format, exit_code=2)
+    if args.keep_existing_producer and not args.manifest:
+        problem = "--keep-existing-producer applies to --manifest only"
+        return emit_error("artifact put", problem, args.format, exit_code=2)
     try:
         client = store.resolve_broker(args.broker)
         repo = store.resolve_repo(args.repo)
@@ -122,19 +126,28 @@ def run_put(args: argparse.Namespace) -> int:
             )
             for path, name in zip(args.files, names, strict=True)
         ]
+        entries = [r["entry"] for r in results]
+        merge = None
         if args.manifest:
-            store.add_entries(args.manifest, [r["entry"] for r in results])
+            merged = store.add_entries(
+                args.manifest, entries, keep_existing=args.keep_existing_producer
+            )
+            # Report the entries as the manifest now holds them: one the merge
+            # kept (--keep-existing-producer) is the stored entry, not this run's.
+            entries = merged["entries"]
+            merge = {"appended": merged["appended"], "restamped": merged["restamped"]}
     except store.ArtifactError as exc:
         return _error("put", exc, args.format)
     payload = {
         "schema_version": 1,
         "status": "stored",
         "manifest": args.manifest,
-        "entries": [r["entry"] for r in results],
+        "entries": entries,
         "objects": [
             {"sha256": r["entry"]["sha256"], "key": r["key"], "uploaded": r["uploaded"]}
             for r in results
         ],
+        "merge": merge,
     }
     emit_success(payload, args.format, _print_put_text)
     return 0
@@ -144,8 +157,12 @@ def _print_put_text(payload: dict[str, Any]) -> None:
     for entry, obj in zip(payload["entries"], payload["objects"], strict=True):
         verb = "stored " if obj["uploaded"] else "present"
         print(f"{verb} {entry['sha256']}  {entry['size']:>12}  {entry.get('name', '')}")
-    if payload["manifest"]:
-        print(f"manifest: {payload['manifest']}")
+    merge = payload["merge"]
+    if merge is not None:
+        print(
+            f"manifest: {payload['manifest']} ({merge['appended']} appended, "
+            f"{merge['restamped']} re-stamped)"
+        )
 
 
 def _is_bare_sha256(ref: str) -> bool:
@@ -168,6 +185,22 @@ def _target_for_ref(
     return store.target_for_entry(entry), entry
 
 
+def _fetch_to_path(
+    client: store.BrokerClient, target: store.FetchTarget, output: str
+) -> dict[str, Any]:
+    """:func:`store.fetch_to` into the file ``output``. The OS refusing
+    ``output``'s directory, the ``.part`` file beside it or the move of the
+    verified file over ``output`` is ``write_failed``, as from ``get --all``
+    (issue #10453). Not the ``-o -`` path, whose stream is not a file of
+    ``get``'s to report on."""
+    try:
+        return store.fetch_to(client, target, output)
+    except OSError as exc:
+        raise store.ArtifactError(
+            f"cannot write {output}: {exc.strerror or exc}", "write_failed"
+        ) from None
+
+
 def run_get(args: argparse.Namespace) -> int:
     if getattr(args, "all", False):
         return _run_get_all(args)
@@ -186,8 +219,10 @@ def run_get(args: argparse.Namespace) -> int:
     try:
         client = store.resolve_broker(args.broker)
         target, entry = _target_for_ref(args.ref, args.repo)
-        output = sys.stdout.buffer if to_stdout else args.output
-        observed = store.fetch_to(client, target, output)
+        if to_stdout:
+            observed = store.fetch_to(client, target, sys.stdout.buffer)
+        else:
+            observed = _fetch_to_path(client, target, args.output)
     except store.ArtifactError as exc:
         return _error("get", exc, args.format)
     if to_stdout:

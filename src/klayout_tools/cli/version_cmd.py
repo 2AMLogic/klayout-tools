@@ -29,8 +29,8 @@ required option on its command path, is missing.
 from __future__ import annotations
 
 import argparse
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..build_identity import version_report
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -241,17 +241,13 @@ def _warn_missing(
     Called only with something missing; an empty list of one kind prints no
     line for it."""
     if commands:
-        print(
-            f"klt: missing required command(s): {', '.join(commands)}",
-            file=sys.stderr,
-        )
+        print_diagnostic(f"klt: missing required command(s): {', '.join(commands)}")
     if options:
-        print(f"klt: missing required option(s): {', '.join(options)}", file=sys.stderr)
+        print_diagnostic(f"klt: missing required option(s): {', '.join(options)}")
     if reinstall_spec is not None:
-        print(
+        print_diagnostic(
             "klt: this build can be reinstalled with: "
-            f'uvx --from "{reinstall_spec}" klt ...',
-            file=sys.stderr,
+            f'uvx --from "{reinstall_spec}" klt ...'
         )
 
 
@@ -302,7 +298,6 @@ def _print_text(report: dict) -> None:
     print(f"klt {report['version']}")
     if report["reinstall_spec"] is None:
         # stderr keeps stdout the one-line string `klt --version` shares.
-        print(
-            "not reinstallable: no clean, committed build to reinstall from",
-            file=sys.stderr,
+        print_diagnostic(
+            "not reinstallable: no clean, committed build to reinstall from"
         )

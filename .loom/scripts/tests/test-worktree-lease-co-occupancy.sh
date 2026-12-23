@@ -14,6 +14,7 @@
 # forge read served by a fake gh (LOOM_GH_BIN):
 #   1. Two fresh leases + uncommitted changes: refuses (nonzero), names the
 #      override, and leaves the uncommitted work untouched.
+#   1a. Two fresh leases after a full page of ordinary comments: also refuses.
 #   2. The same with WORKTREE_ALLOW_SHARED_LEASE=1: proceeds (preserves).
 #   3. Exactly one fresh lease: proceeds.
 #   4. A failing forge read: fails OPEN, proceeds.
@@ -47,6 +48,7 @@ WORKTREE_SH="$SCRIPTS_DIR/worktree.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/loom-lease-cooc-test.XXXXXX")
+export TMP
 trap 'rm -rf "$TMP"; cd "$SCRIPTS_DIR" 2>/dev/null || true' EXIT
 
 git init -q -b main "$TMP/origin.git" --bare
@@ -67,25 +69,31 @@ cp "$WORKTREE_SH" .loom/scripts/worktree.sh
 cp -R "$SCRIPTS_DIR"/lib/* .loom/scripts/lib/ 2>/dev/null || true
 chmod +x .loom/scripts/worktree.sh
 
-# The fake gh: `api .../comments` prints $TMP/leases.ndjson (the NDJSON the
-# real --jq filter would emit), or fails when $TMP/gh-fail exists. Reached
-# only via LOOM_GH_BIN, so nothing else in worktree.sh sees it.
-cat > "$TMP/gh" <<EOF
+# The fake gh serves unfiltered REST comment pages from the fixture, with
+# no Link header, or fails when $TMP/gh-fail exists. Reached only via
+# LOOM_GH_BIN, so nothing else in worktree.sh sees it.
+: > "$TMP/comments.ndjson"
+cat > "$TMP/gh" <<'EOF'
 #!/usr/bin/env bash
 [[ -e "$TMP/gh-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
-cat "$TMP/leases.ndjson" 2>/dev/null || true
+if [[ $# -eq 2 && "$1" == api && "$2" =~ ^repos/[^/]+/[^/]+/issues/[0-9]+/comments\?per_page=100\&page=([1-9][0-9]*)$ ]]; then
+    jq -s --argjson page "${BASH_REMATCH[1]}" '.[(($page - 1) * 100):($page * 100)]' "$TMP/comments.ndjson"
+else
+    echo "unexpected fake gh request: $*" >&2
+    exit 1
+fi
 EOF
 chmod +x "$TMP/gh"
 export LOOM_GH_BIN="$TMP/gh"
 unset WORKTREE_ALLOW_SHARED_LEASE
 
 NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-# Authored by the fleet's default App, as the real --jq projection now
-# attributes every row: the reader drops untrusted/unattributed ones (#9631).
+# Authored by the fleet's default App: the reader drops untrusted or
+# unattributed comment objects (#9631).
 lease_line() {
     printf '{"updated_at":"%s","body":"<!-- loom:lease host=%s sweep=%s -->\\nprose","user":{"login":"loom-fleet-dispatch[bot]","type":"Bot"},"author_association":"NONE"}\n' "$NOW_ISO" "$1" "$2"
 }
-two_leases() { { lease_line host-x sweep-a; lease_line host-x sweep-b; } > "$TMP/leases.ndjson"; }
+two_leases() { { lease_line host-x sweep-a; lease_line host-x sweep-b; } > "$TMP/comments.ndjson"; }
 
 # A worktree for issue 401 with uncommitted work in it.
 ./.loom/scripts/worktree.sh 401 >/dev/null 2>&1
@@ -103,7 +111,27 @@ else
 fi
 
 echo ""
+echo "Test 1a: two fresh leases on a second page -> refuse"
+{
+    for ((i = 1; i <= 100; i++)); do
+        printf '{"id":%d,"body":"ordinary comment","updated_at":"%s","user":{"login":"reviewer","type":"User"},"author_association":"MEMBER"}\n' "$i" "$NOW_ISO"
+    done
+    lease_line host-x sweep-a
+    lease_line host-x sweep-b
+} > "$TMP/comments.ndjson"
+if ./.loom/scripts/worktree.sh 401 >"$TMP/out1a" 2>&1; then
+    fail "worktree.sh missed the co-occupancy on page 2: $(cat "$TMP/out1a")"
+elif grep -q "WORKTREE_ALLOW_SHARED_LEASE" "$TMP/out1a" \
+    && grep -q "sweep=sweep-a" "$TMP/out1a" && grep -q "sweep=sweep-b" "$TMP/out1a" \
+    && grep -qx "in-progress edit" .loom/worktrees/issue-401/wip.txt; then
+    pass "refused after a full page without lease records, preserving the uncommitted work"
+else
+    fail "page 2 refusal output or worktree state unexpected: $(cat "$TMP/out1a")"
+fi
+
+echo ""
 echo "Test 2: WORKTREE_ALLOW_SHARED_LEASE=1 overrides the refusal"
+two_leases
 if WORKTREE_ALLOW_SHARED_LEASE=1 ./.loom/scripts/worktree.sh 401 >"$TMP/out2" 2>&1 \
     && grep -q "proceeding despite" "$TMP/out2"; then
     pass "override proceeds and says so"
@@ -113,7 +141,7 @@ fi
 
 echo ""
 echo "Test 3: exactly one fresh lease -> proceed"
-lease_line host-x sweep-a > "$TMP/leases.ndjson"
+lease_line host-x sweep-a > "$TMP/comments.ndjson"
 if ./.loom/scripts/worktree.sh 401 >"$TMP/out3" 2>&1; then
     pass "a single live lease (the sweep resuming its own tree) proceeds"
 else
@@ -193,7 +221,7 @@ for mode in ordinary sparse full co-occupied; do
         two_leases
         error=WORKTREE_ALLOW_SHARED_LEASE
     else
-        lease_line host-x sweep-a > "$TMP/leases.ndjson"
+        lease_line host-x sweep-a > "$TMP/comments.ndjson"
         error=PEER_OWNED
     fi
     echo "$mode" >> "$wt/wip.txt"
@@ -228,7 +256,7 @@ EOF
 chmod +x "$TMP/owner-lease"
 export LOOM_DAEMON_SELF_BIN="$TMP/owner-lease"
 # One fresh lease only: the co-occupancy probe is not what this test is about.
-lease_line host-x sweep-a > "$TMP/leases.ndjson"
+lease_line host-x sweep-a > "$TMP/comments.ndjson"
 ./.loom/scripts/worktree.sh 404 >/dev/null 2>&1
 wt=.loom/worktrees/issue-404
 lock="$(git -C "$wt" rev-parse --absolute-git-dir)/index.lock"
@@ -269,7 +297,7 @@ rm -f -- "$lock"
 echo "Test 10: owned reuse keeps a live git commit's index.lock through a symlinked root"
 # Same pre-commit trick as Test 7: Git holds index.lock (fd closed) while the
 # hook runs reuse via a symlink to the repository.
-lease_line host-x sweep-a > "$TMP/leases.ndjson"
+lease_line host-x sweep-a > "$TMP/comments.ndjson"
 ./.loom/scripts/worktree.sh 405 >/dev/null 2>&1
 wt=.loom/worktrees/issue-405
 ln -sfn "$PWD" "$TMP/link-repo"
@@ -286,7 +314,7 @@ EOF2
 chmod +x "$TMP/hooks10/pre-commit"
 echo live > "$wt/live.txt"
 git -C "$wt" add live.txt
-export LINK_REPO="$TMP/link-repo" TMP
+export LINK_REPO="$TMP/link-repo"
 if git -C "$wt" -c core.hooksPath="$TMP/hooks10" commit -qam live \
     && jq -e '.success == false and .error == "WORKTREE_LOCK_HELD"' "$TMP/out10" >/dev/null; then
     pass "symlinked-root reuse refused with WORKTREE_LOCK_HELD; git commit finished"

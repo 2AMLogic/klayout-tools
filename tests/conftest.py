@@ -102,6 +102,15 @@ def bare_name_ngspice_resolution(monkeypatch):
 
 
 @pytest.fixture
+def stub_sim_build(monkeypatch):
+    """Give a simulated executable a stable build identity across resume calls."""
+    from klayout_tools import sim_resume_engine
+
+    build = {"binary_sha256": "a" * 64, "version_banner": "ngspice test build"}
+    monkeypatch.setattr(sim_resume_engine, "probe_engine_build", lambda binary: build)
+
+
+@pytest.fixture
 def transient_visibility_retry(monkeypatch):
     """The live ingest-canary cases re-read a visibility `gh api` refused
     with a transient failure instead of failing the leg (issues #9723,
