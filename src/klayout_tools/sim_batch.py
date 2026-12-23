@@ -166,6 +166,7 @@ from .sim_batch_reattach import (
     _resume_or_submit_one_job,
     _try_reattach_shard,
     attach_recorded_job,
+    require_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_runner_version import (
@@ -2552,13 +2553,7 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record is not None else job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        if not job_exists(config, job_id, runner=runner):
-            raise BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=BATCH_UNKNOWN_JOB_CODE,
-            )
+        require_recorded_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
         sim_batch_observer.notify_attached(
             config,

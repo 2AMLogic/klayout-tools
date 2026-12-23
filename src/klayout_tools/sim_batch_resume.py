@@ -21,6 +21,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
 from .sim_batch_launch_fields import set_shared_selection
+from .sim_batch_reattach import JOB_UNKNOWN_CODES
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -142,6 +143,7 @@ def _collect_resume_entry(
     request: dict[str, Any],
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
+    unreadable: list[str] | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
     """One entry's disposition and collection (#5775, #7115, #8441). ``None``
     unless the entry is a terminal job whose units are genuinely outstanding:
@@ -197,6 +199,8 @@ def _collect_resume_entry(
             f"job {job_id} ({exc}); its units stay outstanding",
             file=sys.stderr,
         )
+        if unreadable is not None and exc.code in JOB_UNKNOWN_CODES:
+            unreadable.append(str(exc))
         return None
     return corners, engine_version, environment, _entry_index(entry)
 
@@ -252,6 +256,7 @@ def harvest_resume_shards(
     request_dir: str | None,
     fingerprint: str,
     known: frozenset[str] | set[str],
+    unreadable: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """``--resume``'s harvest of a retained shard map (issue #5775): collect
     the corners of every shard whose remote job is already terminal, so the
@@ -270,6 +275,7 @@ def harvest_resume_shards(
     outstanding). The environment carries only shards whose corners ran,
     in map order, with ``None`` for a shard without provenance. Returns
     ``([], None, None)`` when there is no map or nothing new to collect.
+    ``unreadable`` receives the error of each finished job that could not be read.
 
     A map written for a different request refuses with
     :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
@@ -305,6 +311,7 @@ def harvest_resume_shards(
             request=request,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
+            unreadable=unreadable,
         )
         if outcome is None:
             continue
@@ -349,6 +356,7 @@ def harvest_resume_shard_map(
     request_dir: str | None,
     checkpoint: Any,
     pre_completed: dict[str, dict[str, Any]],
+    unreadable: list[str] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Harvest the retained shard map and absorb what it yields: the
     harvested corners are recorded into the live checkpoint (so an
@@ -373,6 +381,7 @@ def harvest_resume_shard_map(
         request_dir=request_dir,
         fingerprint=checkpoint.fingerprint,
         known=frozenset(pre_completed),
+        unreadable=unreadable,
     )
     if not corners:
         return None, None

@@ -7158,7 +7158,7 @@ def test_resume_submits_only_the_shard_whose_job_is_gone(tmp_path, monkeypatch):
     manifest = json.loads(manifest_path.read_text())
     gone = manifest["shards"][1]["job_id"]
     launches_before = len(_launches(runner))
-    runner.queue(f"{gone}/job.json", fake_completed(returncode=1))
+    runner.queue(f"{gone}/job.json", fake_completed(returncode=254, stderr="404"))
 
     _, _, environment = fleet(resume=True)
 

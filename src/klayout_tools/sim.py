@@ -3519,7 +3519,7 @@ def _run_sim_corners(
     environment.update(
         sim_env_report.resume_environment(
             resume,
-            resumed_corners=len(pre_completed),
+            resumed_corners=sim_batch_complete.reused_units(pre_completed),
             checkpoint_path=checkpoint_path,
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,

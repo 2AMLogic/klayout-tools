@@ -50,6 +50,7 @@ from . import sim_batch, sim_batch_observer, sim_batch_resume
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
+from .sim_remote import _lost_shard_corner
 
 COMPLETE_FILENAME = "batch-complete.json"
 _SCHEMA_VERSION = 1
@@ -281,6 +282,32 @@ def _discard(path: str) -> None:
         pass
 
 
+def _hold_outstanding(
+    corner_points: Sequence[Any],
+    pre_completed: dict[str, dict[str, Any]],
+    measurements_spec: list[dict[str, Any]],
+    unreadable: Sequence[str],
+) -> None:
+    """Cover each unit still outstanding with a ``lost_shard`` report, so this
+    resume launches nothing (issue #10605). The harvest could not read a
+    finished job that may hold their results, and a dispatch would not find it
+    again: it splits the remaining units anew, so its shards need not match the
+    map. The map and the checkpoint keep the state for the next ``--resume``."""
+    reason = f"shard lost: --resume launched nothing: {'; '.join(unreadable)}"
+    for point in corner_points:
+        if point.corner_id not in pre_completed:
+            pre_completed[point.corner_id] = _lost_shard_corner(
+                point, measurements_spec, reason
+            )
+
+
+def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
+    """How many units a resume took from earlier results. One held back by
+    :func:`_hold_outstanding` never ran."""
+    unrun = sim_batch_resume._is_unrun_batch_corner
+    return sum(not unrun(corner) for corner in pre_completed.values())
+
+
 def reuse_or_harvest(
     *,
     resume: bool | None,
@@ -304,7 +331,8 @@ def reuse_or_harvest(
     :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as before and
     the history is ``None``. A batch run that is not resuming discards a
     stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
-    the record alone."""
+    the record alone. A finished job the harvest could not read holds back
+    every outstanding unit (:func:`_hold_outstanding`)."""
     if resume and backend == "batch":
         # A fully cached resume launches nothing, so nothing later would
         # refuse a bad selection (issue #10198).
@@ -347,6 +375,7 @@ def reuse_or_harvest(
                 return engine_version, remote, history
         elif not resume:
             _discard(path)
+    unreadable: list[str] = []
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(
         resume=resume,
         backend=backend,
@@ -357,8 +386,12 @@ def reuse_or_harvest(
         artifacts_dir=artifacts_dir,
         corner_points=corner_points,
         pre_completed=pre_completed,
+        unreadable=unreadable,
         **harvest_kwargs,
     )
+    if unreadable:
+        specs = harvest_kwargs["measurements_spec"]
+        _hold_outstanding(corner_points, pre_completed, specs, unreadable)
     return version, environment, None
 
 
