@@ -31,7 +31,8 @@ class SimError(Exception):
     CLI's ``--format text`` error line to show each of their control
     characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
     and the JSON envelope's ``error.message`` are the message as composed.
-    Empty for an error that names none.
+    Empty for an error that names none; the text line also fits whatever the
+    message holds of the request file itself (:mod:`klayout_tools.cli.sim_error`).
     """
 
     def __init__(
@@ -50,6 +51,17 @@ class OutputsLeftInPlace(SimError):
     """A refusal that could move a batch job's collected outputs nowhere, so
     they are still in the scratch directory they were collected into:
     :func:`klayout_tools.sim_scratch.scratch_directory` does not remove it."""
+
+
+def refuse_missing(what: str, path: str) -> NoReturn:
+    """Raise the ``<what> not found: <path>`` error for a file a request named.
+
+    ``path`` is carried (issue #10770): it is the request's own string --
+    ``models.lib`` or a corner section's ``lib``, joined to the request's
+    directory or the PDK variant's, ``$VAR`` and ``~`` expanded -- and the
+    message names the resolved path, which the request file's own spelling
+    does not always contain."""
+    raise SimError(f"{what} not found: {path}", carried=(path,))
 
 
 def request_options(request: dict) -> dict:

@@ -3914,7 +3914,7 @@ def resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
 
     resolved = _resolve_lib_ref(lib, models, request_dir)
     if not os.path.isfile(resolved):
-        raise SimError(f"model library not found: {resolved}")
+        sim_errors.refuse_missing("model library", resolved)
     return resolved
 
 
@@ -3954,7 +3954,7 @@ def resolve_corner_section_libs(
             if ref not in resolved_by_ref:
                 path = _resolve_lib_ref(ref, models, request_dir)
                 if not os.path.isfile(path):
-                    raise SimError(f"corner section library not found: {path}")
+                    sim_errors.refuse_missing("corner section library", path)
                 resolved_by_ref[ref] = path
             resolved.append(resolved_by_ref[ref])
         point.process_section_libs_resolved = resolved

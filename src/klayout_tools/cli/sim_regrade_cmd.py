@@ -134,7 +134,7 @@ def run(args: argparse.Namespace) -> int:
             dry_run=getattr(args, "dry_run", False),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(exc, args.format)
+        return emit_sim_error(exc, args.format, requests=(args.request,))
     if record.get("dry_run"):
         # The validated selection preview: no dispatch, no companion record.
         from .sim_cmd import _print_dry_run_text

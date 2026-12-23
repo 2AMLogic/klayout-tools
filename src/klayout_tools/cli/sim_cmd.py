@@ -187,7 +187,9 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(exc, args.format, details=refusal_fields(exc))
+        return emit_sim_error(
+            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
+        )
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -319,7 +321,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_sim_error(exc, args.format)
+        return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure

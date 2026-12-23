@@ -204,6 +204,12 @@ def _escaped(value: object) -> str:
     return escaped(value)
 
 
+def _ids(job_ids: list[str]) -> str:
+    """Job ids as a notice lists them, each fitted as :func:`_escaped` does
+    (issue #10770): they are the fleet's strings, not ``klt``'s own."""
+    return _escaped(", ".join(job_ids))
+
+
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
     print(
@@ -407,7 +413,7 @@ def _without_withdrawal(
     print(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
-        f"{', '.join(left)}; cancel a job that stays queued with "
+        f"{_ids(left)}; cancel a job that stays queued with "
         "klt sim --cancel <job id>",
         file=sys.stderr,
         flush=True,
@@ -433,12 +439,12 @@ def _announce_capacity_retry(
     the jobs cancelled first and the backoff before the fresh submit."""
     if job_ids and budget_s is not None:
         reason = (
-            f"batch job {', '.join(job_ids)} did not launch within "
+            f"batch job {_ids(job_ids)} did not launch within "
             f"{budget_s:g}s (still pending)"
         )
     else:
         reason = f"launch refused ({code})"
-    cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
+    cancel = f"cancelled {_ids(job_ids)} and " if job_ids else ""
     print(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s",
