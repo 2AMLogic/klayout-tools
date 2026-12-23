@@ -278,7 +278,6 @@ from .functional_verification_sdf import (
     _normalize_sdf_header_triples,  # noqa: F401 -- tests reach it as fv._normalize_sdf_header_triples
     _parse_toplevel_ports,  # noqa: F401 -- tests reach it as fv._parse_toplevel_ports
     _reject_sdf_escaped_divider_interconnects,  # noqa: F401 -- tests reach it as fv._reject_sdf_escaped_divider_interconnects
-    _reject_sdf_with_functional_models,
     _resolve_sdf_option,
     _sdf_scope_reference,  # noqa: F401 -- tests reach it as fv._sdf_scope_reference
     _split_sdf_bus_port_interconnects,  # noqa: F401 -- tests reach it as fv._split_sdf_bus_port_interconnects
@@ -299,6 +298,7 @@ from .functional_verification_sdf_steps import (
 )
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
+    _reject_sdf_option_conflicts,
     _sdf_annotation_report,
 )
 from .functional_verification_tools import (
@@ -571,7 +571,7 @@ def _resolve_options(
         options.get("includes"), request_dir, require_dirs=require_include_dirs
     )
     sdf = _resolve_sdf_option(options.get("sdf"), engine, request_dir)
-    _reject_sdf_with_functional_models(sdf, defines)
+    _reject_sdf_option_conflicts(sdf, defines, build_args)
 
     return (
         coverage,

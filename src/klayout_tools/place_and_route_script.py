@@ -51,7 +51,8 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
-from .place_and_route_macro_halo import merge_macro_margins
+from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
+from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
@@ -443,36 +444,6 @@ def _power_delivery_lines(
     return lines
 
 
-#: ``request.macros[].orientation`` values that rotate the macro's own LEF
-#: ``SIZE`` by 90 degrees, so its placed footprint is ``height x width``
-#: rather than ``width x height`` -- what :func:`_macro_footprint` needs to
-#: get a halo blockage's rectangle right for a sideways-placed macro.
-_ROTATED_MACRO_ORIENTATIONS = frozenset({"R90", "R270", "MXR90", "MYR90"})
-
-
-def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]:
-    """The macro's placed footprint as ``(x1, y1, x2, y2)`` in microns.
-
-    ``x_um``/``y_um`` is the placed macro's **lower-left** corner -- live-
-    verified against OpenROAD 26Q3: ``place_macro -macro_name u_sram
-    -location {10 10} -orientation R0`` on a ``SIZE 20.0 BY 20.0`` macro
-    reports ``[INFO MPL-0035] Macro u_sram placed. Bounding box (10.000um,
-    10.000um), (30.000um, 30.000um)``. The width/height come from the
-    macro's own LEF ``SIZE``, swapped for the rotated orientations
-    (:data:`_ROTATED_MACRO_ORIENTATIONS`).
-    """
-    width = macro["width_um"]
-    height = macro["height_um"]
-    if macro["orientation"] in _ROTATED_MACRO_ORIENTATIONS:
-        width, height = height, width
-    return (
-        macro["x_um"],
-        macro["y_um"],
-        macro["x_um"] + width,
-        macro["y_um"] + height,
-    )
-
-
 def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
     """``create_blockage`` Tcl for every macro that declared a ``halo``
     (issue #2635) -- one hard placement blockage per macro, covering its own
@@ -846,7 +817,8 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
-        return lines
+        # Issue #10486: the gap probe empties the design, so it follows the checkpoint.
+        return lines + gap_probe_lines(macros, route_layers, cell_library, library)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
@@ -928,6 +900,7 @@ def _stage_script_lines(
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
+        lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
         lines += _global_route_lines(
             output_dir,
             hdl_toplevel,
