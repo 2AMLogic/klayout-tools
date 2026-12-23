@@ -1,13 +1,98 @@
-"""Post-instantiation validity check for a vendor PCell variant.
+"""Validity checks for a vendor PCell request, one either side of its draw.
 
-Split out of :mod:`klayout_tools.pdk_pcell` (file-size ratchet). The helper
-imports ``PdkPCellError`` lazily because that module imports this one at
+Split out of :mod:`klayout_tools.pdk_pcell` (file-size ratchet). The helpers
+import ``PdkPCellError`` lazily because that module imports this one at
 call time, not import time.
+
+* :func:`check_pcell_size` runs *before* the draw and refuses a request
+  whose size the vendor's draw is known never to return for (issue #10532).
+* :func:`check_pcell_variant` runs *after* it, on the cell KLayout produced.
+
+:data:`_SIZE_FLOORS` is what the first check knows: per ``(library, cell)``
+and ``volt`` choice, the largest ``l`` and ``w`` in um the vendor's draw
+never returns for. open_pdks gf180mcu's ``diode_dw2ps`` and ``diode_pw2dw``
+size a contact array as ``l`` or ``w`` minus fixed enclosures and truncate
+its count toward zero, so below those sizes a count is negative. KLayout
+stores a ``CellInstArray`` count of -1 as 2^64 - 1, and the draw never
+returns: at the declared defaults (``l`` 0.36, ``w`` 0.22) the process stays
+at full CPU and writes nothing. The limits were measured on open_pdks
+``f6eeac7``, where every size at a limit hung and every size 5 nm above one
+returned; the vendor's own arithmetic gives the same values. They are klt's
+knowledge about this vendor code, not a rule of the PDK: remove an entry
+once a release draws its small sizes.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+_SIZE_FLOORS: dict[tuple[str, str], dict[str | None, dict[str, float]]] = {
+    ("gf180mcu_klayoutapi", "diode_dw2ps"): {
+        None: {"l": 0.66, "w": 1.60},
+        "5/6V": {"l": 0.74, "w": 1.68},
+    },
+    ("gf180mcu_klayoutapi", "diode_pw2dw"): {
+        None: {"w": 0.60},
+        "5/6V": {"w": 0.68},
+    },
+}
+
+
+def check_pcell_size(
+    library: str,
+    pcell_name: str,
+    declaration: Any,
+    values: dict[str, Any],
+) -> None:
+    """Refuse a request whose size keeps the vendor's draw from returning.
+
+    ``values`` holds the parameters the request names, type-checked by
+    :func:`~klayout_tools.pdk_pcell_params.resolve_pcell_params`. Every other
+    parameter reaches the vendor at the default ``declaration`` lists, so
+    that default is what this check reads for it: a request that omits ``w``
+    is sized at the vendor's ``w``. The ``None`` entry of a cell's table
+    applies to every ``volt`` it does not list, the vendor's default of
+    leaving it unset included.
+
+    Raises :class:`PdkPCellError` when a cell in :data:`_SIZE_FLOORS` is at
+    or below a limit for its ``volt``, naming ``l`` and ``w``, the value used
+    for each and the limit missed. A cell with no entry passes, and so does
+    a size above every limit -- which is drawn, but is not necessarily a
+    usable or DRC-clean device: just above a limit the vendor's own contact
+    columns can overlap. A request whose ``l`` or ``w`` has no numeric value
+    (a declaration listing no default) is not sized here either; the vendor
+    reports what it cannot draw.
+    """
+    from .pdk_pcell import PdkPCellError
+
+    floors = _SIZE_FLOORS.get((library, pcell_name))
+    if floors is None:
+        return
+    defaults = {param.name: param.default for param in declaration.get_parameters()}
+    used = {name: values.get(name, defaults[name]) for name in ("l", "w", "volt")}
+    if not all(isinstance(used[name], (int, float)) for name in ("l", "w")):
+        return
+    volt = used["volt"]
+    missed = [
+        f"{name} > {floor:g} um"
+        for name, floor in floors.get(volt, floors[None]).items()
+        if used[name] <= floor
+    ]
+    if not missed:
+        return
+    size = ", ".join(
+        f"{name}={used[name]:g} um" + ("" if name in values else " (vendor default)")
+        for name in ("l", "w")
+    )
+    raise PdkPCellError(
+        f"PDK PCell '{library}/{pcell_name}': the vendor's draw does not return "
+        f"for this size: {size}. It needs {' and '.join(missed)} with volt "
+        f"{'unset' if volt is None else repr(volt)}. At or below a limit the "
+        "vendor's contact count goes negative and KLayout never comes back "
+        "(issue #10532). Pass a larger size, e.g. "
+        '\'{"l":5,"w":5}"\'. A size above the limits is drawn, but is not '
+        "necessarily a usable or DRC-clean diode"
+    )
 
 
 def check_pcell_variant(
