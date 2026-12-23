@@ -273,6 +273,8 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_multicycle as _multicycle
+from . import post_route_sta_selected_paths as _selected
 from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -405,12 +407,6 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_check_lines,
     _port_io_delay_lines,
     _request_io_delay_lines,
-)
-from .post_route_sta_multicycle import (
-    check_multicycle_errors as _check_multicycle_errors,
-)
-from .post_route_sta_multicycle import (
-    multicycle_session_fields as _multicycle_session_fields,
 )
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
@@ -686,6 +682,7 @@ def run_sta(
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
         false_path_edges=_validate_false_path_edges(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
+        selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
     wire_load_model, wire_load_mode = _validate_wire_load_estimate(
         request["constraints"], has_verilog
@@ -957,12 +954,10 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the twelve validated port/path constraint values that
-    travel together unchanged from :func:`run_sta` into every corner
-    session -- the scalar and per-port input/output delays, the scalar and
-    per-port input transitions, the boundary settings, the report ports,
-    the path-stage flag, the violating-endpoint cap, the false-path
-    sources, and the report instances.
+    """Issue #7023: the validated port/path constraint values that travel
+    together unchanged from :func:`run_sta` into every corner session --
+    the I/O delays, the input transitions, the boundary settings, the
+    false-path cuts, and what the path reports were asked for.
 
     Built once after request validation and carried as one value inside
     :class:`_StaRunConfig` through :func:`_dispatch_sta`,
@@ -985,6 +980,7 @@ class _StaConstraints:
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
     report_instances: list[str] | None
+    selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1182,7 @@ def _dispatch_sta(
         "wire_load",
         "port_paths",
         "instance_paths",
+        "selected_paths",
         "generated_clocks",
         "violating_endpoints",
     ):
@@ -1346,6 +1343,7 @@ def _run_corner_session(
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
+        selected_paths=constraints.selected_paths,
         clock_extras=clock_extras,
         false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
@@ -1372,7 +1370,8 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _check_multicycle_errors(completed.stdout or "", run.multicycle)
+        _selected.check_selected_path_errors(completed.stdout or "")
+        _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
@@ -1456,6 +1455,9 @@ def _run_corner_session(
         _instance_paths_corner_field(stdout, constraints.report_instances)
     )
     corner_fields.update(
+        _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
+    )
+    corner_fields.update(
         _violating_endpoints_corner_field(
             stdout,
             constraints.max_violating_endpoints,
@@ -1497,13 +1499,8 @@ def _run_corner_session(
     # Issue #6921: per-entry with/without measurement (other entries
     # stay applied in each "without" baseline).
     corner_fields.update(
-        _multicycle_session_fields(
-            completed.stdout or "",
-            run.multicycle,
-            lines,
-            output_dir,
-            script_tag,
-            has_def,
+        _multicycle.multicycle_session_fields(
+            stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
     )
 
@@ -2832,6 +2829,7 @@ def _build_sta_session_lines(
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
+    selected_paths: list[dict[str, Any]] | None = None,
     clock_extras: dict[str, Any] | None = None,
     power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
@@ -2876,6 +2874,7 @@ def _build_sta_session_lines(
         boundary,
         false_path_edges,
     )
+    lines += _selected.selected_path_resolution_lines(selected_paths)
     # Issue #6921: after the I/O delays/false paths, before every report
     # (the port check keeps its stop-the-session precedence).
     lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
@@ -2897,6 +2896,7 @@ def _build_sta_session_lines(
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
+    lines += _selected.selected_path_lines(selected_paths)
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()

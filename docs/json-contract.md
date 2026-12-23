@@ -163,6 +163,20 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
+`klt sta`'s selected paths are a fourth case (issue #10679): the additive
+request key `constraints.report_paths` (a list of path selections spelled with
+the `multicycle_paths[]` selector keys, without `setup`/`hold`) and the additive
+response key `selected_paths`, one record per entry with `setup` and `hold` in
+the `worst_*_path` record shape, on the single-corner response and on every
+`corners[]` entry. There is no `schema_version` bump. Every request without the
+key generates byte-identical Tcl and an unchanged response, and
+`multicycle_paths` is unchanged in `klt sta`, `klt synthesize` and `klt
+place-and-route`. An older `klt` silently ignores the key the same way, so a
+missing `selected_paths` means the query did not run, not that no path was
+found (that is `status: "no_paths"`). See
+[`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
+"Selected path queries".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
