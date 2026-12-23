@@ -22,9 +22,17 @@ inventory is refused with a message naming the required version, so an older
 "literal path" forever, which is why the glob form is a mapping, not a
 string).
 
+Grading re-expands too (issue #10732). ``klt signoff --manifest`` re-hashes
+the files an envelope's ``present`` checks *recorded* (issue #4197), which
+cannot see a match that was never recorded: a tracked file a glob gained
+after the attest left the row ``met``, and only ``--attest --check`` noticed.
+:func:`unattested_members` closes that from the grading side, on the same
+basis -- the git index, never the filesystem -- so the two commands agree
+about what a glob covers.
+
 This module does not import :mod:`signoff_attest` at module level (which
-imports us): the path validator is imported lazily. The error class comes
-from the leaf :mod:`signoff_base`.
+imports us): the path validator, the inventory reader and the path-list table
+are imported lazily. The error class comes from the leaf :mod:`signoff_base`.
 """
 
 from __future__ import annotations
@@ -32,11 +40,16 @@ from __future__ import annotations
 import fnmatch
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
+from ._git_tracked import tracked_files
 from ._jsonnum import is_int
+from .env_provenance import find_repo_root
+from .signoff_artifact import evidence_dir_of, input_artifact_value
 from .signoff_base import AttestationError
+from .signoff_input_set import member_identity
 
 #: The inventory ``schema_version`` that introduced ``{"glob": ...}``
 #: members. A schema-1 inventory is refused, not silently reinterpreted;
@@ -194,3 +207,245 @@ def _tracked_files(root: str, field: str, pattern: str) -> list[str]:
             "(git-tracked files only), never from the filesystem"
         )
     return [path for path in completed.stdout.split("\0") if path]
+
+
+# --------------------------------------------------------------------------- #
+# Grading: re-expand the cited inventory's globs (issue #10732)
+# --------------------------------------------------------------------------- #
+
+#: ``detail.artifact_binding.members[].reason`` of the rows
+#: :func:`unattested_members` reports. ``unattested_glob_match`` rides a
+#: ``stale`` row naming a tracked file a glob covers and no ``present`` check
+#: records; the other two ride one ``unverifiable`` row naming the inventory.
+REASON_UNATTESTED_MATCH = "unattested_glob_match"
+REASON_GLOB_UNLISTABLE = "glob_unlistable"
+REASON_INVENTORY_UNREADABLE = "inventory_unreadable"
+
+#: ``detail.hint`` for each reason above -- the remedy it implies.
+_HINTS: dict[str, str] = {
+    REASON_UNATTESTED_MATCH: (
+        "git-tracked files match a glob member of the attested inventory and "
+        "have no `present` check in the envelope -- the glob's coverage grew "
+        "after it was attested; re-run `klt signoff --attest` on the "
+        "inventory and cite the new envelope"
+    ),
+    REASON_GLOB_UNLISTABLE: (
+        "the attested inventory has glob members, which expand from the git "
+        "index (`git ls-files`) and never from the filesystem, and git cannot "
+        "list the files of the repo root being graded -- it is not a git "
+        "checkout of its own, or git is unavailable; grade the manifest "
+        "inside its checkout"
+    ),
+    REASON_INVENTORY_UNREADABLE: (
+        "the envelope records an inventory schema_version that allows glob "
+        "members, and the inventory it binds could not be read back as the "
+        "attested JSON document, so its globs cannot be re-expanded; re-run "
+        "`klt signoff --attest` and cite the new envelope"
+    ),
+}
+
+
+def _path_lists(envelope: Mapping[str, Any]) -> Sequence[tuple[str, str]]:
+    """The ``(field, role)`` path lists whose globs ``envelope``'s inventory
+    may hold, or ``()`` when it cannot hold any: the envelope records no
+    ``inventory_schema_version`` of :data:`GLOB_SCHEMA_VERSION` or later (a
+    hand-written one has no ``attestation`` block, and binds an arbitrary
+    file rather than an inventory), or its item has no path list.
+
+    The lists are the producer's own table, so an item that gains glob
+    members is covered here without being named."""
+    attestation = envelope.get("attestation")
+    version = (
+        attestation.get("inventory_schema_version")
+        if isinstance(attestation, Mapping)
+        else None
+    )
+    item = envelope.get("t1_item")
+    if not is_int(item) or not is_int(version) or version < GLOB_SCHEMA_VERSION:
+        return ()
+    from klayout_tools.signoff_attest import _PATH_LISTS
+
+    return _PATH_LISTS.get(item, ())
+
+
+def _inventory_binding(resolution: Mapping[str, Any]) -> tuple[Any, Any]:
+    """``(path value, recorded hash)`` of the inventory the envelope binds.
+
+    A single-path binding *is* the inventory (items 9 and 10). A set binding
+    (item 1, issue #4764) lists it among the members, and the envelope's
+    ``source`` says which one; a ``source`` naming no bound member returns
+    it with no hash, which nothing can re-hash to."""
+    envelope = resolution["envelope"]
+    members = resolution.get("input_members")
+    if not members:
+        return input_artifact_value("generic", envelope), resolution["content_hash"]
+    named = {"path": envelope.get("source"), "scope": "repo"}
+    identity = member_identity(named)
+    for member in members:
+        if identity is not None and member_identity(member["path"]) == identity:
+            return member["path"], member["content_hash"]
+    return named, None
+
+
+def _bound_inventory(
+    value: Any,
+    recorded: Any,
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> dict[str, Any] | None:
+    """The inventory, parsed from the very bytes that re-hash to its pin --
+    so the globs read here are the ones that were attested -- or ``None``
+    when no candidate is that document. Only the repo-scoped form
+    ``--attest`` writes is an inventory binding: any other shape names no
+    root its patterns could be relative to."""
+    if not (isinstance(value, Mapping) and value.get("scope") == "repo"):
+        return None
+    from klayout_tools.signoff_attest import _read_inventory
+
+    for candidate in resolve(
+        value, resolution["spec"], evidence_dir_of(resolution), repo_root
+    ):
+        try:
+            inventory, digest = _read_inventory(candidate)
+        except AttestationError:
+            continue
+        if digest == recorded:
+            return inventory
+    return None
+
+
+def _inventory_globs(
+    inventory: Mapping[str, Any] | None, fields: Sequence[tuple[str, str]]
+) -> list[tuple[str, str]] | None:
+    """``(role, canonical pattern)`` for every glob member of ``inventory``'s
+    path lists; ``None`` when there is no inventory, or a pattern is one
+    ``--attest`` would have refused (so it cannot be expanded here either)."""
+    if inventory is None:
+        return None
+    globs: list[tuple[str, str]] = []
+    for field, role in fields:
+        entries = inventory.get(field)
+        for entry in entries if isinstance(entries, list) else ():
+            if not is_glob_entry(entry):
+                continue
+            try:
+                globs.append((role, _validated_pattern(entry["glob"], field)))
+            except AttestationError:
+                return None
+    return globs
+
+
+def _recorded_members(envelope: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """``(role, path)`` of every ``present`` check the envelope records. The
+    role is part of the identity: a re-attest gives a file one check per role
+    it holds, so a path recorded under another role is not this glob's."""
+    checks = envelope["attestation"].get("checks")
+    return {
+        (check["role"], check["path"])
+        for check in (checks if isinstance(checks, list) else ())
+        if isinstance(check, Mapping)
+        and check.get("check") == "present"
+        and isinstance(check.get("role"), str)
+        and isinstance(check.get("path"), str)
+    }
+
+
+def _unattested_matches(
+    globs: Sequence[tuple[str, str]],
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+) -> list[str] | None:
+    """The git-tracked files matching one of ``globs`` that the envelope
+    records no ``present`` check for, sorted; ``None`` when the root has no
+    git index of its own to expand them from.
+
+    The root is the one a repo-scoped path resolves against
+    (:func:`~._git_tracked.repo_scoped_candidates`): the explicit
+    ``--repo-root``, else the checkout the evidence file lives in."""
+    root = (
+        repo_root
+        if repo_root is not None
+        else find_repo_root(
+            evidence_dir_of(resolution) or resolution["spec"].get("cwd") or os.getcwd()
+        )
+    )
+    tracked = tracked_files(root) if root is not None else None
+    if tracked is None:
+        return None
+    recorded = _recorded_members(resolution["envelope"])
+    return sorted(
+        {
+            path
+            for role, pattern in globs
+            for path in tracked
+            if fnmatch.fnmatchcase(path, pattern) and (role, path) not in recorded
+        }
+    )
+
+
+def _member(path: Any, recorded: Any, status: str, reason: str) -> dict[str, Any]:
+    """One row in the shape the ``present`` re-hash reports its members in."""
+    return {
+        "path": {"path": path, "scope": "repo"},
+        "content_hash": recorded,
+        "status": status,
+        "reason": reason,
+    }
+
+
+def unattested_members(
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+    detail: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Re-expand the cited inventory's glob members against the git index and
+    report what the envelope does not account for (issue #10732).
+
+    The grading-time counterpart of :func:`_expand_glob`, called beside the
+    ``present`` re-hash of issue #4197 and reporting in its member shape
+    (plus a ``reason``); ``resolve`` is the grader's own candidate resolver
+    (:func:`klayout_tools.signoff._resolve_input_artifact_value`), passed in
+    so this module never imports it. Each returned row refuses the citation,
+    and ``detail`` (when given) gains the ``hint`` its reason implies:
+
+    - a git-tracked file matching a glob with no ``present`` check of that
+      glob's role: one ``stale`` row per file, ``unattested_glob_match`` --
+      what ``--attest --check`` reports as drift;
+    - the inventory has globs and the repo root being graded has no git index
+      of its own to expand them from: one ``unverifiable`` row naming the
+      inventory, ``glob_unlistable``. Never a filesystem walk, and never
+      another repository's index;
+    - the envelope records a glob-capable inventory and binds nothing that
+      reads back as it: the same row with ``inventory_unreadable``.
+
+    ``[]`` when there is nothing to re-expand, which is decided without
+    asking git: an envelope whose inventory cannot hold a glob
+    (:func:`_path_lists`), or an inventory whose path lists hold none. Those
+    grade exactly as before, with or without a checkout.
+    """
+    fields = _path_lists(resolution["envelope"])
+    if not fields:
+        return []
+    value, recorded = _inventory_binding(resolution)
+    globs = _inventory_globs(
+        _bound_inventory(value, recorded, resolution, repo_root, resolve), fields
+    )
+    if globs == []:
+        return []
+    matches = (
+        None if globs is None else _unattested_matches(globs, resolution, repo_root)
+    )
+    if matches is not None:
+        reason = REASON_UNATTESTED_MATCH
+        rows = [_member(path, None, "stale", reason) for path in matches]
+    else:
+        reason = (
+            REASON_INVENTORY_UNREADABLE if globs is None else REASON_GLOB_UNLISTABLE
+        )
+        label = value.get("path") if isinstance(value, Mapping) else value
+        rows = [_member(label, recorded, "unverifiable", reason)]
+    if rows and detail is not None:
+        detail["hint"] = _HINTS[reason]
+    return rows
