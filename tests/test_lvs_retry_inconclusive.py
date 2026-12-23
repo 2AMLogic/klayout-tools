@@ -12,6 +12,7 @@ import multiprocessing
 import pytest
 
 import test_lvs_anonymous_net_retry as retry
+import test_lvs_repeated_label as repeated
 from klayout_tools import lvs, lvs_anonymous_nets
 from klayout_tools.lvs_base import LvsError
 
@@ -94,6 +95,35 @@ def test_report_says_when_no_limit_can_be_enforced(tmp_path, monkeypatch):
     (entry,) = retry._entries(report, retry._INCONCLUSIVE)
     assert entry["details"] == {"reason": "compare_failed"}
     assert "'fork' start method" in entry["description"]
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
+)
+@pytest.mark.parametrize("wrong_width", [False, True])
+def test_mixed_retry_in_a_daemonic_pool_worker(tmp_path, wrong_width):
+    layout = repeated._REPEATED_LABEL_LAYOUT_SPICE.replace("VSS VSS", r"VSS \$1")
+    reference = repeated._REPEATED_LABEL_REFERENCE_SPICE.replace("VSS VSS", r"VSS \$1")
+    if wrong_width:
+        reference = reference.replace("W=1U", "W=2U", 1)
+    with multiprocessing.get_context("fork").Pool(1) as pool:
+        report = pool.apply(
+            repeated._repeated_label_report,
+            (tmp_path, layout, reference),
+            {"anchor_top_level_pins": False},
+        )
+
+    assert not retry._entries(report, retry._DISCLOSURE)
+    if wrong_width:
+        assert report["status"] == "mismatch"
+        (entry,) = retry._entries(report, retry._INCONCLUSIVE)
+        assert "daemonic" in entry["description"]
+    else:
+        assert report["status"] == "match"
+        assert report["error_count"] == 0
+        assert not retry._entries(report, retry._INCONCLUSIVE)
+        (entry,) = retry._entries(report, "topology.top_level_pins_anchored")
+        assert entry["details"]["repeated_label_pin_families"] == ["DOUT", "PAD"]
 
 
 def test_retry_that_also_mismatches_adds_no_entry(tmp_path):

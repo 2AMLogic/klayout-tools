@@ -8070,8 +8070,11 @@ compare therefore has a limit:
   its details, as with `compare_timeout_s`, so it adds at most about twice the
   limit.
 
-A retry for repeated pin labels alone, with no anonymous name on both sides,
-has no default limit.
+A retry for repeated pin labels alone has no default limit. When the default
+anonymous-net limit cannot be enforced (for example, in a daemonic Python
+pool worker), repeated pin labels still get that retry with anonymous names
+left in place. A match then discloses only the repeated labels. If the nets
+still mismatch, the report says the anonymous-net retry could not run.
 
 One entry per run: `severity` is always `"warning"`, `side` is always
 `"both"`, and `details` counts the anonymous nets on each side and the

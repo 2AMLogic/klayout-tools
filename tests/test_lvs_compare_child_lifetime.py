@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import multiprocessing
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -54,6 +55,54 @@ def test_killed_caller_leaves_no_process_behind(signum):
     finally:
         caller.kill()
     assert caller.returncode != 0
+
+
+def test_killed_caller_ends_compare_while_a_forked_sibling_holds_the_pipe():
+    script = """
+import ctypes
+import multiprocessing
+import os
+import threading
+import time
+from klayout_tools.lvs_timeout import run_with_deadline
+
+ctx = multiprocessing.get_context("fork")
+comparing = ctx.Event()
+
+def compare():
+    comparing.set()
+    ctypes.PyDLL(None).sleep(60)
+
+def sibling():
+    print("sibling ready", flush=True)
+    os.close(1)
+    os.close(2)
+    time.sleep(60)
+
+def fork_during_compare():
+    comparing.wait()
+    ctx.Process(target=sibling).start()
+
+threading.Thread(target=fork_during_compare).start()
+run_with_deadline(compare, 60, {})
+"""
+    caller = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        readable, _, _ = select.select([caller.stdout], [], [], 15)
+        assert readable and caller.stdout.readline() == b"sibling ready\n"
+        caller.kill()
+        # Only the caller, supervisor and compare still hold stdout/stderr.
+        # Their pipes must reach EOF while the sibling is still asleep.
+        caller.communicate(timeout=5)
+        assert caller.returncode == -signal.SIGKILL
+    finally:
+        os.killpg(caller.pid, signal.SIGKILL)
+        caller.wait()
 
 
 def test_deadline_ends_the_compare_while_another_fork_holds_the_pipe(monkeypatch):

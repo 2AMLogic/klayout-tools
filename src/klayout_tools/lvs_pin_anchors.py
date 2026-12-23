@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from itertools import count
 from typing import Any, NamedTuple
 
 from .lvs_anonymous_nets import (
     anonymous_nets_disclosure,
-    default_retry_limit_s,
+    anonymous_retry_options,
+    first_pass_after_retry,
     restore_logger_net_names,
-    retry_inconclusive,
     shared_anonymous_nets,
 )
 from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED, LvsError
@@ -119,17 +120,17 @@ def _repeated_label_pin_nets(circuit: Any) -> dict[str, list[Any]]:
 
 
 def _rename_nets_neutral(
-    families: Mapping[str, Sequence[Any]], side: str
+    families: Mapping[str, Sequence[Any]], side: str, occupied: set[str]
 ) -> list[tuple[Any, str]]:
     """Give every family net a side-specific unique name; return
     ``[(net, original_name)]`` so the caller can restore them."""
     restore: list[tuple[Any, str]] = []
-    counter = 0
+    candidates = (f"__RLF_{side}{index}" for index in count())
+    available = (name for name in candidates if name not in occupied)
     for base in sorted(families):
         for net in families[base]:
             restore.append((net, net.name))
-            net.name = f"__RLF_{side}{counter}"
-            counter += 1
+            net.name = next(available)
     return restore
 
 
@@ -151,8 +152,14 @@ def _match_under_neutral_names(
     """
     if budget.spent is not None:
         return budget.spent
-    restore = _rename_nets_neutral(layout_rename, "L") + (
-        _rename_nets_neutral(reference_rename, "R")
+    occupied = {
+        net.expanded_name().upper()
+        for netlist in (layout_netlist, reference_netlist)
+        for circuit in netlist.each_circuit()
+        for net in circuit.each_net()
+    }
+    restore = _rename_nets_neutral(layout_rename, "L", occupied) + (
+        _rename_nets_neutral(reference_rename, "R", occupied)
     )
     neutral_names = [(net.expanded_name(), net) for net, _ in restore]
     try:
@@ -221,10 +228,11 @@ def _retry_with_neutral_family_names(
     layout_family = _repeated_label_pin_nets(layout_circuit)
     reference_family = _repeated_label_pin_nets(reference_circuit)
     anonymous = shared_anonymous_nets(layout_netlist, reference_netlist)
+    anonymous, compare_timeout_s, unavailable = anonymous_retry_options(
+        anonymous, compare_timeout_s, compared_for_s
+    )
     if not (layout_family or reference_family or anonymous):
-        return first_pass
-    if anonymous and compare_timeout_s is None:
-        compare_timeout_s = default_retry_limit_s(compared_for_s)
+        return first_pass_after_retry(first_pass, unavailable)
     (
         retry_comparer,
         retry_logger,
@@ -262,11 +270,8 @@ def _retry_with_neutral_family_names(
         layout_rename,
         reference_rename,
     )
-    if outcome is None:
-        return first_pass
-    if isinstance(outcome, Exception):
-        warnings = [*first_pass[7], retry_inconclusive(outcome)]
-        return (*first_pass[:7], warnings, *first_pass[8:])
+    if outcome is None or isinstance(outcome, Exception):
+        return first_pass_after_retry(first_pass, outcome or unavailable)
     restore_logger_net_names(retry_logger, outcome)
     families = sorted(set(layout_family) | set(reference_family))
     if families:

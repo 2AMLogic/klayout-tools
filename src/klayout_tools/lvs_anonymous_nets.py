@@ -21,9 +21,10 @@ from ._warn import warn
 from .lvs_base import (
     CATEGORY_COMPARE_RETRY_INCONCLUSIVE,
     CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED,
+    LvsError,
 )
 from .lvs_mismatch import _mismatch
-from .lvs_timeout import CompareTimeout
+from .lvs_timeout import CompareTimeout, deadline_fork_context
 
 #: ``$12``, or ``1.$12`` once a flatten has prefixed the instance path. The
 #: stored name (``Net.name``), not the escaped ``expanded_name()`` spelling.
@@ -83,6 +84,21 @@ def shared_anonymous_nets(
     if not shared:
         return None
     return AnonymousNets(layout, reference, len(shared))
+
+
+def anonymous_retry_options(
+    nets: AnonymousNets | None, timeout_s: float | None, compared_for_s: float
+) -> tuple[AnonymousNets | None, float | None, LvsError | None]:
+    """If the implicit deadline is unavailable, keep the original unbounded
+    repeated-label retry and leave anonymous names alone. Only a mismatch
+    from that fallback needs to disclose the skipped anonymous retry."""
+    if nets is None or timeout_s is not None:
+        return nets, timeout_s, None
+    try:
+        deadline_fork_context()
+    except LvsError as exc:
+        return None, None, exc
+    return nets, default_retry_limit_s(compared_for_s), None
 
 
 def restore_logger_net_names(logger: Any, original: Mapping[str, str]) -> None:
@@ -159,3 +175,13 @@ def retry_inconclusive(reason: Exception) -> dict[str, Any]:
         "both",
         details={"reason": code},
     )
+
+
+def first_pass_after_retry(
+    first_pass: tuple[Any, ...], reason: Exception | None
+) -> tuple[Any, ...]:
+    """Keep the original mismatch, disclosing an unfinished retry in its warnings."""
+    if reason is None:
+        return first_pass
+    warnings = [*first_pass[7], retry_inconclusive(reason)]
+    return (*first_pass[:7], warnings, *first_pass[8:])

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import contextlib
 import multiprocessing
+import os
 import signal
 import sys
 import threading
@@ -196,14 +197,14 @@ def _send_result(conn: Any, run: Callable[[], bool]) -> None:
         conn.close()
 
 
-def _child(conn: Any, caller: Any, run: Callable[[], bool]) -> None:
+def _child(conn: Any, caller: Any, caller_pid: int, run: Callable[[], bool]) -> None:
     """Run ``run`` in a process of its own and kill that process as soon as
     the caller says so or is gone, however it died (issue #10604).
 
     The comparer holds the GIL for the whole call, so no thread or Python
     signal handler of the comparing process could do this. ``caller`` is this
-    process's copy of the caller's end of the pipe: once it is closed only the
-    caller holds that end, and ``conn`` becomes readable when the caller dies.
+    process's copy of the caller's end of the pipe. A sibling may inherit that
+    end too, so also check for reparenting while waiting for a stop or exit.
     """
     caller.close()
     # Ctrl-C reaches the whole process group; the caller decides what it means.
@@ -213,10 +214,29 @@ def _child(conn: Any, caller: Any, run: Callable[[], bool]) -> None:
     )
     worker.start()
     try:
-        wait_any([conn, worker.sentinel])
+        while os.getppid() == caller_pid:
+            if wait_any([conn, worker.sentinel], timeout=0.25):
+                break
     finally:
         worker.kill()
         worker.join()
+
+
+def deadline_fork_context() -> multiprocessing.context.ForkContext:
+    """Return the fork context for a bounded compare, or explain why it cannot run."""
+    try:
+        mp = multiprocessing.get_context("fork")
+    except ValueError as exc:
+        raise LvsError(
+            "options.compare_timeout_s needs the 'fork' start method, which "
+            "this platform does not provide"
+        ) from exc
+    if multiprocessing.current_process().daemon:
+        raise LvsError(
+            "a netlist compare with a time limit needs a child process, which "
+            "a daemonic multiprocessing worker may not start"
+        )
+    return mp
 
 
 def run_with_deadline(
@@ -231,20 +251,9 @@ def run_with_deadline(
 
     The child's verdict is discarded -- see the module docstring.
     """
-    try:
-        mp = multiprocessing.get_context("fork")
-    except ValueError as exc:
-        raise LvsError(
-            "options.compare_timeout_s needs the 'fork' start method, which "
-            "this platform does not provide"
-        ) from exc
-    if multiprocessing.current_process().daemon:
-        raise LvsError(
-            "a netlist compare with a time limit needs a child process, which "
-            "a daemonic multiprocessing worker may not start"
-        )
+    mp = deadline_fork_context()
     parent_conn, child_conn = mp.Pipe()
-    proc = mp.Process(target=_child, args=(child_conn, parent_conn, run))
+    proc = mp.Process(target=_child, args=(child_conn, parent_conn, os.getpid(), run))
     started = time.monotonic()
     proc.start()
     try:

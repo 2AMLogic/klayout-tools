@@ -199,6 +199,35 @@ def test_correct_hint_on_an_anonymous_net_is_not_reported_as_rejected(tmp_path):
     assert report["error_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("layout_bulk", "reference_bulk"),
+    [
+        ("__RLF_L0", "__RLF_L0"),
+        ("__RLF_R0", "__RLF_R0"),
+        ("__RLF_R1", "__RLF_R1"),
+        ("__RLF_R0", "__RLF_L0"),  # a collision only with the opposite side
+    ],
+)
+def test_hint_and_ids_for_a_user_net_named_like_a_temporary_net(
+    tmp_path, layout_bulk, reference_bulk
+):
+    report = _report(
+        tmp_path,
+        _flat(_LAYOUT_NUMBERS).replace("vsubs", layout_bulk),
+        _flat(_REFERENCE_NUMBERS).replace("vsubs", reference_bulk),
+        hints={"same_nets": [[layout_bulk, reference_bulk]]},
+    )
+
+    assert report["status"] == "match"
+    assert report["error_count"] == 0
+    assert not _entries(report, "hints.rejected")
+    (bulk,) = [
+        row for row in report["net_correspondence"] if row["layout"] == layout_bulk
+    ]
+    assert bulk["reference"] == reference_bulk
+    assert bulk["layout_id"] == bulk["reference_id"] == 3
+
+
 def test_mismatch_without_a_shared_anonymous_name_runs_no_extra_compare(
     tmp_path, monkeypatch
 ):
