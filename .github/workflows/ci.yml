@@ -1731,9 +1731,13 @@ jobs:
         # the merge queue (the group is ejected), not on the PR. Config lives
         # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
+        #
+        # scripts/ci-pytest-memory.sh prints the runner's peak memory after
+        # pytest's own output and exits with pytest's status (issue #10648).
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
-          uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
+          scripts/ci-pytest-memory.sh \
+            uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
