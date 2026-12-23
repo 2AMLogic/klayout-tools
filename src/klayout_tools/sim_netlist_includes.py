@@ -13,10 +13,15 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
+from .sim_include_env import (
+    engine_env,
+    expand_leading_variable,
+    unset_include_diagnostic,
+)
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -83,22 +88,6 @@ class IncludeSearchPath:
         return candidates[-1]
 
 
-def _unset_include_diagnostic(
-    netlist_path: str, number: int, target: str, expanded: str
-) -> dict[str, str]:
-    unset = sorted(set(re.findall(r"\$\{?(\w+)\}?", expanded)))
-    return {
-        "severity": "error",
-        "code": "missing_include",
-        "message": (
-            f"{netlist_path} line {number}: .include target "
-            f"{target!r} names environment variable(s) "
-            f"{', '.join(unset) or '?'} that are not set on this "
-            "host, so ngspice cannot load it"
-        ),
-    }
-
-
 def _expand_include_line(
     line: str, number: int, netlist_path: str, pdk_root: str | None
 ) -> tuple[str | None, dict[str, str] | None]:
@@ -119,7 +108,7 @@ def _expand_include_line(
     expanded_parts = [os.path.expandvars(part) for part in parts]
     unresolved = "".join(expanded_parts)
     if "$" in unresolved:
-        return None, _unset_include_diagnostic(netlist_path, number, target, unresolved)
+        return None, unset_include_diagnostic(netlist_path, number, target, unresolved)
     expanded = os.path.expanduser((pdk_root or "").join(expanded_parts))
     if not quote and any(ch.isspace() for ch in expanded):
         quote = '"'
@@ -205,7 +194,11 @@ class _LibraryReference:
 
 
 class _ClosureWalk:
-    """Read includes inline, then expand the referenced library sections."""
+    """Read includes inline, then expand the referenced library sections.
+
+    ``env`` holds the variables the engine expands in a file below the netlist
+    (:func:`~klayout_tools.sim_include_env.engine_env`). Without it a target
+    there that starts with ``$`` is left unread."""
 
     def __init__(
         self,
@@ -213,9 +206,11 @@ class _ClosureWalk:
         *,
         skip: Callable[[str], bool] | None = None,
         read_file: Callable[[str], str] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.skip = skip
         self.read_file = read_file or _read
+        self.env = env or {}
         self.netlist_path = netlist_path
         self.search = IncludeSearchPath()
         self.sources: dict[str, _Source] = {}
@@ -356,9 +351,9 @@ class _ClosureWalk:
         )
 
     def _expand_target(self, source: _Source, target: str) -> str:
-        if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
-            return os.path.expandvars(target)
-        return target
+        if source.path != self.netlist_path:
+            return expand_leading_variable(target, self.env)
+        return target if _PDK_ROOT_VAR.search(target) else os.path.expandvars(target)
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
@@ -377,9 +372,11 @@ class _ClosureWalk:
                 )
             return None
         source.refs.append(ref)
-        if os.path.realpath(ref.hit) in self.sources or (
-            self.skip and self.skip(ref.hit)
-        ):
+        if os.path.realpath(ref.hit) in self.sources:
+            # ngspice reads it again, and searches the directory of this path too.
+            self.search.visit(ref.hit)
+            return None
+        if self.skip and self.skip(ref.hit):
             return None
         try:
             text = self.read_file(ref.hit)
@@ -432,6 +429,7 @@ def absolutize_closure(
     *,
     top_name: str,
     strict: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Relocate the rewritten top deck and any dependencies whose meaning would
     change in the new directory. Walk includes inline and libraries in section
@@ -440,7 +438,7 @@ def absolutize_closure(
     netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
-    walk = _ClosureWalk(netlist_path)
+    walk = _ClosureWalk(netlist_path, env=env)
     libs = walk.read(netlist_path, top_text, strict=strict)
     walk.resolve_libs(libs, strict=strict)
     destinations = walk.write_dependencies(dest_dir, top_name)
@@ -455,9 +453,9 @@ def expand_netlist_includes(
     """Expand ``$VAR``/``~`` in the netlist body's own ``.include``/``.inc``
     targets on the *executing* host (issue #2926).
 
-    ngspice does not expand environment variables in include paths, so a
-    ``$PDK_ROOT/...`` include (which off-host backends deliberately leave
-    verbatim for the executing host) would otherwise fail to load. Uses the
+    ngspice expands only a ``$NAME`` that starts the path, not ``${NAME}`` or
+    one further in, so such an include (off-host backends deliberately leave
+    ``$PDK_ROOT`` for the executing host) would otherwise fail to load. Uses the
     same ``os.path.expandvars``/``expanduser`` semantics as
     ``sim_staging`` (an unset variable stays as ``$``). Returns
     ``(netlist_path_to_include, diagnostics)``: the original path unchanged
@@ -496,5 +494,6 @@ def expand_netlist_includes(
         corner_dir,
         top_name="netlist.expanded.cir",
         strict=False,
+        env=engine_env(pdk_root),
     )
     return rewritten, diagnostics

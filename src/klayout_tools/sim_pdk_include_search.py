@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from .sim_netlist_includes import (
     _PDK_ROOT_VAR,
@@ -19,8 +19,13 @@ class PdkClosureWalk(_ClosureWalk):
     """The closure as a corner reads it: ``$PDK_ROOT`` in the netlist body
     names ``pdk_root`` (``None``: such an include is left unread)."""
 
-    def __init__(self, netlist_path: str, pdk_root: str | None) -> None:
-        super().__init__(netlist_path)
+    def __init__(
+        self,
+        netlist_path: str,
+        pdk_root: str | None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(netlist_path, env=env)
         self.pdk_root = pdk_root
 
     def _expand_target(self, source: _Source, target: str) -> str:

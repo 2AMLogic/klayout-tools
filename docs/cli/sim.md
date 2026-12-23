@@ -1688,9 +1688,16 @@ absolute. A file below it is referenced where it lies unless the move could
 change what it loads (its target is not simply beside it, or another searched
 directory holds the same name); such a file, and each file including it, is
 copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
-are followed too. A non-PDK `$VAR` include in the netlist body must resolve
-on the submitting host. The stager ships its file and nested design inputs
-under job-relative names. An unresolved target stops the job before upload.
+are followed too. In a file below the netlist, ngspice itself expands a
+`$NAME` that starts a target (up to the first `/`; not `${NAME}`, and not a
+`$` further in). The include-expanded copy and the `netlist_overrides` and
+`mismatch_sensitivity` copies follow such a target with the environment the
+corner runs with, where `$PDK_ROOT` is `models.pdk_root` when that is set. The
+`supply_waveforms` and gated copies leave it as written and do not check what
+the file it names includes. A non-PDK `$VAR` include in the netlist body must
+resolve on the submitting host. The stager ships its file and nested design
+inputs under job-relative names. An unresolved target stops the job before
+upload.
 Worker-owned PDK references resolve against the worker's installation. When
 a readable PDK file has a relative reference that resolves to a design file,
 gating and staging report both paths and stop before dispatch. Relocating the
@@ -4828,7 +4835,8 @@ symlink-resolved form is replaced too. The same substitution is applied to
 `.spiceinit` in the corner directory. Paths outside every root are left as written.
 
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
-does not expand `$VAR` in include paths, so klt executes the real-path deck
+expands only a `$NAME` that starts an include path, from its own environment,
+where most of these tokens are not set. So klt executes the real-path deck
 and rewrites it only after the engine has exited. With the option off, deck
 and log bytes are unchanged.
 

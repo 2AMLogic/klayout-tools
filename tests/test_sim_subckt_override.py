@@ -225,15 +225,17 @@ def _override(root, netlist, *, name="dut", work="scratch", **kwargs):
     return ovr.apply_overrides(str(netlist), [item], work_dir=str(scratch), **kwargs)
 
 
-def _layout(tmp_path, key):
+def _layout(tmp_path, key, monkeypatch):
     build, current = layouts.OVERRIDE_LAYOUTS[key]
     root = tmp_path / "design"
+    for name, value in layouts.variables(root).items():
+        monkeypatch.setenv(name, value)
     return root, build(root), current * 1e-3
 
 
 @pytest.mark.parametrize("key", layouts.OVERRIDE_LAYOUTS)
-def test_the_copies_load_the_files_the_original_loads(tmp_path, key):
-    root, netlist, _ = _layout(tmp_path, key)
+def test_the_copies_load_the_files_the_original_loads(tmp_path, monkeypatch, key):
+    root, netlist, _ = _layout(tmp_path, key, monkeypatch)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     original = "".join(_loaded_closure(str(netlist)))
 
@@ -250,8 +252,10 @@ def test_the_copies_load_the_files_the_original_loads(tmp_path, key):
 
 @requires_ngspice(min_major=46)
 @pytest.mark.parametrize("key", layouts.OVERRIDE_LAYOUTS)
-def test_the_engine_reads_the_override_and_the_original_parameters(tmp_path, key):
-    root, netlist, current = _layout(tmp_path, key)
+def test_the_engine_reads_the_override_and_the_original_parameters(
+    tmp_path, monkeypatch, key
+):
+    root, netlist, current = _layout(tmp_path, key, monkeypatch)
     deck, _ = _override(root, netlist)
 
     plain = _op_current(str(netlist), tmp_path / "plain", 1, source="v1")
@@ -285,23 +289,62 @@ def test_a_pdk_root_include_loads_the_same_files(tmp_path, shadow):
         assert re.findall(r"RVAL=\dk", loaded) == [wanted], name
 
 
-def test_run_sim_reads_pdk_root_includes_from_the_requests_pdk(tmp_path, monkeypatch):
-    """``models.pdk_root``, not this host's ``$PDK_ROOT``, is what a corner
-    expands the body's ``$PDK_ROOT`` with."""
+@pytest.mark.parametrize("override", [True, False])
+def test_a_nested_pdk_root_include_loads_the_same_files(
+    tmp_path, monkeypatch, override
+):
+    """A file below the netlist names the PDK file. The corner runs with the
+    request's root as ``$PDK_ROOT``, whatever this process has. Without the
+    override, the ``~`` include makes the corner run a copy as well."""
+    root, pdk, home = (tmp_path / name for name in ("design", "pdk", "home"))
+    _write(pdk, "frag.cir", ".include nested.cir\n")
+    _write(pdk, "nested.cir", layouts.FAR)
+    _write(tmp_path, "other/frag.cir", ".param RVAL=3k\n")
+    _write(home, "bias.cir", "* bias\n")
+    _write(root, "nested.cir", layouts.NEAR)
+    _write(root, "sub/frag.cir", f".include $PDK_ROOT/frag.cir\n{layouts.DUT}")
+    deck = str(layouts.body(root, ".include sub/frag.cir", ".include ~/bias.cir"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "other"))
+
+    if override:
+        deck, _ = _override(root, deck, roots=(str(pdk),), pdk_root=str(pdk))
+    corner = tmp_path / "corner"
+    corner.mkdir()
+    expanded, _ = ni.expand_netlist_includes(deck, str(corner), str(pdk))
+
+    monkeypatch.setenv("PDK_ROOT", str(pdk))  # as the engine is started
+    loaded = "".join(_loaded_closure(expanded))
+    assert expanded != deck and ("{4*RVAL}" in loaded) is override
+    assert re.findall(r"RVAL=\dk", loaded) == ["RVAL=1k"]
+
+
+@pytest.mark.parametrize("source", ["request", "environment"])
+@pytest.mark.parametrize("name", ["pdk", "p\\1dk"])
+def test_run_sim_reads_pdk_root_includes_from_the_corners_pdk(
+    tmp_path, monkeypatch, source, name
+):
+    """A corner expands the body's ``$PDK_ROOT`` with ``models.pdk_root``, or
+    with this host's ``$PDK_ROOT`` when the request names no root."""
     mismatch_sensitivity_fixture.build(tmp_path)
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    _write(tmp_path, "pdk/frag.cir", ".include nested.cir\n")
-    _write(tmp_path, "pdk/nested.cir", layouts.NEAR)
+    pdk = (tmp_path / "pdk").rename(tmp_path / name)
+    if source == "request":
+        monkeypatch.delenv("PDK_ROOT", raising=False)
+    else:
+        monkeypatch.setenv("PDK_ROOT", str(pdk))
+    _write(pdk, "frag.cir", ".include nested.cir\n")
+    _write(pdk, "nested.cir", layouts.NEAR)
     _write(tmp_path, "models/reduced/nested.cir", layouts.FAR)
     layouts.replacement(tmp_path)
     layouts.body(tmp_path, layouts.DUT.rstrip(), ".include $PDK_ROOT/frag.cir")
     override = {"name": "dut", "replacement": "models/reduced/repl.cir"}
     request = {
         "netlist": "body.cir",
-        "models": {"pdk": "gf180mcuD", "pdk_root": str(tmp_path / "pdk")},
         "analysis": {"kind": "tran", "args": "1n 1u"},
         "netlist_overrides": {"subckt": [override]},
     }
+    if source == "request":
+        request["models"] = {"pdk": "gf180mcuD", "pdk_root": str(pdk)}
     (tmp_path / "request.json").write_text(json.dumps(request))
     decks: list[str] = []
     _fake_ngspice(monkeypatch, decks, lambda deck: "".join(_loaded_closure(deck)))

@@ -91,8 +91,9 @@ def _loaded_closure(deck: str) -> list[str]:
     it carries (directive lines dropped: a relocated or staged copy carries
     other spellings of them). The rule is the engine's, written out again
     here: a directory joins the search list when a file in it is read, an
-    include is read as its directive is met, and the working directory and
-    the klt-owned corner deck's directory hold no netlist file."""
+    include is read as its directive is met, a ``$NAME`` that starts a target
+    comes from the environment, and the working directory and the klt-owned
+    corner deck's directory hold no netlist file."""
     loaded: list[str] = []
     read: list[str] = []
 
@@ -113,6 +114,9 @@ def _loaded_closure(deck: str) -> list[str]:
             if match is None:
                 continue
             target = (match.group(1) or match.group(2)).strip("\"'")
+            if target.startswith("$"):
+                name, _, rest = target[1:].partition("/")
+                target = os.path.join(os.environ[name], rest)
             if os.path.isabs(target):
                 hit = target
             else:

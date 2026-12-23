@@ -313,6 +313,23 @@ def test_run_sim_copies_the_closure_with_the_requests_pdk_root(tmp_path, monkeyp
     assert seen == [str(tmp_path / "pdk")]
 
 
+def test_without_a_request_root_the_copies_use_this_hosts_pdk_root(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdk"))
+    seen = []
+
+    def stop(*_args, pdk_root, **_kwargs):
+        seen.append(pdk_root)
+        raise ovr.OverrideError("stop here")
+
+    monkeypatch.setattr(ovr, "write_closure_copies", stop)
+    with pytest.raises(SimError, match="stop here"):
+        _prepare(tmp_path)
+
+    assert seen == [str(tmp_path / "pdk")]
+
+
 def test_cards_go_before_a_final_end_card(tmp_path):
     netlist, _points, plan = _prepare(tmp_path, tb=fx.TB + ".end\n")
     lines = Path(netlist).read_text().rstrip().split("\n")

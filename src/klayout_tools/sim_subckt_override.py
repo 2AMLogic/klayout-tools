@@ -36,6 +36,7 @@ from ._provenance import sha256_file
 from ._spice_text import spice_lib_tokens
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
+from .sim_include_env import engine_env
 from .sim_netlist_includes import _LIB_DIRECTIVE, _NETLIST_INCLUDE_RE, _Source
 from .sim_netlist_includes import _read as _read_any
 from .sim_pdk_include_search import PdkClosureWalk
@@ -217,7 +218,7 @@ def _collect_edits(
 def _walk(path: str, pdk_root: str | None) -> PdkClosureWalk:
     """Every file ngspice reads from ``path``, in its own read order. A target
     that resolves nowhere is left for the engine to report."""
-    walk = PdkClosureWalk(path, pdk_root)
+    walk = PdkClosureWalk(path, pdk_root, engine_env(pdk_root))
     walk.resolve_libs(walk.read(path, _read_any(path), strict=False), strict=False)
     return walk
 

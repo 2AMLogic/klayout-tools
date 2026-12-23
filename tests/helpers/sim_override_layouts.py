@@ -10,6 +10,7 @@ that directory back in ngspice's search list and hide the defect.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -78,8 +79,37 @@ def _flat_library(root: Path) -> Path:
     return body(root, ".lib m.lib tt", DUT.rstrip())
 
 
-#: The issue's letter -> ``(build(root) -> netlist, current without the
-#: override in mA)``. The override must read a quarter of it.
+def variables(root: Path) -> dict[str, str]:
+    """The environment the ``variable`` layouts are read and run with."""
+    return {"KLT_TEST_MODELS": str(root / "models"), "KLT_TEST_SUBDIR": "models"}
+
+
+def _nested_variable(root: Path, card: str) -> Path:
+    """``models.cir``, named through a variable one level down, includes a
+    file that is beside the netlist and beside itself."""
+    _write(root, "blk/f.cir", f"{card}\n{DUT}")
+    _write(root, "models/models.cir", ".include corner.inc\n")
+    _write(root, "models/models.lib", SECTION.format(".include corner.inc\n"))
+    _write(root, "corner.inc", NEAR)
+    _write(root, "models/corner.inc", FAR)
+    return body(root, '.include "blk/f.cir"')
+
+
+def _second_path(root: Path) -> Path:
+    """``b/`` is searched only because ``b/common.cir``, a link to a file
+    already read, is included from there."""
+    _write(root, "a/common.cir", "* common\n")
+    _write(root, "b/params.cir", NEAR)
+    os.symlink("../a/common.cir", root / "b" / "common.cir")
+    _write(root, "c/bias.cir", "* bias\n")
+    _write(root, "c/params.cir", FAR)
+    names = ("a/common.cir", "b/common.cir", "c/bias.cir", "params.cir")
+    return body(root, *(f".include {name}" for name in names), DUT.rstrip())
+
+
+#: The issue's letter, or a name for a layout found in review -> ``(build(root)
+#: -> netlist, current without the override in mA)``. The override must read a
+#: quarter of it.
 OVERRIDE_LAYOUTS: dict[str, tuple[Callable[[Path], Path], float]] = {
     "A": (lambda root: _nested_param(root, far=True), -1.0),
     "B": (lambda root: _nested_param(root, far=False), -1.0),
@@ -91,6 +121,23 @@ OVERRIDE_LAYOUTS: dict[str, tuple[Callable[[Path], Path], float]] = {
     "H": (lambda root: _nested_library(root, near=False), -0.5),
     "I": (_flat_library, -1.0),
     "K": (_replacement_directory, -1.0),
+    "variable": (
+        lambda root: _nested_variable(root, ".include $KLT_TEST_MODELS/models.cir"),
+        -1.0,
+    ),
+    "variable-quoted": (
+        lambda root: _nested_variable(root, ".inc '$KLT_TEST_MODELS/models.cir'"),
+        -1.0,
+    ),
+    "variable-relative": (
+        lambda root: _nested_variable(root, ".include $KLT_TEST_SUBDIR/models.cir"),
+        -1.0,
+    ),
+    "variable-library": (
+        lambda root: _nested_variable(root, '.lib "$KLT_TEST_MODELS/models.lib" tt'),
+        -1.0,
+    ),
+    "second-path": (_second_path, -1.0),
 }
 
 
