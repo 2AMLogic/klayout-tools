@@ -4443,7 +4443,13 @@ curated-deck-only option under that engine — never a silent drop. See
 `--resistance-graph` — additively gain `terminals` and `pair_resistance_ohm`,
 copied verbatim from `klt extract`'s per-net `resistance_graph`.
 `terminals` lists the sorted geometry-derived names available when the
-calculation stopped. A skipped net with one terminal retains that name.
+calculation stopped. The names are `via@x,y` (a cut where current leaves the
+modelled conductor), `device@x,y` (a device card terminal's port),
+`pin:<name>@x,y` (a promoted pin) and, additively, `plate@x,y` (issue #10577:
+a MiM capacitor plate's attachment to a modelled conductor, owned by its
+card terminal; no existing name changes and the `schema_version` stays the
+same).
+A skipped net with one terminal retains that name.
 An unsupported solve can retain both terminal names, while a graph that
 failed before terminal discovery has an empty list.
 Each entry also carries `diagnostics` (issue #10135), the extract report's
@@ -4491,7 +4497,8 @@ internal to the reduction. The flag adds the following fields.
   two-terminal graph net kept issue #4037's `selected_resistance_ohm`) or
   `legacy`. `fallback_reason` reuses issue #5747's vocabulary
   (`resistance_source_reason`, first `unsupported` diagnostic `code`) and
-  uses `terminal_mismatch` when ownership, pin location or the remaining
+  uses `terminal_mismatch` when ownership, pin location, an unidentified
+  capacitor plate attachment (issue #10577) or the remaining
   placement match prevents reduction. It also reports `mom_rlc_override` (a
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
   `--parasitic-variant` drop kept the star) for emission-time overrides. A

@@ -492,6 +492,14 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   resistors reproduce the effective resistances between the retained terminals
   with those ties applied.
   Capacitance to ground splits equally among the emitted nodes.
+  A MiM capacitor plate attaches where its own geometry meets a modelled
+  conductor, as a `plate@x,y` terminal its card owns (issue #10577): over
+  the plate overlap on the `bottom_plate` metal, or where the
+  `top_plate_via` cuts on the top plate land on `top_plate_via_metal`. The
+  plate's card node is that attachment, never a nearby landing. A plate
+  with no such attachment, or one attachment shared by two cards, keeps the
+  legacy star with `terminal_mismatch` on a solved graph, on a two-terminal
+  net too.
   Ambiguous ownership or pin placement keeps the legacy star with
   `terminal_mismatch`. Unsupported and over-cap graphs and explicit
   overrides retain their fallback reasons. Two-terminal graphs continue
