@@ -114,6 +114,7 @@ _REQUEST_FIELD_DESTS = {
             "resistance_graph_max_cells",
             "resistance_graph_max_nodes",
             "resistance_graph_max_edges",
+            "resistance_ports",
             "distributed_rc",
             "substrate_tie_ohms",
             "resistance_paths",
@@ -261,6 +262,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
                 for key in request
                 if key.startswith("resistance_graph_max_")
             },
+            "resistance_ports": request.get("resistance_ports"),
             "distributed_rc": _bool("distributed_rc"),
             "substrate_tie_ohms": _number("substrate_tie_ohms"),
             "resistance_paths": _request_resistance_paths(request),

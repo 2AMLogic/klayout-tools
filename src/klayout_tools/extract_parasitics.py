@@ -46,6 +46,7 @@ in ``extract_base``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -65,6 +66,7 @@ from .extract_base import (
 from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
+from .extract_declared_ports import DeclaredPortCollector, ResistancePort
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
 from .extract_fragment_resistance import _region_n_squares
@@ -101,7 +103,7 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
-from .extract_parasitics_roles import _build_non_metal_roles
+from .extract_parasitics_roles import _build_non_metal_roles, _metal_port_regions
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
@@ -191,33 +193,6 @@ def _drawn_region(
     if layer_index is None:
         return kdb.Region()
     return kdb.Region(top_cell.begin_shapes_rec(layer_index)).merged()
-
-
-def _metal_port_regions(
-    contacts: kdb.Region | None, vias: list[kdb.Region], level: int
-) -> list[kdb.Region]:
-    """One net's inter-layer landings on metal ``level`` (issue #2359): the
-    contacts underneath level ``0``, plus the via layers immediately below
-    and above it (``vias[level - 1]`` and ``vias[level]``, index-aligned with
-    ``deck.vias``).
-
-    These are the points a lumped series current can actually enter or leave
-    this net's conductor on this level through -- everything else on the
-    fragment is a stub, not a terminal. Returned **one region per landing
-    layer**, never pre-merged (issue #7028): a li1 pad joining a licon row
-    to an mcon row has two distinct interfaces, and combining them into one
-    point cloud lets the rows' own span pick the current axis. Returns an
-    empty list when the caller supplied no contact/via geometry, which
-    simply leaves every fragment on the whole-fragment fit.
-    """
-    ports: list[kdb.Region] = []
-    if level == 0 and contacts is not None:
-        ports.append(contacts)
-    if 0 <= level - 1 < len(vias):
-        ports.append(vias[level - 1])
-    if 0 <= level < len(vias):
-        ports.append(vias[level])
-    return ports
 
 
 def _role_drawn_regions(
@@ -697,6 +672,7 @@ def _measure_ground_roles(
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None,
+    resistance_ports: Sequence[ResistancePort],
     parasitics_top_cell_only: bool,
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
@@ -727,13 +703,15 @@ def _measure_ground_roles(
         state.num_metals,
     )
     contact_layer_index = layer_index.get("contact")
-    graph_collector = ResistanceGraphCollector(
+    graph_collector = DeclaredPortCollector(
         l2n,
         resistance_graph,
         resistance_graph_r_cut_ohm,
         parasitics_deck,
         mos_flavours=deck.mos_flavours,
         caps=resistance_graph_caps,
+        ports=resistance_ports,
+        drawn=drawn,
     )
 
     for net in nets:
@@ -799,6 +777,7 @@ def _compute_parasitics(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -932,7 +911,8 @@ def _compute_parasitics(
     landing's per-cut resistance resolves from the deck (issue #6917; see
     :func:`~klayout_tools.extract_cut_resistance.cut_resistance_resolver`), so
     a net whose landing types are curated solves without
-    ``--resistance-graph-r-cut``.
+    ``--resistance-graph-r-cut``. On a net named by ``resistance_ports``
+    (issue #10675) the declared ports are the graph's only terminals.
 
     Returns a 2-tuple:
 
@@ -1022,6 +1002,7 @@ def _compute_parasitics(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=resistance_ports,
         parasitics_top_cell_only=parasitics_top_cell_only,
     )
     deduction_um2, coupled_pairs = compute_coupling(

@@ -241,6 +241,11 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
+from .extract_declared_ports import (
+    ResistancePort,
+    require_measured_nets,
+    resolve_resistance_ports,
+)
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -323,7 +328,7 @@ from .extract_netlist_target import _validate_safe_spice_names_flags
 from .extract_netlist_target import default_output_path as default_output_path
 from .extract_netlist_write import PIN_TIE_RESISTANCE as PIN_TIE_RESISTANCE
 from .extract_netlist_write import write_flat_netlist, write_spice_netlist
-from .extract_netselect import NetSelectors
+from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -644,26 +649,6 @@ def _substrate_spreading_block(
     return block
 
 
-def _adopt_resolved_net_selectors(
-    net_selectors: NetSelectors | None,
-    critical_nets_set: frozenset[str] | None,
-    parasitics_nets_set: frozenset[str] | None,
-    distributed_rc: bool,
-) -> tuple[frozenset[str] | None, frozenset[str] | None]:
-    """Take the net sets :class:`NetSelectors` resolved during extraction
-    (issue #2974); ``--distributed-rc`` needs the resolved set non-empty."""
-    if net_selectors is None:
-        return critical_nets_set, parasitics_nets_set
-    critical_nets_set = net_selectors.critical_nets or critical_nets_set
-    parasitics_nets_set = net_selectors.parasitics_nets or parasitics_nets_set
-    if distributed_rc and not critical_nets_set:
-        raise ExtractError(
-            "--distributed-rc requires --critical-net: the requested "
-            "--critical-net-pattern/--critical-net-all resolved to no net"
-        )
-    return critical_nets_set, parasitics_nets_set
-
-
 def _label_layers_from_report(
     committed: dict[str, Any],
 ) -> dict[str, tuple[int, int] | None] | None:
@@ -731,6 +716,7 @@ def run_extract(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
     distributed_rc: bool = False,
@@ -1285,6 +1271,8 @@ def run_extract(
     defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
     An exceeded cap reports ``graph_too_large`` and its value, retaining the
     legacy scalar. Omitted caps use the builder defaults. Requires a graph.
+    ``resistance_ports`` (``--resistance-port``, #10675) replaces the graph's own
+    terminals on each net it names. See :mod:`klayout_tools.extract_declared_ports`.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C
@@ -2228,6 +2216,12 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    declared_ports = resolve_resistance_ports(
+        resistance_ports,
+        parasitics_deck,
+        resistance_graph=resistance_graph,
+        emits_graph=emit_selected_resistance or emit_resistance_network,
+    )
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2304,6 +2298,7 @@ def run_extract(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=declared_ports,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
         # Issue #2854: rename each surviving promoted pin net to its
@@ -2329,6 +2324,7 @@ def run_extract(
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
+    require_measured_nets(declared_ports, parasitic_nets)
 
     dead_metal_summary = _dead_metal.summarize_dead_metal(dead_metal)
     dead_metal = _dead_metal.drop_dead_metal_rows(dead_metal, warnings, omit_dead_metal)
@@ -3191,6 +3187,7 @@ def extract_netlist_from_layout(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
@@ -3609,6 +3606,7 @@ def extract_netlist_from_layout(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=resistance_ports,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
         rename_declared_pins=rename_declared_pins,
@@ -5013,6 +5011,7 @@ def _extract_netlist(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
@@ -7222,6 +7221,7 @@ def _extract_netlist(
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
+                resistance_ports=resistance_ports,
                 # Per-fragment square counting (issue #2359): `via_index` lets
                 # the parasitics pass read each net's own via landings back
                 # through `polygons_of_net`, so it can tell where current enters

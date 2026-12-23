@@ -154,3 +154,34 @@ def rails_under_via(
         if not rail["region"].interacting(via_region).is_empty():
             hits.append(rail)
     return hits
+
+
+def contact_factor(piece: kdb.Box, patch: kdb.Box) -> float | None:
+    """How ``patch`` reaches ``piece``: ``None`` for no contact, ``0.0`` for
+    a positive-area overlap (the patch contracts the piece), else the
+    half-piece factor ``d / (2 w)`` for a patch that only abuts a side (``d``
+    the piece extent normal to that side, ``w`` the contact length)."""
+    dx = min(piece.right, patch.right) - max(piece.left, patch.left)
+    dy = min(piece.top, patch.top) - max(piece.bottom, patch.bottom)
+    if dx < 0 or dy < 0:
+        return None
+    if dx > 0 and dy > 0:
+        return 0.0
+    if dx == 0 and dy > 0:
+        return piece.width() / (2.0 * dy)
+    if dy == 0 and dx > 0:
+        return piece.height() / (2.0 * dx)
+    return None
+
+
+def scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
+    """The shape a landing/patch box presents to ``rails_under_via``: a
+    region when it has area, an edge when it is a zero-width/height line, and
+    ``None`` for a point."""
+    import klayout.db as kdb
+
+    if box.width() > 0 and box.height() > 0:
+        return kdb.Region(box)
+    if box.width() == 0 and box.height() == 0:
+        return None
+    return kdb.Edges(kdb.Edge(box.p1, box.p2))

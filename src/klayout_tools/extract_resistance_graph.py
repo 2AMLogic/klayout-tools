@@ -56,7 +56,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .ir_solver import solve_ir_drop
-from .resistor_mesh import decompose_manhattan_polygon, rails_under_via
+from .resistor_mesh import (
+    contact_factor,
+    decompose_manhattan_polygon,
+    rails_under_via,
+    scope_region,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -103,11 +108,16 @@ class PortInput:
     """A port: one ideal equipotential node reaching the conductor through
     one or more ``(role, box)`` patches (dbu). A zero-width/height box is an
     edge port (a strip's end edge). ``terminal`` marks a port the later
-    solve reports on; ``False`` is an internal ideal node (a rail or hub)."""
+    solve reports on; ``False`` is an internal ideal node (a rail or hub).
+    ``equipotential`` holds all conductor inside an area patch at the port's
+    potential, so current pays only for the conductor outside it (#10675).
+    Without it each covered piece contracts at its centre and keeps its
+    half-piece resistance towards its neighbours."""
 
     name: str
     patches: tuple[tuple[str, kdb.Box], ...]
     terminal: bool = True
+    equipotential: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,37 +215,6 @@ def _edge_resistance(value: float) -> float:
     return 0.0 if abs(value) < ZERO_RESISTANCE_OHM else value
 
 
-def _contact_factor(piece: kdb.Box, patch: kdb.Box) -> float | None:
-    """How ``patch`` reaches ``piece``: ``None`` for no contact, ``0.0`` for
-    a positive-area overlap (the patch contracts the piece), else the
-    half-piece factor ``d / (2 w)`` for a patch that only abuts a side (``d``
-    the piece extent normal to that side, ``w`` the contact length)."""
-    dx = min(piece.right, patch.right) - max(piece.left, patch.left)
-    dy = min(piece.top, patch.top) - max(piece.bottom, patch.bottom)
-    if dx < 0 or dy < 0:
-        return None
-    if dx > 0 and dy > 0:
-        return 0.0
-    if dx == 0 and dy > 0:
-        return piece.width() / (2.0 * dy)
-    if dy == 0 and dx > 0:
-        return piece.height() / (2.0 * dx)
-    return None
-
-
-def _scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
-    """The shape a landing/patch box presents to ``rails_under_via``: a
-    region when it has area, an edge when it is a zero-width/height line, and
-    ``None`` for a point."""
-    import klayout.db as kdb
-
-    if box.width() > 0 and box.height() > 0:
-        return kdb.Region(box)
-    if box.width() == 0 and box.height() == 0:
-        return None
-    return kdb.Edges(kdb.Edge(box.p1, box.p2))
-
-
 _EdgeTuple = tuple[str, str, float, str]
 _Attachment = list[tuple[str, float]]
 _Descriptor = tuple[tuple[Any, ...], _Attachment]
@@ -314,6 +293,8 @@ class _GraphBuilder:
         self.pieces: dict[str, list[_Piece]] = {}
         self.grids: dict[tuple[str, int], dict[tuple[int, int], _Piece]] = {}
         self.edges: list[_EdgeTuple] = []
+        #: Pieces inside an equipotential port's area patches.
+        self.tied: set[str] = set()
         self.rails: dict[str, list[dict[str, Any]]] = {}
         self.descriptors: list[_Descriptor] = []
         self.terminal_index: dict[str, int] = {}
@@ -420,20 +401,36 @@ class _GraphBuilder:
     def piece_count(self) -> int:
         return sum(len(p) for p in self.pieces.values())
 
+    def tie_pieces(self) -> None:
+        for port in self.ports:
+            for role_name, box in port.patches if port.equipotential else ():
+                if box.area() > 0:
+                    self.tied.update(node for node, _ in self.attach(role_name, box))
+
+    def _half_edge(self, piece: _Piece, along: int, across: int) -> float:
+        """Squares from the piece's centre to its side; 0 on a tied piece."""
+        return 0.0 if piece.node_id in self.tied else along / (2.0 * across)
+
     def add_in_plane_edges(self) -> None:
         for (role_name, _), grid in self.grids.items():
             rs = self.sheet[role_name]
             for (column, row), piece in grid.items():
                 right = grid.get((column + 1, row))
                 if right is not None:
-                    w = 2.0 * piece.box.height()
-                    r = rs * (piece.box.width() / w + right.box.width() / w)
-                    self._add_edge(piece.node_id, right.node_id, r, "in_plane")
+                    h = piece.box.height()
+                    squares = self._half_edge(piece, piece.box.width(), h)
+                    squares += self._half_edge(right, right.box.width(), h)
+                    self._add_edge(
+                        piece.node_id, right.node_id, rs * squares, "in_plane"
+                    )
                 above = grid.get((column, row + 1))
                 if above is not None:
-                    w = 2.0 * piece.box.width()
-                    r = rs * (piece.box.height() / w + above.box.height() / w)
-                    self._add_edge(piece.node_id, above.node_id, r, "in_plane")
+                    w = piece.box.width()
+                    squares = self._half_edge(piece, piece.box.height(), w)
+                    squares += self._half_edge(above, above.box.height(), w)
+                    self._add_edge(
+                        piece.node_id, above.node_id, rs * squares, "in_plane"
+                    )
 
     def _add_edge(self, a: str, b: str, r: float, kind: str) -> None:
         self.edges.append((a, b, _edge_resistance(r), kind))
@@ -448,7 +445,7 @@ class _GraphBuilder:
         already whole pieces of its own; it contracts those (``0.0`` ohm) and
         must not also attach to the neighbours it merely abuts, whose half-piece
         edges would sit in parallel with the in-plane edges to this patch."""
-        scope = _scope_region(box)
+        scope = scope_region(box)
         if scope is None:
             return []
         hits = rails_under_via(self.rails[role_name], scope, box)  # type: ignore[arg-type]
@@ -457,8 +454,10 @@ class _GraphBuilder:
         for poly_index in sorted(h["index"] for h in hits):
             grid = self.grids.get((role_name, poly_index), {})
             for piece in sorted(grid.values(), key=lambda p: p.node_id):
-                factor = _contact_factor(piece.box, box)
+                factor = contact_factor(piece.box, box)
                 if factor is not None and not (has_area and factor > 0.0):
+                    if piece.node_id in self.tied:
+                        factor = 0.0
                     r = _edge_resistance(self.sheet[role_name] * factor)
                     out.append((piece.node_id, r))
         return out
@@ -628,6 +627,7 @@ def build_resistance_graph(
             f"{builder.piece_count()} piece nodes exceed the {max_nodes} cap",
             {"nodes": builder.piece_count(), "max_nodes": max_nodes},
         )
+    builder.tie_pieces()
     builder.add_in_plane_edges()
     builder.add_ports()
     builder.add_landings()
