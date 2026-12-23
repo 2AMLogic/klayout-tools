@@ -673,6 +673,9 @@ def test_json_contract(tmp_path, capsys):
         "marker_blind_layers_in_stream",
         "deck_scope",
         "unmodeled_rules",
+        # Issue #10417: the checked `poly.angle.1` discloses its Magic
+        # edge-direction gap; absent when no checked rule declares one.
+        "approximated_rules",
         # Issue #1996: the shared vacuous-verdict convention
         # (`klayout_tools.coverage`), emitted alongside the pre-existing
         # layer/rule-level fields.
@@ -700,6 +703,10 @@ def test_json_contract(tmp_path, capsys):
         elif key == "unchecked_rules":
             for entry in field:
                 assert set(entry.keys()) == {"rule", "layer", "description"}
+                assert all(isinstance(v, str) for v in entry.values())
+        elif key == "approximated_rules":
+            for entry in field:
+                assert set(entry.keys()) == {"rule", "class", "description"}
                 assert all(isinstance(v, str) for v in entry.values())
         else:
             assert all(isinstance(v, str) for v in field)

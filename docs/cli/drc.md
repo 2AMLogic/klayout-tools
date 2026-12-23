@@ -2857,15 +2857,21 @@ Each violation marks the endpoints of one failing segment. A square with a
 An internal seam between touching polygons produces no marker.
 
 For sky130, `coverage.approximated_rules` names each checked
-`diff.angle.1` (65/20), `tap.angle.1` (65/44), and `li1.angle.1` (67/20)
-where only the corner bound ran, including on clean layouts. In open_pdks
-`f6eeac7d`, Magic's `sky130A.tech` applies the 90-degree edge rule `x.2`
-to `allactive` and `*locali,rli`. The KLayout `sky130A_mr.drc` runset uses
-polygon corner bounds on diffusion and tap (90° outside `areaid_en & uhvi`,
-45° inside), and a 45° corner bound on local interconnect (`x.3a`).
-The curated deck keeps these rules comparable to the KLayout corner checks
-and discloses Magic's separate edge-direction requirement. The current
-curated corner bound is 45° everywhere on all three layers.
+`diff.angle.1` (65/20), `tap.angle.1` (65/44), `li1.angle.1` (67/20),
+`poly.angle.1` (66/20), and `met1.angle.1` to `met5.angle.1` (68/20 to
+72/20) where only the corner bound ran, including on clean layouts. In
+open_pdks `f6eeac7d`, Magic's `sky130A.tech` applies 90-degree edge rules
+(`x.2`) to `allactive`, `*locali,rli` and `allpoly,polyfill`, and 45-degree
+edge rules (`x.3a`) to `allm1,m1fill` and `allm2` to `allm5`. The KLayout
+`sky130A_mr.drc` runset uses polygon corner bounds instead: 90° outside
+`areaid_en & uhvi` and 45° inside on diffusion and tap, 45° on local
+interconnect (`x.3a`), 90° on poly (`x.2`), and 45° on met1 to met5
+(`x.3a`). The curated deck keeps these rules comparable to the KLayout
+corner checks and discloses Magic's separate edge-direction requirement.
+The current curated corner bound is 45° on diffusion, tap, local
+interconnect and met1 to met5, and 90° on poly. A 45-degree poly chamfer
+and a 2:1 metal jog therefore read clean here and are disclosed, not
+flagged.
 
 ### `"both"` — cross-check the two engines (issue #3973)
 
