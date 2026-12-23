@@ -53,8 +53,10 @@ def native_stdout_to_stderr() -> Iterator[None]:
 
 
 def read_netlist(netlist: Any, path: str, reader: Any) -> None:
-    """``netlist.read(path, reader)`` with native stdout diagnostics sent to
-    stderr for the duration of the read."""
+    """Check device parameters, then read SPICE with native diagnostics on stderr."""
+    from .netlist_normalize_scan import check_spice_reader_parameters
+
+    check_spice_reader_parameters(path)
     with native_stdout_to_stderr():
         netlist.read(path, reader)
 

@@ -262,7 +262,10 @@ def _declared_pins(path: str, reference_top: str) -> list[str]:
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    try:
+        tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    except ValueError as exc:
+        raise LvsError(f"could not parse reference netlist '{path}': {exc}") from exc
     if tokens is None:
         if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
             return []

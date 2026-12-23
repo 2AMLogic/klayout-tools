@@ -917,6 +917,7 @@
         "klayout_tools.netlist_pdk",
         "klayout_tools.netlist_diff",
         "klayout_tools.netlist_port_order",
+        "klayout_tools.netlist_reader_parameters",
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_xschem"
       ]
@@ -2480,6 +2481,11 @@
       "consumer": "shared-core",
       "exporter": "env_provenance",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "shared-core",
+      "exporter": "netlist",
+      "reason": "The shared native SPICE read checks device cards using the netlist scanner's existing include and library selection (#10554)."
     },
     {
       "consumer": "shared-core",
