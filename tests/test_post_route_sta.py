@@ -4638,11 +4638,11 @@ def test_run_sta_propagated_response_replays_captured_tree(tmp_path, monkeypatch
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 2,
-        "max_network_latency_ns": 0.34271,
-        "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"],
-    }
+    tree = {"clock_sinks": 2, "max_network_latency_ns": 0.34271}
+    tree["clock_sinks_sample"] = ["ff2/CLK", "ff1/CLK"]
+    # Issue #10480: the block names its clock and repeats it under `by_clock`.
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **tree, "by_clock": {"clk": tree}}
     captured = _clock_capture_scenario("propagated_buffered")["metrics"]
     assert report["worst_hold_slack_ns"] == round(captured["timing__hold__ws"], 5)
     # Independence from `clock_skew_ns`: the evidence block is parsed from
@@ -4702,11 +4702,9 @@ def test_run_sta_propagated_treeless_def_reports_zero_sinks(tmp_path, monkeypatc
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 def test_run_sta_propagated_multi_corner_mode_on_every_entry(tmp_path, monkeypatch):
@@ -5622,11 +5620,9 @@ def test_live_engine_propagated_boundary_timing(tmp_path):
     # Tree-less DEF + propagation requested: explicit zero-sink evidence,
     # not a silent claim of insertion delay.
     assert notree["clock_mode"] == "propagated"
-    assert notree["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = notree["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 # --------------------------------------------------------------------------- #
