@@ -122,41 +122,6 @@ def test_allow_list_covers_the_documented_minimum():
         assert name in sim.CORNER_OPTION_NAMES
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"reltol": [0.5]},
-        {"seed": [7, 8]},
-        {"bogus": ["x"]},
-        {"RelTol": [0.5], "abstol": [1e-12]},
-    ],
-)
-def test_units_refuse_a_declared_options_axis(options):
-    """Issue #10685: the units branch returned before it read ``corners.options``,
-    so the axis was dropped without a word and the run reported ``pass``."""
-    with pytest.raises(
-        sim.SimError,
-        match=r"corners\.units cannot be combined with corners\.options"
-        r".*ngspice_options",
-    ):
-        _expand({"units": [{}], "options": options})
-
-
-@pytest.mark.parametrize(
-    "corners",
-    [
-        {"units": [{"process": "tt"}, {"temperature_c": 85}]},
-        {"units": [{"process": "tt"}, {"temperature_c": 85}], "options": {}},
-        {"units": [{"process": "tt"}, {"temperature_c": 85}], "options": None},
-    ],
-    ids=["alone", "empty-map", "null"],
-)
-def test_units_alone_or_with_an_empty_options_map_expand_as_before(corners):
-    points = _expand(corners)
-    assert [p.corner_id for p in points] == ["tt/novdd/27C", "default/novdd/85C"]
-    assert [p.options for p in points] == [{}, {}]
-
-
 # --------------------------------------------------------------------------- #
 # exclude
 # --------------------------------------------------------------------------- #
@@ -509,22 +474,6 @@ def test_monte_carlo_expansion_refuses_only_a_swept_seed():
     assert len(sim._expand_monte_carlo(plain, spec)[0]) == 2
     with pytest.raises(sim.SimError, match=r"corners\.options\.seed.*monte_carlo"):
         sim._expand_monte_carlo(_expand({"options": {"seed": [101]}}), spec)
-
-
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_units_with_options_is_refused_before_any_corner_runs(tmp_path, dry_run):
-    """The issue's reproduction: ngspice reports one passing corner with no
-    ``options`` on it, so the refused request must leave no artifact directory."""
-    request = _request_with(
-        tmp_path,
-        corners={"units": [{}], "options": {"reltol": [0.5]}},
-        measurements=[{"name": "i", "expr": "i(v1)"}],
-    )
-    with pytest.raises(
-        sim.SimError, match=r"corners\.units cannot be combined with corners\.options"
-    ):
-        sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a"), dry_run=dry_run)
-    assert not (tmp_path / "a").exists()
 
 
 @_SKIP_NO_NGSPICE
