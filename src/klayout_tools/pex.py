@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
     with_fidelity_warnings,
@@ -70,7 +71,8 @@ from .pex_digital_in_place import (
 from .pex_digital_in_place import validate_declaration as _digital_in_place_decl
 from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
-from .pex_model_mismatch import _model_mismatch
+from .pex_model_mismatch import _compare_device_models, _qualify_model_comparability
+from .pex_model_mismatch import _model_mismatch as _model_mismatch
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -1057,8 +1059,7 @@ def _validate_measure_mode(
     device_only_leg: bool = False,
 ) -> list[str] | None:
     """Validate testbench, external measurement-command and extraction-only modes.
-    Both dry-run and execution use the same checks before extraction starts.
-    """
+    Both dry-run and execution use the same checks before extraction starts."""
     if schematic_top is not None and (extract_only or measure_command is not None):
         raise PexError("--schematic-top requires testbench mode")
     _validate_simulation_timeout(timeout_s, measure_command, extract_only)
@@ -1122,12 +1123,13 @@ def _resolve_measured_reference(reference_netlist: str) -> str:
     A `reference_netlist` naming a parameter/model/corner file with no
     circuit of its own would make the schematic leg -- and therefore every
     ``delta[]`` row diffed against it -- meaningless, while the report still
-    looked like a real comparison. Refused up front instead.
-    """
+    looked like a real comparison. Refused up front instead."""
     path = os.path.abspath(reference_netlist)
     text = _read_text(path)
     if text is None:
-        raise PexError(f"--reference-netlist could not be read: {path}")
+        raise PexError(
+            f"--reference-netlist could not be read: {path}", carried=(path,)
+        )
     if not _dut_declares_a_circuit(text):
         raise PexError(
             f"--reference-netlist {path!r} declares no `.SUBCKT` and no "
@@ -1168,8 +1170,7 @@ def _measure_both_sides(
     sim` calls, nothing else. ``spec_row_prefix`` is ``None`` because there
     is exactly one measurement pair in this mode (and no testbench file to
     name), so a row's ``spec_row`` is the measurement name the caller's own
-    document declared, bare, and ``testbench`` is ``null`` (issue #5681).
-    """
+    document declared, bare, and ``testbench`` is ``null`` (issue #5681)."""
     side_reports: dict[str, dict[str, Any]] = {}
     sides: dict[str, Any] = {}
     legs = [
@@ -1222,8 +1223,7 @@ def _measurement_block(
     ``command is None`` is testbench mode, and every other field is ``null``
     there: exactly the information a pre-#2478 report carried, stated rather
     than implied. ``extract_only`` (issue #3739) reports ``mode:
-    "extract-only"`` with the same null fields: nothing was measured.
-    """
+    "extract-only"`` with the same null fields: nothing was measured."""
     if extract_only:
         return {
             "mode": MEASUREMENT_MODE_EXTRACT_ONLY,
@@ -1412,21 +1412,6 @@ def _testbench_inputs(
         ),
         "schematic_netlist_sha256": identity["schematic_netlist_sha256"],
     }
-
-
-def _own_pex_root(
-    ownership: contextlib.ExitStack, artifacts_dir: str | None, layout_path: str
-) -> None:
-    """Own the PEX artifact root (``artifacts_dir`` or ``.klt/pex/``) (#2770)."""
-    ownership.enter_context(
-        output_lock.hold_output_dir(
-            artifacts_dir
-            if artifacts_dir
-            else os.path.join(
-                os.path.dirname(os.path.abspath(layout_path)), ".klt", "pex"
-            )
-        )
-    )
 
 
 #: File name of the flattened schematic DUT ``--flatten-schematic`` writes
@@ -1653,7 +1638,9 @@ def _load_testbench_requests(
                 request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
             )
         except SimError as exc:
-            raise PexError(f"testbench '{path}': {exc}", code=exc.code) from exc
+            raise PexError(
+                f"testbench '{path}': {exc}", code=exc.code, carried=(path, str(exc))
+            ) from exc
         requests.append(request)
     probes: list[tuple[str, ...]] = []
     net_maps: list[pex_net_map.NetMaps] = []
@@ -1782,7 +1769,11 @@ def run_pex(
       raise :class:`PexError`; ``reference_netlist`` is the one accepted
       extra, since ``model_mismatch``, ``instance_params_not_carried`` and
       ``device_delta`` compare the two netlists' text and need no
-      measurement leg.
+      measurement leg. With no ``output`` its netlist is written under
+      ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``) as
+      ``<layout stem>_pex.spice``, never as the ``<layout>.spice`` a
+      committed ``klt extract`` netlist conventionally occupies (issue
+      #10369); an explicit ``output`` is written exactly as given.
 
     **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
     and the extraction options (``deck_options`` through
@@ -1790,7 +1781,8 @@ def run_pex(
     :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`).
+    multi-top mode (:mod:`klayout_tools.pex_multi_top`). In every other mode
+    an omitted ``output`` keeps `klt extract`'s own ``<layout>.spice`` default.
     ``device_equivalence`` is compiled up front, so a malformed expression
     raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
     extracted netlists after extraction, before any leg runs. ``backend``,
@@ -1818,9 +1810,10 @@ def run_pex(
     reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch``
     and ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
     measurement-command and extraction-only mode (neither reuses the testbench
-    ``X...`` line); ``model_mismatch``, ``instance_params_not_carried`` and
-    ``device_delta`` never change ``status``; ``backend_failure`` and
-    ``unfinished`` record an extracted leg that failed or lost shards.
+    ``X...`` line); ``instance_params_not_carried`` and ``device_delta`` never
+    change ``status``, and a ``model_set`` ``model_mismatch`` turns a passing
+    one into ``"not_checked"``; ``backend_failure`` and ``unfinished`` record
+    an extracted leg that failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
     whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
@@ -1916,8 +1909,7 @@ def run_pex(
         layout_path, tops[0] if tops else None, digital_in_place
     )
 
-    # A declared run checks its switching cards before extraction. Other runs
-    # resolve their bench bodies after extraction, preserving error precedence.
+    # Declared runs check switching cards pre-extraction; others keep error precedence.
     prechecked_bodies = {}
     digital_in_place_cards = None
     if digital_in_place is not None:
@@ -1928,6 +1920,7 @@ def run_pex(
         digital_in_place_cards = _digital_in_place_sources(
             digital_in_place,
             [(path, prechecked_bodies[path][0]) for path in testbench_paths],
+            requests,  # issue #10301: each card against its request's stop time
         )
 
     # Issue #7818: the 27 extraction options every helper downstream of this
@@ -1966,7 +1959,9 @@ def run_pex(
         layout_path,
         deck_name,
         tops,
-        output=output,
+        output=_netlist_output(
+            output, artifacts_dir, layout_path, extract_only=extract_only
+        ),
         artifacts_dir=artifacts_dir,
         runset=runset,
         options=options,
@@ -2123,15 +2118,15 @@ def run_pex(
     # `--measure-command` mode (issue #2478) and in `--extract-only` mode
     # with a `--reference-netlist` too, where they are reported, not
     # enforced (`status` stays `not_checked`, the exit code stays 4). See
-    # each function's own docstring; `run_pex` states why once.
-    # Issues #9409 and #9422: in multi-top mode every `--top`'s cards are the
-    # extracted side, so no comparison can leave a second top's cards out.
+    # each function's own docstring. Multi-top compares every top's cards.
     netlist_pair = dict(
         reference_netlist=schematic_netlist_path,
         extracted_netlist=extracted_netlist_path,
         extracted_top=None if multi_top else extract_report["top"],
     )
-    model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
+    model_mismatch, hierarchy_rerun = _compare_device_models(
+        **netlist_pair, multi_top=multi_top, deck=deck_name
+    )
     instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
     device_delta = _device_delta(
         **netlist_pair,
@@ -2461,7 +2456,10 @@ def run_pex(
     # Issue #2109: use the shared coverage decision table so a partial
     # comparison can never be reported as an unconditional pass, while real
     # failures and errors retain precedence over coverage qualification.
-    status = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
+    graded = _status_from_coverage(coverage, failed=bool(failed), errored=bool(errored))
+    status, model_warnings = _qualify_model_comparability(
+        graded, model_mismatch, len(delta), hierarchy_rerun
+    )
 
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -2516,7 +2514,7 @@ def run_pex(
             top=extract_report["top"],
             instance_count=digital_in_place_count,
             cards=digital_in_place_cards,
-            status=status,
+            status=graded,
             device_only_leg=device_only_leg,
             device_only_complete=device_only_benches == len(testbench_paths),
             parasitics=extract_report.get("parasitics") or {},
@@ -2582,16 +2580,11 @@ def run_pex(
         # `_pin_order_mismatch`); when it fires the extracted leg is skipped
         # exactly as for the two diagnostics above.
         "pin_order_mismatch": pin_order_mismatch,
-        # Additive field (issue #2402): `None` on every run whose reference
-        # (schematic) and extracted netlists instantiate the same device
-        # models/`.subckt`s the same number of times -- byte-identical to
-        # before this feature existed. Non-`None` names the divergence (e.g.
-        # a MOS voltage-flavour substitution the layout's lack of
-        # voltage-domain marker geometry silently produced) that makes this
-        # run's `delta[]` a comparison between two electrically unrelated
-        # netlists rather than a parasitic effect; unlike `pin_count_
-        # mismatch`/`flat_dut_mismatch`, it never skips the extracted-side
-        # simulation and never changes `status` -- see `_model_mismatch`.
+        # Additive field (issue #2402): `None` when the reference (schematic)
+        # and extracted netlists instantiate the same device models/`.subckt`s
+        # the same number of times. Non-`None` names the divergence (e.g. a
+        # MOS flavour substituted for want of voltage-domain markers); it
+        # never skips a leg, and `kind: "model_set"` qualifies `status` above.
         "model_mismatch": model_mismatch,
         # Additive field (issue #8196): per shared leaf model, the call-site
         # parameter names the reference sets and the extracted cards do not
@@ -2614,4 +2607,4 @@ def run_pex(
     result |= _device_only_result_fields(
         device_only_netlist_path, device_only_parity, repo_root=outputs_root
     )
-    return with_fidelity_warnings(result, deck_name)
+    return with_fidelity_warnings(result, deck_name, model_warnings)

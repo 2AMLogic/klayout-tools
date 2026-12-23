@@ -42,6 +42,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any
 
 from .extract_base import _MIN_PARASITIC_R_OHM
@@ -389,14 +390,29 @@ def _legacy_fallback_reason(graph: Mapping[str, Any]) -> str | None:
     return graph.get("resistance_source_reason")
 
 
+def _legacy_star_comparison(graph: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Compare the whole-net series sum to the largest solved terminal pair."""
+    if graph["network"]["written"] != "legacy" or graph["status"] != "ok":
+        return None
+    pairs = graph["pair_resistance_ohm"]
+    if len(pairs) < 2 or _pair_matrix_unavailable(pairs):
+        return None
+    a, b = max(combinations(range(len(pairs)), 2), key=lambda ij: pairs[ij[0]][ij[1]])
+    return {
+        "terminal_pair": [graph["terminals"][a], graph["terminals"][b]],
+        "max_pair_resistance_ohm": pairs[a][b],
+        "legacy_resistance_ohm": graph["legacy_resistance_ohm"],
+    }
+
+
 def reduced_network_report(
-    graph_report: Any,
+    graph_report: dict[str, Any],
     network: ReducedNetwork | None,
     reason: str | None,
     *,
     emit_selected_resistance: bool,
 ) -> None:
-    """Stamp the additive ``resistance_graph.network`` block (issue #6899)
+    """Stamp the written network and legacy-star comparison
     onto a net's graph report -- present only when the emission mode is on,
     so every other run's report is byte-identical."""
     graph_report["network"] = network_written_report(
@@ -406,6 +422,7 @@ def reduced_network_report(
         resistor_count=len(network.resistors) if network else None,
         fallback_reason=reason if network is None else None,
     )
+    graph_report["legacy_star_comparison"] = _legacy_star_comparison(graph_report)
 
 
 def reduced_network_plan(

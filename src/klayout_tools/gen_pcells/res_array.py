@@ -136,11 +136,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             self.param(
                 "runs",
                 self.TypeInt,
-                "Draw ONE serpentine poly body of this many parallel runs "
-                "(an even number >= 2) joined by poly bridges, both contacted "
-                "heads on the same side, instead of straight units; "
-                "length_um is then the total body length and the cell "
-                "extracts as one device. Default 1 draws straight units "
+                "The default of 1 draws straight units, including on gf180mcu. "
+                "On sky130 only, an even count of 2 or more draws one serpentine "
+                "poly body with that many parallel runs joined by poly bridges. "
+                "Both contacted heads are on the same side. length_um is then "
+                "the total body length and the cell extracts as one device "
                 "(issue #8605)",
                 default=1,
             )
@@ -341,6 +341,16 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
 
+            # Append the mask grids to preserve existing positional PCell parameters.
+            for i in range(_MAX_RES_FLAVOR_LAYERS):
+                self.param(
+                    f"res_flavor_{i}_grid_um",
+                    self.TypeDouble,
+                    "Manufacturing grid (um) for the outward mask enclosure",
+                    default=0.0,
+                    hidden=True,
+                )
+
         def display_text_impl(self) -> str:
             return (
                 f"res_array(l={self.length_um},w={self.width_um},"
@@ -392,7 +402,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # marker box excludes the contacted end pads.
             marker_boxes = unit_boxes["marker"]
             for present, layer_param, placement in [
-                (self.res_mark_present, self.res_mark_layer, (0.0, 0.0, 0.0, 0.0)),
+                (self.res_mark_present, self.res_mark_layer, (0.0, 0.0, 0.0, 0.0, 0.0)),
             ] + [
                 (
                     getattr(self, f"res_flavor_{i}_present"),
@@ -402,6 +412,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                         getattr(self, f"res_flavor_{i}_head_enclosure_um"),
                         getattr(self, f"res_flavor_{i}_side_extension_um"),
                         getattr(self, f"res_flavor_{i}_end_extension_um"),
+                        getattr(self, f"res_flavor_{i}_grid_um"),
                     ),
                 )
                 for i in range(_MAX_RES_FLAVOR_LAYERS)
@@ -409,11 +420,13 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 if not present:
                     continue
                 li_mark = self.layout.layer(layer_param)
-                boxes = _res_flavor_mask_boxes_um(info, marker_boxes, *placement)
                 for c in all_cells:
-                    _insert_boxes(
-                        self.cell, li_mark, dbu, boxes, c["x0_um"], c["y0_um"]
+                    # Per unit: a mask grid is met where the unit is placed.
+                    origin = (c["x0_um"], c["y0_um"])
+                    boxes = _res_flavor_mask_boxes_um(
+                        info, marker_boxes, origin, *placement
                     )
+                    _insert_boxes(self.cell, li_mark, dbu, boxes, *origin)
 
             # Dummy-device marker (issue #491): drawn only over
             # dummy_cells' recognised body footprint (the same marker_boxes

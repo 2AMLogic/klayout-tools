@@ -44,7 +44,6 @@ from .sim_batch import (
     _submit_batch_shards,
     _write_batch_receipt,
     job_uri,
-    launch_job,
     new_job_id,
     resolve_batch_config,
     submit_job,
@@ -52,6 +51,7 @@ from .sim_batch import (
 from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
+from .sim_batch_capacity_watch import launch_single_job
 from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
@@ -310,7 +310,7 @@ def launch_prepared_job(
     job_id = job_id or new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
-        observed = launch_job(config, job_id, runner=runner)
+        observed = launch_single_job(config, job_id, runner=runner)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
