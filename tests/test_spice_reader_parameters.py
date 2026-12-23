@@ -172,6 +172,8 @@ def test_diagnostic_escapes_and_limits_card_excerpt(tmp_path):
         "W=1* L=2",
         "W=1 * note L=2",
         "W=1 $ note L=2",
+        "W=1; L=2",
+        "W=1/ L=2",
         "W=1\u00a0 L=2",
         "W='unterminated L=2",
         "W=(1} L=2",

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 
+# An embedded semicolon can belong to a positional node name (e.g. A;1).
 _SPECIAL = re.compile(
-    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(?P<unclosed>['"])|[(){};]"""
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(?P<unclosed>['"])|[(){}]|(?<!\S);"""
 )
 _CLOSER = {"(": ")", "{": "}"}
 _NAME = re.compile(r"[a-zA-Z0-9_.$]+")
@@ -29,14 +30,6 @@ def _outside_expressions(card: str) -> str:
         if not closers:
             pieces.append(card[start : token.start()])
             if symbol == ";":
-                if (
-                    token.start()
-                    and not card[token.start() - 1].isspace()
-                    and "=" in card[token.end() :]
-                ):
-                    raise ValueError(
-                        "separate the inline ; comment from the preceding field"
-                    )
                 return "".join(pieces)
             # An expression can stand for an operand, never an unquoted name.
             pieces.append("()")
@@ -69,6 +62,8 @@ def _before_assignment(part: str, *, first: bool) -> str | None:
         )
     if not _NAME.fullmatch(name) or prefix.endswith(","):
         return _SEPARATOR_ERROR
+    if not first and ";" in prefix:
+        return "separate the inline ; comment from the preceding value"
     if not first and prefix[-1] in _OPERATORS:
         return "complete the value before the next device parameter"
     return None
