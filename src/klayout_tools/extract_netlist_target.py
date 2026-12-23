@@ -26,6 +26,25 @@ from ._provenance import sha256_file
 from .extract_spef import ExtractError
 
 
+class OutputPathError(ExtractError):
+    """An :class:`ExtractError` whose message names the caller-supplied path
+    the netlist was to be written to (issue #10481).
+
+    ``carried`` is that path, for the CLI's ``--format text`` error line to
+    show each of its control characters as an escape -- ``-o`` comes from the
+    caller, in an agent pipeline often from an untrusted request file, and
+    printed raw an ESC in it drove the terminal and a newline split the line.
+    A writer's failure carries the writer's own message beside the path:
+    KLayout respells the path there (absolute, the last separator doubled),
+    and that copy is not one the path itself matches. ``str(exc)``, which a
+    library caller and the JSON envelope's ``error.message`` read, is the
+    message as composed."""
+
+    def __init__(self, message: str, *carried: str) -> None:
+        super().__init__(message)
+        self.carried = carried
+
+
 def default_output_path(path: str) -> str:
     """``<file>`` with its extension replaced by ``.spice`` (spike section 2a)."""
     stem, _ext = os.path.splitext(path)
@@ -47,7 +66,9 @@ def resolve_netlist_target(
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as exc:
-        raise ExtractError(f"cannot create output directory {out_dir}: {exc}") from exc
+        raise OutputPathError(
+            f"cannot create output directory {out_dir}: {exc}", out_dir
+        ) from exc
     return netlist_path, None
 
 

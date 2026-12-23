@@ -178,7 +178,8 @@ def _concatenate_extractions(
             handle.write("\n".join(chunks).rstrip("\n") + "\n")
     except OSError as exc:
         raise PexError(
-            f"cannot write the combined extracted netlist {combined_path}: {exc}"
+            f"cannot write the combined extracted netlist {combined_path}: {exc}",
+            carried=(combined_path,),
         ) from exc
 
 

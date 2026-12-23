@@ -47,7 +47,11 @@ import shutil
 from collections.abc import Mapping
 from typing import Any
 
-from .extract_netlist_target import _finish_netlist_write, _resolve_netlist_target
+from .extract_netlist_target import (
+    OutputPathError,
+    _finish_netlist_write,
+    _resolve_netlist_target,
+)
 from .extract_runset_flags import RUNSET_ENGINE
 from .extract_spef import ExtractError
 
@@ -278,7 +282,9 @@ def _write_netlist(
     except Exception as exc:  # one error envelope
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-        raise ExtractError(f"could not write netlist '{netlist_path}': {exc}") from exc
+        raise OutputPathError(
+            f"could not write netlist '{netlist_path}': {exc}", netlist_path, str(exc)
+        ) from exc
     with stage("netlist_hash"):
         return _finish_netlist_write(netlist_path, scratch_dir)
 

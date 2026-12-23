@@ -24,7 +24,10 @@ once a release draws its small sizes.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .pdk_pcell_env import VariantEnv
 
 _SIZE_FLOORS: dict[tuple[str, str], dict[str | None, dict[str, float]]] = {
     ("gf180mcu_klayoutapi", "diode_dw2ps"): {
@@ -96,7 +99,11 @@ def check_pcell_size(
 
 
 def check_pcell_variant(
-    layout: Any, variant: int, library: str, pcell_name: str
+    layout: Any,
+    variant: int,
+    library: str,
+    pcell_name: str,
+    env: VariantEnv | None = None,
 ) -> None:
     """Raise :class:`PdkPCellError` unless ``variant`` names a usable cell.
 
@@ -108,6 +115,10 @@ def check_pcell_variant(
     cell is what makes the written GDS unreadable ("Empty cell name" on
     read-back), so an empty name is the failure signal -- not geometry
     count, which a vendor PCell may legitimately drive to zero.
+
+    ``env`` is the PDK-variant environment variable the draw saw (issue
+    #10492). When the family's PCells read one, the error names it, its
+    value and where that came from -- a stale export is a likely cause.
     """
     from .pdk_pcell import PdkPCellError
 
@@ -119,4 +130,5 @@ def check_pcell_variant(
             "'ERROR:' line on stderr) and left the variant cell unnamed -- "
             "check the PCell's requirements, e.g. required environment "
             "variables or parameter values"
+            + (f". {env.describe()}" if env is not None else "")
         )
