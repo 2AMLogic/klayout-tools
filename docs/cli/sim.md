@@ -4,7 +4,7 @@ Run a SPICE process/voltage/temperature (PVT) corner matrix headlessly and
 report per-corner measurement pass/fail as structured data.
 
 ```
-klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--format text|json]
+klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
 ```
 
@@ -215,6 +215,24 @@ this document (and the code) win.
   off/triode region, wiring smells, and netlist hygiene. Run it first when a
   measurement misses. `--op-lint-corner` picks which corner to bias at (`all` tabulates the worst margin per corner). See
   "Operating-point lint" below.
+- `--closure-ignored-paths` (issue #10246) — **name the Git-ignored files in
+  `environment.netlist_closure[]`.** By default a netlist or include that is
+  inside the checkout but ignored by Git (`git check-ignore`) is recorded as
+  `{"path": null, "scope": "external", "sha256": ...}`, so a deck with two
+  such includes gets two entries that differ only by digest. With this flag
+  each is recorded as `{"path": "<repo-relative path>", "scope":
+  "repo-ignored", "sha256": ...}`. Closure order, every `sha256`, a file
+  outside the checkout (still `external`, no path), a tracked or merely
+  untracked file (still `repo`), the top-level `netlist` and every other
+  field are unchanged. It is off by default because it writes the path of a
+  file the repository does not carry into a report meant to be committed;
+  "`environment.netlist_closure`" below says what that discloses from a
+  sandbox copy and how `--check` and `klt signoff` read the entry. The flag
+  governs the closure this invocation captures for its own report and is
+  not sent to a `remote`/`batch` worker. It is a usage error (exit `2`) with
+  `--check`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
+  `--cancel` or `--list-jobs`, and a deck-list or command-list request
+  refuses it (exit `1`): those reports record no closure.
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
   each `environment.netlist_closure` entry's recorded raw `sha256` against the
@@ -245,6 +263,16 @@ this document (and the code) win.
   is `drifted`, never `match`. `--root` re-anchors `scope: "repo"` entries;
   otherwise they resolve from the report's own location. Exit `0` match, `3`
   drifted, `1` missing/unparseable report.
+
+  A `scope: "repo-ignored"` entry (written only with
+  `--closure-ignored-paths`, issue #10246) is located exactly like a `repo`
+  one — from the report's own checkout, or under `--root` — and re-hashed by
+  name, with no `--netlist-at`. The file present and unchanged is a matching
+  `checks[]` row; an edited one is a mismatch like any other. Git does not
+  carry the file, so a fresh clone does not have it: the row is then a
+  non-match whose `error` names the recorded path, and the report is
+  `drifted` (`indeterminate`), never `match`. `--netlist-at <index>=<path>`
+  names the file for such an entry as it does for any other.
 
   **A PDK-root include is accepted on the report's PDK stamp** (issue #9462).
   A run that leaves an include to the executing host records no hash for it
@@ -2313,7 +2341,10 @@ the other shards' results ("Collecting a partial result",
 [#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
-which jobs have pending or running instances and how much capacity is available.
+which jobs have pending or running instances and how much of the fleet's instance
+cap and shared vCPU budget remains. Both are fleet-wide figures. A job that fits
+both budgets can still exceed its profile's vCPU slice or find no instance in
+the requested Spot pools.
 The command calls the provisioner's `status --json` once, using the same fleet
 configuration as `--job-status`. An optional request supplies batch configuration.
 A staged job without an instance is invisible until the fleet allocates one.
@@ -2326,7 +2357,7 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
 
 Groups are ordered by earliest launch and then by job ID, with untagged
-groups last on ties. An empty fleet returns `jobs: []` and the capacity figures.
+groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
 If the inventory read fails, or the provisioner lacks JSON status support, the
 command exits with `batch_fleet_status_unreadable`. The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
@@ -2432,37 +2463,53 @@ there is no capacity to wait for) but combines with `--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
-When 2am's `batch-fleet-provision.sh launch` finds no Spot capacity in any
-pool — after its own short internal retry loop (`BATCH_LAUNCH_RETRIES`, a
-2am setting `klt` does not control) — the request fails with exit `1` and,
-under `--format json`, an error envelope carrying a stable
-**`error.code: "batch_no_capacity"`**
-([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721); the optional
-`error.code` field is defined in [docs/json-contract.md](../json-contract.md)
-"Error shape"):
+When the fleet refuses a launch for capacity, `klt sim` exits with code `1`.
+The message names the submitted image profile (`sim` by default) and the limit.
+Under `--format json`, callers can read the same evidence from the error envelope.
+
+| `error.limit` | What the provisioner reported | `error.code` |
+| --- | --- | --- |
+| `spot_pools` | EC2 returned no instance from the requested Spot pools after the provisioner's internal launch attempts. | `batch_no_capacity` |
+| `shared_vcpu_budget` | The launch would exceed the fleet-wide `BATCH_MAX_VCPU`. | `batch_no_capacity` |
+| `profile_vcpu_slice` | The launch would exceed the profile's own vCPU budget, such as `BATCH_SIMLONG_MAX_VCPU`. | `batch_no_capacity` |
+| `instance_cap` | The launch would exceed `BATCH_MAX_CONCURRENT_INSTANCES`. | `batch_concurrency_cap` |
+| `unidentified` | The provisioner returned temporary refusal exit `75` without a recognized limit. | `batch_no_capacity` |
+
+For example, a Spot refusal can produce this envelope (provisioner text abbreviated).
 
 ```json
 {
   "schema_version": 1,
   "error": {
     "command": "sim",
-    "message": "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): error: no capacity in any of the 30 pools after 3 attempt(s) — ...",
-    "code": "batch_no_capacity"
+    "message": "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): error: no capacity in any of the 30 pools after 3 attempt(s) … (image profile sim: no instance from the Spot pools; pool errors: InsufficientInstanceCapacity=2)",
+    "code": "batch_no_capacity",
+    "image_profile": "sim",
+    "limit": "spot_pools",
+    "pool_error_counts": {"InsufficientInstanceCapacity": 2}
   }
 }
 ```
 
-A full [shared vCPU budget](https://github.com/2AMLogic/klayout-tools/issues/4103)
-(`BATCH_MAX_VCPU`) or a full profile slice such as `BATCH_SIMLONG_MAX_VCPU`
-produces provisioner exit `75` and client code `batch_no_capacity`. A refusal
-naming the [fleet instance cap](https://github.com/2AMLogic/klayout-tools/issues/2917)
-(`BATCH_MAX_CONCURRENT_INSTANCES`) keeps its own code, `batch_concurrency_cap`.
-Other exit-`75` launch refusals receive `batch_no_capacity` even if their
-wording changes. Both codes support the same retry options.
+The provisioner's pool total counts requested instance-type and availability-zone
+combinations. `pool_error_counts` counts only the errors it printed during the
+**final refused launch call**. Across that call's internal attempts, each
+instance-type/subnet pair counts once per error code. A row missing either
+identifier counts as one observation. The summary omits subnet IDs and says
+when the provisioner printed no per-pool error codes. If a split deck
+`--submit-only` reports multiple failures, the structured fields describe the
+first failing shard in shard order, the same shard that supplies `error.code`.
 
-The client also recognizes the Spot pool shortage message shown above and
-the older exit-`1` vCPU and concurrency refusal messages. Unrecognized
-exit-`1` failures stop immediately.
+`--list-jobs` reports headroom under the instance cap and shared vCPU budget.
+Spot availability and the profile's vCPU slice are assessed separately at
+launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
+pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
+resolved AMI's digest with the expected digest and leaves the requested pools
+unchanged. [Provisioner source](https://github.com/2AMLogic/2am/blob/b9cab8d26/infra/aws/batch-fleet-provision.sh#L768-L808).
+
+Both capacity error codes support the same retry options. The client also
+recognizes the older exit-`1` Spot, shared vCPU budget and instance cap
+messages. Unrecognized exit-`1` failures stop immediately.
 
 `batch.capacity_wait_s` opts into waiting instead of failing. With a positive
 budget, a `batch_no_capacity` or `batch_concurrency_cap` refusal re-invokes `launch` for the **same
@@ -15367,6 +15414,46 @@ directory, `scratch/top.spice` is `external` while a committed
 "scope": "repo"}`. The `sha256` pins each file's identity either way. The
 top-level `netlist` is decided the same way. See `docs/json-contract.md`,
 "Which checkout is 'the checkout containing the request file'".
+
+**Naming an ignored file (`--closure-ignored-paths`, issue #10246).** The
+default keeps the path of an excluded file out of the report, so two ignored
+includes of one deck are told apart by `sha256` alone and a reader cannot say
+which file an entry was. With `--closure-ignored-paths`, a hashed entry whose
+file is inside the checkout root and excluded by Git is recorded with its
+path, under a fourth scope:
+
+```json
+{ "path": "generated/ignored.spice", "scope": "repo-ignored", "sha256": "…" }
+```
+
+- `path` is relative to the same root as a `repo` path. `scope` is never
+  `repo`: a `repo` path resolves in any clone of the committed checkout, a
+  `repo-ignored` one names a file Git does not carry, so a clone may not
+  have it.
+- One rule covers every hashed entry, the top deck (entry 0) included. The
+  entries for a tracked or merely untracked file (`repo`), a file outside the
+  checkout (`external`, `path: null`) and a host-resolved directive are
+  unchanged, as are closure order, every `sha256`, the top-level `netlist`
+  and every other `{path, scope}` field. A run with the flag and one without
+  differ in these entries only.
+- **From a sandbox copy the path carries the sandbox prefix.** In the
+  `.git`-less copy described above, the enclosing repository excludes every
+  file, so with the flag every entry reads `loom-nt/<id>/<run>/baseline/...`
+  under `repo-ignored`: a path relative to that enclosing repository, which
+  names nothing in the checkout the report is committed into. The default
+  exists to prevent exactly that. Do not pass the flag for a sandbox run
+  whose report will be committed.
+- The flag is per invocation and off by default. It is not a request field,
+  so a committed request that is re-run elsewhere stays at the default.
+  Resume fingerprints and the batch staging checks key on the digests, never
+  on `path`/`scope`, so a run and its `--resume` may differ in the flag.
+- `klt sim --check` locates the entry like a `repo` one and re-hashes it by
+  name (see `--check` above). `klt signoff --manifest` never reads it: the
+  include is `unverifiable` with `reason: "ignored"` and its recorded path,
+  whatever the working tree holds ([`signoff.md`](signoff.md)).
+- A `klt` that predates the scope reads the entry as it reads `external`:
+  `--check` lists it in `skipped[]`, and signoff reports it
+  `unresolvable_scope`.
 
 Like `netlist_sha256` itself, the closure (and each entry's `sha256`) is
 captured once, before the run dispatches any work (issue #5569 -- see "Netlist
