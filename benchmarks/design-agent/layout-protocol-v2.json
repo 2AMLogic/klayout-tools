@@ -14,7 +14,7 @@
   },
   "tool_recording": {
     "mechanism": "klt-shim",
-    "description": "In the klt arm every klt call goes through the benchmark's own `bin/klt` shim, which records each call and lets the whole declared surface through. In the bare arm no shim exists and klt is unreachable; a shell command that tries it fails in the environment, and the harness records the attempt from the session transcript with environment_refusal_exit_code. General tools (the shell, Python, Magic, Netgen, ngspice) are recorded from the transcript as a per-program count under diagnostics, not as tool calls.",
+    "description": "In the klt arm every klt call goes through the benchmark's own `bin/klt` shim, which records each call and lets the whole declared surface through. In the bare arm no shim exists and klt is unreachable; a shell command that tries it (klt in command position, not merely mentioned) fails in the environment, and the harness records the attempt from the session transcript with environment_refusal_exit_code. A klt that did run there is recorded as invalid_tool_surface. General tools (the shell, Python, Magic, Netgen, ngspice) are recorded from the transcript as a per-program count under diagnostics, not as tool calls.",
     "record_fields": ["seq", "phase", "verb", "class", "exit_code"],
     "violation_status": "invalid_tool_surface",
     "environment_refusal_exit_code": 127
@@ -57,9 +57,9 @@
     },
     "agent_environment": "The child gets an allow-listed environment only: a PATH of harness-chosen programs, a fresh HOME and config directory for the run, and the credential variables. It inherits nothing else.",
     "agent_cli_flags": ["--strict-mcp-config", "--no-session-persistence"],
-    "residual_channel": "In the klt arm the klayout_tools package and the Python environment its shim runs in are readable, so a session there could import the toolkit, or call that environment's own klt entry by path instead of the shim, and the shim's tool log is writable inside the session as it was in 1.0.0. The harness audits the transcript and the sandbox's text files for such an import or call by path and records the run as invalid_tool_surface; the log itself is not protected by the kernel.",
-    "network": "Not restricted: the agent CLI needs its API endpoint. The toolchain's PATH has no package manager, curl, wget or git, so a session cannot install klt; this is not enforced by the kernel and is covered by the transcript audit.",
-    "probe": "Before the agent runs, the harness runs a probe inside the same restriction and environment and records it under diagnostics.isolation. A probe that reaches a path its arm must not read marks the run invalid_tool_surface before any paid call is made."
+    "residual_channel": "In the klt arm the klayout_tools package and the Python environment its shim runs in are readable, so a session there could import the toolkit, or call that environment's own klt entry by path instead of the shim, and the shim's tool log is writable inside the session as it was in 1.0.0. The network audit below records such an import or call by path as invalid_tool_surface; the log itself is not protected by the kernel.",
+    "network": "Not restricted: the agent CLI needs its API endpoint. The toolchain's PATH has no package manager, curl, wget or git, but programs under /usr still run by absolute path, so not installing klt or downloading reference layouts is not enforced by the kernel. In both arms the harness audits the shell commands in its own copy of the transcript (kept outside the sandbox) and the sandbox's text files, and records an import of klayout_tools or a download or install as invalid_tool_surface; in the klt arm also a klt called by path instead of the shim. The audit reads text and is best effort.",
+    "probe": "Before the agent runs, the harness runs a probe inside the same restriction and environment and records it under diagnostics.isolation. A probe that reaches a path its arm must not read records the run as invalid_tool_surface and no session is started."
   },
   "model": {
     "passed_to_agent": true,
@@ -105,7 +105,7 @@
         { "rule": "nwell.4", "reason": "Every n-well needs a metal-connected N+ tap. Like LU.2 and LU.3 this is a property of the enclosing design; the pfet-unit reference reports it." },
         { "rule": "diff/tap.8", "reason": "N-well overlap of P-diffusion. Unlike the latch-up rules a leaf cell could satisfy this one; the pfet-unit reference does not because klt gen does not draw that enclosure. It is waived so the repo's own reference is accepted, which is a weaker check than Magic's full deck, and applies equally to both arms. Dropping the waiver needs a corpus revision, not a protocol edit." }
       ],
-      "waiver_scope": "The same four rules are waived for every task and both arms. Magic's remaining deck is enforced in full."
+      "waiver_scope": "The same four rules are waived for every task and both arms, and both arms' prompts name them. Magic's remaining deck is enforced in full. A Magic log that does not confirm the style and a DRC result is an error, never clean."
     },
     "note": "The scorer runs outside the agent's sandbox on a harness-owned copy, against repo-frozen decks, netlists, the PDK install and waived rules. It records both toolchains' verdicts, hashes and versions in validity."
   },
@@ -161,7 +161,7 @@
       "skip_when_credentials_missing": true,
       "never_fail_workflow_on_live_result": true
     },
-    "accounting": "Per-run cost is the session's own usage object (tool_calls, turns, input_tokens, output_tokens, cache buckets) copied verbatim into the run record, with the run's wall clock.",
+    "accounting": "Per-run cost is the session's own usage object (tool_calls, turns, input_tokens, output_tokens, cache buckets) copied verbatim into the run record, with the run's wall clock. A session that failed before reporting its total keeps the sum of its streamed per-message counts (a lower bound). Unknown counts are reported as null, not 0. A live run names its model, and one larger than ci.live_smoke needs an explicit approval option.",
     "exhaustion_status": "budget_exhausted"
   }
 }

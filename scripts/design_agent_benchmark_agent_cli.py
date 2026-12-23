@@ -154,3 +154,42 @@ def _start_interactive_agent(
             f"agent CLI {cli!r} not found on PATH -- install it, or point "
             f"{AGENT_CLI_ENV} at a stub for testing"
         ) from exc
+
+
+def _token_counts(raw: Any) -> dict[str, int]:
+    return {
+        key: value
+        for key, value in (raw if isinstance(raw, dict) else {}).items()
+        if key.endswith("_tokens") and type(value) is int
+    }
+
+
+def transcript_usage(path: Path) -> dict[str, int] | None:
+    """What a session that failed had used: its ``result`` event's counters if
+    it got that far, else the sum over the messages streamed so far (a lower
+    bound), with its tool calls and turns."""
+    result: dict[str, int] = {}
+    messages: dict[str, dict[str, int]] = {}
+    tool_calls = turns = 0
+    for raw in path.read_text().splitlines() if path.is_file() else []:
+        event = _iter_stream_events(raw) or {}
+        if event.get("type") == "result":
+            result = _token_counts(event.get("usage")) or result
+        elif event.get("type") == "assistant":
+            turns += 1
+            message = event.get("message") or {}
+            # One message arrives as several events that repeat its usage.
+            messages[str(message.get("id") or turns)] = _token_counts(
+                message.get("usage")
+            )
+            tool_calls += sum(
+                isinstance(block, dict) and block.get("type") == "tool_use"
+                for block in message.get("content") or []
+            )
+    if not turns and not result:
+        return None
+    total: dict[str, int] = {}
+    for counts in messages.values():
+        for key, value in counts.items():
+            total[key] = total.get(key, 0) + value
+    return {**(result or total), "tool_calls": tool_calls, "turns": turns}

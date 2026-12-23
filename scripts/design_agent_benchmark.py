@@ -3080,12 +3080,13 @@ def _cmd_run_layout(args: argparse.Namespace) -> int:
             repo_root=repo_root,
             timeout_s=args.agent_timeout_s,
             tool_call_budget=args.agent_tool_budget,
+            approved=args.approve_full_run,
         )
     except executor.LayoutExecutorError as exc:
         print(f"run-layout: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(summary, indent=2))
-    return 0 if summary["run_set"]["valid"] else 1
+    return 0 if summary["run_set"]["valid"] and not summary["pending_rescore"] else 1
 
 
 def _cmd_report_layout(args: argparse.Namespace) -> int:
@@ -3290,9 +3291,8 @@ def main(argv: list[str] | None = None) -> int:
     run_layout_parser = subparsers.add_parser(
         "run-layout",
         help=(
-            "run (or resume) the layout-flow benchmark executor (issue #3026): "
-            "the arms of --protocol over the frozen layout corpus; with "
-            "layout-protocol-v2.json, klt and bare"
+            "run (or resume) the layout benchmark executor (issue #3026): the arms "
+            "of --protocol over the frozen corpus; for v2, klt and bare"
         ),
     )
     run_layout_parser.add_argument(
@@ -3325,8 +3325,9 @@ def main(argv: list[str] | None = None) -> int:
         help="restrict to these arms of --protocol (repeatable; default: all)",
     )
     run_layout_parser.add_argument("--replicates", type=int, default=1)
-    run_layout_parser.add_argument("--agent-timeout-s", type=float, default=None)
-    run_layout_parser.add_argument("--agent-tool-budget", type=int, default=None)
+    run_layout_parser.add_argument("--agent-timeout-s", type=float)
+    run_layout_parser.add_argument("--agent-tool-budget", type=int)
+    run_layout_parser.add_argument("--approve-full-run", action="store_true")
     run_layout_parser.set_defaults(func=_cmd_run_layout)
 
     report_layout_parser = subparsers.add_parser(

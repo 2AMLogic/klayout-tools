@@ -51,6 +51,8 @@ from typing import Any
 
 import design_agent_benchmark_isolation as iso
 import design_agent_benchmark_layout as layout
+import design_agent_benchmark_layout_session as held
+from design_agent_benchmark_agent_cli import transcript_usage
 from design_agent_benchmark_interactive import (
     SANDBOX_BRIEF_FILENAME,
     TRANSCRIPT_FILENAME,
@@ -60,6 +62,7 @@ from design_agent_benchmark_interactive import (
     _write_sandbox_klt_shim,
     transcript_model,
 )
+from design_agent_benchmark_layout_audit import bypass_problem
 from design_agent_benchmark_layout_score import (
     LayoutExecutorError as LayoutExecutorError,
 )
@@ -101,7 +104,6 @@ from design_agent_benchmark_layout_tooling import (
     _isolate,
     _program_counts,
     _toolchain,
-    _toolkit_bypass_problem,
     tooling_prompt,
 )
 
@@ -171,6 +173,7 @@ def tool_policy(
         "log_path": str(log_path),
         "budget": budget,
         "sandbox": str(sandbox),
+        "help_is_free": layout.protocol_major(protocol) == 2,
     }
 
 
@@ -217,6 +220,14 @@ class LayoutSession:
     isolation: dict[str, Any] | None = None
     pdk: dict[str, Any] | None = None
     allowed_tools: tuple[str, ...] = LAYOUT_ALLOWED_TOOLS
+    #: Magic rules the scorer waives, told to both 2.0.0 arms.
+    waived: tuple[str, ...] = ()
+
+    @property
+    def transcript(self) -> Path:
+        """Under 2.0.0 the harness's copy sits outside the sandbox."""
+        root = self.workdir if self.isolation is None else self.workdir.parent
+        return root / TRANSCRIPT_FILENAME
 
     @property
     def deliverable(self) -> Path:
@@ -244,6 +255,8 @@ class LayoutSubmission:
     #: The model the session's CLI reported, and where its transcript is.
     model: str | None = None
     transcript: Path | None = None
+    #: Why the harness would not take the deliverable.
+    rejected: str | None = None
 
 
 #: The layout counterpart of ``CandidateProvider``: run one session, return the
@@ -318,6 +331,7 @@ def make_live_layout_provider(
                 env=spec.environment() if spec else None,
                 cli_args=TOOLING_CLI_ARGS if spec else (),
                 restrict=spec.restrict() if spec else (),
+                transcript_path=session.transcript,
             )
         )
         usage: dict[str, Any] = dict(result.usage or {})
@@ -326,7 +340,7 @@ def make_live_layout_provider(
             gds=session.deliverable if session.deliverable.is_file() else None,
             usage=usage,
             model=result.model,
-            transcript=session.workdir / TRANSCRIPT_FILENAME,
+            transcript=session.transcript,
         )
 
     return provider
@@ -618,7 +632,7 @@ def _finish_run_inner(
     diagnostics: dict[str, Any] = {"tool_log": TOOL_LOG_FILENAME}
     if session.isolation is not None:
         diagnostics["isolation"] = session.isolation["probe"]
-        diagnostics["programs"] = _program_counts(session.workdir)
+        diagnostics["programs"] = _program_counts(session.transcript)
 
     if any(e["event"] == "budget_exceeded" for e in log):
         return _finish(
@@ -628,14 +642,18 @@ def _finish_run_inner(
             diagnostics=diagnostics,
             **record_fields,
         )
-    problem = None
-    if session.isolation is not None:
-        problem = session.isolation.get("failures") and "isolation probe: " + "; ".join(
-            session.isolation["failures"]
+    problem = submission.rejected or _tool_surface_problem(log)
+    if problem is None and session.arm in layout.V2_ARM_IDS:
+        problem = bypass_problem(
+            session.workdir,
+            submission.transcript or session.transcript,
+            klt_arm=session.arm == layout.KLT_ARM,
         )
-    problem = problem or _tool_surface_problem(log)
-    if problem is None and session.arm == layout.KLT_ARM:
-        problem = _toolkit_bypass_problem(session.workdir, submission.transcript)
+    if problem is None and session.arm == layout.BARE_ARM:
+        if any(
+            c["exit_code"] != layout.refusal_exit_code(plan.protocol) for c in calls
+        ):
+            problem = "tool surface violation: klt ran in the bare arm"
     if problem:
         return _finish(
             plan,
@@ -766,6 +784,25 @@ def _find_seed(
     return None
 
 
+def _commit(
+    out_dir: Path,
+    protocol: dict[str, Any],
+    task: dict[str, Any],
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate one finished record and append it to the ledgers."""
+    result = layout.validate_run(record, protocol, task)
+    if not result["valid"]:
+        raise LayoutExecutorError(
+            f"{record['run_id']}: refusing to record an invalid run: {result['errors']}"
+        )
+    _append_jsonl(out_dir / RUNS_FILENAME, record)
+    done = {"event": "finish", "ts": _now()}
+    done.update(run_id=record["run_id"], status=record["status"])
+    _append_jsonl(out_dir / JOURNAL_FILENAME, done)
+    return record
+
+
 def execute_run(
     *,
     protocol: dict[str, Any],
@@ -795,22 +832,7 @@ def execute_run(
     )
 
     def finish(record: dict[str, Any]) -> dict[str, Any]:
-        result = layout.validate_run(record, protocol, task)
-        if not result["valid"]:
-            raise LayoutExecutorError(
-                f"{plan.run_id}: refusing to record an invalid run: {result['errors']}"
-            )
-        _append_jsonl(out_dir / RUNS_FILENAME, record)
-        _append_jsonl(
-            out_dir / JOURNAL_FILENAME,
-            {
-                "event": "finish",
-                "ts": _now(),
-                "run_id": plan.run_id,
-                "status": record["status"],
-            },
-        )
-        return record
+        return _commit(out_dir, protocol, task, record)
 
     if seeded and seed_run is None:
         return finish(
@@ -885,7 +907,18 @@ def execute_run(
         isolation=isolation,
         pdk=pdk,
         allowed_tools=TOOLING_ALLOWED_TOOLS if v2 else LAYOUT_ALLOWED_TOOLS,
+        waived=layout.waived_rules(protocol),
     )
+    if isolation and isolation["failures"]:
+        # The wall did not hold: stop before anything is paid for.
+        record = _finish(
+            plan,
+            status="invalid_tool_surface",
+            tool_calls=[],
+            notes="isolation probe: " + "; ".join(isolation["failures"]),
+            diagnostics={"isolation": isolation["probe"]},
+        )
+        return finish(_with_model(record, True, LayoutSubmission(gds=None)))
     start = time.monotonic()
     try:
         try:
@@ -896,8 +929,9 @@ def execute_run(
                 session,
                 LayoutSubmission(
                     gds=None,
+                    usage=transcript_usage(session.transcript),
                     notes=str(exc),
-                    transcript=session.workdir / TRANSCRIPT_FILENAME,
+                    transcript=session.transcript,
                 ),
                 run_dir,
                 repo_root,
@@ -908,11 +942,14 @@ def execute_run(
                 record["notes"] = f"{type(exc).__name__}: {exc}"
             record["runtime_s"] = round(time.monotonic() - start, 3)
             return finish(record)
+        probe = isolation["probe"] if isolation else None
+        submission = held.hold(run_dir, submission, probe, time.monotonic() - start)
         record = _finish_run(plan, session, submission, run_dir, repo_root, seed_run)
         record["runtime_s"] = round(time.monotonic() - start, 3)
         return finish(record)
     except BaseException as exc:
-        if isinstance(exc, LayoutExecutorError):
+        # A held session is scored on the next pass, not written off.
+        if isinstance(exc, LayoutExecutorError) or held.is_held(out_dir, plan.run_id):
             raise
         interrupted = _finish(
             plan,
@@ -945,6 +982,8 @@ def reconcile_interrupted(
     written = []
     for entry in journal:
         if entry.get("event") != "start" or entry["identity"]["run_id"] in done:
+            continue
+        if held.is_held(out_dir, entry["identity"]["run_id"]):
             continue
         identity = entry["identity"]
         run_id = identity["run_id"]
@@ -1019,6 +1058,7 @@ def run_layout_benchmark(
     repo_root: Path = REPO_ROOT,
     timeout_s: float | None = None,
     tool_call_budget: int | None = None,
+    approved: bool = False,
 ) -> dict[str, Any]:
     """Run (or resume) the sweep. Finished runs -- every status except
     ``interrupted`` -- are never repeated, so a failed run stays a counted,
@@ -1040,9 +1080,12 @@ def run_layout_benchmark(
     tool_call_budget = (
         per_run["tool_call_budget"] if tool_call_budget is None else tool_call_budget
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
-    reconciled = reconcile_interrupted(out_dir, protocol, tasks)
     ordered = [arm for arm in declared if arm in wanted]
+    live = [a for a, _ in agents if a.provider in LIVE_PROVIDERS]
+    held.require_approval(protocol, tasks, live, ordered, replicates, approved)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rescored, pending = held.score_held(out_dir, protocol, tasks, repo_root)
+    reconciled = reconcile_interrupted(out_dir, protocol, tasks)
     executed: list[dict[str, Any]] = []
     skipped = 0
     for task in tasks.values():
@@ -1057,7 +1100,8 @@ def run_layout_benchmark(
                         if (r["task_id"], r["arm"], r["agent"]["id"], r["replicate"])
                         == key
                     ]
-                    if any(r["status"] != "interrupted" for r in same):
+                    finished = any(r["status"] != "interrupted" for r in same)
+                    if finished or key in pending.values():
                         skipped += 1
                         continue
                     seed_run = (
@@ -1087,6 +1131,8 @@ def run_layout_benchmark(
         "executed": [{"run_id": r["run_id"], "status": r["status"]} for r in executed],
         "skipped_finished": skipped,
         "reconciled_interrupted": [r["run_id"] for r in reconciled],
+        "rescored": rescored,
+        "pending_rescore": sorted(pending),
         "run_set": layout.validate_run_set(
             [r for r in all_runs if r["status"] != "interrupted"]
         ),

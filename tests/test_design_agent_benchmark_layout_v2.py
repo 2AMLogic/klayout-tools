@@ -329,10 +329,11 @@ def test_magic_log_is_counted_per_rule() -> None:
 
 
 _NO_MORE_LINE = "There aren't that many errors\n"
+_STYLE_LINES = 'Loading x.tcl\nDRC style is now "drc(full)"\n'
 
 
 def test_drc_verdict_waives_only_the_declared_rules() -> None:
-    log = "Loading x.tcl\n" + MAGIC_LOG
+    log = _STYLE_LINES + MAGIC_LOG
     clean = ext._drc_verdict(log, 0, WAIVES, 10)
     assert clean["status"] == "violations" and clean["violations"] == {"met1.1": 1}
     assert clean["waived"] == {"LU.2": 1}
@@ -351,7 +352,7 @@ def test_drc_verdict_waives_only_the_declared_rules() -> None:
 
 
 def test_a_reason_without_a_rule_fails_the_check() -> None:
-    log = "Loading x.tcl\nError area #1:\nsomething odd happened\n"
+    log = _STYLE_LINES + "Error area #1:\nsomething odd happened\n" + _NO_MORE_LINE
     verdict = ext._drc_verdict(log, 0, ("LU.2",), 10)
     assert verdict["status"] == "violations" and verdict["violations"] == {
         "unparsed": 1

@@ -57,7 +57,7 @@ def _live(
     return _by_arm(out)
 
 
-def _write_transcript(workdir: Path, command: str, output: str, is_error: bool) -> None:
+def _write_transcript(path: Path, command: str, output: str, is_error: bool) -> None:
     events = [
         {"type": "system", "subtype": "init", "model": "observed-model"},
         {
@@ -87,9 +87,7 @@ def _write_transcript(workdir: Path, command: str, output: str, is_error: bool) 
             },
         },
     ]
-    (workdir / "agent-transcript.jsonl").write_text(
-        "".join(json.dumps(e) + "\n" for e in events)
-    )
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
 
 
 @needs_tools
@@ -142,6 +140,10 @@ def test_live_session_gets_the_model_a_scrubbed_environment_and_the_restriction(
         "no klt" in bare_request.prompt.lower() and "klt <verb>" in klt_request.prompt
     )
     assert "magic -T" in bare_request.prompt and "netgen" in bare_request.prompt
+    for request in (bare_request, klt_request):
+        assert "LU.2, LU.3, nwell.4, diff/tap.8" in request.prompt
+        # The harness's copy of the transcript is outside the agent's sandbox.
+        assert not request.transcript_path.is_relative_to(request.workdir)
 
 
 @needs_landlock
@@ -193,7 +195,7 @@ def test_bare_arm_records_a_refused_klt_attempt_without_invalidating_the_run(
     def invoker(request: Any) -> AgentSessionResult:
         shutil.copyfile(bare_layout, request.workdir / ex.DELIVERABLE)
         _write_transcript(
-            request.workdir,
+            request.transcript_path,
             "klt drc layout.gds && python3 make.py",
             "bash: klt: command not found",
             True,
@@ -222,13 +224,13 @@ def test_a_klt_call_that_somehow_ran_in_the_bare_arm_is_contamination(
 ) -> None:
     def invoker(request: Any) -> AgentSessionResult:
         shutil.copyfile(bare_layout, request.workdir / ex.DELIVERABLE)
-        _write_transcript(request.workdir, "klt lvs layout.gds", "match", False)
+        _write_transcript(request.transcript_path, "klt lvs layout.gds", "match", False)
         return AgentSessionResult(text="done")
 
-    out = tmp_path / "out"
-    with pytest.raises(ex.LayoutExecutorError, match="refusing to record"):
-        _live(tmp_path, protocol, tasks, bare_layout, invoker, arms=["bare"])
-    assert out.exists()
+    runs = _live(tmp_path, protocol, tasks, bare_layout, invoker, arms=["bare"])
+    (bare,) = runs.values()
+    assert bare["status"] == "invalid_tool_surface" and bare["score"] is None
+    assert bare["tool_calls"][0]["exit_code"] == 0
 
 
 @needs_tools
@@ -250,7 +252,9 @@ def test_klt_arm_importing_the_toolkit_directly_invalidates_the_run(
 
     def by_path(request: Any) -> AgentSessionResult:
         shutil.copyfile(bare_layout, request.workdir / ex.DELIVERABLE)
-        _write_transcript(request.workdir, "/x/.venv/bin/klt gen a", "ok", False)
+        _write_transcript(
+            request.transcript_path, "/x/.venv/bin/klt gen a", "ok", False
+        )
         return AgentSessionResult(text="done")
 
     runs = _live(tmp_path / "b", protocol, tasks, bare_layout, by_path, arms=["klt"])
@@ -271,7 +275,9 @@ def test_program_names_come_from_every_shell_segment() -> None:
 def test_transcript_tool_uses_pairs_calls_with_results(tmp_path: Path) -> None:
     from design_agent_benchmark_interactive import transcript_tool_uses
 
-    _write_transcript(tmp_path, "klt --version", "klt: command not found", True)
+    _write_transcript(
+        tmp_path / "agent-transcript.jsonl", "klt --version", "not found", True
+    )
     (tmp_path / "agent-transcript.jsonl").open("a").write(
         json.dumps(
             {"type": "assistant", "message": {"content": [

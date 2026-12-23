@@ -15,6 +15,17 @@ def _fmt(value: Any) -> str:
     return "-" if value is None else str(value)
 
 
+def _tokens_cell(cost: dict) -> str:
+    """``in/out``, plus the cache counters when the runs reported them."""
+    if cost["input_tokens"] is None:
+        return "-"
+    cell = f"{cost['input_tokens']}/{cost['output_tokens']}"
+    cache = [cost[f"cache_{kind}_input_tokens"] for kind in ("creation", "read")]
+    if any(value is not None for value in cache):
+        cell += f" (+{_fmt(cache[0])}/{_fmt(cache[1])})"
+    return cell
+
+
 def to_markdown(report: dict[str, Any]) -> str:
     prov = report["provenance"]
     protocols = ", ".join(f"`{p}`" for p in prov["protocol_sha256"]) or "-"
@@ -36,18 +47,15 @@ def to_markdown(report: dict[str, Any]) -> str:
         "",
         "## Per-task / per-arm",
         "",
-        "| task | agent | arm | runs | valid | pass rate | tokens in/out | "
-        "time s | best um2 | mean um2 | klt verbs | failures |",
+        "| task | agent | arm | runs | valid | pass rate | "
+        "tokens in/out (+cache w/r) | time s | best um2 | mean um2 | "
+        "klt verbs | failures |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for t in report["tables"]:
         failures = ", ".join(f"{k}={v}" for k, v in t["failures"].items()) or "-"
         cost = t["cost"]
-        tokens = (
-            f"{cost['input_tokens']}/{cost['output_tokens']}"
-            if cost["input_tokens"] is not None
-            else "-"
-        )
+        tokens = _tokens_cell(cost)
         verbs = ", ".join(f"{v}={n}" for v, n in t["klt_verbs"].items()) or "-"
         lines.append(
             f"| {t['task_id']} | {t['agent_id']} | {t['arm']} | {t['runs']} | "

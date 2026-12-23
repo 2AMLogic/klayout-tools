@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -176,12 +177,8 @@ def _cell(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "utilization_mean": _mean(utils),
         "sim_margin_mean": _mean(margins),
         "cost": {
-            "input_tokens": sum(t[0] for t in tokens)
-            if any(t for t in tokens)
-            else None,
-            "output_tokens": sum(t[1] for t in tokens)
-            if any(t for t in tokens)
-            else None,
+            **{name: _known_sum(t[name] for t in tokens) for name in _TOKEN_KEYS},
+            "runs_without_tokens": sum(t["input_tokens"] is None for t in tokens),
             "runtime_s_total": _r(sum(runtimes)) if runtimes else None,
             "runtime_s_mean": _mean(runtimes),
         },
@@ -192,15 +189,25 @@ def _cell(runs: list[dict[str, Any]]) -> dict[str, Any]:
 _TOKEN_KEYS = {
     "input_tokens": ("input_tokens", "prompt_tokens"),
     "output_tokens": ("output_tokens", "completion_tokens"),
+    "cache_creation_input_tokens": ("cache_creation_input_tokens",),
+    "cache_read_input_tokens": ("cache_read_input_tokens",),
 }
 
 
-def _tokens(record: dict[str, Any]) -> tuple[int, int]:
+def _known_sum(values: Iterable[int | None]) -> int | None:
+    """The sum of the known values; ``None`` (not 0) when none is known."""
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
+
+
+def _tokens(record: dict[str, Any]) -> dict[str, int | None]:
     usage = record.get("usage") or {}
-    return tuple(  # type: ignore[return-value]
-        sum(usage[k] for k in keys if isinstance(usage.get(k), (int, float)))
-        for keys in _TOKEN_KEYS.values()
-    )
+    return {
+        name: _known_sum(
+            usage[k] if isinstance(usage.get(k), (int, float)) else None for k in keys
+        )
+        for name, keys in _TOKEN_KEYS.items()
+    }
 
 
 def _verb_counts(runs: list[dict[str, Any]]) -> dict[str, int]:
@@ -380,9 +387,7 @@ def _run_index(
             "area_um2": r["score"]["area_um2"] if r["score"] else None,
             "model": r["agent"].get("model"),
             "observed_model": r["agent"].get("observed_model"),
-            "tokens": dict(zip(_TOKEN_KEYS, _tokens(r), strict=False))
-            if r.get("usage")
-            else None,
+            "tokens": _tokens(r) if r.get("usage") else None,
             "runtime_s": r.get("runtime_s"),
             "klt_verbs": _verb_counts([r]),
             "started_at": times.get(r["run_id"], {}).get("started_at"),

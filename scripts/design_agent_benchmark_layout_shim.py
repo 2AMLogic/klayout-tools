@@ -91,6 +91,8 @@ def run_policed_tool(
     verb = _verb_of(argv)
     if verb is None:
         return runner(argv)
+    if verb == "help" and policy.get("help_is_free"):
+        return runner([*(a for a in argv if a != "help"), "--help"])
     log = Path(policy["log_path"])
     calls = [r for r in _read_log(log) if r["event"] == "call"]
     cls = policy["class_of"].get(verb)

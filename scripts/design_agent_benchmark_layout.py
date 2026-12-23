@@ -669,6 +669,8 @@ def _tool_call_errors(protocol: dict[str, Any], run: dict[str, Any]) -> list[str
             # arm) is the wall *recording* the violation: evidence that it
             # held, not contamination of the scored artifact.
             and call["exit_code"] not in refused
+            # 2.0.0 records a bare arm that did run klt as the violation it is.
+            and (protocol_major(protocol), run["status"]) != (2, "invalid_tool_surface")
         ):
             errors.append(
                 f"{where}: verb {call['verb']!r} (class {expected_class!r}) "

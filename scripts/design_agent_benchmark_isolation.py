@@ -79,6 +79,9 @@ PASSTHROUGH_NAMES = (
     "https_proxy",
     "no_proxy",
 )
+#: Where the shell tools come from. The harness's own ``PATH`` may put wrapper
+#: scripts first, and every path a wrapper names becomes readable.
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 SYSTEM_READ_ONLY: tuple[str, ...] = (
     "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys",
 )  # fmt: skip
@@ -250,9 +253,10 @@ def _script_roots(path: Path) -> list[Path]:
     for token in re.findall(r"(?<![\w$])/[A-Za-z0-9_./-]+", text):
         candidate = Path(token.rstrip(".,;"))
         if candidate.exists() and not _is_system(candidate):
-            roots.append(
-                candidate if candidate.is_dir() else _install_prefix(candidate)
-            )
+            root = candidate if candidate.is_dir() else _install_prefix(candidate)
+            # Never ``/``, the home directory or anything else that holds it.
+            if not Path.home().is_relative_to(root):
+                roots.append(root)
     return roots
 
 
@@ -283,7 +287,7 @@ def build_toolchain(root: Path, repo_root: Path | None = None) -> dict[str, Any]
     bin_dir.mkdir(parents=True, exist_ok=True)
     roots: set[Path] = set()
     for name in (*SHELL_PROGRAMS, *EDA_PROGRAMS):
-        found = shutil.which(name)
+        found = shutil.which(name, path=None if name in EDA_PROGRAMS else SYSTEM_PATH)
         if found is None:
             if name in EDA_PROGRAMS:
                 raise IsolationError(f"{name!r} is not on PATH; the arms cannot run")

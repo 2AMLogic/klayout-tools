@@ -57,6 +57,8 @@ _VALUE_RE = {
 }
 #: What ``drc find n`` prints past the last error area.
 _NO_MORE = "There aren't that many errors"
+#: What it prints instead when there are none at all.
+_NO_ERRORS = "There are no errors in"
 _TOP_LEVEL_RE = re.compile(r"^\* Top level circuit (\S+)")
 _SUBCKT_RE = re.compile(r"^\.subckt\s+(\S+)")
 _VERSION_RES = {
@@ -236,7 +238,11 @@ def _drc_verdict(
     waived_set = set(waives)
     if returncode != 0 or "Loading" not in log or "couldn't be read" in log:
         return {"status": "error", "error": f"magic exited {returncode}"}
+    if f'DRC style is now "{DRC_STYLE}"' not in log:
+        return {"status": "error", "error": f"magic did not select {DRC_STYLE}"}
     counts = parse_magic_drc(log, cap)
+    if not counts["truncated"] and _NO_MORE not in log and _NO_ERRORS not in log:
+        return {"status": "error", "error": "magic reported no DRC result"}
     by_rule = counts["by_rule"]
     violations = {r: n for r, n in by_rule.items() if r not in waived_set}
     return {

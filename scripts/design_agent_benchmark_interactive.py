@@ -155,6 +155,7 @@ class AgentSessionRequest:
     #: ``(path, "ro"|"rw"|"ls")`` Landlock roots. Empty leaves the session
     #: unrestricted; otherwise everything outside the roots is unreachable.
     restrict: tuple[tuple[str, str], ...] = ()
+    transcript_path: Path | None = None  # default: in ``workdir``
 
 
 @dataclass
@@ -462,7 +463,7 @@ def _default_invoke_interactive_agent(
     """
     from design_agent_benchmark import AgentInvocationError, _normalize_token_usage
 
-    transcript_path = request.workdir / TRANSCRIPT_FILENAME
+    transcript_path = request.transcript_path or request.workdir / TRANSCRIPT_FILENAME
     stderr_path = request.workdir / SESSION_STDERR_FILENAME
 
     start = time.monotonic()
