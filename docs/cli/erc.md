@@ -3633,7 +3633,9 @@ through local interconnect cannot be expressed as connected, so
   Before declaring a box, classify the fingers of each reported column with a
   probe on the deck's own connectivity, where the gate cut separates the
   fingers: `klt extract --deck asap7 --probe` (issue #10828; see
-  [`extract.md`](extract.md), "Reading a probed gate"). `found: false` is
+  [`extract.md`](extract.md), "Reading a probed gate"). Flatten a stream that
+  places child cells first: telling a wired gate from a floating one compares
+  `devices[].nets` by name. `found: false` is
   **not** grounds for a box: an unlabelled, unwired dummy reads that way, and
   so do empty space and a mistyped coordinate. Settle a dummy by its geometry
   (no `Active` under the finger).

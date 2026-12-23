@@ -12,8 +12,23 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.cli import main
+from klayout_tools.extract import run_extract
 from klayout_tools.extract_abstract import DEF_NET_NAME_PROPERTY_ID
-from test_asap7_finfet import DBU, GATE_PIN, M1, M1_PIN, _draw_device
+from test_asap7_finfet import (
+    ACTIVE,
+    DBU,
+    FIN,
+    GATE,
+    GATE_PIN,
+    LIG,
+    M1,
+    M1_PIN,
+    NSEL,
+    _Canvas,
+    _draw_device,
+    _write,
+)
 from test_asap7_finfet_probe import (
     _by_name,
     _lig_wired_gate,
@@ -73,7 +88,8 @@ def _flattened(layout: kdb.Layout) -> kdb.Layout:
 
 def _partition(rows: list[dict]) -> list[tuple]:
     """What a probe report says, independent of the numbering: each row's
-    label (``$`` for any placeholder) and which earlier rows share its net."""
+    label (``None`` for a flat ``$N`` placeholder and for the hierarchical
+    ``null`` standing in for it) and which earlier rows share its net."""
     order: list[int] = []
     out = []
     for row in rows:
@@ -84,7 +100,7 @@ def _partition(rows: list[dict]) -> list[tuple]:
             (
                 row["name"],
                 row["found"],
-                "$" if net and net.startswith("\\$") else net,
+                None if net and net.startswith("\\$") else net,
                 order.index(row["cluster_id"]) if row["found"] else None,
             )
         )
@@ -98,8 +114,7 @@ def test_floating_gates_of_two_placed_copies_are_two_found_nets(tmp_path):
     report = _run(tmp_path, layout, _device_probes(0, "0") + _device_probes(2000, "1"))
     probes = _by_name(report)
     assert all(entry["found"] for entry in probes.values())
-    assert probes["gate0"]["net"].startswith("\\$")
-    assert probes["gate1"]["net"].startswith("\\$")
+    assert probes["gate0"]["net"] is None and probes["gate1"]["net"] is None
     assert probes["source0"]["net"] == probes["source1"]["net"] == "S"
     ids = [entry["cluster_id"] for entry in probes.values()]
     assert len(set(ids)) == len(ids)
@@ -176,10 +191,15 @@ def test_probes_on_placed_cells_read_what_the_flattened_file_reads(
 
 def test_probes_do_not_change_the_report_of_a_layout_with_placed_cells(tmp_path):
     layout = _place(_draw_device(fins=2), _unlabelled_gate(), 4000)
-    plain = _run(tmp_path, layout, [])
-    netlist = (tmp_path / "o.spice").read_text()
-    probed = _run(tmp_path, layout, _device_probes(4000, ""))
-    assert (tmp_path / "o.spice").read_text() == netlist
+    # One file for both runs: a GDS header holds the write time, so a second
+    # write could change `provenance.input.content_hash`.
+    path, spice = _write(layout, tmp_path), tmp_path / "o.spice"
+    plain = run_extract(path, "asap7", output=str(spice), probes=[])
+    netlist = spice.read_text()
+    probed = run_extract(
+        path, "asap7", output=str(spice), probes=_device_probes(4000, "")
+    )
+    assert spice.read_text() == netlist
     assert probed.pop("probes") and plain.pop("probes") == []
     plain.pop("timing"), probed.pop("timing")
     assert probed == plain
@@ -211,3 +231,49 @@ def test_def_net_names_reach_probes_only_at_the_depth_the_run_reads(
         tmp_path, layout, [_probe("wire", "metal0", 2040, 100)], def_net_names=True
     )["probes"]
     assert row["net"] == expected
+
+
+def test_probes_reach_a_device_two_levels_down(tmp_path):
+    cell = _place(_empty_top(), _unlabelled_gate(), 0)
+    layout = _place(_empty_top(), cell, 0, name="WRAP")
+    probes = _by_name(_run(tmp_path, layout, _device_probes(0, "")))
+    assert all(entry["found"] for entry in probes.values())
+    assert probes["source"]["net"] == "S" and probes["drain"]["net"] == "D"
+    assert len({entry["cluster_id"] for entry in probes.values()}) == 3
+
+
+def _floating_gate_beside_a_placed_lig() -> kdb.Layout:
+    """One unlabelled device drawn in ``TOP`` with nothing on its gate, and a
+    child holding only a stray ``LIG`` strip. The hierarchical run and the
+    flattened copy number this device's three nets differently."""
+    child, top = _Canvas(0.00025), _Canvas(0.00025)
+    child.box(LIG, 184, 440, 264, 490)
+    top.box(FIN, -20000, 256, -19236, 284)
+    top.box(NSEL, -20000, -300, -19236, 824)
+    top.box(ACTIVE, -19816, 108, -19536, 324)
+    top.box(GATE, -19716, -20, -19636, 484)
+    return _place(top.layout, child.layout, 0, name="C")
+
+
+def test_unnamed_net_is_not_reported_under_another_nets_placeholder(tmp_path):
+    """The copy's ``$N`` for this floating gate is the run's ``$N`` for the
+    drain: quoting it would make the gate read as wired in ``devices[]``."""
+    layout = _floating_gate_beside_a_placed_lig()
+    gate = {"name": "gate", "layer": "poly", "x": -19676 * 0.00025, "y": 0.058}
+    report = _run(tmp_path, layout, [gate])
+    (row,) = report["probes"]
+    assert row["found"] is True and row["cluster_id"] < 0
+    assert row["net"] is None
+    (device,) = report["devices"]
+    assert len({device["nets"][pin] for pin in ("g", "s", "d")}) == 3
+
+
+def test_text_output_names_an_unnamed_net_by_its_cluster_id(tmp_path, capsys):
+    path = _write(_place(_empty_top(), _unlabelled_gate(), 0), tmp_path)
+    spec = f"name=g,layer=poly,x={324 * DBU},y={150 * DBU}"
+    code = main(
+        ["extract", path, "--deck", "asap7", "-o", str(tmp_path / "o.spice")]
+        + ["--format", "text", "--probe", spec]
+    )
+    assert code == 0
+    assert "-> unnamed net (cluster_id -" in capsys.readouterr().out

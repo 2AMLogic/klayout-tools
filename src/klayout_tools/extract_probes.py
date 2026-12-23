@@ -198,16 +198,18 @@ def _finfet_probes(
     inside a child carries an id from its own circuit, which collides with
     unrelated ``nets[].net_id`` values, and the purge can remove the
     instances that tell a child's placements apart. Those probes are answered
-    by ``extract`` on a flattened copy of the layout, so they read what a
-    flattened file reads, and the run itself gets none. The test is the
-    layout's own instances, not the netlist's circuits, which the purge
+    by ``extract`` on a flattened copy of the layout, so they find what a
+    flattened file's probes find, and the run itself gets none. The test is
+    the layout's own instances, not the netlist's circuits, which the purge
     changes.
 
     A flattened copy's ``cluster_id`` is returned negated: it tells the rows
     of ``probes[]`` apart and must not be joined to ``nets[]``, which lists
-    the selected circuit of the hierarchical run. The copy takes the options
-    ``klt extract`` can combine with ``--probe``; see :func:`_flat_probe_copy`
-    for ``--def-net-names``.
+    the selected circuit of the hierarchical run. Its ``$N`` placeholders are
+    a second numbering too, and the same ``$N`` in ``devices[]`` can be
+    another net, so an unnamed net is returned as ``net: null`` with
+    ``found: true``. The copy takes the options ``klt extract`` can combine
+    with ``--probe``; see :func:`_flat_probe_copy` for ``--def-net-names``.
     """
     probes = options.get("probes") or ()
     results = options.get("probe_results")
@@ -215,6 +217,7 @@ def _finfet_probes(
         return {"probes": probes, "probe_results": results}
     flat = _flat_probe_copy(layout, top_cell)
     rows: list[dict[str, Any]] = []
+    held: list[kdb.LayoutToNetlist] = []
     extract(
         flat,
         flat.cell(top_cell.cell_index()),
@@ -225,9 +228,13 @@ def _finfet_probes(
         declared_pins=options.get("declared_pins"),
         probes=probes,
         probe_results=rows,
+        extractor_out=held,
     )
     for row in rows:
         if row["found"]:
+            circuit = held[0].netlist().circuit_by_name(top_cell.name)
+            if not circuit.net_by_cluster_id(row["cluster_id"]).name:
+                row["net"] = None
             row["cluster_id"] = -row["cluster_id"]
     results.extend(rows)
     return {}
