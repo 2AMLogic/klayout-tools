@@ -550,6 +550,7 @@
         "klayout_tools.gen_layer_mv_ring",
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
+        "klayout_tools.gen_mos_gate_contacts",
         "klayout_tools.gen_res_head",
         "klayout_tools.gen_res_metal_floors",
         "klayout_tools.gen_res_rounding",

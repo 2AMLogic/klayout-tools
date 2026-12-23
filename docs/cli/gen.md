@@ -736,8 +736,9 @@ unroutable (no via in the metals stack lands on poly), so without it a gate
 still has to be contacted by hand. (With the strapped `finger_topology:
 "parallel"` shape below, the contact and pad land on the shared gate comb
 instead of on a per-finger landing pad, already a full `0.4` µm clear of the
-drain rail's metal.) Enabling it raises the landing pad's
-contact region `0.4` µm clear of the diffusion edge before drawing on it: a
+drain rail's metal; `gate_contacts`, described below, decides how many.)
+Enabling `gate_contact` raises the landing pad's contact region `0.4` µm
+clear of the diffusion edge before drawing on it: a
 contact-enclosure metal square centred on the bare `#461` pad would share an
 edge with the S/D local-metal pads either side and merge into one polygon,
 shorting the gate to source/drain. The unit device (and, for `diff_pair`, its
@@ -787,6 +788,25 @@ mode (matching what `klt extract` reports back), not `rows * cols` --
 the first finger either way, so `finger_topology` does not move a single edge
 or port there -- output stays the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple,
 byte-for-byte identical under both topologies.
+
+`gate_contacts` (issue #10573) decides how that `"parallel"` shape's gate
+comb is contacted once `gate_contact` is set. The default `"single"` is the
+original cell: one contact at the comb's centre, whatever the finger count,
+so the gate current of an outer finger runs the whole comb. `"per_finger"`
+puts one contact on the comb directly above every finger and stretches the
+local-metal pad into one continuous strap enclosing all of them; the comb
+grows under the strap's two ends so the outer contacts keep their poly
+enclosure. On the issue's unit (`gf180mcuD`, `w_um: 1.0`, `l_um: 0.28`,
+`fingers: 16`, one real device) `klt extract --deck gf180mcu --parasitics
+--resistance-graph` reports 295 Ω between the two outermost gate faces with
+`"single"` and 86 Ω with `"per_finger"`. The comb's centre, the unit's
+extent, every pitch and the reported `U<i>_G` are identical in both modes,
+the unit still extracts as one folded device, and the result is DRC-clean on
+the curated `sky130`, `gf180mcu` and `sg13g2` decks. `"per_finger"` needs
+`gate_contact: true`, `finger_topology: "parallel"` and `fingers` greater
+than 1: a request without them, or naming any other mode, is rejected with
+an error naming the accepted modes and the required settings. While it is in
+effect the report carries a `drc_hints.notes` entry saying so.
 
 Each unit device contributes three ports -- `U<i>_S`/`U<i>_D`
 (local-metal) and `U<i>_G` (poly, or local-metal with `gate_contact`) -- in
@@ -1122,6 +1142,7 @@ with their `.drc.json` reports checked in alongside).
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
+| `gate_contacts` | string | `"single"`       | How a `finger_topology: "parallel"` unit's contacted gate comb is contacted (issue #10573): `"single"` (one contact at the comb's centre) or `"per_finger"` (one contact on the comb above each finger, all enclosed by one continuous local-metal strap; on the issue's 16-finger GF180 unit the extracted resistance between the outermost gate faces drops from 295 Ω to 86 Ω). Must be `"single"` or `"per_finger"`. `"per_finger"` requires `gate_contact: true`, `finger_topology: "parallel"` and `fingers` > 1; any other combination is rejected with an error naming the accepted modes and the required settings. Neither mode moves `U<i>_G` or the unit's extent. |
 | `add_guard_ring` | bool | `false`           | Enclose the array in an automatically-sized tap/guard ring (issue #1493) — see above. Unlike `diff_pair`'s own param of the same name, defaults to `false`. |
 | `ring_gap_side` | string | `""`              | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`  | double | `0.0`              | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. On `ihp-sg13g2` (nfet) the *drawn* pSD opening — the requested gap snapped to the manufacturing grid on the PCell's own drawing grid, then inset by the tap-ring implant margin at each cut face — must additionally clear the deck's `psd.space.1` (0.31 µm). Near ~0.67 µm the outcome depends on where the cut faces snap (offset 0: `0.66` draws 0.300 µm and is rejected, `0.665` draws 0.310 µm and is accepted), so a request is rejected exactly when its drawn opening is below the rule, with the drawn opening and the rule named (issue #6790). On gf180mcu MOS arrays, the drawn guard-ring implant opening must clear 0.40 µm for both NFETs (`pplus.space.1`) and PFETs (`nplus.space.1`). Each side extends the implant 0.16 µm into the cut. With the default gf180mcuD geometry, a centered 0.715 µm west cut leaves 0.400 µm. A 0.0025 µm offset leaves 0.395 µm and fails the check (issue #6827). |
