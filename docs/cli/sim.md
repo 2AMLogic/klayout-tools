@@ -2627,7 +2627,8 @@ made. Things worth knowing:
 
 ### Submit receipt and client termination ([#3065](https://github.com/2AMLogic/klayout-tools/issues/3065))
 
-Right after `launch` succeeds — before the first poll — the client writes
+Right after `launch` succeeds — before the `launched; re-attach with ...`
+stderr line and the first poll — the client writes
 `batch-receipt.json` into the artifacts directory (`options.artifacts_dir`,
 default `<request dir>/.klt/sim`; a sharded run writes
 `batch-receipt-<job-id>.json` per shard). It holds `job_id`,
@@ -2647,8 +2648,13 @@ present only when every dispatched point carries one
 `null` until the job reaches a terminal state, so a receipt
 that still has `state: null` means the client died (or timed out polling) while
 the job was in flight — the job id there is the one to look up before
-resubmitting. A receipt that cannot be written is a stderr warning, not a
-failed sweep. `--format json` stdout is unchanged.
+resubmitting. Because the receipt is written before the `launched` line, a
+stderr write that fails there (stderr redirected to a file on a full disk)
+still leaves the job recorded, and `--resume` re-attaches to it instead of
+launching a second one
+([#10562](https://github.com/2AMLogic/klayout-tools/issues/10562)). A receipt
+that cannot be written is a stderr warning, not a failed sweep.
+`--format json` stdout is unchanged.
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt

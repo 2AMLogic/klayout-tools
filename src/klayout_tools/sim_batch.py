@@ -2643,12 +2643,7 @@ def _run_batch_job(
     )
     timestamps["client_launched_at"] = now()
     notify("launched")
-    # Emit the job id before polling so an interrupted client can attach.
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
-    )
-    sys.stderr.flush()
+    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2659,6 +2654,11 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
+    sys.stderr.write(
+        f"klt sim: batch job {job_id} launched; "
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
+    )
+    sys.stderr.flush()
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
