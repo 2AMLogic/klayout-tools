@@ -184,6 +184,51 @@ def test_resolved_directory_is_refused_too(tmp_path, schematic, monkeypatch):
     assert f"{link}/klt-netlist-" not in message
 
 
+def test_given_directory_is_refused_behind_a_link_too(tmp_path, schematic, monkeypatch):
+    """The other side of the case above: the deck holds the directory as
+    ``-o`` gave it, which its resolved form does not match."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(link))
+
+    with pytest.raises(NetlistError) as err:
+        run_netlist(
+            schematic,
+            str(tmp_path / "block.spice"),
+            xschem_binary=_write_stub(tmp_path, _STUB_PREAMBLE + _LEAKING_DECK),
+        )
+
+    assert err.value.code == CODE
+    assert f"{link}/klt-netlist-" in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["cd $out_dir", ".param d='$out_dir'", "* written to $out_dir"],
+    ids=["control-cd", "quoted-param", "comment-end"],
+)
+def test_directory_without_a_file_name_is_refused(tmp_path, schematic, line):
+    """A bare ``$netlist_dir`` puts the same deleted path in the deck."""
+    stub = f"""
+printf '%s\\n' "{line}" .end > "$out_dir/$stem.spice"
+exit 1
+"""
+    output = tmp_path / "block.spice"
+
+    with pytest.raises(NetlistError) as err:
+        run_netlist(
+            schematic,
+            str(output),
+            xschem_binary=_write_stub(tmp_path, _STUB_PREAMBLE + stub),
+        )
+
+    assert err.value.code == CODE
+    assert "line 1" in str(err.value)
+    assert not output.exists()
+
+
 def test_output_dir_refuses_the_top_deck_and_keeps_the_destination(
     tmp_path, schematic, capsys
 ):
@@ -355,8 +400,14 @@ def test_gates_read_the_deck_and_the_report(tmp_path):
     assert netlist_diagnostics._netlist_dir_leak(clean, work_dir) is None
     netlist_diagnostics._check_no_netlist_dir_lookup(other_report, work_dir)
 
-    beside = b".include " + work_dir.encode() + b"x/amp.txt\n"
-    assert netlist_diagnostics._netlist_dir_leak(beside, work_dir) is None
+    for longer in (b"x", b"_1", b"-old"):
+        beside = b".include " + work_dir.encode() + longer + b"/amp.txt\n"
+        assert netlist_diagnostics._netlist_dir_leak(beside, work_dir) is None
+        netlist_diagnostics._check_no_netlist_dir_lookup(
+            "has_included_subcircuit: error opening file "
+            f"{work_dir}{longer.decode()}/amp.txt: x",
+            work_dir,
+        )
     leaking = b"* header\n.include %s/amp.txt\n.end\n" % work_dir.encode()
     assert netlist_diagnostics._netlist_dir_leak(leaking, work_dir) == (
         2,

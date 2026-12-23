@@ -286,15 +286,11 @@ def _check_no_symbol_lookup_failure(
     )
 
 
-def _netlist_dir_prefixes(work_dir: str) -> list[str]:
-    """``work_dir`` as ``-o`` gave it to xschem and its resolved form, each
-    closed by a separator, so a match names a file in that directory."""
-    prefixes: list[str] = []
-    for path in (work_dir, os.path.realpath(work_dir)):
-        prefix = path.rstrip("/") + "/"
-        if prefix not in prefixes:
-            prefixes.append(prefix)
-    return prefixes
+def _netlist_dir_regex(work_dir: str) -> str:
+    """``work_dir`` as ``-o`` gave it to xschem or in its resolved form, alone
+    or before a ``/``: the next character must not continue its name."""
+    paths = dict.fromkeys((work_dir, os.path.realpath(work_dir)))
+    return "(?:" + "|".join(map(re.escape, paths)) + r")(?![\w-])"
 
 
 def _netlist_dir_leak_error(finding: str) -> NetlistError:
@@ -307,28 +303,27 @@ def _netlist_dir_leak_error(finding: str) -> NetlistError:
         ".subckt line; the directory is empty when xschem starts, so the "
         "order comes from the symbol and not from the file. Nothing was "
         "written. Refer to the file by a path that does not depend on the "
-        "netlist directory, for example tcleval(.include [pwd]/amp.txt) for "
-        "a file beside the schematic.",
+        "netlist directory or on where klt was started: an absolute path, or "
+        "tcleval(.include [abs_sym_path amp.txt]) with the file's directory "
+        "on XSCHEM_LIBRARY_PATH.",
         code=NETLIST_DIR_LEAK_CODE,
     )
 
 
 def _netlist_dir_leak(data: bytes, work_dir: str) -> tuple[int, str] | None:
-    """First ``(line, snippet)`` of ``data`` naming a file in ``work_dir``,
-    else ``None``. Comment lines count: the path is wrong wherever it is."""
-    prefixes = [
-        prefix.encode("utf-8", errors="surrogateescape")
-        for prefix in _netlist_dir_prefixes(work_dir)
-    ]
+    """First ``(line, snippet)`` of ``data`` naming ``work_dir``, else
+    ``None``. Comment lines count: the path is wrong wherever it is."""
+    pattern = re.compile(
+        _netlist_dir_regex(work_dir).encode("utf-8", errors="surrogateescape")
+    )
     for number, line in enumerate(data.split(b"\n"), start=1):
-        for prefix in prefixes:
-            if prefix in line:
-                return number, line.decode("utf-8", errors="replace").strip()
+        if pattern.search(line):
+            return number, line.decode("utf-8", errors="replace").strip()
     return None
 
 
 def _check_no_netlist_dir_leak(data: bytes, work_dir: str) -> None:
-    """Fail when one delivered deck names a file in the netlist directory."""
+    """Fail when one delivered deck names the netlist directory."""
     hit = _netlist_dir_leak(data, work_dir)
     if hit is None:
         return
@@ -346,9 +341,9 @@ def _check_no_netlist_dir_lookup(stream: str, work_dir: str) -> None:
     carries it is a split sibling ``-o`` omits: the delivered deck is then
     clean, but its instance line took the symbol's pin order.
     """
-    prefixes = tuple(_netlist_dir_prefixes(work_dir))
+    pattern = re.compile(_netlist_dir_regex(work_dir))
     for path in _INCLUDED_FILE_REPORT_RE.findall(stream):
-        if path.startswith(prefixes):
+        if pattern.match(path):
             raise _netlist_dir_leak_error(
                 "xschem could not open the include a symbol names in the "
                 f"temporary netlist directory: {path!r}."

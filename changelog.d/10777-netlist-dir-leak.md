@@ -12,8 +12,9 @@
   every delivered deck is read for the directory's path (with `--output-dir`,
   the top deck and each split sibling), and xschem's stdout report of an
   include it could not open there fails the run too, which covers a split
-  sibling `-o` omits. There is no flag to accept it; refer to the file by a
-  path that does not depend on the netlist directory, for example
-  `tcleval(.include [pwd]/amp.txt)`. Under `--backend batch` the runner's
-  `klt` applies the check and its code is reported. See
+  sibling `-o` omits. A bare `$netlist_dir` (`cd $netlist_dir`) counts too.
+  There is no flag to accept it; refer to the file by an absolute path, or by
+  `tcleval(.include [abs_sym_path amp.txt])` with the file's directory on
+  `XSCHEM_LIBRARY_PATH`. Under `--backend batch` the runner's `klt` applies
+  the check and its code is reported. See
   `docs/cli/netlist.md`, "A deck that names `$netlist_dir` is a failure".

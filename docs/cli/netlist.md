@@ -178,8 +178,10 @@ The export is therefore refused: exit `1` with
 `error.code: "netlist_dir_leak"`, and nothing is written, in every mode.
 
 - Every delivered deck is read for the directory's path, as `-o` gave it to
-  xschem and in its resolved form. With `--output-dir` that is the top deck
-  and each split sibling, and the error names the file and line.
+  xschem and in its resolved form, with or without a file name after it (`cd
+  $netlist_dir` leaks the same path as an include does). With `--output-dir`
+  that is the top deck and each split sibling, and the error names the file
+  and line.
 - xschem's stdout is read for its report that it could not open such an
   include (`has_included_subcircuit: error opening file <temp dir>/...`).
   With `-o`, a [split sibling](#export-a-split-hierarchy) the delivery omits
@@ -187,14 +189,31 @@ The export is therefore refused: exit `1` with
   the run.
 - `--check` fails with this cause instead of reporting `drifted`.
 
-There is no flag to accept it. Refer to the file by a path that does not
-depend on the netlist directory: `tcleval(.include [pwd]/amp.txt)` names a
-file beside the schematic, because xschem netlists from the schematic's
-directory. Verified on xschem 3.4.7 with the symbol above: the deck names
-that directory, the instance line follows the file (`x1 NB NA amp2`), and
-`--check` straight after reports `match`. Under `--backend batch` the
-runner's `klt` applies the same check, and `netlist_dir_leak` is the
-`error.code` the client reports.
+There is no flag to accept it. Refer to the file by a path that depends
+neither on the netlist directory nor on where `klt` was started:
+
+- an absolute path; or
+- `tcleval(.include [abs_sym_path amp.txt])`, with the file's directory on
+  `XSCHEM_LIBRARY_PATH` (for example `append XSCHEM_LIBRARY_PATH :<dir>` in
+  the `--rcfile`).
+
+Do not use `[pwd]`: it is the directory `klt` was started in, not the
+schematic's. `abs_sym_path` falls back to that same directory when the file is
+not on `XSCHEM_LIBRARY_PATH`. Measured on xschem 3.4.7 with the symbol above
+and the file beside the schematic, from the schematic's directory and from
+another one:
+
+| Form | Started in the schematic's directory | Started elsewhere |
+| --- | --- | --- |
+| `[pwd]/amp2.txt` | `x1 NB NA amp2` | `x1 NA NB amp2`, file missing. |
+| `[abs_sym_path amp2.txt]`, directory on the path | `x1 NB NA amp2` | `x1 NB NA amp2` |
+| `[abs_sym_path amp2.txt]`, directory not on the path | `x1 NB NA amp2` | `x1 NA NB amp2`, file missing. |
+
+A wrong row raises no error: the status is `generated`, `warnings` is empty,
+and `--check` from the same directory reports `match`. The deck holds the
+file's absolute path, so a checkout at another location writes a different
+include line. Under `--backend batch` the runner's `klt` applies the same
+check, and `netlist_dir_leak` is the `error.code` the client reports.
 
 ## Timeout and SIGKILL escalation
 
