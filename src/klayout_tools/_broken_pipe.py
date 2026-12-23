@@ -1,14 +1,16 @@
 """Point a standard stream whose reader has gone at the null device.
 
-Whatever reads a ``klt`` process's stderr may close its end of the pipe
-early -- ``klt pex ... 2>&1 | head -1``, a supervisor that stops reading.
-Python ignores ``SIGPIPE``, so a later write raises ``BrokenPipeError``
-instead of ending the process, and the bytes stay buffered: every later
-flush fails too, including the interpreter's own at shutdown, which CPython
-reports as exit ``120``. As the Python docs advise for ``SIGPIPE``, pointing
-the descriptor at the null device lets that remainder flush harmlessly.
+Whatever reads a ``klt`` process's stderr or stdout may close its end of the
+pipe early -- ``klt pex ... 2>&1 | head -1``, ``klt drc --check ... | head``,
+a supervisor that stops reading. Python ignores ``SIGPIPE``, so a later write
+raises ``BrokenPipeError`` instead of ending the process, and the bytes stay
+buffered: every later flush fails too, including the interpreter's own at
+shutdown, which CPython reports as exit ``120``. As the Python docs advise
+for ``SIGPIPE``, pointing the descriptor at the null device lets that
+remainder flush harmlessly.
 
-The CLI's stderr diagnostics and the PEX measure forwarder share this remedy.
+The CLI's stdout report, its stderr diagnostics and the PEX measure forwarder
+share this remedy.
 """
 
 from __future__ import annotations
@@ -42,14 +44,35 @@ def silence(stream: TextIO) -> None:
 
 
 @contextmanager
-def ignore_closed_stderr() -> Iterator[None]:
-    """Guard a stderr write or flush at the point where it can safely be dropped."""
+def _ignore_closed_reader(which: str) -> Iterator[None]:
+    """Guard a write or flush on ``sys.<which>`` at the point where it can
+    safely be dropped."""
     try:
         yield
     except OSError as exc:
-        if exc.errno != errno.EPIPE or sys.stderr is None:
+        stream = getattr(sys, which)
+        if exc.errno != errno.EPIPE or stream is None:
             raise
-        silence(sys.stderr)
+        silence(stream)
+
+
+@contextmanager
+def ignore_closed_stderr() -> Iterator[None]:
+    """Guard a stderr write or flush at the point where it can safely be dropped."""
+    with _ignore_closed_reader("stderr"):
+        yield
+
+
+@contextmanager
+def ignore_closed_stdout() -> Iterator[None]:
+    """Guard a stdout write or flush at the point where it can safely be
+    dropped.
+
+    A report on a pipe is block-buffered, so its writes usually succeed and
+    the reader's absence surfaces only at a flush: guard that too, not just
+    the writes."""
+    with _ignore_closed_reader("stdout"):
+        yield
 
 
 def print_diagnostic(message: str) -> None:

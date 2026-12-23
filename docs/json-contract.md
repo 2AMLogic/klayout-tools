@@ -3796,8 +3796,10 @@ and exits `4` if its stderr summary cannot be delivered (issue #10317).
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
-For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
-reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
+
+If the stdout reader closes before a report is delivered, or the command
+starts with stdout closed (`klt drc --check report.json >&-`), the command
+keeps its verdict exit code in both text and JSON formats (issue #10424).
 
 A `klt` started with file descriptor 2 already closed (`klt ... 2>&-`) behaves
 as if its stderr were the null device: what it would write there is dropped,
