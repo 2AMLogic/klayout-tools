@@ -432,12 +432,10 @@ class _ModelClosure:
         for count, use in enumerate(uses, start=1):
             if self._serves(chosen, use):
                 continue
-            names = dict.fromkeys(earlier.name for earlier in uses[:count])
-            for name in names:
-                if all(self._serves(name, earlier) for earlier in uses[:count]):
-                    chosen = name
-                    break
-            else:
+            met = uses[:count]
+            names = dict.fromkeys(earlier.name for earlier in met)
+            shared = [n for n in names if all(self._serves(n, u) for u in met)]
+            if not shared:
                 item = carrier.item
                 directive = "`.lib`" if card.section is not None else "`.include`"
                 raise ModelStagingError(
@@ -451,6 +449,7 @@ class _ModelClosure:
                     "file that exists in only one searched directory), or stage the "
                     "sections in separate requests"
                 )
+            chosen = shared[0]
         return chosen
 
     def _serves(self, name: str, use: _Use) -> bool:
@@ -467,17 +466,15 @@ class _ModelClosure:
 
     def _defines(self, names: list[str], section: str | None) -> bool:
         """Whether any of ``names``, or a file one includes, defines ``section``."""
-        pending = list(names)
-        seen = set(pending)
+        pending, seen = list(names), set(names)
         while pending:
             frame = self.by_name[pending.pop()]
             if section in frame.sections:
                 return True
-            for card in frame.cards.values():
-                for use in card.uses if card.section is None else ():
-                    if use.name not in seen:
-                        seen.add(use.name)
-                        pending.append(use.name)
+            inline = [card for card in frame.cards.values() if card.section is None]
+            found = {use.name for card in inline for use in card.uses} - seen
+            seen |= found
+            pending.extend(found)
         return False
 
     def _rest(self, libraries: dict[str, str]) -> None:
