@@ -4257,6 +4257,57 @@ the cut resistance is a single placeholder (`ASSUMED_CUT_OHM`) with no public
 source. Diffusion and poly are not curated, so only the metal stack
 contributes. Do not use these values for signoff.
 
+### Reading a probed gate (`--probe`, issue #10828)
+
+`--probe` works on a FinFET deck and is answered on the connectivity above,
+which `klt erc` cannot see: it reads the raw gate layer as drawn, where the
+gate polygons of successive rows abut and only `GCut` separates the fingers
+(see [`erc.md`](erc.md), "`gate_count` counts extracted nets"). That matters
+for `klt erc`'s `floating_gate_allowed`, which excuses a floating gate whose
+whole reported bbox lies in one declared box. Before declaring one, a caller
+has to tell, for each finger, a dummy gate from a device gate wired only
+through the middle of line from a real floating gate, and the extractor is
+where that distinction exists:
+
+```bash
+klt extract --deck asap7 --top DFFASRHQNx1_ASAP7_75t_R --format json \
+  --probe 'name=g,layer=poly,x=1.01,y=1.15' cell.gds
+```
+
+**Roles on this deck** are the planar vocabulary, addressed to the FinFET
+conductors:
+
+| role | conductor |
+|------|-----------|
+| `poly` | the gate after `GCut` (10/0) is subtracted |
+| `well` | the n-well (1/0); the deck registers no tap conductor |
+| `metal<i>` | `M1`..`M9`, so `metal0` is `M1`, the level `V0` lands on |
+
+`LIG` and `LISD` carry connectivity but are not roles: a probe naming either
+is an application error that lists the roles. Probe the gate (`poly`) or the
+metal they join it to.
+
+**What a probed gate reports.** The classes of a reported
+`erc.floating_gate` do not all read the same:
+
+| The finger is | The probe reports |
+| --- | --- |
+| a device gate wired to a source/drain through `LIG`/`LISD` only, no `V0` | `found: true`, the same `net` and `cluster_id` as a probe on that source/drain |
+| a device gate with a channel and nothing on it (a real floating gate) | `found: true`, on a net whose only device terminals are gates: its own label if it carries one, else a `$N` placeholder |
+| a dummy with a gate label | `found: true`, the label, on a net with no device on it |
+| a dummy: gate over no active, unwired and unlabelled | `found: false`, exactly as empty space |
+
+The last row is the limit to know. The extractor purges a net that has no
+device terminal and no name, so `found: false` cannot by itself separate a
+drawn dummy from nothing drawn there: a dummy is settled by its geometry (no
+`Active` under the finger) or by its label, not by the probe. One probe
+settles a floating gate and two settle a wired one.
+
+**Columns across rows.** Because `poly` is the cut gate, two fingers that
+share a column across a row boundary are two nets: a probe on each gives
+different `cluster_id`s, or one `found: false`, where `klt erc` reports the
+column as one gate. A point inside the `GCut` is `found: false`.
+
 ### Not supported (refused by name)
 
 `--pdk`/`--pdk-root`, `--top-cell-pins`,
@@ -4265,11 +4316,13 @@ contributes. Do not use these values for signoff.
 `--subcircuit`, `--hierarchical-cells`, `--substrate-spreading` and
 `--label-scope` (issue #9298) each exit 1,
 naming the option.
-None of them has a FinFET implementation. `--pins` and `--def-net-names`
-(issue #4559) are supported: they reuse the planar declared-pin demotion and
-DEF net-name rename, which is what `klt place-and-route`'s `post_route_spef`
-pass needs on a routed ASAP7 GDS. A hard macro placed from an abstract
-LEF view contributes no devices on this deck. With `--def-net-names`, a
+None of them has a FinFET implementation. `--probe` (issue #10828) is
+supported and reads this deck's own connectivity ("Reading a probed gate"
+above). So are `--pins` and `--def-net-names` (issue #4559): they reuse the
+planar declared-pin demotion and DEF net-name rename, which is what `klt
+place-and-route`'s `post_route_spef` pass needs on a routed ASAP7 GDS. A
+hard macro placed from an abstract LEF view contributes no devices on this
+deck. With `--def-net-names`, a
 named route connected only to such macro pins keeps its wire parasitics
 when the device-free instances are purged. Ports keep their pins and
 macro-to-macro nets stay internal. Without the option the purge still
@@ -4290,6 +4343,9 @@ DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
   net-level `NetlistComparer` check (`NFIN` compared exactly) on `INVx1`,
   `NAND2xp5`, `AND2x2`, `DFFHQNx2` and `ICGx2`, plus the LVT library's
   model classes.
+- **Probes** (`tests/test_asap7_finfet_probe.py`, issue #10828): a gate
+  wired through `LIG`/`LISD` only, a floating gate, a dummy and a
+  `GCut`-separated column, each read through `--probe`.
 - **Corpus survey** (one-off, 2026-10-07): **191 of the 208** RVT cells
   that draw devices match their CDL at net level. That run joined the well
   net to `VDD` and `vsubs` to `VSS` by name, which is a comparison-side
@@ -4863,7 +4919,8 @@ deck-specific, not the PDK's own numbering:
 | `gf180mcu` | `Metal1` | `Metal2` | `Metal3` | `Metal4` | `Metal5` | — |
 
 (`klt extract` quotes the deck's own role list when it rejects an unknown one.)
-`well` is tried against `nwell` then the tap region, as for labels.
+`well` is tried against `nwell` then the tap region, as for labels; a FinFET
+deck has no tap conductor, so there `well` is the n-well alone.
 
 **JSON.**
 
@@ -4882,7 +4939,11 @@ deck-specific, not the PDK's own numbering:
 - `cluster_id` is stable within one run only; do not store it across runs.
 - Output is in request order. A malformed spec, a missing key or a duplicate
   `name` is an application error (exit 1, the standard error envelope), as is a
-  `layer` the deck has no role for. FinFET decks refuse `--probe` by name.
+  `layer` the deck has no role for.
+- A FinFET deck takes `--probe` too and answers on its own connectivity, the
+  one place a dummy gate, a gate wired through the middle of line and a real
+  floating gate read differently: see "Reading a probed gate" below, under
+  "ASAP7 FinFET extraction".
 
 **`found: false` is never an error and never a guess.** It is reported for a
 point on empty space, inside a masked black-box region, or on a wire the
@@ -7408,7 +7469,9 @@ klt extract cell.gds --deck sky130 --parasitics \
 - **Scope.** The two selector lists only: `--mom-net`, `--mom-rlc-net`,
   `--substrate-spreading` and `--parasitic-variant` keep naming nets by
   spelling. `klt pex` forwards `--critical-net` but not `--probe`, so a
-  `probe:` selector there is refused by name. FinFET decks refuse `--probe`.
+  `probe:` selector there is refused by name. A FinFET deck takes `--probe`
+  (issue #10828) but still refuses `--critical-net` and `--parasitics-net`,
+  so a `probe:` selector is refused there as well, naming that flag.
 
 Requests whose exact-name entries use neither prefix keep their previous
 selection and report behavior. The optional probe association fields use the

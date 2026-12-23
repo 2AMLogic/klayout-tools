@@ -3619,6 +3619,22 @@ through local interconnect cannot be expressed as connected, so
   reasons are spec errors. `null` / `[]` / omitted leave the report byte-identical.
 - A floating gate whose whole gate-role region lies **inside** one box raises no
   `erc.floating_gate` finding; a gate only partly inside, or outside, still does.
+- **On a stream of abutting rows a reported gate is a column.** The gate model
+  reads the gate layer as drawn and a spec cannot subtract the gate cut (see
+  "`gate_count` counts extracted nets" above): the drawn gate polygons of
+  successive rows touch, so one `gates[]` entry -- one `bbox` -- is every
+  row's finger at one x. A box has to contain that whole bbox, so it excuses
+  the whole column. Two consequences:
+  - a column that mixes a dummy finger with a real floating gate cannot be
+    disclosed: the box covers both or neither;
+  - a floating finger in a column that is contacted in another row is joined
+    to that contact and is not reported at all, so there is no finding to
+    excuse.
+  Before declaring a box, classify the fingers of each reported column with a
+  probe on the deck's own connectivity, where the gate cut separates the
+  fingers: `klt extract --deck asap7 --probe` (issue #10828; see
+  [`extract.md`](extract.md), "Reading a probed gate"). An unlabelled,
+  unwired dummy reads `found: false` there, the same as empty space.
 - The excusal is a **disclosure, not a pass**: the gate's
   `erc.floating_gate:["gateN"]` id moves from `erc_coverage.checked` to
   `erc_coverage.inapplicable` with reason `floating_gate_disclosed`, and
