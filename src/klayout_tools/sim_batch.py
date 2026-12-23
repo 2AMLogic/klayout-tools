@@ -122,7 +122,7 @@ from .remote_launcher import (
 )
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
-from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -143,6 +143,7 @@ from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
     _find_engine_logs,
     attribute_modelname,
+    engine_log_unavailable_note,
     hint_existing_fatal,
     with_runner_hints,
 )
@@ -1239,9 +1240,8 @@ def launch_job(
     Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
     capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
     ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). All other failures (including
-    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
-    dispatch, applies the scoped AWS metadata timeout/attempt defaults.
+    ``history`` (#9729). Other failures raise immediately, including credential
+    failures. Sharded dispatch applies scoped AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
     """
@@ -1272,6 +1272,7 @@ def launch_job(
                         _BATCH_LAUNCH_TIMEOUT_S,
                         "batch-fleet-provision.sh launch",
                         classify=_classify_launch_failure,
+                        launch_profile=config.image_profile,
                         redact=config.bucket,
                     )
             allocated = sim_batch_observer.report_launched(job_id, result.stdout)
@@ -1951,17 +1952,13 @@ def _engine_log_note(
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a readable engine-log tail and its worker-attributed fatal cause.
     A job without a collected log gets an explanation and no diagnostic."""
-    logs = _find_engine_logs(collected)
+    logs = found = _find_engine_logs(collected)
     if unit_dirs is not None:
         logs = [
             p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
         ]
     if not logs:
-        return (
-            "engine log unavailable: no ngspice.log/xyce.log in the collected "
-            "outputs (engine logs are retrieved only when artifacts are kept)",
-            None,
-        )
+        return engine_log_unavailable_note(len(found)), None
     text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
@@ -2641,17 +2638,12 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
+    observed = launch_single_job(
         config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
     )
     timestamps["client_launched_at"] = now()
     notify("launched")
-    # Emit the job id before polling so an interrupted client can attach.
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
-    )
-    sys.stderr.flush()
+    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2662,6 +2654,11 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
+    sys.stderr.write(
+        f"klt sim: batch job {job_id} launched; "
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
+    )
+    sys.stderr.flush()
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
@@ -2801,9 +2798,9 @@ def _poll_and_collect(
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        environment.update(collected_report_env(status, report))
-        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         corners = report.get("corners") or []
+        environment.update(collected_report_env(status, report, corners))
+        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))

@@ -117,7 +117,7 @@ def load_request(request_path: str) -> dict[str, Any]:
             request = json.load(handle)
     except (OSError, UnicodeDecodeError) as exc:
         raise FormalError(f"could not read request '{request_path}': {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise FormalError(f"request '{request_path}' is not valid JSON: {exc}") from exc
     return validate_request_shape(
         request,

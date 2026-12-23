@@ -322,7 +322,19 @@ manifest's) and the digest the broker's key names, and when the size matches
 the entry. Otherwise the temporary file is deleted and `get` exits `1` with
 `error.code` set to `hash_mismatch`, `key_mismatch` or `size_mismatch`. If the
 broker answers a key other than the manifest `uri`'s key, that is also a
-`key_mismatch`. An existing `OUT` is replaced only with `--force`. Missing
+`key_mismatch`.
+
+A download that ends before the `Content-Length` the store announced has
+arrived is not a mismatch: nothing shows the bytes are wrong, only that some
+are missing. `get` deletes the temporary file and exits `1` with
+`transfer_failed` and the message `presigned GET transfer failed: short read,
+got N of M bytes`; `--format json` carries `attempts: 1`, because a download
+is attempted once. Running it again is the cure. `get --all` stops at that
+entry with the same error, and so does `verify`. A complete body is still
+judged by its digest, so tampered bytes of the right length are a
+`hash_mismatch`.
+
+An existing `OUT` is replaced only with `--force`. Missing
 parent directories of `OUT` are created, including intermediate ones, so a
 clean checkout can restore an object at its manifest entry name with
 `klt artifact get MANIFEST#NAME -o NAME` run from the repo root.
@@ -342,6 +354,28 @@ klt artifact get: cannot write evidence/report.json: Permission denied
 `-o -` writes the verified bytes to stdout and no JSON envelope. Errors still
 go to stderr. With `--format json`, the success payload is
 `{schema_version: 1, status: "verified", sha256, size, key, name, output}`.
+
+### A write that fails mid-download is `write_failed`
+
+A download can fail on this machine and not on the network: the disk fills
+(`ENOSPC`) or a file-size limit is reached (`EFBIG`) while the bytes are being
+written to the temporary file. `get` and `get --all` then exit `1` with
+`error.code: "write_failed"` and an empty stdout. The message names the file
+and the OS reason:
+
+```
+klt artifact get: cannot write evidence/wave.raw: No space left on device
+```
+
+The file named is `OUT`, or for `--all` the failing entry's file under `DIR`.
+With `-o -` there is no output file, so it is the temporary file in the system
+temp directory. The temporary file is removed and an existing output keeps its
+bytes. `get --all` stops at that entry, as for any other output it cannot
+write.
+
+A connection that drops mid-download is still `transfer_failed`. A caller
+that retries on `transfer_failed` therefore does not retry a full disk, which
+a second transfer cannot fix.
 
 ### Restoring a whole manifest (`--all`)
 
@@ -431,8 +465,11 @@ sim/artifacts.manifest.json -> out: ok (0 of 2 failed)
 
 `verify` stats each entry, then fetches it and re-hashes it. It exits `0` when
 every entry is `ok`. It exits `3` when any entry is `missing`, `size_mismatch`,
-`hash_mismatch` or `key_mismatch`. It exits `1` on a malformed manifest or a
-broker refusal other than a missing object. A throttled broker (HTTP 429) is
+`hash_mismatch` or `key_mismatch`. It exits `1` on a malformed manifest, a
+broker refusal other than a missing object, or a download that fails in
+transit (`transfer_failed`). That includes one the store cuts short of its
+announced `Content-Length`: the run stops at that entry, and the entry is not
+reported as a `hash_mismatch`. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 
@@ -703,7 +740,8 @@ Campaign outputs are cited the same way.
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
 (put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
-`klayout_tools.artifact_manifest_write` (its manifest write) and
+`klayout_tools.artifact_manifest_write` (its manifest write),
+`klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on
-`artifact_objects.fetch_to`); `artifact_verify` is re-exported through
-`artifact_objects`.
+`artifact_objects.fetch_to`); `artifact_verify` and `artifact_fetch.fetch_to`
+are re-exported through `artifact_objects`.

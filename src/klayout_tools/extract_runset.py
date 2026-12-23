@@ -236,9 +236,11 @@ def run_extract_klayout_runset(
     base_dir = request_dir or os.getcwd()
     resolved_deck = runset_launch.resolve_path(deck_file, base_dir)
     if not os.path.isfile(resolved_deck):
-        raise ExtractError(f"--deck-file not found: {resolved_deck}")
+        raise ExtractError(
+            f"--deck-file not found: {resolved_deck}", carried=(resolved_deck,)
+        )
     if not os.path.isfile(path):
-        raise ExtractError(f"file not found: {path}")
+        raise ExtractError(f"file not found: {path}", carried=(path,))
 
     vars_ = parse_deck_vars(dict(deck_vars) if deck_vars else {})
     models = dict(device_models) if device_models else {}
@@ -423,8 +425,9 @@ def run_extract_klayout_runset(
 
 def _layout_identity(path: str, top: str | None) -> tuple[str, float, NumberedLabels]:
     """Resolve the top, units and labels which can resemble serialized net numbers."""
-    from ._layout import load_layout, resolve_top_cell
+    from ._layout import load_layout
+    from .extract_preflight import resolve_extract_top
 
     layout = load_layout(path, ExtractError)
-    cell = resolve_top_cell(layout, top, ExtractError, path=path)
+    cell = resolve_extract_top(layout, top, path)
     return cell.name, layout.dbu, numbered_labels(layout, cell)

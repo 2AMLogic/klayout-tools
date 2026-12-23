@@ -32,7 +32,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -214,10 +214,25 @@ def attach_pin_remedy(result: dict[str, Any], args: Any, inventory: str | None) 
     }
 
 
-def pin_remedy_lines(remedy: Mapping[str, Any] | None) -> list[str]:
-    """``--format text`` for one ``pin_remedy``; nothing when there is none."""
+def pin_remedy_lines(
+    remedy: Mapping[str, Any] | None, show: Callable[[str], str] = str
+) -> list[str]:
+    """``--format text`` for one ``pin_remedy``; nothing when there is none.
+
+    ``show`` fits each inventory path for the terminal. Both text renders --
+    ``--check`` (issue #10263) and the generate-mode report (issue #10365) --
+    pass one that escapes control characters, because the inventories are
+    git-tracked names a contributor's PR can choose. A path that ``show``
+    changes holds a control character: display it with ``repr`` to
+    distinguish it from a literal escape sequence, and direct readers to JSON
+    for the exact commands. The other commands use POSIX quoting."""
     if not remedy:
         return []
+
+    def shown(path: str) -> str:
+        return repr(path) if show(path) != path else path
+
+    owners = remedy.get("pin_owners", {})
     pin = f"pin {remedy['tool']} {remedy['pinned']}"
     if remedy["checked"] and remedy["installable"] is None:
         return [
@@ -237,16 +252,29 @@ def pin_remedy_lines(remedy: Mapping[str, Any] | None) -> list[str]:
             "if it cannot be installed, bump and re-mint each with the "
             "current fleet klt"
         )
-    return [
+    inventory_lines = []
+    commands = []
+    for path in remedy["inventories"]:
+        if show(path) != path:
+            inventory_lines.append(
+                f"  {path!r} contains a control character. "
+                "See pin_remedy.commands in --format json."
+            )
+        else:
+            inventory_lines.append(f"  {path}")
+            commands.append(f"  {remedy_command(path, update_pin=path not in owners)}")
+
+    lines = [
         opening,
         f"inventories sharing the pin ({len(remedy['inventories'])}):",
-        *(f"  {path}" for path in remedy["inventories"]),
+        *inventory_lines,
         f"{lead} (the bump pins the running version, {remedy['running']}):",
         *(
-            f"  Before re-minting {path}, set {owner['key']} in {owner['from']} "
-            f"to {remedy['running']}."
-            for path, owner in remedy.get("pin_owners", {}).items()
+            f"  Before re-minting {shown(path)}, set {owner['key']} in "
+            f"{shown(owner['from'])} to {remedy['running']}."
+            for path, owner in owners.items()
         ),
-        "Run from the inventory's checkout root:",
-        *(f"  {command}" for command in remedy["commands"]),
     ]
+    if commands:
+        lines.extend(["Run from the inventory's checkout root:", *commands])
+    return lines
