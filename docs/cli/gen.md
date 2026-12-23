@@ -2483,6 +2483,8 @@ taller to host the gate tracks, and the report carries exactly one
 `Q1_S`/`Q1_D`/`Q1_G`, `Q2_S`/`Q2_D`/`Q2_G` triple (`M1_*`/`M2_*` with
 `mirror`), emitted device 1 first, each port sitting on its strap rail and
 reporting the strap metal (`metal2`, met1 on sky130) as its layer.
+Each rail extends 0.06 µm beyond its outermost `mcon` along the track to
+satisfy `m1.5`. The left trunk margin includes this extension.
 `device_count` stays `2 * splits`; the guard ring's `TAP_*` ports are
 unaffected. The cell grows to fit the strap (the core widens by the trunk
 margins, the rows grow by the gate-pad growth, and the automatically-sized
@@ -2499,8 +2501,7 @@ device-level names, so a caller's port list shape does not change with the
 split count.
 
 *Narrow devices (issue #8610).* At `w_um >= 2.35` µm the four S/D strap
-tracks sit centred inside the S/D pads' height — the placement every
-previously-supported width keeps unchanged. Below `2.35` µm the four tracks
+tracks sit centred inside the S/D pads' height. Below `2.35` µm the four tracks
 move into a 2.12 µm *channel* under each row's pads (row 0's at the bottom of
 the core, row 1's in the inter-row band, clear of row 0's gate rails), and
 every S/D pad grows an li1 stub down to its own rail, which carries that net's
@@ -2923,7 +2924,9 @@ layer stack (see below).
 **sky130** draws the `areaid.diode` (81/23) recognition mark over the
 junction. **`areaid.ed` (81/19) is never drawn**: the extraction deck treats
 it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
-Ports are `ANODE`/`CATHODE` on `li1`.
+Ports are `ANODE`/`CATHODE` on `li1`. If a tap contact is closer than
+0.12 µm to the strip end, the generator widens the tap to 0.41 µm around
+the contact column to meet `licon.7` on its left and right.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
 `Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
@@ -3021,18 +3024,26 @@ last leg, centred half a width from its end. Every landing requires at least
 `2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
 before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
-sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
-and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
-declare no such rule on these vias. gf180mcu's curated deck declares none
-either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
-side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
-landing -- the underpass's and the leads' far ends included -- gets at least
-0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
-(#10298). The winding is
-**one closed outline** with every vertex on the manufacturing grid and every
-edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
-width differs from an axis leg's by at most one grid step. That is the
+sky130 `met1.enclosing_adjacent.mcon.1`, `met1`/`met2.enclosing_adjacent.via.1`,
+`met2.enclosing_adjacent.via2.1` and `met3.enclosing_adjacent.via3.1`
+(0.06–0.09 µm) set the minimum width at winding levels 2, 3, 4 and 5 to
+0.66, 0.65, 0.78 and 0.79 µm. Regenerating a sky130 level-2 (`met1`)
+spiral changes its GDS even above the new 0.66 µm minimum. The `li1`
+underpass landing uses the larger enclosure, and at 1.0 µm winding width
+its `mcon` array changes from 3 × 3 to 2 × 2. Previously generated spirals
+can fail `m1.5` when rechecked with the updated deck. sg13g2 and sg13cmos5l
+declare no adjacent-edge enclosure rule on these vias.
+
+On gf180mcu, `Vn.3d`/`Vn.4c` require 0.06 µm on the adjacent sides of a
+via cut whenever the metal overlaps one side by less than 0.04 µm. The
+generator leaves at least 0.04 µm on every side, including at the underpass
+and the leads' far ends. The minimum width is 0.86 µm, and a 3 × 3 array
+starts at 1.38 µm (#10298).
+
+The winding is **one closed outline** with every vertex on the manufacturing
+grid and every edge on a multiple of 45°. A 45° leg's sides are lines
+`x ± y = c`, so its width differs from an axis leg's by at most one grid
+step. That is the
 single constant-width trace [`klt mom`](mom.md#windings-with-45-degree-segments-polygon-outlines)
 reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
@@ -3208,10 +3219,11 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
   widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
   at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
   and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
-  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
-  diagonals and fails, 0.64 µm passes),
-  and the warning names the next width that passes. Square windings have no
-  45° legs.
+  the width (on the 5 nm grid, 0.63 µm draws 0.6364 µm diagonals and fails,
+  0.64 µm passes), and the warning names the next width that passes. The via
+  landing requires at least 0.65 µm on sky130 and 0.86 µm on gf180mcu.
+  Every width on their 5 nm grid from 0.65 µm up is inside the tolerance.
+  Square windings have no 45° legs.
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.

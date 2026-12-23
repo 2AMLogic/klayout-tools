@@ -22,22 +22,20 @@ rules" section further down for the per-layer table, the two deliberate
 deviations it records, and `OFFGRID_UNCHECKED_LAYERS` for the layers the
 source group itself declines to check.
 
-Threshold-fidelity exception (issue #551): every rule below transcribes its
-source rule's threshold *value* unmodified, with exactly one deliberate
-exception *pattern* -- transcribing a DRC-DSL ``second_edges``-conditional
-enclosure rule at its unconditional zero-margin floor rather than at its
-published conditional margin. It now has two instances:
-``li1.enclosing.licon1.1`` (issue #551), transcribed at its source rule's
-(``li.5``) zero floor rather than at its published 0.08um, and
-``tap.enclosing.licon.1`` (issue #2321), transcribed at its source rule's
-(``licon.7``) zero floor rather than at its published 0.12um. Each source
-rule requires that margin only on *two opposite edges* of each cut, a
-per-edge-pair conditional this vocabulary cannot express, and real sky130
-layout takes advantage of it (a minimum-width ``li`` strap sits flush with
-the cut on the other two edges; a tap cell's cut sits flush with the tap
-edge on one), so an unconditional positive-margin check would flag
-correct-by-construction geometry. See those rules' own docstrings for the
-measurement (``li.5``) and the shared reasoning.
+Two-adjacent-edges enclosures (issues #551, #2321, #10366): ``li.5``,
+``licon.7`` and ``m1.5`` require their margin (0.08 / 0.12 / 0.06 um) on one
+of every two *adjacent* edges of a cut, so a cut may be short on one side or
+on two opposite sides (a minimum-width ``li`` strap flush with its cut) but
+not on two sides that meet at a corner. Each is a rule pair here: a
+zero-threshold ``enclosing`` rule that reports a cut escaping its conductor
+(``li1.enclosing.licon1.1``, ``tap.enclosing.licon.1``; for mcon the plain
+0.03 um ``met1.enclosing.mcon.1``), and an ``enclosing_adjacent`` rule at the
+published margin (``li1.enclosing_adjacent.licon1.1``,
+``tap.enclosing_adjacent.licon.1``, ``met1.enclosing_adjacent.mcon.1``, all
+three built in :mod:`.sky130_cuts`). An
+unconditional check at the published margin would flag correct layout
+(measured in ``li1.enclosing.licon1.1``'s note), which is why the zero-floor
+rules stood alone before the ``enclosing_adjacent`` primitive (#3316).
 
 Negative finding — bipolar (BJT) device-mark rule (issue #183): sky130's
 layer map (``sky130.lyt``) defines a ``pnp.drawing`` mark layer (82/44,
@@ -141,18 +139,15 @@ conversion. The met4 model (``..._cap_mim_m3_2.model.spice``) uses
 bias (−0.025 µm for either metal in ``sky130_fd_pr__model__r+c.model.spice``)
 and the corner-dependent tolerance (zero at tt).
 
-Four rules below (``poly.width.1`` is not one of them) approximate an official
-rule defined on a *compound* layer expression (a union of two mask layers) or
-on a ``second_edges``-conditional refinement of a plain enclosure check,
+Two rules below (``poly.width.1`` is not one of them) approximate an official
+rule defined on a *compound* layer expression (a union of two mask layers),
 because our engine (native ``klayout.db.Region`` check primitives — see
 ``docs/cli/drc.md``) checks one layer, or one layer against one other layer, at
 a time; it does not evaluate arbitrary boolean layer expressions the way the
 DRC-DSL script runner does. ``diff.width.1`` and ``tap.width.1`` are the two
 curated halves of one compound rule (``difftap.1``'s ``diff.or(tap)`` -- issue
-#2321 added the tap half); ``li1.enclosing.licon1.1`` (``li.5``) and
-``tap.enclosing.licon.1`` (``licon.7``, issue #2321) transcribe their source
-rules' unconditional zero-margin floor (see the #551 exception note above).
-Each such approximation is called out explicitly in its rule's docstring.
+#2321 added the tap half). Each such approximation is called out explicitly
+in its rule's docstring.
 
 Layer numbers (verified against ``sky130.lyt``'s ``layer-map`` and the
 ``sky130.lydrc`` layer variable definitions, e.g. ``poly = polygons(66, 20)``):
@@ -337,14 +332,12 @@ width, or a licon cut hanging out of its tap) passed
 geometry was legal. ``tap.width.1`` and ``tap.enclosing.licon.1`` below
 close that gap: ``tap.width.1`` is the tap-side half of ``difftap.1``'s
 compound union (``diff.width.1`` has always been the diff-side half -- see
-its own comment), and ``tap.enclosing.licon.1`` transcribes the source
-deck's tap-side licon-enclosure rule ``licon.7`` at the same unconditional
-zero-margin floor ``li1.enclosing.licon1.1`` already establishes for the
-identically-shaped ``li.5`` (see the #551 exception note above for why an
-unconditional transcription of a ``second_edges``-conditional margin would
-be actively wrong rather than merely conservative; note ``licon.5`` itself,
-which ``diff.enclosing.licon.1`` transcribes, is plain ``diff``-scoped in
-the source -- there is no 0.04um tap rule to copy).
+its own comment), and ``tap.enclosing.licon.1`` is the containment half
+of the source deck's tap-side licon-enclosure rule ``licon.7``, whose
+0.12 um margin ``tap.enclosing_adjacent.licon.1`` enforces on isolated tap (see the
+two-adjacent-edges note above; ``licon.5`` itself, which
+``diff.enclosing.licon.1`` transcribes, is plain ``diff``-scoped in the
+source -- there is no 0.04um tap rule to copy).
 """
 
 from __future__ import annotations
@@ -364,6 +357,7 @@ from . import (
     RuleProvenance,
 )
 from .sky130_cuts import ORDINARY_LICON, ORDINARY_MCON
+from .sky130_cuts import apply as apply_adjacent_cut_rules
 from .sky130_inductor import INDUCTOR, INDUCTOR3
 from .sky130_lvt import lvt_mos_flavour
 from .sky130_offgrid import (  # noqa: F401
@@ -823,39 +817,17 @@ DECK: list[DrcRule] = [
         layer=(65, 44),  # tap.drawing
         other_layer=(66, 44),  # licon1.drawing
         check="enclosing",
-        threshold_dbu=0,  # 0.0 um -- see the approximation note below
-        # sky130.lydrc rule "licon.7":
-        #   licon_edges_with_less_enclosure_tap =
-        #     tap.enclosing(licon, 0.12, projection).second_edges
-        #   opposite1 = (licon.edges - licon_edges_with_less_enclosure_tap)
-        #     .width(0.17 + 1.dbu, projection).polygons
-        #   licon.not_interacting(opposite1).output("licon.7", ...)
-        # -> "licon.7 : min. tap enclosure of licon by one of 2 opposite
-        #    edges : 0.12um" (issue #2321 -- before this rule, a licon1 cut
-        # drawn on a tap tie ring was enclosure-unchecked:
+        threshold_dbu=0,  # 0.0 um -- the containment half of licon.7
+        # sky130.lydrc rule "licon.7" (issue #2321 -- before this rule, a
+        # licon1 cut drawn on a tap tie ring was enclosure-unchecked:
         # diff.enclosing.licon.1 above only ever read diff.drawing shapes,
         # and licon.5 itself is diff-scoped in the source, so there is no
-        # 0.04um tap rule to mirror it with.)
-        #
-        # Approximation (the same one li1.enclosing.licon1.1 above makes for
-        # the identically-derived li.5 -- see that rule's note and the #551
-        # threshold-fidelity exception note in the module docstring):
-        # licon.7 does not require 0.12um of tap enclosure on every side of
-        # a licon, only on one of the two pairs of opposite edges -- a
-        # per-edge-pair conditional this vocabulary cannot express, and real
-        # sky130 layout takes advantage of it (a tap cell's cut sits flush
-        # with the tap edge on one side), so an unconditional 0.12um check
-        # would flag correct-by-construction geometry. What licon.7
-        # unconditionally implies, and what our vocabulary can express
-        # exactly, is the zero-margin floor: the tap must actually cover the
-        # licon cut it hosts. A zero threshold makes `enclosing_check` itself
-        # report nothing and carries the whole rule in `_run_check`'s
-        # `outside_region` escape term (`drc.py`) -- the same shape as
-        # li1.enclosing.licon1.1 and gf180mcu's zero-threshold
-        # metal1.enclosing.via1.1. The accepted residue, identical to
-        # li1.enclosing.licon1.1's: a cut with an insufficient-but-present
-        # enclosure on every side (e.g. 0.05um all round, where the source
-        # demands 0.12um on one opposite pair) still passes this floor.
+        # 0.04um tap rule to mirror it with). A zero threshold makes
+        # `enclosing_check` itself report nothing and carries the whole rule
+        # in `_run_check`'s `outside_region` escape term (`drc.py`): the tap
+        # must actually cover the licon cut it hosts. licon.7's 0.12 um
+        # margin is tap.enclosing_adjacent.licon.1 (`sky130_cuts`), which
+        # can also flag a partly escaping cut with two adjacent short edges.
         scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
     ),
     DrcRule(
@@ -872,43 +844,28 @@ DECK: list[DrcRule] = [
     ),
     DrcRule(
         id="li1.enclosing.licon1.1",
-        description=(
-            "li1 (local interconnect) must cover licon1 (approximates the "
-            "official two-adjacent-edges enclosure rule as its zero-margin "
-            "floor)"
-        ),
+        description="li1 (local interconnect) must cover licon1",
         layer=(67, 20),  # li1.drawing -- the conductor *above* the cut
         other_layer=(66, 44),  # licon1.drawing
         check="enclosing",
         # #5737: every licon (diff, tap and poly) lands on li1
         require_containment=True,
-        threshold_dbu=0,  # 0.0 um -- see the approximation note below
-        # sky130A_mr.drc rule "li.5":
-        #   li.enclosing(licon_peri, 0.08, projection).second_edges
-        #     -> .width(angle_limit(100.0), 1.dbu) -> licon.interacting(...)
-        # -> "li.5 : min. li enclosure of licon of 2 adjacent edges : 0.08um"
-        #
-        # Approximation (threshold *is* modified here, unlike every other
-        # rule in this deck -- see the module docstring's own li.5 note):
-        # li.5 does not require 0.08um of li enclosure on every side of a
-        # licon, only on *two adjacent* edges, which lets real layout land a
-        # minimum-width li strap flush with the cut on the other two. Our
-        # vocabulary has no way to express that per-edge-pair conditional, so
-        # transcribing 0.08um as a plain, unconditional enclosure check would
-        # be actively wrong rather than merely conservative: measured against
-        # this repo's own sky130 corpus it flags 6-56 violations per
-        # standard cell and 6566 across the OpenROAD-produced GCD macro
-        # (`tests/corpus/place_and_route/gcd.gds.gz`) -- all correct-by-
-        # construction geometry. What li.5 *unconditionally* implies, and
-        # what our vocabulary can express exactly, is the zero-margin floor:
-        # the li1 conductor must actually cover the licon1 cut it lands on.
+        threshold_dbu=0,  # 0.0 um -- the containment half of li.5
         # A zero threshold makes `enclosing_check` itself report nothing and
         # carries the whole rule in `_run_check`'s `outside_region` escape
         # term (`drc.py`) -- the same shape as gf180mcu's own zero-threshold
-        # `metal1.enclosing.via1.1` ("V1.3a"), which the gf180mcu DRM
-        # publishes as literally 0.0um. This closes the asymmetry issue #551
-        # reports (`diff`/`poly` -- the layers *below* licon1 -- were checked,
-        # the conductor *above* it was not) without the false positives.
+        # `metal1.enclosing.via1.1` ("V1.3a"): the li1 conductor must
+        # actually cover the licon1 cut it lands on (issue #551: `diff`/
+        # `poly`, the layers *below* licon1, were checked, the conductor
+        # *above* it was not). li.5's 0.08 um margin is
+        # li1.enclosing_adjacent.licon1.1 (`sky130_cuts`); it is not this rule's
+        # threshold because li.5 asks for it on one of every two adjacent
+        # edges only. A plain 0.08 um enclosure check flags 6-56 sites per
+        # standard cell of this repo's sky130 corpus and 6566 across the
+        # OpenROAD-produced GCD macro
+        # (`tests/corpus/place_and_route/gcd.gds.gz`) -- all
+        # correct-by-construction minimum-width li straps flush with their
+        # cut on two opposite sides.
     ),
     DrcRule(
         id="mcon.width.1",
@@ -1024,7 +981,7 @@ DECK: list[DrcRule] = [
         # euclidian) -> "via.4a : min. m1 enclosure of 0.15um via : 0.055um"
         # (the 2-adjacent-edges-relaxed refinement, "via.5a" (0.085um), is
         # modelled by met1.enclosing_adjacent.via.1 below; "m1.5", the
-        # mcon sibling, is still not modelled.)
+        # mcon sibling, by met1.enclosing_adjacent.mcon.1 (`sky130_cuts`).)
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "via.4a"),
     ),
@@ -1725,6 +1682,7 @@ DECK: list[DrcRule] = [
 # file-size ceiling; issue #2642).
 DECK += offgrid_rules(_sky130_provenance)
 apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
+apply_adjacent_cut_rules(DECK, _sky130_provenance)  # li.5/licon.7/m1.5, #10366
 
 
 # (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map,
@@ -1833,10 +1791,12 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
 # `klt drc`'s `voltage_domain_warnings` diagnostic (issue #552) even though
 # the *extraction*-side binding gap is now closed.
 #: Process area-marker layers (``areaid.*``) whose rule-switching this deck
-#: does not model (issue #3815): the deck evaluates every rule uniformly, so a
-#: marker such as ``areaid.ce`` (81/2) -- which the foundry runsets use to
-#: narrow or relax rules inside/outside the marked area -- changes nothing
-#: here. ``klt drc`` lists those present in the stream as
+#: does not model (issue #3815): apart from the cut rules that subtract the
+#: marker themselves (``mcon.width.1`` and the ``li.5`` / ``licon.7`` /
+#: ``m1.5`` ``enclosing_adjacent`` rules), the deck evaluates every rule
+#: uniformly, so a marker such as ``areaid.ce`` (81/2) -- which the foundry
+#: runsets use to narrow or relax rules inside/outside the marked area --
+#: changes nothing else here. ``klt drc`` lists those present in the stream as
 #: ``coverage.marker_blind_layers_in_stream`` and ``klt deck rules`` as
 #: ``marker_blind_layers``, so identical results with and without the marker
 #: are not misread as marker-aware behaviour.

@@ -99,7 +99,8 @@ def test_intermediate_resolver_marks_only_unmarked_terminal_levels(pdk_root):
     via_sizes = {via: via_drop_cut_side_um("sky130A", via) for via in (_MCON, _VIA1)}
     sizes = _resolve_intermediate_landing_pad_sizes(geometry, "sky130A", via_sizes)
     assert set(sizes) == {(_MET1, _MCON), (_MET1, _VIA1)}
-    assert sizes[(_MET1, _MCON)] == pytest.approx(0.2881, abs=1e-4)  # met1.area.1
+    # met1.enclosing_adjacent.mcon.1 (m1.5, #10366), above met1.area.1's 0.2881
+    assert sizes[(_MET1, _MCON)] == pytest.approx(0.29)
     assert sizes[(_MET1, _VIA1)] == pytest.approx(0.32)  # adjacent-edge floor
     # An unmarked (caller-built) drop claims no intermediate pair at all.
     assert (
