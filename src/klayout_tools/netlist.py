@@ -90,6 +90,7 @@ from . import pdk as pdk_module
 from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re-exported for netlist_batch
     _check_no_unevaluated_expr,
     _check_no_unresolved_symbol,
+    _unopened_include_warnings,
     content_gates,
     diagnostics_block,
 )
@@ -290,6 +291,9 @@ def run_netlist(
     compares, so two hosts whose ``--check`` says ``match`` write identical
     files (combine with ``--relative-paths`` and ``--no-provenance-header``).
 
+    An include xschem could not open is a ``warnings`` entry in every mode
+    (issue #10785); the status and the exit code are unchanged.
+
     Returns the documented payload (see ``docs/cli/netlist.md``). Raises
     :class:`NetlistError` for every failure mode: unreadable schematic,
     missing/unlaunchable xschem, the timeout (after SIGTERM->SIGKILL
@@ -429,6 +433,7 @@ def run_netlist(
                 )
                 payload["canonical_wrap"] = canonical_wrap
                 payload["netlist"] = _netlist_block(output, written_data)
+        warnings.extend(_unopened_include_warnings(stdout))
         if warnings:
             payload["warnings"] = warnings
         return payload
