@@ -741,7 +741,7 @@ def _run_batch(
         environment = sim_batch._batch_job_environment(config, job_id)
         try:
             sim_batch.submit_job(config, job_id, spec)
-            sim_batch.launch_job(config, job_id)
+            sim_batch.launch_single_job(config, job_id)
             status = sim_batch.poll_status(config, job_id)
         except sim_batch.BatchPollTimeout as exc:
             return _failed_units_report(
