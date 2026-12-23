@@ -336,7 +336,7 @@ def print_unverified_graded_citations(item: dict) -> None:
     for entry in (item.get("detail") or {}).get("fv_inputs") or []:
         said = _FV_INPUT_STATEMENTS.get(entry.get("status"))
         if said is not None:
-            print(
+            print_report_line(
                 f"        input {said[0]} ({escaped(entry.get('role'))}): "
                 f"{escaped(entry.get('path'))} -- {said[1]}"
             )
