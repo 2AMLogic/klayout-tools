@@ -1,5 +1,5 @@
 """The non-metal conductor roles of ``klt extract --parasitics`` Pass 1, and
-the landings that bound a metal level.
+the instance-drawn mask of a conductor layer.
 
 Split out of :mod:`klayout_tools.extract_parasitics` (moved byte-for-byte)
 to keep that module inside its size ratchet when the poly role gained the
@@ -81,28 +81,44 @@ def _build_non_metal_roles(
     return non_metal_roles
 
 
-def _metal_port_regions(
-    contacts: kdb.Region | None, vias: list[kdb.Region], level: int
-) -> list[kdb.Region]:
-    """One net's inter-layer landings on metal ``level`` (issue #2359): the
-    contacts underneath level ``0``, plus the via layers immediately below
-    and above it (``vias[level - 1]`` and ``vias[level]``, index-aligned with
-    ``deck.vias``).
+def _instance_drawn_mask(
+    layout: kdb.Layout, top_cell: kdb.Cell, drawn_layer: tuple[int, int] | None
+) -> kdb.Region:
+    """The merged union of ``drawn_layer``'s geometry across every instance
+    placed (directly or transitively) under ``top_cell`` -- i.e. everything
+    *not* drawn directly in ``top_cell`` itself -- for the
+    ``--parasitics-top-cell-only`` hierarchy split (issue #1704; see
+    ``docs/design/parasitics-hierarchy-attribution-spike.md`` section 3.1).
 
-    These are the points a lumped series current can actually enter or leave
-    this net's conductor on this level through -- everything else on the
-    fragment is a stub, not a terminal. Returned **one region per landing
-    layer**, never pre-merged (issue #7028): a li1 pad joining a licon row
-    to an mcon row has two distinct interfaces, and combining them into one
-    point cloud lets the rows' own span pick the current axis. Returns an
-    empty list when the caller supplied no contact/via geometry, which
-    simply leaves every fragment on the whole-fragment fit.
+    Built from the **layout layer index** (``layout.find_layer(*drawn_layer)``),
+    never from an ``l2n.register()`` handle -- the latter are
+    ``LayoutToNetlist``-internal identifiers meaningful only to
+    ``polygons_of_net``, an unrelated integer space from a ``kdb.Layout``
+    layer index; mixing the two silently reads a plausible-looking wrong
+    layer rather than raising.
+
+    ``min_depth = 1`` on the recursive shape iterator skips the depth-0
+    shapes (the ones drawn directly on ``top_cell``), so the result is
+    exactly the instance subtree's own geometry, transforms applied --
+    deliberately *not* ``all_drawn - own_drawn``: that difference form hands
+    any top-cell/instance overlap back to the top cell, the bias the spike
+    doc's section 3.3 rejects. ``net_region - instance_drawn`` (this mask)
+    charges the overlap to the instance side instead, so a caller who has
+    already extracted a sub-block separately can cleanly subtract its
+    contribution back out of a composed top-level net's R/C.
+
+    Returns an empty ``Region`` when ``drawn_layer`` is ``None`` or the layer
+    carries no shapes anywhere in the stream (``find_layer`` returns
+    ``None``) -- in either case any net's geometry on that role is empty too
+    (built the same way, via ``_layout.region()``), so the split is a no-op.
     """
-    ports: list[kdb.Region] = []
-    if level == 0 and contacts is not None:
-        ports.append(contacts)
-    if 0 <= level - 1 < len(vias):
-        ports.append(vias[level - 1])
-    if 0 <= level < len(vias):
-        ports.append(vias[level])
-    return ports
+    import klayout.db as kdb
+
+    if drawn_layer is None:
+        return kdb.Region()
+    layer_index = layout.find_layer(*drawn_layer)
+    if layer_index is None:
+        return kdb.Region()
+    it = top_cell.begin_shapes_rec(layer_index)
+    it.min_depth = 1
+    return kdb.Region(it).merged()
