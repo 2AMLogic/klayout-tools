@@ -109,7 +109,7 @@ def _load_mutation_proposals_json(path: str) -> Any:
         raise _fv.FunctionalVerificationError(
             f"could not read mutation proposals file: {exc}"
         ) from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise _fv.FunctionalVerificationError(
             f"mutation proposals file is not valid JSON: {exc}"
         ) from exc
