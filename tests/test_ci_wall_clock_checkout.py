@@ -382,7 +382,7 @@ def test_fetcher_applies_the_same_checkout_subtraction(tmp_path: Path) -> None:
         pytest_to="2026-11-16T19:21:05Z",
     )
     now = datetime(2026, 11, 16, 20, 0, tzinfo=timezone.utc)
-    durations, partial = job_durations({"jobs": [job]}, now=now)
+    durations, partial, _ = job_durations({"jobs": [job]}, now=now)
     assert durations == {job["name"]: 40}
     assert partial == []
 
