@@ -30,16 +30,27 @@ from klayout_tools.decks.gf180mcu_unmodeled_feol import UNMODELED_FEOL_RULES
 FIXTURES = Path(__file__).parent / "fixtures"
 SNAPSHOT = FIXTURES / "gf180mcu_native_rule_ids.txt"
 _GENERATOR = Path(__file__).resolve().parents[1] / "scripts/gf180mcu_native_rule_ids.py"
+#: How the snapshot is regenerated from an installed runset.
+REGENERATE = (
+    "python scripts/gf180mcu_native_rule_ids.py"
+    " > tests/fixtures/gf180mcu_native_rule_ids.txt"
+)
 
 
-def _snapshot() -> dict[str, str]:
-    """``{native rule id: rule_decks/<file>.rb}`` from the snapshot body."""
+def _entries(text: str) -> dict[str, str]:
+    """``{native rule id: rule_decks/<file>.rb}`` from a snapshot body, the
+    checked-in one or a rendering of an installed runset."""
     entries = {}
-    for line in SNAPSHOT.read_text().splitlines():
+    for line in text.splitlines():
         if line.strip() and not line.startswith("#"):
             rule_id, file = line.split("\t")
             entries[rule_id] = file
     return entries
+
+
+def _snapshot() -> dict[str, str]:
+    """``{native rule id: rule_decks/<file>.rb}`` from the snapshot body."""
+    return _entries(SNAPSHOT.read_text())
 
 
 NATIVE = _snapshot()
@@ -168,13 +179,83 @@ def test_generator_reports_a_missing_runset(capsys):
     assert "runset directory not found" in capsys.readouterr().err
 
 
+def _assert_matches_snapshot(rendered: str, snapshot: str) -> None:
+    """The rule ids first, each one named. The cross-check job runs this
+    module under ``-v``, where pytest truncates the diff of two long texts
+    to their shared header, so the byte comparison alone cannot say which
+    ids a pin bump added or removed (issue #10318). It stays for what leaves
+    the ids unchanged: the header or the line layout."""
+    installed, checked_in = _entries(rendered), _entries(snapshot)
+    added = sorted(installed.keys() - checked_in.keys())
+    removed = sorted(checked_in.keys() - installed.keys())
+    moved = sorted(
+        f"{rule_id}: {checked_in[rule_id]} -> {installed[rule_id]}"
+        for rule_id in installed.keys() & checked_in.keys()
+        if installed[rule_id] != checked_in[rule_id]
+    )
+    assert not (added or removed or moved), (
+        f"{SNAPSHOT.name} is stale against the installed runset; regenerate it"
+        f" with `{REGENERATE}`. added {added}, removed {removed}, moved {moved}"
+    )
+    assert rendered == snapshot, (
+        f"{SNAPSHOT.name} differs from the installed runset in its header or"
+        f" line layout; regenerate it with `{REGENERATE}`"
+    )
+
+
+def _check_runset(runset: Path) -> None:
+    """Regenerate from ``runset`` and hold it to the checked-in snapshot;
+    skips when there is no runset to read."""
+    generator = _load_generator()
+    if not runset.is_dir():
+        pytest.skip(f"no gf180mcuD runset installed at {runset}")
+    _assert_matches_snapshot(
+        generator.render(generator.native_rule_ids(runset)), SNAPSHOT.read_text()
+    )
+    assert generator.main(["--runset", str(runset), "--check"]) == 0
+
+
 def test_installed_runset_matches_the_snapshot():
     """With the pinned PDK installed, regenerating from it reproduces the
     fixture byte for byte."""
-    generator = _load_generator()
-    if not generator.DEFAULT_RUNSET.is_dir():
-        pytest.skip("no gf180mcuD runset installed under ~/.ciel")
-    assert generator.render(generator.native_rule_ids(generator.DEFAULT_RUNSET)) == (
-        SNAPSHOT.read_text()
-    )
-    assert generator.main(["--check"]) == 0
+    _check_runset(_load_generator().DEFAULT_RUNSET)
+
+
+def test_installed_runset_drift_failure_names_every_changed_id(tmp_path):
+    """Issue #10318. The cross-check job runs this module under ``-v``,
+    where pytest truncates the diff of the two long texts to their shared
+    header, so a pin bump that adds, removes, renames or moves an id has to
+    fail naming each one. The runset is rebuilt from the snapshot with one
+    id added, one removed, one renamed and one moved to another file, so
+    those edits are the whole drift and no PDK is needed."""
+    ids = {
+        **NATIVE,
+        "DF.1cX": "comp.rb",
+        "ZZ.98": "geom.rb",
+        "DF.2a_LV": "density.rb",
+    }
+    del ids["DF.1c"], ids["DF.2b"]
+    runset = tmp_path / "rule_decks"
+    runset.mkdir()
+    for file in set(ids.values()):
+        (runset / file).write_text(
+            "".join(
+                f'.output("{rule_id}", 0.0)\n'
+                for rule_id, where in ids.items()
+                if where == file
+            )
+        )
+    with pytest.raises(AssertionError) as excinfo:
+        _check_runset(runset)
+    message = str(excinfo.value)
+    assert "added ['DF.1cX', 'ZZ.98']" in message
+    assert "removed ['DF.1c', 'DF.2b']" in message
+    assert "moved ['DF.2a_LV: comp.rb -> density.rb']" in message
+
+
+def test_snapshot_mismatch_outside_the_rule_ids_still_fails():
+    """The byte comparison stays, for a difference that leaves the ids
+    unchanged."""
+    snapshot = SNAPSHOT.read_text()
+    with pytest.raises(AssertionError, match="header or line layout"):
+        _assert_matches_snapshot(snapshot.replace("# Native", "# Nativex", 1), snapshot)

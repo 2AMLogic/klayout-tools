@@ -1330,6 +1330,12 @@ reporting it as a spurious unmatched device under `klt lvs`.
 `flavor` selects which recognised poly-resistor *device class* the array
 draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
+In a straight array, masks that enclose the whole unit or its contacted heads
+extend at least halfway across the column gap. The generator rounds their
+outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+`0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
+and overlap by `0.005` µm. The poly bars keep the requested spacing.
+
 `"generic"` (the default) is each family's base, lowest-sheet-rho flavour —
 sky130's `res_generic_po` (~48 Ω/□, marker only) and gf180mcu's `ppolyf_u`
 (marker + `Pplus` + `SAB`). On sky130, `"high"` (`res_high_po`, ~320 Ω/□)
@@ -1485,8 +1491,9 @@ generator's end-contacted unit:
 unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
 unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
 the larger of the table value and half the gap, including at the array
-boundary and on a single unit. This lets neighbouring masks merge and clears
-the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+boundary and on a single unit, with the outer edges rounded outward to the
+mask grid. This lets neighbouring masks merge and clears the `0.4` µm
+spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
 Against the PDK's own deck (`klt drc
 --engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
 run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
@@ -3024,11 +3031,19 @@ sky130 `met1.enclosing_adjacent.mcon.1`, `met1`/`met2.enclosing_adjacent.via.1`,
 spiral changes its GDS even above the new 0.66 µm minimum. The `li1`
 underpass landing uses the larger enclosure, and at 1.0 µm winding width
 its `mcon` array changes from 3 × 3 to 2 × 2. Previously generated spirals
-can fail `m1.5` when rechecked with the updated deck. gf180mcu, sg13g2 and
-sg13cmos5l declare no such rule on these vias. The winding is
-**one closed outline** with every vertex on the manufacturing grid and every
-edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
-width differs from an axis leg's by at most one grid step. That is the
+can fail `m1.5` when rechecked with the updated deck. sg13g2 and sg13cmos5l
+declare no adjacent-edge enclosure rule on these vias.
+
+On gf180mcu, `Vn.3d`/`Vn.4c` require 0.06 µm on the adjacent sides of a
+via cut whenever the metal overlaps one side by less than 0.04 µm. The
+generator leaves at least 0.04 µm on every side, including at the underpass
+and the leads' far ends. The minimum width is 0.86 µm, and a 3 × 3 array
+starts at 1.38 µm (#10298).
+
+The winding is **one closed outline** with every vertex on the manufacturing
+grid and every edge on a multiple of 45°. A 45° leg's sides are lines
+`x ± y = c`, so its width differs from an axis leg's by at most one grid
+step. That is the
 single constant-width trace [`klt mom`](mom.md#windings-with-45-degree-segments-polygon-outlines)
 reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
@@ -3038,7 +3053,8 @@ rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 deck only approximates apply to every winding, single-ended or symmetric. A
 via landing of 4 × 4 cuts or larger spaces its cuts 0.36 µm apart, the
 foundry's large-array rule `Vn.2b`; smaller landings keep the ordinary
-0.26 µm (`Vn.2a`). `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
+0.26 µm (`Vn.2a`). With the 0.04 µm side overlap, a 4 × 4 array starts at
+2.20 µm. `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
 so a clean run does not prove the wider one. The wider pitch holds fewer
 cuts in a narrow `width_um` -- at 1.9 µm the single-ended landing drops
 from 4 × 4 to 3 × 3 -- while the default 5 µm width still draws 8 × 8. On
@@ -3204,10 +3220,10 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
   at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
   and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
   the width (on the 5 nm grid, 0.63 µm draws 0.6364 µm diagonals and fails,
-  0.64 µm passes), and the warning names the next width that passes. No
-  shipped deck draws a winding that narrow: the via landing needs 0.65 µm on
-  sky130 and 0.81 µm on gf180mcu, and every width on the grid from 0.65 µm
-  up is inside the tolerance. Square windings have no 45° legs.
+  0.64 µm passes), and the warning names the next width that passes. The via
+  landing requires at least 0.65 µm on sky130 and 0.86 µm on gf180mcu.
+  Every width on their 5 nm grid from 0.65 µm up is inside the tolerance.
+  Square windings have no 45° legs.
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.
@@ -3243,6 +3259,8 @@ array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
 The GF180MCU large-array cut spacing (`Vn.2b`) and the `MT.2a` top-metal
 spacing of the [single-ended section](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068)
 apply to the symmetric winding as they do to the single-ended one.
+Like the single-ended landing, all five give every cut side at least 0.04 µm
+under `Vn.3d`/`Vn.4c` (#10298), so a 4 × 4 array starts at 2.20 µm.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has

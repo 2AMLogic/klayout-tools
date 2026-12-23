@@ -87,10 +87,15 @@ _GAP7 = {
 }
 
 
+def _mixed(entry, **manifest):
+    """A `mixed-signal` manifest citing `entry` for the analog item 7: the
+    only block kind the opt-in is read on (issue #10301)."""
+    return _mixed_signal_manifest(evidence={"7.analog": entry}, **manifest)
+
+
 def _item7(tmp_path, envelope, entry=None, **manifest):
     pex = _write(tmp_path, "pex.json", envelope)
-    spec = {"file": pex, **(entry or {})}
-    report = build_tier_report(_manifest(evidence={"7": spec}, **manifest))
+    report = build_tier_report(_mixed({"file": pex, **(entry or {})}, **manifest))
     return next(i for i in report["items"] if i["id"] == 7)
 
 
@@ -214,9 +219,7 @@ def test_the_producers_own_block_stands_as_the_claim():
 def test_text_output_survives_a_malformed_block(tmp_path, capsys, entry, block):
     """The citation quotes the block with or without the opt-in."""
     pex = _write(tmp_path, "pex.json", {**_COUPLED, "digital_in_place": block})
-    manifest = _write(
-        tmp_path, "m.json", _manifest(evidence={"7": {"file": pex, **entry}})
-    )
+    manifest = _write(tmp_path, "m.json", _mixed({"file": pex, **entry}))
 
     assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
     assert "#7" in capsys.readouterr().out
@@ -263,7 +266,7 @@ def test_no_parasitics_outranks_the_opt_in(tmp_path):
 
 def test_wrong_kind_outranks_the_opt_in(tmp_path):
     drc = _write(tmp_path, "drc.json", DRC_CLEAN_ENVELOPE)
-    report = build_tier_report(_manifest(evidence={"7": {"file": drc, **_OPTION}}))
+    report = build_tier_report(_mixed({"file": drc, **_OPTION}))
 
     assert next(i for i in report["items"] if i["id"] == 7)["reason"] == "wrong_kind"
 
@@ -301,10 +304,7 @@ def test_a_declared_gap_still_keeps_item_7_unmet_beside_a_coupled_report(tmp_pat
     the author does."""
     pex = _write(tmp_path, "pex.json", _COUPLED)
     report = build_tier_report(
-        _manifest(
-            evidence={"7": {"file": pex, **_OPTION}},
-            spec_rows={"7": [_GAP7]},
-        )
+        _mixed({"file": pex, **_OPTION}, spec_rows={"7.analog": [_GAP7]})
     )
     item = next(i for i in report["items"] if i["id"] == 7)
 
@@ -317,7 +317,7 @@ def test_a_declared_gap_still_keeps_item_7_unmet_beside_a_coupled_report(tmp_pat
 
 def test_retiring_the_gap_row_leaves_the_coupled_report_met(tmp_path):
     pex = _write(tmp_path, "pex.json", _COUPLED)
-    report = build_tier_report(_manifest(evidence={"7": {"file": pex, **_OPTION}}))
+    report = build_tier_report(_mixed({"file": pex, **_OPTION}))
     item = next(i for i in report["items"] if i["id"] == 7)
 
     assert (item["status"], item["reason"]) == ("met", None)
@@ -329,9 +329,7 @@ def test_retiring_the_gap_row_leaves_the_coupled_report_met(tmp_path):
 def test_a_per_cell_list_names_the_analog_only_member(tmp_path):
     coupled = _write(tmp_path, "coupled.json", _COUPLED)
     alone = _write(tmp_path, "alone.json", PEX_PASS_ENVELOPE)
-    report = build_tier_report(
-        _manifest(evidence={"7": [{"file": coupled}, {**_OPTION, "file": alone}]})
-    )
+    report = build_tier_report(_mixed([{"file": coupled}, {**_OPTION, "file": alone}]))
     item = next(i for i in report["items"] if i["id"] == 7)
 
     assert item["reason"] == REASON_DIGITAL_NOT_IN_PLACE
@@ -432,9 +430,7 @@ def test_a_malformed_line_never_claims_a_path_was_modelled():
 
 def test_text_output_names_the_refusal_and_the_count(tmp_path, capsys):
     pex = _write(tmp_path, "pex.json", PEX_PASS_ENVELOPE)
-    manifest = _write(
-        tmp_path, "m.json", _manifest(evidence={"7": {"file": pex, **_OPTION}})
-    )
+    manifest = _write(tmp_path, "m.json", _mixed({"file": pex, **_OPTION}))
 
     assert main(["signoff", "--manifest", manifest, "--format", "json"]) == 3
     report = json.loads(capsys.readouterr().out)
@@ -445,9 +441,7 @@ def test_text_output_names_the_refusal_and_the_count(tmp_path, capsys):
 
 def test_text_output_quotes_the_block_on_a_met_item(tmp_path, capsys):
     pex = _write(tmp_path, "pex.json", _COUPLED)
-    manifest = _write(
-        tmp_path, "m.json", _manifest(evidence={"7": {"file": pex, **_OPTION}})
-    )
+    manifest = _write(tmp_path, "m.json", _mixed({"file": pex, **_OPTION}))
 
     assert main(["signoff", "--manifest", manifest, "--format", "text"]) == 3
     assert (

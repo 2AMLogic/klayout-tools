@@ -12,9 +12,10 @@ Exit codes (see ``docs/cli/netlist.md`` for the full table):
         -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``. Under
         ``--backend batch`` every batch failure is also exit 1, never a
         local fallback (``klayout_tools.netlist_batch``)
+    2 - usage error: argparse's own, as with every other ``klt`` subcommand,
+        or ``--ignore-comments`` without ``--check`` (the envelope, via
+        ``output.EXIT_USAGE_ERROR``)
     3 - ``--check`` found the committed netlist drifted (or is absent)
-(2 is reserved for argparse usage errors, as with every other ``klt``
-subcommand.)
 
 The 0/3 split under ``--check`` is deliberately the same one ``klt drc
 --check`` / ``klt lvs --check`` use for ``"match"``/``"drifted"``, so a CI
@@ -27,13 +28,12 @@ rather than taking a second path.
 """
 
 import argparse
-import sys
 
 from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
-from .output import emit_error, emit_success
+from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_OK = 0
 EXIT_DRIFTED = 3
@@ -60,9 +60,12 @@ def register(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     if getattr(args, "ignore_comments", False) and not args.check:
-        # argparse-style usage failure (stderr message, SystemExit(2)).
-        sys.stderr.write("klt netlist: error: --ignore-comments requires --check\n")
-        raise SystemExit(2)
+        return emit_error(
+            "netlist",
+            "--ignore-comments requires --check",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     try:
         # `--backend` > $KLT_NETLIST_BACKEND > local. `batch` never falls
         # back to a local xschem run: every batch failure is exit 1.

@@ -230,32 +230,47 @@ def test_a_shard_that_never_launched_reports_no_wait(tmp_path, monkeypatch):
     assert "capacity_wait" not in remote
 
 
-@pytest.mark.parametrize("max_units_per_job", [None, 1], ids=["one-job", "split"])
-def test_an_attached_report_carries_no_capacity_wait(
-    tmp_path, monkeypatch, max_units_per_job
-):
-    kwargs = {} if max_units_per_job is None else _SPLITS
+def test_an_attached_one_job_report_carries_no_capacity_wait(tmp_path, monkeypatch):
     fleet, _ = _fleet(monkeypatch, refusals=1)
-    original = _submit(tmp_path, monkeypatch, flag=600, **kwargs)
-    remote = original["environment"]["remote"]
-    launched = [remote] if max_units_per_job is None else remote["shards"]
-    assert [entry["capacity_wait"] for entry in launched] == [
-        _wait(requested_s=600.0, source="flag", **_ONE_REFUSAL)
-    ] * len(launched)
-    target = (
-        next(iter(fleet.specs))
-        if max_units_per_job is None
-        else str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
+    original = _submit(tmp_path, monkeypatch, flag=600)
+    assert original["environment"]["remote"]["capacity_wait"] == _wait(
+        requested_s=600.0, source="flag", **_ONE_REFUSAL
     )
     fleet.runner.calls.clear()
 
     attached = _run_decks(
-        tmp_path, _deck_request(tmp_path, **kwargs), attach_job_id=target
+        tmp_path, _deck_request(tmp_path), attach_job_id=next(iter(fleet.specs))
+    )
+
+    assert attached["status"] == "pass"
+    assert not fleet.runner.argvs_matching("launch")
+    assert "capacity_wait" not in attached["environment"]["remote"]
+
+
+def test_an_attached_split_report_recovers_each_shards_recorded_wait(
+    tmp_path, monkeypatch
+):
+    """Issue #10200: the launching client's wait is recorded in the map per
+    shard, so a fresh ``--attach`` of that map reports each shard's own --
+    nothing is launched again, and the run-level ``remote`` carries none."""
+    fleet, _ = _fleet(monkeypatch, refusals=1)
+    original = _submit(tmp_path, monkeypatch, flag=600, **_SPLITS)
+    remote = original["environment"]["remote"]
+    assert [entry["capacity_wait"] for entry in remote["shards"]] == [
+        _wait(requested_s=600.0, source="flag", **_ONE_REFUSAL)
+    ] * 2
+    fleet.runner.calls.clear()
+
+    attached = _run_decks(
+        tmp_path,
+        _deck_request(tmp_path, **_SPLITS),
+        attach_job_id=str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME),
     )
 
     assert attached["status"] == "pass"
     assert not fleet.runner.argvs_matching("launch")
     remote = attached["environment"]["remote"]
     assert "capacity_wait" not in remote
-    if max_units_per_job is not None:
-        assert all("capacity_wait" not in shard for shard in remote["shards"])
+    recorded = [_wait(requested_s=600.0, source="flag", **_ONE_REFUSAL)] * 2
+    assert [shard["capacity_wait"] for shard in remote["shards"]] == recorded
+    assert [shard["remote"]["capacity_wait"] for shard in remote["shards"]] == recorded

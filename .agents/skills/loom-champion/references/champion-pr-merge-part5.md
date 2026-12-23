@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 5 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 5 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ```bash
 PR_NUMBER=<number>

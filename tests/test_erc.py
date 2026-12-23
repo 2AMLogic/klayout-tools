@@ -5778,7 +5778,6 @@ def test_cli_json_contract(tmp_path, capsys):
     _basic_spec(spec)
     assert main(["erc", str(gds), str(spec), "--format", "json"]) == 3
     data = json.loads(capsys.readouterr().out)
-
     assert set(data) == {
         "coverage",
         "erc_coverage",
@@ -5791,6 +5790,7 @@ def test_cli_json_contract(tmp_path, capsys):
         "antenna_tables_omitted",
         "gate_role",
         "gate_count",
+        "gate_population",
         "gates",
         "nets",
         "erc_findings",
@@ -9167,7 +9167,7 @@ def test_a_well_covering_the_whole_die_leaves_no_substrate_to_grade(tmp_path):
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"well_boxes": [[0.0, 0.0, 4.0, 4.0]]}, "well_boxes and well_complement_of"),
+        ({"well_layer": "10/0", "well_boxes": [[0, 0, 4, 4]]}, "must be null"),
         ({"well_layer": "10/0"}, r"well_layer must be null"),
         ({"well_complement_of": []}, "non-empty array"),
         ({"well_complement_of": 5}, "non-empty array"),
