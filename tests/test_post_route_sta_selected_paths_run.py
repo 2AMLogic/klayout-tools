@@ -51,12 +51,14 @@ def _constraints(**extra) -> dict:
 
 
 def _comparable(report: dict) -> dict:
-    """``report`` without what differs between any two runs (the engine log's
-    invocation id and paths) and without the field under test."""
+    """``report`` without what can differ between two runs of one request (the
+    engine log's invocation id and paths; ``engine_version``, a separate probe
+    that is ``null`` when it times out on a loaded host) and without the field
+    under test."""
     kept = {
         key: value
         for key, value in report.items()
-        if key not in ("engine_log", "selected_paths")
+        if key not in ("engine_log", "engine_version", "selected_paths")
     }
     if "corners" in kept:
         kept["corners"] = [_comparable(corner) for corner in kept["corners"]]
