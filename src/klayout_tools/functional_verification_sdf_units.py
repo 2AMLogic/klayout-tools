@@ -38,6 +38,10 @@ after preprocessing, including per-source define wrappers.
 :func:`_sdf_annotation_report` is the one ``environment.sdf`` constructor
 both report builders (cocotb and Verilog bench) share; the two unit fields
 it carries are what :func:`_check_sdf_time_units` records.
+
+:func:`_reject_sdf_option_conflicts` is the request-validation entry for the
+options that contradict ``options.sdf``, including a delay corner given in
+``options.build_args`` (issue #10476).
 """
 
 from __future__ import annotations
@@ -51,16 +55,22 @@ from ._text import read_text
 from .env_provenance_repo import output_root
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
+    SDF_CORNERS,
     FunctionalVerificationError,
 )
 from .functional_verification_hdl_units import (
     _active_sources,
     _build_system_verilog,
+    _corner_build_arg,
     _Module,
     _ModuleTimeUnits,
     _verilog_time_units,
 )
-from .functional_verification_sdf import _sdf_split_unescaped, _split_sdf_scope
+from .functional_verification_sdf import (
+    _reject_sdf_with_functional_models,
+    _sdf_split_unescaped,
+    _split_sdf_scope,
+)
 from .functional_verification_sdf_output_concat import _sdf_output_concat_report
 from .functional_verification_sdf_pipeline import _sdf_dropped_report
 from .functional_verification_sdf_rename import _sdf_renamed_report
@@ -210,6 +220,30 @@ def _unresolved_refusal(timescale: str, unknown: list[str]) -> str:
         "annotate delays 1000x off "
         "while the transcript stays clean and the report says annotated: true"
     )
+
+
+def _reject_sdf_option_conflicts(
+    sdf: dict[str, str] | None, defines: dict[str, str | None], build_args: list[str]
+) -> None:
+    """Refuse, at request validation, the options that contradict ``options.sdf``.
+
+    Besides a ``FUNCTIONAL`` define, that is a ``-T`` in ``options.build_args``
+    (issue #10476). Those arguments follow the ``-T <corner>`` that
+    ``options.sdf.corner`` selects, and Icarus honours the last ``-T`` it is
+    given. The run would simulate that corner while ``environment.sdf.corner``
+    echoed the request's. A ``-T`` that names the same corner is refused too, so
+    the corner has one source.
+    """
+    _reject_sdf_with_functional_models(sdf, defines)
+    entry = _corner_build_arg(build_args) if sdf is not None else None
+    if entry is not None:
+        raise FunctionalVerificationError(
+            f"options.build_args entry {entry!r} sets the Icarus delay corner "
+            "(-T), which cannot be combined with options.sdf -- Icarus honours "
+            "the last -T it is given, so this one would replace the corner that "
+            "environment.sdf.corner reports. Remove it and set options.sdf.corner "
+            f"instead (one of: {', '.join(SDF_CORNERS)})"
+        )
 
 
 def _check_sdf_time_units(

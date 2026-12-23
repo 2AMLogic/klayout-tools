@@ -229,9 +229,10 @@ sanitize_sources() {
 }
 
 # The retry loop's one bounded switch to the alternate mirror, after its
-# first transient install failure (issue #8869). Returns 0 only when the sources were
-# rewritten; the caller then re-arms `apt-get update`, because the index in
-# hand came from the mirror that just failed.
+# first transient install failure (issue #8869) or an index refresh its cap
+# ended (issue #10491). Returns 0 only when the sources were rewritten; the
+# caller then runs `apt-get update` again, because any index in hand came
+# from the mirror that just failed.
 switch_mirror() {
     # Nothing to switch to: no source/mirror-list file exists, or none
     # references a candidate mirror -- resolve_source_files said so already.
