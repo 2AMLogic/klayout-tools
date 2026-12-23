@@ -5540,7 +5540,7 @@ units carry `batch_poll_timeout` as before, and the same `--resume` command
 waits again. Each job that is collected this way is named on stderr:
 
 ```text
-klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-0123456789ab (state: running); collecting that job instead of submitting them again
+klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-0123456789ab (state: running); collecting that job instead of submitting them again. To give up on a running job, --cancel it
 ```
 
 - **Decks without a job** are submitted in the same call. The new shard map
@@ -5558,10 +5558,10 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   matches the request. That hash does not cover the deck files, so `--resume`
   first downloads the inputs the job was submitted with and computes the
   missing digests from them. A deck edited since then is submitted, as above.
-  So is every deck of a job whose uploaded inputs are incomplete. If the
-  download fails, the resume exits `1` and submits nothing. An older blocking
-  run with one job left no receipt, so that job is not found: collect it with
-  `--attach <job id>`.
+  So is every deck of a job whose uploaded inputs are incomplete. A stderr
+  notice names the job in both cases. If the download fails, the resume exits
+  `1` and submits nothing. An older blocking run with one job left no receipt,
+  so that job is not found: collect it with `--attach <job id>`.
 
 With `--batch-set` the rule applies to each member in its own directory.
 

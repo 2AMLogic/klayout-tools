@@ -47,7 +47,7 @@ def _drop_digests(path: Path) -> None:
 @pytest.mark.parametrize("ended", [True, False], ids=["ended", "running"])
 @pytest.mark.parametrize("batch", [{}, {"max_units_per_job": 2}], ids=["one", "two"])
 def test_an_edited_deck_never_gets_the_old_result_from_a_record_without_digests(
-    tmp_path, fleet, batch, ended, submit_only
+    tmp_path, fleet, capsys, batch, ended, submit_only
 ):
     """``request_sha256`` covers the request, not the deck files, so it still
     matches after an edit. The uploaded inputs tell the decks apart."""
@@ -59,9 +59,11 @@ def test_an_edited_deck_never_gets_the_old_result_from_a_record_without_digests(
     (tmp_path / "d3.spice").write_text("* d3, edited\n")
     if ended:
         fleet.decks = {}
+    capsys.readouterr()
 
     report = _run(path)
     assert fleet.new_jobs() == [["d3"]]
+    assert "1 unfinished deck(s) differ from the inputs of" in capsys.readouterr().err
     units = {unit["id"]: unit for unit in report["units"]}
     assert units["d3"]["status"] == "pass"
     assert units["d3"]["deck_sha256"] == _deck_digests(path)[3]
@@ -75,7 +77,43 @@ def test_an_edited_deck_never_gets_the_old_result_from_a_record_without_digests(
     assert fleet.new_jobs() == []
 
 
-@pytest.mark.parametrize("name", ["d3.inc", "d3.dat"])
+@pytest.mark.parametrize("batch", [{}, {"max_units_per_job": 2}], ids=["one", "two"])
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "running"])
+@pytest.mark.parametrize(
+    ("deck", "options"),
+    [
+        ({}, {}),
+        ({"timeout_s": 30}, {}),
+        ({}, {"timeout_s": 30}),
+        ({}, {"timeout_s": 0.5}),
+    ],
+    ids=["default", "deck", "options", "fraction"],
+)
+def test_unedited_decks_stay_with_their_job_whatever_sets_the_timeout(
+    tmp_path, fleet, capsys, deck, options, ended, batch
+):
+    """The default timeout is an integer here and a float in the request the
+    job uploaded. That difference once submitted every deck again."""
+    path = _request(tmp_path, **batch)
+    request = json.loads(path.read_text())
+    request["decks"] = [{**entry, **deck} for entry in request["decks"]]
+    request["options"] = {**request.get("options", {}), **options}
+    write_request(tmp_path, request)
+    fleet.decks = {"d0": "running", "d3": "running"}
+    _run(path, resume=False)
+    fleet.new_jobs()
+    _drop_digests(path)
+    if ended:
+        fleet.decks = {}
+    capsys.readouterr()
+
+    report = _run(path)
+    assert fleet.new_jobs() == []
+    assert "differ from the inputs of" not in capsys.readouterr().err
+    assert _statuses(report) == dict.fromkeys(IDS, "pass" if ended else "error")
+
+
+@pytest.mark.parametrize("name", ["d3.inc", "d3.dat", None])
 def test_an_edited_include_or_input_counts_as_an_edited_deck(tmp_path, fleet, name):
     path = _request(tmp_path)
     (tmp_path / "d3.inc").write_text("* models\n")
@@ -89,14 +127,15 @@ def test_an_edited_include_or_input_counts_as_an_edited_deck(tmp_path, fleet, na
     fleet.new_jobs()
     _drop_digests(path)
     fleet.decks = {}
-    (tmp_path / name).write_text("* edited\n")
+    if name is not None:
+        (tmp_path / name).write_text("* edited\n")
     assert _statuses(_run(path)) == dict.fromkeys(IDS, "pass")
-    assert fleet.new_jobs() == [["d3"]]
+    assert fleet.new_jobs() == ([["d3"]] if name else [])
 
 
 @pytest.mark.parametrize("lost", ["request.json", "deck"])
 def test_a_job_whose_uploaded_inputs_are_incomplete_is_not_trusted(
-    tmp_path, fleet, lost
+    tmp_path, fleet, capsys, lost
 ):
     """Without a digest in the record or the inputs to compute it from,
     nothing shows that the job runs the current files."""
@@ -113,7 +152,10 @@ def test_a_job_whose_uploaded_inputs_are_incomplete_is_not_trusted(
     assert len(kept) == len(spec.inputs) - 1
     whole, fleet.specs[first] = spec, replace(spec, inputs=tuple(kept))
     fleet.jobs[first] = "running"
+    capsys.readouterr()
     _run(path)
+    err = capsys.readouterr().err
+    assert f"the uploaded inputs of batch job {first} are incomplete" in err
     fleet.specs[first] = whole
     assert fleet.new_jobs() == [IDS]
 

@@ -98,7 +98,7 @@ def _request(tmp_path: Path, **batch) -> Path:
     request["decks"] = []
     for i in IDS:
         (tmp_path / f"{i}.spice").write_text(f"* {i}\n")
-        request["decks"].append({"id": i, "deck": f"{i}.spice", "timeout_s": 30})
+        request["decks"].append({"id": i, "deck": f"{i}.spice"})
     return write_request(tmp_path, request)
 
 

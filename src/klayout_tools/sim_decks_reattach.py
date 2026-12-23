@@ -169,17 +169,17 @@ class RecordedJob:
 
     def shared_with(self, left: dict[str, str]) -> dict[str, str]:
         """The decks of ``left`` this job runs as they are now. A deck without
-        a recorded digest counts until :meth:`with_submitted_digests`."""
+        a recorded digest counts until :meth:`confirmed`."""
         ran = self.inputs
         return {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
 
-    def with_submitted_digests(self, config: sim_batch.BatchConfig) -> RecordedJob:
-        """This job with every digest known, from the inputs it uploaded where
-        the record has none: a deck may have been edited since."""
+    def confirmed(self, config: Any, left: dict[str, str]) -> dict[str, str]:
+        """:meth:`shared_with`, with the digests the record lacks taken from the
+        inputs the job uploaded: a deck may have been edited since."""
         if None not in self.inputs.values():
-            return self
-        ran = sim_decks_inputs.submitted_digests(config, self.job_id)
-        return replace(self, inputs={i: ran[i] for i in self.inputs if i in ran})
+            return self.shared_with(left)
+        ran = sim_decks_inputs.submitted_digests(config, self.job_id, left)
+        return {i: d for i, d in left.items() if i in self.inputs and ran.get(i) == d}
 
     def limited_to(self, inputs: dict[str, str]) -> RecordedJob:
         entry = {
@@ -325,7 +325,7 @@ def plan(
             config = config or _collect_config(request, pending)
             state = _state_to_follow(config, job)
             if state is not None:
-                inputs = job.with_submitted_digests(config).shared_with(left)
+                inputs = job.confirmed(config, left)
         except sim_batch.BatchError as exc:
             raise SimError(
                 f"--resume: cannot tell whether batch job {job.job_id} may still "
@@ -338,7 +338,7 @@ def plan(
         print(
             f"klt sim: notice: --resume found {len(inputs)} unfinished deck(s) in "
             f"batch job {job.job_id} (state: {state}); collecting that job instead "
-            "of submitting them again",
+            "of submitting them again. To give up on a running job, --cancel it",
             file=sys.stderr,
         )
         follow.append(job.limited_to(inputs))
