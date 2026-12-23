@@ -134,6 +134,7 @@ def _fail(
     code: str | None = None,
     details: dict | None = None,
     exit_code: int | None = None,
+    carried: tuple[str, ...] = (),
 ) -> int:
     """``emit_error`` for ``klt pex``, mirroring the envelope to
     ``--envelope-out`` too."""
@@ -148,7 +149,27 @@ def _fail(
     )
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
     finish_progress_line(sys.stderr)
-    return emit_error("pex", message, args.format, code=code, details=details, **kwargs)
+    return emit_error(
+        "pex",
+        message,
+        args.format,
+        code=code,
+        details=details,
+        carried=carried,
+        **kwargs,
+    )
+
+
+def _carried(exc: BaseException | None) -> tuple[str, ...]:
+    """The caller-supplied strings ``exc`` names in its message, and those of
+    every error it wraps (issue #10481): ``klt pex`` re-raises an extraction
+    failure as a ``PexError`` whose own prose carries none, so the ``-o``
+    path a failed netlist write names is read off the error it wraps."""
+    values: list[str] = []
+    while exc is not None:
+        values.extend(getattr(exc, "carried", ()))
+        exc = exc.__cause__
+    return tuple(values)
 
 
 def _lock_details(exc: OutputLockError) -> dict | None:
@@ -425,7 +446,7 @@ def run(args: argparse.Namespace) -> int:
         # Issue #2889: a classified error (today: `schematic_flatten_*`)
         # carries `error.code`; every other PexError has `code=None`, so
         # its envelope is byte-identical to before.
-        return _fail(args, str(exc), code=exc.code)
+        return _fail(args, str(exc), code=exc.code, carried=_carried(exc))
     except OutputLockError as exc:
         return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
 

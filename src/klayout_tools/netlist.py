@@ -87,10 +87,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from . import pdk as pdk_module
-from .netlist_diagnostics import (  # noqa: F401 -- _check_no_unevaluated_expr is re-exported for netlist_batch
+from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re-exported for netlist_batch
     _check_no_unevaluated_expr,
     _check_no_unresolved_symbol,
-    _unevaluated_expr_warnings,
+    content_gates,
     diagnostics_block,
 )
 from .netlist_diff import (  # noqa: F401 -- the comparison helpers stay importable from here
@@ -353,12 +353,12 @@ def run_netlist(
             xschem_binary, timeout_s=VERSION_PROBE_TIMEOUT_S, launch_fn=_launch_xschem
         )
 
-        def check_content(data: bytes) -> list[dict[str, Any]]:
-            result = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
-            _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
-            return result
-
+        check_content, check_run = content_gates(
+            version, allow_unevaluated_expr, rcfile, exported_pdk_env, stderr
+        )
         warnings = check_content(fresh_data)
+        if output_dir is None:
+            check_run()  # A split export runs it after its sibling decks.
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 
@@ -392,7 +392,13 @@ def run_netlist(
 
         if output_dir is not None:
             names, sibling_warnings = publish_split_netlists(
-                work_dir, output_dir, top, fresh_data, siblings, check_content
+                work_dir,
+                output_dir,
+                top,
+                fresh_data,
+                siblings,
+                check_content,
+                check_run,
             )
             warnings.extend(sibling_warnings)
             payload.update(

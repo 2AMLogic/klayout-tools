@@ -4458,6 +4458,46 @@ for tens of minutes with no output, which looks identical to a hang.
   from the waiting parent process; without it they come from a helper thread
   and are best effort (they depend on the native compare releasing the
   interpreter lock).
+- **Run stages (issue #10074).** The work around the extraction runs long on
+  a large gate-level block too, so `klt lvs --progress` names each phase on
+  stderr as it starts and finishes, in the order the run executes them:
+
+  | Stage | What runs in it |
+  |---|---|
+  | `reference_conversion` | A `gate-level-verilog` reference resolved and converted to SPICE. Runs **before** the extraction; no other `reference.form` has it. |
+  | `extract_layout` | The inline `layout.file` extraction (next bullet). |
+  | `reference_preparation` | The reference read, which reuses that conversion, and its pre-compare transforms: alias joins, the power-connectivity check, the power-only prune, per-circuit combine, flatten. |
+  | `netlist_preparation` | Stack normalisation, circuit selection, deck resolution and the whole-netlist device combine. |
+  | `compare` | The engine's compare with its setup and the classification of its result, for either engine. |
+
+  For example (the times are illustrative):
+
+  ```text
+  klt lvs: reference_conversion started (0s total)
+  klt lvs: reference_conversion finished in 41.3s (41s total)
+  klt extract: extract_layout started (0s total)
+  ...
+  klt extract: extract_layout finished in 4315.6s (4316s total)
+  klt lvs: reference_preparation started (4357s total)
+  ```
+
+  These stages are written with a `klt lvs:` prefix and count `total` from
+  the start of the run; the extraction keeps its `klt extract:` lines, whose
+  `total` counts from the start of the extraction. Every 30 s of the run,
+  the stage open at that moment writes
+  `klt lvs: <stage> still running (…s in stage, …s total)`, when the
+  reporting thread can run: a single KLayout call that holds the interpreter
+  lock is silent until it returns, and with `--progress` the stage's
+  `started` line is then what says where the run is. The defaults are the
+  extraction's: without the flag only the heartbeat is written, and only when
+  stderr is not a TTY; `--no-progress` writes none of it. While the `klayout`
+  engine's comparer itself runs, the heartbeat above is the one periodic
+  line and the `compare` stage's own is paused, so that stretch gets one line
+  per interval rather than two. The flat re-extraction that a
+  substrate-layer `options.power_connectivity.expected_nets` pin asks for
+  runs inside `reference_preparation` and used to write nothing; its
+  `read_layout`, `device_extraction` and later stages are now narrated
+  there, under `klt lvs:`.
 - **Inline-extraction progress (issue #4347).** `layout.file` extraction of a
   large block can also run for minutes. `klt lvs --progress` writes
   `klt extract`'s stage start/finish lines plus a 30 s heartbeat to stderr;

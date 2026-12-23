@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import codecs
 import sys
+from collections.abc import Sequence
 from typing import cast
 
 #: The one handler this module fits a value for; see the module docstring.
@@ -114,3 +115,29 @@ def escaped(value: object) -> str:
     control character itself, and would only show this escape's backslash
     doubled."""
     return str(value).translate(_CONTROL_ESCAPES)
+
+
+def escaped_within(message: str, carried: Sequence[str]) -> str:
+    """``message`` with every occurrence of each string in ``carried`` as
+    :func:`escaped` shows it (issue #10481).
+
+    A text error line is one a caller's strings reach: ``klt extract -o
+    PATH`` cannot write its netlist, and the message names ``PATH`` -- taken,
+    in an agent pipeline, from an untrusted request file. Printed raw, an ESC
+    in the path drove the terminal and a newline in it split the line. The
+    composition names what it interpolated, and this fits each occurrence, a
+    writer that echoes the path in its own error included. The rest of the
+    message is the CLI's own and is left as it is, so a line break the CLI
+    wrote stays a line break. The JSON envelope is handed the message as
+    composed, and keeps the original string.
+
+    The longest string is fitted first, whatever order ``carried`` is in. A
+    writer's message that holds the path is carried beside it; fitted after
+    the path, its copy of the path already rewritten, it would match nothing
+    and keep whatever else of the caller's it holds -- a directory name the
+    writer added -- raw.
+    """
+    for value in sorted(carried, key=len, reverse=True):
+        if value:
+            message = message.replace(value, escaped(value))
+    return message
