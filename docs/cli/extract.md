@@ -9353,7 +9353,7 @@ treat the key as optional.
   "model": {
     "capacitance": "net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net",
     "coupling": "vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled",
-    "resistance": "single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star",
+    "resistance": "single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), `unlisted_cut_count` counts the net's other cuts, and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star",
     "frequency": "quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior"
   }
 }
@@ -9464,6 +9464,7 @@ Each `nets[]` entry:
 | `coupled`        | array\<object\> | This net's vertical-overlap coupling counterparts (issue #760), `{"net", "capacitance_ff", "levels"}`, sorted by counterpart `net`. `capacitance_ff` is the pair's total coupling capacitance summed over every contributing level pair; `levels` lists the contributing `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs. **Empty** when the net has no inter-net crossover. Each pair appears on both endpoints' lists — see `total_coupling_capacitance_ff`. |
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `cut_landings`   | array\<object\> | Additive field (issue #10571). The contact/via landings this net's star leaves unpriced: `{"lower_role", "upper_role", "cut_count", "ohm_per_cut"}` per landing type, sorted by role pair -- `[]` when the net has none. A count and the deck's per-cut ohms, never a term of `resistance_ohm`. See below. |
+| `unlisted_cut_count` | integer | Additive field (issue #10571). The net's cuts that `cut_landings` does not list, such as a well tap or a MiM top-plate via. The star leaves them out too. `0` with an empty `cut_landings` means the net has no cuts. See below. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
@@ -9537,14 +9538,18 @@ GF180MCU clock inverter, `ZN`'s two device terminals read `2 x 0.4657 ohm`
 of metal in the written netlist, while the three source/drain cuts their
 legs sit behind are one 6.3 ohm and two 5.2 ohm cuts.
 `parasitics.model.resistance` says so, and every `parasitics.nets[]` entry
-carries `cut_landings`, an additive field that quantifies it:
+carries two additive fields that quantify it. `cut_landings` lists the cuts
+by type, and `unlisted_cut_count` counts the cuts the list leaves out:
 
 ```json
 "cut_landings": [
   { "lower_role": "nfet_sd", "upper_role": "metal0", "cut_count": 1, "ohm_per_cut": 6.3 },
   { "lower_role": "pfet_sd", "upper_role": "metal0", "cut_count": 2, "ohm_per_cut": 5.2 }
-]
+],
+"unlisted_cut_count": 0
 ```
+
+The `cut_landings[]` entry fields:
 
 | Field | Type | Description |
 |---|---|---|
@@ -9560,12 +9565,20 @@ carries `cut_landings`, an additive field that quantifies it:
   count and a unit price, not a resistance: no `resistance_ohm` term is
   derived from it, `resistance_ohm`, `by_layer[]`, `terminals[]` and the
   written SPICE are unchanged, and `model_revision` stays at its value.
-- **A landing is a cut with a modelled conductor on both sides** -- the test
-  `--resistance-graph` makes before it prices a landing. A cut with a
-  conductor on one side only is where current leaves the net's modelled
-  conductor, and is **not** listed: a well tap, a device layer other than MOS
-  source/drain, poly on a deck that curates no poly sheet resistance
-  (`sg13g2`), or a metal level with no coefficient.
+- **A landing is a cut that overlaps a conductor on both sides.** The
+  conductors are the metal levels with a coefficient, MOS source/drain, and
+  poly. Poly counts even where the deck curates no poly sheet resistance:
+  `sg13g2` has none but prices the poly contact at 15 ohm, so its gate nets
+  list their contacts at that price, and `sg13cmos5l`, which prices neither,
+  lists them at `null`.
+- **`unlisted_cut_count` counts every other cut on the net.** Examples are a
+  well tap, a contact to a device layer other than MOS source/drain, a MiM
+  top-plate via, a cut to a metal level with no coefficient, a cut that only
+  abuts its conductor, and on `asap7` each `V0` contact and source/drain
+  trench contact, which land on local interconnect. The star leaves these
+  out as well, and the count carries no price even where the deck has one
+  for the cut layer. The `cut_count` values plus `unlisted_cut_count` add up
+  to all the contact and via cuts on the net.
 - **One merged cut-layer polygon is one cut.** That is the unit
   `--resistance-graph` prices (one landing polygon carries one cut's
   resistance), so a via bar drawn as a single rectangle counts once, and so
@@ -9576,8 +9589,9 @@ carries `cut_landings`, an additive field that quantifies it:
   every MOS source/drain contact on them is listed unpriced. `ohm_per_cut:
   0.0` is a **priced zero**: the deck publishes 0 ohm for the pair at the
   selected corner (gf180mcu's `lrhc` and `lrlc`), reported as `0.0` and never
-  as `null`. `[]` is a **net with no landings**: a net routed on one metal
-  level with nothing contacted or via'd onto it.
+  as `null`. `[]` is a **net with no landings**. Read it with
+  `unlisted_cut_count`: when that is `0` too, the net has no cuts and the
+  star leaves nothing out; otherwise it has cuts, none of them a landing.
 - **Reading a count: cuts in parallel and cuts on branches.** `cut_count`
   counts physical cuts; the series resistance they represent depends on where
   they sit. Cuts of one landing type side by side share the current and
@@ -9601,9 +9615,14 @@ carries `cut_landings`, an additive field that quantifies it:
   plus mesh rounding. The graph models MOS source/drain diffusion as a role
   only on a deck that curates `diffusion_contacts`; on one that does not
   (sky130) it stops at the source/drain contact and makes it a `via@`
-  terminal, while `cut_landings` still lists that contact, unpriced.
+  terminal, while `cut_landings` still lists that contact, unpriced. It
+  stops at a poly contact in the same way on a deck with no poly sheet
+  resistance (`sg13g2`, `sg13cmos5l`).
   `--resistance-graph-r-cut` overrides the graph's prices only and never
   changes `cut_landings`, which always reports the deck's values.
+- **`klt pex` does not carry the inventory.** Its report copies
+  `parasitics.model`, whose text names these two fields, but not `nets[]`.
+  Run `klt extract --parasitics` on the same layout to read them.
 
 ### Top-cell-only hierarchy split (`--parasitics-top-cell-only`, issue #1704)
 
@@ -10285,7 +10304,7 @@ all-zero case, when no net had eligible interconnect geometry to parasitize):
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `capacitance` | `"net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net"` |
 | `coupling`    | `"vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled"` |
-| `resistance`  | `"single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star"` |
+| `resistance`  | `"single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), `unlisted_cut_count` counts the net's other cuts, and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star"` |
 | `frequency`   | `"quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior"`                                       |
 
 The text is static — identical across every deck, cell, and run — so a
@@ -10306,7 +10325,7 @@ given, immediately after the existing `* extracted by klt extract --deck
 * parasitic model (--parasitics):
 * - capacitance: net-to-ground for every net's own (non-coupled) area/perimeter, plus net-to-net for the vertical-overlap coupling `coupling` describes below -- a coupled net pair gets a direct capacitor between their two hub nodes, not just capacitors to the deck's ground/substrate net
 * - coupling: vertical overlap (crossover) unconditionally -- where one net's conductor on an adjacent metal level sits directly over another *distinct* net's conductor, that overlap area is charged between the two nets instead of to ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only for a net pair naming one of the caller's declared `--critical-net` nets (issue #976): facing-edge length within that layer's own minimum-spacing lookback is charged between the two nets, *additively* (not deducted from either net's substrate fringe term, unlike the vertical case -- a known simplification). Any same-layer pair with neither side named `--critical-net`, and fringe shielding in general, are still not modelled
-* - resistance: single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star
+* - resistance: single lumped series resistance per net, counted from the sheet resistance of the net's conductor fragments (poly and the metal stack) only -- contact and via (cut) resistance is not part of the written star or ladder, although a terminal's own contact or via stack sits in series with its leg: each net's `cut_landings[]` lists the landings left out with the deck's per-cut ohms (`null` where it curates none), `unlisted_cut_count` counts the net's other cuts, and `--resistance-graph` prices the landings between conductor roles it models into its terminal-pair matrix (issue #10571). The total is distributed as a star across that net's device terminals (issue #592) -- not a per-segment, distributed RC ladder, *unless* `--distributed-rc` names this net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's terminals are ordered along their approximate physical spread and its total R/C is broken into a chain of per-segment resistors (segment length proportional to inter-terminal distance) with a ground capacitor at each terminal node (proportional to its adjacent segment length/2), instead of one star hub -- still an approximation (terminal position is a device-placement proxy, not true per-segment routing geometry), but a strictly finer-grained one than the single-hub star
 * - frequency: quasi-static -- one frequency-independent R and C per net; no skin effect, no distributed transmission-line behavior
 * - substrate tie: 1e+12 ohm to ground -- the substrate is capacitively floating in transient analysis (DC reference only); see --substrate-tie-ohms
 ```

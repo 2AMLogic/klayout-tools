@@ -231,6 +231,7 @@ def test_slim_drops_spef_carried_and_constant_per_net_fields(tmp_path):
         # The cut-landing inventory (issue #10571) is per-net data no SPEF
         # row carries; it survives as reported, `[]` included.
         assert entry["cut_landings"] == ref["cut_landings"]
+        assert entry["unlisted_cut_count"] == ref["unlisted_cut_count"]
         # Everything the SPEF beside it carries is dropped.
         assert "coupled" not in entry
         assert "hub_net" not in entry

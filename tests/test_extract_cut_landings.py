@@ -3,7 +3,8 @@
 
 The written star counts conductor sheet resistance only. ``parasitics.nets[].
 cut_landings`` says what that leaves out: every contact/via landing of the
-net by role pair, cut count and the deck's per-cut ohms. These tests pin the
+net by role pair, cut count and the deck's per-cut ohms; the cuts it does not
+list are in ``tests/test_extract_unlisted_cuts.py``. These tests pin the
 three states the report has to tell apart (an unpriced landing, a priced
 zero, a net with no landings), the hand-computed cases of the issue's
 acceptance criteria (the SKY130 mixed-contact fixture and the GF180MCU
@@ -101,10 +102,10 @@ def test_source_drain_regions_unions_terminal_shapes_per_role():
     assert netlist
 
 
-def test_count_landings_keeps_two_sided_cuts_and_drops_one_sided():
+def test_count_landings_lists_two_sided_cuts_and_counts_the_rest():
     """A cut is a landing when it overlaps the upper conductor and one of the
-    lower ones; a cut on the upper conductor alone, or off it, is dropped.
-    Parallel cuts of one type are counted one each."""
+    lower ones; a cut on the upper conductor alone, or off it, is counted as
+    unlisted. Parallel cuts of one type are counted one each."""
     metal0 = kdb.Region(kdb.Box(0, 0, 1000, 200))
     conductors = {
         "metal0": metal0,
@@ -122,7 +123,7 @@ def test_count_landings_keeps_two_sided_cuts_and_drops_one_sided():
         cuts.insert(box)
     assert count_landings(
         cuts.merged(), ("nfet_sd", "pfet_sd", "poly"), "metal0", conductors
-    ) == {("nfet_sd", "metal0"): 1, ("poly", "metal0"): 2}
+    ) == ({("nfet_sd", "metal0"): 1, ("poly", "metal0"): 2}, 2)
 
 
 def test_count_landings_takes_a_cut_touching_two_lower_roles_in_priority_order():
@@ -136,7 +137,7 @@ def test_count_landings_takes_a_cut_touching_two_lower_roles_in_priority_order()
         ("nfet_sd", "pfet_sd", "poly"),
         "metal0",
         conductors,
-    ) == {("pfet_sd", "metal0"): 1}
+    ) == ({("pfet_sd", "metal0"): 1}, 0)
 
 
 def test_count_landings_counts_a_touching_pair_as_one_cut():
@@ -151,19 +152,24 @@ def test_count_landings_counts_a_touching_pair_as_one_cut():
     touching = kdb.Region()
     touching.insert(kdb.Box(50, 50, 150, 150))
     touching.insert(kdb.Box(150, 50, 250, 150))
-    assert count_landings(apart.merged(), ("metal0",), "metal1", conductors) == {
-        ("metal0", "metal1"): 2
-    }
-    assert count_landings(touching.merged(), ("metal0",), "metal1", conductors) == {
-        ("metal0", "metal1"): 1
-    }
+    assert count_landings(apart.merged(), ("metal0",), "metal1", conductors) == (
+        {("metal0", "metal1"): 2},
+        0,
+    )
+    assert count_landings(touching.merged(), ("metal0",), "metal1", conductors) == (
+        {("metal0", "metal1"): 1},
+        0,
+    )
 
 
-def test_count_landings_without_the_upper_conductor_or_without_cuts_is_empty():
+def test_count_landings_without_the_upper_conductor_or_without_cuts():
     conductors = {"metal0": kdb.Region(kdb.Box(0, 0, 1000, 200))}
     cuts = _cut(kdb.Box(50, 50, 150, 150))
-    assert count_landings(cuts, ("metal0",), "metal1", conductors) == {}
-    assert count_landings(kdb.Region(), ("metal0",), "metal1", {"metal1": cuts}) == {}
+    assert count_landings(cuts, ("metal0",), "metal1", conductors) == ({}, 1)
+    assert count_landings(kdb.Region(), ("metal0",), "metal1", {"metal1": cuts}) == (
+        {},
+        0,
+    )
 
 
 # -- the written star is unchanged, the omission is inventoried ---------------
@@ -408,7 +414,9 @@ def test_a_net_without_cuts_has_no_landings(tmp_path):
         output=str(tmp_path / "wire.spice"),
         parasitics=True,
     )
-    assert [entry["cut_landings"] for entry in report["parasitics"]["nets"]] == [[]]
+    (entry,) = report["parasitics"]["nets"]
+    assert entry["cut_landings"] == []
+    assert entry["unlisted_cut_count"] == 0
 
 
 def test_an_uncurated_landing_type_is_listed_unpriced(tmp_path, monkeypatch):
@@ -450,6 +458,7 @@ def test_model_scope_states_that_cut_resistance_is_left_out(tmp_path):
         in scope
     )
     assert "`cut_landings[]`" in scope
+    assert "`unlisted_cut_count`" in scope
     assert "`--resistance-graph`" in scope
     report = run_extract(
         str(GF180_INVERTER),
@@ -473,6 +482,7 @@ def test_extract_docs_document_the_cut_landing_inventory():
     assert f'"resistance": "{scope}",' in text
     assert f"* - resistance: {scope}" in text
     assert "`cut_landings`" in text
+    assert "| `unlisted_cut_count` | integer |" in text
     assert "nets[].cut_landings" in text
     assert "#10571" in text
     for phrase in (
