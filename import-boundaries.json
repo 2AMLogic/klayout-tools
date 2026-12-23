@@ -1003,6 +1003,7 @@
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_pcell_env",
         "klayout_tools.pdk_pcell_params",
         "klayout_tools.pdk_pcell_variant",
         "klayout_tools.pdk_resistor_models",
