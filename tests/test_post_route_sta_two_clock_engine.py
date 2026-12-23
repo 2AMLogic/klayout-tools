@@ -6,7 +6,9 @@ two designs with a buffered tree per clock, each timed once per order of
 `constraints.clocks`: `two_flop` (one flop per clock; `clk_a` behind one
 buffer, `clk_b` behind two) and `uneven` (the same trees with a second flop
 on `clk_b`, so a count reported for the wrong clock shows). The sessions are
-replayed offline here; the live test re-runs the `uneven` pair.
+replayed offline here. The live tests re-run the `uneven` pair, and time
+`two_flop` with a scalar `input_delay_ns` against its no-delay control
+(issue #10494).
 """
 
 from __future__ import annotations
@@ -45,8 +47,9 @@ _FIELDS = ("clock_sinks", "max_network_latency_ns", "clock_sinks_sample")
 _INPUT_PLACEHOLDERS = ("<TLEF>", "<CLEF>", "<DEF>", "<LIB>")
 
 
-def _constraints(order: str) -> dict:
-    """The captured sessions' own constraints, clocks in *order*."""
+def _constraints(order: str, **extra) -> dict:
+    """The captured sessions' own constraints, clocks in *order*, plus any
+    *extra* fields."""
     periods = _CAPTURE["clock_periods_ns"]
     return {
         "clocks": [
@@ -55,6 +58,7 @@ def _constraints(order: str) -> dict:
         ],
         "clock_groups": _CAPTURE["clock_groups"],
         "propagated_clock": True,
+        **extra,
     }
 
 
@@ -227,27 +231,28 @@ def test_text_output_of_a_single_clock_request_is_unchanged(
     assert not any(line.startswith("clock_propagation[") for line in lines)
 
 
+def _run_live(tmp_path, design: str, order: str, **extra) -> dict:
+    """The response of one real-engine session on *design*."""
+    request = {
+        "def": _write(tmp_path / f"{design}.def", _CAPTURE["defs"][design]),
+        "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+        "constraints": _constraints(order, **extra),
+    }
+    report = run_sta(
+        _write_request(tmp_path / f"{order}.json", request), pdk_variant="sky130A"
+    )
+    assert report["clock_mode"] == "propagated"
+    return report
+
+
 @_LIVE_ONLY
 def test_live_engine_reports_each_clock_in_either_order(tmp_path):
     """Engine integration: the `uneven` design timed once per clock order on
     the real engine -- each clock keeps its own sink count and its own
     tree's latency, whichever of them is the primary."""
-    def_path = _write(tmp_path / "uneven.def", _CAPTURE["defs"]["uneven"])
-
-    def run(order: str) -> dict:
-        request = {
-            "def": def_path,
-            "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
-            "constraints": _constraints(order),
-        }
-        report = run_sta(
-            _write_request(tmp_path / f"{order}.json", request),
-            pdk_variant="sky130A",
-        )
-        assert report["clock_mode"] == "propagated"
-        return report["clock_propagation"]
-
-    forward, swapped = run("a_then_b"), run("b_then_a")
+    forward, swapped = (
+        _run_live(tmp_path, "uneven", order)["clock_propagation"] for order in _ORDERS
+    )
 
     assert (forward["clock"], swapped["clock"]) == ("clk_a", "clk_b")
     assert swapped["by_clock"] == forward["by_clock"]
@@ -258,3 +263,30 @@ def test_live_engine_reports_each_clock_in_either_order(tmp_path):
         > forward["by_clock"]["clk_a"]["max_network_latency_ns"]
         > 0
     )
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("order", _ORDERS)
+@pytest.mark.parametrize(
+    "maps",
+    [{}, {"input_delays": {"d1": {"min_ns": 0.0, "max_ns": 0.0}}}],
+    ids=["scalar-only", "input-map"],
+)
+def test_live_engine_scalar_input_delay_keeps_each_clock_evidence(
+    tmp_path, order, maps
+):
+    """Issue #10494: the scalar default is not an arrival on the other clock's
+    port, so neither clock's evidence nor the power estimate moves from the
+    control that sets no input delay."""
+    control = _run_live(tmp_path, "two_flop", order)
+    delayed = _run_live(tmp_path, "two_flop", order, input_delay_ns=0.0, **maps)
+
+    evidence = delayed["clock_propagation"]
+    assert evidence == control["clock_propagation"]
+    first = _CAPTURE["orders"][order][0]
+    assert evidence["clock"] == first
+    assert {key: evidence[key] for key in _FIELDS} == evidence["by_clock"][first]
+    for clock, sink in (("clk_a", "ffa/CLK"), ("clk_b", "ffb/CLK")):
+        assert evidence["by_clock"][clock]["clock_sinks"] == 1
+        assert evidence["by_clock"][clock]["clock_sinks_sample"] == [sink]
+    assert delayed["estimated_power_mw"] == control["estimated_power_mw"]

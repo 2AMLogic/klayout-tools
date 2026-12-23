@@ -2875,9 +2875,9 @@ def _build_sta_session_lines(
         report_instances,
         boundary,
         false_path_edges,
+        ports[1:],
     )
-    # Issue #6921: after the I/O delays/false paths, before every report
-    # (the port check keeps its stop-the-session precedence).
+    # Issue #6921: after the port check and I/O exceptions, before every report.
     lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
     lines += [
         "report_worst_slack_metric -setup",
