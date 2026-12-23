@@ -8,6 +8,7 @@ import pytest
 
 from helpers.sim_include_search_fixtures import _siblings, _stage, _tree, _write
 from klayout_tools import sim_staging as st
+from klayout_tools.sim import SimError
 
 
 def _chain(tmp_path):
@@ -118,6 +119,53 @@ def test_stager_searches_the_directory_of_a_repeated_include(
         str(params),
     ]
     assert job.netlist.netlist.content.count('.include "common.cir"') == 2
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize(
+    ("root", "target"),
+    [
+        *((".", f"b{char}b") for char in "\t\x16\x1b &',;<>\\{"),
+        ("p,q", "bb"),  # an ancestor of the netlist
+        (".", "sub"),  # found through "b b/", which first.cir brought
+        (".", "b b/../bb"),
+    ],
+)
+def test_stager_skips_a_repeated_include_directory_ngspice_drops(
+    tmp_path, backend, root, target
+):
+    """Local ngspice 47 loads ``c/params.cir`` for each of these decks, or finds
+    no ``params.cir`` once that copy is gone."""
+    top = tmp_path / root
+    first = '.include "b b/first.cir"\n' if target == "sub" else ""
+    body = _write(
+        top,
+        "body.cir",
+        f'.include a/common.cir\n{first}.include "{target}/common.cir"\n'
+        ".include c/bias.cir\n.include params.cir\n",
+    )
+    common = _write(top, "a/common.cir", "* common\n")
+    _write(top, "b b/first.cir", "* first\n")
+    _write(top, "c/bias.cir", "* bias\n")
+    later = _write(top, "c/params.cir", ".param RVAL=2k\n")
+    directory = "b b/sub" if target == "sub" else target
+    params = _write(top, f"{directory}/params.cir", ".param RVAL=1k\n")
+    (params.parent / "common.cir").symlink_to(common)
+
+    def staged_params():
+        job = st.stage_sim_job(
+            {},
+            str(body),
+            request_dir=str(top),
+            netlist_staged_name="netlist.cir",
+            backend=backend,
+        )
+        return _by_name(job)["params.cir"].source_path
+
+    assert staged_params() == str(later)
+    os.remove(later)
+    with pytest.raises(SimError, match="'params.cir' does not resolve"):
+        staged_params()
 
 
 def test_staged_closure_is_reported_breadth_first(tmp_path):

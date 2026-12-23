@@ -113,6 +113,7 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
+    stager.search.visit(item.local_path)
     text, decodable, raw_bytes = _read_source(item.local_path)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
@@ -157,7 +158,6 @@ def _scan_tree(
     includes: dict[str, list[_Deferred]],
 ) -> list[_Deferred]:
     """Read inline includes depth-first, inheriting the section at each call site."""
-    stager.search.visit(item.local_path)
     deferred: list[_Deferred] = []
     stack: list[
         tuple[str, Iterator[tuple[_Pending, str | None]], list[_Deferred], str | None]

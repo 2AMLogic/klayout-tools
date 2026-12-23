@@ -45,6 +45,11 @@ _INCLUDE_RE = re.compile(
 _PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
 _LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
 
+#: A directory whose path holds one of these is searched by ngspice only until
+#: another directory joins the list (issue #10634). Each ASCII character a path
+#: can hold was measured on ngspice-47, except the newlines, which are assumed.
+_DROPPED_DIRECTORY_RE = re.compile(r"[\t\n\r\x16\x1b &',;<>\\{]")
+
 _MODE_NETLIST = "netlist"
 _MODE_LIBRARY = "netlist_library"
 _MODE_MODEL = "model"
@@ -211,9 +216,7 @@ class _DirectiveRewriter:
                     "`$PDK_ROOT/...`)"
                 )
         self._require_decodable(item, index, decodable)
-        # ngspice searches the directory of each .include spelling, even when
-        # another spelling of the same file already has a staged name.
-        self.search.visit(resolved)
+        self._search_directory_of(resolved, target)
         name = self._read_include(
             item,
             resolved,
@@ -221,6 +224,17 @@ class _DirectiveRewriter:
             where=f"included from '{local_path}' line {index}",
         )
         return f'{match.group("lead")}"{name}"{tail}'
+
+    def _search_directory_of(self, resolved: str, target: str) -> None:
+        """Search the directory of an include, also when the file has a staged name.
+
+        ngspice reads the file again for each include, so a second path to it
+        adds a directory too (issue #10625). One that ngspice would soon drop
+        is not added; ``target`` can name such a directory and leave it again
+        through ``..``."""
+        directories = (os.path.dirname(resolved), os.path.dirname(target))
+        if not any(map(_DROPPED_DIRECTORY_RE.search, directories)):
+            self.search.visit(resolved)
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:
         if self.design_only or "$" not in target or _PDK_ROOT_VAR_RE.search(target):
