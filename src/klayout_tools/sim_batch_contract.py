@@ -421,23 +421,24 @@ FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
 class BatchError(Exception):
-    """Raised when the S3/launch transport itself fails: an `aws` CLI call
-    or the provision script returns non-zero, the collected ``outputs/``
-    holds no readable report, or ``status.json`` reports a state outside the
-    documented set.
+    """Transport, remote status or collection failure.
 
-    :func:`_run_batch` carries the optional machine-readable ``code`` into
-    :class:`klayout_tools.sim.SimError` and its error envelope. The displayed
-    message includes any manual recovery hint. Automatic recovery reports
-    the underlying failure via ``detail``.
+    The sim error envelope carries the code and any capacity refusal fields.
+    The message includes manual recovery hints. Automatic recovery uses ``detail``.
     """
 
     def __init__(
-        self, message: str, *, code: str | None = None, recovery_hint: str | None = None
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        recovery_hint: str | None = None,
+        refusal: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
         self.detail = message
         self.recovery_hint = recovery_hint
+        self.refusal = refusal
         self.code = code
 
 
