@@ -1243,9 +1243,8 @@ def launch_job(
     Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
     capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
     ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). All other failures (including
-    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Under sharded sim
-    dispatch, applies the scoped AWS metadata timeout/attempt defaults.
+    ``history`` (#9729). Other failures raise immediately, including credential
+    failures. Sharded dispatch applies scoped AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
     """
@@ -1276,6 +1275,7 @@ def launch_job(
                         _BATCH_LAUNCH_TIMEOUT_S,
                         "batch-fleet-provision.sh launch",
                         classify=_classify_launch_failure,
+                        launch_profile=config.image_profile,
                         redact=config.bucket,
                     )
             allocated = sim_batch_observer.report_launched(job_id, result.stdout)
