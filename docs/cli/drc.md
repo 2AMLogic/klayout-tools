@@ -1672,9 +1672,12 @@ real open_pdks install never pays for the extra probe.
   subtree (your input file is untouched). A stream with more than one top
   cell and no `--top` exits `1` before KLayout is launched, with
   `error.code` `multiple_top_cells` and a message listing the top cells.
-  Single-top streams are passed to the deck as-is. The requested name is
-  recorded on the report as the top-level `top` field (issue #7000)
-  whenever `--top` is given, and `--check --rerun` replays it.
+  Single-top streams are passed to the deck as-is. The temporary stream is
+  GDS2 whatever the input's format: a database unit GDS2 cannot carry exits
+  `1` before the deck is launched, with a message naming the unit (issue
+  #10527). The requested name is recorded on the report as the top-level
+  `top` field (issue #7000) whenever `--top` is given, and `--check --rerun`
+  replays it.
 - **External rule execution is unknown without instrumentation.** A deck
   gated by `--deck-var` can produce an empty RDB, but neither an empty report
   nor nonempty category declarations proves which checks executed. DRC v2
