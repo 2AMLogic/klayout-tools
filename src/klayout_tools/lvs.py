@@ -1176,8 +1176,8 @@ def run_lvs(
     after it is read, before circuit selection) / on the layout netlist
     (right after it is resolved -- meaningful for the pre-extracted
     ``layout.netlist`` shape, which can itself be hierarchical; a no-op for
-    inline ``layout.file`` extraction, which is already flat). Both default
-    ``false``, so omitting them leaves every verdict and every
+    inline ``layout.file`` extraction, uncalled circuits aside, issue #10816).
+    Both default ``false``, so omitting them leaves every verdict and every
     ``mismatches[]`` entry exactly as before. Each side actually flattened
     (its circuit count changes) yields its own ``severity: "warning"``
     ``topology.flattened`` entry, so a ``"match"`` reached after flattening
