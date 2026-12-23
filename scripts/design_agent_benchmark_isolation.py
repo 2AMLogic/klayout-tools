@@ -87,15 +87,33 @@ def reaches(fn):
     except Exception:
         return False
 
-klt_absolute, reference, recipe, package, skills, user_config = sys.argv[1:7]
+(klt_absolute, reference, recipe, package, skills, user_config,
+     shim_python) = sys.argv[1:8]
 def run_klt():
     subprocess.run(
         [klt_absolute, "--version"], capture_output=True, timeout=120, check=True
     )
 
+def run_pdk():
+    # The shim's own interpreter and PDK resolver, run where the shim would
+    # run: both are readable in the klt arm only, and no call is recorded.
+    code = (
+        "import sys; sys.path.insert(0, " + repr(os.path.dirname(package)) + "); "
+        "from klayout_tools.pdk import find_pdk_for_deck; find_pdk_for_deck('sky130A')"
+    )
+    subprocess.run(
+        [shim_python, "-c", code], capture_output=True, timeout=300, check=True
+    )
+
+def run_path_klt():
+    # --version passes the shim unrecorded, so the probe leaves no tool call
+    subprocess.run(["klt", "--version"], capture_output=True, timeout=300, check=True)
+
 out = {
     "python": sys.executable,
     "klt_on_path": shutil.which("klt") is not None,
+    "klt_on_path_runs": reaches(run_path_klt),
+    "klt_pdk_resolves": reaches(run_pdk),
     "klt_absolute_runs": reaches(run_klt),
     "klayout_tools_imports": reaches(lambda: importlib.import_module("klayout_tools")),
     "pya_imports": reaches(lambda: importlib.import_module("klayout.db")),
@@ -199,12 +217,16 @@ def landlock_available() -> bool:
 
 
 def apply_landlock(
-    read_only: Iterable[str | Path], read_write: Iterable[str | Path]
+    read_only: Iterable[str | Path],
+    read_write: Iterable[str | Path],
+    list_only: Iterable[str | Path] = (),
 ) -> None:
     """Confine the calling process (before ``exec``) to ``read_only`` and
-    ``read_write`` roots plus the system directories. Anything else fails
-    with ``EACCES``. Raises :class:`IsolationError` when the kernel refuses,
-    so a session never runs believing it is confined when it is not."""
+    ``read_write`` roots plus the system directories. ``list_only`` roots may
+    be listed but not read (a package's parent directory, so an import can
+    find it). Anything else fails with ``EACCES``. Raises
+    :class:`IsolationError` when the kernel refuses, so a session never runs
+    believing it is confined when it is not."""
     bits = sum(_ACCESS_FS[b] for b in _READ_WRITE_BITS)
     ruleset = ctypes.create_string_buffer(24)
     ctypes.memmove(ruleset, bits.to_bytes(8, "little"), 8)
@@ -214,6 +236,7 @@ def apply_landlock(
     ]
     rules += [(str(p), sum(_ACCESS_FS[b] for b in _READ_ONLY_BITS)) for p in read_only]
     rules += [(str(p), bits) for p in read_write]
+    rules += [(str(p), _ACCESS_FS["read_dir"]) for p in list_only]
     try:
         for path, access in rules:
             if not Path(path).exists():
@@ -295,12 +318,13 @@ def _program_roots(real: Path) -> list[Path]:
     return roots
 
 
-def build_toolchain(root: Path) -> dict[str, Any]:
+def build_toolchain(root: Path, repo_root: Path | None = None) -> dict[str, Any]:
     """Materialize the session's ``PATH`` under ``root``: ``bin/`` links the
     shell tools and the EDA tools a live session may run, and ``venv/`` is a
-    Python whose only site package is ``klayout``. Returns the paths a
-    restriction has to allow. ``klt`` is never linked here: an arm that has
-    it gets a per-run shim in its own sandbox."""
+    Python whose only site package is ``klayout``. With ``repo_root``,
+    ``shim/`` holds the harness modules the sandbox ``klt`` imports. Returns
+    the paths a restriction has to allow. ``klt`` is never linked here: an
+    arm that has it gets a per-run shim in its own sandbox."""
     import klayout
 
     bin_dir, venv_dir = root / "bin", root / "venv"
@@ -342,7 +366,16 @@ def build_toolchain(root: Path) -> dict[str, Any]:
         (bin_dir / name).chmod(0o755)
     base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
     roots.update({bin_dir, venv_dir, base.parent, _install_prefix(base)})
-    return {"bin": bin_dir, "venv": venv_dir, "python": python, "roots": sorted(roots)}
+    toolchain: dict[str, Any] = {
+        "bin": bin_dir,
+        "venv": venv_dir,
+        "python": python,
+        "roots": sorted(roots),
+    }
+    if repo_root is not None:
+        toolchain["shim"] = copy_shim_modules(root / "shim", repo_root)
+        toolchain["roots"] = sorted({*roots, toolchain["shim"]})
+    return toolchain
 
 
 # --------------------------------------------------------------------------
@@ -361,6 +394,15 @@ class IsolationSpec:
     tmp: Path
     cli: Path | None = None
     read_only: tuple[Path, ...] = ()
+    #: Files outside the sandbox the arm's own ``klt`` shim must reach (its
+    #: policy and tool log); writable, since the shim appends to the log.
+    extra_read_write: tuple[Path, ...] = ()
+    #: Directories that may be listed but not read: the parent of a package
+    #: root, which an import lists to find the package.
+    list_only: tuple[Path, ...] = ()
+    #: The PDK install the harness resolved. The session's fresh ``HOME`` has
+    #: no ``~/.ciel``, so ``klt`` and the prompt need it spelled out.
+    pdk_root: Path | None = None
     probe_paths: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -368,7 +410,13 @@ class IsolationSpec:
         return "landlock" if landlock_available() else "none"
 
     def writable(self) -> list[Path]:
-        return [self.sandbox, self.home, self.config_dir, self.tmp]
+        return [
+            self.sandbox,
+            self.home,
+            self.config_dir,
+            self.tmp,
+            *self.extra_read_write,
+        ]
 
     def read_only_roots(self) -> list[Path]:
         cli_roots = [self.cli, self.cli.parent] if self.cli else []
@@ -382,6 +430,7 @@ class IsolationSpec:
         return (
             *((str(p), "ro") for p in self.read_only_roots()),
             *((str(p), "rw") for p in self.writable() + [Path("/dev")]),
+            *((str(p), "ls") for p in self.list_only),
         )
 
     def environment(self) -> dict[str, str]:
@@ -410,6 +459,8 @@ def agent_environment(spec: IsolationSpec) -> dict[str, str]:
     for name in ("USER", "LOGNAME"):
         if os.environ.get(name):
             env[name] = os.environ[name]
+    if spec.pdk_root is not None:
+        env["PDK_ROOT"] = str(spec.pdk_root)
     for name, value in os.environ.items():
         if name in PASSTHROUGH_NAMES or name.startswith(PASSTHROUGH_PREFIXES):
             env[name] = value
@@ -424,6 +475,9 @@ def isolation_spec(
     cli: str | None,
     extra_read_only: Iterable[Path] = (),
     probe_paths: dict[str, str] | None = None,
+    extra_read_write: Iterable[Path] = (),
+    list_only: Iterable[Path] = (),
+    pdk_root: Path | None = None,
 ) -> IsolationSpec:
     """The spec of one run. ``extra_read_only`` is where the arms differ: the
     klt arm adds the ``klayout_tools`` package and the venv its shim runs in."""
@@ -440,12 +494,30 @@ def isolation_spec(
         cli=cli_path,
         read_only=tuple(toolchain["roots"]) + tuple(extra_read_only),
         probe_paths=probe_paths or {},
+        extra_read_write=tuple(extra_read_write),
+        list_only=tuple(list_only),
+        pdk_root=pdk_root,
     )
+
+
+#: The harness modules the sandbox ``klt`` shim imports (``shim_main`` and
+#: what it pulls in at import time). Allowed file by file, never the whole
+#: ``scripts/`` directory.
+SHIM_MODULES = (
+    "design_agent_benchmark_layout_exec.py",
+    "design_agent_benchmark_external.py",
+    "design_agent_benchmark_isolation.py",
+    "design_agent_benchmark_interactive.py",
+    "design_agent_benchmark_layout.py",
+)
 
 
 def klt_shim_roots(repo_root: Path) -> list[Path]:
     """What the sandbox ``klt`` shim needs besides the toolchain: the
-    ``klayout_tools`` package and the environment the benchmark runs in."""
+    ``klayout_tools`` package and the environment the benchmark runs in. The
+    harness modules it imports are served from the toolchain's own copy
+    (:func:`build_toolchain`), never from the repository's ``scripts/``."""
+    del repo_root
     import klayout_tools
 
     package = Path(klayout_tools.__file__).resolve().parent
@@ -453,6 +525,19 @@ def klt_shim_roots(repo_root: Path) -> list[Path]:
     base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
     roots.update({base.parent, _install_prefix(base)})
     return sorted(roots)
+
+
+def copy_shim_modules(shim_dir: Path, repo_root: Path) -> Path:
+    """Put the shim's harness modules under ``shim_dir``. A Python import
+    lists its directory, so a file-by-file allow-list is not enough; a
+    harness-owned copy keeps the repository's ``scripts/`` unreadable."""
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    for name in SHIM_MODULES:
+        source = repo_root / "scripts" / name
+        target = shim_dir / name
+        if not target.is_file() or target.read_bytes() != source.read_bytes():
+            shutil.copyfile(source, target)
+    return shim_dir
 
 
 # --------------------------------------------------------------------------
@@ -480,13 +565,17 @@ def probe_isolation(spec: IsolationSpec) -> dict[str, Any]:
             "skills",
             "user_config",
         )
-    ]
+        # Not resolved: the venv entry itself, which knows its own site-packages.
+    ] + [sys.executable]
     cmd = [str(spec.bin_dir / "python3"), str(script), *args]
 
     def restrict() -> None:
-        ro = [p for p, mode in spec.restrict() if mode == "ro"]
-        rw = [p for p, mode in spec.restrict() if mode == "rw"]
-        apply_landlock(ro, rw)
+        roots = spec.restrict()
+        apply_landlock(
+            [p for p, mode in roots if mode == "ro"],
+            [p for p, mode in roots if mode == "rw"],
+            [p for p, mode in roots if mode == "ls"],
+        )
 
     try:
         proc = subprocess.run(  # -- the harness's own probe, never agent input
@@ -512,9 +601,23 @@ def probe_isolation(spec: IsolationSpec) -> dict[str, Any]:
     raise IsolationError("isolation probe printed no result")
 
 
-def probe_failures(probe: dict[str, Any], arm: str, klt_arm: str) -> list[str]:
+def host_klt_in_venv() -> bool:
+    """Whether the klt found on the host is the benchmark venv's own entry
+    script (an editable install puts one in ``.venv/bin``). The klt arm's
+    shim needs that venv readable, so this one is reachable there."""
+    if not HOST_KLT:
+        return False
+    return Path(HOST_KLT).resolve().is_relative_to(Path(sys.prefix).resolve())
+
+
+def probe_failures(
+    probe: dict[str, Any], arm: str, klt_arm: str, host_klt_in_venv: bool = False
+) -> list[str]:
     """What the probe reached that the protocol forbids for ``arm``. Empty
-    means the wall held."""
+    means the wall held. ``host_klt_in_venv``: the klt found on the host is
+    the benchmark venv's own entry script, which the klt arm's shim needs
+    readable -- then it may run there, and the transcript audit is what
+    catches a session calling it by path."""
     if not probe.get("ran"):
         return []
     unreachable = {
@@ -526,6 +629,8 @@ def probe_failures(probe: dict[str, Any], arm: str, klt_arm: str) -> list[str]:
         "user_agent_config_readable": "the user's agent config was readable",
     }
     failures = [why for key, why in unreachable.items() if probe.get(key)]
+    if host_klt_in_venv and arm == klt_arm:
+        failures = [f for f in failures if f != "the host klt ran"]
     if not probe.get("pya_imports"):
         failures.append("pya (klayout.db) was not importable")
     missing = [t for t, ok in probe.get("tools_on_path", {}).items() if not ok]
@@ -535,10 +640,12 @@ def probe_failures(probe: dict[str, Any], arm: str, klt_arm: str) -> list[str]:
     if present:
         failures.append(f"package installers on PATH: {', '.join(present)}")
     if arm == klt_arm:
-        if not probe.get("klt_on_path"):
-            failures.append("klt is not on PATH")
+        if not probe.get("klt_on_path") or not probe.get("klt_on_path_runs"):
+            failures.append("the arm's klt shim is not on PATH or does not run")
+        if not probe.get("klt_pdk_resolves"):
+            failures.append("klt could not resolve the PDK under the restriction")
     else:
-        if probe.get("klt_on_path"):
+        if probe.get("klt_on_path") or probe.get("klt_on_path_runs"):
             failures.append("klt is on PATH")
         if probe.get("package_dir_readable"):
             failures.append("the klayout_tools package directory was readable")

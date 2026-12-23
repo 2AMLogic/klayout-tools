@@ -57,7 +57,7 @@
     },
     "agent_environment": "The child gets an allow-listed environment only: a PATH of harness-chosen programs, a fresh HOME and config directory for the run, and the credential variables. It inherits nothing else.",
     "agent_cli_flags": ["--strict-mcp-config", "--no-session-persistence"],
-    "residual_channel": "In the klt arm the klayout_tools package is readable because the shim needs it, so an agent could import it directly instead of calling klt. The harness audits the transcript and the sandbox's text files for such an import and records the run as invalid_tool_surface.",
+    "residual_channel": "In the klt arm the klayout_tools package and the Python environment its shim runs in are readable, so a session there could import the toolkit, or call that environment's own klt entry by path instead of the shim, and the shim's tool log is writable inside the session as it was in 1.0.0. The harness audits the transcript and the sandbox's text files for such an import or call by path and records the run as invalid_tool_surface; the log itself is not protected by the kernel.",
     "network": "Not restricted: the agent CLI needs its API endpoint. The toolchain's PATH has no package manager, curl, wget or git, so a session cannot install klt; this is not enforced by the kernel and is covered by the transcript audit.",
     "probe": "Before the agent runs, the harness runs a probe inside the same restriction and environment and records it under diagnostics.isolation. A probe that reaches a path its arm must not read marks the run invalid_tool_surface before any paid call is made."
   },

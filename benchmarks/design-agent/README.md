@@ -892,10 +892,13 @@ allow-list of variables:
   layouts, recipes, negative controls), the user's `~/.claude`, and the host
   `klt` even by absolute path. Unreadable in the bare arm only:
   `klayout_tools` and the venv that can import it.
-- **Residual channel (klt arm).** The `klt` shim needs `klayout_tools`
-  readable, so a session there could import it instead of calling `klt`. The
-  executor audits the transcript and the sandbox's text files for such an
-  import and records the run as `invalid_tool_surface`.
+- **Residual channel (klt arm).** The `klt` shim needs `klayout_tools` and
+  the benchmark's Python environment readable, so a session there could
+  import the toolkit, or call that environment's own `klt` entry by path
+  instead of the shim; the shim's tool log is writable inside the session,
+  as it was in 1.0.0. The executor audits the transcript and the sandbox's
+  text files for such an import or call by path and records the run as
+  `invalid_tool_surface`.
 - Network is not restricted (the agent CLI needs its API). Not being able to
   *install* `klt` is a property of `PATH`, not of the kernel.
 

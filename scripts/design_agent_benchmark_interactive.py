@@ -143,7 +143,7 @@ class AgentSessionRequest:
     env: dict[str, str] | None = None
     #: Extra CLI flags after the harness's own (``--strict-mcp-config``...).
     cli_args: tuple[str, ...] = ()
-    #: ``(path, "ro"|"rw")`` Landlock roots. Empty leaves the session
+    #: ``(path, "ro"|"rw"|"ls")`` Landlock roots. Empty leaves the session
     #: unrestricted; otherwise everything outside the roots is unreachable.
     restrict: tuple[tuple[str, str], ...] = ()
 
@@ -180,7 +180,11 @@ InteractiveAgentInvoker = Callable[[AgentSessionRequest], AgentSessionResult]
 
 
 def _write_sandbox_klt_shim(
-    workdir: Path, repo_root: Path, *, policy_path: Path | None = None
+    workdir: Path,
+    repo_root: Path,
+    *,
+    policy_path: Path | None = None,
+    module_dir: Path | None = None,
 ) -> Path:
     """Put a ``klt`` on the session's ``PATH`` that is guaranteed to be *this
     checkout's*.
@@ -205,8 +209,9 @@ def _write_sandbox_klt_shim(
     if policy_path is None:
         body = "from klayout_tools.cli import main\nraise SystemExit(main())\n"
     else:
+        modules = module_dir or Path(__file__).resolve().parent
         body = (
-            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            f"sys.path.insert(0, {str(modules)!r})\n"
             "from design_agent_benchmark_layout_exec import shim_main\n"
             "raise SystemExit(shim_main(sys.argv[1:], "
             f"{str(policy_path.resolve())!r}))\n"
@@ -490,6 +495,20 @@ def transcript_tool_uses(path: Path) -> list[dict[str, Any]]:
     return [uses[tool_id] for tool_id in order]
 
 
+def transcript_model(path: Path) -> str | None:
+    """The model the CLI's ``init`` event reported, read back from a
+    transcript -- for a session that failed before it could return one."""
+    for raw in path.read_text().splitlines() if path.is_file() else []:
+        event = _iter_stream_events(raw)
+        if (
+            event
+            and event.get("type") == "system"
+            and isinstance(event.get("model"), str)
+        ):
+            return event["model"]
+    return None
+
+
 def _program_of(command: str) -> str:
     """The program names a shell command runs, in order (``cd x && klt y`` ->
     ``["cd", "klt"]``), skipping variable assignments."""
@@ -560,6 +579,7 @@ def _default_invoke_interactive_agent(
         apply_landlock(
             [p for p, mode in request.restrict if mode == "ro"],
             [p for p, mode in request.restrict if mode == "rw"],
+            [p for p, mode in request.restrict if mode == "ls"],
         )
 
     transcript_path = request.workdir / TRANSCRIPT_FILENAME

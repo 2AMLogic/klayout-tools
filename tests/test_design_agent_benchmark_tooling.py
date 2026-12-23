@@ -218,10 +218,13 @@ def test_isolation_probe_is_recorded_before_the_agent_ran(
         assert probe["mechanism"] == ("landlock" if probe["ran"] else "none")
         if not probe["ran"]:
             continue
-        assert not any(probe[key] for key in FORBIDDEN), probe
+        # In the klt arm the venv's own klt entry is readable (the shim needs
+        # the venv), so only the bare arm must find the host klt unreachable.
+        forbidden = FORBIDDEN if run["arm"] == "bare" else FORBIDDEN[1:]
+        assert not any(probe[key] for key in forbidden), probe
         assert probe["pya_imports"] and all(probe["tools_on_path"].values())
         assert not any(probe["installers_on_path"].values())
-        assert probe["klt_on_path"] is (run["arm"] == layout.KLT_ARM)
+        assert probe["klt_on_path_runs"] is (run["arm"] == layout.KLT_ARM)
     assert runs["bare"]["diagnostics"]["isolation"]["package_dir_readable"] is False
 
 
@@ -353,6 +356,7 @@ def test_live_session_gets_the_model_a_scrubbed_environment_and_the_restriction(
         assert env["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path)) and env[
             "HOME"
         ].startswith(str(tmp_path))
+        assert env["PDK_ROOT"]
     assert klt_request.env["PATH"].startswith(str(klt_request.workdir / "bin"))
     assert bare_request.env["PATH"].startswith(str(tmp_path / "out" / "toolchain"))
     assert (
@@ -378,7 +382,8 @@ def test_live_session_is_confined_by_landlock(
     for run in runs.values():
         assert run["status"] == "valid", run["notes"]
         probe = run["diagnostics"]["isolation"]
-        assert probe["ran"] and not any(probe[key] for key in FORBIDDEN)
+        forbidden = FORBIDDEN if run["arm"] == "bare" else FORBIDDEN[1:]
+        assert probe["ran"] and not any(probe[key] for key in forbidden)
 
 
 @needs_landlock
@@ -460,10 +465,19 @@ def test_klt_arm_importing_the_toolkit_directly_invalidates_the_run(
         shutil.copyfile(bare_layout, request.workdir / ex.DELIVERABLE)
         return AgentSessionResult(text="done")
 
-    runs = _live(tmp_path, protocol, tasks, bare_layout, bypassing, arms=["klt"])
+    runs = _live(tmp_path / "a", protocol, tasks, bare_layout, bypassing, arms=["klt"])
     (klt,) = runs.values()
     assert klt["status"] == "invalid_tool_surface"
     assert "toolkit bypass" in klt["notes"] and klt["score"] is None
+
+    def by_path(request: Any) -> AgentSessionResult:
+        shutil.copyfile(bare_layout, request.workdir / ex.DELIVERABLE)
+        _write_transcript(request.workdir, "/x/.venv/bin/klt gen a", "ok", False)
+        return AgentSessionResult(text="done")
+
+    runs = _live(tmp_path / "b", protocol, tasks, bare_layout, by_path, arms=["klt"])
+    (klt,) = runs.values()
+    assert klt["status"] == "invalid_tool_surface" and "by path" in klt["notes"]
 
 
 @needs_tools
@@ -607,16 +621,25 @@ def test_probe_failures_name_what_was_reached() -> None:
         "pya_imports": True,
         "tools_on_path": {"bash": True},
         "klt_on_path": True,
+        "klt_on_path_runs": True,
+        "klt_pdk_resolves": True,
     }
     assert iso.probe_failures(good, "klt", "klt") == []
     assert iso.probe_failures(good, "bare", "klt") == ["klt is on PATH"]
+    assert iso.probe_failures({**good, "klt_on_path_runs": False}, "klt", "klt") == [
+        "the arm's klt shim is not on PATH or does not run"
+    ]
     assert iso.probe_failures(
         {**good, "reference_layout_readable": True}, "klt", "klt"
     ) == ["a reference layout was readable"]
-    assert iso.probe_failures({**good, "klt_on_path": False}, "klt", "klt") == [
-        "klt is not on PATH"
-    ]
     assert iso.probe_failures({"ran": False}, "bare", "klt") == []
+    host = {**good, "klt_absolute_runs": True}
+    assert "the host klt ran" in iso.probe_failures(host, "klt", "klt")
+    assert iso.probe_failures(host, "klt", "klt", host_klt_in_venv=True) == []
+    assert "the host klt ran" in iso.probe_failures(host, "bare", "klt", True)
+    assert iso.probe_failures({**good, "klt_pdk_resolves": False}, "klt", "klt") == [
+        "klt could not resolve the PDK under the restriction"
+    ]
     bad = {
         "ran": True,
         "installers_on_path": {"uv": True},

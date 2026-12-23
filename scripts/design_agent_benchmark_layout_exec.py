@@ -61,6 +61,7 @@ from design_agent_benchmark_interactive import (
     InteractiveAgentInvoker,
     _default_invoke_interactive_agent,
     _write_sandbox_klt_shim,
+    transcript_model,
     transcript_tool_uses,
 )
 
@@ -843,6 +844,7 @@ def _seed_sandbox(
     seed: Path | None,
     *,
     klt: bool = True,
+    module_dir: Path | None = None,
 ) -> tuple[str, ...]:
     """Seed the agent's sandbox with the task's *agent inputs only* (the frozen
     netlist), the policed ``bin/klt`` and, for ``gen+refine``, its own seed. The
@@ -850,7 +852,9 @@ def _seed_sandbox(
     never copied in. The bare arm (2.0.0) gets no shim at all: ``klt=False``."""
     workdir.mkdir(parents=True, exist_ok=True)
     if klt:
-        _write_sandbox_klt_shim(workdir, repo_root, policy_path=policy_path)
+        _write_sandbox_klt_shim(
+            workdir, repo_root, policy_path=policy_path, module_dir=module_dir
+        )
     names = []
     for rel in task["agent_inputs"]:
         shutil.copyfile(repo_root / rel, workdir / Path(rel).name)
@@ -940,13 +944,17 @@ def _toolkit_bypass_problem(workdir: Path, transcript: Path | None) -> str | Non
     """The klt arm's one residual channel: ``klayout_tools`` is readable there
     because the shim needs it, so a session could import it instead of calling
     ``klt``. Any import in a command or in a text file it wrote voids the run."""
-    needles = ("import klayout_tools", "from klayout_tools")
+    needles = ("import klayout_tools", "from klayout_tools", "-m klayout_tools")
     commands = [
         use["command"]
         for use in transcript_tool_uses(transcript or workdir / TRANSCRIPT_FILENAME)
     ]
     if any(needle in command for command in commands for needle in needles):
         return "toolkit bypass: klayout_tools imported in a shell command"
+    # Any klt other than the shim on PATH (the venv's own entry script is
+    # readable in the klt arm) runs unrecorded.
+    if any(re.search(r"[\w./-]+/bin/klt\b", command) for command in commands):
+        return "toolkit bypass: klt called by path instead of through the shim"
     for path in sorted(workdir.rglob("*")):
         if not path.is_file() or path.stat().st_size > _MAX_TEXT_BYTES:
             continue
@@ -961,6 +969,20 @@ def _toolkit_bypass_problem(workdir: Path, transcript: Path | None) -> str | Non
     return None
 
 
+def _with_model(
+    record: dict[str, Any], v2: bool, submission: LayoutSubmission
+) -> dict[str, Any]:
+    """Record what the session's CLI reported as its model, beside the model
+    that was asked for. A session that failed before returning still has its
+    transcript's ``init`` event."""
+    if v2:
+        model = submission.model
+        if model is None and submission.transcript is not None:
+            model = transcript_model(submission.transcript)
+        record["agent"]["observed_model"] = model
+    return record
+
+
 def _finish_run(
     plan: _Plan,
     session: LayoutSession,
@@ -972,6 +994,21 @@ def _finish_run(
 ) -> dict[str, Any]:
     """Everything after the agent returned: isolation and policy audits, then
     the one scorer."""
+    record = _finish_run_inner(
+        plan, session, submission, run_dir, repo_root, seed_run, protocol
+    )
+    return _with_model(record, layout.protocol_major(protocol) == 2, submission)
+
+
+def _finish_run_inner(
+    plan: _Plan,
+    session: LayoutSession,
+    submission: LayoutSubmission,
+    run_dir: Path,
+    repo_root: Path,
+    seed_run: dict[str, Any] | None,
+    protocol: dict[str, Any],
+) -> dict[str, Any]:
     v2 = layout.protocol_major(protocol) == 2
     log_path = Path(session.policy["log_path"])
     log = _read_log(log_path)
@@ -1077,25 +1114,26 @@ def _finish_run(
             shutil.copyfile(
                 run_dir.parent / seed_run["run_id"] / ARTIFACT_FILENAME, private
             )
-    record = _finish(
-        plan,
-        status=status,
-        artifact=artifact,
-        validity=validity,
-        score=score,
-        diagnostics={**diagnostics, "gate": scored["verdict"]},
-        **kwargs,
+    return _with_model(
+        _finish(
+            plan,
+            status=status,
+            artifact=artifact,
+            validity=validity,
+            score=score,
+            diagnostics={**diagnostics, "gate": scored["verdict"]},
+            **kwargs,
+        ),
+        v2,
+        submission,
     )
-    if v2:
-        record["agent"]["observed_model"] = submission.model
-    return record
 
 
-def _toolchain(out_dir: Path) -> dict[str, Any]:
+def _toolchain(out_dir: Path, repo_root: Path) -> dict[str, Any]:
     """The sessions' toolchain, built once per ledger directory."""
     key = str(out_dir.resolve())
     if key not in _toolchains:
-        _toolchains[key] = iso.build_toolchain(out_dir / "toolchain")
+        _toolchains[key] = iso.build_toolchain(out_dir / "toolchain", repo_root)
     return _toolchains[key]
 
 
@@ -1109,6 +1147,7 @@ def _isolate(
     task: dict[str, Any],
     *,
     live: bool,
+    pdk: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Protocol 2.0.0's wall for one run: the toolchain, the Landlock roots
     (the klt arm adds the ``klayout_tools`` package its shim needs) and the
@@ -1116,15 +1155,21 @@ def _isolate(
     Landlock; a stub one just records that nothing was confined."""
     from design_agent_benchmark import AGENT_CLI_ENV
 
+    klt_arm = arm == layout.KLT_ARM
     try:
         spec = iso.isolation_spec(
             run_dir,
             sandbox,
-            _toolchain(out_dir),
+            _toolchain(out_dir, repo_root),
             cli=os.environ.get(AGENT_CLI_ENV, "claude"),
-            extra_read_only=iso.klt_shim_roots(repo_root)
-            if arm == layout.KLT_ARM
-            else (),
+            extra_read_only=[
+                *(iso.klt_shim_roots(repo_root) if klt_arm else []),
+                *([run_dir / POLICY_FILENAME] if klt_arm else []),
+                *([Path(pdk["root"])] if pdk and pdk.get("root") else []),
+            ],
+            extra_read_write=(run_dir / TOOL_LOG_FILENAME,) if klt_arm else (),
+            list_only=[_klt_package_dir().parent] if klt_arm else [],
+            pdk_root=Path(pdk["root"]) if pdk and pdk.get("root") else None,
             probe_paths={
                 "klt_absolute": iso.HOST_KLT,
                 "reference": str(repo_root / task["reference_layout"]["path"]),
@@ -1144,7 +1189,9 @@ def _isolate(
     return {
         "spec": spec,
         "probe": probe,
-        "failures": iso.probe_failures(probe, arm, layout.KLT_ARM),
+        "failures": iso.probe_failures(
+            probe, arm, layout.KLT_ARM, iso.host_klt_in_venv()
+        ),
     }
 
 
@@ -1247,8 +1294,19 @@ def execute_run(
         else None
     )
     v2 = layout.protocol_major(protocol) == 2
+    module_dir = _toolchain(out_dir, repo_root).get("shim") if v2 else None
+    if v2 and arm == layout.KLT_ARM:
+        # The shim appends to the tool log under Landlock: the file must
+        # exist, since a rule can only be put on a file that is there.
+        log_path.touch()
     inputs = _seed_sandbox(
-        task, repo_root, sandbox, policy_path, seed_src, klt=arm != layout.BARE_ARM
+        task,
+        repo_root,
+        sandbox,
+        policy_path,
+        seed_src,
+        klt=arm != layout.BARE_ARM,
+        module_dir=module_dir,
     )
     isolation = None
     pdk = None
@@ -1265,6 +1323,7 @@ def execute_run(
             repo_root,
             task,
             live=agent.provider in LIVE_PROVIDERS,
+            pdk=pdk,
         )
     session = LayoutSession(
         task=task,
@@ -1292,7 +1351,11 @@ def execute_run(
             record = _finish_run(
                 plan,
                 session,
-                LayoutSubmission(gds=None, notes=str(exc)),
+                LayoutSubmission(
+                    gds=None,
+                    notes=str(exc),
+                    transcript=session.workdir / TRANSCRIPT_FILENAME,
+                ),
                 run_dir,
                 repo_root,
                 seed_run,
