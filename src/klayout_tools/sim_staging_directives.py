@@ -16,6 +16,7 @@ import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from ._spice_text import spice_directive_text
@@ -91,6 +92,13 @@ class _Pending:
     mode: str
     field: str
     depth: int = 0
+
+    @cached_property
+    def search_origin(self) -> str:
+        """ngspice expands a .lib from its real directory and an .include as named."""
+        if self.mode == _MODE_LIBRARY:
+            return os.path.realpath(self.local_path)
+        return self.local_path
 
 
 class _DirectiveRewriter:
@@ -190,12 +198,12 @@ class _DirectiveRewriter:
             )
         else:
             target = self._include_spelling(target, item, index)
-            env_form = self._client_pdk_root_form(target, origin=local_path)
+            env_form = self._client_pdk_root_form(target, origin=item.search_origin)
             if env_form is not None:
                 self._require_decodable(item, index, decodable)
                 self.host_directives.append(("include", env_form, "env_var"))
                 return f'{match.group("lead")}"{env_form}"{tail}'
-            resolved = self._resolve(target, origin=local_path)
+            resolved = self._resolve(target, origin=item.search_origin)
             if resolved is None:
                 reason = "env_var" if "$" in target else "pdk_root"
                 self.host_directives.append(("include", target, reason))
@@ -253,7 +261,7 @@ class _DirectiveRewriter:
         self, target: str, item: _Pending, index: int
     ) -> tuple[str | None, str | None]:
         """Return the local library path, or the spelling owned by the worker."""
-        env_form = self._client_pdk_root_form(target, origin=item.local_path)
+        env_form = self._client_pdk_root_form(target, origin=item.search_origin)
         if env_form is not None:
             self.host_directives.append(("lib", env_form, "env_var"))
             return None, env_form
@@ -271,7 +279,7 @@ class _DirectiveRewriter:
             "$" in target or not os.path.isabs(os.path.expanduser(target))
         ):
             return None, None
-        resolved = self._resolve(target, origin=item.local_path)
+        resolved = self._resolve(target, origin=item.search_origin)
         if resolved is None:
             reason = "env_var" if "$" in target else "pdk_root"
             if self.local_libraries:
@@ -322,7 +330,7 @@ class _DirectiveRewriter:
             card = list(tokens)
         if not card or not os.path.isabs(os.path.expanduser(card[0])):
             return
-        if self._resolve(card[0], origin=item.local_path) is None:
+        if self._resolve(card[0], origin=item.search_origin) is None:
             return
         raise IncludeStagingError(
             f"netlist '{item.local_path}' line {index}: `.lib` names the file "

@@ -122,6 +122,55 @@ def test_stager_searches_the_directory_of_a_repeated_include(
 
 
 @pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("params_dir", ["c", "shared", "shared/sub"])
+def test_repeated_include_in_symlinked_library(tmp_path, backend, params_dir):
+    body = _write(
+        tmp_path, "body.cir", ".include a/common.cir\n.lib lib/alias.lib tt\n"
+    )
+    common = _write(tmp_path, "a/common.cir", "* common\n")
+    bias = ".include c/bias.cir\n" if params_dir == "c" else ""
+    library = _write(
+        tmp_path,
+        "shared/models.lib",
+        f".lib tt\n.include sub/common.cir\n{bias}.include params.cir\n.endl tt\n",
+    )
+    _write(tmp_path, "c/bias.cir", "* bias\n")
+    _write(tmp_path, "lib/sub/params.cir", ".param RVAL=2k\n")
+    params = _write(tmp_path, f"{params_dir}/params.cir", ".param RVAL=1k\n")
+    for sub in ("lib/sub", "shared/sub"):
+        directory = tmp_path / sub
+        directory.mkdir(exist_ok=True)
+        (directory / "common.cir").symlink_to(common)
+    alias = tmp_path / "lib/alias.lib"
+    alias.symlink_to(library)
+
+    job = st.stage_sim_job(
+        {},
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+
+    files = _by_name(job)
+    assert files["params.cir"].source_path == str(params)
+    assert files["alias.lib"].source_path == str(alias)
+    assert '.include "common.cir"' in files["alias.lib"].content
+
+
+def test_link_directory_is_not_a_fallback_for_a_library_include(tmp_path):
+    body = _write(tmp_path, "body.cir", ".lib lib/alias.lib tt\n")
+    library = _write(
+        tmp_path, "shared/models.lib", ".lib tt\n.include only.inc\n.endl tt\n"
+    )
+    _write(tmp_path, "lib/only.inc", "* beside the symlink only\n")
+    (tmp_path / "lib/alias.lib").symlink_to(library)
+
+    with pytest.raises(st.IncludeStagingError, match=r"lib/alias\.lib' line 2"):
+        _stage(body)
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
 @pytest.mark.parametrize(
     ("root", "target"),
     [

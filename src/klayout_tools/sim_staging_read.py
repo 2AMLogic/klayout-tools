@@ -113,7 +113,7 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.local_path)
+    stager.search.visit(item.search_origin)
     text, decodable, raw_bytes = _read_source(item.local_path)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
