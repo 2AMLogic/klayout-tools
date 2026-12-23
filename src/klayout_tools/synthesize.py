@@ -140,12 +140,14 @@ over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
 ``structural`` (issue #1588) is an **always-present** additive verdict built
 from the same Yosys ``synth``/``stat`` run this module already performs --
 no extra Yosys invocation. ``latches``/``unexpected_latches`` come from
-counting ``stat -json``'s own ``num_cells_by_type`` entries whose cell-type
-name contains ``"dlatch"`` (case-insensitive): ``dfflibmap`` maps only
-flip-flops (verified against ``yosys -p 'help dfflibmap'``), never latches,
-so an inferred latch survives, unmapped, all the way to this module's own
-final ``stat``/``write_verilog`` step, as a bare gate-level primitive
-(``$_DLATCH_P_`` and siblings). ``comb_loops``/``multi_driven`` come from
+counting the ``stat -json`` taken just before ``dfflibmap`` (after the
+request's own ``latch_map`` techmap), where every inferred latch is still
+a bare gate-level primitive (``$_DLATCH_P_`` and siblings) whose cell-type
+name starts with ``$`` and contains ``"dlatch"``. The final ``stat`` cannot
+be used for this (issue #10775): from Yosys 0.69 ``dfflibmap`` maps latches
+to library cells itself, so an unmapped latch may end as
+``sky130_fd_sc_hd__lpflow_inputisolatch_1`` with no ``dlatch`` in its name.
+``comb_loops``/``multi_driven`` come from
 parsing the captured Yosys run log for the ``Warning: found logic loop`` /
 ``Warning: multiple conflicting drivers`` lines ``synth -top <top>``'s own
 internal ``check`` sub-stages already emit -- verified live that these must
@@ -153,7 +155,8 @@ be read from ``synth``'s *own* internal check (which runs before ABC's
 loop-breaking heuristic silently severs a real combinational loop): an
 *additional* ``check`` step run by this module *after* ``synth`` completes
 finds zero problems on a design ``synth``'s own internal check already
-flagged. See :func:`_compute_structural`. This reverses this module's own
+flagged. See ``synthesize_structural._compute_structural``. This reverses
+this module's own
 prior "no exit code 3" design decision (`docs/design/
 digital-flow-contracts-spike.md` section 4) -- see ``docs/cli/
 synthesize.md``'s "Exit codes" section for the current contract.
@@ -359,6 +362,7 @@ from .synthesize_script import (
 from .synthesize_script import (
     run_script_path as run_script_path,
 )
+from .synthesize_structural import _compute_structural
 from .synthesize_x_scan import netlist_warnings
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -669,26 +673,6 @@ def _strip_signed_qualifiers(netlist_text: str) -> str:
     """
     return _SIGNED_DECL_RE.sub(r"\1\2", netlist_text)
 
-
-#: Matches every gate-level latch primitive/cell-type name Yosys or a
-#: liberty leaves behind (``$_DLATCH_P_``, ``$_DLATCHSR_PPP_``, ``$dlatch``,
-#: a liberty cell like ``sky130_fd_sc_hd__dlrtp_1``'s underlying
-#: ``dlatch``-family class name if ever surfaced) -- case-insensitive since
-#: Yosys's own internal primitives are all-caps and liberty cell names are
-#: typically lowercase. Used by :func:`_compute_structural` to total
-#: ``structural.latches`` from ``stat -json``'s ``num_cells_by_type``,
-#: issue #1588.
-_LATCH_CELL_TYPE_RE = re.compile(r"dlatch", re.IGNORECASE)
-
-#: The exact header lines Yosys's own ``check`` pass prints for the two
-#: structural problems ``structural.comb_loops``/``multi_driven`` report --
-#: verified live (Yosys 0.68, issue #1588): ``check`` (run unconditionally,
-#: twice, inside every ``synth -top <top>`` invocation's own ``coarse``/
-#: ``check`` sub-stages -- ``yosys -p 'help synth'``) prints one such line
-#: per distinct problem, each followed by non-``Warning:``-prefixed detail
-#: lines this module does not need to parse.
-_COMB_LOOP_WARNING_RE = re.compile(r"^Warning: found logic loop in module\b")
-_MULTI_DRIVEN_WARNING_RE = re.compile(r"^Warning: multiple conflicting drivers for\b")
 
 #: ``(category, pattern)`` taxonomy :func:`_summarize_warnings` groups every
 #: ``Warning: `` line in the captured Yosys run log into -- a small,
@@ -1101,6 +1085,7 @@ def run_synthesize(
     script_path = os.path.join(output_dir, f"synth_{hdl_toplevel}.ys")
     netlist_path = os.path.join(output_dir, f"{hdl_toplevel}_synth.v")
     stats_path = os.path.join(output_dir, f"{hdl_toplevel}_stats.json")
+    pre_map_stats_path = os.path.join(output_dir, f"{hdl_toplevel}_pre_map_stats.json")
 
     # Issue #4662: a request-supplied `constraints.abc_constr` wins over the
     # built-in per-library entry and is the only way a library without one
@@ -1195,6 +1180,7 @@ def run_synthesize(
         adder_sources=adder_sources,
         adder_techmap_path=adder_techmap_path,
         latch_techmap_path=latch_techmap_path,
+        pre_map_stats_path=pre_map_stats_path,
         macro_inputs=tuple(macro_inputs),
         repo_root=repo_root,
         pdk_root=pdk_info["root"],
@@ -1241,7 +1227,9 @@ def run_synthesize(
         stats_path=stats_capture.stats_path if stats_capture is not None else None,
     )
     engine_version = yosys_version()
-    structural = _compute_structural(module_stats, yosys_log, expected_latches)
+    structural = _compute_structural(
+        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches
+    )
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
     )
@@ -2521,6 +2509,7 @@ def _write_script(
     adder_sources: tuple[str, ...] = (),
     adder_techmap_path: str | None = None,
     latch_techmap_path: str | None = None,
+    pre_map_stats_path: str | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
     repo_root: str | None = None,
     pdk_root: str | None = None,
@@ -2628,9 +2617,21 @@ def _write_script(
     ``latch_techmap_path`` (issue #4458, the request's ``latch_map`` field)
     inserts ``techmap -map <path>`` **after** ``synth`` and **before**
     ``dfflibmap``: ``synth`` is what infers the ``$_DLATCH_P_``/
-    ``$_DLATCH_N_`` primitives the rule file matches, and ``dfflibmap``/``abc``
-    would otherwise leave them unmapped. ``None`` emits nothing, so every
-    pre-#4458 script is byte-identical.
+    ``$_DLATCH_N_`` primitives the rule file matches, so the latch reaches
+    the library cell the request named rather than whichever cell
+    ``dfflibmap`` would pick (Yosys 0.69+ maps latches itself, issue
+    #10775). ``None`` emits nothing, so every pre-#4458 script is
+    byte-identical.
+
+    ``pre_map_stats_path`` (issue #10775) inserts ``tee -q -o <path>
+    stat -json -top <top>`` immediately **before** ``dfflibmap`` -- after
+    ``synth`` and the ``latch_map`` techmap, so every inferred latch is
+    still a ``$_DLATCH_*_`` primitive unless the request already mapped it,
+    and before ``dfflibmap`` can turn one into a library latch cell with no
+    ``dlatch`` in its name. That is the file ``structural.latches`` is read
+    from (``synthesize_structural._compute_structural``), which keeps the
+    verdict the same on every supported Yosys. ``None`` emits nothing: the
+    trial scripts that report no structural verdict are byte-identical.
 
     Commit-safety vs. cwd-independence (issue #1844): every path embedded in
     the script used to be absolute unconditionally, so the script ran
@@ -2728,6 +2729,7 @@ def _write_script(
         adder_sources=adder_sources,
         adder_techmap_path=adder_techmap_path,
         latch_techmap_path=latch_techmap_path,
+        pre_map_stats_path=pre_map_stats_path,
         macro_inputs=macro_inputs,
         sources=sources,
         hdl_toplevel=hdl_toplevel,
@@ -2771,8 +2773,9 @@ def _run_yosys(
     declared output files appeared. Returns the captured ``stdout`` log text --
     Yosys's own ``Warning: `` lines land on stdout, never stderr (verified live;
     matches :func:`synthesis_error_message`'s stream-preference note for
-    ``ERROR:`` lines) -- so :func:`_compute_structural`/:func:`_summarize_warnings`
-    (issue #1588) can parse it without a second Yosys invocation.
+    ``ERROR:`` lines) -- so ``synthesize_structural._compute_structural`` and
+    :func:`_summarize_warnings` (issue #1588) can parse it without a second
+    Yosys invocation.
 
     A timed-out run raises :class:`SynthesizeError` exactly like any other Yosys
     failure (never a bare ``subprocess.TimeoutExpired``) -- this is what lets
@@ -2954,7 +2957,8 @@ def _read_stats(
     """Parse ``stat -liberty ... -json``'s captured output (Yosys survey
     section 2) and return the top module's stats block, with ``num_cells``/
     ``num_cells_by_type`` replaced by a recursive rollup over the design's
-    full hierarchy (#821).
+    full hierarchy (#821). Also reads the pre-``dfflibmap`` ``stat -json``
+    (issue #10775): same ``modules`` shape, no ``area`` key.
 
     Prefers ``modules["\\<hdl_toplevel>"]`` (Yosys's own escaped-identifier
     naming for a public module name); falls back to the ``design`` rollup
@@ -3029,11 +3033,12 @@ def _read_stats(
             # Neither the module nor the `design` rollup carries an `area`
             # key at all -- verified live (issue #1588): a design whose only
             # cell is an internal, non-liberty primitive (e.g. an inferred
-            # latch left as `$_DLATCH_P_` -- `dfflibmap` maps only flip-
-            # flops, so a latch is never liberty-mapped) contributes zero
-            # liberty-recognized area, and Yosys's own `stat -liberty ...
-            # -json` omits the `area` key entirely rather than reporting
-            # `0.0` explicitly in that case. `0.0` is the semantically
+            # latch left as `$_DLATCH_P_` by a Yosys whose `dfflibmap` does
+            # not map latches) contributes zero liberty-recognized area, and
+            # Yosys's own `stat -liberty ... -json` omits the `area` key
+            # entirely rather than reporting `0.0` explicitly in that case.
+            # The pre-`dfflibmap` `stat -json` (issue #10775) never has one:
+            # it is run without `-liberty`. `0.0` is the semantically
             # correct value (no standard-cell area to report), not a guess
             # -- degrade to it rather than a raw `KeyError` on the caller's
             # `module_stats["area"]` access, the same "never crash on a
@@ -3532,72 +3537,6 @@ def _resolve_expected_latches(request: dict[str, Any]) -> int:
     return expected
 
 
-def _compute_structural(
-    module_stats: dict[str, Any], log_text: str, expected_latches: int
-) -> dict[str, Any]:
-    """Build the response's ``structural`` field (issue #1588) -- an
-    always-present verdict over the three unambiguously-wrong synchronous-
-    design conditions Yosys's own ``synth``/``stat`` already surface, from
-    the same run this module already performs (no extra Yosys invocation):
-
-    - **Inferred latches.** ``stat -json``'s ``num_cells_by_type`` (already
-      parsed by :func:`_read_stats` into ``module_stats``) is scanned for
-      any cell-type name matching :data:`_LATCH_CELL_TYPE_RE` (``"dlatch"``,
-      case-insensitive) -- ``dfflibmap`` maps only flip-flops (verified
-      against ``yosys -p 'help dfflibmap'``), never latches, so an inferred
-      latch survives unmapped all the way to this module's own final
-      ``stat``/``write_verilog`` step as a bare gate-level primitive
-      (``$_DLATCH_P_`` and siblings) -- no separate Yosys pass is needed to
-      find it. ``expected_latches`` (``request.structural.expected_latches``,
-      via :func:`_resolve_expected_latches`) is subtracted, floored at
-      ``0``, to produce ``unexpected_latches``.
-    - **Combinational loops / multiply-driven nets.** Parsed from
-      ``log_text`` (the captured Yosys run log :func:`_run_yosys` returns) --
-      ``synth -top <top>``'s own internal ``check`` sub-stages (``yosys -p
-      'help synth'``'s documented ``coarse``/``check`` stages) run
-      unconditionally and print one ``Warning: found logic loop`` /
-      ``Warning: multiple conflicting drivers`` line per distinct problem
-      **before** ABC's own loop-breaking heuristic can silently sever a real
-      combinational loop -- verified live that an *additional* ``check``
-      step run by this module *after* ``synth`` completes finds zero
-      problems on a design ``synth``'s own internal check already flagged,
-      because by then the loop no longer structurally exists. Counted as
-      the number of **distinct** matching lines (a `set`, not a raw line
-      count): a persisting problem's identical warning text is reprinted at
-      more than one of ``synth``'s internal ``check`` calls -- verified
-      live, a real multi-driver conflict prints twice for one problem -- so
-      a naive line count would double-count.
-
-    ``has_critical`` is ``true`` iff ``comb_loops > 0 or multi_driven > 0 or
-    unexpected_latches > 0`` -- the response-level, exit-code-3 verdict (see
-    ``docs/cli/synthesize.md``'s "Exit codes" section).
-    """
-    counts_by_type = module_stats.get("num_cells_by_type") or {}
-    latches = sum(
-        count
-        for cell_type, count in counts_by_type.items()
-        if isinstance(count, int) and _LATCH_CELL_TYPE_RE.search(cell_type)
-    )
-    unexpected_latches = max(0, latches - expected_latches)
-
-    warning_lines = {
-        line for line in log_text.splitlines() if line.startswith("Warning: ")
-    }
-    comb_loops = sum(1 for line in warning_lines if _COMB_LOOP_WARNING_RE.match(line))
-    multi_driven = sum(
-        1 for line in warning_lines if _MULTI_DRIVEN_WARNING_RE.match(line)
-    )
-
-    return {
-        "latches": latches,
-        "expected_latches": expected_latches,
-        "unexpected_latches": unexpected_latches,
-        "comb_loops": comb_loops,
-        "multi_driven": multi_driven,
-        "has_critical": comb_loops > 0 or multi_driven > 0 or unexpected_latches > 0,
-    }
-
-
 def _categorize_warning(message: str) -> str:
     """The :data:`_WARNING_CATEGORY_PATTERNS` category name matching
     ``message`` (the warning text with the leading ``"Warning: "`` prefix
@@ -3617,10 +3556,11 @@ def _summarize_warnings(
 
     ``total`` counts capability warnings plus raw engine warning lines
     (deliberately **not** deduplicated the
-    way :func:`_compute_structural`'s own ``comb_loops``/``multi_driven``
-    counts are -- ``synth``'s internal ``check`` calls can reprint an
-    unresolved problem's identical text more than once, so this answers
-    "how noisy was this run", not "how many distinct problems").
+    way ``synthesize_structural._compute_structural``'s own
+    ``comb_loops``/``multi_driven`` counts are -- ``synth``'s internal
+    ``check`` calls can reprint an unresolved problem's identical text more
+    than once, so this answers "how noisy was this run", not "how many
+    distinct problems").
     ``by_category``/``representatives`` are sorted by category name for
     determinism; ``representatives`` is capped at
     :data:`_MAX_WARNING_REPRESENTATIVES` entries, one per category, each the
