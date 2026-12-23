@@ -205,3 +205,42 @@ def test_off_host_resume_identity_and_report_hash_the_shipped_files(tmp_path, pd
     assert closure.host_resolved == ()
     assert len(report) == 4
     assert all(entry["sha256"] for entry in report)
+
+
+def test_linked_library_reached_from_an_included_fragment_ships_the_same_files(
+    tmp_path, pdk
+):
+    real, request = pdk
+    netlist = _design(tmp_path, "directory", ".include sub/frag.cir\n")
+    _write(tmp_path, "design/sub/frag.cir", ".lib ../models/sky.lib tt\n")
+
+    job = _job(netlist, request)
+
+    assert set(_sources(job.netlist.includes)) == {"frag.cir", "sky.lib", *NESTED}
+    assert job.netlist.host_resolved == ()
+
+
+def test_linked_library_with_a_missing_nested_file_is_refused_at_submit(tmp_path, pdk):
+    """Before a job is dispatched and paid for, not on the worker."""
+    real, request = pdk
+    os.remove(real / "corners" / "tt.cir")
+    netlist = _design(tmp_path, "directory")
+
+    with pytest.raises(st.SimError, match=r"models[/\\]sky.lib.*'corners/tt.cir'"):
+        _job(netlist, request)
+
+
+def test_a_fragments_relative_path_into_the_pdk_stays_with_the_worker(tmp_path, pdk):
+    """The job ships the fragment, but it lies in the design: its path leads
+    from there into the PDK, so the file is the worker's."""
+    real, request = pdk
+    _write(real, "other.spice", ".param OTHER=1\n")
+    target = f"../../pdk/{NGSPICE_DIR}/other.spice"
+    netlist = _design(tmp_path, "directory", ".include sub/frag.cir\n")
+    _write(tmp_path, "design/sub/frag.cir", f".include {target}\n")
+
+    job = _job(netlist, request)
+
+    assert set(_sources(job.netlist.includes)) == {"frag.cir"}
+    env_form = f"$PDK_ROOT/{NGSPICE_DIR}/other.spice"
+    assert job.netlist.host_resolved == (target if request else env_form,)
