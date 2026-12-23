@@ -254,7 +254,11 @@ anonymous-`$N` net renaming). For LVS reports with `provenance.input.role`
 set to `layout`, anonymous device handles in `device.parameter_tolerated` and
 `device.parameter_excluded` entries become the JSON object `{"anonymous": true}`
 (issue #8736). The view sorts these disclosures by their remaining content
-within each category and retains duplicates. Names such as `$01` and `$２`
+within each category and retains duplicates. The same handles in
+`layout_structural_id` of `net_correspondence[]` and `mismatches[].net` take a
+name derived from the device's wiring, `$anon<terminal@layout_id,…>`, and
+each list is sorted again (issue #10819; the spelling is defined under
+`layout_structural_id` in [lvs.md](lvs.md)). Names such as `$01` and `$２`
 and explicit SPICE netlist names such as `\$17` remain strings.
 Verdict-bearing fields are untouched.
 
