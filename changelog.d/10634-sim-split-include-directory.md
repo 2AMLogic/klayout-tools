@@ -2,4 +2,5 @@
   when a previously read path contains a space, semicolon or comma. Local
   deck copies and resume keys use the same search order. The includes of a
   symlinked `.lib` file are searched beside the real file. Unsupported
-  search-path syntax is reported before upload (#10634).
+  search-path syntax is reported before upload, and so is a file included
+  twice whose own includes name different files on each read (#10634).

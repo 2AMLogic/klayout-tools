@@ -1710,10 +1710,16 @@ whole. For `.include` and `.inc`, it then tries the directory of the last inline
 include that finished reading. A file-bearing `.lib` has one fallback, the
 directory of the library being expanded, and none in the netlist or its
 includes. The off-host stager, relocated deck copies and resume keys follow
-this order. If staging encounters search-path syntax it cannot reproduce,
-it reports the card, line and directory before upload. Staging also refuses
-a repeated include with dependencies if a split directory changes the search
-context and the same staged copy could require two different rewrites.
+this order. A comma or semicolon inside brackets does not split a name, so
+`"b[b,c]/common.cir"` adds that directory whole.
+
+If staging encounters search-path syntax it cannot reproduce, it reports the
+card, line and directory before upload. A relocated deck copy on a local run
+searches such a directory by its whole name instead, and leaves a `.lib` card
+that ngspice cannot find as written, for the engine to report. A file included
+twice has one staged or relocated copy. If a split directory makes one of its
+cards name a different file on a later read, `klt sim` stops with exit `1` and
+an error naming both files.
 
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the

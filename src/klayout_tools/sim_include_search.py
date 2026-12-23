@@ -6,12 +6,11 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 
-_FILE_CARD = re.compile(
-    r"^[ \t]*\.(?:inc(?:lude)?|lib)\s", re.IGNORECASE | re.MULTILINE
-)
-_BREAKS = re.compile(r"[ \t,;&<>]+")
+_BREAKS = re.compile(r"[ \t,;&<>]")
+_BRACKETS = ("(", ")", "[", "]")
 _SPECIAL = re.compile(r"""[ \t,;&<>'"{\\\n\x16\x1b]""")
 # A relative word that can name something outside the corner directory.
 _ESCAPING_WORD = re.compile(r"~|(?:\./+)*\.\.(?:/|$)")
@@ -21,8 +20,9 @@ class _UnsupportedDirectory(ValueError):
     pass
 
 
-class _UnsearchedLibrary(ValueError):
-    pass
+class UnsearchedLibrary(ValueError):
+    """A ``.lib`` file only its own card's directory holds, where ngspice does
+    not look."""
 
 
 def as_written(path: str) -> str:
@@ -38,6 +38,21 @@ def as_written(path: str) -> str:
     return os.path.abspath(absolute)
 
 
+def _split_words(directory: str) -> list[str]:
+    """cp_lexer's words. ``,`` and ``;`` do not break inside brackets, and a
+    ``,`` with no word before it is literal."""
+    words = [""]
+    depth = 0
+    for char in directory:
+        depth += (char in "([") - (char in ")]")
+        literal = char in ",;" and depth > 0 or char == "," and not words[-1]
+        if literal or not _BREAKS.match(char):
+            words[-1] += char
+        elif words[-1]:
+            words.append("")
+    return words
+
+
 @lru_cache(maxsize=512)
 def _sourcepath_words(directory: str) -> tuple[str, ...]:
     """Absolute words contributed by cp_doglob(cp_lexer(directory)).
@@ -51,13 +66,11 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
     if re.search(r"""["`\n\x16\x1b]""", directory):
         raise _UnsupportedDirectory(directory)
     if _BREAKS.search(directory):
-        if re.search(r"""[()\[\]`'{}\\$]""", directory):
+        if re.search(r"""[`'{}\\$]""", directory):
             raise _UnsupportedDirectory(directory)
-        # A comma starts a literal word when ngspice's token buffer is empty.
-        if re.search(r"[ \t,;&<>],", directory):
-            raise _UnsupportedDirectory(directory)
-        words = _BREAKS.split(directory)
-        if any(_ESCAPING_WORD.match(word) for word in words):
+        words = _split_words(directory)
+        # With a word that is only a bracket, ngspice reads the list differently.
+        if any(word in _BRACKETS or _ESCAPING_WORD.match(word) for word in words):
             raise _UnsupportedDirectory(directory)
         return tuple(word for word in words if os.path.isabs(word))
     if "{" in directory:
@@ -67,6 +80,18 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
     if directory.endswith("\\") or ("\\" in directory and "'" in directory):
         raise _UnsupportedDirectory(directory)
     return (re.sub(r"\\(.)", r"\1", directory).replace("'", ""),)
+
+
+@dataclass(frozen=True)
+class _Card:
+    """What one file-naming card of a rewritten copy named when first read."""
+
+    origin: str
+    line: int
+    target: str
+    hit: str | None  # real path, or None when only the executing host knows it
+    child: str | None  # the copy an inline include reads, or None on the host
+    include: bool
 
 
 class IncludeSearchPath:
@@ -80,74 +105,187 @@ class IncludeSearchPath:
     it includes. The netlist's own ``.lib`` cards (``None``) have no fallback.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, error: type[Exception] = ValueError) -> None:
+        self.error = error  # raised for a search the caller must not guess
         self.dirs: list[str] = []
         self.last_include: str | None = None
+        self.target = ""
         self.written = ""
         self.library: str | None = None
+        # Copies with a card that some later read did not find beside its carrier.
+        self.displaced: set[str] = set()
         self._library_card = False
+        self._strict = True
         self._fallback: str | None = None
-        self._carrier_reads: dict[str, tuple[str | int | None, ...]] = {}
+        self._cards: dict[str, dict[int, _Card]] = {}
 
     def visit(self, path: str) -> None:
         directory = os.path.dirname(as_written(path))
         if directory not in self.dirs:
             self.dirs.append(directory)
 
-    def _context(self, path: str) -> tuple[str | int | None, ...]:
-        return os.path.abspath(path), len(self.dirs), self.last_include, self.library
-
-    def read_file(self, path: str, text: str) -> None:
-        self.visit(path)
-        if _FILE_CARD.search(text):
-            self._carrier_reads[os.path.realpath(path)] = self._context(path)
-
-    def visit_include(
-        self, path: str, origin: str, line: int, error: type[Exception]
+    def record(
+        self,
+        origin: str,
+        line: int,
+        *,
+        copy: str | None = None,
+        child: str | None = None,
     ) -> None:
+        """Note the file just resolved for a card of ``origin``, and the copy
+        ``child`` an inline include reads.
+
+        ``copy`` names the one rewritten copy of ``origin`` (default: its real
+        path). Refuse a card that named another file before, because the copy
+        can only name one of them."""
+        hit = os.path.realpath(os.path.abspath(self.written))
+        card = _Card(origin, line, self.target, hit, child, child is not None)
+        cards = self._cards.setdefault(copy or os.path.realpath(origin), {})
+        first = cards.setdefault(line, card)
+        if first.hit != hit:
+            raise self.error(
+                f"netlist '{origin}' line {line}: {self._conflict(first, hit)}"
+            )
+
+    def leave_to_host(self, copy: str, origin: str, line: int, target: str) -> None:
+        """Note an include that the executing host resolves."""
+        self.last_include = None
+        hit = None if "$" in target else os.path.realpath(self.written)
+        card = _Card(origin, line, target, hit, None, True)
+        self._cards.setdefault(copy, {}).setdefault(line, card)
+
+    def _conflict(self, first: _Card, hit: str) -> str:
+        return (
+            f"{first.target!r} names '{hit}' here but '{first.hit}' when "
+            f"'{first.origin}' was first read, and one rewritten copy cannot "
+            f"name both{self.split_directory_note()}"
+        )
+
+    def expanded_before(self, copy: str, origin: str, line: int) -> bool:
+        """Whether this ``.lib`` card was expanded before. Refuse it if ngspice
+        would now read another library."""
+        first = self._cards.get(copy, {}).get(line)
+        if first is None:
+            return False
+        if first.hit is not None and self._altered():
+            with self.card(origin, line, include=False):
+                self.resolve(first.target, origin)
+            self.record(origin, line, copy=copy)
+        return True
+
+    def reread(
+        self,
+        copy: str,
+        path: str,
+        origin: str,
+        line: int,
+        *,
+        strict: bool = True,
+    ) -> None:
+        """Follow the inline includes of a file that already has a rewritten
+        copy, as ngspice does when ``origin`` includes it again.
+
+        With ordinary directory names the first match never changes. Otherwise
+        refuse the include if one of those cards now names another file."""
         self.visit(path)
-        previous = self._carrier_reads.get(os.path.realpath(path))
-        if previous is not None and previous != self._context(path):
-            # The walkers cache one rewritten copy per file. A non-leaf read
-            # in two search contexts can require two different rewrites.
-            if note := self.split_directory_note():
-                raise error(
-                    f"netlist '{origin}' line {line}: repeated include '{path}' "
-                    f"may resolve its dependencies differently{note}"
+        if not self._altered():
+            return
+        active = {copy}
+        seen: set[tuple[str, str, int, str | None]] = set()
+        stack = [(copy, path, self._inline_cards(copy))]
+        while stack:
+            name, carrier, cards = stack[-1]
+            card = next(cards, None)
+            if card is None:
+                active.discard(name)
+                stack.pop()
+                if stack:
+                    self.finish_include(carrier)
+                continue
+            if card.hit is None:
+                self.last_include = None
+                continue
+            with self.card(card.origin, card.line, include=True, strict=strict):
+                hit = self.resolve(card.target, carrier)
+            written = self.written
+            if os.path.realpath(hit) != card.hit:
+                raise self.error(
+                    f"netlist '{origin}' line {line}: repeated include '{path}' may "
+                    "resolve its dependencies differently: line "
+                    f"{card.line} {self._conflict(card, os.path.realpath(hit))}"
                 )
+            if hit != os.path.abspath(
+                os.path.join(os.path.dirname(carrier), os.path.expanduser(card.target))
+            ):
+                self.displaced.add(name)
+            if card.child is None:
+                self.last_include = None
+                continue
+            self.visit(written)
+            context = (card.hit, written, len(self.dirs), self.last_include)
+            if card.child in active or context in seen:
+                self.finish_include(written)
+                continue
+            seen.add(context)
+            active.add(card.child)
+            stack.append((card.child, written, self._inline_cards(card.child)))
+
+    def _inline_cards(self, copy: str) -> Iterator[_Card]:
+        cards = self._cards.get(copy, {}).values()
+        return iter([card for card in cards if card.include])
 
     def finish_include(self, path: str) -> None:
         self.last_include = os.path.dirname(as_written(path))
 
     @contextmanager
     def card(
-        self, origin: str, line: int, *, include: bool, error: type[Exception]
+        self,
+        origin: str,
+        line: int,
+        *,
+        include: bool,
+        strict: bool = True,
     ) -> Iterator[None]:
-        """Use the recent include fallback only while resolving an inline card."""
-        previous = self._fallback, self._library_card
+        """Use the recent include fallback only while resolving an inline card.
+
+        Without ``strict``, search a directory whose words are not known by its
+        whole name instead of refusing the card, and let
+        :class:`UnsearchedLibrary` reach the caller."""
+        previous = self._fallback, self._library_card, self._strict
         self._fallback = self.last_include if include else None
         self._library_card = not include
+        self._strict = strict
         try:
             yield
         except _UnsupportedDirectory as exc:
-            raise error(
+            raise self.error(
                 f"netlist '{origin}' line {line}: cannot reproduce ngspice's "
                 f"sourcepath search through directory {str(exc)!r}"
             ) from exc
-        except _UnsearchedLibrary as exc:
-            raise error(
+        except UnsearchedLibrary as exc:
+            if not strict:
+                raise
+            raise self.error(
                 f"netlist '{origin}' line {line}: ngspice does not find `.lib` file "
                 f"{str(exc)!r}, because it splits or transforms the directory name"
             ) from exc
         finally:
-            self._fallback, self._library_card = previous
+            self._fallback, self._library_card, self._strict = previous
 
     def words(self) -> Iterator[str]:
         for directory in self.dirs:
-            yield from _sourcepath_words(directory)
+            try:
+                yield from _sourcepath_words(directory)
+            except _UnsupportedDirectory:
+                if self._strict:
+                    raise
+                yield directory
+
+    def _altered(self) -> list[str]:
+        return [directory for directory in self.dirs if _SPECIAL.search(directory)]
 
     def split_directory_note(self) -> str:
-        changed = [directory for directory in self.dirs if _SPECIAL.search(directory)]
+        changed = self._altered()
         return (
             f", ngspice splits or transforms: {', '.join(changed)}" if changed else ""
         )
@@ -161,6 +299,7 @@ class IncludeSearchPath:
 
     def resolve(self, target: str, origin: str) -> str:
         """The local file ``target`` names; ``written`` is how ngspice opens it."""
+        self.target = target
         self.written = as_written(self._find(os.path.expanduser(target), origin))
         return os.path.abspath(self.written)
 
@@ -175,7 +314,7 @@ class IncludeSearchPath:
             origin = self.library
         own = os.path.join(os.path.dirname(as_written(origin)), expanded)
         if self._library_card and self.library is None and os.path.isfile(own):
-            raise _UnsearchedLibrary(own)
+            raise UnsearchedLibrary(own)
         if self._fallback is not None and not os.path.isfile(own):
             # ngspice stores oldpath in a 512-byte buffer.
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])

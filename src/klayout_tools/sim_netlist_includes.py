@@ -17,7 +17,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
-from .sim_include_search import IncludeSearchPath
+from .sim_errors import SimError
+from .sim_include_search import IncludeSearchPath, UnsearchedLibrary
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -83,10 +84,10 @@ def _expand_include_line(
     )
 
 
-class IncludeRelocationError(ValueError):
-    """A relative ``.include``/``.inc`` in a netlist's closure resolves to no
-    file in any directory ngspice searches, so a rewritten copy of the
-    netlist cannot keep the original's meaning from another directory."""
+class IncludeRelocationError(SimError):
+    """A rewritten netlist copy cannot keep the original's meaning: a relative
+    include resolves to no file in any directory ngspice searches, or a file
+    read twice names different files."""
 
 
 def _quote(path: str, quote: str) -> str:
@@ -143,6 +144,7 @@ class _Source:
     lines: list[str]
     refs: list[_Reference]
     origin: str  # the path ngspice searches from
+    strict: bool  # refuse a card whose file is in doubt
 
     def render(self, destinations: dict[str, str]) -> bytes:
         lines = list(self.lines)
@@ -175,7 +177,7 @@ class _ClosureWalk:
         self.skip = skip
         self.read_file = read_file or _read
         self.netlist_path = netlist_path
-        self.search = IncludeSearchPath()
+        self.search = IncludeSearchPath(IncludeRelocationError)
         self.sources: dict[str, _Source] = {}
         self.inline_libraries: dict[str, list[_LibraryReference]] = {}
 
@@ -213,8 +215,8 @@ class _ClosureWalk:
         section: str | None,
         library: bool = False,
     ) -> Iterator[tuple[_Reference, str, bool, str | None]]:
-        self.search.read_file(origin, text)
-        source = _Source(path, text.split("\n"), [], origin)
+        self.search.visit(origin)
+        source = _Source(path, text.split("\n"), [], origin, strict)
         key = os.path.realpath(path)
         self.sources[key] = source
         first = len(libs)
@@ -269,6 +271,7 @@ class _ClosureWalk:
             )
             if ref is None or not os.path.isfile(ref.hit):
                 continue
+            self.search.record(entry.source.path, entry.card_index + 1)
             entry.source.refs.append(ref)
             if self.skip and self.skip(ref.hit):
                 continue
@@ -294,7 +297,7 @@ class _ClosureWalk:
     def write_dependencies(self, dest_dir: str, top_name: str) -> dict[str, str]:
         """Write the dependencies whose meaning changes on relocation."""
         top_key = os.path.realpath(self.netlist_path)
-        copied = _files_to_copy(self.sources, self.search.relocation_dirs()) - {top_key}
+        copied = _files_to_copy(self.sources, self.search) - {top_key}
         stem = os.path.splitext(top_name)[0]
         destinations = {top_key: os.path.join(dest_dir, top_name)}
         for number, key in enumerate((k for k in self.sources if k in copied), 1):
@@ -318,10 +321,16 @@ class _ClosureWalk:
         if not target or "$" in target:
             return None
         include = _NETLIST_INCLUDE_RE.match(source.lines[card_index]) is not None
-        with self.search.card(
-            source.path, card_index + 1, include=include, error=IncludeRelocationError
-        ):
-            hit = self.search.resolve(target, source.origin)
+        try:
+            with self.search.card(
+                source.path,
+                card_index + 1,
+                include=include,
+                strict=source.strict,
+            ):
+                hit = self.search.resolve(target, source.origin)
+        except UnsearchedLibrary:
+            return None  # left as written, so the engine reports it
         return _Reference(
             index,
             card_index,
@@ -354,13 +363,20 @@ class _ClosureWalk:
                     "directory ngspice searches (" + ", ".join(self.search.dirs) + ")"
                 )
             return None
-        self.search.visit_include(
-            ref.written, source.path, index + 1, IncludeRelocationError
-        )
         source.refs.append(ref)
-        if os.path.realpath(ref.hit) in self.sources or (
-            self.skip and self.skip(ref.hit)
-        ):
+        key = os.path.realpath(ref.hit)
+        self.search.record(source.path, index + 1, child=key)
+        if key in self.sources:
+            self.search.reread(
+                key,
+                ref.written,
+                source.path,
+                index + 1,
+                strict=source.strict,
+            )
+            return None
+        self.search.visit(ref.written)
+        if self.skip and self.skip(ref.hit):
             return None
         try:
             text = self.read_file(ref.hit)
@@ -386,13 +402,16 @@ def _moves(source: _Source, ref: _Reference, dirs: list[str] | None) -> bool:
     )
 
 
-def _files_to_copy(sources: dict[str, _Source], dirs: list[str] | None) -> set[str]:
+def _files_to_copy(sources: dict[str, _Source], search: IncludeSearchPath) -> set[str]:
     """Keys of the files that cannot be read where they lie: one with a
-    reference that :func:`_moves`, or one that includes such a file."""
+    reference that :func:`_moves` or a later read displaced, or one that
+    includes such a file."""
+    dirs = search.relocation_dirs()
     copied = {
         key
         for key, source in sources.items()
-        if any(_moves(source, ref, dirs) for ref in source.refs)
+        if key in search.displaced
+        or any(_moves(source, ref, dirs) for ref in source.refs)
     }
     while True:
         parents = {

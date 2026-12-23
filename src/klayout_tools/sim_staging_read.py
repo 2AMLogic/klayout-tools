@@ -117,7 +117,7 @@ def _scan(
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
     text, decodable, raw_bytes = _read_source(item.local_path)
-    stager.search.read_file(item.search_origin, text)
+    stager.search.visit(item.search_origin)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
     for index, line in enumerate(frame.lines):
@@ -215,6 +215,10 @@ def _expand_libraries(
         entry = deferred.popleft()
         if not isinstance(entry, _Library):
             frame, index, stager.search.library = entry
+            if stager.search.expanded_before(
+                frame.item.staged_name, frame.item.local_path, index + 1
+            ):
+                continue
             child = frame.rewrite(stager, index)
             if child is not None:
                 nested = _scan_tree(
@@ -229,19 +233,21 @@ def _expand_libraries(
             continue
         item = entry.frame.item
         card = (item.staged_name, entry.index)
+        stager.search.library = entry.library
         if card in rewritten:
+            stager.search.expanded_before(
+                item.staged_name, item.local_path, entry.index + 1
+            )
             continue
         rewritten.add(card)
         target = _unquote(entry.target.group())
-        stager.search.library = entry.library
-        with stager.search.card(
-            item.local_path, entry.index + 1, include=False, error=IncludeStagingError
-        ):
+        with stager.search.card(item.local_path, entry.index + 1, include=False):
             path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
             continue
+        stager.search.record(item.local_path, entry.index + 1, copy=item.staged_name)
         name = stager._read_include(
             item,
             path,
@@ -284,7 +290,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
         return staged
 
     frames: list[_FileRead] = []
-    includes: dict[str, list[_Deferred]] = {}
+    includes: dict[str, list[_Deferred]] = stager.deferred
     # The corner deck reads these two with `.include`, other models with `.lib`.
     included = item.mode == _MODE_NETLIST or item.field == "models.param_file"
     library = None if included else item.search_origin

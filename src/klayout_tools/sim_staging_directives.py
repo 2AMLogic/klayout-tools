@@ -142,9 +142,7 @@ class _DirectiveRewriter:
                         "names no file"
                     )
                 return None
-            with self.search.card(
-                local_path, index, include=True, error=IncludeStagingError
-            ):
+            with self.search.card(local_path, index, include=True):
                 return self._rewrite_include(
                     match, body[len(directive) :], item, index, decodable
                 )
@@ -171,12 +169,11 @@ class _DirectiveRewriter:
             self._refuse_split_model_lib(tokens[0], item=item, index=index, lines=lines)
             return None  # `.lib <section>` -- a section definition, kept intact
         target, section = tokens
-        with self.search.card(
-            local_path, index, include=False, error=ModelStagingError
-        ):
+        with self.search.card(local_path, index, include=False):
             resolved = self._resolve_model_target(
                 target, item=item, index=index, directive="`.lib`"
             )
+        self.search.record(local_path, index, copy=item.staged_name)
         self._require_decodable(item, index, decodable)
         name = self._read_include(
             item,
@@ -209,13 +206,13 @@ class _DirectiveRewriter:
             env_form = self._client_pdk_root_form(target, origin=item.search_origin)
             if env_form is not None:
                 self._require_decodable(item, index, decodable)
-                self.search.last_include = None
+                self.search.leave_to_host(item.staged_name, local_path, index, target)
                 self.host_directives.append(("include", env_form, "env_var"))
                 return f'{match.group("lead")}"{env_form}"{tail}'
             resolved = self._resolve(target, origin=item.search_origin)
             if resolved is None:
                 reason = "env_var" if "$" in target else "pdk_root"
-                self.search.last_include = None
+                self.search.leave_to_host(item.staged_name, local_path, index, target)
                 self.host_directives.append(("include", target, reason))
                 if target != written:
                     self._require_decodable(item, index, decodable)
@@ -235,19 +232,23 @@ class _DirectiveRewriter:
                     "`$PDK_ROOT/...`)"
                 )
         self._require_decodable(item, index, decodable)
-        # ngspice searches the directory of each .include spelling, even when
-        # another spelling of the same file already has a staged name.
         written = self.search.written
-        self.search.visit_include(written, local_path, index, IncludeStagingError)
+        mode = _MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode
         name = self._read_include(
             item,
             resolved,
-            mode=_MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode,
+            mode=mode,
             where=f"included from '{local_path}' line {index}",
             written=written,
         )
+        self.search.record(local_path, index, copy=item.staged_name, child=name)
         if self.inline_pending is None:
-            self.search.finish_include(written)
+            # Already read. Search again from this spelling, and hand the file
+            # back so its library cards are expanded in this context too.
+            self.search.reread(name, written, local_path, index)
+            self.inline_pending = _Pending(
+                resolved, name, mode, item.field, item.depth + 1, written
+            )
         return f'{match.group("lead")}"{name}"{tail}'
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:

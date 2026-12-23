@@ -805,7 +805,8 @@ class _Stager(_DirectiveRewriter):
         self.pending: list[_Pending] = []
         self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
-        self.search = IncludeSearchPath()
+        self.deferred: dict[str, list[Any]] = {}  # library cards of each file read
+        self.search = IncludeSearchPath(IncludeStagingError)
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
@@ -920,12 +921,6 @@ class _Stager(_DirectiveRewriter):
             if pending.staged_name == name:
                 self.inline_pending = replace(self.pending.pop(index), written=written)
                 break
-        else:
-            if mode == _MODE_NETLIST:
-                # Replay library calls when another section includes this file.
-                self.inline_pending = _Pending(
-                    path, name, mode, item.field, item.depth + 1, written
-                )
         return name
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
