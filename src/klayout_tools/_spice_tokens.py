@@ -25,7 +25,12 @@ comments, ``+`` continuation folding) runs *before* this one;
 
 from __future__ import annotations
 
+import re
+
 _DEPTH_CHANGE = {"{": 1, "(": 1, "}": -1, ")": -1}
+# What ends an unbraced value: the next parameter (``name=``) or ``PARAMS:``.
+# A comparison's ``==1`` / ``>=5`` / ``x==y`` holds a ``=`` and starts neither.
+_PARAMETER_START = re.compile(r"(?:[a-z_.$][a-z0-9_.$]*=(?!=)|params:)", re.IGNORECASE)
 
 
 def _lex(line: str, *, semicolon_comments: bool) -> list[str]:
@@ -103,7 +108,7 @@ def split_card_assignments(
     so callers can apply last-assignment-wins with case-insensitive names
     while still reporting the original parameter names. For a KLayout card,
     ``unbraced_expressions`` keeps the whole value of assignments like
-    ``L=6 * 1e-6`` up to the next parameter.
+    ``L=6 * 1e-6`` or ``L=6 >= 5 ? 6U : 7U`` up to the next parameter.
     """
     for index, token in enumerate(tokens):
         if token.lower() == "params:" or "=" in token:
@@ -127,7 +132,7 @@ def _assignments(
         if sep and name:
             if unbraced_expressions:
                 parts = [value]
-                while pending and "=" not in pending[-1]:
+                while pending and not _PARAMETER_START.match(pending[-1]):
                     parts.append(pending.pop())
                 value = " ".join(parts)
             pairs.append((name, value))
