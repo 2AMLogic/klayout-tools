@@ -178,14 +178,22 @@ def test_missing_diagnostic_matches_only_a_called_empty_definition(tmp_path, str
     assert err.value.details == {"schematic": "/a/child.sch"}
 
 
-def test_unresolved_marker_precedes_loaded_symbol_error(
-    tmp_path, argv_log, monkeypatch
+@pytest.mark.parametrize(
+    ("deck", "stderr"),
+    [
+        pytest.param("* x1 - lost IS MISSING !!!!", "", id="marker"),
+        pytest.param(
+            f".subckt top\n{_SHORT_CARD}\n.ends\n",
+            "l_s_d(): Symbol not found: lost.sym\n",
+            id="stderr-report",
+        ),
+    ],
+)
+def test_unresolved_symbol_precedes_loaded_symbol_error(
+    tmp_path, argv_log, monkeypatch, deck, stderr
 ):
     sheet, kwargs = _stub_run(
-        tmp_path,
-        monkeypatch,
-        "* x1 - lost IS MISSING !!!!",
-        empty_symbol="gen_fail.sh(1)",
+        tmp_path, monkeypatch, deck, stderr, empty_symbol="gen_fail.sh(1)"
     )
     with pytest.raises(NetlistError) as exc:
         run_netlist(str(sheet), str(tmp_path / "t.spice"), **kwargs)
