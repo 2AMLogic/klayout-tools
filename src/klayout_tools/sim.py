@@ -351,9 +351,8 @@ from .sim_monte_carlo_rollup import (
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
-from .sim_netlist_includes import (
-    absolutize_relative_include as _absolutize_relative_include,
-)
+from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
+from .sim_netlist_includes import absolutize_closure as _absolutize_closure
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
@@ -4120,12 +4119,8 @@ def _maybe_gate_instances(
     :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported, before any corner is dispatched. The copy is what
-    ngspice reads, flat includes spliced in (#10175), and an off-host job
-    stages it. ``roots``: executing-host dirs. ``host_probe``: stays local.
-    """
-    import atexit
-
+    anything unsupported before dispatch. Flat design includes are spliced
+    into the gate input. Retained dependencies follow ngspice's search order."""
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
     vary = (monte_carlo_info or {}).get("vary")
@@ -4142,8 +4137,14 @@ def _maybe_gate_instances(
         include, exclude = sim_mismatch_gate.validate_instances_spec(
             mc_spec["instances"]
         )
+        gated_path = os.path.join(
+            sim_subckt_override.scratch_dir(), "netlist.mismatch-gated.cir"
+        )
         text, _files = sim_mismatch_closure.flatten(
-            netlist_path, roots=roots, offhost=offhost and not host_probe
+            netlist_path,
+            roots=roots,
+            offhost=offhost and not host_probe,
+            destination=gated_path,
         )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
@@ -4151,13 +4152,12 @@ def _maybe_gate_instances(
         gated, rows = sim_mismatch_gate.gate_netlist(
             text, include, exclude, switch, instance_param, declared
         )
+        with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(gated)
+    except _IncludeRelocationError as exc:
+        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
     except (sim_mismatch_gate.GateError, OSError) as exc:
         raise SimError(str(exc)) from exc
-    work_dir = _tmp_work_dir()
-    atexit.register(_cleanup_dir, work_dir)
-    gated_path = os.path.join(work_dir, "netlist.mismatch-gated.cir")
-    with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write(gated)
     report = {
         # Whichever gate this run used: the `.param`, or the instance parameter.
         "switch": switch or instance_param,
@@ -4814,10 +4814,9 @@ def scale_supply_waveforms(
 ) -> tuple[str, dict[str, Any]]:
     """Write the corner's netlist copy with each ``point.supply_waveforms``
     source rescaled to its ``supply_v`` value (issue #2902); returns
-    ``(copy_path, disclosure)``. Relative ``.include`` targets that resolve
-    beside the original netlist are made absolute, as in
-    :func:`_expand_netlist_includes`. A corner with no waveform sources
-    passes the netlist through untouched with an empty disclosure."""
+    ``(copy_path, disclosure)``. The copy loads what the original netlist
+    would, as in :func:`_expand_netlist_includes`. A corner with no waveform
+    sources passes the netlist through untouched with an empty disclosure."""
     if not point.supply_waveforms:
         return run_netlist_path, {}
     with open(run_netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -4825,11 +4824,13 @@ def scale_supply_waveforms(
     scaled, disclosure = sim_supply_waveform.scale_netlist(
         text, point.supply_v, point.supply_waveforms, error_cls=SimError
     )
-    base = os.path.dirname(os.path.abspath(original_path))
-    final = [_absolutize_relative_include(line, base) for line in scaled.split("\n")]
-    out_path = os.path.join(corner_dir, "netlist.supply_waveforms.cir")
-    with open(out_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write("\n".join(final))
+    out_path = _absolutize_closure(
+        original_path,
+        scaled,
+        corner_dir,
+        top_name="netlist.supply_waveforms.cir",
+        strict=False,
+    )
     return out_path, disclosure
 
 
@@ -6097,16 +6098,6 @@ def _runner_work_dir(
     path = os.path.join(artifacts_dir, name)
     os.makedirs(path, exist_ok=True)
     return contextlib.nullcontext(path)
-
-
-def _tmp_work_dir() -> str:
-    return tempfile.mkdtemp(prefix="klt-sim-")
-
-
-def _cleanup_dir(path: str) -> None:
-    import shutil
-
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def _write_corner_deck(

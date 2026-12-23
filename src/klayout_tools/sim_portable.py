@@ -9,8 +9,9 @@ rewrite them, so the committed bytes would differ from what the tool wrote.
 ``options.portable_artifacts: true`` (default off; a no-op without
 ``keep_artifacts``) makes ``klt sim`` do that rewrite itself, once the corner
 has finished: every host root is replaced by a stable ``$TOKEN``,
-most specific root first, in the deck, the engine log, the rewritten include copy
-(``netlist.expanded.cir``) and ``.spiceinit``. The engine always *executes*
+most specific root first, in the deck, the engine log, the rewritten netlist
+copies (``netlist.expanded.cir``, ``netlist.supply_waveforms.cir`` and any
+closure file copied beside them) and ``.spiceinit``. The engine always *executes*
 the real-path deck -- ngspice does not expand ``$VAR`` in include paths -- so
 the portable file is the persisted record, not a re-runnable input.
 
@@ -21,6 +22,7 @@ The substitution map (token -> what it stood for) is echoed in
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 from collections.abc import Iterable
@@ -33,8 +35,10 @@ from .sim_errors import SimError
 #: added per corner rather than to the run-wide root list).
 CORNER_DIR_TOKEN = "$CORNER_DIR"
 
-#: Per-corner files rewritten besides the deck and the log.
-_EXTRA_FILES = ("netlist.expanded.cir", ".spiceinit")
+#: Per-corner files rewritten besides the deck and the log: ``.spiceinit``, and
+#: every netlist copy klt wrote, with the closure files copied beside it.
+_EXTRA_FILES = (".spiceinit",)
+_NETLIST_COPIES = ("netlist.expanded.*", "netlist.supply_waveforms.*")
 
 Roots = tuple[tuple[str, str], ...]
 
@@ -132,6 +136,8 @@ def rewrite_corner_files(
     targets = [deck_path, log_path] + [
         os.path.join(corner_dir, n) for n in _EXTRA_FILES
     ]
+    for pattern in _NETLIST_COPIES:
+        targets += glob.glob(os.path.join(glob.escape(corner_dir), pattern))
     for path in targets:
         if not os.path.isfile(path):
             continue

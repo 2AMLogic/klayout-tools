@@ -1655,12 +1655,47 @@ What differs from `remote` is *who acquires the machine*:
 relative `.include`/`.inc` target in the netlist body (e.g. a testbench's
 `.include "dut.spice"`) resolves against the **netlist's own directory**, not
 the invoking cwd and not the per-corner artifact directory ngspice runs in
-(ngspice resolves a relative include against the including file's directory;
+(for the body's own directive, ngspice resolves a relative include against
+the including file's directory -- a nested one searches further, see below;
 verified on ngspice 42 and 46, also with a relative `-o`). Off-host backends
 stage and rewrite the same closure, so one committed testbench behaves the
 same on `local` and `batch`. An include that cannot be found yields a
 `missing_include` diagnostic naming the file, not only per-measurement
 "no value" errors.
+
+**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
+A relative `.include`/`.inc` inside an *included* file is resolved the way
+ngspice 46 and 47 load it: the engine keeps the directory of every file it
+has read so far -- the top-level deck's first, then each included file's as
+its directive is met, in the deck's textual order -- and tries the working
+directory, then those directories in that order, loading the first file that
+exists. The carrying file's own directory is one of them, not a priority: a
+copy beside the netlist, or in a directory an earlier sibling include
+brought, beats the copy beside the carrying file, and a name that exists
+only there is found. `klt sim` runs the engine with its working directory and
+its top-level deck (the generated corner deck) in a per-corner artifact
+directory that holds no netlist file, so for a request netlist the search
+starts at the netlist's own directory. The off-host stager, the
+`monte_carlo.instances` gated copy and the report's
+`environment.netlist_closure` walk the closure in the same read order and
+resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
+request load the same files.
+
+The same holds when the engine runs a **copy** of the netlist: the
+include-expanded copy (a `$VAR`/`~` include in the body), the
+`supply_waveforms` copy and the gated copy all sit outside the netlist's
+directory. The copy's relative `.include` and `.lib` file references are made
+absolute. A file below it is referenced where it lies unless the move could
+change what it loads (its target is not simply beside it, or another searched
+directory holds the same name); such a file, and each file including it, is
+copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
+are followed too. A non-PDK `$VAR` include in the netlist body must resolve
+on the submitting host. The stager ships its file and nested design inputs
+under job-relative names. An unresolved target stops the job before upload.
+Worker-owned PDK references resolve against the worker's installation. When
+a readable PDK file has a relative reference that resolves to a design file,
+gating and staging report both paths and stop before dispatch. Relocating the
+deck would otherwise let that reference load a different file.
 
 **PDK-root includes resolve on the runner.** A `.include` in the
 netlist body that resolves under the forwarded `models.pdk_root` is **not**
@@ -4818,8 +4853,9 @@ finishes, so they can be committed as the raw record of a run:
 Where roots nest, the earlier row wins (so a model file under `$PDK_ROOT` is
 `$PDK_ROOT/<rel>`); a root is replaced only as a whole path prefix, and its
 symlink-resolved form is replaced too. The same substitution is applied to
-`netlist.expanded.cir` (the include-expanded netlist copy) and `.spiceinit`
-in the corner directory. Paths outside every root are left as written.
+`netlist.expanded.cir` (the include-expanded netlist copy),
+`netlist.supply_waveforms.cir`, the closure files copied beside either and
+`.spiceinit` in the corner directory. Paths outside every root are left as written.
 
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
 does not expand `$VAR` in include paths, so klt executes the real-path deck
@@ -6299,8 +6335,9 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   shard map fail with `resume_fingerprint_mismatch`. Monte Carlo samples
   checkpointed before #8390 run again once.
 
-  When the deck uses `.include`, the fingerprint covers the bytes of its
-  included files recursively (#8395). Local runs resolve targets under
+  When the deck uses `.include` or selects a section with `.lib <file> <section>`,
+  the fingerprint covers the library and the files it loads, including nested
+  design includes and libraries selected by that section (#8395, #10229). Local runs resolve targets under
   `models.pdk_root` or `$PDK_ROOT` the same way as the deck writer. An edit
   or deletion invalidates the key. A missing include, or a host-resolved
   target whose bytes cannot be verified off-host, prevents reuse:
@@ -11134,37 +11171,16 @@ netlist's resolved include closure**, not just the netlist file
   to S3. Previously such a deck was shipped anyway and came back as a full
   set of `error`/`unavailable_measurement` corners indistinguishable from a
   real regression.
-- Two classes of include are deliberately **left verbatim** when staging,
-  because the *executing* host owns their resolution: a target naming an
-  environment variable (`$PDK_ROOT/...`), and a target resolving under the PDK root the
-  request already forwards (`models.pdk_root`; this host's own `$PDK_ROOT`
-  is not forwarded, so a path under it is rewritten to `$PDK_ROOT/<rel>`)
-  — the model library is baked into the fleet image and is never pushed per
-  job (see "Remote backend" above).
-- **`$VAR`/`~` in `.include`/`.inc` targets are expanded on the executing
-  host** (every backend, including `local`), when the per-corner deck is
-  composed -- ngspice itself never expands environment variables in include
-  paths. The netlist body's include lines are rewritten into a copy beside
-  the corner deck (`${VAR}`, quoted targets and `~` are handled; includes
-  inside included files are not followed). A variable that is unset on the
-  executing host yields a `missing_include` diagnostic naming the netlist,
-  line and variable; an include ngspice itself fails to load (`Could not
-  find include file ...`, or ngspice 42's `.include filename missing`) also
-  carries `missing_include`.
-- `.lib` cards in the netlist are not followed: `.lib` is the model-library
-  channel, which `models`/`models.pdk` resolve on the executing host by
-  default (see "Model library resolution" below) — or, with
-  `options.stage_model_inputs: true`, ship with the job (next section).
-
-  Because `klt sim` leaves a netlist-body `.lib` card **verbatim** (only
-  `.include`/`.inc` lines are rewritten or `$VAR`-expanded there), the card
-  reaches ngspice exactly as written. ngspice 46 does not expand an
-  unquoted `$PDK_ROOT` inside a `.lib` card: `.lib $PDK_ROOT/<file> <section>`
-  silently never loads the section and the failure surfaces much later as
-  `unknown subckt`, whereas `.lib "$PDK_ROOT/<file>" <section>` (quoted)
-  works. `.include $PDK_ROOT/...` is unaffected because klt expands it
-  itself. Quote the path in `.lib` cards of a netlist that leaves
-  `$PDK_ROOT` for the executing host to resolve.
+- The worker resolves `$PDK_ROOT` and paths under the forwarded
+  `models.pdk_root` against its installed PDK. A submitter PDK path outside
+  the forwarded root is rewritten to `$PDK_ROOT/<rel>`.
+- Other body `$VAR` and `~` includes are resolved before upload. Their
+  design files travel with the job. On a local run klt expands body targets
+  while composing the per-corner deck. An unset variable names the offending
+  netlist line in the diagnostic.
+- A relative netlist `.lib <file> <section>` ships with its inline includes
+  and the nested libraries called by the selected section. Request-level
+  libraries declared in `models` still use the model-staging option below.
 
 A closure larger than 64 files or 32 MiB is refused with the same named
 error rather than silently pushed — a closure that big is a host-resident
@@ -11987,7 +12003,8 @@ a corner grid. A stock ngspice without the module still produces the
   **every** unit, see [Explicit unit list](#explicit-unit-list-cornersunits));
   no `alter` is emitted for it. The corner runs
   against a per-corner copy of the netlist (`netlist.supply_waveforms.cir`
-  in the corner directory; relative `.include` targets are made absolute) in
+  in the corner directory; it loads the files the netlist would, see "A nested
+  relative include follows ngspice's search order") in
   which the source's voltage levels are multiplied by `supply / peak`, where
   `peak` is the signed nominal level of largest magnitude: **the rail's peak equals the
   swept supply value** and every other level moves proportionally (a
@@ -12653,6 +12670,9 @@ at top level (see "The gate reads the body and its flat includes" below). An
 instance is randomised when it matches `include` (or `include` is empty) and
 does not match `exclude`. At least one list must be non-empty. The netlist you
 wrote is not modified; a gated copy runs.
+The copy preserves ngspice's include search order when the design moves to
+the scratch directory. A missing relative design include is reported before
+any corner runs.
 
 How every other `X` instance has its mismatch switched off depends on the PDK,
 because the PDKs differ structurally:
@@ -12781,8 +12801,7 @@ its fragments. With `"instances": {"include": ["xm1"]}` on the deck above,
 `XM1` keeps ordinary mismatch and `XM2` runs inside one mismatch-off wrapper.
 Splicing is only how the gate reads: the gated copy is one file, written to a
 temporary directory, so every relative file reference the body and its
-fragments carry is pinned to the file it named beside the file that carried
-it. Left relative, a fragment's reference would name nothing in the copy's
+fragments carry is pinned to the file ngspice selected in the original tree. Left relative, a fragment's reference would name nothing in the copy's
 directory (ngspice looks a relative reference up in the working directory,
 the deck's directory and the including files' directories before the
 carrying file's own, measured on ngspice 46 and 47). The file-naming forms,
@@ -12797,7 +12816,7 @@ and what the gated copy does with each (resolution measured on ngspice-46):
 | `osdi`/`pre_osdi <file>`, `load <rawfile>` in `.control`; XSPICE `file=`/`input_file=` (`filesource`, `d_source`, `table2D`/`table3D`) | left as written: ngspice looks these up in the working directory (all but `load` also in the deck's directory), never beside the carrying file, so the splice does not change what they name |
 
 A target that is absolute, names an environment variable or starts with `~`
-is left as written, as is one with no file beside its carrying file. A `.lib`
+is left as written, as is one with no file in the original search path. A `.lib`
 or `source` path containing whitespace is left as written too: ngspice-46
 reads neither, quoted or not, gated or not.
 
@@ -12817,10 +12836,10 @@ What stays a directive, and outside the selection:
   it is top-level, so a fragment's own subcircuit internals are not gated;
 - an include the executing host resolves for itself — `$PDK_ROOT/...`, another
   environment variable, a path under `models.pdk_root` or under this host's
-  `$PDK_ROOT` — the same classification the off-host backends stage with, so a
-  PDK model library is never spliced into the design's netlist;
-- a target that resolves to no readable file; the engine reports it, as it
-  would have without a gate.
+  `$PDK_ROOT` — these files remain outside the gate's instance selection. A batch or remote
+  job can still ship a design include named by a body environment variable;
+- a missing absolute or worker-owned target. A missing relative design
+  include is reported before dispatch.
 
 The same caps as the stager bound the read: a closure past 64 files or 32 MiB
 is refused with a `SimError` rather than gated in part.
@@ -13681,8 +13700,8 @@ A netlist-body `.lib <file> <section>` line gets the same treatment as
 an absolute path under the submitter's `$PDK_ROOT` is rewritten to
 `$PDK_ROOT/<rel> <section>`; an absolute path outside every PDK root is
 refused at staging (`IncludeStagingError`) instead of dying on the runner with
-`Could not find library file`. `.lib <section>`, `$VAR` and relative targets
-stay verbatim.
+`Could not find library file`. A relative file target is staged under a
+job-relative name. A one-token `.lib <section>` opens a section.
 
 A trailing `;`/`$` comment on an `.include`/`.inc`/`.lib` line is read as a
 comment, not as part of the target (a quoted filename keeps its own; a quote

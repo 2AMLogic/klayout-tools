@@ -289,7 +289,8 @@ def netlist_closure_key(
     of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is read on *this* host when
-    ``local``: expanded as the deck writer does (the local runner gets no
+    ``local``: visited inline in the original deck search context and expanded
+    as the deck writer does (the local runner gets no
     pin, so ``$PDK_ROOT`` is this host's environment) and keyed
     ``{"sha256"}`` for the file and its transitive closure, so editing or
     deleting it changes the key. Off-host its bytes cannot be
@@ -304,20 +305,17 @@ def netlist_closure_key(
 
     try:
         staged = sim_local_closure.local_closure(
-            netlist_path, roots=sim_staging.host_resolved_roots(request)
+            netlist_path,
+            roots=sim_staging.host_resolved_roots(request),
+            resolve_host=local,
         )
         digests = (
             sha256_file_required(item.source_path or item.local_path or "")
             for item in staged.includes
         )
         if not local:
-            return offhost_closure_key(digests, staged.host_resolved_detail)
-        return [
-            {"sha256": digest} for digest in digests
-        ] + sim_local_closure.host_resolved_key(
-            [target for target, _ in staged.host_resolved_detail],
-            roots=sim_staging.host_resolved_roots(request),
-        )
+            return offhost_closure_key(digests, staged.host_resolved_includes)
+        return [{"sha256": digest} for digest in digests]
     except (sim_staging.IncludeStagingError, OSError) as exc:
         return unresolved_closure_key(str(exc))
 
