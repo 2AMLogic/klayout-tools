@@ -173,3 +173,23 @@ def test_stager_uses_the_last_completed_include_only_for_includes(tmp_path):
     deck.write_text('.include "outer dir/h.cir"\n.lib extra.lib tt\n')
     with pytest.raises(staging.IncludeStagingError, match="extra.lib"):
         staging.stage_netlist(str(deck), netlist_staged_name="top.cir")
+
+
+@requires_ngspice(min_major=46)
+def test_carrier_precedes_the_previous_include_directory(tmp_path):
+    root = tmp_path / "design"
+    _write(root, "first dir/h.cir", "* previous include\n")
+    _write(root, "first dir/y.cir", layout.FAR)
+    _write(root, "sub dir/frag.cir", ".include y.cir\n")
+    _write(root, "sub dir/y.cir", layout.NEAR)
+    deck = layout.body(
+        root,
+        '.include "first dir/h.cir"',
+        '.include "sub dir/frag.cir"',
+        layout.DUT.rstrip(),
+    )
+    override, gated = _copies(root, deck)
+    for path, expected in ((deck, -1e-3), (override, -0.25e-3), (gated, -1e-3)):
+        assert _op_current(
+            str(path), tmp_path / path.stem, 1, source="v1"
+        ) == pytest.approx(expected)

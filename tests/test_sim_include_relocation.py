@@ -96,7 +96,7 @@ def test_relocation_keeps_quoting_trailing_comments_and_crlf(tmp_path):
     other = tmp_path / "other dir"
     _write(tmp_path, "sub dir/frag.cir", "")
     (sub / "frag.cir").write_bytes(b"* frag\r\n.include inner.cir ; keep\r\n")
-    _write(tmp_path, "sub dir/inner.cir", "* beside the carrier\n")
+    # Only the previous include directory holds inner.cir, so frag must move.
     _write(tmp_path, "other dir/sib.cir", "* sibling\n")
     _write(tmp_path, "other dir/inner.cir", "* read first\n")
     dest = tmp_path / "scratch"
