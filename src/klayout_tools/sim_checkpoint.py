@@ -12,17 +12,27 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import sim_analysis_overrides as _sao
-from . import sim_batch_observer, sim_mismatch_scale
+from . import sim_batch_observer
 from ._provenance import sha256_file, sha256_file_required
 from .sim_batch_reuse import recorded_libraries, recorded_payload
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_MODE as DEFAULT_MC_SEED_MODE,
+)
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_SCOPE as DEFAULT_MC_SEED_SCOPE,
+)
+from .sim_checkpoint_keys import (
+    _key_in_initial_conditions,
+    _key_in_mc_mismatch_scale,
+    _key_in_mc_seed_options,
+    _key_in_mc_seeds,
+)
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
 if TYPE_CHECKING:
     from .sim_batch_netlist import BatchNetlist
 
-DEFAULT_MC_SEED_SCOPE = "per_corner"
-DEFAULT_MC_SEED_MODE = "derived"
 DEFAULT_SAVE_MODE = "all"
 
 
@@ -69,85 +79,6 @@ def restore_checkpoint(
     checkpoint.worker_models_lib = libraries
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
-
-
-def _key_in_initial_conditions(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #3881: a start state changes the transient result, so a changed
-    map must not reuse a stored one. Keyed in only when present, leaving every
-    legacy fingerprint untouched."""
-    ics = {
-        point.corner_id: point.initial_conditions
-        for point in corner_points
-        if point.initial_conditions
-    }
-    if ics:
-        payload["initial_conditions"] = ics
-
-
-def _key_in_mc_mismatch_scale(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #3942/#5486: corner IDs carry neither seeds nor the sigma scale,
-    so a resume under another ``monte_carlo.mismatch_scale`` would reuse
-    samples drawn at the old scale. Keyed in only when declared, as the
-    ``(param, value)`` cards actually written -- one for a switch family, one
-    per scanned sigma otherwise, so two sg13g2 runs differing only in the
-    scale key differently."""
-    mc_scales = sorted(
-        {
-            card
-            for point in corner_points
-            for card in sim_mismatch_scale.seed_cards(point.mc_seed)
-        }
-    )
-    if mc_scales:
-        payload["mc_mismatch_scale"] = mc_scales
-
-
-def _key_in_mc_seed_options(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #2899/#4173: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed_scope`` / ``seed_mode`` would reuse samples drawn from
-    other seeds. Each is keyed in off its default only, so an existing
-    checkpoint stays valid for a request that omits the field."""
-    for field, default, key in (
-        ("seed_scope", DEFAULT_MC_SEED_SCOPE, "mc_seed_scope"),
-        ("seed_mode", DEFAULT_MC_SEED_MODE, "mc_seed_mode"),
-    ):
-        values = {
-            point.mc_seed[field]
-            for point in corner_points
-            if point.mc_seed and field in point.mc_seed
-        } - {default}
-        if values:
-            payload[key] = sorted(values)
-
-
-def _key_in_mc_seeds(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #8390: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed`` (or ``seed_mode``/``seed_scope``/``vary``) would
-    reuse samples drawn from the old seed. Keys one digest over each sample's
-    drawn ``process_seed``/``mismatch_seed``/``rndseed``, in corner order.
-    Only when some point is a Monte Carlo sample, so a non-MC fingerprint is
-    unchanged; an existing MC checkpoint or shard map stops matching once."""
-    rows = [
-        [
-            point.corner_id,
-            point.mc_seed.get("process_seed"),
-            point.mc_seed.get("mismatch_seed"),
-            point.mc_seed.get("rndseed"),
-        ]
-        for point in corner_points
-        if point.mc_seed
-    ]
-    if rows:
-        blob = json.dumps(rows, separators=(",", ":")).encode("utf-8")
-        payload["mc_seeds"] = hashlib.sha256(blob).hexdigest()
 
 
 def _checkpoint_fingerprint(
