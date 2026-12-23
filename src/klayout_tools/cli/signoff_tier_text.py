@@ -19,6 +19,7 @@ from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_text_line import print_report_line
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
+from ._stdout_encoding import escaped
 from .color import Palette
 
 
@@ -29,7 +30,9 @@ def input_verified_statement(citation: dict) -> str | None:
         return None
     closure = citation.get("sim_closure") or {}
     if closure.get("status") == "stale":
-        paths = ", ".join(row.get("path") or "(unnamed)" for row in closure["stale"])
+        paths = ", ".join(
+            escaped(row.get("path") or "(unnamed)") for row in closure["stale"]
+        )
         return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
     basis = citation.get("content_hash_basis")
     if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
@@ -239,7 +242,7 @@ def print_binding_members(members: list[dict] | None) -> None:
     (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
     by name, for that module's file-size ratchet."""
     for member in members or []:
-        path = member_label(member.get("path"))
+        path = escaped(member_label(member.get("path")))
         suffix = f" ({member['reason']})" if member.get("reason") else ""
         print_report_line(f"        member {path}: {member.get('status')}{suffix}")
 
@@ -314,7 +317,7 @@ def print_unverified_graded_citations(item: dict) -> None:
         if entry.get("input_verified") is False:
             print_report_line(
                 f"        input CHANGED (member {position} of {len(graded)}): "
-                f"{entry.get('citation')} -- recorded hash no longer matches"
+                f"{escaped(entry.get('citation'))} -- recorded hash no longer matches"
             )
 
 
@@ -338,7 +341,7 @@ def _print_citation_deck_drift(
 ) -> None:
     parts = citation.get("parts") or []
     if not parts:
-        where = f"{member}: {label}" if label else member
+        where = f"{member}: {escaped(label)}" if label else member
         _print_stale_deck_drift(
             citation.get("deck_drift") or {}, f" ({where})" if where else ""
         )
@@ -346,7 +349,7 @@ def _print_citation_deck_drift(
     # The lead part is also copied into the compound citation. Print each
     # part once and identify its evidence, including within grouped item 11.
     for part in parts:
-        source = part.get("file") or part.get("command")
+        source = escaped(part.get("file") or part.get("command"))
         where = member or part["kind"]
         _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
 

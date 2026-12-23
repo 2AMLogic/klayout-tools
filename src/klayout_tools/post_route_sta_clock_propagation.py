@@ -1,4 +1,18 @@
-"""Emit OpenSTA clock-propagation queries and parse their count and latency evidence."""
+"""Emit OpenSTA clock-propagation queries and parse their count and latency evidence.
+
+A request may declare several port clocks (``constraints.clocks``, issue
+#4241); every one of them is marked propagated, so every one of them is
+evidenced (issue #10480): :func:`evidence_lines` emits one sink-count query
+per port clock and :func:`response_block` reports each clock's own count and
+latency under ``clock_propagation.by_clock``, next to the primary clock's
+figures in the block's original three fields.
+
+The count is the engine's answer for that clock alone. The latency rows are
+whatever ``report_clock_latency`` prints under the clock's section, and on
+the pinned build that is not always that clock's own tree: a default input
+delay lands on secondary clock ports too, and the engine then lists the
+secondary clock's sink pins under the primary clock as well (issue #10494).
+"""
 
 from __future__ import annotations
 
@@ -39,10 +53,39 @@ _CLOCK_SINK_SAMPLE_LIMIT = 20
 #: number of pins the latency report happens to name.
 _CLOCK_SINK_COUNT_BEGIN = "===KLT_STA_CLOCK_SINK_COUNT_BEGIN==="
 _CLOCK_SINK_COUNT_END = "===KLT_STA_CLOCK_SINK_COUNT_END==="
+#: What every sink-count marker starts with, whichever clock it brackets
+#: (:func:`sink_count_markers`): a stdout without it predates the count query.
+_CLOCK_SINK_COUNT_STEM = "===KLT_STA_CLOCK_SINK_COUNT"
 #: The one parseable row inside the sink-count block: the count itself. An
 #: ``KLT_STA_CLOCK_SINK_COUNT_ERROR <msg>`` row (the ``catch`` arm) matches
 #: nothing and parses as unknown.
 _CLOCK_SINK_COUNT_RE = re.compile(r"^KLT_STA_CLOCK_SINK_COUNT (\d+)$")
+
+
+def port_clocks(clock_port: str, clock_extras: dict[str, Any] | None) -> list[str]:
+    """Every port clock of a request, primary first: the names
+    ``clock_targets.clocks[].port`` echoes, and the keys of
+    ``clock_propagation.by_clock``. Generated clocks (evidenced in the
+    ``generated_clocks`` response block) and virtual clocks (no tree, never
+    marked propagated) are not port clocks."""
+    return [clock_port, *(c["port"] for c in (clock_extras or {}).get("clocks", []))]
+
+
+def sink_count_markers(index: int) -> tuple[str, str]:
+    """The ``(begin, end)`` markers of the sink-count block for the port
+    clock at declaration *index* (issue #10480). The primary clock (``0``)
+    keeps the issue #7417 markers, so a single-clock session's Tcl and stdout
+    are unchanged; a later clock's markers carry its index. The index, not
+    the position of a block among the blocks that survived, is what pairs a
+    count with its clock -- a lost block can never hand its neighbour's
+    count to the wrong clock -- and it keeps caller-supplied clock names
+    (brackets and spaces are legal in them) out of the parsed stream."""
+    if index == 0:
+        return _CLOCK_SINK_COUNT_BEGIN, _CLOCK_SINK_COUNT_END
+    return (
+        f"{_CLOCK_SINK_COUNT_STEM}_{index}_BEGIN===",
+        f"{_CLOCK_SINK_COUNT_STEM}_{index}_END===",
+    )
 
 
 def _clock_latency_lines() -> list[str]:
@@ -66,7 +109,7 @@ def _clock_latency_lines() -> list[str]:
     ]
 
 
-def _clock_sink_count_lines(clock_port: str) -> list[str]:
+def _clock_sink_count_lines(clock_port: str, index: int = 0) -> list[str]:
     """Marker-delimited count of *clock_port*'s sink pins (issue #7417) --
     OpenSTA's own ``all_registers -clock [get_clocks <clock_port>]
     -clock_pins`` enumeration, so ``clock_propagation.clock_sinks`` is the
@@ -86,9 +129,14 @@ def _clock_sink_count_lines(clock_port: str) -> list[str]:
     (:func:`_parse_clock_sink_count` -> unknown) instead of a wrong
     number. Error text is flattened to one line (the
     :func:`_constraint_completeness_lines` convention) so a newline in an
-    engine message can never inject a parseable count row."""
+    engine message can never inject a parseable count row.
+
+    *index* is the clock's position among the request's port clocks; it
+    selects the block's markers (:func:`sink_count_markers`) and nothing
+    else."""
+    begin, end = sink_count_markers(index)
     return [
-        f'puts "{_CLOCK_SINK_COUNT_BEGIN}"',
+        f'puts "{begin}"',
         "if {[catch {",
         f"        set klt_sink_clks [get_clocks {_tcl_literal(clock_port)}]",
         "        if {[llength $klt_sink_clks] != 1} {",
@@ -101,16 +149,50 @@ def _clock_sink_count_lines(clock_port: str) -> list[str]:
         "    } else {",
         '        puts "KLT_STA_CLOCK_SINK_COUNT $klt_sink_msg"',
         "    }",
-        f'puts "{_CLOCK_SINK_COUNT_END}"',
+        f'puts "{end}"',
     ]
 
 
-def _parse_clock_latency(stdout: str, clock_name: str) -> dict[str, Any]:
-    """The ``clock_propagation`` evidence block (issue #2739), parsed from
+def evidence_lines(clock_ports: list[str]) -> list[str]:
+    """The propagated-clock evidence of one session: the latency dump (which
+    already carries a section per clock), then one sink-count query per port
+    clock in declaration order, each under its own index."""
+    lines = _clock_latency_lines()
+    for index, clock_port in enumerate(clock_ports):
+        lines += _clock_sink_count_lines(clock_port, index)
+    return lines
+
+
+def response_block(stdout: str, clock_ports: list[str]) -> dict[str, Any]:
+    """The response's ``clock_propagation`` block for *clock_ports* (primary
+    first, issue #10480): ``by_clock`` maps every port clock to its own
+    :func:`_parse_clock_latency` evidence, ``clock`` names the primary clock,
+    and the three original fields repeat ``by_clock[clock]`` -- what they
+    have always described. Reordering the request's clocks changes ``clock``
+    and those three fields, never a ``by_clock`` entry of a session that ran
+    the count queries; on a stdout with none, only the primary clock keeps
+    the marker-less zero (:func:`_parse_clock_latency`)."""
+    by_clock = {
+        name: _parse_clock_latency(stdout, name, index)
+        for index, name in enumerate(clock_ports)
+    }
+    primary = by_clock[clock_ports[0]]
+    return {
+        "clock": clock_ports[0],
+        **primary,
+        "clock_sinks_sample": list(primary["clock_sinks_sample"]),
+        "by_clock": by_clock,
+    }
+
+
+def _parse_clock_latency(
+    stdout: str, clock_name: str, index: int = 0
+) -> dict[str, Any]:
+    """One clock's ``clock_propagation`` evidence (issue #2739), parsed from
     one session's :data:`_CLOCK_LATENCY_BEGIN`/:data:`_CLOCK_LATENCY_END`
-    ``report_clock_latency`` dump and
-    :data:`_CLOCK_SINK_COUNT_BEGIN`/:data:`_CLOCK_SINK_COUNT_END`
-    sink-count query for the request's clock:
+    ``report_clock_latency`` dump and the sink-count query the script ran for
+    the port clock at declaration *index* (:func:`sink_count_markers`; the
+    primary clock by default):
 
     - ``clock_sinks`` -- the number of clock sink pins the engine's own
       ``all_registers -clock ... -clock_pins`` enumeration returned (issue
@@ -119,10 +201,12 @@ def _parse_clock_latency(stdout: str, clock_name: str) -> dict[str, Any]:
       real tree and is never used for this field). ``0`` is the explicit
       "propagation could not be established" signal -- the count query
       returned zero (a clock reaching no clock pin), or, on a
-      count-marker-less stdout (an older capture), the section header
-      printed with no ``network latency`` row under it. ``None`` means
-      unknown. A failed or incomplete count query yields ``None`` even
-      when the latency section consists only of its header.
+      count-marker-less stdout (an older capture), the primary clock's
+      section header printed with no ``network latency`` row under it.
+      ``None`` means unknown. A failed or incomplete count query yields
+      ``None`` even when the latency section consists only of its header,
+      and so does a later clock (*index* > 0) on a marker-less stdout: the
+      engine can print a bare header for a clock that does reach registers.
     - ``max_network_latency_ns`` -- the worst ``network latency`` value the
       section reports (the max-column continuation values included);
       ``None`` when there are no sinks (or the section is absent).
@@ -149,13 +233,16 @@ def _parse_clock_latency(stdout: str, clock_name: str) -> dict[str, Any]:
             if len(sample) < _CLOCK_SINK_SAMPLE_LIMIT:
                 sample.append(pin)
     max_latency = _max_network_latency(rows)
-    clock_sinks = _parse_clock_sink_count(stdout)
+    clock_sinks = _parse_clock_sink_count(stdout, index)
+    # The marker-less fallback is the primary clock's reading of a stdout
+    # with no count query at all. Such a session never counted a later
+    # clock, and one that counted any clock leaves an uncounted clock unknown.
     if (
         clock_sinks is None
+        and index == 0
         and section_seen
         and not rows
-        and _CLOCK_SINK_COUNT_BEGIN not in stdout
-        and _CLOCK_SINK_COUNT_END not in stdout
+        and _CLOCK_SINK_COUNT_STEM not in stdout
     ):
         clock_sinks = 0
     return {
@@ -167,14 +254,15 @@ def _parse_clock_latency(stdout: str, clock_name: str) -> dict[str, Any]:
     }
 
 
-def _parse_clock_sink_count(stdout: str) -> int | None:
-    """The request clock's sink count from
-    :func:`_clock_sink_count_lines`' marker block: the integer on the
+def _parse_clock_sink_count(stdout: str, index: int = 0) -> int | None:
+    """The sink count of the port clock at declaration *index* from its
+    :func:`_clock_sink_count_lines` marker block: the integer on the
     ``KLT_STA_CLOCK_SINK_COUNT <n>`` row, or ``None`` when the block is
-    absent (a marker-less stdout from an older stub/capture), carries only
-    the ``catch`` arm's ``KLT_STA_CLOCK_SINK_COUNT_ERROR`` row, or holds no
-    parseable count -- unknown, never a guess."""
-    block = _extract_block(stdout, _CLOCK_SINK_COUNT_BEGIN, _CLOCK_SINK_COUNT_END)
+    absent (a marker-less stdout from an older stub/capture, or a session
+    that never reached this clock's query), carries only the ``catch`` arm's
+    ``KLT_STA_CLOCK_SINK_COUNT_ERROR`` row, or holds no parseable count --
+    unknown, never a guess and never another clock's count."""
+    block = _extract_block(stdout, *sink_count_markers(index))
     if block is None:
         return None
     for line in block.splitlines():

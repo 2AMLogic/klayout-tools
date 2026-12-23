@@ -346,7 +346,7 @@ jobs:
             scripts/mom_nec_reference.py scripts/mom_pypeec_reference.py
             scripts/install-fastcap.sh scripts/_install_common.sh
             scripts/patches/fastcap-2.0-modern-toolchain.patch
-            src/klayout_tools/_native.py src/klayout_tools/mom.py
+            src/klayout_tools/_native.py src/klayout_tools/mom.py src/klayout_tools/mom_spec.py
             src/klayout_tools/yield_analysis.py src/klayout_tools/yield_base.py
             src/klayout_tools/yield_csv_control.py src/klayout_tools/yield_readers.py
             src/klayout_tools/yield_counts.py
@@ -358,6 +358,7 @@ jobs:
             src/klayout_tools/wave.py src/klayout_tools/cli/wave_cmd.py
             tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
             tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
+            tests/test_mom_layered.py tests/test_mom_layered_spec.py
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
@@ -441,6 +442,7 @@ jobs:
             # locally.
             test_paths: >-
               tests/test_mom.py tests/test_mom_validation.py
+              tests/test_mom_layered.py tests/test_mom_layered_spec.py
               tests/test_mom_ports_validation.py
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py

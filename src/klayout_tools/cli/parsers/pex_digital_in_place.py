@@ -51,10 +51,14 @@ def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
             "once per source. Every testbench must drive every named source "
             "with a PULSE or PWL card; a source that is missing from a "
             "testbench, or carried there as DC/AC/SIN, is refused before "
-            "anything simulates. The same testbench runs on both legs, so "
+            "anything simulates. So is a card that provably never switches "
+            "during the run (issue #10301): equal PULSE levels, all-equal "
+            "PWL values, or a first edge at or past the request's transient "
+            "stop time. A level or time written as an expression is not "
+            "evaluated. The same testbench runs on both legs, so "
             "the digital inputs switch on the schematic leg too -- the "
             "report's `digital_in_place.stimulus.legs` says so. This is a "
             "static check of the source cards, not a measurement that the "
-            "logic toggled."
+            "logic toggled, and it does not read the nodes a source drives."
         ),
     )

@@ -571,9 +571,8 @@ def _print_foundry_cell_exceptions(citation: dict) -> None:
 
 
 def _print_cite_line(citation: dict) -> None:
-    """The ``cite:`` line naming what an item's evidence was: the executed
-    command (issue #825) or the evidence file (issue #722), as before; a
-    ``content_hash_basis`` (issue #6861) renders bare beside the hash."""
+    """Print the evidence file or executed command on one citation line.
+    Include the hash basis when the citation carries one (issue #6861)."""
     source = citation["file"] if citation["file"] is not None else citation["command"]
     basis = citation.get("content_hash_basis")
     basis = f", content_hash_basis={basis}" if basis is not None else ""
