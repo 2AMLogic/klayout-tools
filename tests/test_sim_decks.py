@@ -1123,7 +1123,7 @@ class _FakeFleet:
         if self.fail_collect:
             raise sb.BatchError("s3 collect failed")
         assert self.spec is not None
-        job_dir = os.path.join(local_dir, "..", "jobdir")
+        job_dir = os.path.join(local_dir, "jobdir")  # not shared between jobs
         os.makedirs(job_dir, exist_ok=True)
         worker_request = None
         for item in self.spec.inputs:
