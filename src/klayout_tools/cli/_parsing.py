@@ -119,20 +119,20 @@ def load_region(
     value: str | None,
     error_cls: ErrorFactory,
     flag: str = "--region",
+    *,
+    parse_int: Callable[[str], int | float] = int,
 ) -> tuple[float, float, float, float] | None:
     """Resolve an optional inline-JSON ``--region``-style value into a
-    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` when
-    ``value`` is ``None``.
+    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` if omitted.
 
-    ``value`` is an inline JSON array of four numbers in micrometres, e.g.
-    ``[0, 0, 100, 100]``. ``flag`` and ``error_cls`` behave as in
-    :func:`load_json_path_or_inline`.
+    With ``parse_int=float``, overflowing integer literals decode as infinity
+    just like overflowing exponents, for callers that validate finiteness.
     """
     if value is None:
         return None
 
     try:
-        data = json.loads(value)
+        data = json.loads(value, parse_int=parse_int)
     except (ValueError, RecursionError) as exc:
         raise error_cls(
             f"{flag} must be an inline JSON array of four numbers "

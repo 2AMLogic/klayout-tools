@@ -252,6 +252,7 @@
         "klayout_tools.economy_content",
         "klayout_tools.economy_device_classes",
         "klayout_tools.economy_footprint",
+        "klayout_tools.economy_footprint_utilization",
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
         "klayout_tools.economy_leases",
