@@ -2658,7 +2658,10 @@ and the two coexist deliberately rather than by oversight:
   `"repo"` path must be joined to *the invoking repo's* root (the cwd `klt`
   was run from), except for the request-anchored fields whose table rows
   below name their own resolution root (#6762, #6764) — those join to that
-  root instead; `"external"`/`"absent"` carry no usable path at all.
+  root instead; `"external"`/`"absent"` carry no usable path at all. One
+  field can carry a fourth value, and only on request: `"repo-ignored"` in
+  `klt sim`'s `environment.netlist_closure[]` (#10246; see "`scope:
+  "repo-ignored"`" below).
 - **Plain string** — a bare absolute filesystem path (or `null` before the
   artifact exists), with no `scope` alongside it. The historical shape every
   path field used before the envelope existed.
@@ -2861,6 +2864,40 @@ and `--check --rerun` rewrites its own fresh report by the same rule.
 No `schema_version` bump: the shape and the `scope` enum are unchanged, and
 `external` is the value the contract already defines for a path that will
 not resolve in the committed checkout.
+
+**`scope: "repo-ignored"` (issue #10246).** The rule above stays the default
+for every field of every verb. `klt sim --closure-ignored-paths` is the one
+opt-in exception, and it touches one field: a hashed
+`environment.netlist_closure[]` entry whose file is inside the checkout root
+and excluded by git is recorded as `{"path": "<repo-relative POSIX path>",
+"scope": "repo-ignored", "sha256": ...}` instead of `{"path": null, "scope":
+"external", ...}`.
+
+- The path is relative to the same root as a `repo` path, and the value is
+  never `repo`. `repo` promises that the path resolves in any clone of the
+  committed checkout; `repo-ignored` says git does not carry the file, so a
+  clone may not have it.
+- A path outside the root is still `external` with no path, a tracked or
+  un-ignored one still `repo`, and everything git cannot answer for is
+  unchanged. Order and every `sha256` are the default report's. The
+  top-level `netlist`, `models_lib`, `param_file`, the model files and every
+  other verb never carry the value.
+- From the `.git`-less sandbox copy above, the excluded path is relative to
+  the *enclosing* repository, so it carries the sandbox prefix
+  (`loom-nt/<id>/<run>/baseline/...`). That is the disclosure the default
+  prevents and the reason the value is written only when the caller asks.
+- Readers: `klt sim --check` joins the path to the report's own checkout (or
+  `--root`) as it does for `repo` and re-hashes the file, reporting it
+  missing by name where it is absent. `klt signoff --manifest` does not read
+  it; the include is `unverifiable` (`reason: "ignored"`).
+
+No `schema_version` bump: the entry's shape is unchanged, and the value is
+additive and opt-in (see "Pre-1.0 caveat: value sets within an unchanged
+shape can grow"). A report written without the flag is byte-identical to
+before, so a consumer meets the value only when the report's producer asked
+for it. A reader that does not know the value should treat the entry as it
+treats `external` — a path it cannot rely on — which is what `klt` readers
+that predate it do.
 
 **The layout-anchored verbs ask the same question of the layout (issue
 #9457).** `klt drc`/`extract`/`lvs`/`erc`/`pex`/`array-check` anchor their
@@ -3730,6 +3767,11 @@ The same holds for a diagnostic line that follows a report: `klt version
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
 
+A `klt` started with file descriptor 2 already closed (`klt ... 2>&-`) behaves
+as if its stderr were the null device: what it would write there is dropped,
+none of it is written to stdout instead, and the exit code is the one a
+connected stderr gets (issue #10415).
+
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
 invocation; every emitter that can fire ahead of an application error
@@ -3814,6 +3856,14 @@ attest`'s stream checks.
 - `error.command` — the subcommand name (e.g. `"layers"`).
 - `error.message` — a concise, human-readable description of what went wrong.
   No Python traceback is ever emitted.
+- A capacity refusal from a `klt sim` batch launch includes three fields under
+  `error`, also present on a batch-set member that reports that launch error.
+  `image_profile` is the submitted image profile (default `sim`). `limit` is
+  one of `spot_pools`, `shared_vcpu_budget`, `profile_vcpu_slice`, `instance_cap`
+  or `unidentified` (unrecognized temporary refusal). `pool_error_counts` maps
+  each printed Spot error code to a positive integer count for the final
+  launch call. It is `{}` for other limits or when no pool rows were printed.
+  See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure
@@ -4158,6 +4208,17 @@ Failed or incomplete runs use `stimulus.planned_legs` to identify the
 requested legs, including any skipped in preflight. `klt signoff` quotes the block as
 `citation.digital_in_place` on a `pex` citation. All are additive, so **no
 `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
+Issue #10301 adds `tran_stop_s` (number or `null`) to each
+`stimulus.cards[]` entry: the transient stop time the card's first edge was
+checked against. On the `klt signoff` side it adds the optional
+evidence-entry key `digital_in_place_cell` (string) and, beside a
+`digital_not_in_place` refusal for a cell mismatch, `detail.expected_cell`
+and `detail.reported_cell`. All additive, **no `schema_version` bump**. Two
+verdicts tighten: `require_digital_in_place: true` on item 7 of a block that
+is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
+quoted switching card is provably static is now `digital_not_in_place`. See
+[`cli/signoff.md`](cli/signoff.md).
 
 ### `klt pex` schematic-side content digests (issue #2875)
 

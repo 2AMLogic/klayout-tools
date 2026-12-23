@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
+from ._stream_dbu import stream_dbu_problem
+
 # File descriptors are process-wide. Concurrent readers must restore them in
 # order, including when one reader raises or a read is nested.
 _redirect_lock = threading.RLock()
@@ -75,6 +77,17 @@ def stream_format(path: str, options: Any) -> str:
     return options.format
 
 
+def output_dbu_problem(path: str, dbu_um: float) -> str | None:
+    """Why :func:`write_stream` would refuse to write a layout of database
+    unit ``dbu_um`` (micrometres) to ``path``, or ``None`` when it would not:
+    :func:`~klayout_tools._stream_dbu.stream_dbu_problem` for the format the
+    name selects. For a caller that can refuse before it has a layout.
+    """
+    import klayout.db as kdb  # lazy, as in _layout.load_layout()
+
+    return stream_dbu_problem(dbu_um, stream_format(path, kdb.SaveLayoutOptions()))
+
+
 def write_stream(layout: Any, path: str, options: Any) -> None:
     """``layout.write(path, options)`` with the stream format taken from the
     extension of ``path`` and native stdout diagnostics sent to stderr for the
@@ -84,7 +97,15 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     ``Layout.write(path)``; against explicit ``options`` it keeps their format,
     so an ``x.oas`` path written with default options came out as GDS2 (#9578).
     A name whose format KLayout cannot resolve leaves ``options`` unchanged.
+
+    A database unit the selected format cannot carry raises ``ValueError``
+    before the file is opened (issue #10381). KLayout's writers take one, and
+    leave a stream that cannot be read back or that reads back at a zero unit.
     """
-    stream_format(path, options)
+    # An explicit save unit replaces the layout's own in the stream.
+    dbu_um = options.dbu or layout.dbu
+    problem = stream_dbu_problem(dbu_um, stream_format(path, options))
+    if problem:
+        raise ValueError(f"the database unit ({dbu_um!r} um) {problem}")
     with native_stdout_to_stderr():
         layout.write(path, options)

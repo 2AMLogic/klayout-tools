@@ -22,7 +22,8 @@ positional arguments:
 
 options:
   -h, --help show this help message and exit
-  --manifest PATH merge the entries into this manifest JSON (created if absent)
+  --manifest PATH merge the entries into this manifest JSON (created if absent); an entry with the sha256 and name of an existing one replaces it
+  --keep-existing-producer with --manifest: leave an entry that already has a file's sha256 and name exactly as it is (producer included) instead of replacing it, so a resumed run only appends
   --kind {evidence}
   --name NAME entry name (single file only; default: the path relative to its git checkout)
   --name-prefix PREFIX name each entry PREFIX/<path relative to --name-root>, so many files are stored in one run; takes no --name

@@ -3735,12 +3735,12 @@ def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypat
     assert f"{_MIM_1F0_C_F:.12g}" in text
 
 
-def test_run_pex_model_mismatch_is_reported_but_does_not_change_status(
+def test_run_pex_model_set_mismatch_qualifies_a_passing_status(
     tmp_path, resistor_layout, monkeypatch
 ):
-    """Issue #2402: a `model_mismatch` finding is additive -- it is reported
-    beside `status`/`delta[].status`, never folded into either, mirroring
-    `body_bias`'s own "reported, not enforced" precedent (issue #1983). The
+    """Issue #9443, reversing #2402's "reported, not enforced": a `model_set`
+    `model_mismatch` leaves every `delta[].status` as measured and turns the
+    passing aggregate into `not_checked`, with one run-level warning. The
     real extraction of `resistor_layout` writes only a plain `R` card (no
     `M`/`X`/`Q`/`D` device at all), so a schematic DUT with an extra `X`-card
     device the extracted side never instantiates is enough to trigger the
@@ -3763,15 +3763,14 @@ def test_run_pex_model_mismatch_is_reported_but_does_not_change_status(
     report = run_pex(resistor_layout, [str(request)], "sky130")
 
     assert calls["n"] == 2
-    # The finding never changes the grade.
-    assert report["status"] == "pass"
-    assert report["passed"] == 1
-    assert report["failed"] == 0
-    assert report["errored"] == 0
+    # The finding qualifies the aggregate, never a row.
+    assert report["status"] == "not_checked"
+    assert "sky130_fd_pr__nfet_g5v0" in report["warnings"][0]
+    assert (report["passed"], report["failed"], report["errored"]) == (1, 0, 0)
     assert all(row["status"] == "pass" for row in report["delta"])
 
     mismatch = report["model_mismatch"]
-    assert mismatch is not None
+    assert mismatch is not None and mismatch["kind"] == "model_set"
     assert mismatch["reference_only"] == ["sky130_fd_pr__nfet_g5v0"]
     assert mismatch["extracted_only"] == []
     # Orthogonal to the top-level interface checks -- both stay clean.

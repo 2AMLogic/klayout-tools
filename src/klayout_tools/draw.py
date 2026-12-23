@@ -35,8 +35,7 @@ from .draw_validation import (
     _is_array_count,
     _reject_unknown_keys,
     _require_array_counts_within_limit,
-    _require_gds2_encodable_dbu,
-    _require_oasis_readable_dbu,
+    _require_writable_dbu,
 )
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
@@ -114,12 +113,14 @@ def load_params_arg(value: str | None) -> dict[str, Any]:
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise DrawError(f"could not read params file '{value}': {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
+            # Not just JSONDecodeError: json's over-long-int parse error is a
+            # plain ValueError (issue #10421, as in _paths.py for #6233).
             raise DrawError(f"params file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise DrawError(
                 "--params must be a path to a JSON file or an inline JSON "
                 f"object: {exc}"
@@ -211,8 +212,7 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     # import cost -- same posture as the read-side verbs (see _layout.py).
     import klayout.db as kdb
 
-    _require_gds2_encodable_dbu(params, dbu_um, output_path, kdb)
-    _require_oasis_readable_dbu(params, dbu_um, output_path, kdb)
+    _require_writable_dbu(params, dbu_um, output_path)
 
     layout = kdb.Layout()
     top, base_name, dbu_um = _seed_layout(

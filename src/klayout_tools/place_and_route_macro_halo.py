@@ -4,7 +4,8 @@
 Both fields share one shape -- a bare number (uniform, um) or an object naming
 any subset of :data:`MACRO_HALO_SIDES` -- so one validator serves both; it
 lives here, error-class-injected like :mod:`.macros`, to keep
-:mod:`.place_and_route_request` from growing.
+:mod:`.place_and_route_request` from growing. :func:`_macro_footprint`, the
+placed rectangle those margins expand, lives here too.
 """
 
 from __future__ import annotations
@@ -89,3 +90,33 @@ def merge_macro_margins(
         side: max((halo or {}).get(side, 0.0), (keepout or {}).get(side, 0.0))
         for side in MACRO_HALO_SIDES
     }
+
+
+#: ``request.macros[].orientation`` values that rotate the macro's own LEF
+#: ``SIZE`` by 90 degrees, so its placed footprint is ``height x width``
+#: rather than ``width x height`` -- what :func:`_macro_footprint` needs to
+#: get a halo blockage's rectangle right for a sideways-placed macro.
+_ROTATED_MACRO_ORIENTATIONS = frozenset({"R90", "R270", "MXR90", "MYR90"})
+
+
+def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]:
+    """The macro's placed footprint as ``(x1, y1, x2, y2)`` in microns.
+
+    ``x_um``/``y_um`` is the placed macro's **lower-left** corner -- live-
+    verified against OpenROAD 26Q3: ``place_macro -macro_name u_sram
+    -location {10 10} -orientation R0`` on a ``SIZE 20.0 BY 20.0`` macro
+    reports ``[INFO MPL-0035] Macro u_sram placed. Bounding box (10.000um,
+    10.000um), (30.000um, 30.000um)``. The width/height come from the
+    macro's own LEF ``SIZE``, swapped for the rotated orientations
+    (:data:`_ROTATED_MACRO_ORIENTATIONS`).
+    """
+    width = macro["width_um"]
+    height = macro["height_um"]
+    if macro["orientation"] in _ROTATED_MACRO_ORIENTATIONS:
+        width, height = height, width
+    return (
+        macro["x_um"],
+        macro["y_um"],
+        macro["x_um"] + width,
+        macro["y_um"] + height,
+    )
