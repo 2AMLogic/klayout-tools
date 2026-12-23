@@ -282,6 +282,20 @@ written by the 0.28.x serializer, issue
   `git grep -nE 'polygons_of_net\([a-z_]+,' -- src`, dropping the two
   docstring/comment mentions it also matches.
 
+  `klt extract` and `klt lvs` refuse such a module up front (issue
+  [#10822](https://github.com/2AMLogic/klayout-tools/issues/10822)): with
+  `klayout==0.28.17.post1` both died mid-run on `Netlist.top_circuits()`,
+  a 0.30 method. Both now check the imported module's version before any
+  engine runs and fail with a minimum-version error naming the installed
+  version, the `klayout>=0.30` floor and `pip install 'klayout>=0.30'` —
+  `ExtractError` for `klt extract`, `LvsError` for `klt lvs`, so exit 1 and
+  the usual error output, never a traceback. The same refusal reaches
+  `klt extract --check <report> --rerun`, `klt lvs --check <report> --rerun`
+  and an extracting `klt pex` (as a `PexError`). It refuses only a version
+  known to be below the floor: `0.30` and every later release run as
+  before, an unresolvable or unparseable version does not block, and the
+  other verbs listed above are unchanged.
+
   Installing an older engine anyway means bypassing the floor
   (`pip install --no-deps klayout-tools==<ver>` next to the older
   `klayout` module, with the remaining runtime dependencies —

@@ -138,6 +138,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from .build_identity import require_supported_klayout
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -312,10 +313,7 @@ from .lvs_net_merge_split import (
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
-from .lvs_netgen_sources import (
-    pin_order_rerun_excludes,
-    source_route_replay_options,
-)
+from .lvs_netgen_sources import pin_order_rerun_excludes, source_route_replay_options
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,  # noqa: F401
     _retry_with_neutral_family_names,  # noqa: F401
@@ -1339,6 +1337,7 @@ def run_lvs(
     if not isinstance(reference_spec, dict):
         raise LvsError("request.reference must be a JSON object")
 
+    require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
         return _run_runset_response(
             request, request_dir, portable_paths, omit_mismatches

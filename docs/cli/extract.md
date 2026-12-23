@@ -908,6 +908,29 @@ regardless of which verb (or how many process boundaries) placed it. See
 and [`docs/cli/lvs.md`](lvs.md) → "Mixed sky130_fd_sc_hd + analog-macro
 netlist" for the same artifact's DRC/LVS findings.
 
+### Minimum `klayout` module version (issue #10822)
+
+`klt extract` needs the `klayout` Python module at `0.30` or later — the
+floor `pyproject.toml` declares as `klayout>=0.30`. A resolver never pairs
+this package with an older module, but an install made with `--no-deps`
+beside one does. On `klayout==0.28.17.post1` extraction died mid-run with
+`AttributeError: 'Netlist' object has no attribute 'top_circuits'`. Every
+engine now checks the imported module's version before it runs, and a
+below-floor version is an application error (exit 1):
+
+```text
+klt extract: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that `klt extract`, `klt lvs` and `klt pex` are built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
+```
+
+Under `--format json` the same message is the `error.message` of the
+[error envelope](../json-contract.md#error-shape) on stderr, with empty
+stdout. `--check <report> --rerun` re-runs the extraction and reports the
+same error. `0.30` and every later release run as before, and an
+unresolvable or unparseable version never blocks. `--check` without
+`--rerun` runs no engine and is unchanged. See
+[`../design/klayout-engine-version-pin.md`](../design/klayout-engine-version-pin.md)
+→ "Engine version compatibility".
+
 ### Engine-version drift: `provenance.klayout_version_mismatch` (issue #7824)
 
 The default engine's report opts into the same engine-drift comparison
