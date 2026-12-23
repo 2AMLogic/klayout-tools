@@ -113,6 +113,7 @@ class _Reference:
     quote: str
     target: str
     hit: str
+    written: str  # ``hit`` as ngspice opens it, which decides its search words
 
     def relocated(self, destinations: dict[str, str]) -> str:
         moved = destinations.get(os.path.realpath(self.hit))
@@ -120,7 +121,9 @@ class _Reference:
             return self.line
         start, end = self.span
         return (
-            self.line[:start] + _quote(moved or self.hit, self.quote) + self.line[end:]
+            self.line[:start]
+            + _quote(moved or self.written, self.quote)
+            + self.line[end:]
         )
 
     @property
@@ -139,6 +142,7 @@ class _Source:
     path: str
     lines: list[str]
     refs: list[_Reference]
+    origin: str  # the path ngspice searches from
 
     def render(self, destinations: dict[str, str]) -> bytes:
         lines = list(self.lines)
@@ -179,14 +183,20 @@ class _ClosureWalk:
     ) -> list[_LibraryReference]:
         """Scan a file and its inline includes with an explicit stack."""
         libs: list[_LibraryReference] = []
-        stack = [self._scan(path, text, strict, libs, None, library)]
+        # ngspice opens a library by its real path, an include as written.
+        origin = os.path.realpath(path) if library else path
+        stack = [self._scan(path, origin, text, strict, libs, None, library)]
         while stack:
             child = next(stack[-1], None)
             if child is None:
                 stack.pop()
             else:
-                hit, content, child_strict, section = child
-                stack.append(self._scan(hit, content, child_strict, libs, section))
+                ref, content, child_strict, section = child
+                stack.append(
+                    self._scan(
+                        ref.hit, ref.written, content, child_strict, libs, section
+                    )
+                )
         if not library:
             self.search.finish_include(path)
         return libs
@@ -194,14 +204,15 @@ class _ClosureWalk:
     def _scan(
         self,
         path: str,
+        origin: str,
         text: str,
         strict: bool,
         libs: list[_LibraryReference],
         section: str | None,
         library: bool = False,
-    ) -> Iterator[tuple[str, str, bool, str | None]]:
-        self.search.read_file(path, text)
-        source = _Source(path, text.split("\n"), [])
+    ) -> Iterator[tuple[_Reference, str, bool, str | None]]:
+        self.search.read_file(origin, text)
+        source = _Source(path, text.split("\n"), [], origin)
         key = os.path.realpath(path)
         self.sources[key] = source
         first = len(libs)
@@ -210,13 +221,13 @@ class _ClosureWalk:
             if include is not None:
                 child = self._follow(source, index, include, strict=strict)
                 if child is not None:
-                    hit, content, child_strict = child
-                    yield hit, content, child_strict, section
-                    self.search.finish_include(hit)
+                    ref, content, child_strict = child
+                    yield ref, content, child_strict, section
+                    self.search.finish_include(ref.written)
                 elif source.refs and source.refs[-1].index == index:
-                    hit = source.refs[-1].hit
-                    self.search.finish_include(hit)
-                    included = os.path.realpath(hit)
+                    ref = source.refs[-1]
+                    self.search.finish_include(ref.written)
+                    included = os.path.realpath(ref.hit)
                     libs.extend(
                         replace(entry, section=section)
                         for entry in self.inline_libraries.get(included, ())
@@ -303,13 +314,11 @@ class _ClosureWalk:
         target = self._expand_target(source, target)
         if not target or "$" in target:
             return None
+        include = _NETLIST_INCLUDE_RE.match(source.lines[card_index]) is not None
         with self.search.card(
-            source.path,
-            card_index + 1,
-            include=_NETLIST_INCLUDE_RE.match(source.lines[card_index]) is not None,
-            error=IncludeRelocationError,
+            source.path, card_index + 1, include=include, error=IncludeRelocationError
         ):
-            hit = self.search.resolve(target, source.path)
+            hit = self.search.resolve(target, source.origin)
         return _Reference(
             index,
             card_index,
@@ -318,6 +327,7 @@ class _ClosureWalk:
             quote,
             target,
             hit,
+            self.search.written if include else hit,
         )
 
     def _expand_target(self, source: _Source, target: str) -> str:
@@ -327,7 +337,7 @@ class _ClosureWalk:
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
-    ) -> tuple[str, str, bool] | None:
+    ) -> tuple[_Reference, str, bool] | None:
         ref = self._reference(source, index, index, match.span("target"))
         if ref is None:
             return None
@@ -342,7 +352,7 @@ class _ClosureWalk:
                 )
             return None
         self.search.visit_include(
-            ref.hit, source.path, index + 1, IncludeRelocationError
+            ref.written, source.path, index + 1, IncludeRelocationError
         )
         source.refs.append(ref)
         if os.path.realpath(ref.hit) in self.sources or (
@@ -355,7 +365,7 @@ class _ClosureWalk:
             if strict:
                 raise
             return None
-        return ref.hit, text, strict
+        return ref, text, strict
 
 
 def _moves(source: _Source, ref: _Reference, dirs: list[str] | None) -> bool:
@@ -364,7 +374,7 @@ def _moves(source: _Source, ref: _Reference, dirs: list[str] | None) -> bool:
     resolves the same from any deck."""
     if not ref.relative:
         return False
-    own = os.path.abspath(os.path.join(os.path.dirname(source.path), ref.target))
+    own = os.path.abspath(os.path.join(os.path.dirname(source.origin), ref.target))
     if dirs is None or ref.hit != own:
         return True
     others = (os.path.join(directory, ref.target) for directory in dirs)
@@ -406,7 +416,6 @@ def absolutize_closure(
     expansion order. In strict mode, refuse a missing relative include before
     dispatch. Otherwise, let the engine report it.
     """
-    netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
     walk = _ClosureWalk(netlist_path)

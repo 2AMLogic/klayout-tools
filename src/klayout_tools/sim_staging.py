@@ -21,10 +21,8 @@ builders cannot drift apart on include handling:
   resolves to a readable file on the submitting host is uploaded alongside
   the netlist under a flat, job-relative name, and the directive is
   rewritten to that name -- recursively, so an included file's own includes
-  are staged too. A relative target is resolved as ngspice 46/47 load it
-  (issues #10229, #10634). :class:`~klayout_tools.sim_include_search.IncludeSearchPath`
-  searches sourcepath words in textual depth-first order, then the carrier's
-  directory and, for inline includes, the most recently completed include's directory.
+  are staged too. As in ngspice 46/47 (#10229, #10634), :class:`.IncludeSearchPath`
+  searches sourcepath words in textual depth-first order, then its fallbacks.
 - **Refuse what cannot.** An include that resolves nowhere on this host
   raises :class:`IncludeStagingError`, which the backends re-raise as
   ``SimError`` -- a named, exit-1 submit-time failure instead of a job that
@@ -90,7 +88,7 @@ import hashlib
 import os
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ._provenance import sha256_file_required
@@ -912,19 +910,21 @@ class _Stager(_DirectiveRewriter):
 
         return read_files(self, item, label=label)
 
-    def _read_include(self, item: _Pending, path: str, *, mode: str, where: str) -> str:
+    def _read_include(
+        self, item: _Pending, path: str, *, mode: str, where: str, written: str
+    ) -> str:
         name = self.stage(
             path, mode=mode, field=item.field, where=where, depth=item.depth + 1
         )
         for index, pending in enumerate(self.pending):
             if pending.staged_name == name:
-                self.inline_pending = self.pending.pop(index)
+                self.inline_pending = replace(self.pending.pop(index), written=written)
                 break
         else:
             if mode == _MODE_NETLIST:
                 # Replay library calls when another section includes this file.
                 self.inline_pending = _Pending(
-                    path, name, mode, item.field, item.depth + 1
+                    path, name, mode, item.field, item.depth + 1, written
                 )
         return name
 

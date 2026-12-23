@@ -222,3 +222,179 @@ def test_repeated_carrier_cannot_share_one_rewrite_between_split_directories(
         SimError, match=r"body.cir' line 2: repeated include .*b b/common.cir"
     ):
         _job(body, backend)
+
+
+def _write_dotdot(root, target, *, carrier="b b/n.cir"):
+    """``target`` leaves the split ``b b`` through ``..`` to read ``a/x.cir``."""
+    _write(root, carrier, f'.include "{target}"\n.include params.cir\n')
+    _write(root, "a/x.cir", "* x\n")
+    _write(root, "a/params.cir", ".param res=3000\n")
+    return _write(root, "b b/params.cir", ".param res=1000\n")
+
+
+def _picks(body, tmp_path, request=None):
+    """The last file of the staged closure."""
+    job = sim_staging.stage_sim_job(
+        request or {},
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend="batch",
+    )
+    return job.files[-1].source_path
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_dotdot_out_of_a_split_directory_adds_no_directory(tmp_path, backend, absolute):
+    target = f"{tmp_path}/b b/../a/x.cir" if absolute else "../a/x.cir"
+    expected = _write_dotdot(tmp_path, target)
+    body = _write(tmp_path, "body.cir", '.include "b b/n.cir"\n' + _CIRCUIT)
+    assert _job(body, backend).netlist.includes[-1].source_path == str(expected)
+    # The local resume key hashes the file the local run loads.
+    digest = hashlib.sha256(expected.read_bytes()).hexdigest()
+    key = sim_checkpoint.netlist_closure_key({}, str(body), local=True)
+    assert key[-1] == {"sha256": digest}
+
+
+@pytest.mark.parametrize(
+    "target,params,expected",
+    [
+        # `b b/../a` contributes `b` alone: never `a`, although x.cir is there.
+        ("b b/../a/x.cir", ["a", "c"], "c"),
+        ("b b/../a/x.cir", ["a", "b", "c"], "b"),
+        # The word `RD/../a` names nothing, because there is no `RD`.
+        ("R'D/../a/x.cir", ["a", "c"], "c"),
+        # A split name after `..` keeps its first word.
+        ("a/../b b/x.cir", ["b", "b b", "c"], "b"),
+        # Without a split name `..` changes nothing.
+        ("a/../a/x.cir", ["a", "c"], "a"),
+    ],
+)
+def test_dotdot_spellings_search_the_words_as_written(
+    tmp_path, target, params, expected
+):
+    body = _write(
+        tmp_path,
+        "body.cir",
+        f'.include "{target}"\n.include c/bias.cir\n.include params.cir\n',
+    )
+    for name in ("a/x.cir", "b b/x.cir", "R'D/keep", "c/bias.cir"):
+        _write(tmp_path, name, "* text\n")
+    for directory in params:
+        _write(tmp_path, f"{directory}/params.cir", f"* {directory}\n")
+    assert _picks(body, tmp_path) == str(tmp_path / expected / "params.cir")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    top = absolutize_closure(str(body), body.read_text(), str(copy), top_name="g")
+    assert f"{tmp_path / expected / 'params.cir'}" in open(top).read().split("\n")[2]
+
+
+def test_dotdot_in_the_netlist_path_itself_is_split_as_written(tmp_path):
+    """``R&D/../net`` contributes ``R``; the carrier fallback still finds net/."""
+    _write(tmp_path, "R&D/keep", "")
+    body = _write(tmp_path, "net/body.cir", ".include c/x.cir\n.include params.cir\n")
+    _write(tmp_path, "net/c/x.cir", "* x\n")
+    own = _write(tmp_path, "net/params.cir", "* own\n")
+    split = _write(tmp_path, "R/params.cir", "* first word\n")
+    spelled = f"{tmp_path}/R&D/../net/body.cir"
+    assert _picks(spelled, tmp_path) == str(split)
+    assert _picks(body, tmp_path) == str(own)
+
+
+def test_a_word_that_leaves_the_working_directory_is_refused(tmp_path):
+    body = _write(
+        tmp_path, "body.cir", '.include "b ../common.cir"\n.include params.cir\n'
+    )
+    _write(tmp_path, "b ../common.cir", "* common\n")
+    _write(tmp_path, "b ../params.cir", "* params\n")
+    with pytest.raises(SimError, match=r"body.cir' line 2:.*sourcepath.*b \.\."):
+        _job(body, "batch")
+
+
+_LIBRARY = (
+    ".lib tt\n.include sub/common.cir\n.include c/bias.cir\n"
+    ".include params.cir\n.endl tt\n"
+)
+
+
+def _write_symlinked_library(root, right):
+    """``lib/m.lib`` links to ``shared/m.lib`` and repeats ``a/common.cir``."""
+    common = _write(root, "a/common.cir", "* common\n")
+    _write(root, "shared/m.lib", _LIBRARY)
+    for directory in ("lib/sub", "shared/sub"):
+        (root / directory).mkdir(parents=True)
+        (root / directory / "common.cir").symlink_to(common)
+    (root / "lib/m.lib").symlink_to(root / "shared/m.lib")
+    _write(root, "c/bias.cir", "* bias\n")
+    _write(root, "lib/sub/params.cir", ".param res=2000\n")
+    return _write(root, f"{right}/params.cir", ".param res=1000\n")
+
+
+_CARDS = ".include a/common.cir\n.lib lib/m.lib tt\n"
+
+
+@pytest.mark.parametrize("right", ["c", "shared/sub", "shared"])
+def test_symlinked_library_searches_from_its_real_file(tmp_path, right):
+    expected = _write_symlinked_library(tmp_path, right)
+    body = _write(tmp_path, "body.cir", _CARDS + _CIRCUIT)
+    for backend in ("batch", "remote"):
+        assert _job(body, backend).netlist.includes[-1].source_path == str(expected)
+
+    # The same cards inside a declared library, staged as model inputs.
+    _write(tmp_path, "top.lib", f".lib tt\n{_CARDS}.endl tt\n")
+    bare = _write(tmp_path, "bare.cir", _CIRCUIT)
+    request = {
+        "options": {"stage_model_inputs": True},
+        "models": {"lib": "top.lib"},
+    }
+    assert _picks(bare, tmp_path, request) == str(expected)
+
+
+def test_declared_models_search_from_the_path_ngspice_opens(tmp_path):
+    """The corner deck reads ``models.lib`` with ``.lib`` and
+    ``models.param_file`` with ``.include``."""
+    _write(tmp_path, "shared/m.lib", ".lib tt\n.include corner.inc\n.endl tt\n")
+    _write(tmp_path, "shared/p.inc", ".include corner.inc\n")
+    for directory in ("shared", "lib"):
+        _write(tmp_path, f"{directory}/corner.inc", f"* {directory}\n")
+    for name in ("m.lib", "p.inc"):
+        (tmp_path / "lib" / name).symlink_to(tmp_path / "shared" / name)
+    body = _write(tmp_path, "body.cir", _CIRCUIT)
+    for key, name, expected in [
+        ("lib", "m.lib", "shared"),
+        ("param_file", "p.inc", "lib"),
+    ]:
+        request = {
+            "options": {"stage_model_inputs": True},
+            "models": {key: f"lib/{name}"},
+        }
+        assert _picks(body, tmp_path, request) == str(
+            tmp_path / expected / "corner.inc"
+        )
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("layout", ["dotdot", "c", "shared/sub", "shared"])
+def test_staged_and_relocated_runs_match_the_original(tmp_path, layout):
+    source = tmp_path / "src"
+    if layout == "dotdot":
+        _write_dotdot(source, "../a/x.cir")
+        body = _write(source, "body.cir", '.include "b b/n.cir"\n' + _CIRCUIT)
+    else:
+        _write_symlinked_library(source, layout)
+        body = _write(source, "body.cir", _CARDS + _CIRCUIT)
+    job = tmp_path / "job"
+    copy = tmp_path / "copy"
+    job.mkdir()
+    copy.mkdir()
+    _materialize(_job(body, "batch").files, job)
+    decks = {
+        "original": str(body),
+        "staged": str(job / "netlist.cir"),
+        "relocated": absolutize_closure(
+            str(body), body.read_text(), str(copy), top_name="g.cir"
+        ),
+    }
+    for name, deck in decks.items():
+        assert _op_current(deck, tmp_path / f"run-{name}", 1) == pytest.approx(-0.001)

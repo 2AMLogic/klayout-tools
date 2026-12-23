@@ -1673,6 +1673,10 @@ directory.
 ngspice parses these directory names into words even when the original
 filename was quoted. For example, reading `"b b/common.cir"`, `"b;b/common.cir"`
 or `"b,b/common.cir"` can add the absolute path ending in `/b` to the search.
+The path is split as written, before `..` is followed: `"b b/../a/x.cir"` also
+adds `/b`, and never `a`. An `.include` contributes the directory of its path as
+written. A `.lib` file contributes the directory of its real file, so the
+includes of a symlinked library are searched beside the file it links to.
 If the search list has no match, ngspice tries the carrying file's directory
 whole. For `.include` and `.inc`, it then tries the directory of the last inline
 include that finished reading. A file-bearing `.lib` uses only the carrier

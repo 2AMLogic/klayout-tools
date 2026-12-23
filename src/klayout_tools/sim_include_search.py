@@ -13,10 +13,25 @@ _FILE_CARD = re.compile(
 )
 _BREAKS = re.compile(r"[ \t,;&<>]+")
 _SPECIAL = re.compile(r"""[ \t,;&<>'"{\\\n\x16\x1b]""")
+# A relative word that can name something outside the corner directory.
+_ESCAPING_WORD = re.compile(r"~|(?:\./+)*\.\.(?:/|$)")
 
 
 class _UnsupportedDirectory(ValueError):
     pass
+
+
+def as_written(path: str) -> str:
+    """Absolute ``path``, normalised only where that keeps its sourcepath words.
+
+    ngspice splits the directory of the path it opened, so ``b b/../a`` adds
+    the words of ``b b`` and never ``a``.
+    """
+    absolute = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+    directory = os.path.dirname(absolute)
+    if ".." in directory.split(os.sep) and _SPECIAL.search(directory):
+        return absolute
+    return os.path.abspath(absolute)
 
 
 @lru_cache(maxsize=512)
@@ -38,7 +53,7 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
         if re.search(r"[ \t,;&<>],", directory):
             raise _UnsupportedDirectory(directory)
         words = _BREAKS.split(directory)
-        if any(word.startswith("~") or ".." in word.split(os.sep) for word in words):
+        if any(_ESCAPING_WORD.match(word) for word in words):
             raise _UnsupportedDirectory(directory)
         return tuple(word for word in words if os.path.isabs(word))
     if "{" in directory:
@@ -51,16 +66,21 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
 
 
 class IncludeSearchPath:
-    """Directories in first-read order, plus the last inline include to return."""
+    """Directories in first-read order, plus the last inline include to return.
+
+    Every path given here is the one ngspice takes a directory from: an include
+    as written (``written``, set by :meth:`resolve`), a library's real path.
+    """
 
     def __init__(self) -> None:
         self.dirs: list[str] = []
         self.last_include: str | None = None
+        self.written = ""
         self._fallback: str | None = None
         self._carrier_reads: dict[str, tuple[str, int, str | None]] = {}
 
     def visit(self, path: str) -> None:
-        directory = os.path.dirname(os.path.abspath(path))
+        directory = os.path.dirname(as_written(path))
         if directory not in self.dirs:
             self.dirs.append(directory)
 
@@ -87,7 +107,7 @@ class IncludeSearchPath:
                 )
 
     def finish_include(self, path: str) -> None:
-        self.last_include = os.path.dirname(os.path.abspath(path))
+        self.last_include = os.path.dirname(as_written(path))
 
     @contextmanager
     def card(
@@ -124,18 +144,22 @@ class IncludeSearchPath:
             return None
 
     def resolve(self, target: str, origin: str) -> str:
-        expanded = os.path.expanduser(target)
+        """The local file ``target`` names; ``written`` is how ngspice opens it."""
+        self.written = as_written(self._find(os.path.expanduser(target), origin))
+        return os.path.abspath(self.written)
+
+    def _find(self, expanded: str, origin: str) -> str:
         if os.path.isabs(expanded):
-            return os.path.abspath(expanded)
+            return expanded
         for directory in self.words():
-            candidate = os.path.abspath(os.path.join(directory, expanded))
+            candidate = os.path.join(directory, expanded)
             if os.path.isfile(candidate):
                 return candidate
-        own = os.path.abspath(os.path.join(os.path.dirname(origin), expanded))
+        own = os.path.join(os.path.dirname(as_written(origin)), expanded)
         if self._fallback is not None and not os.path.isfile(own):
             # ngspice stores oldpath in a 512-byte buffer.
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])
-            recent = os.path.abspath(os.path.join(directory, expanded))
+            recent = os.path.join(directory, expanded)
             if os.path.isfile(recent):
                 return recent
         return own

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 from collections.abc import Iterator
@@ -115,7 +116,7 @@ def _scan(
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
     text, decodable, raw_bytes = _read_source(item.local_path)
-    stager.search.read_file(item.local_path, text)
+    stager.search.read_file(item.search_origin, text)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
     for index, line in enumerate(frame.lines):
@@ -149,7 +150,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child, scope
-            stager.search.finish_include(child.local_path)
+            stager.search.finish_include(child.search_origin)
 
 
 def _scan_tree(
@@ -230,6 +231,7 @@ def _expand_libraries(
             path,
             mode=_MODE_LIBRARY,
             where=f"library in '{item.local_path}' line {entry.index + 1}",
+            written=os.path.realpath(path),
         )
         entry.rewrite(stager, name)
         child = stager.inline_pending
@@ -270,7 +272,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
     if item.mode == _MODE_NETLIST:
         # The generated corner deck includes the request netlist.
-        stager.search.finish_include(item.local_path)
+        stager.search.finish_include(item.search_origin)
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

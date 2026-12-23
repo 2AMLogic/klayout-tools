@@ -86,6 +86,19 @@ class _Pending:
     mode: str
     field: str
     depth: int = 0
+    written: str | None = None
+
+    @property
+    def search_origin(self) -> str:
+        """The path ngspice takes this file's directory from: an ``.include``
+        as written (``..`` and all), a ``.lib``'s real path. A declared model
+        has no directive here; the corner deck reads ``models.param_file``
+        with ``.include`` and every other one with ``.lib``."""
+        if self.written is not None:
+            return self.written
+        if self.mode == _MODE_MODEL and self.field != "models.param_file":
+            return os.path.realpath(self.local_path)
+        return self.local_path
 
 
 class _DirectiveRewriter:
@@ -101,7 +114,7 @@ class _DirectiveRewriter:
         resolve_host: bool
 
         def _read_include(
-            self, item: _Pending, path: str, *, mode: str, where: str
+            self, item: _Pending, path: str, *, mode: str, where: str, written: str
         ) -> str: ...
 
         def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None: ...
@@ -170,6 +183,7 @@ class _DirectiveRewriter:
             resolved,
             mode=_MODE_MODEL,
             where=f"referenced by `.lib` in '{local_path}' line {index}",
+            written=os.path.realpath(resolved),
         )
         return f'{prefix} "{name}" {section}{body[len(directive) :]}'
 
@@ -192,13 +206,13 @@ class _DirectiveRewriter:
             )
         else:
             target = self._include_spelling(target, item, index)
-            env_form = self._client_pdk_root_form(target, origin=local_path)
+            env_form = self._client_pdk_root_form(target, origin=item.search_origin)
             if env_form is not None:
                 self._require_decodable(item, index, decodable)
                 self.search.last_include = None
                 self.host_directives.append(("include", env_form, "env_var"))
                 return f'{match.group("lead")}"{env_form}"{tail}'
-            resolved = self._resolve(target, origin=local_path)
+            resolved = self._resolve(target, origin=item.search_origin)
             if resolved is None:
                 reason = "env_var" if "$" in target else "pdk_root"
                 self.search.last_include = None
@@ -223,15 +237,17 @@ class _DirectiveRewriter:
         self._require_decodable(item, index, decodable)
         # ngspice searches the directory of each .include spelling, even when
         # another spelling of the same file already has a staged name.
-        self.search.visit_include(resolved, local_path, index, IncludeStagingError)
+        written = self.search.written
+        self.search.visit_include(written, local_path, index, IncludeStagingError)
         name = self._read_include(
             item,
             resolved,
             mode=_MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode,
             where=f"included from '{local_path}' line {index}",
+            written=written,
         )
         if self.inline_pending is None:
-            self.search.finish_include(resolved)
+            self.search.finish_include(written)
         return f'{match.group("lead")}"{name}"{tail}'
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:
@@ -251,7 +267,7 @@ class _DirectiveRewriter:
         self, target: str, item: _Pending, index: int
     ) -> tuple[str | None, str | None]:
         """Return the local library path, or the spelling owned by the worker."""
-        env_form = self._client_pdk_root_form(target, origin=item.local_path)
+        env_form = self._client_pdk_root_form(target, origin=item.search_origin)
         if env_form is not None:
             self.host_directives.append(("lib", env_form, "env_var"))
             return None, env_form
@@ -269,7 +285,7 @@ class _DirectiveRewriter:
             "$" in target or not os.path.isabs(os.path.expanduser(target))
         ):
             return None, None
-        resolved = self._resolve(target, origin=item.local_path)
+        resolved = self._resolve(target, origin=item.search_origin)
         if resolved is None:
             reason = "env_var" if "$" in target else "pdk_root"
             if self.local_libraries:
@@ -320,7 +336,7 @@ class _DirectiveRewriter:
             card = list(tokens)
         if not card or not os.path.isabs(os.path.expanduser(card[0])):
             return
-        if self._resolve(card[0], origin=item.local_path) is None:
+        if self._resolve(card[0], origin=item.search_origin) is None:
             return
         raise IncludeStagingError(
             f"netlist '{item.local_path}' line {index}: `.lib` names the file "
@@ -344,7 +360,7 @@ class _DirectiveRewriter:
             return
         expanded = os.path.expanduser(os.path.expandvars(target))
         if not os.path.isabs(expanded) and not os.path.isfile(
-            os.path.join(os.path.dirname(item.local_path), expanded)
+            os.path.join(os.path.dirname(item.search_origin), expanded)
         ):
             return
         raise ModelStagingError(
@@ -406,7 +422,7 @@ class _DirectiveRewriter:
                 "options.stage_model_inputs resolves the model closure on the "
                 "submitting host, so set the variable or use a literal path"
             )
-        resolved = self.search.resolve(expanded, item.local_path)
+        resolved = self.search.resolve(expanded, item.search_origin)
         if not os.path.isfile(resolved):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} does "
