@@ -2838,6 +2838,7 @@ def _write_subcircuit_deck(
             "`klt extract --format json` run)"
         )
 
+    from .extract_netlist_target import OutputPathError, create_output_directory
     from .extract_subcircuit import (
         SubcircuitSliceError,
         selected_device_ids,
@@ -2849,11 +2850,7 @@ def _write_subcircuit_deck(
         if output is not None
         else _default_subcircuit_output_path(netlist_path, cell_name)
     )
-    out_dir = os.path.dirname(os.path.abspath(subcircuit_path))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-    except OSError as exc:
-        raise ExtractError(f"cannot create output directory {out_dir}: {exc}") from exc
+    create_output_directory(subcircuit_path)
     try:
         report = slice_subcircuit(
             circuit,
@@ -2896,8 +2893,10 @@ def _write_subcircuit_deck(
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)
     except Exception as exc:
-        raise ExtractError(
-            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}"
+        raise OutputPathError(
+            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}",
+            subcircuit_path,
+            str(exc),
         ) from exc
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
