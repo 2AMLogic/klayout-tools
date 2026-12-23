@@ -956,6 +956,7 @@
         "klayout_tools.decks.rules",
         "klayout_tools.decks.sg13cmos5l",
         "klayout_tools.decks.sg13cmos5l_inductor",
+        "klayout_tools.decks.sg13cmos5l_unmodeled",
         "klayout_tools.decks.sg13g2",
         "klayout_tools.decks.sg13g2_cont_grid",
         "klayout_tools.decks.sg13g2_inductor",
