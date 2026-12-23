@@ -6,7 +6,7 @@ file-size ceiling."""
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import _provenance
@@ -132,11 +132,21 @@ def input_binding(
     )
 
 
-def input_line(result: Mapping[str, Any], stream_item: int) -> str:
+def input_line(
+    result: Mapping[str, Any],
+    stream_item: int,
+    show: Callable[[str], str] | None = None,
+) -> str:
     """The text summary of an attestation's bound input, plus -- for a live
     result carrying one (:func:`with_entry`) -- the manifest entry to cite.
     A carried ``attestation.description`` rides along as its own line
-    (issue #5573)."""
+    (issue #5573).
+
+    ``show`` (the ``--attest`` text renderer passes ``escaped``, issue
+    #10332) fits the disclosure, which comes from a committed inventory: the
+    value alone, never the summary, so the line breaks written here stay
+    line breaks and a break character the disclosure holds is a value to
+    show."""
     binding = result["provenance"]["input"]
     digest = f"({binding['content_hash']})"
     if "paths" in binding:
@@ -154,7 +164,7 @@ def input_line(result: Mapping[str, Any], stream_item: int) -> str:
     if disclosure is not None:
         # The claimant's scope disclosure (issue #5573), surfaced so a human
         # reader sees it without opening the JSON.
-        line += f"\ndescription: {disclosure}"
+        line += f"\ndescription: {disclosure if show is None else show(disclosure)}"
     entry = result.get("manifest_entry")
     if entry:
         file = entry["file"] or "<envelope path>"

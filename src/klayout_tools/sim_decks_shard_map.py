@@ -14,10 +14,24 @@ SHARD_MAP_UNWRITABLE_CODE = "batch_shard_manifest_unwritable"
 #: Shard-map key holding the deck ids of every shard, in shard order.
 SLICES_KEY = "deck_slices"
 
+#: Entry keys of the launch facts a submit records for a shard (issue
+#: #10200): the capacity wait its launch observed and its own ceiling
+#: assessment. A map written before it records neither.
+LAUNCH_FACT_KEYS = ("capacity_wait", "job_ceiling")
+
 
 def units_digest(ids: list[str]) -> str:
     """Digest of a shard's ordered deck ids (the map's ``units_sha256``)."""
     return sim_batch._ids_digest(ids)
+
+
+def launch_facts(entry: dict[str, Any]) -> dict[str, Any]:
+    """The launch facts a submit recorded for shard ``entry``, whichever it
+    records. The map is a file anyone can edit, so a fact is taken only in
+    the object shape the submit writes it in."""
+    return {
+        key: entry[key] for key in LAUNCH_FACT_KEYS if isinstance(entry.get(key), dict)
+    }
 
 
 class DeckShardManifest(sim_batch._ShardManifest):
@@ -44,6 +58,24 @@ class DeckShardManifest(sim_batch._ShardManifest):
             prior={str(e["index"]): e for e in document["shards"]},
             location={k: v for k, v in document.items() if k not in fields},
         )
+
+
+def annotate(manifest: sim_batch._ShardManifest, index: int, **fields: Any) -> None:
+    """Record launch facts on shard ``index`` of ``manifest`` without
+    advancing its state (issue #10200), committed the way ``mark`` commits
+    a transition: in memory only once the write has succeeded. A call with
+    no field writes nothing. Serves either manifest: a blocking split run
+    writes the corner path's, ``--submit-only`` the deck-list one."""
+    if not fields:
+        return
+    key = str(index)
+    with manifest._lock:
+        entry = manifest._entries.get(key) or manifest.prior.get(key)
+        if entry is None:
+            return
+        entries = {**manifest._entries, key: {**entry, **fields}}
+        manifest._flush_locked(entries)
+        manifest._entries = entries
 
 
 def load(
