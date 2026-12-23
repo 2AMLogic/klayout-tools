@@ -5578,6 +5578,26 @@ devices and passes the stub calls through as ordinary subcircuit instances.
     { "layout": "VGND", "reference": "VGND", "pin": true },
     { "layout": "VPWR", "reference": "VPWR", "pin": true },
     { "layout": "Y", "reference": "Y", "pin": true }
+  ],
+  "device_correspondence": [
+    {
+      "reference": {
+        "circuit": "OTA_5T", "class": "NFET", "name": "1",
+        "members": [
+          { "name": "1", "class": "NFET",
+            "source": { "circuit": "OTA_5T", "device": "1", "instance": "M1" },
+            "placement": null }
+        ]
+      },
+      "layout": {
+        "circuit": "ota_5t", "class": "nfet", "name": "$3",
+        "members": [
+          { "name": "$3", "class": "nfet",
+            "source": { "circuit": "ota_5t", "device": "$3", "instance": null },
+            "placement": { "cell": "ota_5t", "instance_path": [], "x_um": 4.2, "y_um": 1.6 } }
+        ]
+      }
+    }
   ]
 }
 ```
@@ -5620,7 +5640,8 @@ section this engine buckets rather than fully structures:
       "subcircuit": null
     }
   ],
-  "net_correspondence": []
+  "net_correspondence": [],
+  "device_correspondence": null
 }
 ```
 
@@ -5674,6 +5695,7 @@ section this engine buckets rather than fully structures:
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issues #2693, #8306) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>, "sha256": "<64 hex>"}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library, and `sha256` pins the file's raw bytes for `klt lvs --check`. `path` is `"$PDK_ROOT/<relative>"` for a file under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` for a `reference.pin_order_files` entry inside the request's checkout (issue #9778), and the absolute path otherwise. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). The `klayout-runset` engine is the exception (issue #9670): its `klayout_version` is the standalone application's own `-v` that ran the runset, with the wheel in `klayout_module_version` -- see the `"klayout-runset"` engine section. `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
+| `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched. Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. (The example above shows one row of five.) |
 
 ### `mismatches[]` entries
 
@@ -5711,6 +5733,113 @@ the same canonical-ordering guarantee `klt drc` makes about `violations`.
 the `error` and the zero-instance `warning` alike — name only their class, so
 on either side they come out in class-name order rather than in the
 comparer's own event order.
+
+### `device_correspondence[]` entries
+
+Which layout device, or group of devices, is `XM1`? Each row is one device
+pair the comparer matched (issue #10568). Both sides have the same shape: the
+device that was compared, and under `members[]` the devices of the *input* it
+stands for. Without a fold that is one member on each side.
+
+This is the `XM1` row of a `combine_devices: true` compare. The schematic card
+has `m=2` and the layout, here a `layout.netlist`, draws two fingers `M1` and
+`M1B`:
+
+```json
+{
+  "reference": {
+    "circuit": "INV", "class": "NFET", "name": "1_M0",
+    "members": [
+      { "name": "1_M0", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1_M0", "instance": "XM1" },
+        "placement": null },
+      { "name": "1_M1", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1_M1", "instance": "XM1" },
+        "placement": null }
+    ]
+  },
+  "layout": {
+    "circuit": "INV", "class": "NFET", "name": "1",
+    "members": [
+      { "name": "1", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1", "instance": "M1" },
+        "placement": null },
+      { "name": "1B", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1B", "instance": "M1B" },
+        "placement": null }
+    ]
+  }
+}
+```
+
+The row pairs the two groups. It does not say which finger is which `m=` copy:
+the compare never decides that.
+
+**To find a schematic instance**, look for the reference member whose
+`source.circuit` and `source.instance` are its `.subckt` and card name, both
+upper-cased:
+
+```python
+rows = [
+    row for row in report["device_correspondence"] or []
+    if any(
+        m["source"]["circuit"] == "INV" and m["source"]["instance"] == "XM1"
+        for m in row["reference"]["members"] or []
+    )
+]
+```
+
+Expect more than one row when `options.flatten_reference` flattened several
+instances of the subcircuit (each copy is its own row, told apart by `name`),
+when `m=` copies were not combined, or when a parametrized subcircuit was read
+once per parameter set.
+
+Each side (`reference`, `layout`):
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `circuit` | string | The compared circuit the device is in. After `options.flatten_layout` / `options.flatten_reference` that is the top circuit. KLayout reads a parametrized subcircuit as one circuit per parameter set, named like `LEAF(W=2U)`. |
+| `class` | string | The device class as compared. |
+| `name` | string | The compared device. For a fold it is the survivor, under the name it had before the fold. |
+| `members` | array\<object\> \| `null` | The input devices the compared one stands for, sorted by `name`. **`null` means the membership is unknown**, see below. Never empty. |
+
+Each member:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `name` | string | The device's name in the compared netlist before any fold. For a layout extracted from geometry it is `klt extract`'s `devices[].name`. It differs from `source.device` only when `options.flatten_*` put the instance path in front, e.g. `1.1B`. |
+| `class` | string | The device class as read or extracted; for an extracted layout, `klt extract`'s `devices[].class`. |
+| `source.circuit` | string | The `.subckt` that holds the card, or the extracted circuit. |
+| `source.device` | string | The device's name in that circuit. KLayout drops a SPICE card's element letter, so `M1` and `R1` are both `1` here. |
+| `source.instance` | string \| `null` | The card name in the netlist file, upper-cased: `XM1` for a `form: "subckt-call"` card, whatever the conversion renamed it to. `null` for an extracted device, which has no card, and when two source cards (say `M1` and `XM1`) were converted to one name, so that the card is not known. |
+| `placement` | object \| `null` | Where the device is drawn. **`null` for a device read from a netlist**: every reference member, and every layout member of a `layout.netlist` request. |
+| `placement.cell` | string | The leaf cell the device is drawn in. |
+| `placement.instance_path` | array\<object\> \| `null` | `klt extract`'s `devices[].instance_path`: the placements from the top cell down to `cell`, and `[]` for a device drawn directly in the top cell. `null` on a FinFET deck for a device in a child circuit: that extraction keeps the cell hierarchy, and the one device stands for every placement of its cell. |
+| `placement.x_um`, `placement.y_um` | number | The extracted device's position in micrometres, in top-cell coordinates. When `instance_path` is `null` they are in the cell's own coordinates. |
+
+**Joining to `klt extract`.** On a `layout.file` request, a member's `name`,
+`class` and `placement.instance_path` equal one `devices[]` entry of `klt
+extract` for the same layout, deck and extraction options. Extracted names are
+KLayout's per-extraction numbering, so they are not an identity across changed
+layouts. Names here are not backslash-escaped (`$3`), as in `devices[]`;
+`mismatches[].device` and `details.constituents` spell the same device `\$3`.
+
+**Unknown membership.** A fold's members are reported only when `klt lvs`
+could replay the fold and got KLayout's own result. Where it could not, every
+device of that circuit has `members: null`, even one that did not fold; the
+pair itself, and both `name`s, still hold. A circuit in which the fold removed
+no device keeps its members.
+
+**What is listed.** Only strictly matched pairs, whatever the report's
+`status`. A pair with a differing parameter or class is a `device.property` or
+`device.class` entry in `mismatches[]`, and a device without a counterpart is
+`device.unmatched`; neither has a row here.
+
+Rows are sorted by the reference device and then the layout device, each by
+`(circuit, name, class)`, so repeating a request gives identical output. The
+field is additive: `schema_version` is unchanged, a report made before it
+existed has no such key, and `klt lvs --check <report> --rerun` does not compare
+it for such a report.
 
 ### `net_correspondence[]` entries
 
@@ -5787,8 +5916,8 @@ get an entry — the comparer logged a real `match_nets`/`match_ambiguous_nets`
 event for it — it just names no net on one side. In practice this shows up
 as `reference: null` for a `reference.form: "gate-level-verilog"` run's
 layout-only supply pins; do not read a `null` counterpart as "no entry" or
-skip it when consuming this field. `device_correspondence` (the same idea
-for devices) is not yet implemented — track it separately if needed.
+skip it when consuming this field. The same pairing for devices is
+[`device_correspondence[]`](#device_correspondence-entries).
 
 Sorted by `(reference, layout)`, so repeated runs against the same inputs
 produce identical, diff-clean output — the same ordering guarantee
