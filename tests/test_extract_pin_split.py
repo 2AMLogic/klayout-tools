@@ -415,6 +415,44 @@ def test_a_net_kept_off_the_network_is_written_as_before(
     assert run.deck == joined_deck(_nmos(PAD, AIN), **options)
 
 
+def test_a_label_on_a_step_in_the_wire_has_no_cross_section(tmp_path, joined_deck):
+    def stepped(*labels):
+        layout = _wire(*labels)
+        _draw(layout.top_cell(), METAL1, 12000, 300, 22400, 1100)
+        return layout
+
+    step = ("MID", 12000, 500)
+    run = _Run(tmp_path, stepped(PAD, step))
+    assert run.ports == ["MID|PAD"]
+    assert run.labels("MID|PAD")["reason"] == "unplaced_label"
+    assert run.deck == joined_deck(stepped(PAD, step))
+
+    # Under ties the other labels are still pins, and MID keeps its tie.
+    tied = tmp_path / "tied"
+    tied.mkdir()
+    run = _Run(
+        tied,
+        stepped(PAD, step, AIN),
+        declared_pins=frozenset({"AIN", "MID", "PAD"}),
+        tie_declared_pins=True,
+    )
+    assert sorted(run.ports) == ["AIN", "MID", "PAD"]
+    assert [card[1:3] for card in run.ties()] == [["MID", "AIN"]]
+    assert run.ohms("AIN", "PAD")["AIN", "PAD"] > 1
+
+
+def test_a_refused_reduction_keeps_the_joined_pin(tmp_path, joined_deck, monkeypatch):
+    monkeypatch.setattr(
+        "klayout_tools.extract_resistance_network._reduce_mapped_network",
+        lambda *_: (None, "singular_system"),
+    )
+    run = _Run(tmp_path, _nmos(PAD, AIN))
+    assert run.ports == ["AIN|PAD", "G", "S", "vsubs"]
+    assert run.labels("AIN|PAD")["reason"] == "singular_system"
+    assert len(run.net("AIN|PAD")["terminals"]) == 1
+    assert run.deck == joined_deck(_nmos(PAD, AIN))
+
+
 def test_scope_follows_the_pin_source_labels_and_refuses_what_has_no_position():
     site = PinSite("A", "metal0", 0, 0)
     other = PinSite("B", "metal0", 5, 0)
