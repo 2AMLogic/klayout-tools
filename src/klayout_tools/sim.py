@@ -2464,6 +2464,7 @@ def _prepare_sim_request(
         ),
         explicit_points=explicit_points_wire is not None,
         repo_root=repo_root,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
@@ -2494,6 +2495,7 @@ def _prepare_sim_request(
                 models, request_dir, corner_points, _resolve_lib_ref
             ),
             repo_root=repo_root,
+            pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.

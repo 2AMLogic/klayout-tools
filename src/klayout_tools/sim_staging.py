@@ -958,18 +958,6 @@ class _Stager(_DirectiveRewriter):
         return resolved
 
 
-def resolve_include_target(
-    target: str, *, origin: str, roots: Sequence[str] = ()
-) -> str | None:
-    """Absolute local path an ``.include`` ``target`` carried by ``origin``
-    names, by the same rule :func:`stage_netlist` follows for a file read on
-    its own (searched where it was read); ``None`` when the executing host
-    owns its resolution (an env-var or PDK-root target)."""
-    return _Stager(reserved_names=(), roots=tuple(roots))._resolve(
-        target, origin=origin
-    )
-
-
 def _read_text(path: str) -> tuple[str, bool]:
     text, decodable, _ = _read_source(path)
     return text, decodable

@@ -1,5 +1,6 @@
 """``netlist_overrides.subckt`` -- replace a named ``.subckt`` of the include
-closure (issue #3919). Deck-text assertions only; no real SPICE run."""
+closure (issue #3919), and what the rewritten copies load (issue #10288).
+Deck-text assertions, except the tests marked ``requires_ngspice``."""
 
 import json
 import re
@@ -7,7 +8,12 @@ import subprocess
 
 import pytest
 
+from helpers import mismatch_sensitivity_fixture
+from helpers import sim_override_layouts as layouts
+from helpers.sim_include_search_fixtures import _loaded_closure, _op_current, _write
+from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
+from klayout_tools import sim_netlist_includes as ni
 from klayout_tools import sim_subckt_override as ovr
 
 LIB = (
@@ -28,7 +34,7 @@ REPLACEMENT = ".subckt big in out vdd\nR9 in out 9k\n.ends big\n"
 TOP = '.include "lib/heavy.sp"\nXb a b vdd Big\nXo a b other\n.end\n'
 
 
-def _write(tmp_path, top=TOP, lib=LIB):
+def _bench(tmp_path, top=TOP, lib=LIB):
     (tmp_path / "lib").mkdir(exist_ok=True)
     (tmp_path / "lib" / "heavy.sp").write_text(lib)
     (tmp_path / "reduced.sp").write_text(REPLACEMENT)
@@ -39,7 +45,7 @@ def _write(tmp_path, top=TOP, lib=LIB):
 def _apply(tmp_path, name="BIG", top=TOP, lib=LIB):
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
-    netlist = _write(tmp_path, top, lib)
+    netlist = _bench(tmp_path, top, lib)
     specs = ovr.parse_spec(
         {"subckt": [{"name": name, "replacement": "reduced.sp"}]}, str(tmp_path)
     )
@@ -104,7 +110,7 @@ def test_name_only_in_instance_lines_is_not_a_definition(tmp_path):
 
 
 def test_replacement_must_define_the_subckt(tmp_path):
-    netlist = _write(tmp_path)
+    netlist = _bench(tmp_path)
     (tmp_path / "reduced.sp").write_text(".subckt else a b\n.ends\n")
     specs = ovr.parse_spec(
         {"subckt": [{"name": "big", "replacement": "reduced.sp"}]}, str(tmp_path)
@@ -130,7 +136,7 @@ def test_invalid_specs_are_rejected(tmp_path, spec, match):
 
 
 def _request(tmp_path, **extra):
-    netlist = _write(tmp_path)
+    netlist = _bench(tmp_path)
     doc = {
         "netlist": "top.sp",
         "analysis": {"kind": "tran", "args": "1n 1u"},
@@ -157,7 +163,7 @@ def test_run_sim_unknown_name_is_a_sim_error(tmp_path):
         sim.run_sim(request, backend="local")
 
 
-def _fake_ngspice(monkeypatch, decks):
+def _fake_ngspice(monkeypatch, decks, read=lambda path: open(path).read()):
     real_run = subprocess.run
 
     def fake_run(cmd, capture_output, text, timeout, cwd=None, **_kw):
@@ -172,7 +178,7 @@ def _fake_ngspice(monkeypatch, decks):
             )
         with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
             handle.write("")
-        decks.append(open(next(c for c in cmd if str(c).endswith(".cir"))).read())
+        decks.append(read(next(c for c in cmd if str(c).endswith(".cir"))))
         return subprocess.CompletedProcess(cmd, 0, "** ngspice-99\n", "")
 
     monkeypatch.setattr(sim.subprocess, "run", fake_run)
@@ -204,3 +210,182 @@ def test_without_the_field_the_report_is_unchanged(tmp_path, monkeypatch):
 
     assert "netlist_overrides" not in report["environment"]
     assert str(tmp_path / "top.sp") in decks[0] and "klt-sim-" not in decks[0]
+
+
+# --------------------------------------------------------------------------- #
+# What the copies load (issue #10288)
+# --------------------------------------------------------------------------- #
+
+
+def _override(root, netlist, *, name="dut", work="scratch", **kwargs):
+    """``dut`` replaced by a resistor four times the original's."""
+    scratch = root.parent / work
+    scratch.mkdir()
+    item = ovr.SubcktOverride(name, str(layouts.replacement(root)))
+    return ovr.apply_overrides(str(netlist), [item], work_dir=str(scratch), **kwargs)
+
+
+def _layout(tmp_path, key):
+    build, current = layouts.OVERRIDE_LAYOUTS[key]
+    root = tmp_path / "design"
+    return root, build(root), current * 1e-3
+
+
+@pytest.mark.parametrize("key", layouts.OVERRIDE_LAYOUTS)
+def test_the_copies_load_the_files_the_original_loads(tmp_path, key):
+    root, netlist, _ = _layout(tmp_path, key)
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    original = "".join(_loaded_closure(str(netlist)))
+
+    deck, (entry,) = _override(root, netlist)
+    loaded = "".join(_loaded_closure(deck))
+
+    assert deck != str(netlist) and entry["name"] == "dut"
+    assert "{4*RVAL}" in loaded and "R1 a b {RVAL}" not in loaded
+    params = [line for line in original.splitlines() if ".param" in line]
+    assert len(params) == 1
+    assert [line for line in loaded.splitlines() if ".param" in line] == params
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("key", layouts.OVERRIDE_LAYOUTS)
+def test_the_engine_reads_the_override_and_the_original_parameters(tmp_path, key):
+    root, netlist, current = _layout(tmp_path, key)
+    deck, _ = _override(root, netlist)
+
+    plain = _op_current(str(netlist), tmp_path / "plain", 1, source="v1")
+    assert plain == pytest.approx(current)
+    overridden = _op_current(deck, tmp_path / "override", 1, source="v1")
+    assert overridden == pytest.approx(current / 4)
+
+
+@pytest.mark.parametrize("shadow", ["replacement", "netlist"])
+def test_a_pdk_root_include_loads_the_same_files(tmp_path, shadow):
+    """The body names the PDK file by ``$PDK_ROOT``; its own ``nested.cir``
+    is beside it, with another beside the replacement or the netlist."""
+    root, pdk = tmp_path / "design", tmp_path / "pdk"
+    _write(pdk, "frag.cir", ".include nested.cir\n")
+    _write(pdk, "nested.cir", layouts.NEAR)
+    where = "models/reduced" if shadow == "replacement" else "."
+    _write(root, f"{where}/nested.cir", layouts.FAR)
+    _write(root, "sub/frag.cir", layouts.DUT)
+    netlist = layouts.body(
+        root, ".include sub/frag.cir", '.include "$PDK_ROOT/frag.cir"'
+    )
+    wanted = "RVAL=1k" if shadow == "replacement" else "RVAL=2k"
+
+    deck, _ = _override(root, netlist, roots=(str(pdk),), pdk_root=str(pdk))
+
+    for name, path in (("plain", str(netlist)), ("override", deck)):
+        corner = tmp_path / name
+        corner.mkdir()
+        expanded, _ = ni.expand_netlist_includes(path, str(corner), str(pdk))
+        loaded = "".join(_loaded_closure(expanded))
+        assert re.findall(r"RVAL=\dk", loaded) == [wanted], name
+
+
+def test_run_sim_reads_pdk_root_includes_from_the_requests_pdk(tmp_path, monkeypatch):
+    """``models.pdk_root``, not this host's ``$PDK_ROOT``, is what a corner
+    expands the body's ``$PDK_ROOT`` with."""
+    mismatch_sensitivity_fixture.build(tmp_path)
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    _write(tmp_path, "pdk/frag.cir", ".include nested.cir\n")
+    _write(tmp_path, "pdk/nested.cir", layouts.NEAR)
+    _write(tmp_path, "models/reduced/nested.cir", layouts.FAR)
+    layouts.replacement(tmp_path)
+    layouts.body(tmp_path, layouts.DUT.rstrip(), ".include $PDK_ROOT/frag.cir")
+    override = {"name": "dut", "replacement": "models/reduced/repl.cir"}
+    request = {
+        "netlist": "body.cir",
+        "models": {"pdk": "gf180mcuD", "pdk_root": str(tmp_path / "pdk")},
+        "analysis": {"kind": "tran", "args": "1n 1u"},
+        "netlist_overrides": {"subckt": [override]},
+    }
+    (tmp_path / "request.json").write_text(json.dumps(request))
+    decks: list[str] = []
+    _fake_ngspice(monkeypatch, decks, lambda deck: "".join(_loaded_closure(deck)))
+
+    sim.run_sim(str(tmp_path / "request.json"), backend="local")
+
+    assert "{4*RVAL}" in decks[0]
+    assert re.findall(r"RVAL=\dk", decks[0]) == ["RVAL=1k"]
+
+
+def test_a_definition_ngspice_does_not_load_is_refused(tmp_path):
+    """The definition search skips PDK-root files, so it does not see that one
+    puts another ``dut.cir`` first; editing the file it found changes nothing."""
+    root, pdk = tmp_path / "design", tmp_path / "pdk"
+    _write(pdk, "models.cir", "* models\n")
+    _write(pdk, "dut.cir", layouts.NEAR + layouts.DUT)
+    _write(root, "sub/frag.cir", ".include dut.cir\n")
+    _write(root, "sub/dut.cir", layouts.FAR + layouts.DUT)
+    netlist = layouts.body(
+        root, f'.include "{pdk / "models.cir"}"', ".include sub/frag.cir"
+    )
+
+    with pytest.raises(ovr.OverrideError, match="would not read it") as excinfo:
+        _override(root, netlist, roots=(str(pdk),))
+
+    assert str(root / "sub" / "dut.cir") in str(excinfo.value)
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_a_definition_included_only_by_a_replaced_block_is_refused(tmp_path):
+    root = tmp_path / "design"
+    _write(root, "inner.cir", layouts.DUT)
+    netlist = layouts.body(
+        root, ".subckt outer a b", ".include inner.cir", "Xi a b dut", ".ends"
+    )
+    outer = _write(root, "outer.cir", ".subckt outer a b\nR1 a b 1\n.ends\n")
+    items = [
+        ovr.SubcktOverride("dut", str(layouts.replacement(root))),
+        ovr.SubcktOverride("outer", str(outer)),
+    ]
+
+    with pytest.raises(ovr.OverrideError, match="inside another replaced .subckt"):
+        ovr.apply_overrides(str(netlist), items, work_dir=str(tmp_path))
+
+
+def test_an_edited_copy_keeps_line_endings_quotes_comments_and_sections(tmp_path):
+    root = tmp_path / "design"
+    netlist = layouts.body(root, ".include sub/frag.cir")
+    _write(root, "deep/a.cir", "* a\n")
+    _write(root, "deep/m.lib", layouts.SECTION.format(layouts.NEAR))
+    (root / "sub").mkdir()
+    (root / "sub" / "frag.cir").write_bytes(
+        b".subckt dut a b\r\nR1 a b {RVAL}\r\n.ends\r\n"
+        b".INC 'deep/a.cir' ; keep\r\n"
+        b".lib\r\n+ deep/m.lib tt\r\n"
+        b".lib unused\r\n.param u=1\r\n.endl\r\n"
+    )
+
+    deck, _ = _override(root, netlist)
+
+    copy = re.search(r"\.include (\S+frag\.cir)", open(deck).read()).group(1)
+    assert (
+        open(copy, "rb").read()
+        == (
+            f'.include "{root / "models/reduced/repl.cir"}"\r\n'
+            f".INC '{root / 'deep/a.cir'}' ; keep\r\n"
+            f'.lib\r\n+ "{root / "deep/m.lib"}" tt\r\n'
+            ".lib unused\r\n.param u=1\r\n.endl\r\n"
+        ).encode()
+    )
+
+
+def test_an_include_cycle_is_copied_once(tmp_path):
+    root = tmp_path / "design"
+    netlist = layouts.body(root, ".include sub/a.cir")
+    _write(root, "sub/a.cir", ".include b.cir\n")
+    _write(root, "sub/b.cir", ".include a.cir\n" + layouts.DUT)
+
+    deck, _ = _override(root, netlist)
+
+    names = sorted(path.name for path in (tmp_path / "scratch").iterdir())
+    stem = "netlist.subckt-override"
+    assert names == [f"{stem}.1_a.cir", f"{stem}.2_b.cir", f"{stem}.cir"]
+    first, second = (tmp_path / "scratch" / name for name in names[:2])
+    assert f".include {first}\n" in open(deck).read()
+    assert first.read_text() == f".include {second}\n"
+    assert f'.include "{first}"\n' in second.read_text()

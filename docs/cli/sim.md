@@ -1662,7 +1662,7 @@ same on `local` and `batch`. An include that cannot be found yields a
 `missing_include` diagnostic naming the file, not only per-measurement
 "no value" errors.
 
-**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
+<a id="nested-include-search-order"></a>**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
 A relative `.include`/`.inc` inside an *included* file is resolved the way
 ngspice 46 and 47 load it: the engine keeps the directory of every file it
 has read so far -- the top-level deck's first, then each included file's as
@@ -6749,14 +6749,24 @@ copy of the included file:
 netlist itself included) that defines `.subckt <name>`, writes a copy with
 only that `.subckt` … `.ends` block removed and `.include <replacement>` in
 its place, and re-points the `.include` chain down to it at the copies. The
-caller's files are never edited, and a copied file's own relative `.include`
-targets are made absolute. Matching is lexical (`.subckt`/`.ends` with
+caller's files are never edited. Matching is lexical (`.subckt`/`.ends` with
 nesting depth), and `.include`s under `$VAR` or the PDK root are left to the
 executing host and are not searched.
 
+The copies load the files the original netlist would ([#10288](https://github.com/2AMLogic/klayout-tools/issues/10288)).
+Each relative `.include`/`.inc` and `.lib <file> <section>` in a copy is made
+absolute, naming the file ngspice finds for it in the run without the
+override (see
+["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
+A file the override does not edit is read where it lies, or copied too when
+the move would change what it loads: the netlist's directory is no longer
+searched, and the replacement's is. Relative includes inside the replacement
+file itself are left as written.
+
 The request is refused with a `SimError` (nonzero exit, nothing run) when the
 name is defined nowhere in the closure, is defined more than once, the
-replacement file is missing or does not define the name, or the field is
+replacement file is missing or does not define the name, the rewritten
+netlist would not read the file holding the definition, or the field is
 malformed. Without the field, requests and reports are unchanged.
 
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
@@ -12978,8 +12988,9 @@ wrappers:
    reads `delvto='klt_delvto' mulu0='1+klt_mulu0'` instead of the model's
    random terms. The instance wires them to one generated top-level `.param`
    per probe (`klt_msens_<instance>_<parameter>`, default `0`). The caller's
-   files are never written; a copied file's relative `.include` and `.lib`
-   references are made absolute.
+   files are never written; a copy's relative `.include` and `.lib` references
+   are made absolute, and name the files the original netlist loads (see
+   ["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
 3. **Random variation off.** The copy redefines the PDK's statistical
    switches — `sw_stat_global` and `sw_stat_mismatch` for gf180mcu — to `0`
    as its last cards, so neither global nor local random variation runs, even

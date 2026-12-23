@@ -185,6 +185,7 @@ class _Source:
     path: str
     lines: list[str]
     refs: list[_Reference]
+    edited: bool = False
 
     def render(self, destinations: dict[str, str]) -> bytes:
         lines = list(self.lines)
@@ -405,12 +406,12 @@ def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
 
 
 def _files_to_copy(sources: dict[str, _Source], dirs: list[str]) -> set[str]:
-    """Keys of the files that cannot be read where they lie: one with a
-    reference that :func:`_moves`, or one that includes such a file."""
+    """Keys of the files that cannot be read where they lie: an edited one, one
+    with a reference that :func:`_moves`, or one that includes such a file."""
     copied = {
         key
         for key, source in sources.items()
-        if any(_moves(source, ref, dirs) for ref in source.refs)
+        if source.edited or any(_moves(source, ref, dirs) for ref in source.refs)
     }
     while True:
         parents = {
@@ -435,8 +436,7 @@ def absolutize_closure(
     """Relocate the rewritten top deck and any dependencies whose meaning would
     change in the new directory. Walk includes inline and libraries in section
     expansion order. In strict mode, refuse a missing relative include before
-    dispatch. Otherwise, let the engine report it.
-    """
+    dispatch. Otherwise, let the engine report it."""
     netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)

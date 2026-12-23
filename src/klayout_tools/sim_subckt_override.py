@@ -12,7 +12,8 @@ names the subcircuit and the file holding its replacement; this module
    ``.subckt`` ... ``.ends`` block removed and ``.include <replacement>`` in
    its place, everything else byte-identical, and
 4. re-points the ``.include`` chain from the netlist down to that file at the
-   copies.
+   copies, so that every file loads what it loads in the run without the
+   override (:func:`write_closure_copies`, issue #10288).
 
 The caller's own files are never edited. Matching is lexical (``.subckt`` /
 ``.ends`` with nesting depth), not a SPICE parse. Includes left to the
@@ -26,20 +27,21 @@ import os
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import sim_staging
 from ._provenance import sha256_file
+from ._spice_text import spice_lib_tokens
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
+from .sim_netlist_includes import _LIB_DIRECTIVE, _NETLIST_INCLUDE_RE, _Source
+from .sim_netlist_includes import _read as _read_any
+from .sim_pdk_include_search import PdkClosureWalk
 
 _SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(?P<name>\S+)", re.IGNORECASE)
 _ENDS_RE = re.compile(r"^\s*\.ends\b", re.IGNORECASE)
-_INCLUDE_RE = re.compile(
-    r"^(?P<lead>\s*\.inc(?:lude)?\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>.*)$",
-    re.IGNORECASE,
-)
 
 
 class OverrideError(ValueError):
@@ -143,25 +145,6 @@ def _strip(text: str, block: tuple[int, int], replacement_line: str) -> str:
     return "".join(lines[:first] + [replacement_line + ending] + lines[last + 1 :])
 
 
-def _include_targets(
-    text: str, origin: str, roots: tuple[str, ...]
-) -> list[tuple[int, str]]:
-    """``(line_index, absolute_path)`` for each include this host resolves."""
-    found: list[tuple[int, str]] = []
-    for index, line in enumerate(text.splitlines()):
-        match = _INCLUDE_RE.match(line)
-        if match is None:
-            continue
-        raw = match.group("target")
-        target = raw[1:-1] if raw[0] in "\"'" else raw
-        resolved = sim_staging.resolve_include_target(
-            target, origin=origin, roots=roots
-        )
-        if resolved is not None and os.path.isfile(resolved):
-            found.append((index, resolved))
-    return found
-
-
 def _quote(path: str) -> str:
     return f'"{path}"'
 
@@ -231,50 +214,66 @@ def _collect_edits(
     return {path: current[path] for path in edited}, report
 
 
-def _changed_closure(
-    files: list[str],
-    texts: dict[str, str],
-    edits: dict[str, str],
-    roots: tuple[str, ...],
-) -> set[str]:
-    """Edited files plus every ancestor in the include graph (to re-point)."""
-    graph = {path: _include_targets(texts[path], path, roots) for path in files}
-    changed = set(edits)
-    grew = True
-    while grew:
-        grew = False
-        for path, targets in graph.items():
-            if path not in changed and any(t in changed for _, t in targets):
-                changed.add(path)
-                grew = True
-    return changed
+def _walk(path: str, pdk_root: str | None) -> PdkClosureWalk:
+    """Every file ngspice reads from ``path``, in its own read order. A target
+    that resolves nowhere is left for the engine to report."""
+    walk = PdkClosureWalk(path, pdk_root)
+    walk.resolve_libs(walk.read(path, _read_any(path), strict=False), strict=False)
+    return walk
 
 
-def _repoint(
-    text: str, origin: str, copy_of: dict[str, str], roots: tuple[str, ...]
-) -> str:
-    """Absolutize each resolvable include in ``text``; edited children point at
-    their copies. Positions are taken from the edited text (a block removal
-    shifts lines)."""
-    lines = text.splitlines(keepends=True)
+def _edited(source: _Source, text: str) -> _Source:
+    """``source`` with ``text`` for its content, each directive still naming
+    the file it names in the original.
+
+    An edit moves lines, so a directive is recognised by its target as
+    written. That has one meaning per file: the directories ngspice searches
+    are only ever appended to, and the first match wins. A directive the
+    original does not have (the replacement's own ``.include``) is left as is.
+    """
+    lines = text.split("\n")
+    known = {
+        (_LIB_DIRECTIVE.match(source.lines[ref.card_index]) is None, ref.spelling): ref
+        for ref in source.refs
+    }
+    refs = []
     for index, line in enumerate(lines):
-        body = line.rstrip("\r\n")
-        match = _INCLUDE_RE.match(body)
-        if match is None:
+        include = _NETLIST_INCLUDE_RE.match(line)
+        row = index
+        if include is not None:
+            span = include.span("target")
+        elif _LIB_DIRECTIVE.match(line):
+            tokens = spice_lib_tokens(lines, index)
+            if len(tokens) != 2:
+                continue  # a section definition names no file
+            row, span = tokens[0][0], tokens[0][1].span()
+        else:
             continue
-        raw = match.group("target")
-        target = raw[1:-1] if raw[0] in "\"'" else raw
-        resolved = sim_staging.resolve_include_target(
-            target, origin=origin, roots=roots
-        )
-        if resolved is None or not os.path.isfile(resolved):
-            continue
-        resolved = copy_of.get(resolved, resolved)
-        lines[index] = (
-            f"{match.group('lead')}{_quote(resolved)}{match.group('tail')}"
-            + line[len(body) :]
-        )
-    return "".join(lines)
+        ref = known.get((include is not None, lines[row][slice(*span)]))
+        if ref is not None:
+            refs.append(
+                replace(
+                    ref,
+                    index=row,
+                    card_index=index,
+                    line=lines[row],
+                    span=span,
+                    quote=ref.quote or '"',
+                )
+            )
+    return _Source(source.path, lines, refs, edited=True)
+
+
+def _read_from(walk: PdkClosureWalk, top: str) -> set[str]:
+    """Keys of the files the walked netlist still reads once it is edited."""
+    found = {top}
+    pending = [top]
+    while pending:
+        hits = {os.path.realpath(ref.hit) for ref in walk.sources[pending.pop()].refs}
+        fresh = (hits & walk.sources.keys()) - found
+        found |= fresh
+        pending.extend(fresh)
+    return found
 
 
 def apply_overrides(
@@ -284,24 +283,25 @@ def apply_overrides(
     work_dir: str,
     roots: tuple[str, ...] = (),
     repo_root: str | None = None,
+    pdk_root: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return ``(netlist_to_dispatch, report_entries)``; raises
     :class:`OverrideError` before anything is written for an unknown or
-    ambiguous name or a replacement that does not define the subcircuit."""
+    ambiguous name, a replacement that does not define the subcircuit, or a
+    definition in a file the rewritten netlist would not read."""
     files, texts = read_closure(netlist_path, roots)
     edits, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
     copy_of = write_closure_copies(
         netlist_path,
-        (files, texts),
         edits,
         work_dir=work_dir,
-        roots=roots,
         top_name="netlist.subckt-override.cir",
+        pdk_root=pdk_root,
+        added=[item.replacement for item in overrides],
     )
     for entry in report:
         entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
-    top = os.path.abspath(netlist_path)
-    return copy_of.get(top, top), report
+    return copy_of[netlist_path], report
 
 
 def read_closure(
@@ -325,33 +325,49 @@ def read_closure(
 
 def write_closure_copies(
     netlist_path: str,
-    closure: tuple[list[str], dict[str, str]],
     edits: dict[str, str],
     *,
     work_dir: str,
-    roots: tuple[str, ...],
     top_name: str,
+    pdk_root: str | None = None,
+    added: Sequence[str] = (),
 ) -> dict[str, str]:
-    """Write a copy of every file in ``edits`` (path -> new text) and of every
-    ancestor that includes one into ``work_dir``, each include re-pointed at
-    the copies and otherwise made absolute; returns ``original -> copy``.
-    The caller's files are never written. Shared with
-    ``sim_mismatch_sensitivity`` (issue #10179)."""
-    files, texts = closure
-    changed = _changed_closure(files, texts, edits, roots)
-    copy_of = {
-        path: os.path.join(work_dir, f"{index}_{os.path.basename(path)}")
-        for index, path in enumerate(sorted(changed))
-    }
-    # The top-level netlist keeps a stable name for ngspice's diagnostics.
-    top = os.path.abspath(netlist_path)
-    if top in copy_of:
-        copy_of[top] = os.path.join(work_dir, top_name)
-    for path in sorted(changed):
-        text = _repoint(edits.get(path, texts[path]), path, copy_of, roots)
-        with open(copy_of[path], "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-    return copy_of
+    """Write a copy of the netlist, of every file in ``edits`` (path -> new
+    text) and of every other file the move would change into ``work_dir``;
+    returns ``original -> copy`` for the netlist and the edited files. The
+    caller's files are never written. Shared with ``sim_mismatch_sensitivity``
+    (issue #10179).
+
+    Each copy loads what its original loads (issue #10288). The targets come
+    from one walk of the *unedited* files, because the run of the copy
+    searches other directories: the netlist's own is gone, and those of the
+    ``added`` files (the replacements the edits ``.include``) are new. A file
+    that is not edited is copied too when that would change what it reads.
+
+    Raises :class:`OverrideError`, writing nothing, for an edited file the
+    copy would not read: its edit would be silently dropped."""
+    netlist = os.path.abspath(netlist_path)
+    top = os.path.realpath(netlist)
+    walk = _walk(netlist, pdk_root)
+    for path, text in edits.items():
+        source = walk.sources.get(os.path.realpath(path))
+        if source is not None:
+            walk.sources[os.path.realpath(path)] = _edited(source, text)
+    read = _read_from(walk, top)
+    for path in edits:
+        if os.path.realpath(path) not in read:
+            raise OverrideError(
+                f"cannot apply the edit of '{path}': the rewritten netlist "
+                f"'{netlist_path}' would not read it (ngspice's include search "
+                "finds another file of that name first, or the .include naming "
+                "it is inside another replaced .subckt)"
+            )
+    for path in added:
+        walk.search.dirs += _walk(path, pdk_root).search.dirs
+    copies = walk.write_dependencies(work_dir, top_name)
+    with open(copies[top], "wb") as handle:
+        handle.write(walk.sources[top].render(copies))
+    return {path: copies[os.path.realpath(path)] for path in (netlist_path, *edits)}
 
 
 def scratch_dir() -> str:
@@ -369,10 +385,12 @@ def maybe_apply(
     backend: str,
     explicit_points: bool,
     repo_root: str | None,
+    pdk_root: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.netlist_overrides`` (issue #3919): returns
     ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
-    absent. Raises :class:`SimError` before any corner is dispatched."""
+    absent. ``pdk_root`` is what the corners expand a body ``$PDK_ROOT``
+    include with. Raises :class:`SimError` before any corner is dispatched."""
     if "netlist_overrides" not in request:
         return netlist_path, None
     if backend in OFFHOST_BACKENDS or explicit_points:
@@ -389,6 +407,7 @@ def maybe_apply(
             work_dir=scratch_dir(),
             roots=sim_staging.host_resolved_roots(request),
             repo_root=repo_root,
+            pdk_root=pdk_root or sim_staging.client_pdk_root(),
         )
     except OverrideError as exc:
         raise SimError(str(exc)) from exc
