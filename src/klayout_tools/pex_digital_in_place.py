@@ -231,10 +231,11 @@ def _stimulus_spec(card: str) -> str:
 
 def _window_stop_s(kind: object, args: object) -> float | None:
     """The stop time of one ``tran <tstep> <tstop> ...`` window in seconds,
-    or ``None`` for another analysis or a stop that is not a plain number."""
+    or ``None`` for another analysis or a stop that is not a plain number.
+    A comma separates arguments as a space does, as ``ngspice`` reads them."""
     if not (isinstance(kind, str) and kind.lower() == "tran" and isinstance(args, str)):
         return None
-    tokens = args.split()
+    tokens = args.replace(",", " ").split()
     stop = _spice_number.parse(tokens[1]) if len(tokens) > 1 else None
     if stop is None or not math.isfinite(stop) or stop <= 0:
         return None

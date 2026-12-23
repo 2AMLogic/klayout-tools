@@ -255,6 +255,28 @@ def test_the_stop_time_is_the_longest_window_the_request_declares():
     assert tran_stop_s({**_TRAN, "analysis_overrides": []}) == 2e-07
 
 
+@pytest.mark.parametrize(
+    ("base", "override", "stop"),
+    [
+        ("0.05n,200n", None, 2e-07),
+        ("0.05n,200n,0,0.1n", None, 2e-07),
+        ("0.05n 200n", "0.05n,1u", 1e-06),
+        ("0.05n,200n", "0.05n,180n", 2e-07),
+    ],
+)
+def test_a_comma_separates_the_arguments_of_a_window(tmp_path, base, override, stop):
+    """``ngspice`` reads ``tran 0.05n,200n`` as ``tran 0.05n 200n``, so the
+    bench states a stop time and its first edge is held to it."""
+    request = {"analysis": {"kind": "tran", "args": base}}
+    if override is not None:
+        request["analysis_overrides"] = [{"match": {}, "args": override}]
+
+    assert tran_stop_s(request) == stop
+    assert _check(tmp_path, _PULSE, request)[0]["tran_stop_s"] == stop
+    with pytest.raises(PexError, match="delay 2u is at or past"):
+        _check(tmp_path, "Vclk A 0 PULSE(0 1.8 2u)", request)
+
+
 @pytest.mark.parametrize("request_", _UNREADABLE_WINDOWS)
 def test_a_request_without_a_readable_transient_window_states_no_stop(request_):
     assert tran_stop_s(request_) is None
