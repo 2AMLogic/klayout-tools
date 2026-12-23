@@ -11,9 +11,12 @@ from pathlib import Path
 import pytest
 
 from helpers import mismatch_sensitivity_fixture as fx
+from helpers import sim_override_layouts as layouts
+from helpers.sim_include_search_fixtures import _loaded_closure, _op_current, _write
+from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from klayout_tools import sim_mismatch_sensitivity as ms
-from klayout_tools import sim_mismatch_sensitivity_rewrite as rewrite
+from klayout_tools import sim_subckt_override as ovr
 from klayout_tools.sim_corners import expand_corners
 from klayout_tools.sim_errors import SimError
 
@@ -230,8 +233,8 @@ def test_expanded_units_keep_each_base_points_identity(tmp_path):
 
 
 def test_relative_lib_reference_in_a_copied_file_is_made_absolute(tmp_path):
-    """ngspice resolves a relative `.lib <file> <section>` against the file
-    that carries it, so a copy must not keep one."""
+    """ngspice resolves a relative `.lib <file> <section>` against the
+    directories it has read from, so a copy must not keep one."""
     (tmp_path / "local.lib").write_text(".lib extras\n.param k=1\n.endl extras\n")
     dut = fx.DUT + ".lib local.lib extras\n.lib 'missing.lib' extras\n"
     netlist, _points, _plan = _prepare(tmp_path, dut=dut)
@@ -243,16 +246,88 @@ def test_relative_lib_reference_in_a_copied_file_is_made_absolute(tmp_path):
     assert ".lib 'missing.lib' extras" in fragment
 
 
-def test_absolutize_leaves_a_file_without_relative_references_alone(tmp_path):
-    copy = tmp_path / "copy.spice"
-    absolute = tmp_path / "local.lib"
-    absolute.write_text(".lib extras\n.endl extras\n")
-    text = f".lib extras\n.endl extras\n.lib {absolute} extras\nR1 a b 1k\n"
-    copy.write_text(text)
+def _writer_copy(tmp_path, key):
+    """The shared closure writer's copy of a layout: the netlist gains a card,
+    as it always does here, and a nested file may be edited too."""
+    build, current = layouts.WRITER_LAYOUTS[key]
+    root = tmp_path / "design"
+    netlist, nested = build(root)
+    edits = {str(root / name): text for name, text in nested.items()}
+    edits[str(netlist)] = netlist.read_text() + "* generated card\n"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    copies = ovr.write_closure_copies(
+        str(netlist), edits, work_dir=str(scratch), top_name="copy.cir"
+    )
+    assert set(copies) == {str(netlist), *edits}
+    return netlist, copies[str(netlist)], current * 1e-3
 
-    rewrite.absolutize_lib_refs(str(copy), str(tmp_path / "elsewhere" / "orig.spice"))
 
-    assert copy.read_text() == text
+@pytest.mark.parametrize("key", layouts.WRITER_LAYOUTS)
+def test_the_closure_copy_loads_the_files_the_original_loads(tmp_path, key):
+    netlist, deck, _ = _writer_copy(tmp_path, key)
+    original, copy = (
+        "".join(_loaded_closure(path)).splitlines() for path in (str(netlist), deck)
+    )
+    edits = {"* generated card", "* edited"}
+    kept = [line for line in copy if line not in edits]
+    assert kept == [line.replace("r=1k", "r=4k") for line in original]
+    assert "* generated card" in copy
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("key", layouts.WRITER_LAYOUTS)
+def test_the_engine_reads_the_same_circuit_from_the_closure_copy(tmp_path, key):
+    netlist, deck, current = _writer_copy(tmp_path, key)
+    plain = _op_current(str(netlist), tmp_path / "plain", 1, source="v1")
+    assert plain == pytest.approx(-1e-3)
+    copied = _op_current(deck, tmp_path / "copy", 1, source="v1")
+    assert copied == pytest.approx(current)
+
+
+def test_an_instance_found_only_beside_the_netlist_is_rewritten(tmp_path):
+    """The probed file is nested in ``sub/`` but lies beside the netlist."""
+    _write(tmp_path, "sub/frag.spice", ".include deep/devices.spice\n")
+    _write(tmp_path, "deep/devices.spice", fx.DUT)
+    tb = fx.TB.replace(".include dut.spice", ".include sub/frag.spice")
+
+    netlist, _points, plan = _prepare(tmp_path, tb=tb)
+
+    loaded = "".join(_loaded_closure(netlist))
+    assert plan.probes[0]["instance_line"] in loaded
+    assert "XA da ga vdd vdd pfet_06v0 w=10u l=1u" not in loaded
+
+
+def test_run_sim_copies_the_closure_with_the_requests_pdk_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    seen = []
+
+    def stop(*_args, pdk_root, **_kwargs):
+        seen.append(pdk_root)
+        raise ovr.OverrideError("stop here")
+
+    monkeypatch.setattr(ovr, "write_closure_copies", stop)
+    with pytest.raises(SimError, match="stop here"):
+        sim.run_sim(fx.build(tmp_path, block=_BLOCK), backend="local")
+
+    assert seen == [str(tmp_path / "pdk")]
+
+
+def test_without_a_request_root_the_copies_use_this_hosts_pdk_root(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdk"))
+    seen = []
+
+    def stop(*_args, pdk_root, **_kwargs):
+        seen.append(pdk_root)
+        raise ovr.OverrideError("stop here")
+
+    monkeypatch.setattr(ovr, "write_closure_copies", stop)
+    with pytest.raises(SimError, match="stop here"):
+        _prepare(tmp_path)
+
+    assert seen == [str(tmp_path / "pdk")]
 
 
 def test_cards_go_before_a_final_end_card(tmp_path):

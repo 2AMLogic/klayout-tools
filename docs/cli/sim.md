@@ -1690,7 +1690,7 @@ same on `local` and `batch`. An include that cannot be found yields a
 `missing_include` diagnostic naming the file, not only per-measurement
 "no value" errors.
 
-**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
+<a id="nested-include-search-order"></a>**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
 A relative `.include`/`.inc` inside an *included* file is resolved the way
 ngspice 46 and 47 load it: the engine keeps the directory of every file it
 has read so far -- the top-level deck's first, then each included file's as
@@ -1708,6 +1708,16 @@ starts at the netlist's own directory. The off-host stager, the
 resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
 request load the same files.
 
+A quoted include such as `.include "b b/header.cir"` opens that file, but
+ngspice splits its directory into words when adding it to the search path.
+A later `.include params.cir` can therefore find `b/params.cir`. If the
+search path has no match, ngspice tries the directory of the carrying file,
+then the directory of the most recently completed include, each in full.
+A comma or semicolon outside parentheses or square brackets also separates
+search-path words. For a `.lib` reached through a symlink, the rewritten
+copies search the real library's directory. An inline `.include` uses the
+directory of the link.
+
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the
 `supply_waveforms` copy and the gated copy all sit outside the netlist's
@@ -1716,9 +1726,16 @@ absolute. A file below it is referenced where it lies unless the move could
 change what it loads (its target is not simply beside it, or another searched
 directory holds the same name); such a file, and each file including it, is
 copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
-are followed too. A non-PDK `$VAR` include in the netlist body must resolve
-on the submitting host. The stager ships its file and nested design inputs
-under job-relative names. An unresolved target stops the job before upload.
+are followed too. In a file below the netlist, ngspice itself expands a
+`$NAME` that starts a target (up to the first `/`; not `${NAME}`, and not a
+`$` further in). The include-expanded copy and the `netlist_overrides` and
+`mismatch_sensitivity` copies follow such a target with the environment the
+corner runs with, where `$PDK_ROOT` is `models.pdk_root` when that is set. The
+`supply_waveforms` and gated copies leave it as written and do not check what
+the file it names includes. A non-PDK `$VAR` include in the netlist body must
+resolve on the submitting host. The stager ships its file and nested design
+inputs under job-relative names. An unresolved target stops the job before
+upload.
 Worker-owned PDK references resolve against the worker's installation. When
 a readable PDK file has a relative reference that resolves to a design file,
 gating and staging report both paths and stop before dispatch. Relocating the
@@ -4875,7 +4892,8 @@ symlink-resolved form is replaced too. The same substitution is applied to
 `.spiceinit` in the corner directory. Paths outside every root are left as written.
 
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
-does not expand `$VAR` in include paths, so klt executes the real-path deck
+expands only a `$NAME` that starts an include path, from its own environment,
+where most of these tokens are not set. So klt executes the real-path deck
 and rewrites it only after the engine has exited. With the option off, deck
 and log bytes are unchanged.
 
@@ -6796,14 +6814,24 @@ copy of the included file:
 netlist itself included) that defines `.subckt <name>`, writes a copy with
 only that `.subckt` … `.ends` block removed and `.include <replacement>` in
 its place, and re-points the `.include` chain down to it at the copies. The
-caller's files are never edited, and a copied file's own relative `.include`
-targets are made absolute. Matching is lexical (`.subckt`/`.ends` with
+caller's files are never edited. Matching is lexical (`.subckt`/`.ends` with
 nesting depth), and `.include`s under `$VAR` or the PDK root are left to the
 executing host and are not searched.
 
+The copies load the files the original netlist would ([#10288](https://github.com/2AMLogic/klayout-tools/issues/10288)).
+Each relative `.include`/`.inc` and `.lib <file> <section>` in a copy is made
+absolute, naming the file ngspice finds for it in the run without the
+override (see
+["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
+A file the override does not edit is read where it lies, or copied too when
+the move would change what it loads: the netlist's directory is no longer
+searched, and the replacement's is. Relative includes inside the replacement
+file itself are left as written.
+
 The request is refused with a `SimError` (nonzero exit, nothing run) when the
 name is defined nowhere in the closure, is defined more than once, the
-replacement file is missing or does not define the name, or the field is
+replacement file is missing or does not define the name, the rewritten
+netlist would not read the file holding the definition, or the field is
 malformed. Without the field, requests and reports are unchanged.
 
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
@@ -13025,8 +13053,9 @@ wrappers:
    reads `delvto='klt_delvto' mulu0='1+klt_mulu0'` instead of the model's
    random terms. The instance wires them to one generated top-level `.param`
    per probe (`klt_msens_<instance>_<parameter>`, default `0`). The caller's
-   files are never written; a copied file's relative `.include` and `.lib`
-   references are made absolute.
+   files are never written; a copy's relative `.include` and `.lib` references
+   are made absolute, and name the files the original netlist loads (see
+   ["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
 3. **Random variation off.** The copy redefines the PDK's statistical
    switches — `sw_stat_global` and `sw_stat_mismatch` for gf180mcu — to `0`
    as its last cards, so neither global nor local random variation runs, even

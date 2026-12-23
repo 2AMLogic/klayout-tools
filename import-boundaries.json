@@ -1562,6 +1562,8 @@
         "klayout_tools.sim_forms",
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
+        "klayout_tools.sim_include_env",
+        "klayout_tools.sim_include_search",
         "klayout_tools.sim_injected",
         "klayout_tools.sim_list_report",
         "klayout_tools.sim_local_closure",

@@ -2451,8 +2451,7 @@ def _prepare_sim_request(
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
-    # Issue #3919: `.subckt` override of the include closure. Applied on top of
-    # the (possibly gated) netlist; refused up front on an off-host backend.
+    # Issue #3919: `.subckt` override of the (possibly gated) include closure.
     dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
@@ -2464,6 +2463,7 @@ def _prepare_sim_request(
         ),
         explicit_points=explicit_points_wire is not None,
         repo_root=repo_root,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
@@ -2477,9 +2477,8 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
-    # Issue #10179: per-instance mismatch slopes. After the caller's own names
-    # are checked, each point fans out into its nominal unit plus a +/- pair
-    # per probe -- ordinary `params` points against a rewritten closure copy.
+    # Issue #10179: per-instance mismatch slopes, after the caller's own names
+    # are checked. Each point becomes a nominal unit plus a +/- pair per probe.
     dispatch_netlist_path, corner_points, sensitivity_plan = (
         sim_mismatch_sensitivity.prepare(
             request,
@@ -2494,6 +2493,7 @@ def _prepare_sim_request(
                 models, request_dir, corner_points, _resolve_lib_ref
             ),
             repo_root=repo_root,
+            pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.

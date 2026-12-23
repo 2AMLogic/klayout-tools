@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from .sim_netlist_includes import (
     _PDK_ROOT_VAR,
@@ -15,18 +15,32 @@ from .sim_netlist_includes import (
 )
 
 
-class _PdkSearchCheck(_ClosureWalk):
+class PdkClosureWalk(_ClosureWalk):
+    """The closure as a corner reads it: ``$PDK_ROOT`` in the netlist body
+    names ``pdk_root`` (``None``: such an include is left unread)."""
+
     def __init__(
-        self, netlist_path: str, roots: tuple[str, ...], pdk_root: str
+        self,
+        netlist_path: str,
+        pdk_root: str | None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(netlist_path)
-        self.roots = roots
+        super().__init__(netlist_path, env=env)
         self.pdk_root = pdk_root
 
     def _expand_target(self, source: _Source, target: str) -> str:
-        if source.path == self.netlist_path:
-            target = _PDK_ROOT_VAR.sub(lambda _: self.pdk_root, target)
+        root = self.pdk_root
+        if root is not None and source.path == self.netlist_path:
+            target = _PDK_ROOT_VAR.sub(lambda _: root, target)
         return super()._expand_target(source, target)
+
+
+class _PdkSearchCheck(PdkClosureWalk):
+    def __init__(
+        self, netlist_path: str, roots: tuple[str, ...], pdk_root: str
+    ) -> None:
+        super().__init__(netlist_path, pdk_root)
+        self.roots = roots
 
     def _under_pdk(self, path: str) -> bool:
         absolute = os.path.abspath(path)
