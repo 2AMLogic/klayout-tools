@@ -302,6 +302,7 @@ def _plan(terminals, pairs, owners, cards):
             "resistance_source_reason": "terminal_count_not_two",
             "terminals": terminals,
             "pair_resistance_ohm": pairs,
+            "legacy_resistance_ohm": 1.0,
         },
         "_device_port_owners": [
             (card, 1, port)
