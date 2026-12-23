@@ -6822,10 +6822,10 @@ def test_run_sim_budget_exceeded_skips_remaining_corners(
 
     report = sim.run_sim(str(request))
 
-    # The very first corner always gets a chance to run -- the deadline
-    # check happens before dispatch, not after the budget window opens, so
-    # a budget smaller than one corner's own runtime still attempts (and,
-    # here, completes) the first corner rather than reporting zero.
+    # The first corner always gets a chance to run: the schedulers exempt the
+    # first dispatch slot from the deadline (#10724), so a budget smaller
+    # than one corner's own runtime still attempts (and, here, completes) the
+    # first corner rather than reporting zero.
     assert run_calls == [10]
     statuses = [c["status"] for c in report["corners"]]
     assert statuses == ["pass", "error", "error"]

@@ -6337,7 +6337,17 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   than a single corner's own runtime still attempts (and, if it completes in
   time, passes) the first corner — the check happens once per dispatch slot,
   not as a pre-flight gate that could report zero corners for a legitimately
-  tiny budget.
+  tiny budget. That holds even when the sweep's own setup — expanding the
+  corners, hashing the netlist, opening a resume checkpoint — has used up
+  the whole budget before the first corner is due
+  ([#10724](https://github.com/2AMLogic/klayout-tools/issues/10724)): the
+  first corner still starts and every corner after it is reported
+  `budget_exceeded`. With `resume`, the corner that starts is the first one
+  still to run, so each `--resume` invocation starts the next outstanding
+  corner. Only the deadline is waived for that slot: a sweep whose launcher
+  has already exited still starts no corner. A local `hosts > 1` run
+  (`--hosts` with `local` or `local-parallel`) runs one scheduler per shard,
+  so it starts one corner per shard.
 
   On `remote` and `batch`, `--budget-s` is forwarded to the worker by writing
   it into the pushed request's `options.wall_clock_budget_s` (the CLI value
