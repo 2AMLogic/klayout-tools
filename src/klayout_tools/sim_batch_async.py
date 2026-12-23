@@ -350,19 +350,23 @@ def launch_prepared_job(
 
 
 def _job_head(
-    config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    name: str = "job.json",
 ) -> dict[str, Any] | None:
-    """``head-object`` of ``job.json`` (parsed JSON, ``{}`` if not JSON), or
-    ``None`` on a 404; any other failure is a transport error."""
-    bucket_key = f"{config.jobs_prefix}/{job_id}/job.json"
+    """``head-object`` of the job's ``name`` (parsed JSON, ``{}`` if not JSON),
+    or ``None`` on a 404; any other failure is a transport error."""
+    what = f"aws s3api head-object ({name})"
+    bucket_key = f"{config.jobs_prefix}/{job_id}/{name}"
     argv = _aws_argv(
         config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
     )
     try:
-        result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
+        result = run_aws(run, argv, 60.0, what)
     except (OSError, subprocess.TimeoutExpired) as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
-        raise BatchError(f"aws s3api head-object (job.json) failed: {detail}") from exc
+        raise BatchError(f"{what} failed: {detail}") from exc
     if result.returncode == 0:
         try:
             head = json.loads(result.stdout or "")
@@ -373,7 +377,7 @@ def _job_head(
     if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
     raise BatchError(
-        f"aws s3api head-object (job.json) failed (exit {result.returncode}): "
+        f"{what} failed (exit {result.returncode}): "
         f"{detail.replace(config.bucket, '<bucket>')}"
     )
 

@@ -2301,7 +2301,7 @@ class TestDeckPreflightAndProvenance:
         seen: list[float] = []
         fleet = _FakeFleet({"state": "done", "exit_code": "0"})
 
-        def launch(config, job_id):
+        def launch(config, job_id, **kwargs):
             seen.append(config.capacity_wait_s)
             return fleet.launch(config, job_id)
 

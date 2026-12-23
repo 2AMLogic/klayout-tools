@@ -124,6 +124,24 @@ def deck_fleet_read(argv, specs):
     return read_job_contract(argv, specs)
 
 
+def _status_read(fleet, job_id):
+    """One ``status.json`` read: the state the fleet's poll would see, absent
+    for a job it never got."""
+    from klayout_tools import sim_batch as sb
+
+    if job_id not in fleet.specs:
+        return fake_completed(returncode=1, stderr="NoSuchKey")
+    try:
+        status = fleet.poll(None, job_id)
+    except sb.BatchJobInterrupted:
+        status = {"state": "interrupted"}
+    except sb.BatchPollTimeout as exc:
+        if exc.last_state is None:
+            return fake_completed(returncode=1, stderr="NoSuchKey")
+        status = {"state": exc.last_state}
+    return fake_completed(json.dumps(status))
+
+
 def install_fake_batch(monkeypatch, fleet):
     from klayout_tools import sim_batch as sb
 
@@ -131,9 +149,12 @@ def install_fake_batch(monkeypatch, fleet):
         with sb.sim_batch_observer.publication(job_id):
             fleet.submit(config, job_id, spec, **kwargs)
 
-    monkeypatch.setattr(
-        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
-    )
+    def run(argv, _timeout_s):
+        if str(argv[-2]).endswith("/status.json"):
+            return _status_read(fleet, argv[-2].split("/")[-2])
+        return deck_fleet_read(argv, fleet.specs)
+
+    monkeypatch.setattr(sb, "_run_subprocess", run)
     monkeypatch.setattr(sb, "submit_job", submit)
     monkeypatch.setattr(sb, "launch_job", fleet.launch)
     monkeypatch.setattr(sb, "poll_status", fleet.poll)

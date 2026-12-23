@@ -24,7 +24,14 @@ import json
 from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_plan, sim_decks, sim_decks_collect
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_plan,
+    sim_decks,
+    sim_decks_collect,
+    sim_decks_reattach,
+)
 from .sim_errors import SimError
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
@@ -128,7 +135,7 @@ def attach_single_job(
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
         refuse_mismatched_job(submitted, job_id, expected)
-        return sim_decks_collect.collect(
+        report = sim_decks_collect.collect(
             submitted,
             job_id,
             worker_request,
@@ -136,5 +143,7 @@ def attach_single_job(
             read_report=partial(read_attached_report, job_id, expected),
             policy=request,
         )
+        sim_decks_reattach.settle_receipt(outdir, job_id, report)
+        return report
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
