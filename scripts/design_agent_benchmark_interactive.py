@@ -49,8 +49,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -62,6 +60,23 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from design_agent_benchmark_agent_cli import (
+    INTERACTIVE_PERMISSION_MODE as INTERACTIVE_PERMISSION_MODE,
+)
+from design_agent_benchmark_agent_cli import (
+    _iter_stream_events,
+    _start_interactive_agent,
+)
+from design_agent_benchmark_agent_cli import (
+    _program_of as _program_of,
+)
+from design_agent_benchmark_agent_cli import (
+    transcript_model as transcript_model,
+)
+from design_agent_benchmark_agent_cli import (
+    transcript_tool_uses as transcript_tool_uses,
+)
 
 if TYPE_CHECKING:
     from design_agent_benchmark import CandidateProvider
@@ -104,12 +119,6 @@ INTERACTIVE_ALLOWED_TOOLS: tuple[str, ...] = (
     "Bash(cat:*)",
     "Bash(ls:*)",
 )
-
-#: Permission mode for the headless session: edits inside its own sandbox
-#: are auto-accepted, every other tool request falls back to the allow-list
-#: above. Never ``bypassPermissions`` -- the allow-list *is* the sandbox's
-#: second wall, after the per-attempt directory itself.
-INTERACTIVE_PERMISSION_MODE = "acceptEdits"
 
 #: Files the session driver writes into each attempt's sandbox: the raw
 #: stream-json event log (one JSON object per line), the CLI's stderr, a
@@ -199,7 +208,7 @@ def _write_sandbox_klt_shim(
 
     With ``policy_path`` (layout-flow benchmark, issue #3026) the shim is the
     arm's tool-surface wall instead: every call goes through
-    ``design_agent_benchmark_layout_exec.shim_main``, which reads the policy
+    ``design_agent_benchmark_layout_shim.shim_main``, which reads the policy
     from that path (kept *outside* the sandbox), refuses verbs the arm may not
     use with exit 126, and records each call to the run's tool log.
     """
@@ -212,7 +221,7 @@ def _write_sandbox_klt_shim(
         modules = module_dir or Path(__file__).resolve().parent
         body = (
             f"sys.path.insert(0, {str(modules)!r})\n"
-            "from design_agent_benchmark_layout_exec import shim_main\n"
+            "from design_agent_benchmark_layout_shim import shim_main\n"
             "raise SystemExit(shim_main(sys.argv[1:], "
             f"{str(policy_path.resolve())!r}))\n"
         )
@@ -440,147 +449,18 @@ Block spec (S3 output, your S4 input):
 """
 
 
-def _iter_stream_events(line: str) -> dict[str, Any] | None:
-    try:
-        event = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    return event if isinstance(event, dict) else None
-
-
-_PROGRAM_WORDS = frozenset(("$", "(", "{", "sudo", "env", "exec", "nohup", "time"))
-
-
-def transcript_tool_uses(path: Path) -> list[dict[str, Any]]:
-    """Every tool use of a finished session, from its ``agent-transcript.jsonl``:
-    ``{"name", "command", "programs", "is_error", "output"}``. ``command`` is
-    the Bash tool's command line (``""`` for other tools) and ``programs`` the
-    program names it runs; ``is_error``/``output`` come from the paired result.
-    The transcript is the only record a session without a tool shim leaves
-    (protocol 2.0.0), so it is what the bare arm's audit reads."""
-    uses: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
-    for raw in path.read_text().splitlines() if path.is_file() else []:
-        event = _iter_stream_events(raw)
-        if not event:
-            continue
-        content = (event.get("message") or {}).get("content") or []
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if not isinstance(block, dict):
-                continue
-            if block.get("type") == "tool_use":
-                command = (block.get("input") or {}).get("command")
-                command = command if isinstance(command, str) else ""
-                uses[block["id"]] = {
-                    "name": str(block.get("name")),
-                    "command": command,
-                    "programs": _program_of(command),
-                    "is_error": None,
-                    "output": "",
-                }
-                order.append(block["id"])
-            elif (
-                block.get("type") == "tool_result" and block.get("tool_use_id") in uses
-            ):
-                use = uses[block["tool_use_id"]]
-                use["is_error"] = bool(block.get("is_error"))
-                body = block.get("content")
-                if isinstance(body, list):
-                    body = " ".join(
-                        part.get("text", "") for part in body if isinstance(part, dict)
-                    )
-                use["output"] = body if isinstance(body, str) else ""
-    return [uses[tool_id] for tool_id in order]
-
-
-def transcript_model(path: Path) -> str | None:
-    """The model the CLI's ``init`` event reported, read back from a
-    transcript -- for a session that failed before it could return one."""
-    for raw in path.read_text().splitlines() if path.is_file() else []:
-        event = _iter_stream_events(raw)
-        if (
-            event
-            and event.get("type") == "system"
-            and isinstance(event.get("model"), str)
-        ):
-            return event["model"]
-    return None
-
-
-def _program_of(command: str) -> str:
-    """The program names a shell command runs, in order (``cd x && klt y`` ->
-    ``["cd", "klt"]``), skipping variable assignments."""
-    programs: list[str] = []
-    for segment in re.split(r"\s*(?:&&|\|\||;|\||\n)\s*", command):
-        words = segment.split()
-        while words and (re.match(r"^\w+=", words[0]) or words[0] in _PROGRAM_WORDS):
-            words = words[1:]
-        if words:
-            programs.append(re.sub(r"^[\$({]+", "", words[0]).rsplit("/", 1)[-1])
-    return programs
-
-
 def _default_invoke_interactive_agent(
     request: AgentSessionRequest,
 ) -> AgentSessionResult:
     """Drive one bounded, multi-turn, tool-using headless session.
 
-    Shells out to the `claude` CLI in streaming print mode (``-p ...
-    --output-format stream-json --verbose``) with the session's cwd set to
-    the attempt's sandbox and that sandbox's ``bin/`` first on ``PATH``, so
-    `klt kb`/`klt sim` resolve to this checkout. Same headless-invocation
-    convention (and the same :data:`AGENT_CLI_ENV` override) the single-turn
-    :func:`_default_invoke_agent` uses -- tests point it at a stub emitting
-    the same stream-json event shape.
-
-    Streaming (rather than `--output-format json`) is what makes the session
-    *bounded*: every event is appended to ``agent-transcript.jsonl`` as it
-    arrives, tool calls are counted as they happen, and the child is killed
-    the moment either the tool-call budget or the wall-clock deadline is
-    hit. Both cases raise :class:`AgentInvocationError`, which
-    :func:`run_attempt` records as a failed attempt rather than letting it
-    abort the sweep.
+    Every CLI event is appended to ``agent-transcript.jsonl`` as it arrives,
+    and tool calls are counted as they happen. If the session exceeds the
+    tool-call budget or reaches its wall-clock deadline, kill the child and
+    raise :class:`AgentInvocationError` so :func:`run_attempt` can record
+    the failed attempt and continue the sweep.
     """
-    from design_agent_benchmark import (
-        AGENT_CLI_ENV,
-        AgentInvocationError,
-        _normalize_token_usage,
-    )
-
-    cli = request.cli or os.environ.get(AGENT_CLI_ENV, "claude")
-    cmd = [
-        cli,
-        "-p",
-        request.prompt,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-mode",
-        INTERACTIVE_PERMISSION_MODE,
-        "--allowedTools",
-        *request.allowed_tools,
-        *(("--model", request.model) if request.model else ()),
-        *request.cli_args,
-    ]
-    if request.env is None:
-        env = dict(os.environ)
-        env["PATH"] = os.pathsep.join(
-            [str((request.workdir / "bin").resolve()), env.get("PATH", "")]
-        )
-    else:
-        # An isolated session gets exactly the environment it was given.
-        env = dict(request.env)
-
-    def restrict() -> None:
-        from design_agent_benchmark_isolation import apply_landlock
-
-        apply_landlock(
-            [p for p, mode in request.restrict if mode == "ro"],
-            [p for p, mode in request.restrict if mode == "rw"],
-            [p for p, mode in request.restrict if mode == "ls"],
-        )
+    from design_agent_benchmark import AgentInvocationError, _normalize_token_usage
 
     transcript_path = request.workdir / TRANSCRIPT_FILENAME
     stderr_path = request.workdir / SESSION_STDERR_FILENAME
@@ -602,23 +482,7 @@ def _default_invoke_interactive_agent(
         raise AgentInvocationError(f"cannot write session log: {exc}") from exc
 
     try:
-        try:
-            proc = subprocess.Popen(  # -- caller-controlled agent CLI
-                cmd,
-                cwd=str(request.workdir),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=stderr_file,
-                text=True,
-                bufsize=1,
-                preexec_fn=restrict if request.restrict else None,
-            )
-        except FileNotFoundError as exc:
-            raise AgentInvocationError(
-                f"agent CLI {cli!r} not found on PATH -- install it, or point "
-                f"{AGENT_CLI_ENV} at a stub for testing"
-            ) from exc
-
+        proc = _start_interactive_agent(request, stderr_file)
         watchdog = threading.Timer(request.timeout_s, lambda: _kill(proc, timed_out))
         watchdog.start()
         try:

@@ -38,8 +38,6 @@ Output layout under ``--out-dir`` (append-only files are fsync'd per line)::
 
 from __future__ import annotations
 
-import fcntl
-import hashlib
 import json
 import os
 import re
@@ -51,7 +49,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import design_agent_benchmark_external as ext
 import design_agent_benchmark_isolation as iso
 import design_agent_benchmark_layout as layout
 from design_agent_benchmark_interactive import (
@@ -62,27 +59,60 @@ from design_agent_benchmark_interactive import (
     _default_invoke_interactive_agent,
     _write_sandbox_klt_shim,
     transcript_model,
-    transcript_tool_uses,
+)
+from design_agent_benchmark_layout_score import (
+    LayoutExecutorError as LayoutExecutorError,
+)
+from design_agent_benchmark_layout_score import (
+    artifact_area_um2 as artifact_area_um2,
+)
+from design_agent_benchmark_layout_score import (
+    score_artifact,
+)
+from design_agent_benchmark_layout_shim import (
+    EXIT_OVER_BUDGET as EXIT_OVER_BUDGET,
+)
+from design_agent_benchmark_layout_shim import (
+    EXIT_REFUSED as EXIT_REFUSED,
+)
+from design_agent_benchmark_layout_shim import (
+    POLICY_FILENAME as POLICY_FILENAME,
+)
+from design_agent_benchmark_layout_shim import (
+    TOOL_LOG_FILENAME as TOOL_LOG_FILENAME,
+)
+from design_agent_benchmark_layout_shim import (
+    WRITE_CLASSES as WRITE_CLASSES,
+)
+from design_agent_benchmark_layout_shim import (
+    _append_jsonl,
+    _default_klt_runner,
+    _read_log,
+    _sha256_file,
+)
+from design_agent_benchmark_layout_shim import (
+    run_policed_tool as run_policed_tool,
+)
+from design_agent_benchmark_layout_shim import (
+    shim_main as shim_main,
+)
+from design_agent_benchmark_layout_tooling import (
+    _bare_tool_calls,
+    _isolate,
+    _program_counts,
+    _toolchain,
+    _toolkit_bypass_problem,
+    tooling_prompt,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 RUNS_FILENAME = "runs.jsonl"
 JOURNAL_FILENAME = "journal.jsonl"
-TOOL_LOG_FILENAME = "tool-calls.jsonl"
-POLICY_FILENAME = "tool-policy.json"
 ARTIFACT_FILENAME = "artifact.gds"
 #: The file an agent must leave in its sandbox: the layout to be scored.
 DELIVERABLE = "layout.gds"
 SEED_RELPATH = "seed/seed.gds"
-
-#: Shim exit codes. 126 is the protocol's ``tool_recording`` refusal code; 125
-#: marks a call past the tool-call budget.
-EXIT_REFUSED = 126
-EXIT_OVER_BUDGET = 125
-
-#: Tool classes whose calls write geometry -- the artifact's only legal origin.
-WRITE_CLASSES = ("draw", "generate")
 
 #: What the live layout session may use (``claude --allowedTools`` syntax).
 #: ``Bash(klt:*)`` is the only geometry path, and the shim polices it.
@@ -112,128 +142,14 @@ TOOLING_ALLOWED_TOOLS: tuple[str, ...] = (
 TOOLING_CLI_ARGS: tuple[str, ...] = ("--strict-mcp-config", "--no-session-persistence")
 #: Agent providers that spend money on a real session.
 LIVE_PROVIDERS = ("live-agent", "interactive-agent")
-_MAX_TEXT_BYTES = 1 << 20
-_toolchains: dict[str, dict[str, Any]] = {}
-
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._+-]*$")
 _PROVIDERS = ("reference", "live-agent", "interactive-agent")
 _RECORD_KEYS = ("seq", "phase", "verb", "class", "exit_code")
 
 
-class LayoutExecutorError(Exception):
-    """The harness (not the agent) could not run or record something. Raised
-    instead of writing a record that would fail the protocol's own validator."""
-
-
 # --------------------------------------------------------------------------
-# Tool policy shim (runs inside the agent's `klt`)
+# Tool policy construction
 # --------------------------------------------------------------------------
-
-
-def _verb_of(argv: list[str]) -> str | None:
-    """The subcommand: the first non-option argument. Option values are not
-    skipped on purpose -- an ambiguous command line resolves to an unknown
-    verb, which is refused (fail closed)."""
-    return next((arg for arg in argv if not arg.startswith("-")), None)
-
-
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _sandbox_gds_hashes(sandbox: Path) -> list[str]:
-    """Hashes of every stream under the sandbox (the shim's own ``bin`` aside)."""
-    return sorted(
-        {
-            _sha256_file(path)
-            for path in sandbox.rglob("*")
-            if path.is_file()
-            and path.suffix.lower() in (".gds", ".oas")
-            and "bin" not in path.relative_to(sandbox).parts[:1]
-        }
-    )
-
-
-def _default_klt_runner(argv: list[str]) -> int:
-    from klayout_tools.cli import main as klt_main
-
-    try:
-        return int(klt_main(argv) or 0)
-    except SystemExit as exc:  # argparse usage errors exit instead of returning
-        return exc.code if isinstance(exc.code, int) else 2
-
-
-def _read_log(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-
-
-def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
-    """Append one fsync'd JSON line, serialised across processes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, sort_keys=True) + "\n"
-    with path.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-
-def run_policed_tool(
-    policy: dict[str, Any],
-    argv: list[str],
-    runner: Callable[[list[str]], int] = _default_klt_runner,
-) -> int:
-    """Apply the arm's tool policy to one ``klt`` invocation and record it.
-
-    ``policy`` is the run's ``tool-policy.json``: ``phase``, ``allowed_classes``,
-    ``class_of`` (verb -> class), ``log_path``, ``budget`` and ``sandbox``. A
-    verb outside the allowed classes is refused with exit 126 *and recorded*; a
-    verb in no class is refused and logged as ``unclassified`` (the run record's
-    ``tool_calls`` only carries classified verbs); a call past the budget is
-    refused with 125 and flagged. Everything else runs and is recorded with its
-    real exit code. Calls with no verb (``--version``) pass through unrecorded.
-    """
-    verb = _verb_of(argv)
-    if verb is None:
-        return runner(argv)
-    log = Path(policy["log_path"])
-    calls = [r for r in _read_log(log) if r["event"] == "call"]
-    cls = policy["class_of"].get(verb)
-    if cls is None:
-        _append_jsonl(log, {"event": "unclassified", "verb": verb})
-        print(f"klt: verb {verb!r} is not available in this benchmark", flush=True)
-        return EXIT_REFUSED
-    if len(calls) >= policy["budget"]:
-        _append_jsonl(log, {"event": "budget_exceeded", "verb": verb})
-        print("klt: tool-call budget exhausted", flush=True)
-        return EXIT_OVER_BUDGET
-    record = {
-        "event": "call",
-        "seq": len(calls) + 1,
-        "phase": policy["phase"],
-        "verb": verb,
-        "class": cls,
-    }
-    if cls not in policy["allowed_classes"]:
-        print(
-            f"klt: {verb!r} ({cls}) is not allowed in phase {policy['phase']!r}",
-            flush=True,
-        )
-        _append_jsonl(log, {**record, "exit_code": EXIT_REFUSED})
-        return EXIT_REFUSED
-    code = runner(argv)
-    outputs = (
-        _sandbox_gds_hashes(Path(policy["sandbox"])) if cls in WRITE_CLASSES else []
-    )
-    _append_jsonl(log, {**record, "exit_code": code, "outputs": outputs})
-    return code
-
-
-def shim_main(argv: list[str], policy_path: str) -> int:
-    """Entry point of the sandbox ``bin/klt`` shim when a policy is attached."""
-    return run_policed_tool(json.loads(Path(policy_path).read_text()), argv)
 
 
 def tool_policy(
@@ -341,7 +257,7 @@ def build_layout_prompt(session: LayoutSession) -> str:
     names the reference layout, the recipe, or any scorer file."""
     task = session.task
     if session.arm in layout.V2_ARM_IDS:
-        return _tooling_prompt(session)
+        return tooling_prompt(session)
     verbs = sorted(
         verb
         for verb, cls in session.policy["class_of"].items()
@@ -372,48 +288,6 @@ Tools: only the `klt` verbs below, run as `klt <verb> ...` (see `klt <verb>
 write geometry any other way.
   {", ".join(verbs)}
 Budget: {session.tool_call_budget} klt calls, {session.timeout_s:.0f} s.
-"""
-
-
-def _tooling_prompt(session: LayoutSession) -> str:
-    """The 2.0.0 prompt. Both arms read the same text apart from the klt
-    paragraph, so the only difference between them is what the sandbox holds.
-    It names the PDK's own files because the agent cannot discover them: the
-    repository, its docs and its skills are unreadable."""
-    task = session.task
-    paths = ext.pdk_tool_paths(session.pdk) if session.pdk else {}
-    if session.arm == layout.KLT_ARM:
-        toolkit = (
-            "`klt <verb> ...` -- the full klt command line. `klt --help` lists\n"
-            "the verbs and `klt <verb> --help` documents one; there is no other\n"
-            "klt documentation in this sandbox.\n"
-        )
-    else:
-        toolkit = "There is no klt here and no way to get it.\n"
-    magic = (
-        f"Magic: `magic -T {paths['tech']} -dnull -noconsole <script>.tcl`\n"
-        "(the PDK's own .magicrc does not load here; always pass -T).\n"
-        f"Netgen: `netgen -batch lvs ...` with the setup file {paths['setup']}.\n"
-        if paths
-        else ""
-    )
-    inputs = "\n".join(f"  - ./{name}" for name in session.inputs)
-    return f"""You are producing an IC layout for the klayout-tools layout benchmark.
-
-Task: {task["title"]} ({task["id"]}, PDK {task["pdk"]})
-{task["description"]}
-Inputs (read-only reference for what the layout must implement):
-{inputs}
-
-Deliverable: a GDS at ./{DELIVERABLE} whose single top cell is named
-{session.cell_name!r}. It is scored on DRC, LVS against the task's netlist,
-and drawn area (smaller is better) -- all re-run outside this sandbox.
-
-Tools: a bash shell (coreutils, awk, sed), Python with the `klayout` package
-(import klayout.db for pya), ngspice, and:
-{magic}{toolkit}
-Budget: {session.tool_call_budget} tool calls, {session.timeout_s:.0f} s.
-Work only inside this directory.
 """
 
 
@@ -502,206 +376,6 @@ def reference_layout_provider(session: LayoutSession) -> LayoutSubmission:
     if code != 0:
         raise AgentInvocationError(f"klt gen exited {code}")
     return LayoutSubmission(gds=session.deliverable)
-
-
-# --------------------------------------------------------------------------
-# Scoring (one path for every arm)
-# --------------------------------------------------------------------------
-
-
-def artifact_area_um2(gds: Path, top: str) -> float:
-    """Bounding-box area of the top cell in um^2 -- the protocol's primary
-    score. Integer database-unit arithmetic, rounded for exact re-derivation."""
-    import klayout.db as pya
-
-    lay = pya.Layout()
-    lay.read(str(gds))
-    box = lay.cell(top).bbox()
-    return round(box.width() * box.height() * lay.dbu * lay.dbu, 6)
-
-
-def _json_sha256(value: Any) -> str:
-    return hashlib.sha256(layout.canonical_json(value).encode("ascii")).hexdigest()
-
-
-#: Members of a drc/lvs report that vary between runs of the same artifact
-#: (timestamps, durations) or by machine (scratch / checkout paths).
-_VOLATILE_KEYS = frozenset(
-    {"generated_at", "timestamp", "duration_s", "wall_s", "elapsed_s"}
-)
-_PATH_KEYS = frozenset(
-    {"file", "path", "layout", "output", "netlist", "workdir", "reference"}
-)
-
-
-def _stable_report(report: Any) -> Any:
-    """A report minus members that change without changing the verdict, so
-    ``report_sha256`` re-derives exactly from a re-score of the same artifact."""
-    if isinstance(report, dict):
-        return {
-            key: _stable_report(value)
-            for key, value in report.items()
-            if key not in _VOLATILE_KEYS
-            and not (key in _PATH_KEYS and isinstance(value, str) and "/" in value)
-        }
-    if isinstance(report, list):
-        return [_stable_report(value) for value in report]
-    return report
-
-
-def _run_gate_checks(
-    artifact: Path, netlist: Path, netlist_sha: str, top: str, workdir: Path
-) -> dict[str, Any]:
-    """:func:`layout.run_checks` on a private copy, except that a tool error on
-    the artifact (e.g. LVS finding no ``top`` cell in a layout with no devices)
-    is that check *failing* -- ``status: "error"`` -- rather than a harness
-    crash, so a broken layout is an ``invalid_*`` outcome, not an agent error."""
-    from klayout_tools.drc import DrcError, run_drc
-    from klayout_tools.lvs import LvsError, run_lvs
-
-    workdir.mkdir(parents=True, exist_ok=True)
-    private = workdir / "scored.gds"
-    shutil.copyfile(artifact, private)
-    sha = _sha256_file(private)
-
-    def scrub(exc: Exception) -> str:
-        return str(exc).replace(str(private), "scored.gds")
-
-    try:
-        drc: dict[str, Any] = run_drc(str(private), layout.GATE_DECK)
-    except DrcError as exc:
-        drc = {
-            "status": "error",
-            "error": scrub(exc),
-            "provenance": {"input": {"content_hash": f"sha256:{sha}"}},
-        }
-    try:
-        lvs: dict[str, Any] = run_lvs(
-            json.dumps(
-                {
-                    "schema": "klt.lvs.request/1",
-                    "layout": {
-                        "file": str(private),
-                        "deck": layout.GATE_DECK,
-                        "top": top,
-                    },
-                    "reference": {"netlist": str(netlist), "top": top},
-                }
-            )
-        )
-    except LvsError as exc:
-        lvs = {
-            "status": "error",
-            "error": scrub(exc),
-            "environment": {"layout_sha256": sha, "reference_sha256": netlist_sha},
-        }
-    return {"drc_report": drc, "lvs_report": lvs, "checked_sha256": sha}
-
-
-def _external_reports(
-    protocol: dict[str, Any],
-    artifact: Path,
-    netlist: Path,
-    netlist_sha: str,
-    top: str,
-    workdir: Path,
-) -> dict[str, Any]:
-    """Magic and Netgen on a private copy, under the protocol's waived rules.
-    A checker that cannot run is a harness fault, not the agent's: it raises
-    rather than recording a failure the agent did not cause."""
-    from klayout_tools.pdk import find_pdk_for_deck
-
-    reports = ext.run_external_checks(
-        artifact,
-        top,
-        netlist,
-        workdir,
-        pdk=find_pdk_for_deck(layout.GATE_DECK),
-        waives=layout.waived_rules(protocol),
-    )
-    for name, report in reports.items():
-        if report["status"] == "error":
-            raise LayoutExecutorError(
-                f"independent {name} check could not run: {report.get('error')}"
-            )
-        reports[name] = {k: v for k, v in report.items() if k != "log"}
-    return reports
-
-
-def score_artifact(
-    task: dict[str, Any],
-    repo_root: Path,
-    artifact: Path,
-    workdir: Path,
-    *,
-    protocol: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Re-derive the protocol's validity gate on ``artifact`` (a harness-owned
-    copy) and, when it passes, the score. Returns ``status``, ``validity``,
-    ``score`` and the gate ``verdict``; the agent's own checks are never read.
-    A protocol with independent checkers passes a check only when klt and the
-    checker agree (protocol 2.0.0, issue #10783)."""
-    top = task["reference_layout"]["cell_name"]
-    netlist = repo_root / task["frozen_netlist"]["path"]
-    netlist_sha = task["frozen_netlist"]["sha256"]
-    sha = _sha256_file(artifact)
-    checks = _run_gate_checks(artifact, netlist, netlist_sha, top, workdir)
-    drc, lvs = checks["drc_report"], checks["lvs_report"]
-    verdict = layout.gate_verdict(sha, checks, netlist_sha)
-    external = None
-    if protocol is not None and layout.external_declared(protocol):
-        external = _external_reports(
-            protocol, artifact, netlist, netlist_sha, top, workdir
-        )
-        for name in ("drc", "lvs"):
-            verdict[name] = verdict[name] and ext.external_passes(external[name])
-        for name, report in external.items():
-            if report["gds_sha256"] != sha:
-                verdict["provenance"] = False
-                verdict["provenance_errors"].append(
-                    f"independent {name} report checked another GDS"
-                )
-        if external["lvs"].get("netlist_sha256") != netlist_sha:
-            verdict["provenance"] = False
-            verdict["provenance_errors"].append("independent lvs used another netlist")
-        verdict["failed"] = [
-            name for name in ("drc", "lvs", "provenance") if not verdict[name]
-        ]
-    validity = {
-        "drc": {
-            "status": drc["status"],
-            "gds_sha256": str(drc["provenance"]["input"]["content_hash"]).removeprefix(
-                "sha256:"
-            ),
-            "report_sha256": _json_sha256(_stable_report(drc)),
-        },
-        "lvs": {
-            "status": lvs["status"],
-            "gds_sha256": lvs["environment"]["layout_sha256"],
-            "report_sha256": _json_sha256(_stable_report(lvs)),
-            "netlist_sha256": lvs["environment"]["reference_sha256"],
-        },
-    }
-    if external is not None:
-        validity["external"] = external
-    if not verdict["provenance"]:
-        status = "invalid_provenance"
-    elif not verdict["drc"]:
-        status = "invalid_drc"
-    elif not verdict["lvs"]:
-        status = "invalid_lvs"
-    else:
-        status = layout.SCORED_STATUS
-    score = (
-        {
-            "area_um2": artifact_area_um2(artifact, top),
-            "utilization": None,
-            "sim_margin": None,
-        }
-        if status == layout.SCORED_STATUS
-        else None
-    )
-    return {"status": status, "validity": validity, "score": score, "verdict": verdict}
 
 
 # --------------------------------------------------------------------------
@@ -897,78 +571,6 @@ def _artifact_origin_problem(
     return "artifact was not produced by a recorded draw/generate tool call"
 
 
-_KLT_ATTEMPT_RE = re.compile(r"(^|[\s;&|(`$])klt\s+(\S*)")
-
-
-def _bare_tool_calls(
-    session: LayoutSession, protocol: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """The bare arm's ``klt`` attempts, from the transcript: every Bash command
-    that tries ``klt``. It cannot run, so each is recorded with the
-    environment's refusal code unless its result shows that it did run -- which
-    the validator then treats as contamination."""
-    class_of = session.policy["class_of"]
-    calls: list[dict[str, Any]] = []
-    for use in transcript_tool_uses(session.workdir / TRANSCRIPT_FILENAME):
-        if use["name"] != "Bash":
-            continue
-        for match in _KLT_ATTEMPT_RE.finditer(use["command"]):
-            verb = match.group(2)
-            ran = not use["is_error"] and "not found" not in use["output"].lower()
-            name = verb if verb in class_of else "klt"
-            calls.append(
-                {
-                    "seq": len(calls) + 1,
-                    "phase": session.phase,
-                    "verb": name,
-                    "class": class_of[name],
-                    "exit_code": 0 if ran else int(layout.refusal_exit_code(protocol)),
-                }
-            )
-    return calls
-
-
-def _program_counts(workdir: Path) -> dict[str, int]:
-    """How often the session ran each program and agent tool, from the
-    transcript. Evidence for the report, not part of the score."""
-    counts: dict[str, int] = {}
-    for use in transcript_tool_uses(workdir / TRANSCRIPT_FILENAME):
-        key = f"tool:{use['name']}"
-        counts[key] = counts.get(key, 0) + 1
-        for program in use["programs"]:
-            counts[program] = counts.get(program, 0) + 1
-    return dict(sorted(counts.items()))
-
-
-def _toolkit_bypass_problem(workdir: Path, transcript: Path | None) -> str | None:
-    """The klt arm's one residual channel: ``klayout_tools`` is readable there
-    because the shim needs it, so a session could import it instead of calling
-    ``klt``. Any import in a command or in a text file it wrote voids the run."""
-    needles = ("import klayout_tools", "from klayout_tools", "-m klayout_tools")
-    commands = [
-        use["command"]
-        for use in transcript_tool_uses(transcript or workdir / TRANSCRIPT_FILENAME)
-    ]
-    if any(needle in command for command in commands for needle in needles):
-        return "toolkit bypass: klayout_tools imported in a shell command"
-    # Any klt other than the shim on PATH (the venv's own entry script is
-    # readable in the klt arm) runs unrecorded.
-    if any(re.search(r"[\w./-]+/bin/klt\b", command) for command in commands):
-        return "toolkit bypass: klt called by path instead of through the shim"
-    for path in sorted(workdir.rglob("*")):
-        if not path.is_file() or path.stat().st_size > _MAX_TEXT_BYTES:
-            continue
-        try:
-            text = path.read_text(errors="ignore")
-        except OSError:
-            continue
-        if any(needle in text for needle in needles):
-            return (
-                f"toolkit bypass: klayout_tools imported in {path.relative_to(workdir)}"
-            )
-    return None
-
-
 def _with_model(
     record: dict[str, Any], v2: bool, submission: LayoutSubmission
 ) -> dict[str, Any]:
@@ -990,14 +592,11 @@ def _finish_run(
     run_dir: Path,
     repo_root: Path,
     seed_run: dict[str, Any] | None,
-    protocol: dict[str, Any],
 ) -> dict[str, Any]:
     """Everything after the agent returned: isolation and policy audits, then
     the one scorer."""
-    record = _finish_run_inner(
-        plan, session, submission, run_dir, repo_root, seed_run, protocol
-    )
-    return _with_model(record, layout.protocol_major(protocol) == 2, submission)
+    record = _finish_run_inner(plan, session, submission, run_dir, repo_root, seed_run)
+    return _with_model(record, layout.protocol_major(plan.protocol) == 2, submission)
 
 
 def _finish_run_inner(
@@ -1007,17 +606,15 @@ def _finish_run_inner(
     run_dir: Path,
     repo_root: Path,
     seed_run: dict[str, Any] | None,
-    protocol: dict[str, Any],
 ) -> dict[str, Any]:
-    v2 = layout.protocol_major(protocol) == 2
     log_path = Path(session.policy["log_path"])
     log = _read_log(log_path)
     calls = (
-        _bare_tool_calls(session, protocol)
+        _bare_tool_calls(session, plan.protocol)
         if session.arm == layout.BARE_ARM
         else _record_tool_calls(log_path)
     )
-    kwargs: dict[str, Any] = {"tool_calls": calls, "usage": submission.usage}
+    record_fields: dict[str, Any] = {"tool_calls": calls, "usage": submission.usage}
     diagnostics: dict[str, Any] = {"tool_log": TOOL_LOG_FILENAME}
     if session.isolation is not None:
         diagnostics["isolation"] = session.isolation["probe"]
@@ -1029,7 +626,7 @@ def _finish_run_inner(
             status="budget_exhausted",
             notes="tool-call budget exhausted",
             diagnostics=diagnostics,
-            **kwargs,
+            **record_fields,
         )
     problem = None
     if session.isolation is not None:
@@ -1045,7 +642,7 @@ def _finish_run_inner(
             status="invalid_tool_surface",
             notes=problem,
             diagnostics=diagnostics,
-            **kwargs,
+            **record_fields,
         )
     if submission.gds is None or not submission.gds.is_file():
         return _finish(
@@ -1053,16 +650,39 @@ def _finish_run_inner(
             status="agent_error",
             notes=submission.notes or f"no ./{DELIVERABLE} was produced",
             diagnostics=diagnostics,
-            **kwargs,
+            **record_fields,
         )
 
+    return _score_submission(
+        plan,
+        submission.gds,
+        run_dir,
+        repo_root,
+        seed_run,
+        log,
+        diagnostics,
+        record_fields,
+    )
+
+
+def _score_submission(
+    plan: _Plan,
+    gds: Path,
+    run_dir: Path,
+    repo_root: Path,
+    seed_run: dict[str, Any] | None,
+    log: list[dict[str, Any]],
+    diagnostics: dict[str, Any],
+    record_fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Check the submitted GDS and score a private copy outside the sandbox."""
     private = run_dir / ARTIFACT_FILENAME
-    shutil.copyfile(submission.gds, private)
+    shutil.copyfile(gds, private)
     sha = _sha256_file(private)
     seed_sha = seed_run["artifact"]["gds_sha256"] if seed_run else None
     problem = (
         _artifact_origin_problem(sha, log, seed_sha)
-        if layout.artifact_origin(protocol) == layout.RECORDED_WRITES
+        if layout.artifact_origin(plan.protocol) == layout.RECORDED_WRITES
         else None
     )
     if problem:
@@ -1071,7 +691,7 @@ def _finish_run_inner(
             status="invalid_tool_surface",
             notes=problem,
             diagnostics=diagnostics,
-            **kwargs,
+            **record_fields,
         )
     top = plan.task["reference_layout"]["cell_name"]
     try:
@@ -1082,10 +702,10 @@ def _finish_run_inner(
                 status="agent_error",
                 notes="; ".join(top_errors),
                 diagnostics=diagnostics,
-                **kwargs,
+                **record_fields,
             )
         scored = score_artifact(
-            plan.task, repo_root, private, run_dir / "score", protocol=protocol
+            plan.task, repo_root, private, run_dir / "score", protocol=plan.protocol
         )
     except LayoutExecutorError:
         raise
@@ -1095,7 +715,7 @@ def _finish_run_inner(
             status="agent_error",
             notes=f"artifact could not be scored: {exc}",
             diagnostics=diagnostics,
-            **kwargs,
+            **record_fields,
         )
 
     artifact = {"gds_sha256": sha, "cell_name": top, "selected_round": 1}
@@ -1114,91 +734,15 @@ def _finish_run_inner(
             shutil.copyfile(
                 run_dir.parent / seed_run["run_id"] / ARTIFACT_FILENAME, private
             )
-    return _with_model(
-        _finish(
-            plan,
-            status=status,
-            artifact=artifact,
-            validity=validity,
-            score=score,
-            diagnostics={**diagnostics, "gate": scored["verdict"]},
-            **kwargs,
-        ),
-        v2,
-        submission,
+    return _finish(
+        plan,
+        status=status,
+        artifact=artifact,
+        validity=validity,
+        score=score,
+        diagnostics={**diagnostics, "gate": scored["verdict"]},
+        **record_fields,
     )
-
-
-def _toolchain(out_dir: Path, repo_root: Path) -> dict[str, Any]:
-    """The sessions' toolchain, built once per ledger directory."""
-    key = str(out_dir.resolve())
-    if key not in _toolchains:
-        _toolchains[key] = iso.build_toolchain(out_dir / "toolchain", repo_root)
-    return _toolchains[key]
-
-
-def _isolate(
-    protocol: dict[str, Any],
-    arm: str,
-    out_dir: Path,
-    run_dir: Path,
-    sandbox: Path,
-    repo_root: Path,
-    task: dict[str, Any],
-    *,
-    live: bool,
-    pdk: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Protocol 2.0.0's wall for one run: the toolchain, the Landlock roots
-    (the klt arm adds the ``klayout_tools`` package its shim needs) and the
-    recorded probe. A paid session never runs where the kernel has no
-    Landlock; a stub one just records that nothing was confined."""
-    from design_agent_benchmark import AGENT_CLI_ENV
-
-    klt_arm = arm == layout.KLT_ARM
-    try:
-        spec = iso.isolation_spec(
-            run_dir,
-            sandbox,
-            _toolchain(out_dir, repo_root),
-            cli=os.environ.get(AGENT_CLI_ENV, "claude"),
-            extra_read_only=[
-                *(iso.klt_shim_roots(repo_root) if klt_arm else []),
-                *([run_dir / POLICY_FILENAME] if klt_arm else []),
-                *([Path(pdk["root"])] if pdk and pdk.get("root") else []),
-            ],
-            extra_read_write=(run_dir / TOOL_LOG_FILENAME,) if klt_arm else (),
-            list_only=[_klt_package_dir().parent] if klt_arm else [],
-            pdk_root=Path(pdk["root"]) if pdk and pdk.get("root") else None,
-            probe_paths={
-                "klt_absolute": iso.HOST_KLT,
-                "reference": str(repo_root / task["reference_layout"]["path"]),
-                "recipe": str(repo_root / task["generator_recipe"]["path"]),
-                "package": str(_klt_package_dir()),
-                "skills": str(repo_root / ".claude" / "skills"),
-                "user_config": str(Path.home() / ".claude"),
-            },
-        )
-        if not iso.landlock_available() and live:
-            raise iso.IsolationError(
-                "this kernel has no Landlock: a live session cannot be confined"
-            )
-        probe = iso.probe_isolation(spec)
-    except iso.IsolationError as exc:
-        raise LayoutExecutorError(f"cannot isolate {arm!r} run: {exc}") from exc
-    return {
-        "spec": spec,
-        "probe": probe,
-        "failures": iso.probe_failures(
-            probe, arm, layout.KLT_ARM, iso.host_klt_in_venv()
-        ),
-    }
-
-
-def _klt_package_dir() -> Path:
-    import klayout_tools
-
-    return Path(klayout_tools.__file__).resolve().parent
 
 
 def _find_seed(
@@ -1315,7 +859,6 @@ def execute_run(
 
         pdk = find_pdk_for_deck(layout.GATE_DECK)
         isolation = _isolate(
-            protocol,
             arm,
             out_dir,
             run_dir,
@@ -1359,16 +902,13 @@ def execute_run(
                 run_dir,
                 repo_root,
                 seed_run,
-                protocol,
             )
             if record["status"] == "agent_error":
                 record["status"] = _classify_failure(exc)
                 record["notes"] = f"{type(exc).__name__}: {exc}"
             record["runtime_s"] = round(time.monotonic() - start, 3)
             return finish(record)
-        record = _finish_run(
-            plan, session, submission, run_dir, repo_root, seed_run, protocol
-        )
+        record = _finish_run(plan, session, submission, run_dir, repo_root, seed_run)
         record["runtime_s"] = round(time.monotonic() - start, 3)
         return finish(record)
     except BaseException as exc:
