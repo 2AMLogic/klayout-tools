@@ -3,6 +3,7 @@
 import contextlib
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ class WorkerFleet(_FakeRunner):
         self.root = root
         self.monkeypatch = monkeypatch
         self.backend = backend
+        self.worker_lock = threading.Lock()
         self.grades = {}
         self.inits = {}
         self.interrupt_at = None
@@ -64,7 +66,9 @@ class WorkerFleet(_FakeRunner):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
         report = None
-        with self.monkeypatch.context() as worker:
+        # Shards launch from threads, and these patches are process-wide: two
+        # overlapping workers would restore each other's fake and leave it set.
+        with self.worker_lock, self.monkeypatch.context() as worker:
             identity = next(
                 (
                     line.partition("=")[2]
@@ -307,7 +311,7 @@ def test_execution_only_change_still_reuses_partial_and_completed_corners(
     edit_options(request, timeout_s=900)
     completed = resume()
     assert list(fleet.grades) == [completed["corners"][-1]["corner_id"]]
-    edit_options(request, timeout_s=1800)
+    edit_options(request, timeout_s=1800, keep_artifacts=True)
     assert resume()["corners"] == completed["corners"]
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
 

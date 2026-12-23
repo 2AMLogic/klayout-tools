@@ -6,11 +6,12 @@ one that a limit stopped: changing the limit must run it again.
 """
 
 import json
+import os
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim_batch_complete
+from klayout_tools import sim, sim_batch_complete
 from klayout_tools.cli import main
 from test_sim_batch import _status
 from test_sim_batch_corner_recovery import edit_options, setup_job
@@ -119,10 +120,14 @@ def test_sharded_sweep_with_a_limited_corner_still_leaves_its_record(
 ):
     """Its map is dropped on completion, so the record is all a resume has."""
     fleet, _, local, resume = limited_sweep
+    real_runner = sim._run_corner_with_retry
     fleet.limited = {27: code}
     fleet.keep_report = True
     fleet.default = fake_completed(_status("done"))
     completed = resume(4, "--hosts", "2")
+    # Both shards' workers patch this process; nothing may outlive them.
+    assert sim._run_corner_with_retry is real_runner
+    assert "KLT_BATCH_CORNER_IDENTITY" not in os.environ
     launches = len(fleet.argvs_matching("launch", "--apply"))
     assert (local / sim_batch_complete.COMPLETE_FILENAME).is_file()
 

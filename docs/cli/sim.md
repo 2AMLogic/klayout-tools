@@ -3679,8 +3679,11 @@ includes `options.ngspice_init`, which the fingerprint omits, and leaves out
 `backend`, `batch`, `remote` and options that only affect execution, such as
 `options.timeout_s` and `options.max_workers`. It is omitted when the reused
 corners cannot be tied to a request (only a `--submit-only` shard map names
-one), and a record without it is matched on the other fields. Reusing a record
-never rewrites it. A later `--resume` with the same `-o` reads it first,
+one), and a record without it is matched on the other fields. It leaves out
+`options.keep_artifacts` too, so turning that on after the record is written
+re-reports the sweep without new artifacts; drop `--resume` to produce them.
+Reusing a record never rewrites it. A later `--resume` with the same `-o`
+reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
 and nothing is submitted, so it does not depend
