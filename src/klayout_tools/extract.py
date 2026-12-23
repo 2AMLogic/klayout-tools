@@ -3430,11 +3430,10 @@ def extract_netlist_from_layout(
             "--abstract-cells": bool(abstract_cell_patterns),
             "--abstract-cell-lef": bool(abstract_cell_lef_paths),
             "--mom-net": mom_net is not None,
-            "--probe": bool(probes),
             "--critical-net": bool(critical_nets)
             or (net_selectors is not None and net_selectors.has_critical),
             "--parasitics-net": bool(parasitics_nets)
-            or (net_selectors is not None and bool(net_selectors.parasitics_patterns)),
+            or (net_selectors is not None and net_selectors.resolves_parasitics),
             "--def-pins": bool(def_pins),
             "--pin-source-cells": bool(pin_source_cells),
             "--rename-declared-pins": rename_declared_pins,
