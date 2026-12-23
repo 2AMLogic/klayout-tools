@@ -9,15 +9,17 @@ on its own conductors (issue #10828). Nothing here depends on the caller.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import ExtractError, spice_safe_net_name
+from .extract_detect_diode_near_miss import _extraction_deck_name
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+    from .decks.finfet import FinFETExtractionDeck
     from .extract_finfet import _Layers
 
 
@@ -159,3 +161,73 @@ def _extend_finfet_probes(
                 layers.metals,
             )
         )
+
+
+def _flat_probe_copy(layout: kdb.Layout, top_cell: kdb.Cell) -> kdb.Layout:
+    """A copy of ``layout`` with ``top_cell`` flattened, for :func:`_finfet_probes`.
+
+    ``--def-net-names`` reads shape properties from ``top_cell`` and its direct
+    child cells only (:func:`~klayout_tools.extract_abstract._def_net_name_probes`),
+    so properties drawn deeper are cleared first: flattening would otherwise
+    bring them into range and name a probed net differently from the run.
+    """
+    flat = layout.dup()
+    top = flat.cell(top_cell.cell_index())
+    near = {top.cell_index(), *(inst.cell_index for inst in top.each_inst())}
+    for index in set(top.called_cells()) - near:
+        for layer in flat.layer_indexes():
+            for shape in flat.cell(index).shapes(layer).each():
+                shape.prop_id = 0
+    top.flatten(True)
+    return flat
+
+
+def _finfet_probes(
+    extract: Callable[..., Any],
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: FinFETExtractionDeck,
+    options: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The ``probes`` / ``probe_results`` arguments of the FinFET run over
+    ``top_cell``, answering the probes here when that run cannot.
+
+    A top cell that places no child cell is probed on the run's own graph
+    (:func:`_extend_finfet_probes`). One that does is extracted
+    hierarchically, where the point-to-net query has no sound answer: a net
+    inside a child carries an id from its own circuit, which collides with
+    unrelated ``nets[].net_id`` values, and the purge can remove the
+    instances that tell a child's placements apart. Those probes are answered
+    by ``extract`` on a flattened copy of the layout, so they read what a
+    flattened file reads, and the run itself gets none. The test is the
+    layout's own instances, not the netlist's circuits, which the purge
+    changes.
+
+    A flattened copy's ``cluster_id`` is returned negated: it tells the rows
+    of ``probes[]`` apart and must not be joined to ``nets[]``, which lists
+    the selected circuit of the hierarchical run. The copy takes the options
+    ``klt extract`` can combine with ``--probe``; see :func:`_flat_probe_copy`
+    for ``--def-net-names``.
+    """
+    probes = options.get("probes") or ()
+    results = options.get("probe_results")
+    if not probes or results is None or not top_cell.child_instances():
+        return {"probes": probes, "probe_results": results}
+    flat = _flat_probe_copy(layout, top_cell)
+    rows: list[dict[str, Any]] = []
+    extract(
+        flat,
+        flat.cell(top_cell.cell_index()),
+        deck,
+        _extraction_deck_name(deck) or "finfet",
+        None,
+        def_net_names=bool(options.get("def_net_names", False)),
+        declared_pins=options.get("declared_pins"),
+        probes=probes,
+        probe_results=rows,
+    )
+    for row in rows:
+        if row["found"]:
+            row["cluster_id"] = -row["cluster_id"]
+    results.extend(rows)
+    return {}

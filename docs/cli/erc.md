@@ -3633,8 +3633,10 @@ through local interconnect cannot be expressed as connected, so
   Before declaring a box, classify the fingers of each reported column with a
   probe on the deck's own connectivity, where the gate cut separates the
   fingers: `klt extract --deck asap7 --probe` (issue #10828; see
-  [`extract.md`](extract.md), "Reading a probed gate"). An unlabelled,
-  unwired dummy reads `found: false` there, the same as empty space.
+  [`extract.md`](extract.md), "Reading a probed gate"). `found: false` is
+  **not** grounds for a box: an unlabelled, unwired dummy reads that way, and
+  so do empty space and a mistyped coordinate. Settle a dummy by its geometry
+  (no `Active` under the finger).
 - The excusal is a **disclosure, not a pass**: the gate's
   `erc.floating_gate:["gateN"]` id moves from `erc_coverage.checked` to
   `erc_coverage.inapplicable` with reason `floating_gate_disclosed`, and

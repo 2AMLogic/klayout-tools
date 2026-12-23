@@ -47,12 +47,12 @@ from the deck's. Each raises :class:`FinFETGeometryError` (``error.code``
 Scope
 -----
 
-Flat extraction over the top cell, like the planar path. ``--parasitics`` runs the
-shared ``_compute_parasitics`` pass over the deck's metal stack (issue #4558);
-``--def-net-names`` and ``--pins`` reuse the planar reconciliation so a routed ASAP7
-GDS names its nets from the DEF (issue #4559); ``--probe`` (issue #10828) is answered
-on this connectivity. Options that depend on planar-only machinery (abstract cells,
-DEF pin promotion, ``--subcircuit``, ...) are rejected up front by
+A child cell extracts as its own circuit, unlike the flat planar path.
+``--parasitics`` runs the shared ``_compute_parasitics`` pass over the deck's metal
+stack (issue #4558); ``--def-net-names`` and ``--pins`` reuse the planar
+reconciliation so a routed ASAP7 GDS names its nets from the DEF (issue #4559);
+``--probe`` (issue #10828) reads this connectivity. Planar-only options (abstract
+cells, DEF pin promotion, ``--subcircuit``, ...) are rejected up front by
 :func:`reject_unsupported_options` rather than half-applied.
 """
 
@@ -69,7 +69,7 @@ from .extract_abstract import (
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
 from .extract_net_locations import extracted_netlist
-from .extract_probes import _extend_finfet_probes
+from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -757,7 +757,7 @@ def extract_finfet_netlist(
     deck: FinFETExtractionDeck,
     deck_name: str = "asap7",
 ) -> tuple[kdb.Netlist, list[str]]:
-    """Extract ``top_cell`` (flattened) with ``deck``; return ``(netlist, warnings)``.
+    """Extract ``top_cell`` with ``deck``; return ``(netlist, warnings)``.
     Raises :class:`FinFETGeometryError` for refused geometry (module docstring)."""
     netlist, warnings, _parasitic_nets = _extract_with_parasitics(
         layout, top_cell, deck, deck_name, None
@@ -994,8 +994,7 @@ def extract_netlist_tuple(
             options.get("ignored_device_cells_out"),
         ),
         extractor_out=options.get("extractor_out"),
-        probes=options.get("probes") or (),
-        probe_results=options.get("probe_results"),
+        **_finfet_probes(_extract_with_parasitics, layout, top_cell, deck, options),
         **parasitics_options,
     )
     tail: tuple[Any, ...] = ([], 0, [], [], [], None, {}, {}, None, None, None)

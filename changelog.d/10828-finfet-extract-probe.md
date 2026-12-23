@@ -14,7 +14,9 @@
   so the probe does not settle that case by itself; `docs/cli/extract.md`
   ("Reading a probed gate") says how each class reads. The rows are the planar
   `probes[]` shape, from the flag or a request document, and planar `--probe`
-  behaviour is unchanged. Every other FinFET refusal stays, including
+  behaviour is unchanged. On a FinFET layout that places child cells, probes
+  are answered on a flattened copy of the top cell, and their `cluster_id` is
+  negative: it tells `probes[]` rows apart and indexes no `nets[]` row. Every other FinFET refusal stays, including
   `--critical-net` / `--parasitics-net` with a `probe:` selector: the
   `--parasitics-net` refusal now also covers a list made only of `probe:`
   selectors, which lifting the `--probe` refusal would otherwise have let

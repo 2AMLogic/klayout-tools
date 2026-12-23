@@ -36,6 +36,8 @@ from test_asap7_finfet import (
     GCUT,
     LIG,
     LISD,
+    M1,
+    M1_PIN,
     NSEL,
     SDT,
     _Canvas,
@@ -364,6 +366,37 @@ def test_well_and_metal_roles_address_the_decks_own_conductors(tmp_path):
     assert probes["drain_m1"]["net"] == probes["drain_m2"]["net"] == "D"
     assert probes["drain_m1"]["cluster_id"] == probes["drain_m2"]["cluster_id"]
     assert probes["gate"]["net"] == "G"
+
+
+def test_a_role_also_answers_for_the_layers_connected_to_its_conductor(tmp_path):
+    """What ``docs/cli/extract.md`` warns about: ``LIG`` behind ``poly`` (also
+    where it crosses a ``GCut``), N-diffusion behind ``well`` and a ``V0``
+    with no ``M1`` behind ``metal0``, and a match 1 dbu outside a finger."""
+    layout = _draw_device(fins=2)
+    top = layout.cell("TOP")
+    top.shapes(layout.layer(*LIG)).insert(kdb.Box(0, 20, 230, 90))
+    top.shapes(layout.layer(*LIG)).insert(kdb.Box(0, 20, 40, 900))
+    top.shapes(layout.layer(*GCUT)).insert(kdb.Box(0, 600, 120, 700))
+    top.shapes(layout.layer(*M1)).clear()
+    top.shapes(layout.layer(*M1_PIN)).clear()
+    report = _run(
+        tmp_path,
+        layout,
+        [
+            _probe("lig", "poly", 20, 800),
+            _probe("lig_in_cut", "poly", 20, 650),
+            _probe("diffusion", "well", 216, 150),
+            _probe("via", "metal0", 216, -125),
+            _probe("one_dbu_out", "poly", 365, 150),
+            _probe("two_dbu_out", "poly", 366, 150),
+        ],
+    )
+    probes = _by_name(report)
+    source = report["devices"][0]["nets"]["s"]
+    for name in ("lig", "lig_in_cut", "diffusion", "via"):
+        assert probes[name]["net"] == source, name
+    assert probes["one_dbu_out"]["found"] is True
+    assert probes["two_dbu_out"]["found"] is False
 
 
 @pytest.mark.parametrize(

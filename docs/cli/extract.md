@@ -4271,8 +4271,11 @@ where that distinction exists:
 
 ```bash
 klt extract --deck asap7 --top DFFASRHQNx1_ASAP7_75t_R --format json \
-  --probe 'name=g,layer=poly,x=1.01,y=1.15' cell.gds
+  --probe 'name=g,layer=poly,x=0.135,y=0.054' cell.gds
 ```
+
+(That point is on a gate of the public cell, and its net is also a source or
+drain in `devices[]`: a wired device gate.)
 
 **Roles on this deck** are the planar vocabulary, addressed to the FinFET
 conductors:
@@ -4285,7 +4288,12 @@ conductors:
 
 `LIG` and `LISD` carry connectivity but are not roles: a probe naming either
 is an application error that lists the roles. Probe the gate (`poly`) or the
-metal they join it to.
+metal they join it to. A role also answers for a layer connected to its
+conductor: `poly` over a `LIG` strip with no gate under it returns the strip's
+net, `metal0` over a `V0` with no `M1` returns the via's net, and `well` over
+N-diffusion with no n-well drawn returns that diffusion's net. So probe where
+the conductor you mean is drawn. A point 1 dbu outside a shape still counts as
+on it.
 
 **What a probed gate reports.** The classes of a reported
 `erc.floating_gate` do not all read the same:
@@ -4300,13 +4308,38 @@ metal they join it to.
 The last row is the limit to know. The extractor purges a net that has no
 device terminal and no name, so `found: false` cannot by itself separate a
 drawn dummy from nothing drawn there: a dummy is settled by its geometry (no
-`Active` under the finger) or by its label, not by the probe. One probe
-settles a floating gate and two settle a wired one.
+`Active` under the finger) or by its label, not by the probe.
+
+**Settling a finger.** A probe row names a net and lists none of its
+terminals, so a floating gate and a gate driven from a pin both read
+`found: true` on a net that no source or drain touches. Read the rest of the
+report with it:
+
+- **Wired to a source/drain?** Look for the probed net in `devices[].nets`,
+  comparing each device's `g` with every `s` and `d`. A second probe on the
+  source/drain is no substitute: one drawn as `LISD` alone (no `V0`, no `M1`)
+  reads `found: false` on `metal0`, and `LISD` is not a role.
+- **A net that only gates use** is not yet a floating one: an input pin's
+  gates read the same way. Check it for a pin or label (`nets[].pin`,
+  `nets[].label_positions_um`) and for metal (a probe on `metal<i>` with the
+  same `cluster_id`) before calling it floating.
+
+**Layouts that place child cells.** A FinFET extraction keeps each child cell
+as its own circuit, so `nets[]` and `devices[]` list the selected cell only.
+Probes on such a layout are answered on a flattened copy of the top cell (a
+second extraction) and read what the flattened file reads:
+
+- `cluster_id` is **negative**. Compare it with the other `probes[]` rows of
+  the same report; it indexes no `nets[]` row.
+- a `$N` name is the copy's numbering, not the written netlist's.
+- `devices[]` does not list the children's devices. Flatten the layout and
+  extract that file when you need `devices[].nets` for them.
 
 **Columns across rows.** Because `poly` is the cut gate, two fingers that
 share a column across a row boundary are two nets: a probe on each gives
 different `cluster_id`s, or one `found: false`, where `klt erc` reports the
-column as one gate. A point inside the `GCut` is `found: false`.
+column as one gate. A point inside the `GCut` is `found: false` unless `LIG`
+crosses it there.
 
 ### Not supported (refused by name)
 
@@ -4935,7 +4968,9 @@ deck has no tap conductor, so there `well` is the n-well alone.
 
 - `net` is exactly the `nets[].name` of that net and `cluster_id` its
   `nets[].net_id`, both read after every rename (`--def-net-names`, `--pins`,
-  `--rename-declared-pins`) and purge pass, so they always match `nets[]`.
+  `--rename-declared-pins`) and purge pass, so they always match `nets[]` --
+  except on a FinFET layout that places child cells, where `cluster_id` is
+  negative and belongs to `probes[]` alone ("Reading a probed gate" below).
 - `cluster_id` is stable within one run only; do not store it across runs.
 - Output is in request order. A malformed spec, a missing key or a duplicate
   `name` is an application error (exit 1, the standard error envelope), as is a
@@ -10857,7 +10892,7 @@ numbering described in
 | `pin_renames` | object \| `null`           | Additive field (issue #2854). `null` unless `--rename-declared-pins` was given, otherwise the declared-name rename report: `{ "declared": [string, ...], "declared_pins": [string, ...] \| null, "def_pins": [string, ...] \| null, "renamed": [{"from": string, "to": string}, ...], "findings": [{"severity", "code", "net", "message", ...}, ...] }`. `declared_pins`/`def_pins` echo each original argument separately (`null` for "flag not given", a list — `[]` included — for "flag given"; the echoes `--check --rerun` replays both demotion passes from, since the two sets are not interchangeable); `declared` is the union of `--pins`/`--def-pins` the renames resolved against — the rename pass's own matching set, retained for readers; `renamed` lists every `'joined name' -> 'declared name'` rename performed (sorted by `from`, names in the same `\|`-joined spelling `nets[].name` uses); `findings` carries the `error`-severity `declared_pin_short` (a net matching 2+ declared names — a short between interface pins, reported and never repaired) and the `warning`-severity `declared_pin_rename_collision` (a rename skipped because another net already carries the target name) entries, each mirrored into `warnings[]`. See "Renaming promoted pins to their declared name" above. |
 | `safe_spice_names` | object                     | Additive field (issue #9207), present only under `--safe-spice-names`: `{"nets": {<report spelling>: <deck spelling>}, "devices": {<name>: <spice_name>}, "instances": {<card token before>: <after>}, "collisions": [str, ...]}` — every rename the final pass made, keys sorted, plus the original names that needed a `_dup<n>` suffix. Its presence is what `--check --rerun` replays the flag from. Absent (with every `spice_name`) on an unflagged run. See "Safe SPICE names" above. |
 | `rename_declared_pins` | boolean                | Additive field (issue #2854). The effective `--rename-declared-pins` value — always present (`false` when the flag was not given), unlike `pin_renames`' null-unless-given convention, so `--check --rerun` replays the rename from it plus the `pin_renames.declared_pins`/`pin_renames.def_pins` echoes. |
-| `probes` | array\<object\> | Additive field (issue #2986). One entry per `--probe`, in request order; always present, `[]` when none was given. Each entry is `{"name", "layer", "x_um", "y_um", "found", "net", "cluster_id"}`: `net` is the name as it appears in `nets[].name` and `cluster_id` is that net's `nets[].net_id`; both are `null` when `found` is `false`. See "Point-to-net probes" above. |
+| `probes` | array\<object\> | Additive field (issue #2986). One entry per `--probe`, in request order; always present, `[]` when none was given. Each entry is `{"name", "layer", "x_um", "y_um", "found", "net", "cluster_id"}`: `net` is the name as it appears in `nets[].name` and `cluster_id` is that net's `nets[].net_id`; both are `null` when `found` is `false`. On a FinFET layout that places child cells, `cluster_id` is negative and matches no `nets[]` row (issue #10828). See "Point-to-net probes" above. |
 | `pdk`              | object \| `null`           | `{"variant", "root", "version"}` when `--pdk`/`--pdk-root` were given and resolved; `null` otherwise. `root` is `{"path", "scope"}` (issue #1376, schema_version 3) -- not the raw `--pdk-root` argument -- via the same `{path, scope}` shape `klt env-provenance` and `klt pex`/`klt sim`/`klt size` use: `scope: "repo"` with a repo-relative `path` when the PDK install lives inside the invoking repo, `scope: "external"` with `path: null` otherwise (a PDK install almost always is). Committing this response as evidence (the normal use of `--format json`) no longer bakes the resolving machine's absolute PDK install path (and possibly a username) into the record; `provenance.pdk` below already carries the same PDK's reproducible identity (name/source/version) without a path. |
 | `parasitics`       | object \| `null`           | Lumped RC summary when `--parasitics` was given; `null` otherwise. See "Parasitic (RC) extraction".     |
 | `declared_pins`    | array\<string\> \| `null`  | Additive field (issue #3061). The `--pins` set as given — a sorted list (`[]` included), or `null` when the flag was not given. Always present, independent of `--rename-declared-pins`; `--check --rerun` replays `--pins` from it. |
