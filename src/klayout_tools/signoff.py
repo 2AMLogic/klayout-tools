@@ -277,17 +277,18 @@ from .signoff_na import (
     na_rows_refusal,
 )
 
-# The cited `klt pex` envelope's extraction disclosures (issues #1983/#6559)
-# and its item-7 parasitics gate (#6606), split out for the size-ratchet ceiling.
+# PEX extraction disclosures and item-7 parasitics, model-set and digital-cell checks.
 from .signoff_pex_disclosure import (
+    HINT_MODEL_SET_MISMATCH,
     REASON_DIGITAL_NOT_IN_PLACE,
+    REASON_MODEL_SET_MISMATCH,
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
     _pex_schematic_inputs,
     digital_in_place_refusal,
+    pex_leg_refusal,
 )
-from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
 # #9559) -- and the report-list route it leaves.
@@ -2262,7 +2263,8 @@ def _kind_gated_check(
     Checks on accepted kinds (:func:`_kind_is_accepted`) run in this order:
 
     - :data:`_REASON_NOTHING_CHECKED` for vacuous coverage (issue #1996).
-    - Item 7 refuses a pex leg that carried no parasitics.
+    - Item 7 refuses a pex leg with no parasitics, then one whose own
+      ``model_mismatch`` names a ``model_set`` (issue #10462).
     - Item 7 refuses, under the ``require_digital_in_place`` opt-in, a pex
       leg that makes no digital-in-place statement (issue #10244).
     - :func:`check_runset` -- the pinned-runset check for LVS evidence.
@@ -2282,14 +2284,10 @@ def _kind_gated_check(
     refusal = _coverage_refusal(check_kind, envelope)
     if refusal is not None:
         return refusal, False
-    if item_id == 7 and check_kind == "pex" and (refusal := _parasitic_free(envelope)):
-        return refusal, False
-    if (
-        item_id == 7
-        and check_kind == "pex"
-        and (refusal := digital_in_place_refusal(spec, envelope)) is not None
-    ):
-        return refusal, False
+    if item_id == 7 and check_kind == "pex":
+        refusal = pex_leg_refusal(envelope) or digital_in_place_refusal(spec, envelope)
+        if refusal is not None:
+            return refusal, False
     rehash_unverifiable = False
     if check_kind == "lvs":
         refusal, rehash_unverifiable = check_runset(envelope)
@@ -4322,12 +4320,14 @@ def _kind_gated_failure_detail(
     Malformed coverage also names the cited artifact and the validator's error (#5643).
 
     Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
-    carries :mod:`.signoff_sdf_delay`'s own detail. Issues #10244/#10301: the
-    ``digital_not_in_place`` refusal carries its remedy, and a cell mismatch.
+    carries :mod:`.signoff_sdf_delay`'s own detail. Item 7 gives a remedy for a
+    model-set or digital-in-place refusal and names both cells for a cell mismatch.
     """
     if kind_gated == _REASON_CHECK_FAILED:
         refusal = sdf_delay_refusal(check_kind, spec, envelope)
         return refusal[3] if refusal is not None else {}
+    if kind_gated == REASON_MODEL_SET_MISMATCH:
+        return {"hint": HINT_MODEL_SET_MISMATCH}
     if kind_gated == REASON_DIGITAL_NOT_IN_PLACE:
         return digital_in_place_detail(spec, envelope)
     if kind_gated == _REASON_NOTHING_CHECKED:

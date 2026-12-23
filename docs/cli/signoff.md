@@ -5813,6 +5813,41 @@ a separate DC-tied return whose connection to a runset device body is
 unverified. Item 7 grades the simulated leg with that disclosed return.
 Item 2 (Layout) keeps its existing treatment of either leg.
 
+**`model_set_mismatch` vs. all of them** (issue #10462). A fifth thing can
+be wrong with an item-7 citation: the cited `klt pex` report says `pass`
+while its own `model_mismatch` block names a `model_set` divergence
+([`pex.md`](pex.md#a-device-model-divergence-invalidates-the-comparison-too-model_mismatch),
+issue #2402): the schematic and extracted legs instantiated different
+device models, so every `delta[]` row compared two different circuits, not a
+parasitic effect. Under #9443 `klt pex` reports such a run
+`status: "not_checked"` itself, which item 7 refuses as `check_failed`. A
+report written before that grading says `status: "pass"` beside the same
+finding, with no `warnings[]` entry, and this gate refuses it instead of
+taking that `pass` at face value:
+
+```json
+{
+  "status": "unmet",
+  "reason": "model_set_mismatch",
+  "citation": null,
+  "detail": {
+    "hint": "the cited report's `model_mismatch` says its two legs instantiate different device models (`kind: model_set`), so `delta[]` compared two circuits, not a parasitic effect; re-run `klt pex` with the same models on both legs -- `--flatten-schematic` for a hierarchical reference -- under a klt that reports a `model_set` mismatch as `not_checked` (#9443)"
+  }
+}
+```
+
+The remedy is in `detail.hint`: re-run `klt pex` with the same models on
+both legs, `--flatten-schematic` for a hierarchical reference, under a `klt`
+that reports a `model_set` mismatch as `not_checked`. Only a block whose
+`kind` is the literal `"model_set"` is read: a `count_only` finding (the
+finger/multiplier decomposition `klt lvs` has already reconciled) and a
+`null` or absent `model_mismatch` grade exactly as before, as does a block
+of any other shape. Graded after `no_parasitics`, so a leg with no parasitics
+keeps that reason, and before the `require_digital_in_place` opt-in below.
+The gate applies to item 7 in both partitions and to nothing else: item 2
+still accepts the same report, and the check keeps its own `passed` status
+in aggregation mode.
+
 **A shortfall no cited report can express (issue #9559).** Each refusal
 above names what is wrong with the *cited report*. The complementary case is
 a report that is exactly right and still does not make the item's claim: for
@@ -7044,7 +7079,8 @@ through the same aggregation, and item 7's kind restriction still applies to
 every cited report first:
 
 - every cited `pex` report still grades as above — `wrong_kind`,
-  `not_post_layout`, `nothing_checked`, `no_parasitics`, `check_failed` and
+  `not_post_layout`, `nothing_checked`, `no_parasitics`,
+  `model_set_mismatch`, `check_failed` and
   `stale_evidence` are unchanged, and a failing report keeps its own
   `reason` — while a passing one is listed under `citations_graded` with
   `status: "met"`, exactly as a per-cell list names its members;
@@ -7154,9 +7190,8 @@ not parsed for one.
 
 Semantics:
 
-- **Absent or `false` → grading is unchanged** (the default). A passing
-  `pex` report grades `met` with or without the block, so every manifest
-  written before this option reproduces byte-for-byte.
+- **Absent or `false`** (the default). A `pex` report that passes the
+  other item-7 checks grades `met` with or without a `digital_in_place` block.
 - **On, and the cited report carries a well-formed `digital_in_place`
   block** → `met`, and the citation carries `digital_in_place`, the block
   verbatim; `--format text` renders it as a `digital in place:` line that
@@ -7206,8 +7241,8 @@ Semantics:
   declare. The comparison is exact (cell names are case-sensitive), after
   surrounding whitespace is stripped from the manifest's value as `klt pex`
   strips its own flag.
-- A report that is failing, `wrong_kind`, `nothing_checked` or
-  `no_parasitics` keeps that reason: those are graded first.
+- For a valid entry, a report that is failing or grades `wrong_kind`,
+  `nothing_checked`, `no_parasitics` or `model_set_mismatch` keeps that reason.
 - A non-boolean value makes the entry malformed (`invalid_evidence`). So
   does a `digital_in_place_cell` that is not a non-blank string, and one
   without `require_digital_in_place: true` beside it: the name qualifies the
@@ -8535,7 +8570,8 @@ actually ran and failed):
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
 | `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
 | `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
-| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above — since issue #10301 that includes a quoted switching card that provably never switches (equal `PULSE` levels, all-equal `PWL` values, a first edge at or past its `tran_stop_s`). An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. **(issue #10301)** A well-formed block that declares another cell than the entry's `digital_in_place_cell` receives it too, with `detail.expected_cell`, `detail.reported_cell` and a hint naming the cell to declare. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason. Without the opt-in the same report grades `met` exactly as before. See "Item 7: a coupled run grades the digital-in-place claim" above. |
+| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above — since issue #10301 that includes a quoted switching card that provably never switches (equal `PULSE` levels, all-equal `PWL` values, a first edge at or past its `tran_stop_s`). An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. **(issue #10301)** A well-formed block that declares another cell than the entry's `digital_in_place_cell` receives it too, with `detail.expected_cell`, `detail.reported_cell` and a hint naming the cell to declare. The `no_parasitics` and `model_set_mismatch` checks take precedence. Without the opt-in, a report that passes the other checks grades `met`. See "Item 7: a coupled run grades the digital-in-place claim" above. |
+| `"model_set_mismatch"` | yes | **(issue #10462)** **Item 7 only.** The cited `klt pex` report says `pass` while its own `model_mismatch` block names a `model_set` divergence (`kind: "model_set"`, issue #2402): the schematic and extracted legs instantiated different device models, so every `delta[]` row compared two different circuits, not a parasitic effect. Since #9443 `klt pex` reports such a run `not_checked` itself (`check_failed` here); a report written before that grading says `pass` beside the finding, and this gate refuses it instead. `detail.hint` names the remedy: re-run `klt pex` with the same models on both legs, `--flatten-schematic` for a hierarchical reference, under a `klt` that reports a `model_set` mismatch as `not_checked`. A `count_only` finding and a `null` or absent `model_mismatch` grade exactly as before. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason, and before `digital_not_in_place`. See "`model_set_mismatch` vs. all of them" above. |
 | `"nothing_checked"`       | yes | The evidence resolved to a recognised envelope of a kind this item accepts, whose own `coverage` block states that the run checked **nothing** (`coverage.nothing_checked: true`, issue #1996) — a DRC deck gated behind an unset `--deck-var`, a `klt sim` corner matrix that expanded to zero corners, a `klt pex` run with no `delta[]` row (including a `klt pex --extract-only` report, issue #3739). Rendered whether the envelope's own `status` is the kind's success token or the common rollup's zero-coverage token `"not_checked"` (issue #5479) — the two differ only in what the producer called the run, and a run that measured nothing is not a run that failed. The cited check did not fail on its own terms; it measured nothing, so its `status` says nothing about the design. The item carries `detail.nothing_checked_reasons` (the envelope's own reason codes) and `detail.cited_evidence` (which artifact was read, in the same shape a `met` `citation` has); `citation` itself stays `null`, as on every unmet item. See "A check that checked nothing is refused, not reported" above. |
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
 | `"negative_control_not_detected"` | yes | **(issue #2467)** **Item 6 only** today. The cited `klt yield` campaign *did* declare a `negative_control` — a seeded, known-bad variant's own samples — and that self-check **failed**: `negative_control.verdict` is `"not_detected"`, i.e. the deliberate defect did not show up as a statistically distinguishable degradation ([`yield.md`](yield.md)'s "Negative control"). The campaign has demonstrated that its statistics cannot detect a degraded design, which is the opposite of what item 6's "deterministic negative control" requirement asks the citation to establish. Deliberately **not** rendered for a campaign that declared no control at all — that state is *disclosed* on the `"met"` citation instead (`citation.yield_campaign.negative_control: "not_declared"`), never refused. See "Campaign discipline on item 6" below. |

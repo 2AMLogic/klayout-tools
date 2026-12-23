@@ -512,7 +512,13 @@ written to every block.
      parasitics to the runset devices through the measured geometric net
      correspondence of
      `docs/design/runset-pex-net-correspondence.md`) is the runset-engine
-     shape that grades.
+     shape that grades. The report's two legs must also be the same devices:
+     `klt signoff` refuses a report that says `pass` beside a `model_set`
+     `model_mismatch` (#10462) with `model_set_mismatch`, because the
+     schematic and extracted netlists instantiated different device models
+     and every `delta[]` row compared two circuits, not a parasitic effect.
+     #9443 makes `klt pex` report such a run `not_checked` itself; the
+     remedy is to re-run it once both legs carry the same models.
    - *Digital* — the functional test suite re-run against the post-route
      gate-level netlist with back-annotated SDF timing, not only the
      pre-layout RTL/gate simulation. The machine-checkable evidence is a

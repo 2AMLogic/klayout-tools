@@ -1770,6 +1770,13 @@ numbers. `model_mismatch` is the field that says so. Check it in
 whose schematic instantiates a device class you have not confirmed the deck
 declares (`extraction.device_classes`, below).
 
+**What `klt signoff` does with a `model_set` finding.** Item 7 refuses a
+report that says `status: "pass"` beside one, with reason
+`model_set_mismatch` (issue #10462). A `pass` a `klt` wrote before #9443
+graded the run does not become citable because it was committed early: the
+rows compared two different circuits. Re-run `klt pex` rather than cite it.
+A `count_only` finding changes nothing there, exactly as here.
+
 ## Reference call-site parameters the extracted cards leave out: `instance_params_not_carried`
 
 `model_mismatch` names a device *model* the two legs disagree on, and is
