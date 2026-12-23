@@ -137,6 +137,8 @@ class JobObserver:
     retry_report: dict[str, Any] | None = None
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
+    #: Ids of the deck units an earlier attempt of this invocation finished.
+    finished_units: frozenset[str] = frozenset()
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(

@@ -3020,7 +3020,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356)), nothing
   submitted -- it still counts toward `submitted`, which counts members whose
   report names a job; so "re-run the same set with `--resume` until
-  every member is complete" re-bills nothing. A request with no
+  every member is complete" re-bills nothing, except for deck-list units that
+[load a file from the worker](#resume-deck-worker-files), which run again. A request with no
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
   for both). A request whose resume is refused -- a shard map written for a
@@ -5447,7 +5448,12 @@ disk), so an interrupted run leaves either no record or a whole one. With
   declared `outputs[]`, `timeout_s`, and `engine_version` (probed from the
   local `ngspice --version`; **not compared on `batch`**, where the fleet's
   engine cannot be probed before submit — a unit produced by a different
-  engine build is still skipped there);
+  engine build is still skipped there). Files listed in the unit's
+  `host_resolved` are not part of the key, so `local` and `local-parallel` do
+  not notice a change to one
+  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656));
+- on `batch`, the unit's `host_resolved` is empty
+  ([why](#resume-deck-worker-files));
 - it recorded `status: "pass"` with no `missing_outputs`;
 - every declared output still exists with its recorded SHA-256, and
   `stdout.bin`/`stderr.bin` exist and match any stream digests in the record.
@@ -5463,6 +5469,26 @@ and the earlier run's recorded streams/outputs paths, and
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
 job) have no record and re-run.
+
+<a id="resume-deck-worker-files"></a>
+**Decks that load a file from the worker run again on `batch`**
+([#10639](https://github.com/2AMLogic/klayout-tools/issues/10639)). A
+`.include`, `.lib <file> <section>` or `pre_osdi` target under
+`models.pdk_root`, or named through a `$VAR` such as `$PDK_ROOT`, is read from
+the worker's own files. This host cannot see whether that file changed since
+the earlier run, for example with a new runner image. `--resume` therefore
+submits every unit that loads one, directly or through a staged include, even
+when nothing changed. A notice on stderr gives the number of finished units
+that run again and names the files. In the report those units have
+`resumed: false` and list the files under `host_resolved`. Units whose files
+all ship with the job are still skipped in the same request.
+
+To keep such units reusable, ship the library: reference it by a path relative
+to the deck. To collect jobs that finished after the client stopped, use
+`--attach` instead of `--resume`. A unit that runs again replaces its
+directory, so copy that directory first if you want to keep the earlier result.
+The `--capacity-retries` and `--retry-interrupted` passes of one `--batch-set`
+invocation continue their own run, so they keep the units it finished.
 
 Older version 1 records remain eligible for reuse. Their `output_sha256`,
 `key.inputs` and `key.includes` supply the report's output and closure maps.

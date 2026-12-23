@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
+from . import _digest, _warn, sim_batch_observer, sim_batch_pdk, sim_batch_shards
 from .sim_batch_knobs import _resolve_capacity
 from .sim_errors import SimError
 
@@ -76,12 +76,22 @@ def _find_resumable(
     staging_root: str,
     outdir: str,
     engine_version: str | None,
+    backend: str,
 ) -> dict[int, dict[str, Any]]:
     """Index -> recorded result for every unit already complete under
-    ``outdir``."""
+    ``outdir``.
+
+    On ``batch``, a unit that loads a file the worker resolves
+    (``host_resolved``) is left out and runs again (issue #10639): this host
+    never sees the file, so it cannot tell whether the recorded result came
+    from the bytes a new job would read. A unit an earlier attempt of this
+    same invocation finished is kept."""
     from . import sim_decks
 
     resumed: dict[int, dict[str, Any]] = {}
+    unverifiable: list[dict[str, Any]] = []
+    observer = sim_batch_observer.current_job_observer()
+    same_run = observer.finished_units if observer is not None else frozenset()
     for index, unit in enumerate(units):
         key = {
             **sim_decks._unit_input_key(unit, staging_root=staging_root),
@@ -90,8 +100,22 @@ def _find_resumable(
         done = sim_decks._load_complete_unit(
             unit, unit_dir=os.path.join(outdir, unit["id"]), key=key
         )
-        if done is not None:
-            resumed[index] = done
+        if done is None:
+            continue
+        if backend == "batch" and unit["host_resolved"] and unit["id"] not in same_run:
+            unverifiable.append(unit)
+            continue
+        resumed[index] = done
+    if unverifiable:
+        targets = dict.fromkeys(
+            t for unit in unverifiable for t in unit["host_resolved"]
+        )
+        _warn.warn(
+            f"klt sim: notice: --resume runs {len(unverifiable)} finished deck "
+            "unit(s) again: they load file(s) the batch worker resolves "
+            f"({', '.join(targets)}), and this host cannot tell whether those "
+            "changed"
+        )
     return resumed
 
 
@@ -242,4 +266,5 @@ def resolve_resumed(
             if backend == "batch"
             else _probe_engine_version("ngspice", ngspice_binary)
         ),
+        backend=backend,
     )
