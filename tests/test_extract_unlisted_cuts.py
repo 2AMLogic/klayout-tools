@@ -96,8 +96,9 @@ def test_mim_top_plate_via_on_a_routing_via_layer_is_counted_once(tmp_path):
 
 
 def test_mim_top_plate_via_on_its_own_layer_is_counted_once(tmp_path):
-    """sg13g2 draws it on ``Vmim``, which is not one of the deck's ``vias``,
-    and two capacitor flavours declare that same layer."""
+    """sg13g2 draws it on ``Vmim``, which is not one of the deck's ``vias``.
+    Both capacitor flavours declare that layer, so with one of each drawn
+    (``PWell.block`` marks ``rfcmim``) every ``Vmim`` cut is registered twice."""
     metal5, mim, vmim, topmetal1 = (67, 0), (36, 0), (129, 0), (126, 0)
     layout = _layout(
         [
@@ -106,28 +107,44 @@ def test_mim_top_plate_via_on_its_own_layer_is_counted_once(tmp_path):
             (vmim, 3000, 3000, 3420, 3420),
             (vmim, 5000, 3000, 5420, 3420),
             (topmetal1, 2000, 2000, 7000, 7000),
+            ((46, 21), 19000, -1000, 31000, 11000),
+            (metal5, 20000, 0, 30000, 10000),
+            (mim, 21000, 1000, 29000, 9000),
+            (vmim, 23000, 3000, 23420, 3420),
+            (topmetal1, 22000, 2000, 27000, 7000),
         ],
-        [((126, 25), "PLATE", 2500, 2500), ((67, 25), "BOTTOM", 500, 500)],
+        [
+            ((126, 25), "PLATE", 2500, 2500),
+            ((67, 25), "BOTTOM", 500, 500),
+            ((126, 25), "RFPLATE", 22500, 2500),
+            ((67, 25), "RFBOTTOM", 20500, 500),
+        ],
     )
-    cuts = _cuts_by_net(layout, "sg13g2", tmp_path)
-    assert cuts == {"PLATE": ([], 2), "BOTTOM": ([], 0)}
+    assert _cuts_by_net(layout, "sg13g2", tmp_path) == {
+        "PLATE": ([], 2),
+        "BOTTOM": ([], 0),
+        "RFPLATE": ([], 1),
+        "RFBOTTOM": ([], 0),
+    }
 
 
 def test_a_cut_that_only_abuts_its_conductor_is_not_a_landing(tmp_path):
     """The extraction joins shapes that touch, so an abutting cut is on the
-    net, but it shares no area with the conductor and is counted, not listed."""
+    net, but it shares no area with the conductor and is counted, not listed.
+    One cut here abuts the lower conductor and one the upper."""
     li1, mcon, met1 = (67, 20), (67, 44), (68, 20)
     layout = _layout(
         [
             (li1, 0, 0, 1000, 170),
-            (mcon, 800, 0, 970, 170),
+            (mcon, 330, 0, 500, 170),
+            (mcon, 700, 0, 870, 170),
             (mcon, 1000, 0, 1170, 170),
-            (met1, 700, 0, 2000, 170),
+            (met1, 500, 0, 2000, 170),
         ],
         [((67, 5), "N", 100, 85)],
     )
     assert _cuts_by_net(layout, "sky130", tmp_path) == {
-        "N": ([("metal0", "metal1", 1, 9.3)], 1)
+        "N": ([("metal0", "metal1", 1, 9.3)], 2)
     }
 
 
