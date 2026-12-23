@@ -62,6 +62,13 @@ def test_lvs_accepts_space_separated_parameters(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "match"
 
 
+def test_lvs_matches_spaced_multiplication_with_literal_width(tmp_path, capsys):
+    card = _CONTROL.replace("W=1U", "W=0.5U * 2 M=1")
+    request = _request(tmp_path, reference=card)
+    assert main(["lvs", request, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+
+
 def test_guard_checks_continued_card_in_selected_library(tmp_path):
     path = tmp_path / "top.spice"
     path.write_text(".lib 'cells.lib' tt\n")
@@ -156,3 +163,59 @@ def test_diagnostic_escapes_and_limits_card_excerpt(tmp_path):
     assert r"\x1b" in message and "\x1b" not in message
     assert message.endswith("...")
     assert len(message) < len(str(path)) + 250
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        "W=1 *L=2",
+        "W=1* L=2",
+        "W=1 * note L=2",
+        "W=1 $ note L=2",
+        "W=1\u00a0 L=2",
+        "W='unterminated L=2",
+        "W=(1} L=2",
+        "W={1 L=2",
+        "W=1) L=2",
+    ],
+)
+def test_invalid_expression_stops_before_reader(tmp_path, parameters):
+    path = tmp_path / "params.spice"
+    path.write_text(f"R1 A B 1k {parameters}\n")
+    netlist = Mock()
+    with pytest.raises(ValueError, match=r"params\.spice:1:"):
+        read_netlist(netlist, str(path), object())
+    netlist.read.assert_not_called()
+
+
+@pytest.mark.parametrize("prefix", ["M1 A B A A model", ".subckt cell A B"])
+@pytest.mark.parametrize(
+    "assignment",
+    [":L=1", "\u00a0L=1", ";L=1", " L-W=1", " L[0]=1", ' "L"=1'],
+)
+def test_first_assignment_needs_a_separate_name(tmp_path, prefix, assignment):
+    path = tmp_path / "params.spice"
+    path.write_text(f"{prefix}{assignment}\n")
+    netlist = Mock()
+    with pytest.raises(ValueError, match=r"params\.spice:1:"):
+        read_netlist(netlist, str(path), object())
+    netlist.read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "M1 A B A A nfet W=0.5U * 2 M=1",
+        "R1 A B 1k L=6 / 2 W=1",
+        "X1 A B cell PARAMS: L=3 * (1 + 1) W=1",
+        ".subckt cell n<1> a[1] L=6 * 2 W=1",
+        "R1 A B 1k L=1==1 W=1>=2 M=1!=2",
+        "R1 A B 1k $size.1=2\vL=1\fW=1",
+    ],
+)
+def test_supported_assignment_reaches_reader_unchanged(tmp_path, card):
+    path = tmp_path / "params.spice"
+    path.write_text(card + "\n")
+    netlist, reader = Mock(), object()
+    read_netlist(netlist, str(path), reader)
+    netlist.read.assert_called_once_with(str(path), reader)
