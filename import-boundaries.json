@@ -1336,6 +1336,7 @@
       "modules": [
         "klayout_tools.cli.parsers.signoff",
         "klayout_tools.cli.signoff_attest_cmd",
+        "klayout_tools.cli.signoff_bound_by_cmd",
         "klayout_tools.cli.signoff_cmd",
         "klayout_tools.cli.signoff_diff_cmd",
         "klayout_tools.cli.signoff_flags",
@@ -1370,6 +1371,7 @@
         "klayout_tools.signoff_attest_stream",
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
+        "klayout_tools.signoff_bound_by",
         "klayout_tools.signoff_candidate",
         "klayout_tools.signoff_characterization",
         "klayout_tools.signoff_classify",
