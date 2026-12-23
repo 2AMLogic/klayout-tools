@@ -313,9 +313,8 @@ from .signoff_power_delivery import (
 from .signoff_row_extent import has_covers, invalid_covers, label_list
 from .signoff_runset import (
     PINNED_RUNSETS,
-    REASON_RUNSET_INDUCTOR_TERMINAL_ORDER,
     check_runset,
-    mirrored_inductor_limitation,
+    named_runset_limit,
     runset_disclosure,
     unrecognised_device_gaps,
 )
@@ -2206,6 +2205,10 @@ def _non_passing_reason(
         and _coverage_refusal(kind, envelope) == _REASON_NOTHING_CHECKED
     ):
         return _REASON_NOTHING_CHECKED
+    # Issues #6903, #10608: a runset report with the mirrored-inductor2 limit or
+    # a label scope names it, not a bare check_failed.
+    if kind == "lvs" and (limit := named_runset_limit(envelope)) is not None:
+        return limit
     # Issue #2870: a runset report that matched only the devices it knew.
     if (
         kind == "lvs"
@@ -2214,10 +2217,6 @@ def _non_passing_reason(
         and unrecognised_device_gaps(envelope)
     ):
         return _REASON_RUNSET_UNRECOGNISED_DEVICE
-    # Issue #6903: a runset report failing with the mirrored-inductor2
-    # terminal-order limit names it, not a bare check_failed.
-    if kind == "lvs" and mirrored_inductor_limitation(envelope) is not None:
-        return REASON_RUNSET_INDUCTOR_TERMINAL_ORDER
     # Issue #2873: a `klt yield` run whose only shortfall is evidence
     # (`min_converged_samples` unmet, a `target_sigma` unevaluable).
     if kind == "yield" and envelope.get("status") == "insufficient_evidence":
