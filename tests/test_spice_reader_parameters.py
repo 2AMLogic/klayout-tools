@@ -232,6 +232,9 @@ def test_first_assignment_needs_a_separate_name(tmp_path, prefix, assignment):
         ("R1 A B 1k W=1 ? 2 : 0 ? 3 : 4>=2", "complete the comparison"),
         ("X1 A B cell a>=2", "separate device parameters"),
         ("X1 A B>=2 cell W=1", "separate device parameters"),
+        ("M1 A B A A nfet L=1 W='n=1 ? 1u : 2u'", "inside the quotes"),
+        ('X1 A B cell file= "id_vgs=0.5.csv"', "inside the quotes"),
+        (".subckt cell A B W='a=b'", "inside the quotes"),
         # Braces do not shield an equals sign from the reader.
         ("M1 A B A A nfet {L=1 W=1}", "inside the braces"),
         ("R1 A B 1k W=1 $ {L=9U}", "inside the braces"),
@@ -273,6 +276,8 @@ def test_guard_explains_text_the_reader_cannot_leave(tmp_path, card, message):
         "R1 A B 1k W={x >= 1} L=1 * (y==1)",
         "X1 A B W=1>=2 cell L={x == 1} note",
         "X1 'a>=b' (c>=d) cell W=1",
+        "X1 'a=b' B cell W='n==1 ? 2u : 3u'",
+        'R1 A B 1k W="n>=0 && n<=2 && n!=1"',
         "R1 A B 1k L=6 / 2 W=1",
         "X1 A B cell PARAMS: L=3 * (1 + 1) W=1",
         ".subckt cell n<1> a[1] L=6 * 2 W=1",

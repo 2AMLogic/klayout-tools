@@ -8,6 +8,7 @@ from collections.abc import Iterator
 _SPECIAL = re.compile(
     r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(?P<unclosed>['"])|[=<>!]=|[(){}=;]"""
 )
+_PLAIN_EQUALS = re.compile(r"(?<![=<>!])=(?!=)")
 # Most cards are plain words and values, and need no further inspection.
 _PLAIN_CARD = re.compile(
     r"[\w. \t]*(?:[ \t][\w.]+[ \t]*=[ \t]*-?[\w.]+)+[ \t]*", re.ASCII
@@ -107,8 +108,14 @@ def _split_assignments(card: str) -> list[str]:
             raise ValueError(_BALANCE_ERROR)
         elif token.lastgroup == "unclosed":
             raise ValueError(_QUOTE_ERROR)
+        elif symbol.endswith("="):
+            part += symbol
         else:
-            part += symbol if symbol[-1] == "=" else "{}"
+            # KLayout also sees assignments inside a quoted parameter value.
+            # Positional quoted names can contain a literal equals sign.
+            if in_value and not part.strip() and _PLAIN_EQUALS.search(symbol):
+                raise ValueError("remove the assignment from inside the quotes")
+            part += "{}"
     return [*parts, part + card[start:]]
 
 
