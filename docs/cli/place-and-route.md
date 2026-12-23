@@ -2793,6 +2793,17 @@ pass now withholds the abstraction instead. A `request.macros` entry is
 searched flat on that deck too — the case #9312 exists to avoid on a real
 hard macro, whose hierarchy has no FinFET black-box mode.
 
+**Abstract-only macros on the FinFET deck (issue #10321).** A hard macro
+placed from an abstract LEF view contributes pin metal and no devices to the
+merged GDS. When KLayout purges these device-free instances, the pass's
+`--def-net-names` extraction preserves the named nets wired only to their
+pins. A port-to-macro net such as `( PIN in_a ) ( u_macro A )` keeps its
+`*PORTS` entry. A net between two macro pins stays internal. Both kinds
+have a `*D_NET` block with the routed wire's parasitics and `*CONN` entries
+for the endpoints listed in the DEF. A bare `klt extract --deck asap7`
+without `--def-net-names` still purges these nets
+(`tests/test_place_and_route_spef_finfet.py`).
+
 The extraction in step 1 abstracts every `request.macros[]` entry whose pins
 `klt extract` can resolve (see "Hard-macro placement" above). A black box's
 pins come from **either** source: pin labels drawn on the macro's own cell in
