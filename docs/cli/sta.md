@@ -322,7 +322,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `wire_load` | object | Effective wire-load model and mode for a Verilog session. Each value has its own source. Multi-corner runs record this object inside each `corners[]` entry. |
 | `clock_targets` | object | Additive field (issue #4241). Always present: `{clocks, clock_groups}` — `clocks` echoes every port clock applied (`[{port, period_ns}]`, primary first; one entry for the single-clock shorthand) and `clock_groups` the asynchronous groups (`[]` when none). When the request declared `constraints.virtual_clocks` (issue #10192) it also carries `virtual_clocks` (`[{name, period_ns}]`, request order; absent otherwise, so earlier responses are unchanged). When any `period_ns` is a per-corner map (issue #5240), the top-level echo keeps the map form and each `corners[]` entry gains its own `clock_targets` with the periods resolved for that corner; scalar requests emit neither change. |
 | `clock_mode` | string | Additive field (issue #2739). Exactly `"ideal"` or `"propagated"` — which clock mode **every analyzed corner** was timed with. `"ideal"` (the default) is the pre-#2739 behavior; `"propagated"` when the request set `constraints.propagated_clock: true`. Present on both response shapes (hoisted to the top level on a `corners` response) and identical across every per-corner session. **Never infer it from `clock_skew_ns`** — that is a measured skew metric the clock tree carries under ideal timing too. See "Propagated-clock timing" below. |
-| `clock_propagation` | object \| null | Additive field (issue #2739). `null` unless the request asked for propagated-clock timing. On a `corners` response the field is not hoisted — one block per `corners[]` entry instead (the latencies it reports *do* vary per corner). See "Propagated-clock timing" below for the field shapes. |
+| `clock_propagation` | object \| null | Additive field (issue #2739). `null` unless the request asked for propagated-clock timing. On a `corners` response the field is not hoisted — one block per `corners[]` entry instead (the latencies it reports *do* vary per corner). `clock_sinks`, `max_network_latency_ns` and `clock_sinks_sample` describe the **primary clock**, which `clock` names (issue #10480); `by_clock` carries the same three fields for every port clock of the request, keyed by the names in `clock_targets.clocks[].port` (one entry for the `clock_port` shorthand). Generated and virtual clocks are not listed. See "Propagated-clock timing" below for the field shapes. |
 | `spef_path` | object \| null | `{path, scope}` identity of the caller-supplied SPEF (issue #2879; a plain absolute string in schema 1); `null` unless a string `request.spef` was given (never given together with `request.verilog`); also `null` in map form, where each `corners[]` entry carries its own. |
 | `spef_content_hash` | string | SHA-256 of the input SPEF bytes, prefixed with `sha256:`. A scalar SPEF has one top-level digest, including when several Liberty corners share it. A map puts the corresponding digest in each `corners[]` entry. Runs without a SPEF omit the field. STA resolves SPEF symlinks before hashing and rejects a run if the bytes of a resolved file change during analysis (the digest is re-checked at engine exit); a metadata-only change that leaves the bytes identical, such as `touch`, `chmod` or a byte-identical rewrite, does not fail the run. |
 | `macros` | array\<object\> | **Always present** (issue #2635). Echo of `request.macros`, resolved to absolute paths (`cell`, `lef`, `lib` per corner, `gds`, `verilog_blackbox`) — the same shape `klt synthesize`'s own `macros` response field carries. `[]` when the request declared none. On a `pdk.corners` (list) response this is hoisted to the top level like every other field that cannot vary per corner — see "Multi-corner characterization" below. |
@@ -1815,18 +1815,30 @@ There is no engine query for the propagated flag on the pinned build, and a
 propagation is requested, the response carries explicit machine-readable
 evidence instead of an assumption. The script dumps
 `report_clock_latency -digits 6` after any `read_spef` and before the
-timing metrics, then runs a dedicated sink-count query (issue #7417:
-OpenSTA's own `all_registers -clock [get_clocks <clock_port>]
+timing metrics, then runs a dedicated sink-count query for each port clock
+(issue #7417: OpenSTA's own `all_registers -clock [get_clocks <clock>]
 -clock_pins` enumeration, live-verified on the pinned build to follow the
 clock through the CTS buffers), and the parser turns the two into:
 
 ```json
 "clock_propagation": {
+  "clock": "clk",
   "clock_sinks": 2,
   "max_network_latency_ns": 0.34271,
-  "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"]
+  "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"],
+  "by_clock": {
+    "clk": {
+      "clock_sinks": 2,
+      "max_network_latency_ns": 0.34271,
+      "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"]
+    }
+  }
 }
 ```
+
+- `clock` — the clock the next three fields describe: the primary clock,
+  `clock_targets.clocks[0].port` (`clock_port`, or the first
+  `constraints.clocks` entry).
 
 - `clock_sinks` — the number of clock sink pins the engine query
   returned: the true count of register clock pins the clock network
@@ -1842,10 +1854,73 @@ clock through the CTS buffers), and the parser turns the two into:
   diagnostic sample, like `spef_annotation`'s missing-nets sample; a real
   CTS tree reaches thousands of clock pins and only the count is
   exhaustive).
+- `by_clock` — the same three fields for every port clock of the request,
+  keyed by clock name: the names in `clock_targets.clocks[].port`, so one
+  entry for the `clock_port` shorthand. Each entry comes from that clock's
+  own sink-count query and its own `Clock <name>` section of the latency
+  dump, and `by_clock[clock]` always equals the three top-level fields.
 
 `null` on the response = propagation not requested (the ideal default); no
 evidence block is emitted and the Tcl is byte-identical to the pre-#2739
 session.
+
+### More than one clock (`by_clock`)
+
+A request that declares several port clocks (`constraints.clocks`) marks
+every one of them propagated, and the block evidences every one of them
+(issue #10480). On a design where `clk_a` drives one flop through one
+buffer and `clk_b` drives two flops through two buffers, the pinned build
+reports:
+
+```json
+"clock_propagation": {
+  "clock": "clk_a",
+  "clock_sinks": 1,
+  "max_network_latency_ns": 0.102638,
+  "clock_sinks_sample": ["ffa/CLK"],
+  "by_clock": {
+    "clk_a": {
+      "clock_sinks": 1,
+      "max_network_latency_ns": 0.102638,
+      "clock_sinks_sample": ["ffa/CLK"]
+    },
+    "clk_b": {
+      "clock_sinks": 2,
+      "max_network_latency_ns": 0.224572,
+      "clock_sinks_sample": ["ffb1/CLK"]
+    }
+  }
+}
+```
+
+- **The top-level three fields describe the primary clock only.** They are
+  not totals across clocks: read `by_clock` to check each domain. A clock
+  that reaches no register clock pin reports `clock_sinks: 0` and
+  `max_network_latency_ns: null` under its own key while the other clocks
+  keep their figures, and a clock whose count query failed or did not run
+  reports `clock_sinks: null` for that clock alone.
+- **Listing the clocks in another order changes only the primary.** `clock`
+  and the three top-level fields follow the first entry; every `by_clock`
+  entry stays as it was. Both orders of the design above are captured in
+  `tests/fixtures/sta_clock_propagation/two_clock_captures.json`.
+- **Generated and virtual clocks are not listed.** A generated clock
+  reports its period and `clocked_registers` in the `generated_clocks`
+  response block. A virtual clock has no tree and is never marked
+  propagated.
+- **Text output** prints one `clock_propagation[<clock>]` line per clock
+  when the request has more than one port clock. A single-clock response
+  keeps its `clock_propagation:` line.
+
+One measured limit on the pinned build: the scalar `input_delay_ns` is also
+applied to secondary clock ports (see `constraints.clocks`), and
+`report_clock_latency` then lists the secondary clock's sink pins under the
+primary clock's section as well. With `input_delay_ns: 0.0` on the
+two-flop design of the same fixture, `clk_a` as primary reports
+`max_network_latency_ns: 0.221649` and `clock_sinks_sample: ["ffa/CLK",
+"ffb/CLK"]` where its own tree is `0.102638` and `["ffa/CLK"]`. Every
+`clock_sinks` count and the secondary clock's entry are unaffected. This
+holds for the top-level fields and for `by_clock[<primary>]` alike, and
+predates `by_clock` (tracked as issue #10494).
 
 ### Tree-less DEFs: explicit, never silent
 
@@ -1870,8 +1945,10 @@ run as untimed-in-propagated-mode rather than trust them. A failed,
 malformed or incomplete sink-count query produces `clock_sinks: null`
 (unknown), including when the latency report shows only a clock header.
 Older captures with neither sink-count marker retain their original
-behavior. A header for the requested clock with no latency rows yields
-zero. Other legacy captures yield an unknown count.
+behavior. A header for the primary clock with no latency rows yields
+zero. Other legacy captures yield an unknown count, and so does every
+later clock under `by_clock`: such a capture never counted it, and the
+latency report can print a bare header for a clock that reaches registers.
 
 Note the honest middle case: a **pre-CTS** DEF whose clock port connects
 straight to the flops through plain wires *does* propagate (sinks ≥ 1) —
