@@ -5781,7 +5781,8 @@ upper-cased:
 
 ```python
 rows = [
-    row for row in report["device_correspondence"] or []
+    row
+    for row in report["device_correspondence"] or []
     if any(
         m["source"]["circuit"] == "INV" and m["source"]["instance"] == "XM1"
         for m in row["reference"]["members"] or []
