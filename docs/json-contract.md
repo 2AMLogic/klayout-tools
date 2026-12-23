@@ -653,6 +653,12 @@ on the terminal-cap diagnostic when an extracted card terminal claims at least
 one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
+Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
+`resistance_graph.diagnostics` and to its `klt pex` copy. It appears on a net
+whose `status` is `ok` when the mesh around small contacts was coarsened or not
+graded to stay within a limit, so its resistances may read high. Its `detail` is
+`{coarsened_polygons, ungraded_polygons, scale, limits, max_added_cells}`. It is
+never a `fallback_reason`. No `schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**

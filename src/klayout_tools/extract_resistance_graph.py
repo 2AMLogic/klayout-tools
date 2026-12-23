@@ -12,10 +12,9 @@ and :func:`effective_resistance` solve the graph with
 
 * Each merged Manhattan polygon of a role is cut into a grid of rectangular
   *pieces* by :func:`klayout_tools.resistor_mesh.decompose_manhattan_polygon`,
-  with extra cut lines at every port / landing edge so a port always lies on
-  a piece boundary, and graded lines around each one that is narrower than its
-  conductor (:mod:`klayout_tools.extract_graph_mesh`, issue #10682). One node
-  per piece (``"<role>:<k>"``).
+  with cut lines at every port / landing edge so a port always lies on a piece
+  boundary, and graded lines around each one narrower than its conductor
+  (:mod:`klayout_tools.extract_graph_mesh`). One node per piece (``"<role>:<k>"``).
 * Two pieces sharing an interface of width ``w`` get an in-plane edge of
   ``Rs * (d1 / (2 w) + d2 / (2 w))``.
 * A port (``"port:<k>"``) attaches to a piece it overlaps by an ideal
@@ -41,13 +40,12 @@ order), ports by ``(role order, bottom, left)``, edges by ``(node, node,
 kind)`` with ``in_plane < via``. Nodes and edges are returned in id order, so
 two runs, or a run with shuffled input, are byte-identical.
 
-**Failure behaviour.** Geometry or coefficient problems never raise; they set
-``status`` to ``"unsupported"`` with a stable diagnostic code
-(``sheet_resistance_unknown``, ``via_resistance_unknown``,
-``unsupported_geometry``, ``graph_too_large``). ``unattached_port`` is
-informational (a port or landing that touches no conductor) and keeps
-``status`` ``"ok"``. Only caller programming errors (an unknown role name,
-a non-positive ``cut_area_um2``) raise :class:`ValueError`.
+**Failure behaviour.** Geometry or coefficient problems give ``status``
+``"unsupported"`` and a stable code: ``sheet_resistance_unknown``,
+``via_resistance_unknown``, ``unsupported_geometry`` or ``graph_too_large``.
+``unattached_port`` (a port or landing that touches no conductor) and
+``spreading_mesh_reduced`` (grading cut back) keep it ``"ok"``. Only caller errors
+(an unknown role name, a non-positive ``cut_area_um2``) raise :class:`ValueError`.
 """
 
 from __future__ import annotations
@@ -58,10 +56,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .extract_graph_mesh import (
+    MeshLines,
+    PolygonMeshes,
     contact_factor,
+    exceeded_caps,
+    net_meshes,
+    polygon_sort_key,
     port_mesh_lines,
     scope_region,
-    spread_budget,
 )
 from .ir_solver import solve_ir_drop
 from .resistor_mesh import decompose_manhattan_polygon, rails_under_via
@@ -238,11 +240,6 @@ def _validate_inputs(
     return role_order
 
 
-def _polygon_sort_key(polygon: Any) -> tuple[int, int, int, int, float]:
-    box = polygon.bbox()
-    return (box.bottom, box.left, box.top, box.right, polygon.area())
-
-
 def _diagnostic_sort_key(diag: GraphDiagnostic) -> tuple[str, str, str]:
     return (diag.code, repr(sorted(diag.detail.items())), diag.message)
 
@@ -266,7 +263,6 @@ class _GraphBuilder:
         landings: list[LandingInput],
         dbu: float,
         max_cells: int,
-        spread_cells: int,
     ) -> None:
         import klayout.db as kdb
 
@@ -274,7 +270,6 @@ class _GraphBuilder:
         self.ports = ports
         self.dbu = dbu
         self.max_cells = max_cells
-        self.spread_cells = spread_cells
         self.role_order = _validate_inputs(roles, ports, landings)
         self.landings = sorted(
             landings,
@@ -288,18 +283,22 @@ class _GraphBuilder:
             ),
         )
         self.sheet = {r.name: float(r.sheet_res_ohm or 0.0) for r in roles}
-        self.diagnostics: list[GraphDiagnostic] = []
         self.polygons: dict[str, list[Any]] = {}
+        self.rails: dict[str, list[dict[str, Any]]] = {}
+        self._kdb = kdb
+        self.reset()
+
+    def reset(self) -> None:
+        """Clear what depends on the mesh, so another one can be tried."""
+        self.diagnostics: list[GraphDiagnostic] = []
         self.pieces: dict[str, list[_Piece]] = {}
         self.grids: dict[tuple[str, int], dict[tuple[int, int], _Piece]] = {}
         self.edges: list[_EdgeTuple] = []
-        self.rails: dict[str, list[dict[str, Any]]] = {}
         self.descriptors: list[_Descriptor] = []
         self.terminal_index: dict[str, int] = {}
         self.port_at: dict[tuple[str, int, int, int, int], int] = {}
         self.via_links: list[tuple[int, int, float]] = []
         self.shared_landing_pieces: list[tuple[str, ...]] = []
-        self._kdb = kdb
 
     # -- coefficients ------------------------------------------------------
 
@@ -310,7 +309,7 @@ class _GraphBuilder:
             for polygon in role.polygons:
                 region.insert(polygon)
             self.polygons[role.name] = sorted(
-                region.merged().each(), key=_polygon_sort_key
+                region.merged().each(), key=polygon_sort_key
             )
             if self.polygons[role.name] and role.sheet_res_ohm is None:
                 self.diagnostics.append(
@@ -349,16 +348,21 @@ class _GraphBuilder:
                 boxes.append(landing.box)
         return boxes
 
+    def polygon_meshes(self) -> list[PolygonMeshes]:
+        """The meshes of every polygon, in :meth:`build_pieces` order."""
+        out = []
+        for role in self.roles:
+            patches = self._patches(role.name)
+            cuts = (role.extra_cut_x, role.extra_cut_y)
+            for polygon in self.polygons[role.name]:
+                out.append(port_mesh_lines(polygon, patches, cuts, self.max_cells))
+        return out
+
     def _decompose(
-        self, role: RoleInput, poly_index: int, polygon: Any
+        self, role: RoleInput, poly_index: int, polygon: Any, mesh: MeshLines
     ) -> list[_Piece]:
-        cuts = (role.extra_cut_x, role.extra_cut_y)
-        extra_x, extra_y, added = port_mesh_lines(
-            polygon, self._patches(role.name), cuts, self.max_cells, self.spread_cells
-        )
-        self.spread_cells -= added
         cells, reason = decompose_manhattan_polygon(
-            polygon, self.max_cells, extra_x, extra_y
+            polygon, self.max_cells, mesh.x, mesh.y
         )
         if cells is None:
             capped = reason is not None and _CELL_CAP_MARKER in reason
@@ -375,11 +379,14 @@ class _GraphBuilder:
             for column, row, box in cells
         ]
 
-    def build_pieces(self) -> None:
+    def build_pieces(self, meshes: list[MeshLines]) -> list[GraphDiagnostic]:
+        """Cut every polygon; returns why any of them could not be."""
+        mesh = iter(meshes)
+        noted = len(self.diagnostics)
         for role in self.roles:
             raw: list[_Piece] = []
             for poly_index, polygon in enumerate(self.polygons[role.name]):
-                raw.extend(self._decompose(role, poly_index, polygon))
+                raw.extend(self._decompose(role, poly_index, polygon, next(mesh)))
             raw.sort(
                 key=lambda p: (
                     p.box.bottom,
@@ -394,6 +401,7 @@ class _GraphBuilder:
                 key = (role.name, piece.polygon)
                 self.grids.setdefault(key, {})[piece.cell] = piece
             self.pieces[role.name] = raw
+        return self.diagnostics[noted:]
 
     def piece_count(self) -> int:
         return sum(len(p) for p in self.pieces.values())
@@ -574,15 +582,11 @@ class _GraphBuilder:
         )
 
 
-def _build(builder: _GraphBuilder, max_nodes: int, max_edges: int) -> ResistanceGraph:
-    # Coefficients first: an absent one is a diagnostic, never an ideal.
-    builder.merge_polygons()
-    builder.check_via_coefficients()
-    if builder.diagnostics:
-        return _unsupported(builder.diagnostics)
-    builder.build_pieces()
-    if builder.diagnostics:
-        return _unsupported(builder.diagnostics)
+def _build(
+    builder: _GraphBuilder, meshes: list[MeshLines], max_nodes: int, max_edges: int
+) -> ResistanceGraph:
+    if refused := builder.build_pieces(meshes):
+        return _unsupported(refused)
     if builder.piece_count() > max_nodes:
         return _too_large(
             f"{builder.piece_count()} piece nodes exceed the {max_nodes} cap",
@@ -608,18 +612,26 @@ def build_resistance_graph(
 ) -> ResistanceGraph:
     """Build the resistor graph for one net. See the module docstring."""
     terminal_count = sum(1 for port in ports if port.terminal)
-    budget = spread_budget(terminal_count)
-    builder = _GraphBuilder(roles, ports, landings, dbu, max_cells, budget)
+    builder = _GraphBuilder(roles, ports, landings, dbu, max_cells)
     if terminal_count > max_terminals:
         return _too_large(
             f"{terminal_count} terminals exceed the {max_terminals} cap",
             {"terminals": terminal_count, "max_terminals": max_terminals},
         )
-    graph = _build(builder, max_nodes, max_edges)
-    if graph.status != "ok" and builder.spread_cells < budget:
+    # Coefficients first: an absent one is a diagnostic, never an ideal.
+    builder.merge_polygons()
+    builder.check_via_coefficients()
+    if builder.diagnostics:
+        return _unsupported(builder.diagnostics)
+    over: set[str] = set()
+    for mesh in net_meshes(builder.polygon_meshes(), terminal_count):
+        builder.reset()
+        builder.diagnostics += [GraphDiagnostic(*n) for n in mesh.notes(over)]
+        graph = _build(builder, mesh.lines, max_nodes, max_edges)
+        if graph.status == "ok":
+            break
         # Grading must not cost a net the graph it gets without it.
-        plain = _GraphBuilder(roles, ports, landings, dbu, max_cells, 0)
-        graph = _build(plain, max_nodes, max_edges)
+        over |= exceeded_caps(graph.diagnostics[0].detail)
     return graph
 
 

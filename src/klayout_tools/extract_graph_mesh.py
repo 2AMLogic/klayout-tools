@@ -10,6 +10,10 @@ side), and each further one is twice the last.
 A contact therefore costs a number of lines that grows with the logarithm of
 the shape's size.
 
+:func:`net_meshes` picks one grading for all the polygons of a net, so the
+result does not depend on the order they are visited in, and says when it is
+coarser than the one wanted (``spreading_mesh_reduced``).
+
 Current only spreads where the metal is wider than the contact, so a port that
 crosses its whole conductor adds no line and a strip between full-width ports
 keeps its mesh.
@@ -17,8 +21,9 @@ keeps its mesh.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from .resistor_mesh import decomposition_grid
 
@@ -26,18 +31,24 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 #: Grading may add this many mesh cells to a net, divided by its terminal
-#: count: the pair matrix takes one solve per terminal, so the division keeps
-#: the added solve time about constant.
-SPREAD_CELLS = 8192
+#: count: the pair matrix takes one solve per terminal, so the division bounds
+#: the added solve time.
+SPREAD_CELLS = 32768
 
-#: Piece sizes to try, as multiples of the graded size, until one fits.
-_SPREAD_SCALES = (1, 2, 4)
+#: The most cells grading may add however few terminals a net has.
+MAX_SPREAD_CELLS = 4096
+
+#: Piece sizes to try, as multiples of the graded size, until one fits. The
+#: coarse ones cost few cells and still remove most of the excess.
+SPREAD_SCALES = (1, 2, 4, 8, 16)
 
 
 def spread_budget(terminals: int) -> int:
     """The mesh cells grading may add to a net with ``terminals`` terminals.
     Fewer than two have no pair to solve, so they get none."""
-    return SPREAD_CELLS // terminals if terminals > 1 else 0
+    if terminals < 2:
+        return 0
+    return min(MAX_SPREAD_CELLS, SPREAD_CELLS // terminals)
 
 
 class _Axis:
@@ -164,8 +175,36 @@ def scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
     return kdb.Edges(kdb.Edge(box.p1, box.p2))
 
 
+def polygon_sort_key(polygon: kdb.Polygon) -> tuple[int, int, int, int, float]:
+    """The order of a role's merged polygons."""
+    box = polygon.bbox()
+    return (box.bottom, box.left, box.top, box.right, polygon.area())
+
+
 def _cells(xs: Sequence[int], ys: Sequence[int]) -> int:
     return (len(xs) - 1) * (len(ys) - 1)
+
+
+@dataclass(frozen=True)
+class MeshLines:
+    """One polygon's mesh: its cut lines, the cells grading added to it, and
+    the grading scale (``None`` when no graded line was added)."""
+
+    x: list[int]
+    y: list[int]
+    added: int = 0
+    scale: int | None = None
+
+
+@dataclass(frozen=True)
+class PolygonMeshes:
+    """The meshes one polygon can take. ``wanted`` is the full grading, with
+    no cap applied. ``levels`` has one entry per :data:`SPREAD_SCALES`, each
+    the finest grading at that scale or coarser that fits the cell cap, and
+    the ungraded mesh last."""
+
+    wanted: MeshLines
+    levels: tuple[MeshLines, ...]
 
 
 def port_mesh_lines(
@@ -173,36 +212,102 @@ def port_mesh_lines(
     patches: Iterable[kdb.Box],
     extra: tuple[Iterable[int], Iterable[int]],
     max_cells: int,
-    spread_cells: int,
-) -> tuple[list[int], list[int], int]:
-    """``(x lines, y lines, added cells)`` for one merged polygon: the
-    caller's ``extra`` lines, every edge of the port and landing ``patches``,
-    and the graded lines around each patch current spreads from.
-
-    Grading adds at most ``spread_cells`` cells and never takes the polygon
-    over ``max_cells``. When it would, coarser grading is tried, then none."""
+) -> PolygonMeshes:
+    """The meshes for one merged polygon: the caller's ``extra`` lines, every
+    edge of the port and landing ``patches``, and the graded lines around each
+    patch current spreads from."""
     import klayout.db as kdb
 
     bbox = polygon.bbox()
     near = [box for box in patches if bbox.touches(box)]
     cut_x = sorted({*extra[0], *(x for b in near for x in (b.left, b.right))})
     cut_y = sorted({*extra[1], *(y for b in near for y in (b.bottom, b.top))})
+    plain = MeshLines(cut_x, cut_y)
+    same = PolygonMeshes(plain, (plain,) * (len(SPREAD_SCALES) + 1))
     xs, ys, _reason = decomposition_grid(polygon, max_cells, cut_x, cut_y)
-    if spread_cells <= 0 or xs is None or ys is None:
-        return cut_x, cut_y, 0
+    if xs is None or ys is None:
+        return same
     x, y = _Axis(xs), _Axis(ys)
     metal = kdb.Region(polygon)
     for box in near:
         _add_port(x, y, box, metal)
     if not x.sizes:
-        return cut_x, cut_y, 0
+        return same
     # Two widths into a long wire the current is uniform again.
     reach = 2 * min(bbox.width(), bbox.height())
     required = _cells(xs, ys)
-    room = min(spread_cells, max_cells - required)
-    for scale in _SPREAD_SCALES:
-        fine_x, fine_y = x.graded(scale, reach), y.graded(scale, reach)
-        added = _cells(fine_x, fine_y) - required
-        if added <= room:
-            return fine_x, fine_y, added
-    return cut_x, cut_y, 0
+    graded = []
+    for scale in SPREAD_SCALES:
+        fine = x.graded(scale, reach), y.graded(scale, reach)
+        added = _cells(*fine) - required
+        graded.append(MeshLines(*fine, added, scale) if added else plain)
+    levels = [plain]
+    for mesh in reversed(graded):
+        fits = required + mesh.added <= max_cells
+        levels.append(mesh if fits else levels[-1])
+    return PolygonMeshes(graded[0], (*levels[:0:-1], plain))
+
+
+@dataclass(frozen=True)
+class NetMesh:
+    """One mesh per polygon of a net. ``coarsened`` and ``ungraded`` count the
+    polygons graded more coarsely than wanted and not at all; ``limits`` names
+    the caps that caused it."""
+
+    lines: list[MeshLines]
+    coarsened: int = 0
+    ungraded: int = 0
+    limits: frozenset[str] = frozenset()
+    budget: int = 0
+
+    def notes(self, over: set[str]) -> list[tuple[str, str, dict[str, Any]]]:
+        """The ``(code, message, detail)`` diagnostic of a reduced mesh, none
+        at full grading. ``over`` adds the net caps finer meshes exceeded."""
+        if not self.coarsened and not self.ungraded:
+            return []
+        detail = {
+            "coarsened_polygons": self.coarsened,
+            "ungraded_polygons": self.ungraded,
+            "scale": max((m.scale for m in self.lines if m.scale), default=None),
+            "limits": sorted(self.limits | over),
+            "max_added_cells": self.budget,
+        }
+        message = (
+            "the mesh around contacts narrower than their conductor is coarser "
+            "than wanted, so resistances may read high"
+        )
+        return [("spreading_mesh_reduced", message, detail)]
+
+
+def exceeded_caps(detail: dict[str, Any]) -> set[str]:
+    """The net caps a ``graph_too_large`` detail reports as exceeded."""
+    return {
+        f"max_{key}"
+        for key in ("nodes", "edges")
+        if f"max_{key}" in detail and detail[key] > detail[f"max_{key}"]
+    }
+
+
+def net_meshes(polygons: Sequence[PolygonMeshes], terminals: int) -> Iterator[NetMesh]:
+    """The meshes to try for a net, finest first and ungraded last. Every
+    polygon moves to the next scale together, and only those whose added cells
+    fit :func:`spread_budget` are tried."""
+    if terminals < 2:  # No pair to solve, so nothing to resolve or report.
+        yield NetMesh([p.levels[-1] for p in polygons])
+        return
+    budget = spread_budget(terminals)
+    limits: frozenset[str] = frozenset()
+    if any(p.levels[0] != p.wanted for p in polygons):
+        limits |= {"max_cells"}
+    tried = None
+    for level in range(len(SPREAD_SCALES) + 1):
+        lines = [p.levels[level] for p in polygons]
+        if lines == tried:
+            continue
+        if sum(mesh.added for mesh in lines) > budget:
+            limits |= {"max_added_cells"}
+            continue
+        tried = lines
+        less = [m for m, p in zip(lines, polygons, strict=True) if m != p.wanted]
+        ungraded = sum(mesh.scale is None for mesh in less)
+        yield NetMesh(lines, len(less) - ungraded, ungraded, limits, budget)
