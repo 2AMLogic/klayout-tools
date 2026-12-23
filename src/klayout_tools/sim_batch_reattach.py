@@ -4,14 +4,17 @@ file-size ceiling."""
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_observer, sim_batch_receipt
+from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
+    BATCH_RECEIPT_FILENAME,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
@@ -294,18 +297,37 @@ def _resume_or_submit_one_job(
 
     A ``batch_poll_timeout`` result is returned as is: that job may still be
     running on the fleet, so resubmitting it would bill the same work twice.
+
+    A receipt still in ``launching`` (issue #10567) does not say whether its
+    job was launched. One that never got an instance is launched here under
+    its own id, with the full grace of a fresh job.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None:
+        job_id, _, receipt = resume_job
+
+        def attach(job_config: BatchConfig, **launch: Any) -> Any:
+            return _run_batch_job(
+                config=job_config, job_id=job_id, attach=True, **launch, **job_kwargs
+            )
+
+        def reattach() -> Any:
+            return attach(_resume_attach_config(config, resume_grace_s))
+
+        def relaunch() -> Any:
+            return sim_batch_launch_record.relaunch(
+                os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
+                receipt,
+                partial(attach, config, launch_if_unlaunched=True),
+            )
+
+        launching = receipt.get("state") == sim_batch_launch_record.LAUNCHING_STATE
+        never_launched = launching and sim_batch_launch_record.never_launched(
+            config, job_id, receipt
+        )
         result = _try_reattach_job(
-            lambda: _run_batch_job(
-                config=_resume_attach_config(config, resume_grace_s),
-                job_id=resume_job.job_id,
-                attach=True,
-                **job_kwargs,
-            ),
-            job_id=resume_job.job_id,
+            relaunch if never_launched else reattach, job_id=job_id
         )
         if result is not None:
             if resume_job.closure_verified:

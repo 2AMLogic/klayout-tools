@@ -8,7 +8,6 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -277,7 +276,9 @@ def bind_allocation_record(
 def update_poll_receipt(
     path: str | None, original: dict[str, Any] | None, **fields: Any
 ) -> None:
-    """Complete a submit receipt, preserving any evidence recorded during the poll."""
+    """Complete a submit receipt, preserving any evidence recorded during the
+    poll. Its ``state`` is not evidence: a receipt whose update after the launch
+    failed still reads ``launching`` (issue #10567)."""
     from . import sim_batch
 
     if path is None or original is None:
@@ -285,7 +286,8 @@ def update_poll_receipt(
     current = _read_receipt_file(path)
     if current is not None and current.get("job_id") != original["job_id"]:
         return
-    sim_batch._write_batch_receipt(path, {**original, **(current or {}), **fields})
+    evidence = {**(current or {}), "state": original["state"]}
+    sim_batch._write_batch_receipt(path, {**original, **evidence, **fields})
 
 
 def _records_closure(
@@ -394,25 +396,21 @@ def new_receipt(
     corner_points: list[Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-    allocation_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """The submit receipt a fresh launch writes. ``getattr``: it is
-    best-effort and must never break a run; no bucket (its name carries the
-    cloud account id, issue #4079). ``unit_count`` (issue #5350) lets
-    ``--resume`` re-attach only to a job that covered exactly the units it is
-    about to dispatch. The digest distinguishes equal-sized subsets.
+    """The submit receipt of a fresh job, before its launch: how that went is
+    :class:`~klayout_tools.sim_batch_launch_record.LaunchRecord`'s to add. No
+    bucket (its name carries the cloud account id, issue #4079).
+    ``unit_count`` (issue #5350) lets ``--resume`` re-attach only to a job that
+    covered exactly the units it is about to dispatch. The digest
+    distinguishes equal-sized subsets.
     ``netlist_closure`` (issue #8400) is the include-closure key the job was
     submitted with, so a later ``--attach``/``--resume`` can tell whether an
-    included file changed since. ``allocation_confirmed`` (issue #9993) is
-    set only when the launch summary confirmed an instance, so a resumed
-    batch-set member does not withdraw a job that is merely still booting."""
+    included file changed since."""
     return {
         "job_id": job_id,
         "jobs_prefix": getattr(config, "jobs_prefix", None),
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
-        "launched_at": datetime.now(timezone.utc).isoformat(),
-        **({"allocation_confirmed": True} if allocation_confirmed else {}),
         **corner_receipt_identity(
             request, netlist_sha256, netlist_closure, corner_points=corner_points
         ),
@@ -423,6 +421,7 @@ def new_receipt(
 class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
+    receipt: dict[str, Any]
 
 
 def resumable_job(
@@ -473,7 +472,7 @@ def resumable_job(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of "
         "resubmitting\n"
     )
-    return ResumableJob(job_id, _records_closure(receipt, netlist_closure))
+    return ResumableJob(job_id, _records_closure(receipt, netlist_closure), receipt)
 
 
 def resumable_job_id(
