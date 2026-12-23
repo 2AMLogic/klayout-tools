@@ -2315,13 +2315,11 @@ def run_erc(
     ``"clean"`` only when ``erc_finding_count == 0`` *and* no
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
     plus the shared ``provenance`` block
-    (:func:`erc_provenance.build_erc_provenance`)
-    -- together the two things ``klt signoff`` needs to grade this output.
-    That block additionally carries (issue #2036) a verb-local
-    ``provenance.spec.content_hash``, pinning ``spec_path``'s contents the
-    same ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the
-    layout, so a committed report can be re-verified against *both* inputs
-    its verdict depends on.
+    (:func:`erc_provenance.build_erc_provenance`) -- together the two things
+    ``klt signoff`` needs to grade this output. That block additionally carries
+    (issue #2036) a verb-local ``provenance.spec.content_hash``, pinning ``spec_path``
+    the ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the layout, so
+    a committed report can be re-verified against *both* inputs its verdict depends on.
 
     Also returned (issue #2179): ``erc_status``/``erc_coverage`` -- the
     connectivity half's own roll-up, graded on ``erc_findings`` and the
@@ -2471,7 +2469,9 @@ def run_erc(
     keepout_outcome = evaluate_keepouts(layout, top_cell, role_layers, keepouts)
     erc_findings = list(keepout_outcome.findings)
     floating = list(zip(gates, gate_regions, gate_floating, strict=True))
-    excused, fg_echo = excuse_floating_gates(floating, fg_allowed, dbu, _bbox_dict)
+    excused, fg_echo = excuse_floating_gates(
+        floating, fg_allowed, dbu, _bbox_dict, file
+    )
     erc_findings.extend(_floating_gate_findings(floating, gate_role, excused))
     # (issue #2497) The same pass returns the per-declared-net island counts
     # behind those findings -- the report's own `nets[]` section, populated

@@ -3610,13 +3610,29 @@ through local interconnect cannot be expressed as connected, so
 
 ```json
 "floating_gate_allowed": [
-  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut"}
+  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut"},
+  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut",
+   "input_content_hash": "sha256:<64 hex of the layout file>"}
 ]
 ```
 
 - `box` is a micrometre box (same shape as `nets[].unlabelled_allowed_boxes`);
   `reason` is required and non-empty; unknown keys, inverted boxes and empty
   reasons are spec errors. `null` / `[]` / omitted leave the report byte-identical.
+- **`input_content_hash` pins an entry to the layout its `reason` was derived
+  on** (issue #10829). A box is otherwise bound to coordinates only: on a later
+  layout where a *different* floating gate lands inside an old box, the entry
+  reads `matched_gates: 1` and excuses that gate with the old reason. The key
+  is an optional per-entry string in the `sha256:<64 hex>` form of
+  `provenance.input.content_hash`; copy it from a report made on the intended
+  layout. Any other value — `null`, a non-string, an empty or malformed
+  digest — is a spec error naming the entry. When the pin differs from the
+  run's `provenance.input.content_hash`, the entry excuses nothing and the run
+  is not refused: a floating gate in its box raises `erc.floating_gate` and
+  stays in `erc_coverage.checked`, and a later entry whose box also contains
+  the gate may still excuse it. The pin is over the layout **file bytes**, so
+  a rewritten layout file goes stale even when its geometry is unchanged —
+  a GDS that differs only in its timestamp records included.
 - A floating gate whose whole gate-role region lies **inside** one box raises no
   `erc.floating_gate` finding; a gate only partly inside, or outside, still does.
 - The excusal is a **disclosure, not a pass**: the gate's
@@ -3627,7 +3643,11 @@ through local interconnect cannot be expressed as connected, so
   really evaluated.
 - `provenance.floating_gate_allowed` (present only when the key is declared)
   echoes every box with its `reason`, `matched_gates` (0 = stale box) and the
-  excused `gates[]` (`gate_id`, `bbox`, `reason`). Raw `gates[].levels[]` stay raw.
+  excused `gates[]` (`gate_id`, `bbox`, `reason`). A pinned entry also echoes
+  `input_content_hash`; one whose pin is not the run's layout carries
+  `status: "layout_mismatch"` with `matched_gates: 0` and `gates: []`, which
+  tells it from an empty box on the right layout. Raw `gates[].levels[]` stay
+  raw.
 - `--findings-only` and full runs give identical findings and exclusions.
 
 ## Antenna-violation fix guidance (Phase 3, issue #908)
