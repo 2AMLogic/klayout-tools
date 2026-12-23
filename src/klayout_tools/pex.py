@@ -1658,7 +1658,10 @@ def _resolve_testbench_body(
         request["netlist"], os.path.dirname(os.path.abspath(testbench_path))
     )
     if not os.path.isfile(body_path):
-        raise PexError(f"testbench '{testbench_path}': netlist not found: {body_path}")
+        raise PexError(
+            f"testbench '{testbench_path}': netlist not found: {body_path}",
+            carried=(testbench_path, body_path),
+        )
     with open(body_path, encoding="utf-8") as handle:
         _, dut_path = _find_dut_include(handle.read(), os.path.dirname(body_path))
     _check_dut_declares_a_circuit(testbench_path, dut_path)

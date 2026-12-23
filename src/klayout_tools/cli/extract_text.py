@@ -212,7 +212,7 @@ def _print_text(report: dict) -> None:
         # so say why rather than leaving a reader to guess.
         parasitics_nets = parasitics.get("parasitics_nets")
         if parasitics_nets:
-            print(f"parasitics_nets: {', '.join(parasitics_nets)}")
+            print(f"parasitics_nets: {', '.join(map(escaped, parasitics_nets))}")
         # Additive (issue #3056): only printed when --parasitic-variant was given.
         if parasitics.get("parasitic_variant"):
             print(f"parasitic_variant: {', '.join(parasitics['parasitic_variant'])}")
