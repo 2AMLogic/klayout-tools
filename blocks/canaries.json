@@ -37,6 +37,7 @@
   {"repo": "2AMLogic/gf180-surge", "slug": "gf180-surge", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-svalbard", "slug": "gf180-svalbard", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-temp-por", "slug": "gf180-temp-por", "pdk": "gf180mcu", "ref": null},
+  {"repo": "2AMLogic/gf180-tiny10-mcu", "slug": "gf180-tiny10-mcu", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-tmds-tx", "slug": "gf180-tmds-tx", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-toaster", "slug": "gf180-toaster", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-torchsynth", "slug": "gf180-torchsynth", "pdk": "gf180mcu", "ref": null},
