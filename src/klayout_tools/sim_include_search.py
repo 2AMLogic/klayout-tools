@@ -96,7 +96,7 @@ def model_target(
     own = os.path.join(os.path.dirname(origin), expanded)
     if last_include is not None and not os.path.isfile(own):
         # ngspice stores the last include directory in a 512-byte buffer.
-        directory = os.fsdecode(os.fsencode(os.path.dirname(last_include))[:511])
+        directory = os.fsdecode(os.fsencode(last_include)[:511])
         recent = os.path.join(directory, expanded)
         if os.path.isfile(recent):
             return as_written(recent)

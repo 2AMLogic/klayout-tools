@@ -9,6 +9,7 @@ from helpers.sim_include_search_fixtures import (
     _currents,
     _deck,
     _model_job,
+    _op_current,
     _staged_deck,
     _write,
 )
@@ -222,3 +223,31 @@ def test_unrepresentable_directory_names_the_model_card(tmp_path):
     assert "models.lib: `.include` 'p.cir'" in str(excinfo.value)
     assert f"'{tmp_path / 'models/top.lib'}' line 3" in str(excinfo.value)
     assert f"directory '{tmp_path / 'models/a {b}'}'" in str(excinfo.value)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+def test_first_model_include_can_search_the_completed_netlist_directory(
+    tmp_path, captured
+):
+    body = _write(tmp_path, "b b/body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    _write(tmp_path, "b b/p.cir", "R1 d 0 1k\n")
+    library = _write(tmp_path, "models/top.lib", ".lib tt\n.include p.cir\n.endl tt\n")
+    param = _write(tmp_path, "p f/param.cir", "* parameter file before the netlist\n")
+    _write(tmp_path, "p f/p.cir", "R1 d 0 2k\n")
+    # The directory of body.cir is split on the search path. The bare name
+    # is found through the include that returned immediately before expansion.
+    raw = _write(
+        body.parent,
+        "raw.cir",
+        f'.include "{param}"\n.lib "{library}" tt\n.include "{body}"\n',
+    )
+    assert _op_current(f'"{raw}"', tmp_path / "raw-run", 1) == pytest.approx(-1.001e-3)
+    root, job = _model_job(
+        body,
+        tmp_path / "job",
+        captured=captured,
+        models={"lib": str(library), "param_file": str(param)},
+    )
+    staged = _staged_deck(root, job, ["tt"])
+    assert _currents(tmp_path, [staged], "staged") == pytest.approx([-1.001e-3])

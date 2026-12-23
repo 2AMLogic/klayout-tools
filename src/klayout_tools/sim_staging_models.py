@@ -248,6 +248,7 @@ class _ModelClosure:
         self.frames = frames
         self.by_name: dict[str, _ModelFile] = {}
         self.dirs = list(stager.inline_dirs)
+        self.last_include: str | None = None
         self.met: set[tuple[str, str | None]] = set()
         self.context: set[tuple[str, str | None]] = set()
         self.checking = True
@@ -260,6 +261,11 @@ class _ModelClosure:
     ) -> None:
         for cards in selections:
             self._begin(set())
+            if cards[0][1] is None:  # the parameter file precedes the netlist
+                self._select(self._file(libraries[cards[0][0]]), None)
+                cards = cards[1:]
+            # At the first library expansion, the deck's netlist include has returned.
+            self.last_include = next(iter(self.stager.inline_dirs), None)
             for ref, section in cards:
                 self._select(self._file(libraries[ref]), section)
             self.met |= self.context
@@ -276,7 +282,7 @@ class _ModelClosure:
         """Start a walk with its own search list: a corner's starts from the
         deck's reads and has nothing expanded yet; the last one starts from
         every directory any corner reached and skips what they met."""
-        self.last_include: str | None = None
+        self.last_include = None
         self.search_dirs = list(self.dirs if done else self.stager.inline_dirs)
         self.context = set(done)
 
@@ -347,7 +353,7 @@ class _ModelClosure:
             if found is None:
                 stack.pop()
                 if stack or section is None:
-                    self.last_include = origin
+                    self.last_include = os.path.dirname(origin)
                 active.remove(current.item.staged_name)
                 left_open = left_open or current.left_open
                 defined = defined or section in current.sections

@@ -146,11 +146,11 @@ def _op_current(deck: str, corner_dir, seed: int, source: str = "vd") -> float:
     return float(match.group(1))
 
 
-def _model_job(body, root, *, captured, process=("tt",)):
+def _model_job(body, root, *, captured, process=("tt",), models=None):
     """Stage ``body``'s model closure for ``corners.process`` and materialize
     the job under ``root``: ``(root, job)``."""
     request = {
-        "models": {"lib": "models/top.lib"},
+        "models": {"lib": "models/top.lib"} if models is None else models,
         "corners": {"process": list(process)},
         "options": {"stage_model_inputs": True},
     }
