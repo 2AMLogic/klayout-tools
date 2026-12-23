@@ -1467,6 +1467,7 @@
         "klayout_tools.sim_batch_async",
         "klayout_tools.sim_batch_stale",
         "klayout_tools.sim_batch_transport",
+        "klayout_tools.sim_batch_paid_launch",
         "klayout_tools.sim_batch_cancel",
         "klayout_tools.sim_batch_capacity",
         "klayout_tools.sim_batch_capacity_retry",

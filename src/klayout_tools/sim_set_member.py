@@ -39,7 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
-from .sim_batch_refusal import refusal_fields
+from .sim_batch_refusal import sim_launch_error
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -143,18 +143,19 @@ def _with_member_capacity_retries(
 
 
 def raised_fields(
-    exc: BaseException, outstanding: list[str], directory: str
+    exc: BaseException, outstanding: list[str], directory: str, request_path: str
 ) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
-        code, message = getattr(exc, "code", None), str(exc)
+        code = exc.code
+        message, details = sim_launch_error(exc, request_path)
     else:
-        code, message = None, f"{type(exc).__name__}: {exc}"
+        code, message, details = None, f"{type(exc).__name__}: {exc}", {}
     fields: dict[str, Any] = {
         "exit_code": 4
         if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
         else 1,
-        "error": {"message": message, "code": code, **refusal_fields(exc)},
+        "error": {"message": message, "code": code, **details},
     }
     if outstanding:
         fields.update(

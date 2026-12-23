@@ -29,6 +29,7 @@ from . import (
 )
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
@@ -384,6 +385,12 @@ def _launch(
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
+        if state == "launching" and error is None:
+            error = BatchLaunchUnknown(
+                entry["job_id"], "An earlier launch is unconfirmed"
+            )
+        if isinstance(error, BatchLaunchUnknown):
+            error.attach_target = manifest.path
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
@@ -392,14 +399,13 @@ def _launch(
         if first_error is None:
             first_error = error
     if failures:
+        assert first_error is not None
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=(first_error.code or "batch_error")
-            if first_error
-            else "batch_launch_unknown",
+            code=first_error.code or "batch_error",
         ) from first_error
 
 

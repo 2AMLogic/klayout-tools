@@ -151,6 +151,7 @@ from .sim_batch_kept_artifacts import (
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
+from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
@@ -179,10 +180,12 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _classify_launch_failure,
     _read_status,
     _run_checked,
     _verify_launch_limit,
+)
+from .sim_batch_transport import (
+    _classify_launch_failure as _classify_launch_failure,
 )
 from .sim_batch_unstarted import (
     _check_never_started,
@@ -1265,16 +1268,8 @@ def launch_job(
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
                 with sim_batch_observer.launch_phase(on_phase):
-                    result = _run_checked(
-                        run,
-                        argv,
-                        _BATCH_LAUNCH_TIMEOUT_S,
-                        "batch-fleet-provision.sh launch",
-                        classify=_classify_launch_failure,
-                        launch_profile=config.image_profile,
-                        redact=config.bucket,
-                    )
-            allocated = sim_batch_observer.report_launched(job_id, result.stdout)
+                    allocated = run_paid_launch(config, job_id, argv, run)
+            sim_batch_observer.report_launched(job_id, allocated)
             if allocated:
                 on_phase("allocated")
             return tally.observed(allocated)

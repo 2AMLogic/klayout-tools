@@ -1,0 +1,221 @@
+"""Reconcile a paid launch timeout using only the recorded fleet transport."""
+
+import json
+import subprocess
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch as sb
+from klayout_tools.cli import main
+from test_sim_batch import (
+    _SET_MEASUREMENT,
+    _batch_request,
+    _config,
+    _FakeRunner,
+    _graded_report_document,
+    _install_fake_batch_transport,
+    _shard_resume_fixture,
+    _sim_report,
+    _status,
+    _write_body,
+    _write_request,
+)
+from test_sim_batch_async import _stderr_json
+from test_sim_batch_fleet_status import AT, instance, inventory
+from test_sim_decks_batch_split import _request
+
+
+def timed_out():
+    return subprocess.TimeoutExpired("provision", 900)
+
+
+@pytest.mark.parametrize("decks", [False, True], ids=["corner", "deck"])
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
+def test_status_confirms_launch_through_cli(
+    tmp_path, monkeypatch, capsys, decks, submit_only
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    if decks:
+        request = _request(tmp_path, count=1)
+        report = {
+            "mode": "decks",
+            "status": "pass",
+            "units": [{"id": "d0", "status": "pass"}],
+        }
+    else:
+        _write_body(tmp_path)
+        request = _batch_request(tmp_path, measurements=[_SET_MEASUREMENT])
+        report = _graded_report_document(json.loads(_sim_report()))
+    runner.outputs = {"report.json": json.dumps(report)}
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", fake_completed(_status("running")))
+    runner.queue("status --json", timed_out())
+    runner.queue("status.json", fake_completed(_status("done")))
+    outdir = tmp_path / "out"
+    args = [
+        "sim",
+        str(_write_request(tmp_path, request)),
+        "-o",
+        str(outdir),
+        "--format",
+        "json",
+    ]
+    if submit_only:
+        args.append("--submit-only")
+
+    assert main(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    (apply,) = runner.argvs_matching("--apply")
+    assert len(runner.argvs_matching("status --json")) == 1
+    if submit_only:
+        assert payload["status"] == "submitted" and payload["job_id"] == apply[3]
+        assert not runner.argvs_matching("outputs/", "--recursive")
+        assert len(runner.argvs_matching("status.json")) == 1
+    else:
+        assert payload["environment"]["remote"]["job_id"] == apply[3]
+        assert payload["units" if decks else "corners"][0]["status"] == "pass"
+        assert len(runner.argvs_matching("outputs/", "--recursive")) == 1
+        assert len(runner.argvs_matching("status.json")) == 2
+
+
+def test_inventory_confirms_only_the_requested_job(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", fake_completed(returncode=1))
+    runner.queue(
+        "status --json",
+        fake_completed(json.dumps(inventory(instance("i-fixture", "job-a", AT)))),
+    )
+    phases = []
+    observed = sb.launch_job(
+        _config(tmp_path), "job-a", runner=runner, on_phase=phases.append
+    )
+    assert observed.allocated and observed.attempts == 0
+    assert phases == ["launching", "allocated"]
+    assert len(runner.calls) == 3
+
+
+@pytest.mark.parametrize("wait", [0, 300])
+@pytest.mark.parametrize(
+    "status, fleet",
+    [
+        (
+            fake_completed(returncode=1),
+            fake_completed(json.dumps(inventory(instance("i-fixture", "other", AT)))),
+        ),
+        (timed_out(), timed_out()),
+        (
+            fake_completed(returncode=1, stderr="Unable to locate credentials"),
+            fake_completed("malformed"),
+        ),
+    ],
+)
+def test_unknown_job_has_recovery_commands_and_never_relaunches(
+    tmp_path, monkeypatch, capsys, wait, status, fleet
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", status)
+    runner.queue("status --json", fleet)
+    path = _write_request(tmp_path, _request(tmp_path, count=1))
+    assert (
+        main(["sim", str(path), "--wait-for-capacity", str(wait), "--format", "json"])
+        == 1
+    )
+    error = _stderr_json(capsys)["error"]
+    (apply,) = runner.argvs_matching("--apply")
+    job = apply[3]
+    assert error["code"] == "batch_launch_unknown" and error["job_id"] == job
+    assert "may still start" in error["message"]
+    for flag in ("--job-status", "--attach", "--cancel"):
+        assert f"{flag} {job}" in error["message"]
+    assert (
+        len(runner.argvs_matching("status.json"))
+        == len(runner.argvs_matching("status --json"))
+        == 1
+    )
+
+
+def test_batch_set_exposes_unknown_job_without_spending_a_retry(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.queue("--apply", timed_out())
+    path = _write_request(tmp_path, _request(tmp_path, count=1))
+    assert (
+        main(
+            [
+                "sim",
+                "--batch-set",
+                str(path),
+                "--capacity-retries",
+                "2",
+                "--format",
+                "json",
+            ]
+        )
+        == 1
+    )
+    (member,) = json.loads(capsys.readouterr().out)["requests"]
+    (apply,) = runner.argvs_matching("--apply")
+    assert member["error"]["code"] == "batch_launch_unknown"
+    assert member["error"]["job_id"] == apply[3]
+    assert f"--attach {apply[3]}" in member["error"]["message"]
+
+
+def test_shared_launch_error_has_no_sim_attach_advice(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("--apply", timed_out())
+    with pytest.raises(sb.BatchError) as raised:
+        sb.launch_job(_config(tmp_path), "drc-job", runner=runner)
+    assert raised.value.code == "batch_launch_unknown"
+    assert "drc-job may still start" in str(raised.value)
+    assert "--attach" not in str(raised.value)
+
+
+def test_split_submit_retains_unknown_jobs_on_next_invocation(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    path = _write_request(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
+    outdir = tmp_path / "out"
+    args = ["sim", str(path), "-o", str(outdir), "--submit-only", "--format", "json"]
+    for _ in range(2):
+        runner.queue("--apply", timed_out())
+    for _ in range(2):
+        assert main(args) == 1
+        error = _stderr_json(capsys)["error"]
+        shards = json.loads((outdir / "batch-shards.json").read_text())["shards"]
+        assert (
+            error["code"] == "batch_launch_unknown"
+            and error["job_id"] == shards[0]["job_id"]
+        )
+        assert all(
+            s["state"] == "launching" and s["job_id"] in error["message"]
+            for s in shards
+        )
+        assert "may still start" in error["message"]
+        assert f"--attach {outdir}/batch-shards.json" in error["message"]
+    assert len(runner.argvs_matching("--apply")) == 2
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_applied_launch_timeout_reconciles_the_shard(
+    tmp_path, monkeypatch, capsys, confirmed
+):
+    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
+    jobs = iter(["klt-sim-first", "klt-sim-second"])
+    monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
+    runner.queue("launch --job klt-sim-second --apply", timed_out())
+    if not confirmed:
+        runner.queue("klt-sim-second/status.json", fake_completed(returncode=1))
+    corners, _, _ = fleet()
+    states = sorted(e["state"] for e in json.loads(manifest_path.read_text())["shards"])
+    assert states == ["collected", "collected" if confirmed else "launching"]
+    if confirmed:
+        assert all(corner["status"] == "pass" for corner in corners)
+    assert len(runner.argvs_matching("--apply")) == 2
+    assert len(runner.argvs_matching("status --json")) == 1
+    # "launching" (outcome unknown) is not counted as never-launched.
+    assert "never launched" not in capsys.readouterr().err
