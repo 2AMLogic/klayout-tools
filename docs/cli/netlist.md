@@ -255,6 +255,97 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 `error.code: "erc_findings"` and `error.findings: ["Error: Net shorted: A - B"]`
 (fixture `tests/data/netlist/shorted_pins.sch`, #4962).
 
+## A drawing or text record short of its numbers takes the next line with it
+
+A line, box, arc, polygon or text record carries a fixed number of numbers
+after its tag: a line is `L layer x1 y1 x2 y2 {attributes}`. xschem skips
+white space to find each one, line breaks included, so a record with fewer
+numbers makes it read on into the following lines. It stops at the first
+character that is not a number, prints
+`WARNING:  missing fields for LINE object, ignoring` and discards the rest of
+the line it stopped on. With
+
+```
+L 4 0 0 10
+C {devices/res.sym} 0 0 0 0 {name=R1 value=1k m=1}
+C {devices/res.sym} 100 0 0 0 {name=R2 value=2k m=1}
+```
+
+the line has three of its four coordinates, xschem looks for the fourth on the
+next line, and `R1` is discarded with it. The run used to report
+`status: "generated"` with a deck that has `R2` only, and `--check` then
+reported `match` against that deck (#10586).
+
+That is now an error (exit `1`) with `error.code: "short_drawing_record"`,
+and nothing is written. It applies to `--check` too, which fails with this
+cause and leaves the committed netlist as it was, and to `--output-dir`,
+which publishes no file. It is on by default; there is no flag.
+`error.short_drawing_records` lists the first 20 records, and
+`error.short_drawing_record_count` is how many were found:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `line` | integer | The line the record starts on. |
+| `record` | string | The record up to its last number, with each run of white space as one space, cut to 200 characters. |
+| `discarded_line` | integer | The line xschem stopped on. |
+| `discarded` | string | What it discarded there, in the same form. |
+
+The warning decides whether a record was dropped, and it cannot say which
+record, nor whether a line went with it: `T {note} 0 0 0 0 0.4 {}` prints the
+same warning, but xschem stops on the record's own line and the instance
+after it is netlisted. So klt names a record only when xschem printed the
+warning **and** klt's own reading of the schematic, following xschem's reader,
+finds that record's numbers running out past a line break. The run passes
+when xschem printed no such warning, whatever klt's reading finds. A record
+is named through the warning its own failure prints: a layer number xschem
+rejects prints a layer warning and stops xschem at the layer, so the numbers
+klt reads past it are not reported.
+
+The top schematic is read, and so is each subcircuit schematic the export
+names in a `** sch_path:` comment. These are not read:
+
+- A file that cannot be read on this host.
+- A generator program, which is what that comment names for a generated
+  subcircuit. klt skips a file that starts with `#!`, and an executable file
+  that does not start with a `v {...}` record. A record in a generator's
+  output is therefore not detected.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- `L 4 0 0 10`, `B 5 0 0 10`, `A 4 0 0 5 0`, `P 4 2 0 0 10` and
+  `T {note} 0 0 0 0 0.4`, each on the line before an instance, discard that
+  instance. The error names the record and the discarded line. So does a
+  bare `L`, `B` or `A`, or a `P` without its point count: those report the
+  missing layer or count instead, and are named the same way.
+- `T {note} 0 0 0 0 0.4 {}` before an instance still generates both
+  resistors. The run passes with the same warning on stderr.
+- A number may continue on the next line: `L 4 0` then `0 10 20 {}` is a
+  complete record, and so is `T {note} 0 0 0 0` then `0.4 0.4 {}`.
+- A record that runs out at the end of the file, or whose next line is a
+  comment, discards nothing xschem would have kept, and passes.
+- glibc keeps the characters it read while looking for the missing number
+  and puts back only the last: a sign or a dot, and the start of `inf` or
+  `nan` with the first character that does not continue the word. So
+  `L 4 0 0 10 N` on its line, then an instance on the next, loses that
+  instance as well, and the error names the instance's line as discarded.
+  A line that is only `-`, `.`, `inx` or `NN` has nothing left to discard,
+  and passes.
+- Two short records in a row: the first discards the second. One record is
+  reported, and `discarded` is the second.
+- `L 9999 0 0`, whose layer xschem rejects: xschem stops at the layer and
+  the instance after it is netlisted. The run passes.
+- Two malformed line records in a row, the first with a layer xschem
+  rejects and the second short on its own line, such as `L 9999 0 0` then
+  `L 4 0 0 10 {}`: the first is named through the second's warning, with a
+  `discarded` line xschem kept. klt cannot know the layer count xschem's
+  configuration sets. Both records are malformed all the same.
+- A wire or an instance with missing fields is read only so that klt stays
+  where xschem is; it is not reported here.
+
+`--backend batch` runs `klt netlist` on the runner, so it returns this code
+when the runner's `klt` has this check. That was not measured.
+
 ## Success is the output file, not the exit status
 
 `xschem -n -s -q -x` can return a **non-zero** status after a successful batch
