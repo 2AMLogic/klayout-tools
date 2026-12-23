@@ -2711,7 +2711,9 @@ same directory keeps the earlier job's record. `klt` never removes the record of
 an unfinished submit; delete it once the job is accounted for.
 
 A deck list submitted without `-o` has no artifacts directory, so it writes
-neither a receipt nor a record. Blocking runs write no record. A sharded submit
+neither a receipt nor a record. Blocking runs write no record. Each leg of a
+`klt pex --submit-only` is submitted this way, so a single-job leg writes its
+record in that leg's own artifacts directory. A sharded submit
 does not need one, because `batch-shards.json` names every job before that job is
 uploaded.
 

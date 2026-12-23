@@ -7,6 +7,7 @@
   `batch_no_capacity`, keeps it. A record that cannot be written refuses the
   submit before any upload (`batch_submit_record_unwritable`); a directory that
   could not hold the receipt either used to be a warning after the launch.
+  The legs of `klt pex --submit-only` are submitted the same way.
   The new `--submit-token TOKEN` stores a name of the caller's choosing with the
   staged job, and `--job-status` returns it as `submit_token`, so the job can be
   tied to its submission when the submitting host is gone. `--job-status` makes
