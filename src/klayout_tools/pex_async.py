@@ -102,13 +102,23 @@ def _leg_names(legs: Iterable[tuple[str, str]]) -> str:
 
 
 def _unfinished(testbench: str, side: str, report: Mapping[str, Any]) -> bool:
-    """Whether an attach leg's report yields an ``unfinished[]`` entry (issue
-    #10804), by the rule the report itself is built with. ``pex_sim_evidence``
-    is imported lazily: it may import this module back (#10797), which a
-    module-level import here would turn into a cycle."""
+    """Whether an attach leg's report leaves work to collect (issue #10804): it
+    yields an ``unfinished[]`` entry, by the rule the report itself is built
+    with, or has a corner that never ran. The latter covers a poll timeout or a
+    Spot-interrupted job, which return such corners instead of raising and may
+    still be running. ``pex_sim_evidence`` is imported lazily: it may import
+    this module back (#10797), which a module-level import here would turn into
+    a cycle."""
     from . import pex_sim_evidence
+    from .sim_batch_resume import UNRUN_BATCH_CODES
 
-    return pex_sim_evidence.unfinished_leg(testbench, side, report) is not None
+    if pex_sim_evidence.unfinished_leg(testbench, side, report) is not None:
+        return True
+    return any(
+        diagnostic.get("code") in UNRUN_BATCH_CODES
+        for corner in report.get("corners") or []
+        for diagnostic in corner.get("diagnostics") or []
+    )
 
 
 def load_request(manifest_path: str) -> dict[str, Any]:
@@ -350,10 +360,10 @@ class AsyncLegs:
 
         All or nothing (issue #10804): unless every leg of the manifest was
         collected clean during this attach, every map is kept -- a leg that
-        raised, lost shards or was never attempted (a device-only leg behind
-        a failed extracted leg) leaves its shard jobs to be collected by a
-        repeated ``--attach``, which runs every leg again and refuses a map
-        it cannot read. A no-op outside attach."""
+        raised, lost shards, left corners unrun or was never attempted (a
+        device-only leg behind a failed extracted leg) leaves its shard jobs
+        to be collected by a repeated ``--attach``, which runs every leg again
+        and refuses a map it cannot read. A no-op outside attach."""
         if self.mode != "attach" or not self._every_leg_collected():
             return
         for leg in self._legs_to_clean():
@@ -364,9 +374,9 @@ class AsyncLegs:
 
     def _every_leg_collected(self) -> bool:
         """Issue #10804: whether every leg the manifest records returned a
-        report with no unfinished shards during this attach. A leg whose
-        ``run_sim`` call raised, or that was never attempted, is not among
-        ``_collected``."""
+        report with no unfinished shards or unrun corners during this attach.
+        A leg whose ``run_sim`` call raised, or that was never attempted, is
+        not among ``_collected``."""
         return set(self._recorded) <= self._collected
 
     def _legs_to_clean(self) -> list[str]:
