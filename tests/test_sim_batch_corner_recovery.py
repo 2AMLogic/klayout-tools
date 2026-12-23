@@ -11,6 +11,7 @@ from helpers.subprocess_fakes import fake_completed, inputs_upload_of, job_id_of
 from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import sim
 from klayout_tools import sim_batch_corner_recovery as recovery
+from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -38,6 +39,7 @@ class WorkerFleet(_FakeRunner):
         self.grades = {}
         self.interrupt_at = None
         self.real_engine = False
+        self.keep_report = False
         self.default = fake_completed(
             _status("timeout", exit_code="124", concurrency="1")
         )
@@ -60,6 +62,7 @@ class WorkerFleet(_FakeRunner):
     def run_worker(self, job_id, spec):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
+        report = None
         with self.monkeypatch.context() as worker:
             identity = next(
                 (
@@ -74,13 +77,15 @@ class WorkerFleet(_FakeRunner):
             if not self.real_engine:
                 worker.setattr(sim, "_run_corner_with_retry", self.grade)
             with contextlib.suppress(WorkerKilled):
-                sim.run_sim(
+                report = sim.run_sim(
                     str(inputs / "request.json"),
                     backend=self.backend,
                     artifacts_dir=str(outputs / "artifacts"),
                 )
         outputs.mkdir(exist_ok=True, parents=True)
-        (outputs / "report.json").write_text("")
+        (outputs / "report.json").write_text(
+            json.dumps(report) if self.keep_report else ""
+        )
 
     def grade(self, *, point, artifacts_dir, keep_artifacts, netlist_path, **kwargs):
         temp = point.temperature_c
@@ -325,3 +330,46 @@ def test_aggregate_reports_observed_width(tmp_path, monkeypatch, width):
     assert remote["requested_max_workers"] == 4
     assert remote["concurrency"] == "1"
     assert report["corners"][0]["status"] == "pass"
+
+
+@pytest.mark.parametrize("hosts", [1, 2], ids=["unsharded", "sharded"])
+@pytest.mark.parametrize("code", ["budget_exceeded", "orphaned"])
+def test_resume_retries_only_the_skipped_corner(tmp_path, monkeypatch, hosts, code):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    fleet.keep_report = True
+    # The simulated workers share one process and patch its engine runner.
+    spec = json.loads(request.read_bytes())
+    spec["batch"]["max_concurrent_jobs"] = 1
+    spec["options"]["wall_clock_budget_s"] = 60
+    request.write_text(json.dumps(spec))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "--resume", "--hosts", str(hosts), "-o", str(local)]
+    grade = fleet.grade
+
+    def skip_last_corner(*, point, measurements_spec, **kwargs):
+        if point.temperature_c == 27:
+            return sim._unrun_corner_report(point, measurements_spec, code), None
+        return grade(point=point, measurements_spec=measurements_spec, **kwargs)
+
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+    with monkeypatch.context() as first_run:
+        first_run.setattr(fleet, "grade", skip_last_corner)
+        assert main(argv) == 4
+    first = json.loads((local / "report.json").read_bytes())["corners"]
+    assert first[-1]["diagnostics"][0]["code"] == code
+    assert len(fleet.argvs_matching("launch", "--apply")) == hosts
+    checkpoint = json.loads((local / "checkpoint.json").read_bytes())
+    assert set(checkpoint["completed"]) == {c["corner_id"] for c in first[:-1]}
+
+    spec["options"]["wall_clock_budget_s"] = 6000
+    request.write_text(json.dumps(spec))
+    fleet.default = fake_completed(_status("done"))
+    fleet.grades.clear()
+    assert main(argv) == 0
+    resumed = json.loads((local / "report.json").read_bytes())
+    assert len(fleet.argvs_matching("launch", "--apply")) == hosts + 1
+    assert list(fleet.grades) == [first[-1]["corner_id"]]
+    assert resumed["corners"][:-1] == first[:-1]
+    assert resumed["passed"] == 4

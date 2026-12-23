@@ -3524,15 +3524,17 @@ is added when `options.keep_artifacts` is set so per-corner logs/rawfiles
 land inside the one tree the harness collects. The generated document's
 schema is [`docs/schemas/batch-job-spec.schema.json`](../schemas/batch-job-spec.schema.json).
 
-**`options.resume` is supported for `batch`** (unlike `remote`). The job's
-reports are recorded into the checkpoint after the job returns, keyed by
-`corner_id`, except corners that never ran: those carrying a `lost_shard`
-(Spot capacity lost), `batch_job_failed`, `batch_job_timeout` or
-`batch_poll_timeout` diagnostic. A re-run with `--resume` submits only those
-corners and merges them with the checkpointed reports in the request's
-corner order; the checkpoint is retained while any of them remains. Corners
-that ran and errored are checkpointed like on `local`.
-Works for `hosts == 1` and `hosts > 1`.
+**`options.resume` is supported for `batch`** (unlike `remote`). After a job
+returns, the checkpoint records each corner that ran, keyed by `corner_id`,
+including corners that ran and errored. It omits corners the worker skipped
+(`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`) and those the
+batch backend reported as unrun (`lost_shard`, `batch_launch_credentials`,
+`batch_job_failed`, `batch_job_timeout`, `batch_poll_timeout`,
+`batch_job_interrupted`). If a job finishes some corners before its
+wall-clock budget expires, the client keeps the partial checkpoint. Raise
+`options.wall_clock_budget_s` and rerun with `--resume` and the same output
+directory. For both single-job and sharded runs, the client submits only the
+outstanding corners and reports all results in request order.
 
 **Sharded resume re-attaches to jobs that already ran** (`hosts > 1`, or a
 `max_units_per_job` / `job_ceiling_check: "split"` split). Every sharded run
@@ -6281,9 +6283,11 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   decks without includes. The checkpoint
   file is removed once a sweep finishes with nothing skipped. Implemented for
   `local`/`local-parallel` (including any `hosts > 1` shard on them) and
-  `batch` (recorded after the job returns; corners that never ran --
-  `lost_shard`, `batch_job_failed`, `batch_job_timeout`, `batch_poll_timeout` --
-  are not checkpointed, so only they are re-submitted) — pairing `options.resume` with `backend: "remote"` is a
+  `batch`. A batch checkpoint omits worker skips (`budget_exceeded`,
+  `orphaned`, `timeout_budget_unreachable`) and unrun batch corners
+  (`lost_shard`, `batch_launch_credentials`, `batch_job_failed`,
+  `batch_job_timeout`, `batch_poll_timeout`, `batch_job_interrupted`).
+  Pairing `options.resume` with `backend: "remote"` is a
   clear application error today (exit 1): a `remote` shard's dispatch loop
   runs on the provisioned box(es), outside this process, so there is no
   local checkpoint to write against.
