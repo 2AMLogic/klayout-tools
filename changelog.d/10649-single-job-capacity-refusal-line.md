@@ -9,6 +9,9 @@
   its backoff, `klt sim: waiting for capacity: job <job id>: launch refused
   [<code>] -- <the provisioner's reason>; attempt <n>, <left>s of <budget>s
   capacity wait left`: on the first refusal, again when the reason changes,
-  and otherwise at the sharded heartbeat's interval. Stdout and the JSON
-  contract are unchanged. See `docs/cli/sim.md`, "Capacity refusal and
+  and otherwise at the sharded heartbeat's interval. Unprintable characters
+  in the reason become spaces, a reason over 2000 characters loses its
+  middle, and a line that cannot be written (stderr's reader has gone) is
+  dropped without ending the wait. Stdout and the JSON contract are
+  unchanged. See `docs/cli/sim.md`, "Capacity refusal and
   `batch_no_capacity`".

@@ -21,7 +21,11 @@ inside the sleep hook: the line precedes the backoff it announces.
 
 from __future__ import annotations
 
+import errno
+import io
 import json
+import os
+import sys
 
 import pytest
 
@@ -30,7 +34,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim import run_sim
-from klayout_tools.sim_batch_capacity_watch import _SingleJobRefusal
+from klayout_tools.sim_batch_capacity_watch import _REASON_LIMIT, _SingleJobRefusal
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
@@ -124,8 +128,13 @@ def test_a_refusal_prints_at_once_and_repeats_only_on_change_or_after_the_heartb
 
 
 def test_a_multiline_provisioner_message_is_one_stderr_line(capsys):
+    """The recovery hint, advice for an error that ended the run, stays out."""
     _SingleJobRefusal("klt-sim-2", 600.0)(
-        sb.BatchError("error: first line\n   second  line\n", code="batch_no_capacity"),
+        sb.BatchError(
+            "error: first line\n   second  line\n",
+            code="batch_no_capacity",
+            recovery_hint="Resubmit by hand.",
+        ),
         1,
     )
 
@@ -134,6 +143,34 @@ def test_a_multiline_provisioner_message_is_one_stderr_line(capsys):
     assert (
         captured.err
         == _wait_line("error: first line second line", 1, 600, job="klt-sim-2") + "\n"
+    )
+
+
+def _reported_reason(detail: str) -> str:
+    """``detail`` as the first refusal's line gives it."""
+    lines: list[str] = []
+    _SingleJobRefusal("job-1", 600.0, monotonic=lambda: 0.0, emit=lines.append)(
+        sb.BatchError(detail, code="batch_no_capacity"), 1
+    )
+    [line] = lines
+    before, after = _wait_line("@", 1, 600).split("@")
+    assert line.startswith(before) and line.endswith(after)
+    return line[len(before) : -len(after)]
+
+
+def test_a_provisioner_message_cannot_drive_the_terminal():
+    detail = "error:\x1b[2J no\x08\x07 capacity\x9b31m \u2014 caf\u00e9\x00"
+
+    assert _reported_reason(detail) == "error: [2J no capacity 31m \u2014 caf\u00e9"
+
+
+def test_a_long_provisioner_message_keeps_its_ends_and_counts_what_it_drops():
+    half = _REASON_LIMIT // 2
+    at_limit = "a" * half + "z" * half
+
+    assert _reported_reason(at_limit) == at_limit
+    assert _reported_reason("a" * half + "m" * 7 + "z" * half) == (
+        "a" * half + " ... [7 characters omitted] ... " + "z" * half
     )
 
 
@@ -240,6 +277,70 @@ def test_a_refusal_that_ends_the_launch_is_not_announced_as_waited_out(
     ]
 
 
+class _UnwritableForTheWait(io.StringIO):
+    """A stderr on which every capacity line fails with ``error``. Like a
+    capture it has no descriptor, so nothing real is pointed elsewhere."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self.error = error
+        self.refused = 0
+
+    def write(self, text: str) -> int:
+        if "waiting for capacity" in text:
+            self.refused += 1
+            raise self.error
+        return super().write(text)
+
+
+def _launch_through_refusals(tmp_path) -> int:
+    """Three refusals, each with a new reason so each is reported, then a
+    launch: the number of launch attempts made."""
+    runner = _FakeRunner()
+    clock = _FakeClock()
+    for stderr in (_CAPACITY_REFUSAL, _VCPU_REFUSAL, _CAPACITY_REFUSAL):
+        runner.queue("launch", fake_completed(returncode=1, stderr=stderr))
+    sb.launch_single_job(
+        _config(tmp_path, capacity_wait_s=600.0),
+        "job-1",
+        runner=runner,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        jitter=lambda: 0.0,
+    )
+    return len(runner.argvs_matching("launch"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BrokenPipeError(errno.EPIPE, "gone"), OSError(errno.ENOSPC, "full")],
+    ids=["reader-gone", "disk-full"],
+)
+def test_a_line_that_cannot_be_written_does_not_stop_the_launch(
+    tmp_path, monkeypatch, error
+):
+    stderr = _UnwritableForTheWait(error)
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    assert _launch_through_refusals(tmp_path) == 4
+    assert stderr.refused == 3
+
+
+def test_a_stderr_pipe_whose_reader_left_is_silenced_for_the_exit_flush(
+    tmp_path, monkeypatch
+):
+    """The undelivered line stays buffered, and the interpreter's flush at
+    exit would fail on it (exit 120): closing the stream flushes the same way."""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with (
+        open(write_end, "w", buffering=1, encoding="utf-8") as stderr,
+        monkeypatch.context() as patched,
+    ):
+        patched.setattr(sys, "stderr", stderr)
+        assert _launch_through_refusals(tmp_path) == 4
+
+
 # --------------------------------------------------------------------------- #
 # Every klt sim path that launches one job
 # --------------------------------------------------------------------------- #
@@ -294,6 +395,21 @@ def test_submit_only_keeps_its_json_stdout_and_names_the_wait_on_stderr(
     assert _wait_lines(quiet) == []
     # The second refusal repeated the first inside the heartbeat interval.
     assert _wait_lines(err) == [_wait_line(_SPOT_REASON, 1, 600, job=waited["job_id"])]
+
+
+def test_submit_only_still_submits_when_stderrs_reader_leaves_during_the_wait(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _FakeRunner()
+    _queue_refusals(runner, 2)
+    stderr = _UnwritableForTheWait(BrokenPipeError(errno.EPIPE, "gone"))
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    receipt, _ = _submit_only(tmp_path, monkeypatch, capsys, runner, "out")
+
+    assert receipt["status"] == "submitted"
+    assert len(runner.argvs_matching("launch")) == 3
+    assert stderr.refused == 1  # the repeat stayed inside the heartbeat interval
 
 
 def test_a_blocking_single_job_run_names_its_wait(tmp_path, monkeypatch, capsys):

@@ -2583,8 +2583,12 @@ made. Things worth knowing:
   reason is the refusal text the error envelope's `message` carries, so a
   wait that cannot succeed (a shared budget already past its limit) is
   visible from the first attempt rather than only once the budget is spent.
-  Stdout is unchanged; a refusal that ends the launch, once the budget is
-  spent, is reported by the run's own error as before.
+  It is fitted to one line: unprintable characters become spaces, and a
+  reason longer than 2000 characters loses its middle (`... [<n> characters
+  omitted] ...`). A line that cannot be written, because whatever read stderr
+  has gone, is dropped and the wait goes on. Stdout is unchanged; a refusal
+  that ends the launch, once the budget is spent, is reported by the run's
+  own error as before.
 - **Interrupting a sharded run still reports.** SIGINT/SIGTERM while shards
   run (or wait) writes the report for the shards that finished; every other
   shard is a `lost_shard` ("interrupted by client"), `environment.remote.interrupted`

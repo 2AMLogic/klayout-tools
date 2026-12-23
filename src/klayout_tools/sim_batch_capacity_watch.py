@@ -7,11 +7,13 @@ Split from :mod:`klayout_tools.sim_batch` (file-size ratchet, issue #5567);
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from ._broken_pipe import ignore_closed_stderr
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
 from .sim_batch_transport import _RETRYABLE_LAUNCH_CODES
@@ -348,6 +350,27 @@ class _CapacityWatch:
                 self._progress_locked()
 
 
+#: Longest provisioner reason one refusal line carries, in characters: room for
+#: a message naming every pool, without letting one line fill a stderr pipe.
+_REASON_LIMIT = 2000
+
+
+def _one_line_reason(detail: str) -> str:
+    """``detail`` as one bounded line a terminal can be given (issue #10649).
+
+    The text is the provisioner's own, so each unprintable character (ESC,
+    backspace, BEL) becomes a space and each run of whitespace one space. Past
+    :data:`_REASON_LIMIT` the middle is dropped and counted: the message opens
+    with what failed and ends with the limit klt read it as."""
+    text = "".join(char if char.isprintable() else " " for char in detail)
+    reason = " ".join(text.split())
+    omitted = len(reason) - _REASON_LIMIT
+    if omitted <= 0:
+        return reason
+    half = _REASON_LIMIT // 2
+    return f"{reason[:half]} ... [{omitted} characters omitted] ... {reason[-half:]}"
+
+
 class _SingleJobRefusal:
     """The stderr line for a capacity refusal a lone job's launch is about to
     wait out (issue #10649): what :class:`_CapacityWatch` prints for a run of
@@ -362,6 +385,10 @@ class _SingleJobRefusal:
     :data:`sim_batch.BATCH_HEARTBEAT_INTERVAL_S` -- the sharded heartbeat's
     cadence. A refusal that ends the launch is not reported here: nothing is
     waited out, and the caller's error carries it.
+
+    :func:`sim_batch.launch_job` calls this inside its retry loop, so a line
+    that cannot be written (stderr's reader has gone) is dropped: a progress
+    line never decides whether the job launches.
     """
 
     def __init__(
@@ -382,7 +409,7 @@ class _SingleJobRefusal:
 
     def __call__(self, exc: BatchError, attempts: int) -> None:
         """Report ``exc``, the refusal of launch attempt ``attempts`` (1-based)."""
-        reason = " ".join(exc.detail.split())
+        reason = _one_line_reason(exc.detail)
         now = self._monotonic()
         if (
             reason == self._last_reason
@@ -392,13 +419,14 @@ class _SingleJobRefusal:
             return
         self._last_reason = reason
         self._last_emit = now
-        self._emit(
-            "klt sim: waiting for capacity: "
-            f"job {self._job_id}: launch refused [{exc.code}] -- {reason}; "
-            f"attempt {attempts}, "
-            f"{max(0.0, self._capacity_wait_s - (now - self._started)):.0f}s of "
-            f"{self._capacity_wait_s:g}s capacity wait left"
-        )
+        with contextlib.suppress(OSError), ignore_closed_stderr():
+            self._emit(
+                "klt sim: waiting for capacity: "
+                f"job {self._job_id}: launch refused [{exc.code}] -- {reason}; "
+                f"attempt {attempts}, "
+                f"{max(0.0, self._capacity_wait_s - (now - self._started)):.0f}s of "
+                f"{self._capacity_wait_s:g}s capacity wait left"
+            )
 
 
 def launch_single_job(
