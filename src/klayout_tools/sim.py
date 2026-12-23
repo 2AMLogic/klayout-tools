@@ -2841,6 +2841,7 @@ def _run_sim_corners(
         fingerprint_inputs,
         local=backend not in OFFHOST_BACKENDS,
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
+        pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
@@ -2898,7 +2899,6 @@ def _run_sim_corners(
     model_digests = sim_env_report.ModelInputDigests.capture(
         models_lib, osdi_preload, corner_section_libs
     )
-    pdk_pin = provenance_pdk["root"] if provenance_pdk and engine == "ngspice" else None
     report_netlist_digests.settle_runner_sha256(request, netlist_path, backend, pdk_pin)
     # Issue #5500: this is the *last* yield, so `backend` is final here. Both
     # version pins are settled against it when the yield just moved the run

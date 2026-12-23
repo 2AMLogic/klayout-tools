@@ -6242,7 +6242,16 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
 
   When the deck uses `.include`, the fingerprint covers the bytes of its
   included files recursively (#8395). Local runs resolve targets under
-  `models.pdk_root` or `$PDK_ROOT` the same way as the deck writer. An edit
+  `models.pdk_root` or `$PDK_ROOT` the same way as the deck writer: for
+  `ngspice`, `$PDK_ROOT` is the install the run resolved for `models.pdk` /
+  `models.pdk_root` when there is one, else the environment's value; an
+  `xyce` run always reads the environment (#10556). Before #10556 the key
+  always read the environment, so with `$PDK_ROOT` naming another tree an
+  edit to the pinned install's file was not seen and its corners were
+  reused. The key holds content digests, not paths: a checkpoint written
+  before #10556 still resumes where both roots held the same bytes, and is
+  rerun where they differed. With a pinned install and `$PDK_ROOT` unset,
+  the key now resolves, so such a run can resume. An edit
   or deletion invalidates the key. A missing include, or a host-resolved
   target whose bytes cannot be verified off-host, prevents reuse:
   `--resume` recomputes and a retained shard map is refused with
@@ -15316,7 +15325,10 @@ hashed nothing. Which host computes `runner_sha256` depends on the backend:
   digest only when every job reported the same one for that `target`
   string: a single job answers for itself, and shards that disagree, a lost
   shard or a shard without the key leave it `null`. Entries are decided one
-  by one, so a disagreement over one include does not blank the others.
+  by one, so a disagreement over one include does not blank the others. The
+  top-level `null` does not say which of those happened: read each job's own
+  value on `fleet[]` to tell shards that disagree from shards that reported
+  nothing.
 - `remote` (SSH): always `null`. That backend lifts no runner closure.
 
 `null` means "unknown", never "nothing was read": a runner whose `klt`
@@ -15335,7 +15347,13 @@ so it cannot say which file that card named. A target that both an
 its directive. The digest says which file the target expanded to, not that
 the engine loaded it; a failed load is the corner's `missing_include`
 diagnostic. It is computed once, before any corner runs, like the other input
-digests. `klt sim --check` does not compare it (see `--check` above).
+digests. So a file replaced after that point is not noticed: corners that
+start later read the new bytes while the report still gives the digest of the
+old ones. Keep the tree still for the length of a run. A `local` `--resume`
+run reuses a stored corner only when the resume key matches, and that key
+covers this same file by the same expansion (#10556), so a reused corner was
+simulated from the bytes the digest names. `klt sim --check` does not compare
+it (see `--check` above).
 
 A `scope: "repo"` path is relative to the checkout containing the request
 file -- the nearest `.git` ancestor of the request -- and each entry is

@@ -262,6 +262,7 @@ def netlist_closure_key(
     netlist_path: str,
     *,
     local: bool = False,
+    pdk_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """The resume identity of ``netlist_path``'s include closure (issue #8395),
     empty when the deck includes nothing (its fingerprint stays the
@@ -276,8 +277,9 @@ def netlist_closure_key(
     of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is read on *this* host when
-    ``local``: expanded as the deck writer does (the local runner gets no
-    pin, so ``$PDK_ROOT`` is this host's environment) and keyed
+    ``local``: expanded as the deck writer does (``pdk_root`` is the run's
+    PDK-root pin, which the deck writer puts in place of ``$PDK_ROOT``;
+    ``None`` reads this host's environment, issue #10556) and keyed
     ``{"sha256"}`` for the file and its transitive closure, so editing or
     deleting it changes the key. Off-host its bytes cannot be
     verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
@@ -304,6 +306,7 @@ def netlist_closure_key(
         ] + sim_local_closure.host_resolved_key(
             [target for target, _ in staged.host_resolved_detail],
             roots=sim_staging.host_resolved_roots(request),
+            pdk_root=pdk_root,
         )
     except (sim_staging.IncludeStagingError, OSError) as exc:
         return unresolved_closure_key(str(exc))
@@ -328,17 +331,22 @@ def resume_fingerprint(
     *,
     local: bool = False,
     snapshot: BatchNetlist | None = None,
+    pdk_root: str | None = None,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
     over ``inputs`` plus the netlist's include closure. Batch jobs and their
-    shard map share the same captured source bytes."""
+    shard map share the same captured source bytes. ``pdk_root`` is the
+    local runner's PDK-root pin, which a ``local`` closure key expands
+    ``$PDK_ROOT`` with (:func:`netlist_closure_key`)."""
 
     @functools.cache
     def fingerprint() -> str:
         if snapshot is not None:
             return _checkpoint_fingerprint(**inputs, snapshot=snapshot)
-        closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
+        closure = netlist_closure_key(
+            request, inputs["netlist_path"], local=local, pdk_root=pdk_root
+        )
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
     if snapshot is not None:

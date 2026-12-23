@@ -63,8 +63,9 @@ def _expand_host_target(target: str, pdk_root: str | None = None) -> str:
     """Absolute path the local runner reads for a host-resolved ``target``:
     the deck writer's own expansion
     (:func:`sim_netlist_includes._expand_include_line`), with ``pdk_root`` as
-    its pinned PDK root (``None``, the resume key's call, reads
-    ``$PDK_ROOT`` from the environment). Raises
+    its pinned PDK root (``None`` reads ``$PDK_ROOT`` from the environment).
+    The resume key and the report's ``runner_sha256`` both pass the run's
+    pin, so each names the file the engine is handed. Raises
     :class:`~klayout_tools.sim_staging.IncludeStagingError` when a variable is
     unset or the result is not an absolute path."""
     rewritten, diagnostic = _ni._expand_include_line(
@@ -94,18 +95,22 @@ def _digest(path: str) -> str:
 
 
 def host_resolved_key(
-    targets: Sequence[str], *, roots: Sequence[str] = ()
+    targets: Sequence[str], *, roots: Sequence[str] = (), pdk_root: str | None = None
 ) -> list[dict[str, str]]:
     """``{"sha256"}`` for every file a *local* run reads through the
     host-resolved ``targets`` (expanded as the deck writer does), each file's
     own include closure and any host-resolved targets that closure names,
-    transitively. A target that is missing, unreadable or does not expand
-    raises :class:`~klayout_tools.sim_staging.IncludeStagingError`."""
+    transitively. ``pdk_root`` is the run's PDK-root pin: the deck writer
+    expands ``$PDK_ROOT`` with it and the engine inherits it as
+    ``$PDK_ROOT``, so the key must read the same tree and not whichever one
+    the environment names (issue #10556). A target that is missing,
+    unreadable or does not expand raises
+    :class:`~klayout_tools.sim_staging.IncludeStagingError`."""
     key: list[dict[str, str]] = []
     seen: set[str] = set()
     pending = list(targets)
     while pending:
-        path = _expand_host_target(pending.pop(0))
+        path = _expand_host_target(pending.pop(0), pdk_root)
         real = os.path.realpath(path)
         if real in seen:
             continue
