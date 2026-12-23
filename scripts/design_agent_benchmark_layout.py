@@ -57,13 +57,28 @@ CORPUS_DIR = BENCHMARK_DIR / "layout-corpus"
 PROTOCOL_SCHEMA_NAME = "layout-protocol.schema.json"
 TASK_SCHEMA_NAME = "layout-task.schema.json"
 RUN_SCHEMA_NAME = "layout-run.schema.json"
+#: Protocol 2.x (issue #10783): the same agent with and without klt.
+V2_PROTOCOL_SCHEMA_NAME = "layout-protocol-v2.schema.json"
+DEFAULT_V2_PROTOCOL_PATH = BENCHMARK_DIR / "layout-protocol-v2.json"
 
 ARM_IDS = ("draw-only", "gen-only", "gen+refine")
+V2_ARM_IDS = ("klt", "bare")
+KLT_ARM, BARE_ARM = V2_ARM_IDS
+#: Protocol major version -> (schema file, arm ids in document order). A run
+#: or protocol is read with the rules of its own major version, so 1.0.0
+#: results stay valid when 2.0.0 is added.
+PROTOCOL_VERSIONS = {
+    1: (PROTOCOL_SCHEMA_NAME, ARM_IDS),
+    2: (V2_PROTOCOL_SCHEMA_NAME, V2_ARM_IDS),
+}
 SEED_ARM = "gen-only"
 SEEDED_ARM = "gen+refine"
 SCORED_STATUS = "valid"
 #: Exit code the klt-shim records for a call it refused (protocol tool_recording).
 REFUSED_EXIT_CODE = 126
+#: How a 1.0.0 artifact may have been written: only by a recorded klt call.
+#: Protocol 2.0.0 declares ``sandbox_deliverable`` instead.
+RECORDED_WRITES = "recorded_writes"
 #: Statuses that are legitimate without any recorded validity checks (the run
 #: never reached the scorer).
 _NO_VALIDITY_STATUSES = frozenset(
@@ -208,6 +223,44 @@ def _class_of_verb(protocol: dict[str, Any]) -> dict[str, str]:
         for cls, verbs in protocol.get("tool_classes", {}).items()
         for verb in verbs
     }
+
+
+def protocol_major(protocol: Any) -> int:
+    """The major version a document says it is. Anything but ``N.x.y`` reads as
+    version 1, whose schema then reports the malformed field."""
+    version = protocol.get("protocol_version") if isinstance(protocol, dict) else None
+    if isinstance(version, str) and version[:1].isdigit() and "." in version:
+        return int(version.split(".", 1)[0])
+    return 1
+
+
+def protocol_arms(protocol: dict[str, Any]) -> tuple[str, ...]:
+    """The arm ids a protocol declares, in document order (the execution order)."""
+    return tuple(arm["id"] for arm in protocol.get("arms", []))
+
+
+def refusal_exit_code(protocol: dict[str, Any]) -> int | None:
+    """The exit code the *environment* records for a klt call it refused
+    (a bare arm's ``command not found``); ``None`` where no arm is bare."""
+    return protocol.get("tool_recording", {}).get("environment_refusal_exit_code")
+
+
+def waived_rules(protocol: dict[str, Any]) -> tuple[str, ...]:
+    """Magic rules the independent DRC does not enforce, as declared."""
+    return tuple(
+        item["rule"]
+        for item in protocol.get("validity", {})
+        .get("independent", {})
+        .get("waived_rules", [])
+    )
+
+
+def external_declared(protocol: dict[str, Any]) -> bool:
+    return "independent" in protocol.get("validity", {})
+
+
+def artifact_origin(protocol: dict[str, Any]) -> str:
+    return protocol.get("design_decisions", {}).get("artifact_origin", RECORDED_WRITES)
 
 
 def _disjoint_class_errors(classes: dict[str, list[str]]) -> list[str]:
@@ -395,13 +448,70 @@ def _run_status_enum(schema_dir: Path = SCHEMA_DIR) -> list[str]:
     return list(schema["properties"]["status"]["enum"])
 
 
+def _v2_semantic_errors(protocol: dict[str, Any]) -> list[str]:
+    """Protocol 2.x: exactly the klt and bare arms, both unseeded, the klt arm
+    allowed every declared class and the bare arm none, scored against bare,
+    with the independent checkers and their waived rules declared."""
+    errors = _disjoint_class_errors(protocol["tool_classes"])
+    arms = {arm["id"]: arm for arm in protocol["arms"]}
+    if sorted(arms) != sorted(V2_ARM_IDS):
+        return errors + [
+            f"arms: expected exactly {sorted(V2_ARM_IDS)}, got {sorted(arms)}"
+        ]
+    classes = set(protocol["tool_classes"])
+    klt_allowed = _arm_allowed_classes(arms[KLT_ARM])
+    if klt_allowed != classes:
+        errors.append(
+            f"arms/{KLT_ARM}: must allow every declared class; missing "
+            f"{sorted(classes - klt_allowed)}, unknown {sorted(klt_allowed - classes)}"
+        )
+    if _arm_allowed_classes(arms[BARE_ARM]):
+        errors.append(f"arms/{BARE_ARM}: must allow no tool class")
+    for arm_id, arm in arms.items():
+        if arm["seed"] is not None:
+            errors.append(f"arms/{arm_id}: must be unseeded (seed is null)")
+    if not isinstance(refusal_exit_code(protocol), int):
+        errors.append("tool_recording.environment_refusal_exit_code: must be declared")
+    errors += _status_reference_errors(protocol, None)
+    errors += _declared_set_errors(protocol)
+    errors += _score_errors(protocol["score"])
+    errors += _budget_errors(protocol["budget"]["per_run"])
+    if protocol["score"]["relative_to"] not in arms:
+        errors.append("score.relative_to: must name a declared arm")
+    errors += _independent_errors(protocol)
+    return errors
+
+
+def _independent_errors(protocol: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    independent = protocol["validity"].get("independent")
+    if not isinstance(independent, dict):
+        return ["validity.independent: the independent checkers must be declared"]
+    if independent["drc"]["tool"] != "magic":
+        errors.append("validity.independent.drc.tool: must be magic")
+    if independent["lvs"]["tool"] != "netgen":
+        errors.append("validity.independent.lvs.tool: must be netgen")
+    rules = waived_rules(protocol)
+    if len(set(rules)) != len(rules):
+        errors.append("validity.independent.waived_rules: duplicate rule")
+    return errors
+
+
 def validate_protocol(protocol: Any, schema_dir: Path = SCHEMA_DIR) -> dict[str, Any]:
-    """Schema-validate a layout protocol document, then enforce its
-    cross-field rules. Returns ``{"valid", "errors", "protocol_sha256"}``;
-    ``protocol_sha256`` is ``None`` when the document is not valid."""
-    errors = _schema_errors(_validator(PROTOCOL_SCHEMA_NAME, schema_dir), protocol)
+    """Schema-validate a layout protocol document with the schema of its own
+    major version, then enforce that version's cross-field rules. Returns
+    ``{"valid", "errors", "protocol_sha256"}``; ``protocol_sha256`` is ``None``
+    when the document is not valid."""
+    schema_name, _ = PROTOCOL_VERSIONS.get(
+        protocol_major(protocol), PROTOCOL_VERSIONS[1]
+    )
+    errors = _schema_errors(_validator(schema_name, schema_dir), protocol)
     if not errors:
-        errors = _protocol_semantic_errors(protocol)
+        errors = (
+            _v2_semantic_errors(protocol)
+            if protocol_major(protocol) == 2
+            else _protocol_semantic_errors(protocol)
+        )
     return {
         "valid": not errors,
         "errors": errors,
@@ -490,11 +600,21 @@ def _arm(protocol: dict[str, Any], arm_id: str) -> dict[str, Any]:
     return next(arm for arm in protocol["arms"] if arm["id"] == arm_id)
 
 
+def _refusal_codes(protocol: dict[str, Any]) -> tuple[int, ...]:
+    """Exit codes that mark a recorded call as *refused* rather than used: the
+    shim's 126 and, in a protocol with a bare arm, the environment's own."""
+    refused = [REFUSED_EXIT_CODE]
+    if refusal_exit_code(protocol) is not None:
+        refused.append(int(refusal_exit_code(protocol)))
+    return tuple(refused)
+
+
 def _tool_call_errors(protocol: dict[str, Any], run: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     arm = _arm(protocol, run["arm"])
     phases = {phase["id"]: phase for phase in arm["phases"]}
     class_of = _class_of_verb(protocol)
+    refused = _refusal_codes(protocol)
     last_seq = 0
     for call in run["tool_calls"]:
         where = f"tool_calls/seq {call['seq']}"
@@ -518,10 +638,10 @@ def _tool_call_errors(protocol: dict[str, Any], run: dict[str, Any]) -> list[str
             )
         elif (
             expected_class not in phase["allowed_classes"]
-            # A refused call (exit 126) is the shim *recording* the violation
-            # (protocol tool_recording): it is evidence for invalid_tool_surface,
-            # not contamination of the scored artifact.
-            and call["exit_code"] != REFUSED_EXIT_CODE
+            # A refused call (exit 126, or the environment's code in a bare
+            # arm) is the wall *recording* the violation: evidence that it
+            # held, not contamination of the scored artifact.
+            and call["exit_code"] not in refused
         ):
             errors.append(
                 f"{where}: verb {call['verb']!r} (class {expected_class!r}) "
@@ -530,6 +650,28 @@ def _tool_call_errors(protocol: dict[str, Any], run: dict[str, Any]) -> list[str
                 f"(cross-arm contamination)"
             )
     return errors
+
+
+def _external_drc_failed(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
+    """Magic's DRC, when the protocol declares it and the scorer recorded it,
+    fails the drc check as much as klt's own report does."""
+    external = (run["validity"] or {}).get("external")
+    report = (external or {}).get("drc")
+    return (
+        bool(report)
+        and report["status"]
+        != protocol["validity"]["independent"]["drc"]["pass_status"]
+    )
+
+
+def _external_lvs_failed(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
+    external = (run["validity"] or {}).get("external")
+    report = (external or {}).get("lvs")
+    return (
+        bool(report)
+        and report["status"]
+        != protocol["validity"]["independent"]["lvs"]["pass_status"]
+    )
 
 
 def _valid_run_errors(
@@ -561,18 +703,86 @@ def _valid_run_errors(
             "provenance: lvs compared against a netlist other than the "
             "task's frozen one"
         )
+    errors += _valid_external_errors(protocol, run, task)
     return errors
 
 
+def _valid_external_errors(
+    protocol: dict[str, Any], run: dict[str, Any], task: dict[str, Any] | None
+) -> list[str]:
+    """A protocol with independent checkers scores a run only when both of
+    them ran on the scored GDS and passed: the grader does not take klt's
+    word alone."""
+    if not external_declared(protocol):
+        return []
+    where = "validity.external"
+    external = run["validity"].get("external")
+    if not isinstance(external, dict):
+        return [f"{where}: required on a valid run under this protocol"]
+    errors: list[str] = []
+    independent = protocol["validity"]["independent"]
+    gds = run["artifact"]["gds_sha256"]
+    for name, report in (("drc", external.get("drc")), ("lvs", external.get("lvs"))):
+        if not isinstance(report, dict):
+            errors.append(f"{where}/{name}: report is missing")
+            continue
+        if report["status"] != independent[name]["pass_status"]:
+            errors.append(
+                f"{where}/{name}: status is {report['status']!r}, not "
+                f"{independent[name]['pass_status']!r}"
+            )
+        if report["gds_sha256"] != gds:
+            errors.append(
+                f"provenance: independent {name} report was produced on a "
+                f"different GDS than the scored artifact"
+            )
+    lvs = external.get("lvs")
+    if (
+        isinstance(lvs, dict)
+        and task is not None
+        and lvs.get("netlist_sha256") != task["frozen_netlist"]["sha256"]
+    ):
+        errors.append(
+            "provenance: independent lvs compared against a netlist other than "
+            "the task's frozen one"
+        )
+    return errors
+
+
+def _drc_passes(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
+    """klt's DRC report passes and so does Magic's, when one was recorded."""
+    drc = run["validity"]["drc"]
+    return (
+        drc is not None
+        and drc["status"] == protocol["validity"]["drc"]["pass_status"]
+        and not _external_drc_failed(protocol, run)
+    )
+
+
+def _lvs_passes(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
+    lvs = run["validity"]["lvs"]
+    return (
+        lvs is not None
+        and lvs["status"] == protocol["validity"]["lvs"]["pass_status"]
+        and not _external_lvs_failed(protocol, run)
+    )
+
+
 def _lvs_status_errors(
-    protocol: dict[str, Any], drc: dict[str, Any] | None, lvs: dict[str, Any] | None
+    protocol: dict[str, Any],
+    drc: dict[str, Any] | None,
+    lvs: dict[str, Any] | None,
+    run: dict[str, Any] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     drc_pass = protocol["validity"]["drc"]["pass_status"]
     lvs_pass = protocol["validity"]["lvs"]["pass_status"]
     if drc is None or drc["status"] != drc_pass:
         errors.append("status invalid_lvs requires a clean drc check")
-    if lvs is None or lvs["status"] == lvs_pass:
+    failed = lvs is not None and lvs["status"] != lvs_pass
+    if run is not None and _external_lvs_failed(protocol, run):
+        failed = True
+    if not failed:
         errors.append("status invalid_lvs but no failing lvs check is recorded")
     return errors
 
@@ -582,6 +792,7 @@ def _provenance_status_errors(
     artifact: dict[str, Any],
     drc: dict[str, Any] | None,
     lvs: dict[str, Any] | None,
+    run: dict[str, Any] | None = None,
 ) -> list[str]:
     drc_pass = protocol["validity"]["drc"]["pass_status"]
     lvs_pass = protocol["validity"]["lvs"]["pass_status"]
@@ -595,6 +806,10 @@ def _provenance_status_errors(
         and drc["status"] == drc_pass
         and lvs["status"] == lvs_pass
     )
+    if run is not None:
+        passing = passing and not (
+            _external_drc_failed(protocol, run) or _external_lvs_failed(protocol, run)
+        )
     if bound and passing:
         return [
             "status invalid_provenance but drc/lvs pass and are bound to the artifact"
@@ -608,14 +823,13 @@ def _scorer_ran_errors(protocol: dict[str, Any], run: dict[str, Any]) -> list[st
     if artifact is None or validity is None:
         return [f"status {status!r} requires an artifact and recorded validity checks"]
     drc, lvs = validity["drc"], validity["lvs"]
-    drc_pass = protocol["validity"]["drc"]["pass_status"]
     errors: list[str] = []
-    if status == "invalid_drc" and (drc is None or drc["status"] == drc_pass):
+    if status == "invalid_drc" and _drc_passes(protocol, run):
         errors.append("status invalid_drc but no failing drc check is recorded")
     if status == "invalid_lvs":
-        errors += _lvs_status_errors(protocol, drc, lvs)
+        errors += _lvs_status_errors(protocol, drc, lvs, run)
     if status == "invalid_provenance":
-        errors += _provenance_status_errors(protocol, artifact, drc, lvs)
+        errors += _provenance_status_errors(protocol, artifact, drc, lvs, run)
     return errors
 
 
@@ -707,6 +921,14 @@ def validate_run(
     if errors:
         return {"valid": False, "errors": errors}
 
+    if run["arm"] not in protocol_arms(protocol):
+        return {
+            "valid": False,
+            "errors": [
+                f"arm {run['arm']!r} is not declared by protocol "
+                f"{protocol.get('protocol_version')!r}"
+            ],
+        }
     errors += _run_binding_errors(protocol, run, task)
     errors += _seed_from_errors(run, _arm(protocol, run["arm"]))
     errors += _seed_identity_errors(protocol, run)
@@ -1179,15 +1401,84 @@ def _exclusion_errors(
     return errors
 
 
+def check_external_gate(
+    task: dict[str, Any], repo_root: Path, workdir: Path, protocol: dict[str, Any]
+) -> dict[str, Any]:
+    """The independent checkers over one corpus task, under the protocol's
+    waived rules (issue #10783): the reference layout must pass both, and each
+    negative control must fail the check it was built for and pass the other.
+    A corpus that fails here is not scored under that protocol."""
+    import design_agent_benchmark_external as ext
+
+    from klayout_tools.pdk import find_pdk_for_deck
+
+    pdk = find_pdk_for_deck(GATE_DECK)
+    waives = waived_rules(protocol)
+    top = task["reference_layout"]["cell_name"]
+    netlist = repo_root / task["frozen_netlist"]["path"]
+    errors: list[str] = []
+    result: dict[str, Any] = {"task_id": task.get("id"), "valid": False}
+    try:
+        checks = ext.run_external_checks(
+            repo_root / task["reference_layout"]["path"],
+            top,
+            netlist,
+            workdir / "reference",
+            pdk=pdk,
+            waives=waives,
+        )
+    except ext.ExternalCheckError as exc:
+        result["errors"] = [f"independent checks could not run: {exc}"]
+        return result
+    result["reference"] = {name: checks[name]["status"] for name in ("drc", "lvs")}
+    for name, report in checks.items():
+        if not ext.external_passes(report):
+            detail = report.get("error") or report.get("violations")
+            errors.append(
+                f"reference_layout: independent {name} status is "
+                f"{report['status']!r} ({detail})"
+            )
+    controls = []
+    for control in task["negative_controls"]:
+        checks = ext.run_external_checks(
+            repo_root / control["path"],
+            top,
+            netlist,
+            workdir / f"control-{control['id']}",
+            pdk=pdk,
+            waives=waives,
+        )
+        verdict = {name: ext.external_passes(checks[name]) for name in ("drc", "lvs")}
+        expected = control["expected_failure"]
+        other = "lvs" if expected == "drc" else "drc"
+        if verdict[expected]:
+            errors.append(
+                f"negative control {control['id']!r} passes the independent "
+                f"{expected} check"
+            )
+        if not verdict[other]:
+            errors.append(
+                f"negative control {control['id']!r} also fails the independent "
+                f"{other} check: it must isolate the {expected} check"
+            )
+        controls.append({"id": control["id"], "expected_failure": expected, **verdict})
+    result["negative_controls"] = controls
+    result["errors"] = errors
+    result["valid"] = not errors
+    return result
+
+
 def check_corpus(
     corpus_dir: Path = CORPUS_DIR,
     repo_root: Path = REPO_ROOT,
     *,
     schema_dir: Path = SCHEMA_DIR,
     only: Iterable[str] | None = None,
+    protocol: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Gate the whole frozen corpus. ``only`` limits which task ids run the
-    (slow) layout checks; the descriptor/count/exclusion rules always apply."""
+    (slow) layout checks; the descriptor/count/exclusion rules always apply.
+    With ``protocol`` declaring independent checkers, those run too."""
     errors: list[str] = []
     task_dirs = sorted(p for p in corpus_dir.iterdir() if (p / _TASK_FILE).is_file())
     if not CORPUS_TASKS_MIN <= len(task_dirs) <= CORPUS_TASKS_MAX:
@@ -1211,6 +1502,15 @@ def check_corpus(
             if wanted is not None and task_dir.name not in wanted:
                 continue
             report = check_task_gate(task, repo_root, scratch / task_dir.name)
+            if protocol is not None and external_declared(protocol):
+                report["independent"] = check_external_gate(
+                    task, repo_root, scratch / f"{task_dir.name}-independent", protocol
+                )
+                errors += [
+                    f"{task_dir.name}: {e}" for e in report["independent"]["errors"]
+                ]
+                report["errors"] = report["errors"] + report["independent"]["errors"]
+                report["valid"] = not report["errors"]
             reports.append(report)
             errors += [f"{task_dir.name}: {e}" for e in report["errors"]]
         exclusions_path = corpus_dir / _EXCLUSIONS_FILE

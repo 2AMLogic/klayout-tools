@@ -3028,7 +3028,9 @@ def _cmd_validate_layout(args: argparse.Namespace) -> int:
         # Issue #3025: DRC/LVS/provenance gate over the frozen corpus.
         repo_root = Path(args.repo_root)
         corpus_result = layout.check_corpus(
-            repo_root / "benchmarks" / "design-agent" / "layout-corpus", repo_root
+            repo_root / "benchmarks" / "design-agent" / "layout-corpus",
+            repo_root,
+            protocol=protocol,
         )
         ok = ok and corpus_result["valid"]
 
