@@ -45,7 +45,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_observer, sim_batch_resume
+from . import sim_batch, sim_batch_observer, sim_batch_resume, sim_closure_paths
 from ._broken_pipe import print_diagnostic
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
@@ -99,7 +99,9 @@ def netlist_identity(digests: Any) -> str | None:
         for entry in closure
     ):
         return None
-    blob = json.dumps([top, closure], sort_keys=True, default=str).encode("utf-8")
+    # Naming an ignored include (#10246) must not change which run this is.
+    entries = sim_closure_paths.default_shape(closure)
+    blob = json.dumps([top, entries], sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
 

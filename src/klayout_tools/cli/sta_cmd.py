@@ -237,17 +237,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
     _print_instance_paths(fields, indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
-    propagation = fields.get("clock_propagation")
-    if propagation is not None:
-        print(
-            f"{indent}clock_propagation: sinks={propagation['clock_sinks']} "
-            f"max_network_latency_ns={propagation['max_network_latency_ns']}"
-        )
-        if propagation["clock_sinks_sample"]:
-            print(
-                f"{indent}  sinks (sample): "
-                f"{', '.join(propagation['clock_sinks_sample'])}"
-            )
+    _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
     basis = fields.get("power_basis")
     if basis is not None:
@@ -261,6 +251,27 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
+
+
+def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
+    """The propagated-clock evidence: one line for a single port clock, or
+    one line per port clock, naming it, when the request declared several
+    (issue #10480)."""
+    if block is None:
+        return
+    by_clock = block.get("by_clock") or {}
+    entries = (
+        [(f"clock_propagation[{name}]", entry) for name, entry in by_clock.items()]
+        if len(by_clock) > 1
+        else [("clock_propagation", block)]
+    )
+    for label, entry in entries:
+        print(
+            f"{indent}{label}: sinks={entry['clock_sinks']} "
+            f"max_network_latency_ns={entry['max_network_latency_ns']}"
+        )
+        if entry["clock_sinks_sample"]:
+            print(f"{indent}  sinks (sample): {', '.join(entry['clock_sinks_sample'])}")
 
 
 def _print_instance_paths(fields: dict, *, indent: str) -> None:

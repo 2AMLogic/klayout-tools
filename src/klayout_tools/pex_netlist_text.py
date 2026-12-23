@@ -319,6 +319,21 @@ def _instantiated_model_counts(netlist_text: str, top: str | None) -> _Counts:
     return hierarchy.collect(add)
 
 
+def _called_local_subckts(netlist_text: str) -> list[str]:
+    """The ``.subckt``\\ s ``netlist_text`` both defines and instantiates with
+    an ``X`` card, as their headers spell them, in definition order."""
+    local = _subckt_interfaces(netlist_text)
+    called: set[str] = set()
+    for line in _logical_lines(netlist_text) if local else ():
+        stripped = line.strip()
+        if not stripped or stripped[0].upper() != "X":
+            continue
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
+        if model is not None:
+            called.add(model.lower())
+    return [name for key, (name, _pins) in local.items() if key in called]
+
+
 def _reference_is_hierarchical(netlist_text: str) -> bool:
     """``True`` if ``netlist_text`` contains an `X` device-instance card
     whose target names a `.subckt` **defined elsewhere in the same file**
@@ -340,17 +355,7 @@ def _reference_is_hierarchical(netlist_text: str) -> bool:
     produce the same divergent multiset a genuine device-flavour swap
     would, without being one. See :func:`_model_mismatch`.
     """
-    local_subckts = set(_subckt_interfaces(netlist_text))
-    if not local_subckts:
-        return False
-    for line in _logical_lines(netlist_text):
-        stripped = line.strip()
-        if not stripped or stripped[0].upper() != "X":
-            continue
-        model, _ = _model_and_assignments(split_spice_tokens(stripped))
-        if model is not None and model.lower() in local_subckts:
-            return True
-    return False
+    return bool(_called_local_subckts(netlist_text))
 
 
 def _has_include_card(netlist_text: str) -> bool:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import pdk_stackup
+from ._jsonnum import is_finite_number
 from ._paths import load_spec_json, reject_unknown_keys
 
 #: Matches the default for ports without an explicit reference impedance in
@@ -37,28 +38,54 @@ _SPEC_KEYS = (
     "segment_size_um",
     "ports",
 )
-_STACKUP_ENTRY_KEYS = ("layer", "conductor", "z0_um", "z1_um", "conductivity_S_per_m")
+#: A ``stackup[]`` entry naming a ``conductor`` maps a GDS layer to a
+#: conductor (issue #2243); any other is a dielectric layer of the substrate
+#: stack (issue #10058). The key sets never mix: a conductor's
+#: ``conductivity_S_per_m`` is the metal's, a dielectric layer's the medium's.
+_CONDUCTOR_ENTRY_KEYS = ("layer", "conductor", "z0_um", "z1_um", "conductivity_S_per_m")
+_DIELECTRIC_ENTRY_KEYS = (
+    "z0_um",
+    "z1_um",
+    "permittivity",
+    "conductivity_S_per_m",
+    "resistivity_ohm_cm",
+    "ground_plane",
+)
 _STACKUP_FROM_PDK_KEYS = ("pdk", "layers", "corner")
 _PORT_KEYS = ("position_um", "reference_impedance_ohm")
+
+#: Each dielectric layer's ``z1_um`` must equal the next one's ``z0_um`` to
+#: this tolerance (um): floating-point noise, never a genuine gap or overlap.
+_LAYER_CONTIGUITY_ABS_TOL = 1e-9
+
+
+def _is_dielectric_entry(entry: Any) -> bool:
+    """A ``stackup[]`` entry is a dielectric layer when it names no conductor."""
+    return isinstance(entry, dict) and "conductor" not in entry
 
 
 def _validate_spec_keys(spec: dict[str, Any], spec_path: str) -> None:
     """Reject unknown keys anywhere in a ``klt mom`` spec (issue #2243).
 
     Runs before the layout is read or any solver runs. Covers the top level,
-    every explicit ``stackup[]`` entry and a supplied ``stackup_from_pdk``
-    object -- the latter is checked even when an explicit ``stackup`` makes it
-    otherwise unused, so a typo in it never passes silently.
-    :func:`_parse_ports` checks the keys in each ``ports[]`` entry.
+    every explicit ``stackup[]`` entry (against the conductor or the
+    dielectric key set, by whether it names a ``conductor``) and a supplied
+    ``stackup_from_pdk`` object -- the latter is checked even when an
+    explicit ``stackup`` makes it otherwise unused, so a typo in it never
+    passes silently. :func:`_parse_ports` checks the keys in each
+    ``ports[]`` entry.
     """
     reject_unknown_keys(spec, _SPEC_KEYS, spec_path, "", MomError)
     explicit_stackup = spec.get("stackup")
     entries = explicit_stackup if isinstance(explicit_stackup, list) else []
     for i, entry in enumerate(entries):
         if isinstance(entry, dict):
-            reject_unknown_keys(
-                entry, _STACKUP_ENTRY_KEYS, spec_path, f"stackup[{i}]", MomError
+            keys = (
+                _DIELECTRIC_ENTRY_KEYS
+                if _is_dielectric_entry(entry)
+                else _CONDUCTOR_ENTRY_KEYS
             )
+            reject_unknown_keys(entry, keys, spec_path, f"stackup[{i}]", MomError)
     stackup_from_pdk = spec.get("stackup_from_pdk")
     if isinstance(stackup_from_pdk, dict):
         reject_unknown_keys(
@@ -254,6 +281,144 @@ def _resolve_stackup_from_pdk(
     return entries, echo, background_permittivity
 
 
+def _finite_number(entry: dict[str, Any], key: str, path: str, spec_path: str) -> float:
+    """``entry[key]`` as a finite float, or :class:`MomError` naming the field."""
+    value = entry[key]
+    if not is_finite_number(value):
+        raise MomError(
+            f"spec '{spec_path}': {path}.{key} must be a finite number, got {value!r}"
+        )
+    return float(value)
+
+
+def _layer_conductivity(entry: dict[str, Any], path: str, spec_path: str) -> float:
+    """The layer's conductivity in S/m: given, ``100 / resistivity_ohm_cm``, or 0."""
+    if "conductivity_S_per_m" in entry and "resistivity_ohm_cm" in entry:
+        raise MomError(
+            f"spec '{spec_path}': {path} sets both conductivity_S_per_m and "
+            "resistivity_ohm_cm -- state one, not both"
+        )
+    if "conductivity_S_per_m" in entry:
+        conductivity = _finite_number(entry, "conductivity_S_per_m", path, spec_path)
+        if conductivity < 0.0:
+            raise MomError(
+                f"spec '{spec_path}': {path}.conductivity_S_per_m must not be "
+                f"negative, got {conductivity!r}"
+            )
+        return conductivity
+    if "resistivity_ohm_cm" in entry:
+        resistivity = _finite_number(entry, "resistivity_ohm_cm", path, spec_path)
+        if resistivity <= 0.0:
+            raise MomError(
+                f"spec '{spec_path}': {path}.resistivity_ohm_cm must be positive, "
+                f"got {resistivity!r}"
+            )
+        return 100.0 / resistivity
+    return 0.0
+
+
+def _dielectric_layer(
+    entry: dict[str, Any], path: str, spec_path: str
+) -> dict[str, Any]:
+    """One dielectric ``stackup[]`` entry as a native-request layer, validated."""
+    for key in ("z0_um", "z1_um", "permittivity"):
+        if key not in entry:
+            raise MomError(
+                f"spec '{spec_path}': {path} is a dielectric layer but is missing "
+                f"{key!r}: {entry!r}"
+            )
+    z0 = _finite_number(entry, "z0_um", path, spec_path)
+    z1 = _finite_number(entry, "z1_um", path, spec_path)
+    if not z1 > z0:
+        raise MomError(
+            f"spec '{spec_path}': {path} must have z1_um > z0_um, got z0_um = {z0!r} "
+            f"and z1_um = {z1!r}"
+        )
+    permittivity = _finite_number(entry, "permittivity", path, spec_path)
+    if permittivity <= 0.0:
+        raise MomError(
+            f"spec '{spec_path}': {path}.permittivity must be positive, got "
+            f"{permittivity!r}"
+        )
+    ground_plane = entry.get("ground_plane", False)
+    if not isinstance(ground_plane, bool):
+        raise MomError(
+            f"spec '{spec_path}': {path}.ground_plane must be true or false, got "
+            f"{ground_plane!r}"
+        )
+    return {
+        "z0_um": z0,
+        "z1_um": z1,
+        "permittivity": permittivity,
+        "conductivity_s_per_m": _layer_conductivity(entry, path, spec_path),
+        "ground_plane": ground_plane,
+    }
+
+
+def _check_layer_stack(layers: list[dict[str, Any]], spec_path: str) -> float | None:
+    """Check the bottom-to-top layers as one stack; the ground plane's z or ``None``."""
+    for lower, upper in zip(layers, layers[1:], strict=False):
+        gap = upper["z0_um"] - lower["z1_um"]
+        if abs(gap) > _LAYER_CONTIGUITY_ABS_TOL:
+            kind = "leave a gap" if gap > 0.0 else "overlap"
+            raise MomError(
+                f"spec '{spec_path}': dielectric layers z0_um={lower['z0_um']!r}.."
+                f"z1_um={lower['z1_um']!r} and z0_um={upper['z0_um']!r}.."
+                f"z1_um={upper['z1_um']!r} {kind} -- each layer's z1_um must be the "
+                "next layer's z0_um"
+            )
+    if any(layer["ground_plane"] for layer in layers[1:]):
+        raise MomError(
+            f"spec '{spec_path}': ground_plane belongs on the bottom-most dielectric "
+            "layer (the one with the lowest z0_um) only -- a plane between layers "
+            "would shield everything below it"
+        )
+    if layers and layers[0]["ground_plane"]:
+        return layers[0]["z0_um"]
+    return None
+
+
+def _check_conductors_above_ground(
+    entries: list[Any], ground_z: float, spec_path: str
+) -> None:
+    """No conductor may lie at or below the ground plane it would sit in."""
+    below = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or "conductor" not in entry:
+            continue
+        name = str(entry["conductor"])
+        for face in ("z0_um", "z1_um"):
+            try:
+                z = float(entry[face])
+                if not is_finite_number(z):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise MomError(
+                    f"spec '{spec_path}': conductor {name!r} needs a finite {face}"
+                ) from exc
+            if z <= ground_z:
+                below.add(name)
+    if below:
+        raise MomError(
+            f"spec '{spec_path}': conductor(s) {sorted(below)!r} lie at or below "
+            f"the ground plane at z = {ground_z!r} um"
+        )
+
+
+def _dielectric_layers(entries: list[Any], spec_path: str) -> list[dict[str, Any]]:
+    """Return the validated dielectric layers of the native request, bottom to top."""
+    layers = [
+        _dielectric_layer(entry, f"stackup[{i}]", spec_path)
+        for i, entry in enumerate(entries)
+        if _is_dielectric_entry(entry)
+    ]
+    layers.sort(key=lambda layer: layer["z0_um"])
+    ground_z = _check_layer_stack(layers, spec_path)
+    if ground_z is not None:
+        _check_conductors_above_ground(entries, ground_z, spec_path)
+    return layers
+
+
 def _parse_ports(spec: dict[str, Any], spec_path: str) -> list[dict[str, float]]:
     """Parse the spec's optional ``ports`` array (issue #894), resolving each
     entry's ``reference_impedance_ohm`` default. Returns an empty list when
@@ -290,8 +455,14 @@ def _parse_ports(spec: dict[str, Any], spec_path: str) -> list[dict[str, float]]
 
 def resolve_mom_spec(
     spec_path: str,
-) -> tuple[dict[str, Any], list[dict[str, float]], dict[str, Any] | None]:
-    """Return the resolved spec, ports with defaults applied, and optional PDK echo."""
+) -> tuple[
+    dict[str, Any], list[dict[str, float]], dict[str, Any] | None, list[dict[str, Any]]
+]:
+    """Return the resolved spec, ports, optional PDK echo and dielectric layers.
+
+    The last element is :func:`_dielectric_layers`' -- empty when the
+    spec's ``stackup`` has no dielectric entry.
+    """
     spec = load_spec_json(spec_path, MomError)
     _validate_spec_keys(spec, spec_path)
 
@@ -317,9 +488,11 @@ def resolve_mom_spec(
         )
         spec = {**spec, "stackup": derived_entries}
 
+    dielectric_layers = _dielectric_layers(spec["stackup"], spec_path)
+
     if "background_permittivity" not in spec:
         if derived_background_permittivity is None:
             raise MomError(f"spec '{spec_path}' must set 'background_permittivity'")
         spec = {**spec, "background_permittivity": derived_background_permittivity}
 
-    return spec, ports, stackup_from_pdk_echo
+    return spec, ports, stackup_from_pdk_echo, dielectric_layers

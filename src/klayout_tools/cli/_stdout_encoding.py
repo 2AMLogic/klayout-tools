@@ -1,4 +1,4 @@
-"""Fit a *value* a text renderer prints to what stdout can encode (issue #9706).
+"""Fit a *value* a text renderer prints to the terminal (issues #9706, #10263).
 
 ``output._printable_stdout`` gives a **strict** stream a ``backslashreplace``
 fallback so a text render never dies half-written, and deliberately leaves any
@@ -17,28 +17,35 @@ caller registered, which would run an extra time here and show it -- is left
 for ``print`` to apply, once.
 
 :func:`escaped` answers a different question: not what the stream can hold,
-but what a terminal should be given (issue #10302). ``klt signoff --attest -o
-ENVELOPE --skip-local-only`` prints strings carried from ``ENVELOPE`` -- a
-committed file, so one a contributor's PR can shape -- and written raw, an
-ESC in a carried ``error`` drives the terminal and a CR in a carried output
-tail forges an output row. So each control character in such a value is shown
-as the escape ``repr`` gives it, before ``print`` and whatever the stream's
-handler is; the renderer is ``klt signoff --attest``'s generate-mode text
-report. #10263 / PR #10287 propose this same helper for the ``--check`` text
-paths.
+but what a terminal should be given. A ``--check`` renders strings a committed
+report recorded -- paths, deck names, field names -- and a report read from an
+evidence store or a contributor's PR is untrusted input: written raw, an ESC
+in a recorded path drives the terminal and a newline forges an output line.
+``klt signoff --attest -o ENVELOPE --skip-local-only`` prints strings carried
+from ``ENVELOPE`` (issue #10302) -- a committed file, so one a contributor's
+PR can shape -- and written raw, an ESC in a carried ``error`` drives the
+terminal and a CR in a carried output tail forges an output row. So each
+control character in such a value is shown as the escape ``repr`` gives it,
+before ``print`` and whatever the stream's handler is; the renderers are
+:func:`klayout_tools.cli.output.render_check_text`,
+:func:`klayout_tools.cli.output.render_rerun_drift`, ``klt sim --check``'s
+own ``error`` / ``diagnosis`` / ``note`` lines, the lines
+``klt signoff --attest --check`` adds after the drift render, and
+``klt signoff --attest``'s generate-mode text report.
 """
 
 from __future__ import annotations
 
 import codecs
 import sys
+from collections.abc import Sequence
 from typing import cast
 
 #: The one handler this module fits a value for; see the module docstring.
 _FITTED_HANDLER = "surrogateescape"
 
 #: Every Unicode ``Cc`` character -- C0, DEL, then C1 -- as the escape ``repr``
-#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issue #10302).
+#: gives it: ``\t``, ``\n``, ``\x1b``, ``\x7f``, ``\x9b`` (issues #10263, #10302).
 _CONTROL_ESCAPES: dict[int, str] = {
     code: repr(chr(code))[1:-1] for code in (*range(0x20), 0x7F, *range(0x80, 0xA0))
 }
@@ -90,21 +97,47 @@ def encodable_on_stdout(text: str) -> str:
 
 def escaped(value: object) -> str:
     """``value`` as ``str`` shows it, each control character as a visible
-    escape (issue #10302).
+    escape (issues #10263, #10302).
 
     Exactly the C0, DEL and C1 characters (Unicode ``Cc``) are replaced, by
-    the escape ``repr`` gives them: a carried ``error`` holding an ANSI
-    sequence shows ``gone \\x1b[31m``, a carried output tail's CR shows
-    ``\\r`` on the row it was printed on. Every other character is left as it
-    is, printable non-ASCII included, so ``café.gds`` stays ``café.gds``. The
-    escapes are ASCII, so they pass a strict legacy stdout and any handler
-    unchanged, and they compose with :func:`encodable_on_stdout`, which is
-    about what the stream can encode rather than what a terminal should be
-    given.
+    the escape ``repr`` gives them: a recorded path holding an ANSI sequence
+    shows ``a\\x1b[0m.gds``, one holding a newline shows ``x\\n.gds`` on the
+    line it was printed on, a carried output tail's CR shows ``\\r`` on the
+    row it was printed on. Every other character is left as it is, printable
+    non-ASCII included, so ``café.gds`` stays ``café.gds``. The escapes are
+    ASCII, so they pass a strict legacy stdout and any handler unchanged, and
+    they compose with :func:`encodable_on_stdout`, which is about what the
+    stream can encode rather than what a terminal should be given.
 
-    A renderer fits each carried value's row on its own, as here, never the
+    A renderer fits each recorded value or carried row on its own, as here, never the
     line it prints: the line breaks ``klt`` itself writes stay line breaks.
     A value printed through ``repr()`` needs no fitting -- ``repr`` escapes a
     control character itself, and would only show this escape's backslash
     doubled."""
     return str(value).translate(_CONTROL_ESCAPES)
+
+
+def escaped_within(message: str, carried: Sequence[str]) -> str:
+    """``message`` with every occurrence of each string in ``carried`` as
+    :func:`escaped` shows it (issue #10481).
+
+    A text error line is one a caller's strings reach: ``klt extract -o
+    PATH`` cannot write its netlist, and the message names ``PATH`` -- taken,
+    in an agent pipeline, from an untrusted request file. Printed raw, an ESC
+    in the path drove the terminal and a newline in it split the line. The
+    composition names what it interpolated, and this fits each occurrence, a
+    writer that echoes the path in its own error included. The rest of the
+    message is the CLI's own and is left as it is, so a line break the CLI
+    wrote stays a line break. The JSON envelope is handed the message as
+    composed, and keeps the original string.
+
+    The longest string is fitted first, whatever order ``carried`` is in. A
+    writer's message that holds the path is carried beside it; fitted after
+    the path, its copy of the path already rewritten, it would match nothing
+    and keep whatever else of the caller's it holds -- a directory name the
+    writer added -- raw.
+    """
+    for value in sorted(carried, key=len, reverse=True):
+        if value:
+            message = message.replace(value, escaped(value))
+    return message

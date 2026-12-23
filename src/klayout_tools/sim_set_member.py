@@ -39,6 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
+from .sim_batch_refusal import refusal_fields
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -153,7 +154,7 @@ def raised_fields(
         "exit_code": 4
         if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
         else 1,
-        "error": {"message": message, "code": code},
+        "error": {"message": message, "code": code, **refusal_fields(exc)},
     }
     if outstanding:
         fields.update(
