@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -181,3 +184,101 @@ def test_worker_announces_effective_default_before_native_call(
         assert report["status"] == "match"
         assert reader.poll(1)
         assert reader.recv() == "LVS report assembly"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="signals to a POSIX CLI PID")
+@pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP", "SIGKILL"])
+@pytest.mark.parametrize("timeout", [None, 60], ids=["compare", "preflight"])
+def test_killing_cli_stops_native_compare(tmp_path, signum, timeout):
+    options = {} if timeout is None else {"compare_timeout_s": timeout}
+    request = base._inverter_request_with_options(tmp_path, options)
+    ready = tmp_path / "comparing"
+    # PyDLL holds the GIL for this entire call, like KLayout's native compare.
+    # Publish both PIDs before sleeping so the test can clean up a broken run.
+    (tmp_path / "sitecustomize.py").write_text(
+        textwrap.dedent(f"""
+        import ctypes
+        import os
+        from pathlib import Path
+        import klayout.db as kdb
+
+        def compare(*args):
+            ready = Path({str(ready)!r})
+            staging = ready.with_suffix(".tmp")
+            staging.write_text(f"{{os.getpid()}} {{os.getppid()}}")
+            staging.rename(ready)
+            ctypes.PyDLL(None).sleep(60)
+        kdb.NetlistComparer.compare = compare
+        """)
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), *sys.path]))
+    sig = getattr(signal, signum)
+    with subprocess.Popen(
+        [sys.executable, "-m", "klayout_tools.cli", "lvs", request],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as cli:
+        pids = []
+        try:
+            deadline = time.monotonic() + 30
+            while not ready.exists():
+                assert cli.poll() is None, cli.communicate()
+                assert time.monotonic() < deadline, "compare never started"
+                time.sleep(0.02)
+            native_pid, parent_pid = map(int, ready.read_text().split())
+            pids = [native_pid, parent_pid] if timeout else [native_pid]
+            assert cli.pid not in pids
+            cli.send_signal(sig)
+            stdout, _ = cli.communicate(timeout=5)  # All inherited pipes reached EOF.
+            assert cli.returncode == -sig
+            assert stdout == b""
+            for pid in pids:
+                deadline = time.monotonic() + 5
+                while state := subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(pid)],
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip():
+                    if state.startswith("Z"):
+                        break  # The process has exited and is waiting to be reaped.
+                    assert time.monotonic() < deadline, (pid, state)
+                    time.sleep(0.02)
+            pids.clear()  # The observed processes have already exited.
+        finally:
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            if pids or cli.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(cli.pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "local_type", [False, True], ids=["cannot-decode", "cannot-encode"]
+)
+def test_worker_transfers_python_error_with_its_traceback(local_type):
+    import multiprocessing
+
+    from klayout_tools.extract_finfet import FinFETGeometryError
+    from klayout_tools.lvs import LvsError
+    from klayout_tools.lvs_supervisor import _receive_report, _send_report
+
+    class LocalError(Exception):
+        pass
+
+    def fail():
+        if local_type:
+            raise LocalError("ambiguous gate")
+        raise FinFETGeometryError("ambiguous gate", "overlap")
+
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    with reader, writer:
+        _send_report(fail, writer)
+        writer.close()
+        failure = _receive_report(reader)
+    assert isinstance(failure, LvsError)
+    name = "LocalError" if local_type else "FinFETGeometryError"
+    assert str(failure) == f"{name}: ambiguous gate"
+    assert f"raise {name}" in str(failure.__cause__)

@@ -1792,6 +1792,8 @@ If the KLayout worker dies during the netlist compare, `klt lvs` exits 1
 with empty stdout. The diagnostic on stderr identifies the compare stage and
 the effective top-level pin anchoring setting, and says that no LVS verdict
 was reached. With `--format json`, read the diagnostic in `error.message`.
+On POSIX, terminating the CLI also terminates its worker and any deadline preflight.
+Python callers can opt into the same supervision with `run_lvs(..., supervise=True)`.
 
 Setting `options.anchor_top_level_pins: false` allows a topology-only
 comparison. It can report a match when two top-level pin names are swapped.
