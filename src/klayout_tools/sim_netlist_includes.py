@@ -28,10 +28,6 @@ _NETLIST_INCLUDE_RE = re.compile(
 
 _LIB_DIRECTIVE = re.compile(r"^\s*\.lib(?:\s|$)", re.IGNORECASE)
 
-#: ngspice splits or rewrites a directory spelled with one of these, and stops
-#: searching it once it has read the next file (issue #10634).
-_SPLIT_DIRECTORY_RE = re.compile(r"[\t\n\r\x16\x1b &',;<>\\{]")
-
 
 def _split_include_target(match: re.Match[str]) -> tuple[str, str]:
     """Return ``(quote, target)`` for an ``_NETLIST_INCLUDE_RE`` match."""
@@ -66,15 +62,10 @@ class IncludeSearchPath:
         self.dirs: list[str] = []
         #: The file each relative target found, by its spelling.
         self.hits: dict[str, str] = {}
-        #: Directories spelled as :data:`_SPLIT_DIRECTORY_RE`. ngspice keeps a
-        #: ``..`` as written, so ``p,f/../q`` is one of them.
-        self.split: set[str] = set()
 
     def visit(self, path: str) -> None:
         """The file ``path`` is being read: its directory joins the list."""
         directory = os.path.dirname(os.path.abspath(path))
-        if _SPLIT_DIRECTORY_RE.search(directory):
-            self.split.add(directory)
         if directory not in self.dirs:
             self.dirs.append(directory)
 
@@ -84,16 +75,9 @@ class IncludeSearchPath:
         if os.path.isabs(expanded):
             return os.path.abspath(expanded)
         for directory in (*self.dirs, os.path.dirname(os.path.abspath(origin))):
-            spelled = os.path.join(directory, expanded)
-            candidate = os.path.abspath(spelled)
+            candidate = os.path.abspath(os.path.join(directory, expanded))
             if os.path.isfile(candidate):
                 self.hits[expanded] = candidate
-                found = os.path.dirname(candidate)
-                if found not in self.dirs and (
-                    directory in self.split
-                    or _SPLIT_DIRECTORY_RE.search(os.path.dirname(spelled))
-                ):
-                    self.split.add(found)
                 break
         return candidate
 

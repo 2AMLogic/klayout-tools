@@ -8,6 +8,7 @@ reads a staged parameter file with :func:`read_param_file`.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,10 @@ from .sim_staging_directives import ModelStagingError
 
 if TYPE_CHECKING:
     from .sim_staging import StagedNetlist, _Stager
+
+#: ngspice splits or rewrites a directory spelled with one of these, and stops
+#: searching it once it has read the next file (issue #10634).
+_SPLIT_DIRECTORY_RE = re.compile(r"[\t\n\r\x16\x1b &',;<>\\{]")
 
 
 def resolve_param_file(
@@ -102,6 +107,40 @@ def rewrite_model_refs(models: Any, lib_names: dict[Any, str]) -> None:
             models[key] = lib_names[models[key]]
 
 
+class _ParamFileSearch(IncludeSearchPath):
+    """The search list, noting each directory :data:`_SPLIT_DIRECTORY_RE` names.
+
+    ngspice keeps a ``..`` as written, so ``p,f/../common`` is one of them, and
+    so is any directory reached from there by a relative path."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.split: set[str] = set()
+
+    def visit(self, path: str) -> None:
+        directory = os.path.dirname(os.path.abspath(path))
+        if _SPLIT_DIRECTORY_RE.search(directory):
+            self.split.add(directory)
+        super().visit(path)
+
+    def resolve(self, target: str, origin: str) -> str:
+        resolved = super().resolve(target, origin)
+        found = os.path.dirname(resolved)
+        expanded = os.path.expanduser(target)
+        own = os.path.dirname(os.path.abspath(origin))
+        carriers = ("",) if os.path.isabs(expanded) else (*self.dirs, own)
+        spellings = [(entry, os.path.join(entry, expanded)) for entry in carriers]
+        carrier, spelled = next(
+            pair for pair in spellings if os.path.abspath(pair[1]) == resolved
+        )
+        if found not in self.dirs and (
+            carrier in self.split
+            or _SPLIT_DIRECTORY_RE.search(os.path.dirname(spelled))
+        ):
+            self.split.add(found)
+        return resolved
+
+
 def read_param_file(
     stager: _Stager,
     netlist: StagedNetlist,
@@ -127,7 +166,7 @@ def read_param_file(
     name = staged_names[ref]
     item = next(entry for entry in stager.pending if entry.staged_name == name)
     stager.pending.remove(item)
-    search = stager.search = IncludeSearchPath()
+    search = stager.search = _ParamFileSearch()
     dirs = search.dirs
 
     def read_netlist() -> None:

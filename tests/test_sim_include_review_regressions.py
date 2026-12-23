@@ -374,6 +374,24 @@ def test_param_file_order_selects_the_shipped_dependency(tmp_path, layout, captu
     assert loaded == ["R1 d 0 500\n" if expected < -2e-3 else "R1 d 0 1k\n"]
 
 
+@pytest.mark.parametrize(
+    "spelling, loaded", [("common/q.cir", "500"), ("s s/../common/q.cir", "1k")]
+)
+def test_absolute_include_is_split_only_by_its_own_spelling(tmp_path, spelling, loaded):
+    root = tmp_path / "src"
+    files = {
+        "p,f/p.cir": f'.include "{root}/{spelling}"\n',
+        "common/q.cir": "* empty\n",
+        "common/i.cir": "R1 d 0 500\n",
+        "i.cir": "R1 d 0 1k\n",
+        "models/top.lib": PARAM_TOP,
+    }
+    body = _param_tree(tmp_path, files)
+    job = _param_job(body, captured=False, param_file="p,f/p.cir")[1]()
+    (shipped,) = [f for f in job.model_files if f.source_path.endswith("/i.cir")]
+    assert Path(shipped.source_path).read_text() == f"R1 d 0 {loaded}\n"
+
+
 @pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize("card", [".include i.cir\n", ".lib i.cir tt\n"])
 def test_netlist_target_shadowed_by_param_file_is_refused(tmp_path, card, captured):
