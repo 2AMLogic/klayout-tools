@@ -147,7 +147,13 @@ this document (and the code) win.
   input and include resolution, the off-host staging closure, and (on `batch`)
   the batch config and runner-support checks; its response has `mode: "decks"`,
   `dry_run: true`, `status: "valid"`, `engine`, `backend`, `unit_count`,
-  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus
+  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus,
+  on `batch`, `job_ceiling`: the whole-job-ceiling assessment of the planned
+  slice with the greatest bound, in the shape a deck `--submit-only` payload
+  reports (`image_profile` names the selected profile, and under the default
+  `job_ceiling_check: "warn"` an over-ceiling list stays `valid` with the
+  stderr warning's text at `warning`;
+  [#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)) -- plus
   a top-level `diagnostics[]` on `batch` when the pre-launch check under
   `batch.runner_version_check: "warn"` finds a feature the fleet runner
   predates, as a corner dry-run reports it
@@ -5681,7 +5687,15 @@ Both splitting modes keep the decks in request order.
 An over-ceiling slice refuses the split, including a single deck whose
 timeout plus startup overhead exceeds the ceiling. A stated
 `batch.job_timeout_s` applies to every slice. The dry-run report keeps its
-usual `status: "valid"` on success and omits `job_ceiling`.
+usual `status: "valid"` on success and carries a top-level `job_ceiling`:
+the assessment of the planned slice with the greatest bound, in the shape
+the `--submit-only` payload reports
+([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). Its
+`unit_count` is `1` whatever the deck count, the job being assessed as one
+unit, so a `--format text` deck dry run prints no `batch plan:` line. Under
+the default `"warn"` an over-ceiling list stays `valid`, with the stderr
+warning's text at `job_ceiling.warning`; the stderr line and `warnings[]`
+are unchanged.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and

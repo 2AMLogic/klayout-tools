@@ -199,14 +199,21 @@ def _prepare_decks_batch(
     return config, spec, job_ceiling
 
 
-def dry_run_fields(request: dict[str, Any], config: sim_batch.BatchConfig) -> dict:
+def dry_run_fields(
+    request: dict[str, Any],
+    config: sim_batch.BatchConfig,
+    job_ceiling: dict[str, Any],
+) -> dict:
     """The top-level fields a deck-list ``--dry-run --backend batch`` report
-    adds once its batch preflight resolved: the pre-launch ``warn`` feature
-    diagnostic, when there is one (#9040), and the ``batch`` object every
-    dry run carries -- the resolved ``capacity`` (issue #10198) and an
-    explicit launch limit, as the corner dry run reports them."""
+    adds once its batch preflight resolved: the whole-job-ceiling assessment
+    that preflight made, as ``--submit-only`` reports it (issue #10488), the
+    pre-launch ``warn`` feature diagnostic, when there is one (#9040), and the
+    ``batch`` object every dry run carries -- the resolved ``capacity``
+    (issue #10198) and an explicit launch limit, as the corner dry run
+    reports them."""
     return sim_batch_plan.prelaunch_diagnostics_field(config) | {
-        "batch": dry_run_batch_fields(request.get("batch") or {})
+        "batch": dry_run_batch_fields(request.get("batch") or {}),
+        "job_ceiling": job_ceiling,
     }
 
 
