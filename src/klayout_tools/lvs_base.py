@@ -214,6 +214,9 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: the `pin.open` entry beside it diagnoses (issue #9928).
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
 CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
+#: Issue #10604: the ``severity: "warning"`` disclosure of a match reached only
+#: once anonymous (``$n``) net names were neutralised. See `lvs_anonymous_nets`.
+CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED = "topology.anonymous_net_names_ignored"
 DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
 
 #: Issue #3014: the single ``severity: "warning"`` disclosure a run emits when

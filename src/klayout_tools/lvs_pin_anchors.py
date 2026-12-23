@@ -1,5 +1,5 @@
-"""Top-level pin anchoring and the repeated-label retry for the ``klayout``
-engine's netlist compare (issues #2692, #4798).
+"""Top-level pin anchoring and the neutral-name retry for the ``klayout``
+engine's netlist compare (issues #2692, #4798, #10604).
 
 Split out of ``lvs.py`` to keep that file under its size-ratchet ceiling.
 Helpers that live in ``lvs.py`` (``_apply_hints`` & co.) are imported lazily
@@ -12,6 +12,11 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .lvs_anonymous_nets import (
+    anonymous_nets_disclosure,
+    restore_logger_net_names,
+    shared_anonymous_nets,
+)
 from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED
 from .lvs_mismatch import _mismatch
 from .lvs_timeout import CompareTimeout
@@ -142,7 +147,8 @@ def _retry_with_neutral_family_names(
     device_class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> tuple[Any, ...]:
     """Issue #4798: retry a mismatched compare ONCE with repeated-label pin
-    nets renamed to unrelated unique names (topology decides).
+    nets -- and anonymous ``$n`` nets, issue #10604 -- renamed to unrelated
+    unique names (topology decides).
 
     ``device_class_pairs`` (issue #9361) is forwarded to the retry's own
     comparer setup, like the hints and anchors: it is comparer state.
@@ -151,12 +157,15 @@ def _retry_with_neutral_family_names(
     is extractor order, not design intent. On a symmetric design
     ``NetlistComparer`` takes same-named nets as tie-break hints and does not
     backtrack, so a swapped ``$k`` pairing reports false ``device.unmatched``.
+    Anonymous nets have the same problem in every circuit, not just at the top
+    circuit's pins, and are renamed only when one of their names occurs on
+    both sides (:func:`~klayout_tools.lvs_anonymous_nets.shared_anonymous_nets`).
 
     ``first_pass`` is ``(compare_result, logger, same_nets_hints,
     equivalent_pins_applied, constant_bindings, constant_warnings,
     anchored_pins, anchor_warnings, derived)`` of the first compare and is
     returned unchanged when the first pass already matched or timed out, when
-    neither side has such a family, when the retry does not produce a real
+    there is nothing to rename, when the retry does not produce a real
     ``match`` -- and when the retry's own compare budget
     (``compare_timeout_s``, issue #9163) is spent by its anchor derivation:
     the retry is optional, so its expiry keeps the first pass's verdict just
@@ -169,7 +178,8 @@ def _retry_with_neutral_family_names(
 
     layout_family = _repeated_label_pin_nets(layout_circuit)
     reference_family = _repeated_label_pin_nets(reference_circuit)
-    if not (layout_family or reference_family):
+    anonymous = shared_anonymous_nets(layout_netlist, reference_netlist)
+    if not (layout_family or reference_family or anonymous):
         return first_pass
     (
         retry_comparer,
@@ -198,18 +208,39 @@ def _retry_with_neutral_family_names(
         return first_pass
     # Hints/anchors above resolved names to net objects already, so renaming
     # now cannot disturb them.
-    restore = _rename_nets_neutral(layout_family, "L") + (
-        _rename_nets_neutral(reference_family, "R")
+    layout_rename = dict(layout_family)
+    reference_rename = dict(reference_family)
+    if anonymous:
+        # Cannot collide with a family: those base names are upper-cased.
+        layout_rename["$n"] = anonymous.layout
+        reference_rename["$n"] = anonymous.reference
+    restore = _rename_nets_neutral(layout_rename, "L") + (
+        _rename_nets_neutral(reference_rename, "R")
     )
+    neutral_names = [(net.expanded_name(), net) for net, _ in restore]
     try:
         retry_result, retry_timeout = retry_budget.guarded_compare(
             retry_comparer, layout_netlist, reference_netlist, compare_context
         )
     finally:
-        for net, name in restore:
+        # Reversed: a family net that is also anonymous was renamed twice.
+        for net, name in reversed(restore):
             net.name = name
     if not retry_result or retry_timeout:
         return first_pass
+    restore_logger_net_names(
+        retry_logger, {name: net.expanded_name() for name, net in neutral_names}
+    )
+    families = sorted(set(layout_family) | set(reference_family))
+    if families:
+        retry_anchor_warnings = _with_repeated_label_retry_disclosure(
+            retry_anchor_warnings, families
+        )
+    if anonymous:
+        retry_anchor_warnings = [
+            *retry_anchor_warnings,
+            anonymous_nets_disclosure(anonymous),
+        ]
     return (
         True,
         retry_logger,
@@ -218,10 +249,7 @@ def _retry_with_neutral_family_names(
         retry_constants,
         retry_constant_warnings,
         retry_anchored,
-        _with_repeated_label_retry_disclosure(
-            retry_anchor_warnings,
-            sorted(set(layout_family) | set(reference_family)),
-        ),
+        retry_anchor_warnings,
         retry_derived,
     )
 

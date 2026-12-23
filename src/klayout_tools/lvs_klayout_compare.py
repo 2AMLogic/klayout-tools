@@ -285,7 +285,8 @@ def _run_klayout_compare(
             if compare_result or compare_timeout:
                 break
 
-    # Issue #4798: one neutral-name retry for repeated-label pin families
+    # Issues #4798, #10604: one neutral-name retry for repeated-label pin
+    # families and anonymous `$n` nets that share names across the sides
     # (see `_retry_with_neutral_family_names`). Hands the first-pass state
     # back unchanged unless the retry reaches a real `match`.
     (
