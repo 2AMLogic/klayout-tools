@@ -512,7 +512,13 @@ written to every block.
      parasitics to the runset devices through the measured geometric net
      correspondence of
      `docs/design/runset-pex-net-correspondence.md`) is the runset-engine
-     shape that grades.
+     shape that grades. The report's two legs must also be the same devices:
+     `klt signoff` refuses a report that says `pass` beside a `model_set`
+     `model_mismatch` (#10462) with `model_set_mismatch`, because the
+     schematic and extracted netlists instantiated different device models
+     and every `delta[]` row compared two circuits, not a parasitic effect.
+     #9443 makes `klt pex` report such a run `not_checked` itself; the
+     remedy is to re-run it once both legs carry the same models.
    - *Digital* — the functional test suite re-run against the post-route
      gate-level netlist with back-annotated SDF timing, not only the
      pre-layout RTL/gate simulation. The machine-checkable evidence is a
@@ -1221,7 +1227,10 @@ than the disclosure. The rule binds the writer, from now on.
   is graded (issues #9705, #10181, #10212): a layout that no longer matches
   (`false`) renders the item `unmet` with `stale_evidence`, the
   stale-evidence case this rule names, while `true` and `null` keep the
-  grade. For every other kind it is disclosure only. A `null` there means the
+  grade. The digital-flow reports are graded the same way (issue #10460), on
+  items 5 and 7: a `klt sta` report whose DEF or netlist changed, and a `klt
+  functional-verification` report one of whose recorded sources changed. For
+  every other kind it is disclosure only. A `null` there means the
   freshness claim was only ever compared to another claim: two statements
   about a revision, neither of which is the revision. Committing evidence
   beside the artifact it names (so the path resolves from the repo) is what

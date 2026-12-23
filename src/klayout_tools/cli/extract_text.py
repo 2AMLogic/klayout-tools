@@ -18,6 +18,7 @@ from __future__ import annotations
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
 from ..extract_output_paths import scope_output_paths
+from ._stdout_encoding import escaped
 from .output import emit_success
 
 
@@ -205,7 +206,7 @@ def _print_text(report: dict) -> None:
         # Additive (issue #976): only printed when --critical-net was given.
         critical_nets = parasitics.get("critical_nets")
         if critical_nets:
-            print(f"critical_nets: {', '.join(critical_nets)}")
+            print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
         # Additive (issue #1700): only printed when --parasitics-net was
         # given -- the scoped run's `parasitics.nets[]` is deliberately short,
         # so say why rather than leaving a reader to guess.

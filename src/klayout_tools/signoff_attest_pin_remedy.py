@@ -219,9 +219,13 @@ def pin_remedy_lines(
 ) -> list[str]:
     """``--format text`` for one ``pin_remedy``; nothing when there is none.
 
-    In ``--check``, ``show`` escapes controls. Display such paths with ``repr``
-    to distinguish them from literal escape sequences, and direct readers
-    to JSON for the exact commands. The other commands use POSIX quoting."""
+    ``show`` fits each inventory path for the terminal. Both text renders --
+    ``--check`` (issue #10263) and the generate-mode report (issue #10365) --
+    pass one that escapes control characters, because the inventories are
+    git-tracked names a contributor's PR can choose. A path that ``show``
+    changes holds a control character: display it with ``repr`` to
+    distinguish it from a literal escape sequence, and direct readers to JSON
+    for the exact commands. The other commands use POSIX quoting."""
     if not remedy:
         return []
 

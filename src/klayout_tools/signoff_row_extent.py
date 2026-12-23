@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, TypeGuard
 
+from .signoff_text_line import print_report_line
+
 
 def label_list(value: Any) -> TypeGuard[list[str]]:
     """A list of opaque, non-empty labels. An extent additionally needs a member."""
@@ -99,7 +101,7 @@ def print_partial_rows(items: list[dict] | None) -> None:
             label = f"item {item['id']}"
             if item.get("partition"):
                 label += f".{item['partition']}"
-            print(
+            print_report_line(
                 f"[PARTIAL] {row['id']} ({label}): "
                 f"{len(row['covered'])}/{len(row['extent'])} slices covered, "
                 f"missing {', '.join(row['missing'])}"

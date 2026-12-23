@@ -1,0 +1,24 @@
+name: Deck engine lifetime on macOS
+
+on:
+  pull_request:
+    paths:
+      - src/klayout_tools/sim_decks.py
+      - src/klayout_tools/sim_decks_engine.py
+      - tests/test_sim_decks_engine_lifetime.py
+      - .github/workflows/sim-decks-macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-lifetime:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv run --locked --extra dev pytest -q tests/test_sim_decks_engine_lifetime.py

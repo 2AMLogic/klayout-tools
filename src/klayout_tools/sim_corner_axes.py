@@ -299,10 +299,13 @@ def _expand_corner_units(
     names the same coordinates as a crossed point yields an identical
     ``corner_id`` and checkpoint/``--resume`` reuse works across both forms.
 
-    Mutually exclusive with the crossed axes and with ``exclude`` (a unit
-    list is already the exact set wanted). Duplicates are judged on
-    ``corner_id``, so two records that differ only below its 3-decimal supply
-    formatting are refused rather than silently merged.
+    Mutually exclusive with the crossed axes, with a declared ``corners.options``
+    and with ``exclude`` (a unit list is already the exact set wanted). An
+    ``options`` of ``{}`` or ``null`` declares no axis, exactly as in the
+    crossed form; anything else is refused, because no unit carries an option
+    and the axis would be dropped without a word (issue #10685). Duplicates
+    are judged on ``corner_id``, so two records that differ only below its
+    3-decimal supply formatting are refused rather than silently merged.
     """
     for key in _CORNER_UNIT_CROSSED_KEYS:
         if key in corners_spec:
@@ -310,6 +313,12 @@ def _expand_corner_units(
                 f"corners.units cannot be combined with corners.{key}: units "
                 "are executed as given, not crossed"
             )
+    if corners_spec.get("options") not in (None, {}):
+        raise SimError(
+            "corners.units cannot be combined with corners.options: units "
+            "are executed as given, not crossed; a solver setting shared by "
+            "every unit goes in options.ngspice_options"
+        )
     if exclude_spec:
         raise SimError(
             "corners.units cannot be combined with exclude: list only the units to run"
