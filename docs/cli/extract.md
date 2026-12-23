@@ -9669,7 +9669,8 @@ without the flag — output is byte-identical to a run that never had it):
   still read high.
 - Grading starts only at contacts, landings and ports. Where a narrow wire opens
   into a wide shape with no contact at the junction, the mesh has lines only at
-  the polygon corners and the graph overstates the spreading resistance there.
+  the polygon corners and the graph overstates the spreading resistance there
+  (issue #10694).
 - The graph uses each landing's per-cut resistance at the selected extraction
   corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
   contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for
