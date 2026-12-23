@@ -154,6 +154,8 @@ loom-daemon lease pr fence "$N" --role doctor --watch-pid "${LOOM_AGENT_SESSION_
 LOOM_AGENT_SESSION_PID="${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}" loom-daemon forge doctor-handback $N --expected-head-sha "$(git rev-parse HEAD)"  # the SHA you pushed
 ```
 
+**Exit 75 from `post-comment.sh` or `forge comment` (#17578, fleet mode only):** the captain's write budget deferred the comment, so nothing was posted. The budget never covers label edits, `doctor-handback` or `lease pr release`. Finish the handback or stand-down you were doing and release the lease. Drop the comment or post it on a later pass; never hold `loom:treating` or the lease waiting for it.
+
 ## CI Assessment (First Step)
 
 ### Step 2: Fetch Logs for Each Failure

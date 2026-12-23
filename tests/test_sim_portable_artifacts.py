@@ -195,6 +195,30 @@ def test_portable_artifacts_have_no_host_path_and_are_checkout_independent(
         assert str(tmp_path) not in json.dumps(subs)
 
 
+def test_portable_artifacts_cover_the_closure_files_copied_beside_the_netlist(
+    tmp_path, monkeypatch
+):
+    """A copied closure file (#10229) is a persisted artifact too."""
+    _stub_engine(monkeypatch)
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdk"))
+    (tmp_path / "pdk").mkdir()
+    (tmp_path / "pdk" / "inc.cir").write_text("* inc\n")
+    body = ".include $PDK_ROOT/inc.cir\n.include sub/frag.cir\nR1 vdd out 1k\n"
+    project = tmp_path / "project"
+    request = _project(project, portable=True, body=body)
+    (project / "sub").mkdir()
+    (project / "sub" / "frag.cir").write_text(".include inner.cir\n")
+    (project / "sub" / "inner.cir").write_text("* beside the carrier\n")
+    (project / "inner.cir").write_text("* beside the netlist\n")
+
+    report = sim.run_sim(str(request))
+
+    for corner in report["corners"]:
+        deck = Path(corner["artifacts"]["deck"])
+        copy = deck.with_name("netlist.expanded.1_frag.cir").read_text()
+        assert copy == ".include $MODELS_DIR/inner.cir\n"
+
+
 def test_xyce_engine_is_covered(tmp_path, monkeypatch):
     def fake_run(cmd, capture_output, text, timeout, cwd=None):
         deck = Path(cmd[cmd.index("-b") + 1])

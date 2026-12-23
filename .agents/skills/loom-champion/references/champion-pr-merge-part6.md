@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 6 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 6 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ### `critical-files`: Critical File Exclusion Check
 - [ ] No changes to critical configuration or infrastructure files, **except** a version-only diff hunk in one of the 5 version-bearing files (see "Version-only diff carve-out" below), a `Cargo.toml` / `package.json` edit with no suspect line (see "Suspect-line carve-out" below), or a workflow change with `WF_BLAST=green`

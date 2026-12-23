@@ -349,6 +349,7 @@
       "nwell.width.1",
       "pad.angle.1",
       "pad.ongrid.1",
+      "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
       "psdm.space.1",
@@ -361,6 +362,7 @@
       "pwell_rs.ongrid.1",
       "rpm.angle.1",
       "rpm.ongrid.1",
+      "rpm.separation.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.enclosed.nwell.1",
@@ -688,11 +690,9 @@
       "rfdiode.2",
       "rpm.10",
       "rpm.2",
-      "rpm.3",
       "rpm.4",
       "rpm.5",
       "rpm.6",
-      "rpm.7",
       "rpm.8",
       "rpm.9",
       "thkox.1",
@@ -1159,6 +1159,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.rpm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "psdm.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -1204,6 +1208,10 @@
       },
       {
         "id": "rpm.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.separation.poly.1",
         "reason": "no_applicable_geometry"
       },
       {

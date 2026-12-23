@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 2 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 2 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 - `id` — a short slug. Name it in the rationale when a class is used
   (`STANDING_AUTH_ID` below) — never invoke a standing authorization

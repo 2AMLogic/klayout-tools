@@ -48,10 +48,11 @@ CORPUS = (
 #: issue #9295 when the SKY130 deck docstring explained the MiM capacitance estimate,
 #: on issue #10032 when the unmodeled MiM rule inventory was reconciled with
 #: the native decks, on issue #10072 when the inductor definitions joined
-#: the deck identity, and on issue #10389 when the edge-direction disclosures
-#: were added.
+#: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
+#: added rpm.3 and rpm.7, and on issue #10389 when the edge-direction
+#: disclosures were added.
 SKY130_DECK_HASH = (
-    "sha256:5e5e38c21639daa3338855671cc1fada41bcfab10c4a91962ad234e1158ff89a"
+    "sha256:9ed4b5a05d05973cbf151d76ae5b7afc538110d59a448b83aa5c6b73deedb084"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 
