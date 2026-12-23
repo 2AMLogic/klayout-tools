@@ -60,7 +60,9 @@ this document (and the code) win.
   plus `deck_slices[]`) written to the artifacts dir and
   `environment.remote.{split,shard_count,shard_map,shards[]}` in the report
   (`shard_map` repo-relative when the map lies inside a git repo, absolute
-  otherwise, like every `shard_map` emission).
+  otherwise, like every `shard_map` emission), each `shards[]` entry keeping
+  its own worker facts under `remote`
+  ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)).
   A list that already fits submits one job and writes no shard map.
   `--submit-only` on a split deck list takes the
   [sharded form](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351)
@@ -1971,6 +1973,14 @@ before and after it are collected and merged in request order, the report
 nothing is re-launched or retried. Under `--collect-partial` a cancelled
 shard is terminal, so it is not listed in `unfinished_shards[]`, even when
 the map still records it as `submitted` (cancelled before it launched).
+Under `--collect-partial` an unfinished shard's `remote` carries what the one
+status read that found it gave -- `state`, `instance_type`, `lifecycle`,
+`spot`, `elapsed_seconds` -- beside `error` (the diagnostic's message), and
+leaves the rest unknown: `exit_code`, `concurrency`, `physical_cores`,
+`runner_klt_version` and `worker_environment` are `null` and
+`runner_compatibility` is `"unknown"`, as an unsharded interrupted job does
+([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)); the job
+is not waited for, and its decks are not collected.
 
 Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
@@ -2024,6 +2034,29 @@ finished job and records it as `collected`. A worker reporting `running` or
 `interrupted` counts as launched, so a later submit skips that job.
 The `--format text` receipt prints each slice, the map and that `--attach`
 command, as it does for corners.
+
+*Per-shard worker facts.* The merged report -- of a blocking split run or of
+`--attach <shard map>` alike -- keeps each shard's own `environment.remote`
+block under `remote` on its `environment.remote.shards[]` entry
+([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)): the
+fields a one-job deck report carries there, per job -- `job_id`, `region`,
+`instance_type`, `lifecycle`, `spot`, `state`, `exit_code`, `concurrency`,
+`physical_cores`, `elapsed_seconds`, `runner_klt_version`,
+`runner_compatibility` and the whole `worker_environment` (`capture`,
+`simulator.version_banner`, `cpu_model`, `pdk`, `pdk_stamp_comparison`,
+`threads_per_worker`, `ngspice_init`, ...). So `shards[i].remote.instance_type`
+and `shards[i].remote.worker_environment.simulator.version_banner` say, per
+job and per deck (`unit_ids`), which worker class and engine build ran it:
+a comparison of one-unit shards can show its units ran on the same class and
+build. Two launch facts come from the shard map, which a submit records per
+shard: `remote.capacity_wait` (`{requested_s, source, waited_s, attempts}`,
+what the submitting client's launch waited through; also copied to the
+shard's own `capacity_wait`) is present only when the submit observed one,
+and `remote.job_ceiling` -- that slice's own pre-submit ceiling assessment,
+where the receipt reports only the largest slice's -- is `null` for a map
+written before [#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)
+or a shard that was never submitted. `remote.worker_environment` is `null`
+when the job's outputs were not collected.
 
 Before the first upload, the submit refuses an effective concurrency cap below
 the slice count (`submit_only_concurrency_cap`). It also refuses a
@@ -3742,7 +3775,11 @@ In a corner-sweep report, every job the reporting client launched carries
 whether the submit was asked to wait for fleet capacity, for how long, and
 what the waiting cost. A deck-list report carries the same object, on its
 one job's `environment.remote` and on each `shards[]` entry of a split run
-([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)). A
+([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)). A split's
+submit records each shard's wait in its shard map, so an
+`--attach <shard map>` of a map written since
+[#10200](https://github.com/2AMLogic/klayout-tools/issues/10200) reports it
+too. A
 command-list submission also uses the launch budget, but its report omits
 the field.
 
@@ -5269,7 +5306,7 @@ directory of the request is left alone.
 | `units[].stdout_partial` / `units[].stderr_partial` | Present only on a unit that a job without a usable deck report left **with its completion unverified** — no verified completion record on the ceiling-kill path; records are not read at all for a `failed` or `interrupted` job — and only for each stream installed from the job's uploaded output (additive, [#10199](https://github.com/2AMLogic/klayout-tools/issues/10199)): `true` means the file at `stdout` / `stderr` **may be incomplete** — what the upload held of the engine's output — and is not evidence of a completed unit. The unit keeps the job's own failure (`batch_job_timeout` / `batch_job_failed` / `batch_job_interrupted`): `status: "error"`, `duration_s: null`, `exit_code: null`, every declared output in `missing_outputs`; its diagnostic names the streams that came back. Never present on a unit reported from its completion record or on a collected report. See "Partial streams of a unit cut off mid-run". |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. Every run that launched units also carries the corner report's `threads_per_worker` and `ngspice_init` — the pin and the init klt generated for them, `ngspice_init` being `null` when klt generated none ("Threads per worker"); a `batch` run exposes the worker's through `remote.worker_environment` too, and a split run keeps each shard's own `threads_per_worker` and `ngspice_init` on its `remote.shards[]` entry instead of the top level ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)), `null` where the worker reported none. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach` omits it. A deck-list job that left no usable report adds `unit_recovery` — the decks reported from their completion records, and the streams recovered partial (`partial_streams`) — see "Recovering finished decks after a whole-job timeout" and "Partial streams of a unit cut off mid-run" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. Every run that launched units also carries the corner report's `threads_per_worker` and `ngspice_init` — the pin and the init klt generated for them, `ngspice_init` being `null` when klt generated none ("Threads per worker"); a `batch` run exposes the worker's through `remote.worker_environment` too, and a split run keeps each shard's own `threads_per_worker` and `ngspice_init` on its `remote.shards[]` entry instead of the top level ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)), `null` where the worker reported none. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach <job id>` omits it, while `--attach <shard map>` recovers what the submit recorded per shard ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)). Each `remote.shards[]` entry of a split deck-list run also keeps its own `environment.remote` block -- instance type, elapsed seconds, runner identity, `worker_environment` -- under `remote`, with that slice's own `job_ceiling` (see "Deck-list jobs and the fleet's whole-job ceiling"). A deck-list job that left no usable report adds `unit_recovery` — the decks reported from their completion records, and the streams recovered partial (`partial_streams`) — see "Recovering finished decks after a whole-job timeout" and "Partial streams of a unit cut off mid-run" below. |
 | `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 The content hashes are additive in `schema_version: 4`. Save the report to
@@ -11330,7 +11367,10 @@ the diagnostic beside whatever the engine reported, so the report is
 A split run (see "Deck-list jobs and the fleet's whole-job ceiling") grades
 each shard against its own worker, and `environment.remote.shards[]` keeps
 `worker_pdk` and `pdk_stamp_comparison` per shard — `null` for both when no
-worker was collected (a failed, held-back or unfinished shard). The stamps
+worker was collected (a failed, held-back or unfinished shard). The same
+entry keeps the shard's whole `environment.remote` block, its
+`worker_environment` included, under `remote`
+([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)). The stamps
 are kept without enforcement too.
 
 *Attaching a gated deck job.* The job's request carries no policy, so the
