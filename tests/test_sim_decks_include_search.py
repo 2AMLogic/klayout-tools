@@ -155,6 +155,7 @@ _FIXTURES: dict[str, tuple] = {
     "L": (_fixture_l, ("top.lib", "p/m.lib", "q/n.lib", "r/z.lib", "p/leaf.inc")),
 }
 _RUNNABLE = sorted(set(_FIXTURES) - {"G"})
+_SPLIT_NAMES = ["my proj", "R&D"]
 
 
 def _tree(tmp_path: Path, fixture: str) -> Path:
@@ -219,6 +220,18 @@ def test_closure_stages_the_files_ngspice_loads_where_the_deck_lies(tmp_path, fi
     unit = _planned(root)
     assert _staged(unit, root) == _expected(*_FIXTURES[fixture][1])
     assert unit["host_resolved"] == []
+
+
+@pytest.mark.parametrize("above", _SPLIT_NAMES)
+@pytest.mark.parametrize("fixture", ["A", "E", "I"])
+def test_directory_name_above_the_deck_does_not_change_the_search(
+    tmp_path, fixture, above
+):
+    # ngspice splits such a name when it searches it, but a unit runs in its
+    # own directory and searches relative ones: the name is never searched.
+    (tmp_path / above).mkdir()
+    root = _tree(tmp_path / above, fixture)
+    assert _staged(_planned(root), root) == _expected(*_FIXTURES[fixture][1])
 
 
 def test_staged_files_keep_the_decks_own_order(tmp_path):
@@ -408,6 +421,16 @@ def test_unit_reads_the_voltage_ngspice_reads_in_the_deck_directory(tmp_path, fi
     assert _vout(unit_dir / "out.txt") == pytest.approx(0.5)
     for name in ("deck.spice", *_FIXTURES[fixture][1]):
         assert (unit_dir / name).read_bytes() == (root / name).read_bytes()
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("above", _SPLIT_NAMES)
+def test_unit_below_a_split_directory_name_reads_the_same_voltage(tmp_path, above):
+    (tmp_path / above).mkdir()
+    root = _tree(tmp_path / above, "A")
+    assert _ngspice_in(root) == pytest.approx(0.5)
+    assert _run(root, tmp_path / "out")["status"] == "pass"
+    assert _vout(tmp_path / "out" / "u0" / "out.txt") == pytest.approx(0.5)
 
 
 @requires_ngspice(min_major=46)
