@@ -96,6 +96,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._paths import resolve_relative
 from ._provenance import sha256_file_required
 from .sim_errors import SimError
 from .sim_netlist_includes import IncludeRelocationError, IncludeSearchPath
@@ -208,6 +209,7 @@ class StagedNetlist:
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
+    library_targets: tuple[tuple[str, str], ...] = ()  # (spelling, file found), #10642
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -304,8 +306,6 @@ def runner_resolved_osdi(request: dict[str, Any], request_dir: str) -> dict[int,
     The executing host checks and hashes these entries. Malformed entries
     are left to the callers' own validation.
     """
-    from ._paths import resolve_relative
-
     raw = (request.get("options") or {}).get("osdi_preload")
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
         return {}
@@ -376,6 +376,7 @@ def _stage_netlist_with(
         netlist=netlist,
         includes=tuple(includes),
         search_dirs=tuple(stager.search.dirs),
+        library_targets=tuple(dict.fromkeys(stager.library_targets or ())),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -431,8 +432,7 @@ def _normalized_netlist_text(text: str) -> str:
         lines.append(line)
     out: list[str] = []
     for line in fold_spice_continuations(lines):
-        match = _INCLUDE_RE.match(line)
-        if match:
+        if match := _INCLUDE_RE.match(line):
             line = match.group("prefix")
         out.append(" ".join(line.lower().split()))
     return "\n".join(out)
@@ -589,6 +589,7 @@ def _stage_model_closure(
     assets: list[StagedModelAsset] = []
     for item in stager.drain():
         stager.process(item, label=f"model {item.staged_name}")
+    stager.refuse_shadowed_libraries(netlist)
     for _, _, item, staged in sorted(stager.read):
         root = root_by_name.get(item.staged_name)
         model_files.append(staged)
@@ -632,8 +633,7 @@ def _collect_model_roots(request: dict[str, Any], request_dir: str) -> list[_Mod
         )
         for field_name, label, ref in _declared_lib_refs(request)
     ]
-    roots.extend(_osdi_roots(request, request_dir))
-    return roots
+    return [*roots, *_osdi_roots(request, request_dir)]
 
 
 def _declared_lib_refs(request: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:

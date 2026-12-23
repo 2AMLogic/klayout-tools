@@ -25,6 +25,9 @@ from .sim_netlist_includes import (
     _split_include_target,
 )
 
+if TYPE_CHECKING:
+    from .sim_staging import StagedFile, StagedNetlist
+
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
 #: either quoted or bare. Deliberately the same shape ``pex.py``'s own
 #: ``_INCLUDE_RE`` matches (the directive `klt pex` re-points for its
@@ -94,6 +97,7 @@ class _DirectiveRewriter:
 
     if TYPE_CHECKING:
         host_directives: list[tuple[str, str, str]]
+        read: list[tuple[int, int, _Pending, StagedFile]]
         search: IncludeSearchPath
         design_only: bool
         local_libraries: bool
@@ -106,6 +110,58 @@ class _DirectiveRewriter:
         def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None: ...
 
         def _resolve(self, target: str, *, origin: str) -> str | None: ...
+
+    deck_dirs: frozenset[str] | None = None
+    library_targets: list[tuple[str, str]] | None = None
+
+    def _library_target(self, target: str, resolved: str) -> None:
+        """Record a relative ``target`` the netlist's libraries resolved
+        while no directory read before they expanded (``deck_dirs``) holds
+        one (issue #10642). Both are set only while they expand."""
+        targets = self.library_targets
+        deck_dirs = self.deck_dirs
+        if (
+            targets is not None
+            and deck_dirs is not None
+            and not os.path.isabs(os.path.expanduser(target))
+            and not any(
+                os.path.isfile(os.path.join(directory, target))
+                for directory in deck_dirs
+            )
+        ):
+            targets.append((target, resolved))
+
+    def refuse_shadowed_libraries(self, netlist: StagedNetlist) -> None:
+        """Refuse a netlist library's relative target that the deck would
+        load from a model library's directory instead (issue #10642).
+
+        The corner deck puts the model ``.lib`` cards before the netlist's
+        ``.include``, and ngspice expands ``.lib`` cards in deck order, so
+        every model directory is on the search list before a netlist library
+        resolves its own targets. The netlist was staged on its own,
+        possibly by an earlier capture, without those directories.
+        """
+        model_dirs = list(
+            dict.fromkeys(
+                (os.path.dirname(item.local_path), item.field)
+                for _, _, item, _ in self.read
+                if item.mode != _MODE_BINARY
+            )
+        )
+        for target, staged in netlist.library_targets:
+            for directory, field in model_dirs:
+                loaded = os.path.join(directory, target)
+                if not os.path.isfile(loaded):
+                    continue
+                if not os.path.exists(staged) or os.path.samefile(loaded, staged):
+                    break
+                raise ModelStagingError(
+                    f"{field}: the netlist library's relative target {target!r} is "
+                    "ambiguous. ngspice expands the corner's model library before "
+                    f"the netlist's `.lib` cards, so the deck would load "
+                    f"'{loaded}' instead of '{staged}'. Rename one of the two "
+                    "files, or name the intended one by absolute path"
+                )
 
     def _rewrite_line(
         self,
@@ -198,6 +254,7 @@ class _DirectiveRewriter:
                     self._require_decodable(item, index, decodable)
                     return f'{match.group("lead")}"{target}"{tail}'
                 return None
+            self._library_target(target, resolved)
             if not os.path.isfile(resolved):
                 raise IncludeStagingError(
                     f"netlist '{local_path}' line {index}: `.include` target "
@@ -260,6 +317,7 @@ class _DirectiveRewriter:
             if self.local_libraries:
                 self.host_directives.append(("lib", target, reason))
             return None, None
+        self._library_target(target, resolved)
         if self.local_libraries or not os.path.isabs(os.path.expanduser(target)):
             if not os.path.isfile(resolved):
                 raise IncludeStagingError(
