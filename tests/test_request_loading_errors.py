@@ -20,8 +20,10 @@ parseable envelope naming the command from the CLI surface.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
 
 import pytest
 
@@ -69,6 +71,44 @@ _skip_as_root = pytest.mark.skipif(
 def _error_envelope(capsys) -> dict:
     """Parse the JSON error envelope the CLI writes to stderr."""
     return json.loads(capsys.readouterr().err)
+
+
+@pytest.fixture(scope="module")
+def deeply_nested_request():
+    # Decoder depth limits vary by Python version and available stack space.
+    document = "[" * 1_000_000 + "]" * 1_000_000
+    with pytest.raises(RecursionError):
+        json.loads(document)
+    return document
+
+
+@pytest.mark.parametrize(
+    ("argv", "source"),
+    [
+        pytest.param(["route"], "file", id="route-file"),
+        pytest.param(["gen-compose"], "file", id="gen-compose-file"),
+        pytest.param(["layout-plan", "execute"], "file", id="layout-plan-execute-file"),
+        pytest.param(["eval"], "file", id="eval-file"),
+        pytest.param(["formal"], "stdin", id="formal-stdin"),
+        pytest.param(["formal"], "inline", id="formal-inline"),
+    ],
+)
+def test_cli_deeply_nested_request_emits_an_error_envelope(
+    argv, source, deeply_nested_request, tmp_path, monkeypatch, capsys
+):
+    request_arg = deeply_nested_request
+    if source == "file":
+        path = tmp_path / "deep.json"
+        path.write_text(deeply_nested_request, encoding="utf-8")
+        request_arg = str(path)
+    elif source == "stdin":
+        monkeypatch.setattr(sys, "stdin", io.StringIO(deeply_nested_request))
+        request_arg = "-"
+
+    assert main([*argv, request_arg, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["command"] == argv[0]
 
 
 # --------------------------------------------------------------------------- #
