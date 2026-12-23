@@ -297,8 +297,9 @@ names in a `** sch_path:` comment. These are not read:
   lines between the two, coordinates split over two lines, and spaces after a
   complete record. So does a schematic whose last record has no string,
   because xschem keeps that record.
-- A string that is opened and never closed is not detected. Its text can span
-  lines, so it reads as one long property string.
+- A record's own string that is opened and never closed is not detected. Its
+  text can span lines, so it reads as one long property string. A `{` in a
+  comment after a bare record is detected whether or not it is ever closed.
 - A drawing or text record with missing numeric fields can also consume an
   instance. This case is tracked in #10586.
 - A bare drawing record on a positive layer outside xschem's configured range,

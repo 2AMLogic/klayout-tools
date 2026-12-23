@@ -92,6 +92,10 @@ CASES: dict[str, Case] = {
     # The wire that carries the shared node is lost, not a resistor.
     "wire-consumes-wire": Case(f"{BARE}\n{WIRE}\n{R1}\n{R2}\n", [(7, 8)], set()),
     "bare-records-to-the-end": Case(f"{R1}\n{R2}\n{BARE}\n{BARE}\n", [(9, 10)], set()),
+    # The comment's string never closes, so xschem reads the last wire with it.
+    "unclosed-brace-in-comment": Case(
+        f"{R1}\n{R2}\n{BARE}\n# bias {{\n{BARE}\n", [(9, 11)], set()
+    ),
     # An unknown record ends at its line, and a string may span lines in it.
     "after-unknown-records": Case(
         f"Z {{a\nb}} c\nZ\n{BARE}\n{R1}\n{R2}\n", [(10, 11)], {"R1"}
@@ -128,6 +132,7 @@ CASES: dict[str, Case] = {
     ),
     "spaces-after-an-instance": Case(f"{WIRE}\n{R1}  \n{R2}\n", [], set()),
     "last-record": Case(f"{R1}\n{R2}\n{BARE}\n\n", [], set()),
+    "last-record-before-a-comment": Case(f"{R1}\n{R2}\n{BARE}\n# bias {{\n", [], set()),
     "comment-and-floater-lines": Case(
         _then_resistors("# N 0 0 1 1\nF a label"), [], set()
     ),
@@ -139,6 +144,7 @@ CASES: dict[str, Case] = {
     "three-coordinates": Case(_then_resistors("N 0 0 10"), [], {"R1"}),
     # A string that never closes takes the rest of the file as its text.
     "unclosed-string": Case(f"{R1}\n{BARE} {{lab=a\nT", [], set()),
+    "unclosed-string-on-its-own-line": Case(f"{R1}\n{BARE}\n{{lab=a\nT", [], set()),
     "unclosed-unknown-record": Case(f"{R1}\nZ {{a\nT", [], set()),
 }
 

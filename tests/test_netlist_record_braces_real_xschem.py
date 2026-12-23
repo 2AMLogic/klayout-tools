@@ -140,10 +140,17 @@ def test_xschem_loses_what_the_table_says(tmp_path, rcfile, monkeypatch, case):
     assert drawn - {card.split()[0] for card in _cards(output)} == case.lost
 
 
-def test_a_lost_wire_disconnects_the_resistors(tmp_path, rcfile, monkeypatch):
-    """The ``wire-consumes-wire`` row loses no resistor. It loses the node."""
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"N 0 -30 100 -30\n{WIRE}\n{R1}\n{R2}\n",
+        f"{R1}\n{R2}\nN 0 -30 100 -30\n# bias {{\n{BARE}\n",
+    ],
+    ids=["wire-consumes-wire", "unclosed-brace-in-comment"],
+)
+def test_a_lost_wire_disconnects_the_resistors(tmp_path, rcfile, monkeypatch, text):
+    """These ``CASES`` rows lose no resistor. They lose the node."""
     _without_the_gate(monkeypatch)
-    text = f"N 0 -30 100 -30\n{WIRE}\n{R1}\n{R2}\n"
     output = tmp_path / "block.spice"
 
     run_netlist(_schematic(tmp_path, HEADER + text), str(output), rcfile=rcfile)

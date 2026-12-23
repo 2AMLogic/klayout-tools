@@ -131,9 +131,9 @@ def _consumed_from(
     if line_break is None:
         return None
     # A brace inside a comment can open the string. Follow it to its closing
-    # brace to see which record was swallowed, skipping whole comment lines.
-    # For an unclosed string only the text skipped before it is evidence.
-    end = brace if closed is None else closed
+    # brace, or to the end of the file when it has none, to see which record
+    # was swallowed, skipping whole comment lines.
+    end = len(data) if closed is None else closed
     comments = _COMMENTS_RE.match(data, line_break.end(), end)
     assert comments is not None  # the pattern also matches an empty prefix
     first = comments.end()
