@@ -104,6 +104,7 @@ from . import (
     sim_batch_launch_fields,
     sim_batch_pdk,
     sim_batch_resume,
+    sim_batch_reuse,
     sim_commands,
     sim_complex_vectors,
     sim_crossings,
@@ -374,8 +375,8 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
+from .sim_resume_engine import close_resume_checkpoint, open_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
-from .sim_resume_engine import open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -668,6 +669,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
         sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
+        *sim_batch_reuse.REUSE_CODES,
     }
 )
 
@@ -3241,7 +3243,9 @@ def _run_sim_corners(
     # Issue #6778: a runner that predates `--regrade` ignores the request's
     # selection field and runs the whole matrix -- refuse that by id.
     sim_regrade.require_regrade_echo(request, dispatch_points, corners_new, backend)
-    _record_batch_checkpoint(checkpoint, backend, corners_new, backend_engine_version)
+    _record_batch_checkpoint(
+        checkpoint, backend, corners_new, backend_engine_version, remote_environment
+    )
     remote_environment = sim_batch_resume.merge_resume_environment(
         harvested_env, remote_environment
     )
@@ -3298,8 +3302,11 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
-    # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
-    # its map. The record keeps the run's provenance too (#9356).
+    # Issue #10653: the worker libraries, read before the checkpoint is cleared.
+    reuse = sim_batch_reuse.models_lib_reuse(
+        resolved, backend, corners, pre_completed, remote_environment, checkpoint
+    )
+    # #8379: record the finished run and its provenance (#9356), drop the map (#3300).
     sim_batch_complete.finish(
         artifacts_dir,
         shard_fingerprint,
@@ -3312,20 +3319,11 @@ def _run_sim_corners(
         outstanding=corners_skipped + corners_lost,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
+        checkpoint=checkpoint,
     )
-
-    if checkpoint is not None:
-        if corners_skipped == 0 and corners_lost == 0:
-            # Nothing left to resume -- remove the checkpoint rather than
-            # leave a stale file a future --resume could misread (its
-            # fingerprint guard makes that safe even if left behind, but a
-            # completed sweep has no reason to leave one).
-            checkpoint.clear()
-            checkpoint_retained = False
-        else:
-            checkpoint_retained = True
-    else:
-        checkpoint_retained = False
+    checkpoint_retained = close_resume_checkpoint(
+        checkpoint, corners_skipped + corners_lost
+    )
 
     # Waveform plots (issue #1723): a post-processing step over the already-
     # assembled `corners`, independent of which backend produced them --
@@ -3523,6 +3521,7 @@ def _run_sim_corners(
             checkpoint_path=checkpoint_path,
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,
+            models_lib_reuse=reuse,
         )
     )
     _attach_timeout_budget_hint(environment, corners, timeout_s)
@@ -3582,6 +3581,7 @@ def _run_sim_corners(
         save_diagnostic,
         gate_level_caveat(request, netlist_path, engine, repo_root),
         *supply_warnings,
+        sim_batch_reuse.diagnostic(reuse),
     )
     if top_diags := [d for d in diag_candidates if d]:
         report["diagnostics"] = top_diags

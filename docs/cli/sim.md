@@ -3656,7 +3656,11 @@ reports are recorded into the checkpoint after the job returns, keyed by
 corners and merges them with the checkpointed reports in the request's
 corner order; the checkpoint is retained while any of them remains. Corners
 that ran and errored are checkpointed like on `local`.
-Works for `hosts == 1` and `hosts > 1`.
+Works for `hosts == 1` and `hosts > 1`. When the worker reads `models.lib`
+from its own PDK, the resumed report also says which library each corner ran
+under, and warns when a reused corner's differs from a dispatched one's
+([rule](#resume-models-lib-reuse),
+[#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)).
 
 **Sharded resume re-attaches to jobs that already ran** (`hosts > 1`, or a
 `max_units_per_job` / `job_ceiling_check: "split"` split). Every sharded run
@@ -3779,7 +3783,10 @@ carries drawn seeds only via
 [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
 provenance: `remote` (the `environment.remote` it reported, so the shard
 jobs each unit came from) and `history` (its `batch-run-history.json`
-observations). A later `--resume` with the same `-o` reads it first,
+observations) -- and, since
+[#10653](https://github.com/2AMLogic/klayout-tools/issues/10653),
+`worker_models_lib_sha256`, the model library each corner's worker reported
+([rule](#resume-models-lib-reuse)). A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
 and nothing is submitted, so it does not depend
@@ -4625,6 +4632,12 @@ the per-section corner libraries, which carry the identity when there is no
   own `klt sim` reported, i.e. the model card the worker actually loaded;
   `null` when absent or malformed (older runner, error envelope), so
   "unknown" is distinguishable from a value.
+- `corner_ids` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)):
+  on a block that carries `runner_models_lib_sha256`, the `corner_id` of every
+  corner report the job returned, in report order. The two together say which
+  job, under which library, produced each corner -- the evidence a `--resume`
+  report compares when it reuses corners an earlier job produced
+  ([rule](#resume-models-lib-reuse)).
 - <a id="checkpoint-model-library-comparison"></a>`models_lib_comparison`: `status` of `match`, `mismatch` (with `warning`) or
   `not_comparable` (with `reason`: `no_models_lib`, `runner_hash_unavailable`,
   `client_hash_unavailable` or `models_staged`) comparing it with the client's
@@ -6591,6 +6604,75 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `resumed_corners` counts corners reused from the checkpoint rather than
   recomputed this run; `checkpoint_retained` is `false` once a run finishes
   with every corner accounted for (the file is then deleted).
+
+  <a id="resume-models-lib-reuse"></a>
+  **A `batch` resume says which `models.lib` its corners ran under**
+  ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)). The
+  request's `models.lib` can be a file the worker reads from its own PDK
+  (`models.pdk` with a PDK-relative `lib`, or a `$PDK_ROOT/...` path). This
+  host cannot see that file, so the fingerprint says nothing about the copy a
+  runner image held. When the image changes between an interrupted run and
+  its `--resume`, the resumed report can hold corners simulated under the old
+  library beside corners simulated under the new one. It no longer does so
+  silently. Every collected job names the corners it returned (`corner_ids`
+  on its `environment.remote` block or `fleet[]` entry, beside the
+  `runner_models_lib_sha256` it reported), a `batch` checkpoint and the
+  completion record of a finished run (`batch-complete.json`) keep that hash
+  for each corner (`worker_models_lib_sha256`), and a resumed report compares
+  them. Resuming a finished run again therefore repeats its answer.
+  `environment.resume` then carries `models_lib_reuse`:
+
+  ```json
+  {
+    "models_lib_reuse": {
+      "status": "mismatch",
+      "libraries": [
+        { "runner_models_lib_sha256": "c27f79cf…", "corner_ids": ["tt/novdd/-40C", "tt/novdd/0C"], "reused": 2 },
+        { "runner_models_lib_sha256": "959d8a56…", "corner_ids": ["tt/novdd/27C", "tt/novdd/125C"], "reused": 0 }
+      ],
+      "warning": "…"
+    }
+  }
+  ```
+
+  Each `libraries[]` entry is one worker library with the corners that ran
+  under it, in report order; `reused` counts those whose result came from an
+  earlier run (a checkpoint, a completion record or a harvested shard) rather
+  than from a job this run dispatched. `status` is one of:
+
+  - `match`: every corner ran under one library. The reuse stands and nothing
+    is warned.
+  - `mismatch`: two or more libraries. The report also carries one
+    `severity: "warning"` entry in `diagnostics[]`, code
+    `resume_models_lib_mixed`, and the same text on stderr. The corners are
+    still reused and the run's `status` is unchanged. To simulate the whole
+    request under one library, run it again without `--resume` in a new
+    output directory.
+  - `not_comparable`: at most one library is identified and some corner's
+    could not be. `reason` is `runner_hash_unavailable` when a job block in
+    this report covers such a corner but has no `models_lib` hash (a runner
+    image predating #5321, or a job that failed before reporting), else
+    `reused_identity_unavailable`: nothing recorded the library of a reused
+    corner (a checkpoint or completion record written before #10653, or an
+    earlier job that reported no hash). Code `resume_models_lib_unverified`
+    warns of it, naming the corners under each cause. A missing identity never
+    makes klt rerun the corner.
+
+  The block is present exactly when a `batch` `--resume` report has a corner
+  that ran and loads `models.lib`, and the library did not ship with the job
+  (`options.stage_model_inputs`, whose bytes the fingerprint already keys).
+  Which corners load it follows the corner, not the request: a
+  `corners.process` corner selects a section of `models.lib` and is compared;
+  a corner with no process axis never reads the file, and neither does a
+  bundle whose every section names its own `lib`, so such corners are left
+  out and a request of only those reports no block. The libraries those
+  sections name are not compared either: if a worker's copy of one changes
+  between the runs, the resumed report does not say so. A unit that never ran
+  is left out as well.
+
+  The block is evidence beside the verdict, not part of it. `klt signoff` does
+  not read it or its two codes: a report that mixes libraries and passes its
+  limits is still cited as a `pass`.
 
 ## Timeout-budget hint
 
@@ -14213,6 +14295,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
 | `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
+| `resume_models_lib_mixed` | **Emitted, never selectable.** Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)): a `batch` `--resume` report combines corners that ran under two or more `models.lib` files the workers read from their own PDK, typically a corner reused from an interrupted run beside one dispatched after the runner image changed. The message groups the corners by library hash; `environment.resume.models_lib_reuse` lists every corner by library. Never changes a status or the exit code, and the reused corners are not rerun. Absent when every corner ran under one library, when none loads `models.lib`, and on any other backend. See "A `batch` resume says which `models.lib` its corners ran under". |
+| `resume_models_lib_unverified` | **Emitted, never selectable.** Report-level only (top-level `diagnostics[]`), `severity: "warning"` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)): a `batch` `--resume` report has a corner whose `models.lib` could not be identified — a reused corner from a checkpoint or completion record that kept no library hash, or a job whose runner reported none — so the report cannot say whether it ran under the same library as the other corners. `environment.resume.models_lib_reuse.reason` says which. Evidence only; never changes a status or the exit code. |
 | `expr_runner_may_predate` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)): a missing off-host expression value on an older or unidentified runner. `measurements` lists the affected names. |
 | `expr_no_value` | Report-level warning for missing off-host expression values when every identified runner supports expressions. Includes client and worker versions, affected names, and the first matching corner diagnostic for a step or top-level derived measurement. The warning appears in the report’s top-level `diagnostics[]`. Selecting `expr_no_value` in `options.fail_on_diagnostic` leaves corner verdicts unchanged. |
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
