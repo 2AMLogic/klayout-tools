@@ -378,6 +378,24 @@ def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
     _assert_param_decks(tmp_path, body, request, stage(), expected)
 
 
+def _param_library_tree(tmp_path, library_text, *, linked):
+    body = _param_tree(
+        tmp_path,
+        {
+            "pf/p.cir": ".lib ln/l.lib tt\n",
+            "pf/ln/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_TOP,
+        },
+    )
+    library = body.parent / "pf/ln/l.lib"
+    if linked:
+        _write(body.parent, "real/l.lib", library_text)
+        library.symlink_to("../../real/l.lib")
+    else:
+        library.write_text(library_text)
+    return body, library
+
+
 @requires_ngspice(min_major=46)
 @pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize(
@@ -391,21 +409,8 @@ def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
 def test_param_library_search_directory(
     tmp_path, captured, linked, dependency_dir, expected
 ):
-    body = _param_tree(
-        tmp_path,
-        {
-            "pf/p.cir": ".lib ln/l.lib tt\n",
-            "pf/ln/i.cir": "R1 d 0 500\n",
-            "models/i.cir": "R1 d 0 1k\n",
-            "models/top.lib": PARAM_TOP,
-        },
-    )
-    library = body.parent / "pf/ln/l.lib"
-    if linked:
-        _write(body.parent, "real/l.lib", PARAM_NO_DEPS)
-        library.symlink_to("../../real/l.lib")
-    else:
-        library.write_text(PARAM_NO_DEPS)
+    body, library = _param_library_tree(tmp_path, PARAM_NO_DEPS, linked=linked)
+    _write(body.parent, "models/i.cir", "R1 d 0 1k\n")
     if dependency_dir == "real":
         _write(body.parent, "real/i.cir", "R1 d 0 250\n")
 
@@ -420,21 +425,10 @@ def test_param_library_search_directory(
 
 
 def test_missing_include_in_symlinked_model_library(tmp_path):
-    body = _param_tree(
-        tmp_path,
-        {
-            "pf/p.cir": ".lib ln/l.lib tt\n",
-            "real/l.lib": PARAM_TOP,
-            "pf/ln/i.cir": "R1 d 0 500\n",
-            "models/top.lib": PARAM_NO_DEPS,
-        },
-    )
-    (body.parent / "pf/ln/l.lib").symlink_to("../../real/l.lib")
-    # Only the link has a sibling named i.cir. The error reports the named
-    # library and the location ngspice actually searched.
+    body, library = _param_library_tree(tmp_path, PARAM_TOP, linked=True)
     with pytest.raises(sim.SimError) as exc:
         _param_job(body, captured=False)[1]()
-    assert str(body.parent / "pf/ln/l.lib") in str(exc.value)
+    assert str(library) in str(exc.value)
     assert str(body.parent / "real/i.cir") in str(exc.value)
 
 
