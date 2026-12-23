@@ -82,6 +82,10 @@ CASES: dict[str, Case] = {
     "comment-before-the-instance": Case(
         _then_resistors(f"{BARE}\n# the divider"), [(7, 9)], {"R1"}
     ),
+    "brace-in-comment": Case(_then_resistors(f"{BARE}\n# bias {{"), [(7, 9)], {"R1"}),
+    "brace-in-comment-after-text": Case(
+        _then_resistors("T {note} 0 0 0 0 .4 .4\n#{"), [(7, 9)], {"R1"}
+    ),
     "two-bare-records": Case(
         f"{BARE}\n{R1}\n{BARE}\n{R2}\n", [(7, 8), (9, 10)], {"R1", "R2"}
     ),
@@ -97,13 +101,31 @@ CASES: dict[str, Case] = {
     ),
     # Valid input, or a loss with another cause. The gate reports none.
     "braces": Case(_then_resistors(WIRE), [], set()),
+    "brace-in-comment-after-complete-wire": Case(
+        _then_resistors(f"{WIRE}\n# bias {{"), [], set()
+    ),
+    "braces-contained-in-comments": Case(
+        _then_resistors(f"{BARE}\n# bias {{\n# end }}"), [], set()
+    ),
+    "brace-in-comment-before-wire-properties": Case(
+        _then_resistors(f"{BARE}\n# bias {{\n{{}}"), [], set()
+    ),
     "braces-on-their-own-line": Case(_then_resistors(f"{BARE}\n{{}}"), [], set()),
     "comment-before-the-braces": Case(
         _then_resistors(f"{BARE}\n# a note\n{{}}"), [], set()
     ),
     "coordinates-on-two-lines": Case(_then_resistors("N 0 30\n100 30 {}"), [], set()),
+    "polygon-points-on-next-line": Case(
+        _then_resistors("P 4 2\n0 0 10 10 {}"), [], set()
+    ),
     "text-before-the-braces": Case(_then_resistors(f"{BARE} junk {{}}"), [], set()),
     "escaped-brace": Case(_then_resistors(f"{BARE} {{lab=a\\}}\nb}}"), [], set()),
+    "bare-wire-inside-string-after-escaped-close": Case(
+        _then_resistors(f"G {{a\\}}\n{BARE}\nL 4 0 0 10 0 {{x\\}}\n}}"), [], set()
+    ),
+    "bare-wire-inside-embedded-symbol": Case(
+        _then_resistors(f"[\n{BARE}\nL 4 0 0 10 0 {{}}\n]"), [], set()
+    ),
     "spaces-after-an-instance": Case(f"{WIRE}\n{R1}  \n{R2}\n", [], set()),
     "last-record": Case(f"{R1}\n{R2}\n{BARE}\n\n", [], set()),
     "comment-and-floater-lines": Case(
@@ -211,8 +233,9 @@ def test_check_fails_and_leaves_the_committed_netlist_alone(
     assert committed.read_bytes() == before
 
 
-def test_output_dir_publishes_nothing(tmp_path, lost_deck):
-    schematic = _schematic(tmp_path, HEADER + _then_resistors(BARE))
+@pytest.mark.parametrize("wire", [BARE, f"{BARE}\n# bias {{"], ids=["bare", "comment"])
+def test_output_dir_publishes_nothing(tmp_path, lost_deck, wire):
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(wire))
     destination = tmp_path / "split"
 
     with pytest.raises(NetlistError) as excinfo:

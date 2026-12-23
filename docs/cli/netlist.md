@@ -254,6 +254,11 @@ rest of that line, and `R1` is absent from the netlist. The only trace is a
 prints for spaces after a complete record. xschem itself writes the braces, so
 this affects hand-written and generated schematics.
 
+An intervening comment can hide the same loss. With `# bias {` between the
+bare wire and `R1`, xschem opens the wire's property string inside the comment
+and closes it at the end of `{devices/res.sym}`. The error identifies the wire
+and the `R1` line. Giving the wire its own `{}` keeps both resistors.
+
 `klt netlist` reads the schematic records itself. A record whose string lies
 past text on a later line is an error (exit `1`) with
 `error.code: "record_without_braces"`, and nothing is written. It applies to
@@ -294,6 +299,11 @@ names in a `** sch_path:` comment. These are not read:
   because xschem keeps that record.
 - A string that is opened and never closed is not detected. Its text can span
   lines, so it reads as one long property string.
+- A drawing or text record with missing numeric fields can also consume an
+  instance. This case is tracked in #10586.
+- A bare drawing record on a positive layer outside xschem's configured range,
+  or a lone `C` before a complete instance, can trigger this check even when
+  xschem keeps the instance.
 
 `--backend batch` runs `klt netlist` on the runner, so it returns this code
 when the runner's `klt` has this check. That was not measured.

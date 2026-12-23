@@ -123,26 +123,47 @@ def _unknown_record_end(data: bytes, pos: int) -> int:
     return len(data)
 
 
+def _consumed_from(
+    data: bytes, begin: int, brace: int, closed: int | None
+) -> tuple[int, int] | None:
+    """Offsets of the record's line break and the first later text it consumed."""
+    line_break = _LINE_BREAK_RE.search(data, begin, brace)
+    if line_break is None:
+        return None
+    # A brace inside a comment can open the string. Follow it to its closing
+    # brace to see which record was swallowed, skipping whole comment lines.
+    # For an unclosed string only the text skipped before it is evidence.
+    end = brace if closed is None else closed
+    comments = _COMMENTS_RE.match(data, line_break.end(), end)
+    assert comments is not None  # the pattern also matches an empty prefix
+    first = comments.end()
+    # A property string can legitimately start on its own line.
+    if first < end and data[first : first + 1] != b"{":
+        return line_break.start(), first
+    return None
+
+
 class _RecordReader:
-    """xschem's position in one record, and the text it skipped to reach
-    each string: ``(from, to)`` offsets, one pair for each string read."""
+    """xschem's position in one record and the first later text it consumed."""
 
     def __init__(self, data: bytes, pos: int) -> None:
         self.data = data
         self.pos = pos
-        self.skipped: list[tuple[int, int]] = []
+        self.consumed: tuple[int, int] | None = None
         self.done = False
 
     def string(self, *, ends_record_if_empty: bool) -> None:
         """``load_ascii_string()``: skip to the next ``{`` and read to its ``}``."""
         brace = self.data.find(b"{", self.pos)
-        closed = _string_end(self.data, brace) if brace >= 0 else None
+        if brace < 0:
+            brace = len(self.data)
+        closed = _string_end(self.data, brace)
+        if self.consumed is None:
+            self.consumed = _consumed_from(self.data, self.pos, brace, closed)
         if closed is None:
             # No string before the end of the file: xschem read all of it.
-            self.skipped.append((self.pos, len(self.data) if brace < 0 else brace))
             self.pos, self.done = len(self.data), True
             return
-        self.skipped.append((self.pos, brace))
         self.pos = closed
         if ends_record_if_empty and _EMPTY_STRING_RE.match(self.data, brace):
             self.done = True
@@ -165,11 +186,10 @@ class _RecordReader:
 
 def _read_record(
     data: bytes, pos: int, shape: str
-) -> tuple[int, list[tuple[int, int]]]:
+) -> tuple[int, tuple[int, int] | None]:
     """Follow xschem through the record whose tag ends at ``pos``.
 
-    Returns where it stops reading, and the text it skipped in front of each
-    string.
+    Returns where it stops reading and the offsets of any consumed record.
     """
     reader = _RecordReader(data, pos)
     steps: Iterator[str] = iter(shape)
@@ -183,23 +203,7 @@ def _read_record(
             if step == "p":
                 steps = chain(repeat("f", 2 * min(max(value, 0), _MAX_POINTS)), steps)
             reader.done = reader.done or (step == "l" and value < 0)
-    return reader.pos, reader.skipped
-
-
-def _consumed_from(
-    data: bytes, skipped: list[tuple[int, int]]
-) -> tuple[int, int] | None:
-    """Where the record's own line ends and where the later text that xschem
-    skipped begins, or ``None`` when every string was on the record's line
-    or had only white space and comments in front of it."""
-    for begin, stop in skipped:
-        line_break = _LINE_BREAK_RE.search(data, begin, stop)
-        if line_break is None:
-            continue
-        comments = _COMMENTS_RE.match(data, line_break.end(), stop)
-        if comments is not None and comments.end() < stop:
-            return line_break.start(), comments.end()
-    return None
+    return reader.pos, reader.consumed
 
 
 def _records_without_braces(data: bytes) -> list[tuple[int, int, int, int]]:
@@ -217,16 +221,15 @@ def _records_without_braces(data: bytes) -> list[tuple[int, int, int, int]]:
     while (tag := _TAG_RE.search(data, pos)) is not None:
         kind = tag.group()
         shape = _RECORD_SHAPES.get(kind)
-        skipped: list[tuple[int, int]] = []
+        consumed = None
         if shape is None:
             # xschem puts an opening brace back and reads it as a string.
             pos = tag.start() if kind == b"{" else tag.end()
             pos = _unknown_record_end(data, pos)
         else:
-            pos, skipped = _read_record(data, tag.end(), shape)
+            pos, consumed = _read_record(data, tag.end(), shape)
         pos = _line_end(data, pos)
-        consumed = None if depth else _consumed_from(data, skipped)
-        if consumed is not None:
+        if consumed is not None and not depth:
             found.append((tag.start(), consumed[0], consumed[1], pos))
         depth = max(0, depth + _EMBEDDED_DEPTH.get(kind, 0))
     return found
@@ -293,7 +296,7 @@ def check_no_record_without_braces(
     from the export.
 
     A record passes when its string follows on its own line, when only white
-    space (line breaks included) or comment lines lie in front of the string,
+    space (line breaks included) or whole comment lines precede the string,
     and when it is the last record of the file, which xschem keeps. Text in
     front of the string on the record's own line passes too: xschem discards
     that text and no other record.

@@ -69,8 +69,9 @@ def _without_the_gate(monkeypatch) -> None:
     )
 
 
-def test_the_issue_fixture_fails_and_writes_nothing(tmp_path, rcfile, capsys):
-    schematic = _schematic(tmp_path, HEADER + _then_resistors(BARE))
+@pytest.mark.parametrize("wire", [BARE, f"{BARE}\n# bias {{"], ids=["bare", "comment"])
+def test_the_issue_fixture_fails_and_writes_nothing(tmp_path, rcfile, capsys, wire):
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(wire))
     Path(rcfile).write_text("", encoding="utf-8")  # the issue's empty rc file
     output = tmp_path / "block.spice"
 
@@ -85,12 +86,13 @@ def test_the_issue_fixture_fails_and_writes_nothing(tmp_path, rcfile, capsys):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("wire", [BARE, f"{BARE}\n# bias {{"], ids=["bare", "comment"])
 def test_check_fails_on_the_deck_that_lost_the_instance(
-    tmp_path, rcfile, capsys, monkeypatch
+    tmp_path, rcfile, capsys, monkeypatch, wire
 ):
     """The committed deck is what xschem writes for the same schematic, so
     without the gate the comparison says ``match``."""
-    schematic = _schematic(tmp_path, HEADER + _then_resistors(BARE))
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(wire))
     committed = tmp_path / "block.spice"
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
@@ -105,11 +107,18 @@ def test_check_fails_on_the_deck_that_lost_the_instance(
 
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "record_without_braces"
+    (found,) = error["records_without_braces"]
+    assert (found["record"], found["consumed"]) == (BARE, R1)
     assert committed.read_bytes() == before
 
 
-def test_the_wire_with_braces_still_generates_both_resistors(tmp_path, rcfile, capsys):
-    schematic = _schematic(tmp_path, HEADER + _then_resistors(WIRE))
+@pytest.mark.parametrize(
+    "wire", [WIRE, f"{WIRE}\n# bias {{"], ids=["braced", "comment"]
+)
+def test_the_wire_with_braces_still_generates_both_resistors(
+    tmp_path, rcfile, capsys, wire
+):
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(wire))
     output = tmp_path / "block.spice"
 
     assert main(_argv(schematic, output, rcfile)) == 0
@@ -143,10 +152,14 @@ def test_a_lost_wire_disconnects_the_resistors(tmp_path, rcfile, monkeypatch):
     assert len(first & second) == 1  # the top wire joins them, the lower is lost
 
 
-@pytest.mark.parametrize("header", [HEADER, ""], ids=["version-record", "headerless"])
-def test_a_subcircuit_sheet_fails_the_run(tmp_path, rcfile, monkeypatch, header):
+@pytest.mark.parametrize(
+    ("header", "wire"),
+    [(HEADER, BARE), ("", BARE), (HEADER, f"{BARE}\n# bias {{")],
+    ids=["version-record", "headerless", "comment"],
+)
+def test_a_subcircuit_sheet_fails_the_run(tmp_path, rcfile, monkeypatch, header, wire):
     _schematic(tmp_path, _CHILD_SYMBOL, "child.sym")
-    child = _schematic(tmp_path, header + _PIN + _then_resistors(BARE), "child.sch")
+    child = _schematic(tmp_path, header + _PIN + _then_resistors(wire), "child.sch")
     top = _schematic(tmp_path, HEADER + "C {child.sym} 0 0 0 0 {name=x1}\n")
     output = tmp_path / "block.spice"
     with monkeypatch.context() as patch:
