@@ -334,7 +334,7 @@ def check_no_empty_symbol_reference(
     expands. Generator programs and unreadable paths are skipped. The decks
     do not contain the schematic text that a generator emitted.
     """
-    children = []
+    children: list[str] = []
     for name in decks:
         with open(os.path.join(work_dir, name), "rb") as handle:
             children.extend(
