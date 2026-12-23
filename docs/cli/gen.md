@@ -4152,6 +4152,50 @@ $ klt gen --pdk-pcell SG13_native_pcell_lib/Via --params '{"w": 1.5}' \
     --pdk ihp-sg13g2 -o output/via.gds --format json
 ```
 
+### Non-positive gate length on gf180mcu `nfet` and `pfet` with a guard ring
+
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/nfet` and
+`gf180mcu_klayoutapi/pfet` with an application error (exit `1`) when the
+request has `bulk` set to `"Guard Ring"`, no `volt`, and `l` ≤ 0 — before the
+vendor's draw starts and with no file written (issue #10768). The error names
+`l` and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nfet': params.l=-2 um must be positive with bulk 'Guard Ring' and volt unset -- the vendor raises l to its minimum only when volt is set, and without that a non-positive l can turn its guard-ring contact count negative, which KLayout reads as a very large one, so the draw never returns (issue #10768). Pass a positive l, or set volt" } }
+```
+
+The vendor cell raises `l` to the cell's minimum only when `volt` names one
+of its choices. With `volt` unset a non-positive `l` reaches the draw as
+given, and the guard ring's horizontal contact count is derived from `l`. On
+open_pdks `gf180mcuD` revision `f6eeac7`, a guard-ring `nfet` requested with
+`l` = -2 µm and no `volt` stayed inside the vendor's draw routine at full
+CPU, writing no file and printing nothing. Where that starts depends on the
+other parameters (`nf` = 1 from `l` = -1.8 µm down, `nf` = 5 already at
+`l` = -1 µm), so klt refuses every `l` ≤ 0 in this configuration; `l` = 0
+and `l` = -1 at the default `nf` used to draw a file, which is not a device
+either. klt sets no time limit on a vendor draw.
+
+These requests are not refused and are drawn as before:
+
+| Request | Why |
+| --- | --- |
+| `l` > 0, or `l` omitted (the vendor's default is 0.28 µm) | a positive length |
+| any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
+| any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
+
+klt does not check a length on any other gf180mcu cell or in any other PCell
+library, and does not check `w`.
+
+```bash
+# Refused: exit 1, no file.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":-2}' -o n.gds --format json
+
+# Drawn: a positive length.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":1}' -o n.gds --format json
+```
+
 ## Text format
 
 The default `text` format prints a short summary. It is intended for human
