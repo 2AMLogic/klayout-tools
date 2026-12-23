@@ -285,7 +285,9 @@ written by the 0.28.x serializer, issue
   `klt extract` and `klt lvs` refuse such a module up front (issue
   [#10822](https://github.com/2AMLogic/klayout-tools/issues/10822)): with
   `klayout==0.28.17.post1` both died mid-run on `Netlist.top_circuits()`,
-  a 0.30 method. Both now check the imported module's version before any
+  which that module lacks (0.29.x has it, but not the
+  `LayoutToNetlist.polygons_of_net` and `texts_of_net` that extraction
+  calls). Both now check the imported module's version before any
   engine runs and fail with a minimum-version error naming the installed
   version, the `klayout>=0.30` floor and `pip install 'klayout>=0.30'` —
   `ExtractError` for `klt extract`, `LvsError` for `klt lvs`, so exit 1 and

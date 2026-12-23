@@ -5,12 +5,12 @@
 (``docs/design/klayout-engine-version-pin.md``). A resolver therefore never
 pairs this package with an older module, but ``pip install --no-deps`` beside
 an already-installed ``klayout==0.28.x`` does, and nothing in ``klt`` said so.
-Both verbs are built on 0.30-only API (``Netlist.top_circuits()``,
-``LayoutToNetlist.polygons_of_net(net, layer)``), so on the
-``klayout==0.28.17.post1`` distribution -- whose module reports
-``0.28.17-1`` -- they died mid-run with ``AttributeError: 'Netlist' object
-has no attribute 'top_circuits'``. :func:`require_supported_klayout` turns
-that into a clean refusal naming the installed version, the floor and the
+On the ``klayout==0.28.17.post1`` distribution -- whose module reports
+``0.28.17-1`` -- both verbs died mid-run with ``AttributeError: 'Netlist'
+object has no attribute 'top_circuits'``. A 0.29.x module has that method
+but still lacks ``LayoutToNetlist.polygons_of_net`` and ``texts_of_net``,
+which extraction calls. :func:`require_supported_klayout` turns such a
+crash into a clean refusal naming the installed version, the floor and the
 remedy.
 
 Every function here is pure over the version string it is handed and imports

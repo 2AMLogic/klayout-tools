@@ -6,8 +6,8 @@ point both verbs call.
 ``pyproject.toml`` declares ``klayout>=0.30`` as a floor, but an install made
 with ``--no-deps`` beside an older module bypasses it. On the
 ``klayout==0.28.17.post1`` distribution -- whose module reports
-``0.28.17-1`` -- both verbs then died mid-run on the 0.30-only
-``Netlist.top_circuits()``.
+``0.28.17-1`` -- both verbs then died mid-run on
+``Netlist.top_circuits()``, which that module does not have.
 
 The CLI cases live here rather than beside the other ``klt extract``/``klt
 lvs``/``klt pex`` tests because those modules sit at their file-size ratchet
