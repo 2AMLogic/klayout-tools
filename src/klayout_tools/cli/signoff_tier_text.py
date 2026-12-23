@@ -29,7 +29,9 @@ def input_verified_statement(citation: dict) -> str | None:
         return None
     closure = citation.get("sim_closure") or {}
     if closure.get("status") == "stale":
-        paths = ", ".join(row.get("path") or "(unnamed)" for row in closure["stale"])
+        paths = ", ".join(
+            escaped(row.get("path") or "(unnamed)") for row in closure["stale"]
+        )
         return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
     basis = citation.get("content_hash_basis")
     if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
@@ -189,16 +191,17 @@ def print_layout_stream_mismatch(item: dict) -> None:
     block = (item.get("detail") or {}).get(_REASON_LAYOUT_STREAM_MISMATCH)
     if not block:
         return
-    print(f"        layout stream: item 2 attests {', '.join(block['attested'])}")
+    attested = ", ".join(escaped(digest) for digest in block["attested"])
+    print(f"        layout stream: item 2 attests {attested}")
     for conflict in block["conflicts"]:
-        citation = conflict["citation"]
+        citation = escaped(conflict["citation"])
         if "pointer" in conflict:
-            citation += f"#{conflict['pointer']}"
+            citation += f"#{escaped(conflict['pointer'])}"
         if "cwd" in conflict:
-            citation += f" [cwd={conflict['cwd']}]"
+            citation += f" [cwd={escaped(conflict['cwd'])}]"
         print(
             f"        layout stream: item {conflict['item']} {conflict['kind']} "
-            f"({citation}) hashed {conflict['content_hash']}, "
+            f"({citation}) hashed {escaped(conflict['content_hash'])}, "
             "which item 2 did not attest"
         )
 
@@ -208,7 +211,7 @@ def print_binding_members(members: list[dict] | None) -> None:
     (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
     by name, for that module's file-size ratchet."""
     for member in members or []:
-        path = member_label(member.get("path"))
+        path = escaped(member_label(member.get("path")))
         suffix = f" ({member['reason']})" if member.get("reason") else ""
         print(f"        member {path}: {member.get('status')}{suffix}")
 
@@ -293,12 +296,14 @@ def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
     for a list member (``" (member 2 of 3: b.json)"``)."""
     if drift.get("state") != "stale":
         return
+    cited = escaped(drift.get("cited_deck_content_hash"))
+    version = escaped(drift.get("cited_klt_version"))
     print(
         f"        deck_drift: stale{member} -- the cited report ran against a deck "
         "this klt does not ship "
-        f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
+        f"(cited_deck_content_hash={cited}, "
         f"running_deck_content_hash={drift.get('running_deck_content_hash')}, "
-        f"cited_klt_version={drift.get('cited_klt_version')})"
+        f"cited_klt_version={version})"
     )
 
 
@@ -307,7 +312,7 @@ def _print_citation_deck_drift(
 ) -> None:
     parts = citation.get("parts") or []
     if not parts:
-        where = f"{member}: {label}" if label else member
+        where = f"{member}: {escaped(label)}" if label else member
         _print_stale_deck_drift(
             citation.get("deck_drift") or {}, f" ({where})" if where else ""
         )
@@ -315,7 +320,7 @@ def _print_citation_deck_drift(
     # The lead part is also copied into the compound citation. Print each
     # part once and identify its evidence, including within grouped item 11.
     for part in parts:
-        source = part.get("file") or part.get("command")
+        source = escaped(part.get("file") or part.get("command"))
         where = member or part["kind"]
         _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
 
