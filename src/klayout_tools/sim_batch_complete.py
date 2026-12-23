@@ -223,6 +223,10 @@ def _write(path: str, document: dict[str, Any]) -> bool:
     return True
 
 
+def _corner_timed_out(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") == "timeout" for d in corner.get("diagnostics") or [])
+
+
 def finish(
     artifacts_dir: str,
     fingerprint: Callable[[], str],
@@ -247,7 +251,7 @@ def finish(
     record names the request only when every reused corner is known to come
     from it. An unsharded sweep whose checkpoint does not say leaves no record:
     a later resume runs it again rather than vouch for those corners.
-    Return False if the write failed so the caller retains its checkpoint.
+    Return False when the checkpoint and last receipt are needed for a retry.
     """
     if backend != "batch" or outstanding or attach_job_id is not None:
         return True
@@ -260,9 +264,15 @@ def finish(
     )
     # A record still here is the one this run replayed (a fresh run discards
     # it first), so only the map is left to remove.
+    has_map = os.path.isfile(map_path)
     if not os.path.isfile(path) and (
-        os.path.isfile(map_path) or (resume_subset and request_sha256 is not None)
+        has_map or (resume_subset and request_sha256 is not None)
     ):
+        # The last job's receipt checks timeout_s; the completion record
+        # ignores it. Keep the checkpoint paired with that receipt so the
+        # same limit can collect the job and a changed limit can rerun it.
+        if not has_map and any(_corner_timed_out(c) for c in corners):
+            return False
         document = {
             "schema_version": _SCHEMA_VERSION,
             "fingerprint": fingerprint(),
@@ -359,6 +369,15 @@ def reuse_or_harvest(
                     file=sys.stderr,
                 )
                 return engine_version, remote, history
+            if not os.path.isfile(
+                os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+            ):
+                # A partial checkpoint does not record the time limit under
+                # which a corner timed out. Retry it with the outstanding set.
+                for unit, corner in list(pre_completed.items()):
+                    if _corner_timed_out(corner):
+                        del pre_completed[unit]
+                        checkpoint.completed.pop(unit, None)
         elif not resume:
             _discard(path)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(

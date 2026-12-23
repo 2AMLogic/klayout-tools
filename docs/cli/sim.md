@@ -99,10 +99,10 @@ this document (and the code) win.
   are already terminal (`done`) are collected and their units reused, and
   only the unlaunched/unfinished/failed ones are submitted again (see
   "Lost and interrupted shards are resumable too" below). A completed sharded
-  sweep or an unsharded sweep finished across jobs is re-reported from
-  `batch-complete.json` without submitting another job. On a resume the
-  fleet size is capped at the number of outstanding units, so reusing units
-  never trips the "hosts exceeds the number of units" refusal (a fresh run
+  sweep or an unsharded sweep finished across jobs without a per-corner timeout
+  is re-reported from `batch-complete.json` without submitting another job.
+  On a resume the fleet size is capped at the number of outstanding units,
+  so reusing units never trips the "hosts exceeds the number of units" refusal (a fresh run
   with `--hosts` above its unit count is still refused). See "Wall-clock
   budget, orphan safety, and resume" below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
@@ -1586,9 +1586,9 @@ shard map, its submit receipts and a `checkpoint.json` of the units it
 collected in `-o`, and the recovery command above continues it from there.
 The retained batch state outranks the checkpoint, so that resume stays on
 `batch` and submits only the units that never ran. A completed sharded run
-or an unsharded run finished across jobs leaves `batch-complete.json`,
-which the next `--resume` re-reports without
-submitting anything. A fresh single-corner probe runs locally and writes
+or an unsharded run finished across jobs without a per-corner timeout leaves
+`batch-complete.json`, which the next `--resume` re-reports without submitting
+anything. A fresh single-corner probe runs locally and writes
 a local checkpoint when resume is enabled. With `$KLT_SIM_BACKEND=remote`,
 even a fresh multi-unit `--resume` runs locally. Before this change the
 flag alone stepped the `batch` host default back to `local` on the very
@@ -3646,11 +3646,16 @@ refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 When every corner has a result, a sharded sweep replaces its shard map with
 `<artifacts-dir>/batch-complete.json`. An unsharded sweep also writes this
 record if a resume combined checkpointed corners with a later job. Its last
-receipt covers only the corners that job ran. A checkpoint that does not name
-its request (one written by an earlier version) is reused, but leaves no such
-record, so the next resume runs the sweep again. After a whole-job timeout, a
-subsequent resume reports the same corner results, timeout status and exit
-code 4 even if every corner passed.
+receipt covers only the corners that job ran. If a corner hits its own
+`options.timeout_s`, the client keeps the checkpoint and receipt. With the same
+request, `--resume` can collect the last job again. Raising the limit reruns
+that job’s subset. A per-corner timeout found in an earlier partial checkpoint
+joins the next job because the checkpoint does not record its time limit.
+
+A checkpoint from an earlier version that omits the request identity is
+reused, but leaves no completion record, so the next resume runs the sweep
+again. After a whole-job timeout, a subsequent resume reports the same corner
+results, timeout status and exit code 4 even if every corner passed.
 
 The client writes the record atomically (schema_version 1). It contains the
 resume `fingerprint`, a `request_sha256` of the request fields the corners
@@ -6271,8 +6276,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   invocation of the **same** request — this is what makes a short budget an
   acceptable default rather than a reason to avoid one. "Same request" is
   enforced by a SHA-256 fingerprint over the netlist/model library content,
-  analysis, measurement cards, per-corner timeout, engine, and the exact
-  expanded corner-ID list; a checkpoint whose fingerprint no longer matches
+  analysis, measurement cards, engine, and the exact expanded corner-ID list;
+  a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
   — never silently reused against a since-modified request. A `batch`
   checkpoint also records the digest described under "Completion records for
