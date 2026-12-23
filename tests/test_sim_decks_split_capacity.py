@@ -23,7 +23,7 @@ from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
-from test_sim_batch import _CAP_REFUSAL, _FakeClock, _FakeRunner
+from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import install_fake_batch, write_request
@@ -405,13 +405,14 @@ def _normalized(text: str, directory: Path) -> str:
 
 def _run_cli(monkeypatch, capsys, directory: Path):
     """``klt sim`` on a split whose middle slice is refused for capacity, with
-    the job ids fixed: the exit code, stdout and the ``--report-out`` file,
-    normalized, then stderr."""
+    fixed job ids and a repeatable wall clock. Return the exit code, normalized
+    stdout and ``--report-out`` contents, and stderr."""
     directory.mkdir()
     fleet, _clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
     ids = iter(range(3))
     monkeypatch.setattr(sb, "new_job_id", lambda: f"klt-sim-{next(ids):012x}")
+    monkeypatch.setattr(sb, "_utc_now", _fake_clock())
     report_out = directory / "report.json"
     code = main(
         [
