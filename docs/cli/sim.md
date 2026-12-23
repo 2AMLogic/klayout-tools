@@ -11467,6 +11467,24 @@ them with the job
   `models.pdk_root`; see "OSDI (Verilog-A) model preload") are not staged and
   ride along unexpanded at their declared position. A text file that needs a rewrite must be
   UTF-8; unmodified files ship byte-for-byte from their own path.
+- **The corner's model cards expand first.** The generated deck puts the
+  `.lib` cards of the corner's model sections before the netlist's
+  `.include`, and ngspice expands `.lib` cards in deck order, so a netlist
+  library resolves its own relative `.include` and `.lib` targets only after
+  every directory those sections read is on the search list. A target that
+  one of these directories also holds therefore names the model's copy in
+  the deck, while the staged netlist -- resolved on its own -- would ship the
+  other file. Staging reads the netlist's libraries both ways for each
+  corner the request runs, and refuses the job before submission when the
+  sections in use would load different lines, with an error naming the target
+  and both files, for fresh and captured netlists alike. A second copy that
+  changes nothing is not refused: one with the same content and the same
+  dependencies, one that differs only in blank or `*` comment lines or in a
+  section the deck does not use, or one beside a library of a corner that is
+  not requested. A file read with the deck (an inline include) keeps
+  priority. Rename one of the two files, or name the intended one by
+  absolute path
+  ([#10642](https://github.com/2AMLogic/klayout-tools/issues/10642)).
 - **The caller's request is not modified.** The worker receives a rewritten
   *copy*: model references become job-relative staged names, and an
   internal `_staged_model_inputs: true` marker tells the worker's `klt sim`
