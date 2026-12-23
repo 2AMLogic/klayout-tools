@@ -11232,6 +11232,14 @@ them with the job
   unsupported `.lib` form (no arguments, more than two, unbalanced quotes)
   is a named error. Shared dependencies are uploaded once; cycles
   (including a library that `.lib`-references itself) terminate.
+- **`models.param_file` is searched first.** The corner deck includes it before
+  the netlist, so ngspice searches its directory, and those of its own
+  includes, ahead of the netlist's. Staged model dependencies resolve in that
+  order. If one of those directories also holds a file that the netlist names
+  by a relative `.include` or `.lib` path, the deck would load that copy, so
+  the submit is refused with an error naming the target and both files. Rename
+  one of them, or `.include` the intended file by absolute path
+  ([#10637](https://github.com/2AMLogic/klayout-tools/issues/10637)).
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under

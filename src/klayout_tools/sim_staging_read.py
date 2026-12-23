@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
@@ -243,8 +243,16 @@ def _expand_libraries(
             )
 
 
-def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
+def read_files(
+    stager: _Stager,
+    item: _Pending,
+    *,
+    label: str,
+    after_includes: Callable[[], None] | None = None,
+) -> StagedFile:
     """Read the initial file, all its inline includes, then its libraries.
+    ``after_includes`` runs between the two, where the deck reads the files
+    that follow this one.
 
     Library expansion itself reads a library's includes before processing its
     nested library directives. The explicit iterator stack also supports deep
@@ -263,6 +271,8 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    if after_includes is not None:
+        after_includes()
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

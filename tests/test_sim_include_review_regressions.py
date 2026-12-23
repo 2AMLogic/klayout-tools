@@ -184,3 +184,155 @@ def test_selected_library_sections_replay_shared_include_calls(tmp_path, section
     assert len(key) == 3 and all(set(entry) == {"sha256"} for entry in key)
     leaf.write_text(leaf.read_text().replace("1k", "2k"))
     assert _key(body) != key
+
+
+# Issue #10637: the corner deck includes `models.param_file` before the netlist,
+# so the parameter file's directories are searched before the netlist's.
+PARAM_DIVIDER = "Vd d 0 1\nR0 d 0 1meg\n"
+PARAM_TOP = ".lib tt\n.include i.cir\n.endl tt\n"
+PARAM_NO_DEPS = ".lib tt\n* no dependencies\n.endl tt\n"
+PARAM_LAYOUTS = {
+    # The issue's tree: i.cir beside a netlist include and beside the file.
+    "netlist_include_dir": (
+        {
+            "body.cir": ".include nb/n.cir\n" + PARAM_DIVIDER,
+            "nb/n.cir": "* empty\n",
+            "nb/i.cir": "R1 d 0 1k\n",
+            "pf/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -2.001e-3,
+    ),
+    # A directory the parameter file's own include put on the list.
+    "nested_param_dir": (
+        {
+            "pf/p.cir": ".include sub/q.cir\n",
+            "pf/sub/q.cir": "* empty\n",
+            "pf/sub/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_TOP,
+        },
+        -2.001e-3,
+    ),
+    # The parameter file's own include is read before the netlist's directory.
+    "param_file_include": (
+        {
+            "pf/p.cir": ".include i.cir\n",
+            "pf/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+        -2.001e-3,
+    ),
+    # Its own library is expanded after the netlist, so the netlist's copy wins.
+    "param_file_library": (
+        {
+            "pf/p.cir": ".lib sub/l.lib tt\n",
+            "pf/sub/l.lib": PARAM_TOP,
+            "pf/sub/i.cir": "R1 d 0 500\n",
+            "i.cir": "R1 d 0 1k\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+        -1.001e-3,
+    ),
+}
+
+
+def _param_tree(tmp_path, files):
+    files = {"body.cir": PARAM_DIVIDER, "pf/p.cir": ".param zz=1\n", **files}
+    for name, text in files.items():
+        _write(tmp_path / "src", name, text)
+    return tmp_path / "src" / "body.cir"
+
+
+def _param_deck(tmp_path, name, request, root, body):
+    """A deck carrying the corner's own model cards, then the netlist."""
+    point = sim.CornerPoint("tt", {}, 27)
+    point.param_file = str(root / request["models"]["param_file"])
+    cards = sim.corner_lib_lines(point, str(root / request["models"]["lib"]))
+    text = "\n".join([*cards, f".include {body}"]) + "\n"
+    return str(_write(tmp_path, f"{name}/deck.cir", text))
+
+
+def _param_job(body, *, captured):
+    request = {
+        "models": {"lib": "models/top.lib", "param_file": "pf/p.cir"},
+        "corners": {"process": ["tt"]},
+        "options": {"stage_model_inputs": True},
+    }
+    snapshot = (
+        BatchNetlist.capture(request, str(body)).require_staged() if captured else None
+    )
+    return request, lambda: st.stage_sim_job(
+        request,
+        str(body),
+        request_dir=str(body.parent),
+        netlist_staged_name=BATCH_NETLIST_FILENAME,
+        backend="batch",
+        captured_netlist=snapshot,
+    )
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("layout", sorted(PARAM_LAYOUTS))
+def test_param_file_is_read_before_the_netlist(tmp_path, layout, captured):
+    files, expected = PARAM_LAYOUTS[layout]
+    body = _param_tree(tmp_path, files)
+    request, stage = _param_job(body, captured=captured)
+    job = stage()
+    root = tmp_path / "job"
+    root.mkdir()
+    _materialize(job.files, root)
+    raw = _param_deck(tmp_path, "raw", request, body.parent, body)
+    staged = _param_deck(
+        tmp_path, "staged", job.request, root, root / job.netlist.netlist.staged_name
+    )
+    assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(expected)
+    assert _op_current(staged, tmp_path / "staged-op", 1) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("layout", sorted(PARAM_LAYOUTS))
+def test_param_file_order_selects_the_shipped_dependency(tmp_path, layout, captured):
+    files, expected = PARAM_LAYOUTS[layout]
+    body = _param_tree(tmp_path, files)
+    job = _param_job(body, captured=captured)[1]()
+    shipped = [Path(f.source_path) for f in job.model_files]
+    loaded = [path.read_text() for path in shipped if path.name == "i.cir"]
+    assert loaded == ["R1 d 0 500\n" if expected < -2e-3 else "R1 d 0 1k\n"]
+
+
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("card", [".include i.cir\n", ".lib i.cir tt\n"])
+def test_netlist_target_shadowed_by_param_file_is_refused(tmp_path, card, captured):
+    text = ".lib tt\nR1 d 0 {}\n.endl tt\n" if ".lib" in card else "R1 d 0 {}\n"
+    files = {
+        "body.cir": PARAM_DIVIDER + card,
+        "i.cir": text.format("1k"),
+        "pf/i.cir": text.format("500"),
+        "models/top.lib": PARAM_NO_DEPS,
+    }
+    body = _param_tree(tmp_path, files)
+    stage = _param_job(body, captured=captured)[1]
+    with pytest.raises(sim.SimError, match=r"relative target 'i\.cir' is ambiguous"):
+        stage()
+    # One file reached through both directories is not ambiguous.
+    (body.parent / "pf/i.cir").unlink()
+    (body.parent / "pf/i.cir").symlink_to(body.parent / "i.cir")
+    assert stage().netlist.targets == (("i.cir", str(body.parent / "i.cir")),)
+
+
+@requires_ngspice(min_major=46)
+def test_engine_loads_the_param_file_copy_of_a_netlist_include(tmp_path):
+    """The refusal above: the deck does not load the file beside the netlist."""
+    files = {
+        "body.cir": PARAM_DIVIDER + ".include i.cir\n",
+        "i.cir": "R1 d 0 1k\n",
+        "pf/i.cir": "R1 d 0 500\n",
+        "models/top.lib": PARAM_NO_DEPS,
+    }
+    body = _param_tree(tmp_path, files)
+    request, _ = _param_job(body, captured=False)
+    raw = _param_deck(tmp_path, "raw", request, body.parent, body)
+    assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(-2.001e-3)
