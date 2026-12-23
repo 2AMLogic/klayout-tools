@@ -223,8 +223,13 @@ def _write(path: str, document: dict[str, Any]) -> bool:
     return True
 
 
-def _corner_timed_out(corner: dict[str, Any]) -> bool:
-    return any(d.get("code") == "timeout" for d in corner.get("diagnostics") or [])
+#: Codes of a corner stopped by its time limit, a kill (often for memory) or the
+#: fail-fast probe. ``request_sha256`` ignores the options that set those limits.
+_LIMIT_CODES = frozenset({"timeout", "engine_killed", "timeout_budget_unreachable"})
+
+
+def _stopped_by_limit(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
 
 
 def finish(
@@ -268,10 +273,10 @@ def finish(
     if not os.path.isfile(path) and (
         has_map or (resume_subset and request_sha256 is not None)
     ):
-        # The last job's receipt checks timeout_s; the completion record
-        # ignores it. Keep the checkpoint paired with that receipt so the
-        # same limit can collect the job and a changed limit can rerun it.
-        if not has_map and any(_corner_timed_out(c) for c in corners):
+        # The last job's receipt checks every option; the completion record
+        # ignores execution limits. Keep the checkpoint paired with that receipt
+        # so the same limits collect the job and changed ones rerun it.
+        if not has_map and any(_stopped_by_limit(c) for c in corners):
             return False
         document = {
             "schema_version": _SCHEMA_VERSION,
@@ -372,10 +377,10 @@ def reuse_or_harvest(
             if not os.path.isfile(
                 os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
             ):
-                # A partial checkpoint does not record the time limit under
-                # which a corner timed out. Retry it with the outstanding set.
+                # A partial checkpoint does not record the limits its corners
+                # ran under. Retry a stopped one with the outstanding set.
                 for unit, corner in list(pre_completed.items()):
-                    if _corner_timed_out(corner):
+                    if _stopped_by_limit(corner):
                         del pre_completed[unit]
                         checkpoint.completed.pop(unit, None)
         elif not resume:

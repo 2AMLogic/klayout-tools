@@ -99,8 +99,9 @@ this document (and the code) win.
   are already terminal (`done`) are collected and their units reused, and
   only the unlaunched/unfinished/failed ones are submitted again (see
   "Lost and interrupted shards are resumable too" below). A completed sharded
-  sweep or an unsharded sweep finished across jobs without a per-corner timeout
-  is re-reported from `batch-complete.json` without submitting another job.
+  sweep, or an unsharded sweep finished across jobs with no corner stopped by an
+  execution limit, is re-reported from `batch-complete.json` without submitting
+  another job.
   On a resume the fleet size is capped at the number of outstanding units,
   so reusing units never trips the "hosts exceeds the number of units" refusal (a fresh run
   with `--hosts` above its unit count is still refused). See "Wall-clock
@@ -1586,9 +1587,9 @@ shard map, its submit receipts and a `checkpoint.json` of the units it
 collected in `-o`, and the recovery command above continues it from there.
 The retained batch state outranks the checkpoint, so that resume stays on
 `batch` and submits only the units that never ran. A completed sharded run
-or an unsharded run finished across jobs without a per-corner timeout leaves
-`batch-complete.json`, which the next `--resume` re-reports without submitting
-anything. A fresh single-corner probe runs locally and writes
+or an unsharded run finished across jobs with no corner stopped by an execution
+limit leaves `batch-complete.json`, which the next `--resume` re-reports without
+submitting anything. A fresh single-corner probe runs locally and writes
 a local checkpoint when resume is enabled. With `$KLT_SIM_BACKEND=remote`,
 even a fresh multi-unit `--resume` runs locally. Before this change the
 flag alone stepped the `batch` host default back to `local` on the very
@@ -3646,11 +3647,16 @@ refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 When every corner has a result, a sharded sweep replaces its shard map with
 `<artifacts-dir>/batch-complete.json`. An unsharded sweep also writes this
 record if a resume combined checkpointed corners with a later job. Its last
-receipt covers only the corners that job ran. If a corner hits its own
-`options.timeout_s`, the client keeps the checkpoint and receipt. With the same
-request, `--resume` can collect the last job again. Raising the limit reruns
-that job’s subset. A per-corner timeout found in an earlier partial checkpoint
-joins the next job because the checkpoint does not record its time limit.
+receipt covers only the corners that job ran.
+
+An unsharded sweep leaves no record if an execution limit stopped a corner: its
+own `options.timeout_s` (`timeout`), a kill, often for memory (`engine_killed`),
+or the fail-fast probe (`timeout_budget_unreachable`). The client keeps the
+checkpoint and receipt instead. With the same request, `--resume` collects the
+last job again. Changing an option such as `options.timeout_s`,
+`options.max_workers` or `options.mem_per_worker_mb` reruns that job’s subset. A
+corner stopped this way in an earlier partial checkpoint joins the next job,
+because the checkpoint does not record the limits it ran under.
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep

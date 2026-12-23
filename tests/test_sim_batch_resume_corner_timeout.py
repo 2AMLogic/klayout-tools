@@ -1,10 +1,16 @@
-"""Per-corner time limits on an unsharded sweep finished across jobs."""
+"""Corners stopped by an execution limit on a sweep finished across jobs.
+
+``request_sha256`` ignores ``timeout_s``, ``max_workers``, ``mem_per_worker_mb``
+and ``fail_fast_probe``. That is right for a corner that finished, and wrong for
+one that a limit stopped: changing the limit must run it again.
+"""
 
 import json
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch_complete
 from klayout_tools.cli import main
 from test_sim_batch import _status
 from test_sim_batch_corner_recovery import edit_options, setup_job
@@ -12,65 +18,114 @@ from test_sim_batch_corner_recovery import edit_options, setup_job
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
 
-@pytest.mark.parametrize("timed_out_temp", [27, 24], ids=["final-job", "partial-job"])
-def test_resume_retries_a_timed_out_corner_with_its_higher_limit(
-    tmp_path, monkeypatch, timed_out_temp
-):
+@pytest.fixture
+def limited_sweep(tmp_path, monkeypatch):
+    """Four corners on a fake fleet, and the ``--resume`` that runs them.
+    ``fleet.limited`` maps a temperature to the code its corner stops with."""
     fleet, request = setup_job(
         tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
     )
     local = tmp_path / "client"
     grade = fleet.grade
+    fleet.limited = {}
 
-    def grade_with_timeout(**kwargs):
+    def grade_with_limit(**kwargs):
         corner, version = grade(**kwargs)
-        if corner["temperature_c"] == timed_out_temp and kwargs["timeout_s"] < 900:
+        code = fleet.limited.get(corner["temperature_c"])
+        if code is not None:
             corner["measurements"][0].update(status="error", value=None, margin=None)
             corner.update(
-                runtime_s=kwargs["timeout_s"],
                 status="error",
-                diagnostics=[
-                    dict(
-                        code="timeout", severity="error", message="time limit exceeded"
-                    )
-                ],
+                diagnostics=[dict(code=code, severity="error", message="stopped")],
             )
         return corner, version
 
-    def resume(expected_exit):
+    def resume(expected_exit, *extra):
         fleet.grades.clear()
-        assert (
-            main(["sim", str(request), "--resume", "-o", str(local)]) == expected_exit
-        )
+        argv = ["sim", str(request), "--resume", "-o", str(local), *extra]
+        assert main(argv) == expected_exit
         return json.loads((local / "report.json").read_bytes())
 
-    monkeypatch.setattr(fleet, "grade", grade_with_timeout)
+    monkeypatch.setattr(fleet, "grade", grade_with_limit)
+    return fleet, request, local, resume
+
+
+def _graded(fleet):
+    return {corner["temperature_c"] for corner in fleet.grades.values()}
+
+
+def _codes(corner):
+    return [diagnostic["code"] for diagnostic in corner["diagnostics"]]
+
+
+@pytest.mark.parametrize(
+    "code,limited_temp,change",
+    [
+        pytest.param("timeout", 27, {"timeout_s": 900}, id="timeout-final-job"),
+        pytest.param("timeout", 24, {"timeout_s": 900}, id="timeout-partial-job"),
+        pytest.param("engine_killed", 27, {"max_workers": 1}, id="killed-pool-width"),
+        pytest.param(
+            "engine_killed", 27, {"mem_per_worker_mb": 512}, id="killed-memory-cap"
+        ),
+        pytest.param("engine_killed", 24, {"max_workers": 1}, id="killed-partial-job"),
+        pytest.param(
+            "timeout_budget_unreachable",
+            27,
+            {"fail_fast_probe": False},
+            id="probe-abort",
+        ),
+    ],
+)
+def test_resume_retries_a_limited_corner_after_its_limit_changes(
+    limited_sweep, code, limited_temp, change
+):
+    fleet, request, _, resume = limited_sweep
+    if code == "timeout_budget_unreachable":
+        edit_options(request, fail_fast_probe=True)
+    fleet.limited = {limited_temp: code}
     fleet.interrupt_at = 27
     first = resume(4)
-    assert "batch_job_timeout" in [
-        d["code"] for d in first["corners"][-1]["diagnostics"]
-    ]
-    if timed_out_temp == 24:
-        assert "timeout" in [d["code"] for d in first["corners"][0]["diagnostics"]]
+    assert "batch_job_timeout" in _codes(first["corners"][-1])
+    if limited_temp == 24:
+        assert code in _codes(first["corners"][0])
     fleet.interrupt_at = None
     fleet.keep_report = True
     fleet.default = fake_completed(_status("done"))
 
     completed = resume(4)
-    subset = {27, timed_out_temp}
-    assert {c["temperature_c"] for c in fleet.grades.values()} == subset
-    timed_out = [c for c in completed["corners"] if c["status"] == "error"]
-    assert [c["temperature_c"] for c in timed_out] == [timed_out_temp]
-    assert "timeout" in [d["code"] for d in timed_out[0]["diagnostics"]]
+    subset = {27, limited_temp}
+    assert _graded(fleet) == subset
+    stopped = [c for c in completed["corners"] if c["status"] == "error"]
+    assert [c["temperature_c"] for c in stopped] == [limited_temp]
+    assert code in _codes(stopped[0])
     assert resume(4)["corners"] == completed["corners"]
     assert not fleet.grades
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
-    edit_options(request, timeout_s=900)
+    edit_options(request, **change)
+    fleet.limited = {}
     retried = resume(0)
     assert retried["passed"] == 4
-    assert {c["temperature_c"] for c in fleet.grades.values()} == subset
+    assert _graded(fleet) == subset
     assert len(fleet.argvs_matching("launch", "--apply")) == 3
     assert resume(0)["corners"] == retried["corners"]
     assert not fleet.grades
     assert len(fleet.argvs_matching("launch", "--apply")) == 3
+
+
+@pytest.mark.parametrize("code", ["timeout", "engine_killed"])
+def test_sharded_sweep_with_a_limited_corner_still_leaves_its_record(
+    limited_sweep, code
+):
+    """Its map is dropped on completion, so the record is all a resume has."""
+    fleet, _, local, resume = limited_sweep
+    fleet.limited = {27: code}
+    fleet.keep_report = True
+    fleet.default = fake_completed(_status("done"))
+    completed = resume(4, "--hosts", "2")
+    launches = len(fleet.argvs_matching("launch", "--apply"))
+    assert (local / sim_batch_complete.COMPLETE_FILENAME).is_file()
+
+    assert resume(4, "--hosts", "2")["corners"] == completed["corners"]
+    assert not fleet.grades
+    assert len(fleet.argvs_matching("launch", "--apply")) == launches

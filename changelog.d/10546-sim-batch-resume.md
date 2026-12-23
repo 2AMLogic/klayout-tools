@@ -1,1 +1,1 @@
-- `klt sim --resume` reuses an unsharded batch sweep completed across several jobs. If a corner hit its time limit, increasing `options.timeout_s` lets the final job retry it (#10546).
+- `klt sim --resume` reuses an unsharded batch sweep completed across several jobs. If a corner timed out, was killed (for example for lack of memory) or was stopped by the fail-fast probe, changing `options.timeout_s`, `options.max_workers`, `options.mem_per_worker_mb` or `options.fail_fast_probe` lets the next job retry it (#10546).
