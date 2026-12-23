@@ -4405,6 +4405,15 @@ internal to the reduction. The flag adds the following fields.
   capacitance splits equally across its terminal nodes (the documented
   first-increment rule; per-node capacitance from the graph itself is the
   roadmap's open question).
+- `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
+  into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
+  the whole-net series sum (`legacy_resistance_ohm`) with the largest graph
+  resistance between distinct terminals (`max_pair_resistance_ohm`).
+  `terminal_pair` names those two terminals in matrix order. Ties use the
+  first pair in the upper triangle, read row by row. Both values are in ohms.
+  The field is `null` when `network.written` is `reduced` or `scalar`.
+  For a `legacy` network, `null` means the comparison is unavailable because
+  the graph was skipped, was unsupported, or lacks a complete set of solved pairs.
 - `extraction.resistance_graph.resistance_network`: `true` when the request
   enables the reduced network. The field is absent otherwise.
 - `parasitics.model.resistance_network` (echoed in

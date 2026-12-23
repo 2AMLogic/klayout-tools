@@ -9601,6 +9601,22 @@ the written SPICE.
 klt extract top.gds --deck sky130 --parasitics --resistance-graph --format json
 ```
 
+The graph pass can take far longer than plain parasitic extraction. On
+2026-12-23, `klt extract blocks/gf180-comparator/output/comparator.gds
+--deck gf180mcu --parasitics --format json` took the following wall times
+(one run per row, pinned to one CPU on a shared host).
+
+| Additional flags | Nets visited | Wall time |
+| --- | ---: | ---: |
+| None | 20 | 3.3 s |
+| `--resistance-graph` | 20 | 92.3 s |
+| `--resistance-graph --parasitics-net vdd` | 1 | 66.7 s |
+
+A few large nets can dominate the solve. Here `vdd` alone had 18 terminals,
+1,665 nodes and 2,680 edges. Use `--parasitics-net NET` or
+`--parasitics-net-pattern GLOB` to build graphs only for the selected nets.
+`klt pex` currently has no equivalent graph selector.
+
 Each `parasitics.nets[]` entry gains one key, `resistance_graph` (absent
 without the flag — output is byte-identical to a run that never had it):
 
@@ -9771,6 +9787,12 @@ including `mom_rlc_override` and `parasitic_variant`. PEX aggregates
 those outcomes in its graph coverage counts. The mode requires
 `--resistance-graph`, cannot be combined with `--spef` (the SPEF writer
 models the star/ladder only), and is refused under `--engine klayout-runset`.
+
+When the writer keeps the legacy star, `resistance_graph.legacy_star_comparison`
+gives the whole-net series sum and the largest solved resistance between two
+graph terminals, naming both terminals. A skipped or unsupported graph, or
+even one disconnected pair, makes the comparison `null`. It is also `null`
+when the writer used a reduced network or a scalar.
 
 **Raising the build caps (`--resistance-graph-max-*`, issue #6964).** A net
 over any builder cap is `graph_too_large` and keeps the legacy scalar -- which
