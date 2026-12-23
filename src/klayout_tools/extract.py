@@ -4384,7 +4384,9 @@ def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
             circuit.connect_pin(pin, net)
 
 
-def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
+def _purge_preserving_named_nets(
+    netlist: kdb.Netlist, *, keep_subcircuit_only_nets: bool = False
+) -> None:
     """Run ``Netlist.purge()`` without discarding named/labelled nets that
     are currently exposed as a pin but have no device terminal and no
     subcircuit pin attached (issue #539).
@@ -4399,22 +4401,16 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
     an empty netlist even though its nets are real, distinct, and
     correctly labelled (the bug this issue reports).
 
-    Snapshots every currently-*pinned* net that would otherwise be treated
-    as floating -- name, owning circuit -- *before* calling the real
-    ``purge()``, so every other case is still cleaned up exactly as
-    before: genuinely floating unnamed junk nets, genuinely empty
-    circuits, *and* a named-but-never-promoted internal net (e.g. one the
-    below-top-label/declared-pins reconciliation passes deliberately left
-    unpinned) -- the latter has no SPICE representation at all (no pin, no
-    element references it), so preserving it in the in-memory netlist
-    would silently diverge from what a round trip through
-    ``NetlistSpiceWriter``/``NetlistSpiceReader`` (as `klt lvs`'s
-    pre-extracted-reference path does) can actually reproduce. Restricting
-    this guard to pinned nets keeps every consumer's view consistent.
+    By default, snapshot only pinned floating nets. An unpinned floating
+    net has no SPICE representation, so dropping it keeps the in-memory
+    netlist consistent with a SPICE round trip (including for `klt lvs`).
 
-    Restores whatever ``purge()`` removed from the pinned survivors:
-    recreating the owning circuit if it was dropped entirely, the net if
-    it was dropped, and the pin (reconnected to the recreated net).
+    The FinFET ``--def-net-names`` path sets ``keep_subcircuit_only_nets``
+    (issue #10321) to also snapshot named nets with subcircuit pins but no
+    device terminal. If purge removes the device-free subcircuits, the
+    parent net still supplies geometry for SPEF, including for an internal
+    macro-to-macro route. Recreate its circuit and net as needed, restoring
+    a circuit pin only if the net originally had one.
 
     A recreated circuit/net also carries its predecessor's
     ``Circuit.cell_index``/``Net.cluster_id`` across the purge. That pair is
@@ -4430,7 +4426,7 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
 
     A circuit with genuinely no devices *and* no named/labelled nets finds
     no survivors to snapshot here, so it purges to nothing exactly as
-    before -- this function only ever *adds back* pinned nets ``purge()``
+    before -- this function only ever *adds back* named nets ``purge()``
     would otherwise silently drop, never changes behaviour for the
     legitimate "nothing extracted" case.
 
@@ -4457,20 +4453,29 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
     """
     import klayout.db as kdb
 
-    survivors: list[tuple[str, int, str, int]] = []
+    survivors: list[tuple[str, int, str, int, bool]] = []
     for circuit in netlist.each_circuit():
         for net in circuit.each_net():
-            if not net.name or net.pin_count() == 0:
+            if not net.name or net.terminal_count():
                 continue
-            if net.terminal_count() or net.subcircuit_pin_count():
-                continue
-            survivors.append(
-                (circuit.name, circuit.cell_index, net.name, net.cluster_id)
-            )
+            had_pin = net.pin_count() > 0
+            has_subcircuit_pins = net.subcircuit_pin_count() > 0
+            if (had_pin and not has_subcircuit_pins) or (
+                keep_subcircuit_only_nets and has_subcircuit_pins
+            ):
+                survivors.append(
+                    (
+                        circuit.name,
+                        circuit.cell_index,
+                        net.name,
+                        net.cluster_id,
+                        had_pin,
+                    )
+                )
 
     netlist.purge()
 
-    for circuit_name, cell_index, net_name, cluster_id in survivors:
+    for circuit_name, cell_index, net_name, cluster_id, had_pin in survivors:
         circuit = netlist.circuit_by_name(circuit_name)
         if circuit is None:
             circuit = kdb.Circuit()
@@ -4485,19 +4490,11 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             circuit.cell_index = cell_index
             netlist.add(circuit)
 
-        # Matched by `cluster_id` when it is a real (non-zero) identity,
-        # falling back to the pre-#1540 by-`name` match only for the
-        # `cluster_id == 0` sentinel (issue #1540) -- see this function's own
-        # docstring for why a name-keyed match silently collapses distinct
-        # same-named survivors onto one recreated net. `cluster_id == 0`
-        # means "never tied to a real `LayoutToNetlist` cluster" (see
-        # `_compute_parasitics`'s own `cluster_id == 0` guard) -- true for
-        # every net a hand-built `kdb.Netlist` creates directly (as opposed
-        # to one `l2n.extract_netlist()` produced), where several genuinely
-        # distinct nets can share that same `0` default; matching those by
-        # `cluster_id` alone would reintroduce the identical "several
-        # distinct nets collapse onto one" bug this fix exists to close, just
-        # keyed on `0` instead of on a name string.
+        # By `cluster_id` when non-zero, by `name` only for the `0` sentinel
+        # (issue #1540; the docstring says why a name key collapses distinct
+        # same-named survivors). `0` -- what `_compute_parasitics` guards too --
+        # is never tied to a real `LayoutToNetlist` cluster: every net of a
+        # hand-built `kdb.Netlist`, which all share it, so key on `name` there.
         if cluster_id != 0:
             net = next(
                 (n for n in circuit.each_net() if n.cluster_id == cluster_id), None
@@ -4524,7 +4521,7 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             # seal rings, RDL, power straps) issue #539 exists to preserve.
             net.cluster_id = cluster_id
 
-        if net.pin_count() == 0:
+        if had_pin and net.pin_count() == 0:
             pin = circuit.create_pin(net_name)
             circuit.connect_pin(pin, net)
 
