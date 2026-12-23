@@ -123,3 +123,102 @@ def test_a_copy_that_would_change_a_circuit_is_refused(tmp_path, captured, tree)
     assert f"'{tmp_path / 'models/shared.lib'}' line 2 resolves to " in message
     assert f"'{tmp_path / 'models/x/inner.cir'}' when section 'ss'" in message
     assert f"staged it as '{tmp_path / 'models/y/inner.cir'}'" in message
+
+
+def _assert_model_current(tmp_path, captured, expected):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    assert _currents(tmp_path, [raw], "raw") == pytest.approx([expected])
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    staged = _staged_deck(root, job, ["tt"])
+    assert _currents(tmp_path, [staged], "staged") == pytest.approx([expected])
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize(
+    "alias, expected",
+    [
+        ("bb", -1.001e-3),
+        ("b b", -0.501e-3),
+        ("b,b", -0.501e-3),
+        ("b;b", -0.501e-3),
+        ("b&b", -0.501e-3),
+        ("b'b", -0.501e-3),
+        ("b[b,c]", -1.001e-3),
+    ],
+)
+def test_repeated_include_directory_search(tmp_path, captured, alias, expected):
+    _write(
+        tmp_path,
+        "models/top.lib",
+        f'.lib tt\n.include a/k.cir\n.include "{alias}/k.cir"\n'
+        ".include c/b.cir\n.include p.cir\n.endl tt\n",
+    )
+    _write(tmp_path, "models/a/k.cir", "* shared include\n")
+    _write(tmp_path, f"models/{alias}/p.cir", "R1 d 0 1k\n")
+    (tmp_path / "models" / alias / "k.cir").symlink_to("../a/k.cir")
+    _write(tmp_path, "models/c/b.cir", "* later include\n")
+    _write(tmp_path, "models/c/p.cir", "R1 d 0 2k\n")
+    _assert_model_current(tmp_path, captured, expected)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("right_directory", ["c", "real/sub"])
+def test_repeated_include_in_symlinked_library(tmp_path, captured, right_directory):
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib tt\n.include a/k.cir\n.lib l/m.lib tt\n.endl tt\n",
+    )
+    later = ".include c/b.cir\n" if right_directory == "c" else ""
+    _write(
+        tmp_path,
+        "models/real/m.lib",
+        f".lib tt\n.include sub/k.cir\n{later}.include p.cir\n.endl tt\n",
+    )
+    _write(tmp_path, "models/a/k.cir", "* shared include\n")
+    _write(tmp_path, "models/c/b.cir", "* later include\n")
+    _write(tmp_path, f"models/{right_directory}/p.cir", "R1 d 0 1k\n")
+    _write(tmp_path, "models/l/sub/p.cir", "R1 d 0 2k\n")
+    (tmp_path / "models/l/m.lib").symlink_to("../real/m.lib")
+    for directory in ("l/sub", "real/sub"):
+        sub = tmp_path / "models" / directory
+        sub.mkdir(exist_ok=True)
+        (sub / "k.cir").symlink_to("../../a/k.cir")
+    _assert_model_current(tmp_path, captured, -1.001e-3)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("has_prefix_copy", [False, True])
+def test_relative_include_after_return_from_split_alias(tmp_path, has_prefix_copy):
+    # The prefix word is searched first. When it has no copy, the most recent
+    # include's full directory is still a fallback, even through a symlink.
+    _write(
+        tmp_path,
+        "models/top.lib",
+        '.lib tt\n.include a/k.cir\n.include "b b/k.cir"\n.include p.cir\n.endl tt\n',
+    )
+    _write(tmp_path, "models/a/k.cir", "* shared\n")
+    _write(tmp_path, "models/b b/p.cir", "R1 d 0 1k\n")
+    (tmp_path / "models/b b/k.cir").symlink_to("../a/k.cir")
+    if has_prefix_copy:
+        _write(tmp_path, "models/b/p.cir", "R1 d 0 4k\n")
+    _assert_model_current(tmp_path, False, -0.251e-3 if has_prefix_copy else -1.001e-3)
+
+
+def test_unrepresentable_directory_names_the_model_card(tmp_path):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\n")
+    _write(
+        tmp_path,
+        "models/top.lib",
+        '.lib tt\n.include "a {b}/k.cir"\n.include p.cir\n.endl tt\n',
+    )
+    _write(tmp_path, "models/a {b}/k.cir", "* alias\n")
+    _write(tmp_path, "models/a {b}/p.cir", "R1 d 0 1k\n")
+    with pytest.raises(sim.SimError) as excinfo:
+        _model_job(body, tmp_path / "job", captured=False)
+    assert "models.lib: `.include` 'p.cir'" in str(excinfo.value)
+    assert f"'{tmp_path / 'models/top.lib'}' line 3" in str(excinfo.value)
+    assert f"directory '{tmp_path / 'models/a {b}'}'" in str(excinfo.value)

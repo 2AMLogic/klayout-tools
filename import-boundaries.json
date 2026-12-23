@@ -1587,6 +1587,7 @@
         "klayout_tools.sim_monte_carlo_rollup",
         "klayout_tools.sim_netlist_identity",
         "klayout_tools.sim_netlist_source",
+        "klayout_tools.sim_include_search",
         "klayout_tools.sim_netlist_includes",
         "klayout_tools.sim_netlist_scope",
         "klayout_tools.sim_noise",

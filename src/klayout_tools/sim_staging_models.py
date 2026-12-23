@@ -1,21 +1,20 @@
 """Stage the complete model closure for a request (issues #2668, #10324).
 
 For each corner, ngspice reads all inline includes in a library before
-expanding the nested library cards in the selected section. Each file read
-adds its directory to that corner's search path. The staged references must
-reproduce the dependencies used by each selected circuit. Corners that read
-different files at one directive share a staged copy only when it gives each
-of them its own circuit.
+expanding nested library cards in the selected section. It opens a library by
+its real path and an inline include by its written path. Corners share a staged
+copy only when that copy preserves each selected circuit.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 from ._provenance import sha256_file_required
-from .sim_netlist_includes import IncludeSearchPath, _split_include_target
+from .sim_netlist_includes import _split_include_target
 from .sim_staging import (
     _LIB_RE,
     StagedFile,
@@ -54,19 +53,21 @@ def stage_model_closure(
     lib_names: dict[str, str] = {}
     staged_osdi: list[str] = []
     root_by_name: dict[str, _ModelRoot] = {}
-    declared: list[tuple[_ModelRoot, str]] = []
     for root in roots:
         mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
         name = stager.stage(
             root.path, mode=mode, field=root.field, where=f"declared by {root.field}"
         )
         root_by_name.setdefault(name, root)
-        declared.append((root, name))
         if root.kind == "osdi":
             staged_osdi.append(name)
         else:
             lib_names[root.ref] = name
-    _read_libraries(stager, lib_names, model_selections(request))
+    frames: list[_ModelFile] = []
+    _ModelClosure(stager, frames).read(lib_names, model_selections(request))
+    for frame in frames:
+        staged = frame.staged(stager.capture_bytes)
+        stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
     for item in stager.drain():  # the binaries, after the text closure
         stager.process(item, label=f"model {item.staged_name}")
 
@@ -174,16 +175,6 @@ def _scan_model(
     return frame
 
 
-def _scopes(frame: _ModelFile) -> list[str | None]:
-    """A model file's sections in textual order of first appearance; a
-    directive outside every section belongs to the ``None`` scope."""
-    scopes: list[str | None] = []
-    for card in frame.cards.values():
-        if card.scope not in scopes:
-            scopes.append(card.scope)
-    return scopes
-
-
 def _process_cards(entry: Any, default: str | None) -> list[tuple[str | None, str]]:
     """``(library ref, section)`` per ``.lib`` card a process entry's deck
     carries, in declaration order: a bare string is one section of
@@ -249,35 +240,14 @@ def model_selections(request: dict[str, Any]) -> list[list[tuple[str, str | None
     return selections
 
 
-def _read_libraries(
-    stager: _Stager,
-    libraries: dict[str, str],
-    selections: list[list[tuple[str, str | None]]],
-) -> None:
-    """Record the closure's text files in ``stager.read``, corner by corner.
-
-    ``libraries`` maps declared library references to their staged names
-    in declaration order and ``selections``
-    is :func:`model_selections` for the request.
-    """
-    frames: list[_ModelFile] = []
-    _ModelClosure(stager, frames, stager.inline_dirs).read(libraries, selections)
-    for frame in frames:
-        staged = frame.staged(stager.capture_bytes)
-        stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
-
-
 class _ModelClosure:
     """Resolve selected circuits independently, then stage remaining library cards."""
 
-    def __init__(
-        self, stager: _Stager, frames: list[_ModelFile], seed: list[str]
-    ) -> None:
+    def __init__(self, stager: _Stager, frames: list[_ModelFile]) -> None:
         self.stager = stager
         self.frames = frames
         self.by_name: dict[str, _ModelFile] = {}
-        self.seed = list(seed)
-        self.dirs = list(seed)
+        self.dirs = list(stager.inline_dirs)
         self.met: set[tuple[str, str | None]] = set()
         self.context: set[tuple[str, str | None]] = set()
         self.checking = True
@@ -293,7 +263,7 @@ class _ModelClosure:
             for ref, section in cards:
                 self._select(self._file(libraries[ref]), section)
             self.met |= self.context
-            for directory in self.stager.search.dirs:
+            for directory in self.search_dirs:
                 if directory not in self.dirs:
                     self.dirs.append(directory)
         for frame in self.frames:
@@ -306,9 +276,17 @@ class _ModelClosure:
         """Start a walk with its own search list: a corner's starts from the
         deck's reads and has nothing expanded yet; the last one starts from
         every directory any corner reached and skips what they met."""
-        self.stager.search = IncludeSearchPath()
-        self.stager.search.dirs = list(self.dirs if done else self.seed)
+        self.last_include: str | None = None
+        self.search_dirs = list(self.dirs if done else self.stager.inline_dirs)
         self.context = set(done)
+
+    def _visit(self, path: str, section: str | None) -> str:
+        # A .lib opens its real file, an inline include keeps the spelling it used.
+        opened = os.path.realpath(path) if section is not None else path
+        directory = os.path.dirname(opened)
+        if directory not in self.search_dirs:
+            self.search_dirs.append(directory)
+        return opened
 
     def _file(self, name: str) -> _ModelFile:
         """Parse a staged file the first time any corner reads it."""
@@ -321,37 +299,38 @@ class _ModelClosure:
     def _select(self, frame: _ModelFile, section: str | None) -> None:
         """Expand the deck's ``.lib <frame> <section>`` card: the library,
         then each nested card it meets, depth-first."""
-        self.stager.search.visit(frame.item.local_path)
+        path = self._visit(frame.item.local_path, section)
         self.selecting = (
             f"'{frame.item.local_path}' is included by the deck"
             if section is None
             else f"section {section!r} of library '{frame.item.local_path}' is selected"
         )
-        stack: list[tuple[_ModelFile, list[tuple[_ModelFile, int]]]] = []
-        self._push(stack, frame, section)
+        stack: list[tuple[str, list[tuple[_ModelFile, int]]]] = []
+        self._push(stack, frame, path, section)
         while stack:
-            carrier, cards = stack[-1]
+            origin, cards = stack[-1]
             if not cards:
                 stack.pop()
                 continue
             line, index = cards.pop(0)
             wanted = line.cards[index].section
-            library = self._dependency(line, index, wanted, inside=True)
-            self._push(stack, library, wanted)
+            library, path = self._dependency(line, index, wanted, origin, inside=True)
+            self._push(stack, library, path, wanted)
 
     def _push(
         self,
-        stack: list[tuple[_ModelFile, list[tuple[_ModelFile, int]]]],
+        stack: list[tuple[str, list[tuple[_ModelFile, int]]]],
         frame: _ModelFile,
+        path: str,
         section: str | None,
     ) -> None:
         key = (frame.item.staged_name, section)
         if key not in self.context:
             self.context.add(key)
-            stack.append((frame, self._read(frame, section)))
+            stack.append((path, self._read(frame, path, section)))
 
     def _read(
-        self, frame: _ModelFile, section: str | None
+        self, frame: _ModelFile, path: str, section: str | None
     ) -> list[tuple[_ModelFile, int]]:
         """Read every inline include depth-first, in textual order. An included
         file inherits its caller's scope. Only library cards in the selected
@@ -359,14 +338,16 @@ class _ModelClosure:
         cards: list[tuple[_ModelFile, int]] = []
         left_open = defined = False
         active = {frame.item.staged_name}
-        stack: list[tuple[_ModelFile, Iterator[tuple[int, _Card]], str | None]] = [
-            (frame, iter(frame.cards.items()), None)
+        stack: list[tuple[_ModelFile, str, Iterator[tuple[int, _Card]], str | None]] = [
+            (frame, path, iter(frame.cards.items()), None)
         ]
         while stack:
-            current, lines, parent_scope = stack[-1]
+            current, origin, lines, parent_scope = stack[-1]
             found = next(lines, None)
             if found is None:
                 stack.pop()
+                if stack or section is None:
+                    self.last_include = origin
                 active.remove(current.item.staged_name)
                 left_open = left_open or current.left_open
                 defined = defined or section in current.sections
@@ -382,24 +363,39 @@ class _ModelClosure:
             # The engine takes the first definition of a section it finds.
             defined = defined or current.sections.get(section, index) < index
             wanted = None if defined else section
-            child = self._dependency(current, index, wanted, inside=inside)
+            child, opened = self._dependency(
+                current, index, wanted, origin, inside=inside
+            )
             if child.item.staged_name not in active:
                 active.add(child.item.staged_name)
-                stack.append((child, iter(child.cards.items()), scope))
+                stack.append((child, opened, iter(child.cards.items()), scope))
         return cards
 
     def _dependency(
-        self, carrier: _ModelFile, index: int, section: str | None, *, inside: bool
-    ) -> _ModelFile:
+        self,
+        carrier: _ModelFile,
+        index: int,
+        section: str | None,
+        origin: str,
+        *,
+        inside: bool,
+    ) -> tuple[_ModelFile, str]:
         """Walk the file this corner actually reads. A corner's use is recorded,
         and :meth:`read` picks the staged copy once every corner is known."""
         card = carrier.cards[index]
         if not self.checking and card.staged is not None:
-            return self.by_name[card.staged]
+            child = self.by_name[card.staged]
+            return child, self._visit(child.item.local_path, card.section)
         item = carrier.item
         directive = "`.lib`" if card.section is not None else "`.include`"
         path = self.stager._resolve_model_target(
-            card.target, item=item, index=index + 1, directive=directive
+            card.target,
+            item=item,
+            index=index + 1,
+            directive=directive,
+            directories=self.search_dirs,
+            origin=origin,
+            last_include=self.last_include if card.section is None else None,
         )
         self.stager._require_decodable(item, index + 1, carrier.decodable)
         name = self.stager.stage(
@@ -409,12 +405,11 @@ class _ModelClosure:
             depth=item.depth + 1,
             where=f"{directive} in '{item.local_path}' line {index + 1}",
         )
-        self.stager.search.visit(path)
         if self.checking:
             card.uses.setdefault(_Use(name, section, inside), self.selecting)
         else:
             self._bind(carrier, index, name)
-        return self._file(name)
+        return self._file(name), self._visit(path, card.section)
 
     @staticmethod
     def _bind(carrier: _ModelFile, index: int, name: str) -> None:
@@ -494,6 +489,6 @@ class _ModelClosure:
         while stack:
             frame = stack.pop()
             first = len(self.frames)
-            for scope in _scopes(frame):
+            for scope in dict.fromkeys(card.scope for card in frame.cards.values()):
                 self._select(frame, scope)
             stack.extend(reversed(self.frames[first:]))

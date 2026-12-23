@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ._spice_text import spice_directive_text
+from .sim_include_search import _UnsupportedDirectory, model_target
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
     IncludeSearchPath,
@@ -356,13 +357,16 @@ class _DirectiveRewriter:
             "definitions and `.lib <file> <section>` references only"
         )
 
-    def _model_target_path(self, target: str, item: _Pending) -> str:
-        """The file a model dependency ``target`` carried by ``item`` names
-        in the current search state (no existence check)."""
-        return self.search.resolve(os.path.expandvars(target), item.local_path)
-
+    @staticmethod
     def _resolve_model_target(
-        self, target: str, *, item: _Pending, index: int, directive: str
+        target: str,
+        *,
+        item: _Pending,
+        index: int,
+        directive: str,
+        directories: list[str],
+        origin: str,
+        last_include: str | None,
     ) -> str:
         """Resolve a dependency of a staged model file on *this* host. A
         staged model closure is self-contained, so ``$VAR`` targets are
@@ -380,7 +384,13 @@ class _DirectiveRewriter:
                 "options.stage_model_inputs resolves the model closure on the "
                 "submitting host, so set the variable or use a literal path"
             )
-        resolved = self._model_target_path(target, item)
+        try:
+            resolved = model_target(target, directories, origin, last_include)
+        except _UnsupportedDirectory as exc:
+            raise ModelStagingError(
+                f"{item.field}: {directive} {target!r} in {where}: cannot reproduce "
+                f"ngspice's search through directory {str(exc)!r}"
+            ) from exc
         if not os.path.isfile(resolved):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} does "
