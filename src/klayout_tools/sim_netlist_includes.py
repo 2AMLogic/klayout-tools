@@ -2,11 +2,11 @@
 rewritten netlist copy (issue #10229).
 
 :class:`IncludeSearchPath` is ngspice's rule for a relative ``.include``,
-shared by the off-host stager (:mod:`klayout_tools.sim_staging`) and by
-:func:`absolutize_closure`, so a local, a gated and a staged run of one
-request load the same files. The rest of the module is the executing
-corner's own netlist-body work: ``$VAR``/``~`` expansion (issue #2926) and
-the re-pointing a deck copy written elsewhere needs.
+shared by the off-host stager (:mod:`klayout_tools.sim_staging`),
+:func:`absolutize_closure` and the deck-list closure scan
+(:mod:`klayout_tools.sim_deck_closure`), so every run of one request
+loads the same files. The rest is the corner's own netlist-body work, the
+``$VAR``/``~`` expansion (issue #2926) and the re-pointing a relocated deck copy needs.
 """
 
 from __future__ import annotations

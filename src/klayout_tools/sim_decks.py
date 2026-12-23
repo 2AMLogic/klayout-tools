@@ -36,17 +36,19 @@ Preservation contract (the point of this module):
   rewrites ``.include`` directives to flat staged names
   (:mod:`klayout_tools.sim_staging`), a deck ships byte-for-byte. Its
   ``.include``/``.inc`` closure -- and the file of every
-  ``.lib <file> <section>`` model reference -- is instead staged at the
-  *declared relative paths* inside the unit's own directory, so the
-  unmodified directives resolve there. A target that cannot be staged
-  that way -- absolute paths outside the PDK roots, ``..``-climbing
-  relatives, files that resolve nowhere on the submitting host -- is a
-  named error *before* any billable launch, never a silent remote
-  failure. ``$VAR``-bearing and PDK-rooted targets stay the executing
-  host's to resolve, exactly as in the corner path.
+  ``.lib <file> <section>`` model reference -- is instead staged inside
+  the unit's own directory at the path each file has relative to the
+  deck's, the files being the ones ngspice loads for the deck where it
+  lies (:func:`_scan_deck_closure`), so the unmodified directives resolve
+  there. A target that cannot be staged that way -- absolute paths
+  outside the PDK roots, files loaded from above the deck's directory,
+  files that resolve nowhere on the submitting host -- is a named error
+  *before* any billable launch, never a silent remote failure.
+  ``$VAR``-bearing and PDK-rooted targets stay the executing host's to
+  resolve, exactly as in the corner path.
 - **Units are isolated.** Every unit runs in its own directory
   (``<outdir>/<id>/``); its deck, declared inputs and include closure are
-  copied there under the declared names, so two units may share filenames
+  copied there under their unit-relative names, so two units may share filenames
   freely. ``ngspice -b <deck>`` runs with that directory as ``cwd``.
 - **Streams are evidence.** Each unit's engine stdout and stderr are
   captured as separate **binary** files (``stdout.bin``/``stderr.bin``)
@@ -89,6 +91,7 @@ from . import (
     ngspice_build,
     remote_transport,
     sim_batch,
+    sim_deck_closure,
     sim_deck_expand,
     sim_decks_launch,
     sim_decks_record,
@@ -447,7 +450,7 @@ def _plan_caller_unit(
             source, request_dir=request_dir, where=f"{input_where}.path"
         )
         name = _validate_relative_dest(name, f"{input_where}.name")
-        _claim_destination(occupied, name, path, where=input_where)
+        sim_deck_closure.claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
     includes, host_resolved = _scan_deck_closure(
@@ -485,7 +488,9 @@ def _plan_worker_unit(
     for input_index, item in enumerate(raw_inputs):
         input_where = f"{where}.inputs[{input_index}]"
         ref = _worker_ref(item, request_dir=request_dir, where=input_where)
-        _claim_destination(occupied, ref["name"], ref["staged"], where=input_where)
+        sim_deck_closure.claim_destination(
+            occupied, ref["name"], ref["staged"], where=input_where
+        )
         inputs.append(ref)
     raw_includes = entry.get("includes", [])
     if not isinstance(raw_includes, list):
@@ -495,7 +500,7 @@ def _plan_worker_unit(
         for i, item in enumerate(raw_includes)
     ]
     for include in includes:
-        _claim_destination(
+        sim_deck_closure.claim_destination(
             occupied,
             include["name"],
             include["staged"],
@@ -533,23 +538,6 @@ def _worker_ref(value: Any, *, request_dir: str, where: str) -> dict[str, Any]:
     return {"staged": path, "name": name}
 
 
-def _claim_destination(
-    occupied: dict[str, str], name: str, source: str, *, where: str
-) -> None:
-    """One destination per file per unit: two *different* files claiming the
-    same unit-relative name is a staging collision (one would silently
-    overwrite the other); the same file claiming it twice is deduplicated."""
-    real = os.path.realpath(source)
-    existing = occupied.get(name)
-    if existing is not None and os.path.realpath(existing) != real:
-        raise _deck_error(
-            f"{where}: destination {name!r} is already claimed by a different "
-            "file -- unit destinations (deck name, inputs, staged includes) "
-            "must be unique within a unit"
-        )
-    occupied[name] = source
-
-
 def _scan_deck_closure(
     deck_path: str,
     deck_name: str,
@@ -558,144 +546,31 @@ def _scan_deck_closure(
     occupied: dict[str, str],
     where: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Resolve the deck's ``.include``/``.inc`` and file-bearing
-    ``.lib <file> <section>`` closure *without modifying the deck*: every
-    stageable target ships at its declared relative path inside the unit
-    directory, so the directive resolves there verbatim.
+    """Resolve the deck's ``.include``/``.inc``, ``.lib <file> <section>``
+    and ``pre_osdi`` closure *without modifying the deck*: every stageable
+    file ships at the path it has relative to the deck's directory inside
+    the unit directory, where the unmodified directive finds it as it did
+    where the deck lay.
+
+    A nested relative include follows ngspice's search order (issue #10464),
+    not the carrying file's directory: the engine keeps the directory of
+    every file it has read, in read order, and loads the first existing
+    match among the working directory (the unit's, which holds the deck at
+    its top) and those directories. :mod:`klayout_tools.sim_deck_closure`
+    walks the deck in that read order -- includes depth-first in text
+    order, each library file whole once the deck is read, and the selected
+    section's own ``.lib`` references after it.
 
     Per target: ``$VAR`` targets and paths under the executing host's roots
     (``models.pdk_root``/``$PDK_ROOT``) are left to the executing host
-    (returned as ``host_resolved``); any other absolute target, and any
-    ``..``-climbing relative, cannot be recreated under the unit directory
-    without rewriting the deck, so it is rejected by name; everything else
-    must resolve to a readable file here and is staged at its declared
-    destination. Included files are followed recursively, resolving their
-    own targets relative to the *including file's* directory, exactly as
-    ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
-    file/byte caps.
+    (returned as ``host_resolved``); any other absolute target, any file
+    loaded from above the deck's directory, and any file that resolves
+    nowhere here is rejected by name before anything billable. Bounded by
+    ``sim_staging``'s per-closure file/byte caps.
     """
-    includes: list[dict[str, Any]] = []
-    host_resolved: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str]] = [(deck_path, deck_name)]
-    file_count = 0
-    total_bytes = 0
-    while queue:
-        path, dest = queue.pop(0)
-        raw = _read_closure_file(path, where=where)
-        total_bytes += len(raw)
-        if total_bytes > sim_staging.MAX_STAGED_BYTES:
-            raise SimError(
-                f"{where}: include closure exceeds "
-                f"{sim_staging.MAX_STAGED_BYTES // (1024 * 1024)} MiB -- keep "
-                "a host-resident library tree under the PDK root or behind an "
-                "environment variable (e.g. `$PDK_ROOT/...`) so it is not "
-                "staged per unit"
-            )
-        text = raw.decode("utf-8", errors="replace")
-        for index, line in enumerate(text.splitlines(), start=1):
-            directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}"
-            )
-            if directive_target is None:
-                continue
-            directive, target = directive_target
-            staged, host_target = _classify_include_target(
-                target,
-                origin_path=path,
-                origin_dest=dest,
-                roots=roots,
-                where=f"{where} line {index}",
-                directive=directive,
-            )
-            if host_target is not None:
-                host_resolved.append(host_target)
-                continue
-            assert staged is not None  # _classify_include_target contract
-            resolved, rel_dest = staged
-            key = (os.path.realpath(resolved), rel_dest)
-            if key in seen:
-                continue
-            seen.add(key)
-            file_count += 1
-            if file_count > sim_staging.MAX_STAGED_INCLUDES:
-                raise SimError(
-                    f"{where}: include closure exceeds "
-                    f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
-                    "as the byte cap: keep host-resident libraries under the "
-                    "PDK root or behind an environment variable"
-                )
-            _claim_destination(
-                occupied, rel_dest, resolved, where=f"{where} line {index}"
-            )
-            includes.append({"staged": resolved, "name": rel_dest})
-            if directive != "`pre_osdi`":  # a binary library holds no directives
-                queue.append((resolved, rel_dest))
-    return includes, host_resolved
-
-
-def _read_closure_file(path: str, *, where: str) -> bytes:
-    try:
-        with open(path, "rb") as handle:
-            return handle.read()
-    except OSError as exc:
-        raise SimError(f"{where}: cannot read include target: {exc}") from exc
-
-
-def _classify_include_target(
-    target: str,
-    *,
-    origin_path: str,
-    origin_dest: str,
-    roots: tuple[str, ...],
-    where: str,
-    directive: str = "`.include`",
-) -> tuple[tuple[str, str] | None, str | None]:
-    """Decide what one ``.include`` target means for the preservation
-    contract: ``("staged", (resolved_path, unit_relative_destination)),
-    None`` for a target this host stages at its declared relative path, or
-    ``(None, target)`` for one the *executing host* resolves (``$VAR`` or
-    PDK-rooted). Anything that would need the deck rewritten -- an absolute
-    local path, a ``..``-climbing relative, a file that resolves nowhere --
-    raises ``SimError`` naming the directive site."""
-    if not target or "$" in target:
-        return None, target
-    expanded = os.path.expanduser(target)
-    if os.path.isabs(expanded):
-        resolved = os.path.abspath(expanded)
-        if any(sim_staging._is_under(resolved, root) for root in roots):
-            return None, target
-        raise SimError(
-            f"{where}: absolute {directive} target {target!r} cannot be "
-            "staged without modifying the deck -- reference the file by a "
-            "path relative to the deck, or, for a file in the runner's PDK, "
-            "write it as `$PDK_ROOT/<relative path>` (the executing host "
-            "expands it; the deck bytes are shipped unchanged)"
-        )
-    resolved = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.abspath(origin_path)), expanded)
+    return sim_deck_closure.scan_deck_closure(
+        deck_path, deck_name, roots=roots, occupied=occupied, where=where
     )
-    if any(sim_staging._is_under(resolved, root) for root in roots):
-        return None, target
-    rel_dest = os.path.normpath(os.path.join(os.path.dirname(origin_dest), target))
-    if rel_dest.startswith(".."):
-        raise SimError(
-            f"{where}: {directive} target {target!r} climbs above the deck's "
-            "directory and cannot be staged without modifying the deck -- "
-            "reference the file by a path relative to the deck's own "
-            "directory"
-        )
-    if not os.path.isfile(resolved):
-        raise SimError(
-            f"{where}: {directive} target {target!r} does not resolve to a "
-            f"readable file on this host (looked for '{resolved}'). A "
-            "deck-list request ships the deck byte-for-byte, so every "
-            "stageable include must exist here -- fix the path, inline the "
-            "file, or, if the target is meant to be resolved by the "
-            "executing host, name it under the PDK root or through an "
-            "environment variable (e.g. `$PDK_ROOT/...`)"
-        )
-    return (resolved, rel_dest), None
 
 
 # --------------------------------------------------------------------------- #
