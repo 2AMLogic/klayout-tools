@@ -18,6 +18,8 @@ _REPORTED = [
     "R1 A B 0.72 mm L=6,W=1",
     "R1 A B 0.72 mm L=6 W=1 * L=9U",
     _CONTROL + " $ L=2,W=3",
+    _CONTROL + " $ L>=0.15U",
+    _CONTROL + " * needs L>=0.15U",
     ".SUBCKT INV A B L=6,W=1",
 ]
 
@@ -65,6 +67,14 @@ def test_lvs_accepts_space_separated_parameters(tmp_path, capsys):
 def test_lvs_matches_spaced_multiplication_with_literal_width(tmp_path, capsys):
     card = _CONTROL.replace("W=1U", "W=0.5U * 2 M=1")
     request = _request(tmp_path, reference=card)
+    assert main(["lvs", request, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+
+
+@pytest.mark.parametrize("comment", ["; was L=9U", ";L=9U", "; don't use (L=9U"])
+@pytest.mark.parametrize("side", ["layout", "reference"])
+def test_lvs_ends_card_at_semicolon_after_value(tmp_path, capsys, side, comment):
+    request = _request(tmp_path, **{side: _CONTROL + comment})
     assert main(["lvs", request, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "match"
 
@@ -172,7 +182,6 @@ def test_diagnostic_escapes_and_limits_card_excerpt(tmp_path):
         "W=1* L=2",
         "W=1 * note L=2",
         "W=1 $ note L=2",
-        "W=1; L=2",
         "W=1/ L=2",
         "W=1\u00a0 L=2",
         "W='unterminated L=2",
@@ -205,9 +214,64 @@ def test_first_assignment_needs_a_separate_name(tmp_path, prefix, assignment):
 
 
 @pytest.mark.parametrize(
+    ("card", "message"),
+    [
+        # A comparison is not an assignment, but the reader stops at its equals
+        # sign unless it belongs to a complete value.
+        ("R1 A B 1k W=1 $ L>=5", "trailing $ comment"),
+        ("R1 A B 1k W=1 $ W/L>=5", "trailing $ comment"),
+        ("R1 A B 1k W=1 $ a != b", "trailing $ comment"),
+        (".subckt cell A B W=1 $ L>=5", "trailing $ comment"),
+        ("R1 A B 1k W=1 * needs L>=5", "trailing * comment"),
+        ("R1 A B 1k W=1 *needs L>=5", "trailing comment text"),
+        ("R1 A B 1k L=1 W>=1", "complete the comparison"),
+        ("R1 A B 1k W=1 note a>=2 L=1", "complete the comparison"),
+        ("R1 A B 1k W=2==", "complete the comparison"),
+        ("R1 A B 1k W='1' >= 1", "complete the comparison"),
+        ("R1 A B 1k W=1 ? 2 : 0 ? 3 : 4>=2", "complete the comparison"),
+        ("X1 A B cell a>=2", "separate device parameters"),
+        ("X1 A B>=2 cell W=1", "separate device parameters"),
+        # Braces do not shield an equals sign from the reader.
+        ("M1 A B A A nfet {L=1 W=1}", "inside the braces"),
+        ("R1 A B 1k W=1 $ {L=9U}", "inside the braces"),
+        ("R1 A B 1k W=1 $ {L>=9U}", "trailing $ comment"),
+        ("X1 A B cell{L==9U} W=1", "separate device parameters"),
+        # Comment stars attached to the next name or the preceding value.
+        ("R1 A B 1k W=1 *L=9U", "trailing * comment"),
+        ("R1 A B 1k W=1* L=9U", "trailing * comment"),
+        ("X1 A B cell, L=6", "separate device parameters"),
+        # Only a complete value can end the card at an attached semicolon.
+        ("R1 A B 1k W=1u2;L=9", "separate device parameters"),
+        ("R1 A B 1k W=2(3);L=9", "separate device parameters"),
+        ("R1 A B 1k W=wn'2';L=9", "separate device parameters"),
+        ("R1 A B 1k W=1 note; L=9", "inline ; comment"),
+        ("R1 A B 1k W=;L=9", "supply a value"),
+    ],
+)
+def test_guard_explains_text_the_reader_cannot_leave(tmp_path, card, message):
+    path = tmp_path / "params.spice"
+    path.write_text(card + "\n")
+    netlist = Mock()
+    with pytest.raises(ValueError) as error:
+        read_netlist(netlist, str(path), object())
+    assert message in str(error.value)
+    netlist.read.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "card",
     [
         "M1 A B A A nfet W=0.5U * 2 M=1",
+        "M1 A B A A nfet L=1U W=1U; was L=9U",
+        "M1 A B A A nfet L='1U';W=3U",
+        "M1 A B A A nfet L=(1U); W=3U",
+        "M1 A B A A nfet L=max(1U, 2U) - 1.5e-6;W=3U",
+        "M1 A;1 B A A nfet W=1U L=2U; it's {W=3U",
+        "R1 A B 1k W=wn >= 2 ? 3u : 4u L=1",
+        "R1 A B 1k W=1 == 2 && 3 >= 2 ? 1 : 2",
+        "R1 A B 1k W={x >= 1} L=1 * (y==1)",
+        "X1 A B W=1>=2 cell L={x == 1} note",
+        "X1 'a>=b' (c>=d) cell W=1",
         "R1 A B 1k L=6 / 2 W=1",
         "X1 A B cell PARAMS: L=3 * (1 + 1) W=1",
         ".subckt cell n<1> a[1] L=6 * 2 W=1",
