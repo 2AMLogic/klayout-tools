@@ -18,6 +18,7 @@ from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
+from ._stdout_encoding import escaped
 from .color import Palette
 
 
@@ -282,7 +283,7 @@ def print_unverified_graded_citations(item: dict) -> None:
         if entry.get("input_verified") is False:
             print(
                 f"        input CHANGED (member {position} of {len(graded)}): "
-                f"{entry.get('citation')} -- recorded hash no longer matches"
+                f"{escaped(entry.get('citation'))} -- recorded hash no longer matches"
             )
 
 
