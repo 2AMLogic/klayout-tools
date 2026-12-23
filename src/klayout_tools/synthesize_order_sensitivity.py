@@ -2,9 +2,9 @@
 
 Issue #10226. ``instance_count`` and ``area_um2`` are presented as
 properties of the design, but they are also properties of the **order of
-the declarations in the source**. Permuting only the top module's
-single-line ``reg`` declarations -- the same multiset of lines, every
-variant elaborating -- leaves the netlist handed to ABC identical by every
+the declarations in the source**. Permuting only a module's single-line
+``reg`` declarations -- the same multiset of lines, every variant
+elaborating -- leaves the netlist handed to ABC identical by every
 ``stat`` figure after ``synth -noabc`` and still moves the mapped instance
 count by several percent, in both directions. The as-written ordering is
 not an extreme of its own reorderings, so a difference of a few tens of
@@ -21,6 +21,16 @@ taken over the permutations alone: folding the control into it would hide
 the one case worth seeing, a control that sits outside the band of its own
 reorderings. The top-level figures are never touched.
 
+Every module the design uses is permuted, each within its own body (issue
+#10756): the registers usually sit in the modules below the top, each
+mapped by its own ABC run, and the band is of the whole design's figures.
+The used modules are the ``modules`` keys of the as-written run's own
+``stat -json`` -- ``stat -top`` lists the top and the modules under it --
+so a module the design does not use is left unchanged and not counted, and
+one elaborated under several parameterisations is the single declaration
+its source holds. A design whose only module is the top is permuted as it
+was.
+
 Which lines move, and how they are reordered, is
 :mod:`klayout_tools.synthesize_declaration_order`: whole lines, only
 provably neutral ones, every variant the same multiset of lines as the
@@ -34,14 +44,16 @@ effect from its own line onward -- and Yosys rejects such a variant
 Each variant is one more full mapping run, in its own directory under the
 run's, with the same liberty, exclusions, ABC settings, tie cells, latch
 map, macro declarations, parameters and defines as the as-written run. The
-permutations are a pure function of ``(seed, index, size)``, independent of
-the Python version and of ``N``: the same seed gives the same permutations,
+permutations are a pure function of ``(seed, index, size)`` for the top
+module and of a module's own stream for the rest, independent of the
+Python version and of ``N``: the same seed gives the same permutations,
 and a larger ``N`` extends a smaller one. See ``docs/cli/synthesize.md``,
 "Declaration-order sensitivity", for the response contract.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import statistics
 from dataclasses import dataclass
@@ -53,12 +65,14 @@ from .synthesize_abc_stages import SynthesizeError, run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
 from .synthesize_arithmetic_stages import _EngineOptions
 from .synthesize_declaration_order import (
+    Reordering,
+    SourceText,
     comment_free_lines,
-    find_module,
-    movable_reg_lines,
-    permute,
+    copy_names,
+    reorderings,
     same_line_multiset,
-    variant_permutation,
+    source_module_name,
+    top_level_modules,
 )
 
 #: The seed used when ``--seed`` is not given.
@@ -128,16 +142,6 @@ class MappingContext:
     out_root: Any
 
 
-@dataclass(frozen=True)
-class _Located:
-    """The source that declares the top module, with its lines."""
-
-    source: str
-    lines: list[str]
-    code_lines: list[str]
-    span: tuple[int, int, int]
-
-
 def response_fields(
     *, n: int | None, seed: int, as_written: dict[str, Any], context: MappingContext
 ) -> dict[str, Any]:
@@ -151,11 +155,10 @@ def response_fields(
     return {"sensitivity": measure(n, seed, as_written, context)}
 
 
-def _locate(sources: tuple[str, ...], hdl_toplevel: str) -> _Located | None:
-    """The first source that declares ``module <hdl_toplevel>``, or
-    ``None`` when none does (the module comes from a macro or an include)."""
-    from .synthesize import SynthesizeError
-
+def _read_sources(sources: tuple[str, ...]) -> list[SourceText]:
+    """Every source's text (:class:`SourceText`), or :class:`SynthesizeError`
+    for the first one that cannot be read."""
+    read: list[SourceText] = []
     for source in sources:
         try:
             with open(source, encoding="utf-8") as handle:
@@ -164,11 +167,53 @@ def _locate(sources: tuple[str, ...], hdl_toplevel: str) -> _Located | None:
             raise SynthesizeError(
                 f"could not read RTL source '{source}': {exc}"
             ) from exc
-        code_lines = comment_free_lines(text)
-        span = find_module(code_lines, hdl_toplevel)
-        if span is not None:
-            return _Located(source, text.split("\n"), code_lines, span)
-    return None
+        read.append(SourceText(source, text.split("\n"), comment_free_lines(text)))
+    return read
+
+
+def _stats_path(directory: str, top: str) -> str:
+    """Where a mapping run under ``directory`` writes its ``stat -json`` --
+    the control's own ``output_dir``, or a variant's."""
+    return os.path.join(directory, f"{top}_stats.json")
+
+
+def _used_module_names(stats_path: str, top: str, declared: set[str]) -> list[str]:
+    """The modules the design uses, by the names their sources declare them,
+    the top first: the ``modules`` keys of the as-written run's captured
+    ``stat -json``, each mapped through :func:`source_module_name`. A key
+    that names no declared module (one a techmap generated) is skipped."""
+    try:
+        with open(stats_path, encoding="utf-8") as handle:
+            modules = json.load(handle).get("modules")
+    except (
+        OSError,
+        UnicodeDecodeError,
+        ValueError,
+        RecursionError,
+        AttributeError,
+    ) as exc:
+        raise SynthesizeError(
+            f"could not read stats output '{stats_path}': {exc}"
+        ) from exc
+    names = [top]
+    for key in modules or ():
+        name = source_module_name(key, declared)
+        if name is not None and name not in names:
+            names.append(name)
+    return names
+
+
+def _nothing_to_move(plan: list[Reordering]) -> str:
+    listed = ", ".join(
+        f"{module.name}: {len(module.movable)}"
+        for reordering in plan
+        for module in reordering.modules
+    )
+    return (
+        "no module the design uses has 2 or more single-line reg "
+        f"declaration(s) eligible to move ({listed}); at least 2 are needed "
+        "in one module -- nothing was permuted"
+    )
 
 
 def measure(
@@ -178,8 +223,9 @@ def measure(
 
     ``status`` is ``"ok"`` when at least one variant was measured (the band
     then covers exactly the measured ones and ``failed`` counts the rest),
-    ``"top_module_not_found"`` or ``"no_movable_declarations"`` when there
-    was nothing to permute, or ``"all_variants_failed"`` when every variant
+    ``"top_module_not_found"`` when no source declares the top module
+    literally, ``"no_movable_declarations"`` when no module the design uses
+    has two eligible lines, or ``"all_variants_failed"`` when every variant
     was excluded. The band is ``null`` in each of those last three cases --
     never a copy of the control standing in for a measurement.
     """
@@ -187,8 +233,12 @@ def measure(
         "instance_count": as_written["instance_count"],
         "area_um2": as_written["area_um2"],
     }
-    located = _locate(context.sources, context.hdl_toplevel)
-    if located is None:
+    top = context.hdl_toplevel
+    sources = _read_sources(context.sources)
+    declared = {
+        name for source in sources for name, _ in top_level_modules(source.code_lines)
+    }
+    if top not in declared:
         return _block(
             n,
             seed,
@@ -196,28 +246,27 @@ def measure(
             [],
             control,
             "top_module_not_found",
-            f"no source declares module '{context.hdl_toplevel}' literally "
-            "-- nothing was permuted",
+            f"no source declares module '{top}' literally -- nothing was permuted",
         )
-    movable = movable_reg_lines(located.code_lines, located.span)
-    if len(movable) < 2:
+    used = _used_module_names(_stats_path(context.output_dir, top), top, declared)
+    plan = reorderings(sources, used, seed, top=top)
+    movable = sum(reordering.count() for reordering in plan)
+    rewritten = [reordering for reordering in plan if reordering.permutable()]
+    if not rewritten:
         return _block(
             n,
             seed,
-            len(movable),
+            movable,
             [],
             control,
             "no_movable_declarations",
-            f"module '{context.hdl_toplevel}' has {len(movable)} single-line reg "
-            "declaration(s) eligible to move; at least 2 are needed -- nothing "
-            "was permuted",
+            _nothing_to_move(plan),
         )
     trial_root = os.path.join(context.output_dir, "order_sensitivity")
     variants = [
-        _measure_variant(index, seed, located, movable, context, trial_root)
-        for index in range(n)
+        _measure_variant(index, rewritten, context, trial_root) for index in range(n)
     ]
-    return _block(n, seed, len(movable), variants, control)
+    return _block(n, seed, movable, variants, control)
 
 
 def _block(
@@ -268,26 +317,24 @@ def _failure_reason(exc: Exception, output_dir: str, repo_root: Any) -> str:
 
 def _measure_variant(
     index: int,
-    seed: int,
-    located: _Located,
-    movable: list[int],
+    plan: list[Reordering],
     context: MappingContext,
     trial_root: str,
 ) -> dict[str, Any]:
-    """Stage and map permutation ``index``: write the reordered source into
-    ``<run>/order_sensitivity/variant_<index>/`` and run the same script
-    :func:`klayout_tools.synthesize._write_script` builds for the control,
-    output paths aside.
+    """Stage and map permutation ``index``: write every rewritten source's
+    reordered copy into ``<run>/order_sensitivity/variant_<index>/`` and run
+    the same script :func:`klayout_tools.synthesize._write_script` builds for
+    the control, output paths aside.
 
     Any engine failure -- a macro use landed above its definition, a
     timeout, an ABC error -- is reported on the returned entry and nothing
     is raised: the variant is excluded from the band by :func:`_block`,
     never silently dropped. Only the same-multiset invariant is a hard
     :class:`SynthesizeError`, since it can be nothing but this module's own
-    defect, and it is checked before any engine runs.
+    defect, and it is checked for every rewritten source before anything
+    is written or run.
     """
     from .synthesize import (
-        SynthesizeError,
         _read_produced_netlist,
         _read_stats,
         _write_constr,
@@ -305,6 +352,7 @@ def _measure_variant(
         "area_um2": None,
         "reason": None,
         "source_path": None,
+        "source_paths": [],
         "script_path": None,
         "netlist_path": None,
     }
@@ -312,29 +360,32 @@ def _measure_variant(
     def relative(path: str) -> dict[str, Any]:
         return env_provenance.repo_relative_path(path, repo_root=context.out_root)
 
-    variant_lines = permute(
-        located.lines, movable, variant_permutation(seed, index, len(movable))
-    )
-    if not same_line_multiset(located.lines, variant_lines):
-        raise SynthesizeError(
-            f"order-sensitivity variant {index} is not a reordering of "
-            f"'{os.path.basename(located.source)}' -- nothing was run"
-        )
+    variants = [(reordering, reordering.variant(index)) for reordering in plan]
+    for reordering, variant_lines in variants:
+        if not same_line_multiset(reordering.lines, variant_lines):
+            raise SynthesizeError(
+                f"order-sensitivity variant {index} is not a reordering of "
+                f"'{os.path.basename(reordering.source)}' -- nothing was run"
+            )
+    names = copy_names([reordering.source for reordering in plan])
     try:
         os.makedirs(trial_dir, exist_ok=False)
-        # The copy keeps the source's basename (so its extension, which
-        # selects `-sv`) and reads includes from the original's directory,
-        # which Yosys searches after the copy's own.
-        variant_path = os.path.join(trial_dir, os.path.basename(located.source))
-        _write_text_file(variant_path, "\n".join(variant_lines))
-        entry["source_path"] = relative(variant_path)
-        sources = [
-            variant_path if source == located.source else source
-            for source in context.sources
-        ]
+        # A copy keeps its source's basename (so its extension, which
+        # selects `-sv`) and reads includes from the original's directory
+        # alone: one directory list shared by two copies would let one
+        # resolve the other's same-named include (verified live on 0.67).
+        staged: list[tuple[str, str]] = []
+        for reordering, variant_lines in variants:
+            variant_path = os.path.join(trial_dir, names[reordering.source])
+            _write_text_file(variant_path, "\n".join(variant_lines))
+            staged.append((reordering.source, variant_path))
+        copies = dict(staged)
+        entry["source_paths"] = [relative(path) for _, path in staged]
+        entry["source_path"] = entry["source_paths"][0]
+        sources = [copies.get(source, source) for source in context.sources]
         script_path = os.path.join(trial_dir, f"synth_{top}.ys")
         netlist_path = os.path.join(trial_dir, f"{top}_synth.v")
-        stats_path = os.path.join(trial_dir, f"{top}_stats.json")
+        stats_path = _stats_path(trial_dir, top)
         constr_path = abc_log_path = None
         if options.constr_inputs is not None:
             constr_path = os.path.join(trial_dir, f"{top}_abc.constr")
@@ -368,7 +419,9 @@ def _measure_variant(
             macro_inputs=context.macro_inputs,
             parameters=context.parameters,
             defines=context.defines,
-            include_dirs=(os.path.dirname(located.source),),
+            include_dirs={
+                copy: (os.path.dirname(original),) for original, copy in staged
+            },
             stats_capture=capture,
         )
         entry["script_path"] = relative(script_path)

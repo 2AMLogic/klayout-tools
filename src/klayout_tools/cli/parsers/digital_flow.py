@@ -196,8 +196,9 @@ def add_synthesize_parser(
             "OpenROAD and reload the flat netlist for verification. "
             "`--order-sensitivity N` optionally re-measures "
             "`instance_count`/`area_um2` over N seeded permutations of the "
-            "top module's `reg` declaration order and reports their band, "
-            "since those figures depend on that order by several percent."
+            "`reg` declaration order of every module the design uses, each "
+            "within its own module, and reports their band, since those "
+            "figures depend on that order by several percent."
         ),
     )
     synthesize_parser.add_argument(
@@ -280,14 +281,15 @@ def add_synthesize_parser(
         help=(
             "measure how far a semantically neutral edit moves "
             "`instance_count`/`area_um2`: re-run this run's own mapping on "
-            "N seeded permutations of the top module's single-line `reg` "
-            "declarations (no initializers, outside comments and "
-            "conditionals; only those lines move) and report min/median/max "
-            "of both figures beside the as-written run, the control, in an "
-            "additive `sensitivity` block. The top-level figures stay the "
-            "as-written run. N >= 1; each variant is one more full mapping "
-            "run. Off by default, when the response is unchanged. See "
-            "docs/cli/synthesize.md, 'Declaration-order sensitivity'."
+            "N seeded permutations of the single-line `reg` declarations (no "
+            "initializers, outside comments and conditionals; only those "
+            "lines move) of every module the design uses, each within its "
+            "own module, and report min/median/max of both figures beside "
+            "the as-written run, the control, in an additive `sensitivity` "
+            "block. The top-level figures stay the as-written run. N >= 1; "
+            "each variant is one more full mapping run. Off by default, when "
+            "the response is unchanged. See docs/cli/synthesize.md, "
+            "'Declaration-order sensitivity'."
         ),
     )
     synthesize_parser.add_argument(

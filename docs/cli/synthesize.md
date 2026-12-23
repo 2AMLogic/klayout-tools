@@ -73,13 +73,14 @@ flag line carries cleanly — not positional RTL file args.
   neutral edit moves `instance_count`/`area_um2`. Those figures depend on
   the **order of the `reg` declarations in the source** by several percent
   (see "Declaration-order sensitivity" below), so the flag re-runs this
-  run's own mapping on `N` seeded permutations of the top module's eligible
-  declarations and reports `min`/`median`/`max` of both figures beside the
-  as-written run in an additive `sensitivity` block. Only complete
-  single-line `reg` declarations with no initializer, outside comments and
-  conditionals, move; the top-level figures stay the as-written run's. Each
-  variant is one more full mapping run. Off by default, and without it the
-  response is unchanged. Not valid with `--check`.
+  run's own mapping on `N` seeded permutations of the eligible declarations
+  of every module the design uses — each reordered within its own module —
+  and reports `min`/`median`/`max` of both figures beside the as-written
+  run in an additive `sensitivity` block. Only complete single-line `reg`
+  declarations with no initializer, outside comments and conditionals,
+  move; the top-level figures stay the as-written run's. Each variant is
+  one more full mapping run. Off by default, and without it the response
+  is unchanged. Not valid with `--check`.
 - `--seed` — seed for the `--order-sensitivity` permutations (default `0`).
   The same seed gives the same permutations, on any Python version; no
   effect unless `--order-sensitivity` is given.
@@ -1978,7 +1979,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
 | `arithmetic` | object \| null | `null` unless `request.arithmetic` was given (issue #1722) — the arithmetic-architecture substitution and, in `"auto"` mode, the per-candidate delay/area table it selected from: `{mode, requested, min_width, status, reason, adder_widths, target_period_ns, selected_architecture, candidates, selected_measured}`. See "Arithmetic architecture" above for the full field-by-field description; each `candidates[].measured.netlist_path`/`script_path` is the same `{path, scope}` shape as the top-level fields (issue #1844). |
 | `baseline` | object \| null | `null` unless `request.baseline` was given (issue #1588) — a comparison against a prior run: `{ref, instance_count, area_um2, critical_path_ns, delta_pct}`. `ref` identifies what was compared against — `request.baseline.ref` when given, else (issue #1844) the resolved `response_path`/`netlist_path`'s repo-relative form (or `<outside repo>` when it resolves outside the invocation's repo) — never the literal, potentially-absolute request string. `ref` itself stays a plain string either way. `area_um2`/`critical_path_ns` (and their `delta_pct` siblings) are present only when both this run and the baseline produced a number; `instance_count` is always present. `delta_pct` is `(current - baseline) / baseline * 100` per metric — see "`baseline`" below. |
-| `sensitivity` | object, optional | **Present only when `--order-sensitivity N` was given** (issue #10226) — without the flag the response is unchanged. The band `instance_count`/`area_um2` move over when only the order of the source's eligible `reg` declarations changes: `{n, seed, status, reason, movable_declarations, as_written, variants, measured, failed, instance_count, area_um2}`. `as_written` is the control (this run's own two figures); `instance_count`/`area_um2` are `{min, median, max}` over the measured permutations, or `null` when none was measured. `status` is `"ok"`, `"no_movable_declarations"`, `"top_module_not_found"` or `"all_variants_failed"` (each with a free-text `reason`, `null` for `"ok"`); on an exit-4 `inconclusive` response the block is `{status: "not_run", reason: "abc_timeout"}`. `variants[]` has one row per permutation — `{index, status, instance_count, area_um2, reason, source_path, script_path, netlist_path}` — and a variant whose run failed is listed with `status: "failed"` and the engine's message, excluded from the band and counted in `failed`, never dropped. The three paths use the `{path, scope}` shape of `netlist_path`; `netlist_path` is `null` for a failed variant. See "Declaration-order sensitivity" below. Additive; no `schema_version` bump. |
+| `sensitivity` | object, optional | **Present only when `--order-sensitivity N` was given** (issue #10226) — without the flag the response is unchanged. The band `instance_count`/`area_um2` move over when only the order of the eligible `reg` declarations changes, in every module the design uses and within each module alone (issue #10756): `{n, seed, status, reason, movable_declarations, as_written, variants, measured, failed, instance_count, area_um2}`. `as_written` is the control (this run's own two figures); `instance_count`/`area_um2` are `{min, median, max}` over the measured permutations, or `null` when none was measured. `status` is `"ok"`, `"no_movable_declarations"`, `"top_module_not_found"` or `"all_variants_failed"` (each with a free-text `reason`, `null` for `"ok"`); on an exit-4 `inconclusive` response the block is `{status: "not_run", reason: "abc_timeout"}`. `variants[]` has one row per permutation — `{index, status, instance_count, area_um2, reason, source_path, source_paths, script_path, netlist_path}` — and a variant whose run failed is listed with `status: "failed"` and the engine's message, excluded from the band and counted in `failed`, never dropped. The paths use the `{path, scope}` shape of `netlist_path`; `netlist_path` is `null` for a failed variant. `source_paths` (issue #10756) lists the staged copy of every source the variant rewrote, in the request's `sources` order, and `source_path` is its first entry. See "Declaration-order sensitivity" below. Additive; no `schema_version` bump. |
 
 ## `structural`: latches, combinational loops, multiply-driven nets
 
@@ -2502,6 +2503,7 @@ klt synthesize request.json --order-sensitivity 6 --seed 0 --format json
       "area_um2": 14905.5456,
       "reason": null,
       "source_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/top.v", "scope": "repo" },
+      "source_paths": [ { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/top.v", "scope": "repo" } ],
       "script_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/synth_top.ys", "scope": "repo" },
       "netlist_path": { "path": ".klt/synthesize/run-example/order_sensitivity/variant_0/top_synth.v", "scope": "repo" }
     }
@@ -2514,7 +2516,8 @@ klt synthesize request.json --order-sensitivity 6 --seed 0 --format json
 ```
 
 (measured on Yosys 0.67 against `sky130_fd_sc_hd`; `variants[]` abbreviated
-to its first row.)
+to its first row.) `source_paths` lists the staged copy of every source the
+variant rewrote — one here — and `source_path` is its first entry.
 
 **The control is the as-written run, and it is not part of the band.** The
 top-level `instance_count`/`area_um2` never change — they remain the
@@ -2536,8 +2539,9 @@ lines at a time:
 - a complete single-line `reg` declaration with no initializer —
   `reg [W-1:0] a, b;`, `reg signed [3:0] c;` — so an initial value can never
   end up ahead of the statement meant to follow it;
-- inside the top module's body, past its header: ports, parameters and
-  every other module stay exactly where they are;
+- inside the body of a module the design uses, past its header: ports and
+  parameters never move, a module's lines are reordered within that module
+  alone, and every other module stays exactly where it is;
 - outside every comment and string literal;
 - at the module's unconditional scope: not inside any `begin`/`end`,
   `function`, `task`, `generate` or `case` block, not inside a
@@ -2553,6 +2557,25 @@ kept as a debuggable artifact under
 `.klt/synthesize/<run_id>/order_sensitivity/variant_<i>/` beside the
 script and netlist it produced.
 
+**Which modules move** (issue #10756). Every module the design uses under
+`hdl_toplevel`, since each is mapped by its own ABC run — in a hierarchical
+design the registers usually sit below the top, where only the top's
+declarations moving left nothing to permute. The used modules are read from
+the as-written run's own `<top>_stats.json`: `stat -top` lists the top and
+the modules under it, so a module nothing instantiates is absent, left
+exactly as written and not counted. A module instantiated more than once is
+one entry, and one elaborated with overridden parameters appears there
+under a derived `$paramod…` name that is resolved to the declaration its
+source holds — it is reordered once, however many ways it was instantiated.
+`movable_declarations` is the total of eligible lines over those modules.
+When several source files carry them, one copy of each is staged in the
+variant's directory under the source's basename (a position prefix, `1_leaf.v`, only
+when two sources share a name), and each copy is read with `` -I `` its *own* original
+directory, so an `` `include `` resolves exactly as it did in the as-written
+run — a directory list shared between the copies would let one pick up the
+other's same-named header (verified live on Yosys 0.67). A design whose
+only module is the top is permuted exactly as before this change.
+
 **What a reorder can still change** is the one positional thing Verilog
 has: a `` `define `` takes effect from its own line onward, so a moved line
 that uses a macro can land above the macro's definition. Yosys rejects that
@@ -2565,8 +2588,9 @@ not change the exit code: it is a finding inside `sensitivity`, not a tool
 failure.
 
 **Statuses.** `"ok"` — at least one variant measured; the band covers
-exactly the measured ones. `"no_movable_declarations"` — the top module has
-fewer than two eligible lines, so there is only one ordering.
+exactly the measured ones. `"no_movable_declarations"` — no module the
+design uses has two or more eligible lines, so there is only one ordering
+(`reason` gives each module's count).
 `"top_module_not_found"` — no source declares `module <hdl_toplevel>`
 literally (a macro or an `` `include `` produces it). `"all_variants_failed"`
 — every variant was excluded. In each of the last three cases `variants[]`
@@ -2580,12 +2604,16 @@ measure against.
 **Cost and reproducibility.** Each variant is one more full mapping run
 with the same liberty, exclusions, ABC constraints/script/budget, tie
 cells, latch map, macro declarations, parameters and defines as the
-as-written run, so choose `N` for the design's synthesis time. Permutations
-are a pure function of `(seed, index, number of eligible lines)` — a
-Fisher–Yates shuffle driven by SHA-256, independent of the Python version
-and of `N` — so the same seed gives the same permutations on every host,
-and a larger `N` extends a smaller one (`--order-sensitivity 4 --seed 0`
-is a prefix of `--order-sensitivity 8 --seed 0`). The measurement is of
+as-written run, so choose `N` for the design's synthesis time. Each
+module's permutations are a pure function of `(seed, index, number of its
+eligible lines)` — a Fisher–Yates shuffle driven by SHA-256, independent of
+the Python version and of `N` — so the same seed gives the same permutations
+on every host, and a larger `N` extends a smaller one
+(`--order-sensitivity 4 --seed 0` is a prefix of `--order-sensitivity 8
+--seed 0`). The top module draws from `seed` itself; every other module
+draws from its own stream, seeded by `sha256("<seed>:<module>")`, so two
+modules with the same number of eligible lines are not shuffled in
+lockstep. The measurement is of
 ABC's mapping, not of `synth`: under `sv_frontend: "sv2v"` the permutations
 are applied to the converted Verilog Yosys reads. `--check --rerun` does
 not replay it: see "Full mode" below.

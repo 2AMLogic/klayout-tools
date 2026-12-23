@@ -916,12 +916,12 @@ def run_synthesize(
     (default) leaves that default in effect.
     ``yosys_timeout_s`` (``--yosys-timeout-s``, #5773): see ``bind_yosys_timeout``.
 
-    ``order_sensitivity`` (``--order-sensitivity N``; issue #10226) re-runs
-    this run's own mapping on ``N`` seeded permutations of the top module's
-    single-line ``reg`` declarations and adds a ``sensitivity`` block with
-    the ``min``/``median``/``max`` band of both figures beside the as-written
+    ``order_sensitivity`` (``--order-sensitivity N``; issues #10226, #10756;
+    see :mod:`klayout_tools.synthesize_order_sensitivity`) re-runs this run's
+    own mapping on ``N`` seeded permutations of the ``reg`` declarations of
+    every module the design uses, each within its own module, and adds a
+    ``sensitivity`` block with the band of both figures beside the as-written
     run; ``order_seed`` (``--seed``) picks them, and ``None`` adds no key.
-    See :mod:`klayout_tools.synthesize_order_sensitivity`.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/synthesize.md`` / ``docs/design/digital-flow-contracts-spike.md``
@@ -2526,7 +2526,7 @@ def _write_script(
     pdk_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
-    include_dirs: tuple[str, ...] = (),
+    include_dirs: dict[str, tuple[str, ...]] | None = None,
     abc_fast: synthesize_abc.FastMode = None,
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
@@ -2700,12 +2700,12 @@ def _write_script(
     rehydrated sibling) -- never the artifact to commit, which is always
     ``script_path``.
 
-    ``include_dirs`` (issue #10226) adds one ``-I<dir>`` per entry to every
-    ``read_verilog`` line: extra `` `include `` search directories for a
-    source read from a copy staged outside its own directory. Yosys searches
-    the copy's own directory first (verified live on 0.67), so these only
-    resolve an include that directory could not. Empty emits the identical
-    line.
+    ``include_dirs`` (issue #10226) maps a ``sources`` entry to the ``-I<dir>``
+    arguments its ``read_verilog`` line carries: `` `include `` search
+    directories for a source read from a copy staged outside its own
+    directory, searched after the copy's own (verified live on 0.67). They
+    are per source (issue #10756): one list shared by two copies lets one
+    resolve the other's same-named include. None emits the identical line.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
