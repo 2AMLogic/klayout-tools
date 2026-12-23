@@ -1,4 +1,7 @@
-"""Register the report verification options for ``klt sim --check``."""
+"""Register ``klt sim``'s netlist-evidence options: the report verification
+ones for ``--check``, and the writer's ``--closure-ignored-paths`` opt-in
+(issue #10246) they read back. Kept out of :mod:`.sim`, which is at its size
+ceiling."""
 
 from __future__ import annotations
 
@@ -6,6 +9,23 @@ import argparse
 
 
 def add_sim_check_args(sim_parser: argparse.ArgumentParser) -> None:
+    sim_parser.add_argument(
+        "--closure-ignored-paths",
+        dest="closure_ignored_paths",
+        action="store_true",
+        help=(
+            "record the repo-relative path of a Git-ignored netlist or "
+            "include in environment.netlist_closure[], as scope "
+            "'repo-ignored', instead of the default {path: null, scope: "
+            "'external'} (issue #10246). Off by default: the path of an "
+            "ignored file is disclosed only on request, and from a sandbox "
+            "copy of a checkout it carries the sandbox prefix. The entry is "
+            "never scope 'repo' -- a clone of the committed checkout may not "
+            "have the file. Order, every sha256 and files outside the "
+            "checkout are unchanged. Corner requests only; not with "
+            "--batch-set. See docs/cli/sim.md."
+        ),
+    )
     sim_parser.add_argument(
         "--check",
         dest="check",
@@ -22,7 +42,10 @@ def add_sim_check_args(sim_parser: argparse.ArgumentParser) -> None:
         "--root",
         dest="root",
         default=None,
-        help="with --check: directory to anchor scope=repo closure entries to",
+        help=(
+            "with --check: directory to anchor scope=repo (and repo-ignored) "
+            "closure entries to"
+        ),
     )
     sim_parser.add_argument(
         "--netlist-at",

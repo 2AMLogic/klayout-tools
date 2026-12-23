@@ -284,13 +284,16 @@ def validate_layout_plan_json(
     raw_json: str, request_dir: str | None = None
 ) -> dict[str, Any]:
     """:func:`validate_layout_plan_document`, parsing ``raw_json`` (a JSON
-    document as text) first. A :class:`json.JSONDecodeError` is wrapped as
+    document as text) first. A document ``json`` cannot decode is wrapped as
     :class:`LayoutPlanUsageError` (exit 2) -- invalid JSON syntax is the
     most basic "the document does not conform to the shape" case this
-    module's own usage-error bucket exists for.
+    module's own usage-error bucket exists for. That includes the two
+    failures that are not a :class:`json.JSONDecodeError`: an over-long
+    integer literal (a plain ``ValueError``) and a too-deep document
+    (``RecursionError``).
     """
     try:
         request = json.loads(raw_json)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise LayoutPlanUsageError(f"plan document is not valid JSON: {exc}") from exc
     return validate_layout_plan_document(request, request_dir)
