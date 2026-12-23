@@ -32,7 +32,9 @@ from .draw_base import (
 from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
 from .draw_validation import (
     DrawError,
+    _is_array_count,
     _reject_unknown_keys,
+    _require_array_counts_within_limit,
     _require_writable_dbu,
 )
 
@@ -189,6 +191,7 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     dbu_um = _resolve_dbu(params.get("dbu_um"))
 
     shapes = _resolve_shapes(params, base_gds, erase_windows)
+    _require_array_counts_within_limit(shapes)
 
     labels = params.get("labels") or []
     if not isinstance(labels, list):
@@ -447,12 +450,7 @@ def _parse_array(
         require_finite_number(v, DrawError, f"shape[{index}].array.pitch_um[{k}]")
 
     count = array.get("count")
-    if (
-        not isinstance(count, list)
-        or len(count) != 2
-        or any(not is_int(v) for v in count)
-        or any(v <= 0 for v in count)
-    ):
+    if not _is_array_count(count):
         raise DrawError(
             f"shape[{index}].array.count must be [nx, ny] of positive integers"
         )
