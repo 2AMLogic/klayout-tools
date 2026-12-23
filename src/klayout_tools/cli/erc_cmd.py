@@ -58,6 +58,7 @@ from ..erc import (
 from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
+from ._stdout_encoding import escaped
 from .output import (
     emit_error,
     emit_success,
@@ -163,7 +164,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
 
 
 def _print_validate_spec_text(result: dict) -> None:
-    print(f"spec: {result['spec']}")
+    print(f"spec: {escaped(result['spec'])}")
     print(f"status: {result['status']}")
     for section, count in result["counts"].items():
         print(f"  {section}: {count}")
@@ -203,7 +204,7 @@ def _print_declared_nets(report: dict) -> None:
     print(f"declared nets: {len(declared_nets)}")
     for entry in declared_nets:
         print(
-            f"  {entry['name']}: matched_islands={entry['matched_islands']} "
+            f"  {escaped(entry['name'])}: matched_islands={entry['matched_islands']} "
             f"(expected {entry['expected_islands']}, "
             "counted over islands carrying the label)"
         )
@@ -219,7 +220,7 @@ def _print_declared_nets(report: dict) -> None:
             allowed = entry.get("unlabelled_allowed_islands") or 0
             suffix = f" allowed={allowed}" if allowed else ""
             print(
-                f"    unlabelled on {','.join(entry['roles'])}: "
+                f"    unlabelled on {','.join(map(escaped, entry['roles']))}: "
                 f"islands={entry['unlabelled_islands']} "
                 f"area={entry['unlabelled_area_um2']}um^2{suffix}"
             )
@@ -239,7 +240,7 @@ def _print_skipped_coverage(report: dict) -> None:
     skipped_count = sum(map(coverage_work_count, skipped))
     print(f"erc_skipped: {skipped_count} (not checked; see erc_coverage.skipped)")
     for entry in skipped:
-        print(f"  {entry['id']}: {entry['reason']}")
+        print(f"  {escaped(entry['id'])}: {escaped(entry['reason'])}")
 
 
 def _print_gate_count(report: dict) -> None:
@@ -270,7 +271,7 @@ def _print_antenna_tables_omitted(report: dict) -> None:
             f"{worst['antenna_ratio']} ({worst['gate_id']})" if worst else "none"
         )
         print(
-            f"antenna_summary {level['layer']}: pass={level['pass']} "
+            f"antenna_summary {escaped(level['layer'])}: pass={level['pass']} "
             f"violate={level['violate']} unchecked={level['unchecked']} "
             f"with_conductor={level['gates_with_conductor']} worst_ratio={worst_text}"
         )
@@ -290,20 +291,28 @@ def _print_compact_note(report: dict) -> None:
 
 
 def _print_text(report: dict) -> None:
-    print(f"file: {render_path_field(report['file'])}")
-    print(f"spec: {report['spec']}")
-    print(f"pdk: {report['pdk']}")
+    """The courtesy text view. Every name, path and reason the layout, the
+    spec or the caller supplied -- a gate's label, a stackup role, a declared
+    net, a finding's description, the paths, the ``--pdk`` and ``--deck``
+    names -- is fitted by ``escaped``: a label holding a line break printed
+    rows of its own, ``erc_status: clean`` among them, and an escape code
+    reached the terminal (issue #10761). What ``klt`` derives itself -- ids,
+    verdicts, reasons of its own -- is printed as it is.
+    """
+    print(f"file: {escaped(render_path_field(report['file']))}")
+    print(f"spec: {escaped(report['spec'])}")
+    print(f"pdk: {escaped(report['pdk'])}")
     # `--deck` (issue #2204): omitted entirely when no deck was selected, so
     # a caller who never opts into deck-driven device-marker auto-detection
     # sees byte-identical text output to before this issue -- matching
     # `provenance.devices`' own conditional-field convention in JSON mode.
     deck_provenance = (report.get("provenance") or {}).get("deck")
     if deck_provenance is not None:
-        print(f"deck: {deck_provenance['name']}")
+        print(f"deck: {escaped(deck_provenance['name'])}")
     print(f"findings_only: {report['findings_only']}")
     _print_antenna_tables_omitted(report)
     print(f"status: {report['status']}")
-    print(f"gate_role: {report['gate_role']}")
+    print(f"gate_role: {escaped(report['gate_role'])}")
     _print_gate_count(report)
     _print_compact_note(report)
 
@@ -314,12 +323,14 @@ def _print_text(report: dict) -> None:
         # so on the gate line rather than leaving a bare `unchecked`.
         exemption = gate.get("antenna_exemption")
         exempt = (
-            f" antenna_exemption={exemption['reason']} ({', '.join(exemption['nets'])})"
+            f" antenna_exemption={exemption['reason']} "
+            f"({', '.join(map(escaped, exemption['nets']))})"
             if exemption
             else ""
         )
         print(
-            f"{gate['gate_id']} ({label}): gate_area={gate['gate_area_um2']} um^2 "
+            f"{gate['gate_id']} ({escaped(label)}): "
+            f"gate_area={gate['gate_area_um2']} um^2 "
             f"antenna_verdict={gate['antenna_verdict']}{exempt}"
         )
         for level in gate["levels"]:
@@ -330,11 +341,12 @@ def _print_text(report: dict) -> None:
                 # its exemption reason instead (issue #9453).
                 why = f"({exemption['reason']})" if exemption else "(--findings-only)"
                 print(
-                    f"  {level['layer']}: accumulation skipped {why}  verdict=unchecked"
+                    f"  {escaped(level['layer'])}: accumulation skipped {why}  "
+                    "verdict=unchecked"
                 )
                 continue
             print(
-                f"  {level['layer']}: step={level['step_area_um2']} um^2  "
+                f"  {escaped(level['layer'])}: step={level['step_area_um2']} um^2  "
                 f"cumulative={level['cumulative_area_um2']} um^2  "
                 f"antenna_ratio={level['antenna_ratio']} "
                 f"(max={level['antenna_ratio_max']}) "
@@ -343,7 +355,7 @@ def _print_text(report: dict) -> None:
             remedy = level["remedy"]
             if remedy is not None:
                 target = remedy["target_layer"]
-                suffix = f" -> {target}" if target else ""
+                suffix = f" -> {escaped(target)}" if target else ""
                 print(f"    remedy: {remedy['type']}{suffix}")
 
     print()
@@ -367,7 +379,7 @@ def _print_text(report: dict) -> None:
             if kind == DISCLOSURE_KIND_UNEXPRESSIBLE
             else f"ties_disclosure ({kind})"
         )
-        print(f"{label}: {disclosure['reason']}")
+        print(f"{label}: {escaped(disclosure['reason'])}")
         # (issue #2541) Which classes the disclosure is about, when the
         # spec named them -- a partial declaration's disclosure says
         # nothing useful in the courtesy view without them ("some tie you
@@ -376,13 +388,16 @@ def _print_text(report: dict) -> None:
         # rendering of every pre-#2541 disclosure is unchanged.
         undeclared = disclosure.get("undeclared_classes") or []
         if undeclared:
-            print(f"  undeclared classes: {', '.join(undeclared)}")
+            print(f"  undeclared classes: {', '.join(map(escaped, undeclared))}")
     _print_declared_nets(report)
     _print_skipped_coverage(report)
     print(f"erc_findings: {report['erc_finding_count']}")
     for finding in report["erc_findings"]:
         subject = finding["net"] or finding["gate_id"] or finding["layer"] or "?"
-        print(f"  [{finding['rule']}] {subject}: {finding['description']}")
+        print(
+            f"  [{finding['rule']}] {escaped(subject)}: "
+            f"{escaped(finding['description'])}"
+        )
         # Per-island locations for a multi-island `erc.unconnected_net`
         # (issue #2194) -- the count alone says nothing about where to
         # look. Raw-database-unit boxes, same `(left,bottom)-(right,top)`
@@ -395,6 +410,6 @@ def _print_text(report: dict) -> None:
                 else "?"
             )
             print(
-                f"    island {i + 1}: {where}  layer={island['layer']}  "
+                f"    island {i + 1}: {where}  layer={escaped(island['layer'])}  "
                 f"shapes={island['shape_count']}"
             )
