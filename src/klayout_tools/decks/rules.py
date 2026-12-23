@@ -686,17 +686,13 @@ class DrcRule:
     what the PDK decks' own ``layer.with_angle(0 .. limit)`` on a polygon
     layer evaluates: a half-open ``[0, limit)`` interior-angle interval,
     returning an ``EdgePairs`` collection holding the two edges forming each
-    offending corner. Note what this is *not*: it is a minimum-angle bound,
-    not an "every edge must lie on a multiple of 45 degrees" test -- the
-    upstream decks' own rule descriptions say "non 45 degree angle", but the
-    primitive they invoke only rejects corners sharper than the limit (a
-    30-degree-off-axis edge meeting another at 100 degrees passes). Deck
-    authors transcribing such a rule should mirror the source's primitive
-    and value, and document the gap rather than "fixing" it here, so the
-    curated verdict stays comparable to the PDK deck's own. Unused for every
-    other check kind; ``run_drc()`` raises
-    :class:`~klayout_tools.drc.DrcError` for an ``"angle"`` rule that leaves
-    it unset or outside ``(0, 180]``.
+    offending corner. A 30-degree-off-axis edge meeting another at 100
+    degrees passes a 90-degree corner bound. An unset limit or one outside
+    ``(0, 180]`` raises :class:`~klayout_tools.drc.DrcError`.
+
+    ``orientation_step_deg`` is the direction step for ``check="edge_orientation"``:
+    90 permits axis-aligned edges and 45 also permits both diagonals. Each
+    boundary edge of the merged layer outside those directions is one violation.
 
     ``"net_space"`` (issue #3572) is a net-aware spacing check: like
     ``"space"`` it measures ``layer`` against itself at ``threshold_dbu``,
@@ -848,6 +844,7 @@ class DrcRule:
     butted_spec: Any = None  # `drc_butted_diffusion.ButtedEdgeSpec` -- butted edges
     extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
     via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
+    orientation_step_deg: int | None = None
 
 
 class UnknownDeckError(Exception):

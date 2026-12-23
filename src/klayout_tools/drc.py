@@ -86,6 +86,7 @@ from .drc_butted_diffusion import butted_fields, select_not_butted, validate_but
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
+    _BOUNDARY_CHECKS,
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
     _GRID_CHECKS,
@@ -93,7 +94,6 @@ from .drc_check_kinds import (
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
-    _VERTEX_CHECKS,
     rule_threshold_fields,
 )
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
@@ -429,12 +429,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
       the violating polygons of an empty region: none (``_run_area_check``).
     - ``density`` tiles the checked region's own ``bbox()``, which is empty,
       so it tiles no window at all (``_run_density_check``).
-    - ``ongrid``/``angle`` (issue #2642) measure the *vertices* of the
-      checked region's polygons -- an empty region has no polygons, so no
-      corner and no vertex, hence no marker (``_run_grid_check``/
-      ``_run_angle_check``). Both are single-layer kinds that never set
-      ``other_layer``, so the default ``{rule.layer}`` answer below is the
-      whole story for them.
+    - ``ongrid``, ``angle`` and ``edge_orientation`` measure a single layer's
+      boundary. An empty region has no vertices or edges to mark.
     - ``separation``/``enclosing``/``enclosed``/``overlap`` measure facing
       edge pairs between two regions, and issue #318's extra "escaped the
       enclosing region" term is computed with ``Region.interacting`` -- all
@@ -1714,10 +1710,8 @@ def _edge_pairs_for_rule(
         return run_edge_band_check(cell, setup, rule, region, other_region)
     if rule.check in _NET_SPACE_CHECKS:
         return _run_net_space_check(cell, setup.layout, rule, setup.dbu_scale), None
-    if rule.check in _VERTEX_CHECKS:
-        # Vertex checks use the layout grid directly and return edge pairs
-        # without an outside region (#2642).
-        return _run_vertex_check(region, rule, setup.layout.dbu), None
+    if rule.check in _BOUNDARY_CHECKS:
+        return _run_boundary_check(region, rule, setup.layout.dbu), None
     if rule.via_side_overlap_spec is not None:
         return run_via_side_overlap(setup, rule, region, other_region)
     return _run_check(region, other_region, rule, setup.dbu_scale)
@@ -3102,23 +3096,31 @@ def _run_width_max_check(region: Any, rule: DrcRule, dbu_scale: float) -> Any | 
     return region.merged().with_bbox_max(0, max_d + 1, True)
 
 
-def _run_vertex_check(region: Any, rule: DrcRule, dbu: float) -> Any:
-    """Dispatch a :data:`_VERTEX_CHECKS` rule to its primitive (issue #2642).
-
-    The single-call analogue of :func:`_run_check` for the vertex check
-    kinds: ``"ongrid"`` -> :func:`_run_grid_check`, ``"angle"`` ->
-    :func:`_run_angle_check`. Both return an ``EdgePairs`` collection, and
-    neither has an ``outside_region``-style supplementary term, so this
-    returns the collection directly rather than ``_run_check``'s tuple.
-
-    ``dbu`` is the *layout's own* database unit in micrometres, which
-    ``"ongrid"`` needs (its grid is a physical distance, not a count of
-    deck-nominal units -- see :func:`_run_grid_check`); ``"angle"`` is
-    dimensionless and ignores it.
-    """
+def _run_boundary_check(region: Any, rule: DrcRule, dbu: float) -> Any:
+    """Return edge-pair markers for a merged layer's vertices or edges."""
     if rule.check in _GRID_CHECKS:
         return _run_grid_check(region, rule, dbu)
+    if rule.check == "edge_orientation":
+        return _run_edge_orientation_check(region, rule)
     return _run_angle_check(region, rule)
+
+
+def _run_edge_orientation_check(region: Any, rule: DrcRule) -> Any:
+    """One segment marker for each merged boundary edge off the allowed axes."""
+    from klayout.db import EdgePair, Edges
+
+    step = rule.orientation_step_deg
+    if step not in (45, 90):
+        raise DrcError(
+            f"rule '{rule.id}': check 'edge_orientation' requires "
+            f"orientation_step_deg of 45 or 90, got {step!r}"
+        )
+    allowed = Edges.OrthoEdges if step == 90 else Edges.OrthoDiagonalEdges
+    boundary = region.merged().edges()
+    # Merging edges again can cancel opposite sides of a narrow polygon.
+    boundary.merged_semantics = False
+    off_axis = boundary.with_angle(allowed, True)
+    return (EdgePair(edge, edge) for edge in off_axis.each())
 
 
 def _run_grid_check(region: Any, rule: DrcRule, dbu: float) -> Any:
@@ -3206,11 +3208,8 @@ def _run_angle_check(region: Any, rule: DrcRule) -> Any:
     30- and 60-degree corners under a 90 limit, while a rectangle and a
     45-degree-chamfered octagon report nothing under either.
 
-    **This is a minimum-angle bound, not an off-axis-edge detector** -- see
-    :attr:`~klayout_tools.decks.rules.DrcRule.angle_limit_deg` for why a
-    curated rule transcribed from an upstream "non 45 degree angle" rule
-    description still only enforces the bound the upstream primitive
-    actually enforces.
+    For constraints on the direction of the edges themselves, see
+    :func:`_run_edge_orientation_check`.
 
     Merged for the same reasons as every other check (#995; the DRC-DSL
     ``with_angle`` applies merged semantics too) -- the corners of a layer
