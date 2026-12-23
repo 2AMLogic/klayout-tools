@@ -94,22 +94,27 @@ def spice_nodes(tokens: list[str]) -> list[str]:
 
 
 def split_card_assignments(
-    tokens: list[str],
+    tokens: list[str], *, unbraced_expressions: bool = False
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Return assignments in source order and the model immediately before them.
 
     Pass tokens after the card name. The parameter tail begins at an optional
     ``PARAMS:`` separator or the first assignment. Preserve spelling and order
     so callers can apply last-assignment-wins with case-insensitive names
-    while still reporting the original parameter names.
+    while still reporting the original parameter names. For a KLayout card,
+    ``unbraced_expressions`` keeps the whole value of assignments like
+    ``L=6 * 1e-6`` up to the next parameter.
     """
     for index, token in enumerate(tokens):
         if token.lower() == "params:" or "=" in token:
-            return _assignments(tokens[index:]), tokens[index - 1] if index else None
+            pairs = _assignments(tokens[index:], unbraced_expressions)
+            return pairs, tokens[index - 1] if index else None
     return [], None
 
 
-def _assignments(tokens: list[str]) -> list[tuple[str, str]]:
+def _assignments(
+    tokens: list[str], unbraced_expressions: bool
+) -> list[tuple[str, str]]:
     """Read ``name=value`` tokens, including brace-wrapped parameter lists."""
     pairs = []
     pending = list(reversed(tokens))
@@ -120,5 +125,10 @@ def _assignments(tokens: list[str]) -> list[tuple[str, str]]:
             continue
         name, sep, value = token.partition("=")
         if sep and name:
+            if unbraced_expressions:
+                parts = [value]
+                while pending and "=" not in pending[-1]:
+                    parts.append(pending.pop())
+                value = " ".join(parts)
             pairs.append((name, value))
     return pairs

@@ -162,6 +162,9 @@ def test_the_vendor_deck_sees_one_bar_on_the_metal_card_and_the_poly_call(tmp_pa
         "L=6 W=1 ; drawn L=6U W=1U",
         "L=6 W=1; L=9U",
         "L=6e-6 W=1e-6",  # an exponent is absolute SI, like a suffix
+        "L=6*1e-6 W=1 / 1e6",
+        "L=2 * 3 l = 6 W=1",  # only the last assignment sets the units
+        "L=9 l = 6 * 1e-6 W=1",
         "L=6 W=1 l={l*1e-06} w={w*1e-06}",  # a consumed `.option scale=1u`
     ],
 )
@@ -276,18 +279,19 @@ def test_lvs_still_tells_a_different_bar_from_the_emitted_card(tmp_path, geometr
 @pytest.mark.parametrize(
     ("geometry", "dimensions", "status"),
     [
-        ("L=6U W=1U", [6.0, 1.0], "match"),
-        ("L=6e6U W=1e6U", [6e6, 1e6], "mismatch"),
+        ("L=6U W=1U ; L=6 W=1", [6.0, 1.0], "match"),
+        ("L=6e6U W=1e6U ; L=6 W=1", [6e6, 1e6], "mismatch"),
+        ("L=6 * 1e-6 W=1U", [6.0, 1.0], "match"),
+        ("L=6000000 * 1e-6 W=1U", [6e6, 1.0], "mismatch"),
+        ("L=5 + 1 W=1", [6e6, 1.0], "mismatch"),
     ],
 )
-def test_lvs_compares_dimensions_before_an_inline_comment(
+def test_lvs_compares_the_evaluated_resistor_dimensions(
     tmp_path, form, geometry, dimensions, status
 ):
     layout = tmp_path / "layout.spice"
     layout.write_text(f".subckt RES RA RB\n{METAL_CARD}\n.ends\n")
-    reference, written = _reference(
-        tmp_path, f"R1 RA RB 0.72 {MODEL} {geometry} ; L=6 W=1"
-    )
+    reference, written = _reference(tmp_path, f"R1 RA RB 0.72 {MODEL} {geometry}")
     [(_, _, params)] = _read(tmp_path, written, **SKY130)
     assert params[1:3] == dimensions
     report = _lvs(tmp_path, str(layout), reference, R_L_W, form=form)

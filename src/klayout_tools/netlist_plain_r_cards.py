@@ -208,16 +208,18 @@ def _scale_bare_geometry(card: Any, spec: str) -> None:
     The factor is the multiplication the reader itself applies for a ``U``
     suffix, so ``L=6`` and ``L=6U`` arrive as one and the same float."""
     tokens = split_spice_tokens(spec, semicolon_comments=True)
-    assignments, _model = split_card_assignments(tokens)
+    assignments, _model = split_card_assignments(tokens, unbraced_expressions=True)
     written = {name.upper(): raw for name, raw in assignments}
     parameters = card.parameters
     for name in ("L", "W"):
-        if name in parameters and _is_bare_literal(written.get(name, "")):
-            if parameters[name] is None:
-                raise ValueError(
-                    f"could not evaluate {name} on {card.model_name} resistor. "
-                    "Use ';' for an inline comment."
-                )
+        if name not in parameters:
+            continue
+        if parameters[name] is None:
+            raise ValueError(
+                f"could not evaluate {name} on {card.model_name} resistor. "
+                "Use ';' for an inline comment."
+            )
+        if _is_bare_literal(written.get(name, "")):
             parameters[name] *= 1e-6
     card.parameters = parameters
 

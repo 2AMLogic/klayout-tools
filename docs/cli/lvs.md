@@ -2338,8 +2338,10 @@ as absolute SI, so `L=6 W=1`, `L=6U W=1U` and `L=6e-6 W=1e-6` are all the
 6 µm × 1 µm bar and compare equal on `R`, `L` and `W`. An unquoted semicolon ends
 the card, so assignments in its trailing comment have no effect.
 
-Braced and quoted expressions use their evaluated SI values. For example,
-`L={6}` and `L='6'` each mean six metres. In `L=6 W={L}`, KLayout evaluates
+KLayout uses the evaluated SI value of an expression. In a hand-written
+reference, `L=6 * 1e-6` and `L=6*1e-6` both mean six micrometres.
+Braced and quoted expressions such as `L={6}` and `L='6'` each mean six
+metres. In `L=6 W={L}`, KLayout evaluates
 the expression before the model's bare-literal conversion, giving a length
 of 6 µm and a width of six metres. Use `L=6U W={L}` for a 6 µm square.
 A netlist with a non-unit `.option scale` uses that scale for both dimensions.
