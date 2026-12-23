@@ -127,28 +127,36 @@
       "ldmos_xtor.enclosing.mvpsd.1",
       "metal1.enclosing.via1.1",
       "metal1.separation.guard_ring_mk.1",
+      "metal1.via_side_overlap.via1.1",
       "metal2.enclosing.via1.1",
       "metal2.enclosing.via2.1",
       "metal2.ongrid.1",
       "metal2.separation.guard_ring_mk.1",
       "metal2.space.1",
+      "metal2.via_side_overlap.via1.1",
+      "metal2.via_side_overlap.via2.1",
       "metal2.width.1",
       "metal3.enclosing.via2.1",
       "metal3.enclosing.via3.1",
       "metal3.ongrid.1",
       "metal3.separation.guard_ring_mk.1",
       "metal3.space.1",
+      "metal3.via_side_overlap.via2.1",
+      "metal3.via_side_overlap.via3.1",
       "metal3.width.1",
       "metal4.enclosing.via3.1",
       "metal4.enclosing.via4.1",
       "metal4.ongrid.1",
       "metal4.separation.guard_ring_mk.1",
       "metal4.space.1",
+      "metal4.via_side_overlap.via3.1",
+      "metal4.via_side_overlap.via4.1",
       "metal4.width.1",
       "metal5.enclosing.via4.1",
       "metal5.ongrid.1",
       "metal5.separation.guard_ring_mk.1",
       "metal5.space.1",
+      "metal5.via_side_overlap.via4.1",
       "metal5.width.1",
       "metaltop.ongrid.1",
       "metaltop.separation.guard_ring_mk.1",
@@ -767,24 +775,16 @@
       "SB.9",
       "V1.2b",
       "V1.3c",
-      "V1.3d",
       "V1.4b",
-      "V1.4c",
       "V2.2b",
       "V2.3c",
-      "V2.3d",
       "V2.4b",
-      "V2.4c",
       "V3.2b",
       "V3.3c",
-      "V3.3d",
       "V3.4b",
-      "V3.4c",
       "V4.2b",
       "V4.3c",
-      "V4.3d",
       "V4.4b",
-      "V4.4c",
       "Y.DF.16_LV",
       "Y.DF.16_MV",
       "Y.DF.6_MV",
@@ -1120,6 +1120,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "metal1.via_side_overlap.via1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "metal2.enclosing.via1.1",
         "reason": "no_applicable_geometry"
       },
@@ -1137,6 +1141,14 @@
       },
       {
         "id": "metal2.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal2.via_side_overlap.via1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal2.via_side_overlap.via2.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1164,6 +1176,14 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "metal3.via_side_overlap.via2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal3.via_side_overlap.via3.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "metal3.width.1",
         "reason": "no_applicable_geometry"
       },
@@ -1188,6 +1208,14 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "metal4.via_side_overlap.via3.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal4.via_side_overlap.via4.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "metal4.width.1",
         "reason": "no_applicable_geometry"
       },
@@ -1205,6 +1233,10 @@
       },
       {
         "id": "metal5.space.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "metal5.via_side_overlap.via4.1",
         "reason": "no_applicable_geometry"
       },
       {

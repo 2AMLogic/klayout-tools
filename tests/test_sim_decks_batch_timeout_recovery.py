@@ -158,6 +158,7 @@ _BAD_EVIDENCE = {
         lambda r: r["result"].update(missing_outputs=["out/measure.raw"])
     ),
     "missing-stream": _drop("stderr.bin"),
+    "edited-stream": lambda d: (d / "stdout.bin").write_bytes(b"edited"),
     "missing-output": _drop("out/measure.raw"),
     "corrupt-output": lambda d: (d / "out" / "measure.raw").write_bytes(b"0" * 300),
 }

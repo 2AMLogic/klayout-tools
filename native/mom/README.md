@@ -16,9 +16,9 @@ narrower response into the shared `klt` envelope.
 
 ## What it does
 
-Three solve methods, all reachable through `klt mom`'s request `method`
-field (see [`docs/cli/mom.md`](../../docs/cli/mom.md) for the full CLI/JSON
-reference):
+One discretiser, three solve methods and one validated kernel, all behind
+`klt mom`'s JSON request (see [`docs/cli/mom.md`](../../docs/cli/mom.md) for
+the full CLI/JSON reference):
 
 - `geometry.rs` — turns each conductor's axis-aligned box(es) into flat
   constant-charge-density panels (quasi-static) or filaments (PEEC), shared
@@ -31,6 +31,17 @@ reference):
 - `peec.rs` — PEEC (Partial Element Equivalent Circuit) partial-inductance
   and DC resistance solve (Ruehli 1972's bundle-of-filaments formulation),
   issue #797, Phase 1a.
+- `layered/` — the quasi-static Green's function of a stratified medium
+  (planar dielectric layers of finite conductivity, optional ground plane):
+  the spectral reflection recursion and its closed-form image charges
+  (`mod.rs`), the numerical Sommerfeld integration (`sommerfeld.rs`), and
+  the closed-form, interface-condition and finite-volume cross-checks that
+  validate it (issue #10058, phase 1 of the layered-substrate epic #10057).
+  Rust crates can import `Layer`, `LayeredMedium` and `LayeredGreen` from
+  `klt_mom_native::layered`. Construct the medium with `LayeredMedium::new`
+  and call `greens_function(frequency_hz, source_um, field_um)` to obtain
+  the direct, image and remainder contributions. The production capacitance
+  solver starts using the kernel with #10059.
 - `fullwave.rs` — frequency-domain, full-wave partial-impedance solve with a
   retarded free-space Green's function: extends the quasi-static/PEEC cores
   to a genuine frequency sweep, plus derived characteristic impedance and

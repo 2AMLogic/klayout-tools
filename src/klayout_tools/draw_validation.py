@@ -83,3 +83,46 @@ def _require_gds2_encodable_dbu(
         raise DrawError(
             f"params.dbu_um ({dbu_um!r}) cannot be encoded in the GDS2 UNITS record"
         )
+
+
+#: The smallest resolution KLayout's OASIS reader accepts, in database units
+#: per micron. The writer stores ``1 / dbu`` as the START record's real -- as
+#: an integer when it is whole, otherwise as an IEEE double, bit for bit --
+#: and ``OASISReader::do_read`` raises ``Invalid resolution of ...`` for one
+#: below ``1e-6``: a file written with a larger unit cannot be read back
+#: (issue #10325).
+OASIS_RESOLUTION_MIN = 1e-6
+
+#: The database unit in microns at :data:`OASIS_RESOLUTION_MIN`: one metre.
+OASIS_DBU_UM_MAX = 1.0 / OASIS_RESOLUTION_MIN
+
+
+def _require_oasis_readable_dbu(
+    params: dict[str, Any], dbu_um: float, output_path: str, kdb: Any
+) -> None:
+    """Refuse an explicit ``params.dbu_um`` that OASIS output could not be
+    read back with (issue #10325).
+
+    KLayout's OASIS writer stores the resolution ``1 / dbu`` -- database units
+    per micron -- in the START record, and its reader accepts one only from
+    :data:`OASIS_RESOLUTION_MIN` up. Below one half the writer emits that
+    quotient as an IEEE double bit for bit, so at the floor the reader
+    compares the same ``1 / dbu_um`` this does. An infinite resolution reads
+    back as a zero database unit. Only OASIS output is checked,
+    since only its reader has the floor, and the format is selected from the
+    output name exactly as the write selects it. An omitted ``dbu_um`` (the
+    default, or a base layout's unit) is left alone.
+    """
+    if params.get("dbu_um") is None:
+        return
+    options = kdb.SaveLayoutOptions()
+    if stream_format(output_path, options) != "OASIS":
+        return
+    resolution = 1.0 / dbu_um
+    if math.isfinite(resolution) and resolution >= OASIS_RESOLUTION_MIN:
+        return
+    raise DrawError(
+        f"params.dbu_um ({dbu_um!r}) cannot be resolved by an OASIS stream: "
+        f"its resolution, 1 / dbu_um ({resolution!r}), must be finite and at "
+        f"least {OASIS_RESOLUTION_MIN:g} database units per micron"
+    )
