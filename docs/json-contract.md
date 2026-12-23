@@ -1308,6 +1308,25 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**Which `models.lib` a resumed corner ran under (issue #10653).** A corner
+request's `models.lib` can be a file the `batch` worker reads from its own
+PDK, which the submitting host cannot see. A job block that carries
+`runner_models_lib_sha256` -- `environment.remote`, or a `fleet[]` member --
+also carries `corner_ids`, the `corner_id` of each corner report the job
+returned, in order. A `batch` `--resume` report with a corner that ran and
+loads `models.lib` adds `environment.resume.models_lib_reuse`: `status`
+`match` (one library) / `mismatch` (two or more, with `warning`) /
+`not_comparable` (a corner's library is unidentified, with `reason` and
+`warning`), and `libraries[]`, one `{runner_models_lib_sha256, corner_ids,
+reused}` per library. A block that is not `match` adds one
+`severity: "warning"` entry to top-level `diagnostics[]`, code
+`resume_models_lib_mixed` or `resume_models_lib_unverified`. Neither changes
+a status, an exit code or what is reused; the reason set is open. The
+checkpoint file gains the optional `worker_models_lib_sha256` key. Additive
+fields and two new diagnostic codes; no `schema_version` bump. Field-level
+record: [`docs/cli/sim.md`](cli/sim.md) "Wall-clock budget, orphan safety, and
+resume".
+
 **Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
 corner-mode `batch` job that the reporting client launched,
 `environment.remote` (and each `fleet[]` member of a sharded run) gains the

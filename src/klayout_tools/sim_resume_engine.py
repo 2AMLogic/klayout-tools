@@ -69,6 +69,22 @@ def open_resume_checkpoint(
     return completed, engine_version, checkpoint
 
 
+def close_resume_checkpoint(checkpoint: _Checkpoint | None, outstanding: int) -> bool:
+    """Finish a run's checkpoint: with ``outstanding`` units still unrun it is
+    kept for the next ``--resume``, otherwise it is cleared. Returns whether
+    it was kept; ``False`` when the run opened no checkpoint."""
+    if checkpoint is None:
+        return False
+    if outstanding:
+        return True
+    # Nothing left to resume -- remove the checkpoint rather than leave a
+    # stale file a future --resume could misread (its fingerprint guard
+    # makes that safe even if left behind, but a completed sweep has no
+    # reason to leave one).
+    checkpoint.clear()
+    return False
+
+
 def _describe_engine(identity: Any) -> str:
     if not isinstance(identity, dict):
         return "an executable the checkpoint does not record (written before #10329)"

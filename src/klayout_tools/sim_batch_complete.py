@@ -319,13 +319,8 @@ def reuse_or_harvest(
             units = sim_batch_observer.retained_retry_units(previous, "corners")
             pre_completed.clear()
             pre_completed.update((unit["corner_id"], unit) for unit in units)
-            checkpoint.completed.clear()
             env = previous["environment"]
             version = env.get("engine_version")
-            checkpoint.engine_version = version
-            sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version
-            )
             remote = env.get("remote") or {}
             fleet = [
                 row
@@ -334,7 +329,13 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            return version, {"fleet": fleet} if fleet else None, None
+            harvested = {"fleet": fleet} if fleet else None
+            checkpoint.completed.clear()
+            checkpoint.engine_version = version
+            sim_batch_resume._record_batch_checkpoint(
+                checkpoint, backend, units, version, harvested
+            )
+            return version, harvested, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
