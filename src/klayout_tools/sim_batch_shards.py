@@ -223,6 +223,36 @@ def check_shard_map_filename(manifest_path: str) -> None:
         )
 
 
+def open_shard_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: str | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: sim_batch.BatchConfig,
+    request_identity: dict[str, Any] | None = None,
+    submit_only: bool = False,
+) -> sim_batch._ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896);
+    ``None`` when the request has no fingerprint to key it by."""
+    if shard_fingerprint is None:
+        return None
+    return sim_batch._ShardManifest.open(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        submit_only=submit_only,
+        location={
+            "jobs_prefix": getattr(config, "jobs_prefix", None),
+            "region": getattr(config, "region", None),
+            "profile": getattr(config, "profile", None),
+            # Only a sharded --submit-only records it (issue #4620).
+            **(request_identity or {}),
+        },
+    )
+
+
 def load_resume_shard_map(
     path: str, fingerprint: str, request: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:

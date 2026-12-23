@@ -11,10 +11,15 @@
   polled, and nothing is submitted or launched. The report's
   `environment.remote.fleet[]` holds that one job with `resumed: true` and
   its run summary counts the job's launch from the receipt; no shard map is
-  written, so every further `--resume` follows the same job. Only a job that
-  cannot be followed (never submitted, outputs gone, terminally `failed`, or
-  still `interrupted` past its grace) hands the units to the shard dispatch,
-  which submits each exactly once under the new host count. A retained shard
+  written, so every further `--resume` follows the same job. The count may be
+  raised by `--hosts`, `--max-units-per-job` or an edit to `remote.hosts`,
+  `batch.max_units_per_job` or `batch.job_ceiling_check` in the request file:
+  the receipt gains `units_request_sha256`, a digest of the request without
+  these fields, and `--resume` compares that. Only a job that cannot be
+  followed (never submitted, outputs gone, terminally `failed`, killed at the
+  fleet's job ceiling with no unit recovered, or still `interrupted` past its
+  grace) hands the units to the shard dispatch, which submits each exactly
+  once under the new host count. A retained shard
   map still takes precedence, and a receipt written before #7208 (no
   `units_sha256`) is left to the unsharded path. See `docs/cli/sim.md`,
   "Waiting, job id, and re-attaching".

@@ -153,7 +153,9 @@ def corner_receipt_identity(
     *,
     corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
-    identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
+    from .sim_batch_resume_receipt import request_digests
+
+    identity: dict[str, Any] = request_digests(request)
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
@@ -444,6 +446,7 @@ def resumable_job(
     recorded ``netlist_closure`` (issue #8400) that differs from the supplied
     key is such a mismatch; a receipt without the field is an older one."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
+    from .sim_batch_resume_receipt import runs_units_of
 
     if not resume or capacity_retry_report() is not None:
         return None
@@ -464,10 +467,7 @@ def resumable_job(
         return None
     if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
         return None
-    accepted = {receipt_request_sha256(request)}
-    if "netlist_sha256" not in receipt:
-        accepted.update(_legacy_digests(request))
-    if receipt.get("request_sha256") not in accepted:
+    if not runs_units_of(receipt, request):
         return None
     sys.stderr.write(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of "

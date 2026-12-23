@@ -2957,6 +2957,7 @@ def _run_batch(
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
+    from .sim_batch_resume_receipt import recorded_job
 
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
@@ -2996,15 +2997,13 @@ def _run_batch(
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
             resume_grace_s=_RESUME_INTERRUPTED_GRACE_S,
-            resume_job=sim_batch_receipt.resumable_job(
+            resume_job=recorded_job(
                 artifacts_dir,
                 request,
-                len(corner_points),
-                checkpoint is not None,
-                batch_netlist.sha256,
-                units_sha256=sim_batch_receipt.units_digest(corner_points),
+                corner_points,
+                batch_netlist,
+                resume=checkpoint is not None,
                 require_units_digest=explicit_points is not None,
-                netlist_closure=batch_netlist.closure_key(),
             ),
             batch_netlist=batch_netlist,
             corner_points=corner_points,
@@ -3516,7 +3515,7 @@ def _run_batch_fleet(
     )
     if followed is not None:
         return followed
-    manifest = sim_batch_shard_map.open_shard_manifest(
+    manifest = sim_batch_shards.open_shard_manifest(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
     )
     shards = sim_batch_shard_map.fleet_shards(
@@ -3618,11 +3617,11 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
-    from . import sim_batch_shard_map
+    from . import sim_batch_shards
 
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = sim_batch_shard_map.open_shard_manifest(
+    manifest = sim_batch_shards.open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,

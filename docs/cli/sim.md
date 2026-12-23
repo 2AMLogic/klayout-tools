@@ -2635,7 +2635,10 @@ default `<request dir>/.klt/sim`; a sharded run writes
 `allocation_confirmed` (present as `true` when the launch summary or the
 fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
-`request_sha256`,
+`request_sha256`, `units_request_sha256` (the same digest without the fields
+that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
+`batch.job_ceiling_check`;
+[#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)),
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
@@ -2652,11 +2655,14 @@ failed sweep. `--format json` stdout is unchanged.
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt
-records when its `request_sha256`, `unit_count`, and (when recorded)
+records when its `units_request_sha256`, `unit_count`, and (when recorded)
 `netlist_sha256` and `netlist_closure` match the run about to be
 dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 [#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
-any mismatch, or no receipt, submits afresh. When the run resumes a **partial
+any mismatch, or no receipt, submits afresh. An edit to a job-grouping field
+is therefore no mismatch. A receipt without `units_request_sha256` is compared
+by its `request_sha256`, which recognizes a request submitted with no grouping
+field, or with only `remote.hosts: 1`. When the run resumes a **partial
 slice** of the expanded grid -- a subset of the points dispatched as explicit
 points through the single-job path -- a fourth criterion applies: the
 receipt's `units_sha256` must equal that slice's ordered-unit digest, because
@@ -2683,8 +2689,9 @@ job is never resubmitted -- it may still be running on the fleet.
 **A `--resume` that raises the host count follows the receipt's job**
 ([#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)). An
 unsharded run records one job in `batch-receipt.json`. A `--resume` with
-`--hosts 2` (or `remote.hosts: 2`) used to take the shard path, which reads
-only `batch-shards.json`: it opened a fresh map and launched one new job per
+`--hosts 2`, `--max-units-per-job`, or the same change made in the request
+file (`remote.hosts`, `batch.max_units_per_job`, `batch.job_ceiling_check:
+"split"`) used to take the shard path, which reads only `batch-shards.json`: it opened a fresh map and launched one new job per
 shard while the recorded job was still running the same corners, which were
 then billed twice and the first job left uncollected. When no shard map is
 on disk and the receipt names a job covering exactly the units about to be
@@ -2695,10 +2702,12 @@ launched. `environment.remote.fleet[]` holds that one job with
 `resumed: true`, `job_ceiling` still describes the plan assessed for the
 requested host count, and no shard map is written, so every further
 `--resume` follows the same job. Only a job that cannot be followed -- never
-submitted, outputs gone, terminally `failed`, or still `interrupted` past its
-grace -- hands the units to the shard dispatch, which submits each exactly
-once under the new host count and writes its map; from then on the map is
-what `--resume` follows. The shard path cannot tell a whole grid from a
+submitted, outputs gone, terminally `failed`, killed at the fleet's job
+ceiling with no unit recovered, or still `interrupted` past its grace -- hands
+the units to the shard dispatch, which submits each exactly once under the new
+host count and writes its map; from then on the map is what `--resume`
+follows. When some units of a job killed at the ceiling were recovered, they
+are reported, and the next `--resume` dispatches the rest. The shard path cannot tell a whole grid from a
 slice, so it follows only a receipt that records `units_sha256`; one written
 before
 [#7208](https://github.com/2AMLogic/klayout-tools/issues/7208) is left to

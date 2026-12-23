@@ -45,6 +45,8 @@ _CAPPED_INTERRUPTED_GRACE_S = 300.0
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
+_JobResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
 
 class _AllocationIdentified(Exception):
     """An instance for the re-attached job was identified before a paid launch."""
@@ -275,6 +277,7 @@ def _resume_or_submit_one_job(
     config: BatchConfig,
     resume_job: sim_batch_receipt.ResumableJob | None,
     resume_grace_s: float,
+    submit: Callable[[], _JobResult] | None = None,
     **job_kwargs: Any,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Run the single-job (unsharded) batch path, re-attaching to
@@ -294,6 +297,10 @@ def _resume_or_submit_one_job(
 
     A ``batch_poll_timeout`` result is returned as is: that job may still be
     running on the fleet, so resubmitting it would bill the same work twice.
+
+    ``submit`` replaces the fresh one-job submission when another dispatch
+    owns it: the shard path follows a receipt's job by these same rules, but
+    submits its shards itself (issue #10663).
     """
     from .sim_batch import _run_batch_job, new_job_id
 
@@ -311,6 +318,8 @@ def _resume_or_submit_one_job(
             if resume_job.closure_verified:
                 sim_batch_receipt.note_closure_verification(result[2], "receipt")
             return result
+    if submit is not None:
+        return submit()
     return _run_batch_job(
         config=config, job_id=new_job_id(), attach=False, **job_kwargs
     )

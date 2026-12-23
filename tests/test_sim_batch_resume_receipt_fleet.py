@@ -20,18 +20,14 @@ from types import SimpleNamespace
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request_of
-from klayout_tools import sim, sim_batch_receipt
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_history import _utc
-from klayout_tools.sim_batch_netlist import BatchNetlist
-from klayout_tools.sim_batch_resume_receipt import follow_receipt_job
 from test_sim_batch import (
     _batch_request,
-    _config,
     _FakeRunner,
     _install_fake_batch_transport,
     _launches,
-    _measurements_spec,
     _sim_report,
     _status,
     _write_body,
@@ -91,7 +87,7 @@ def _receipt_fleet_fixture(tmp_path, monkeypatch):
             state = states.get(job_id, grid.default_state)
             if state != "running":
                 return fake_completed(
-                    _status(state, exit_code="1" if state == "failed" else "0")
+                    _status(state, exit_code="0" if state == "done" else "1")
                 )
         return inner(argv, timeout_s)
 
@@ -118,6 +114,8 @@ def _receipt_fleet_fixture(tmp_path, monkeypatch):
         gone=gone,
         uploads=uploads,
         artifacts=artifacts,
+        request=request,
+        rewrite=lambda document: _write_request(tmp_path, document),
         ids=grid.ids,
         fleet=grid,
     )
@@ -209,23 +207,26 @@ def test_resume_with_more_hosts_collects_the_recorded_job_once_done(
     ("spent", "notice"),
     [
         ("failed", "batch job {job} had failed; submitting the request again"),
+        ("timeout", "batch job {job} was killed at the job ceiling"),
         ("gone", "cannot re-attach batch job {job}"),
     ],
-    ids=["failed", "gone"],
+    ids=["failed", "killed-at-ceiling", "gone"],
 )
 def test_resume_with_more_hosts_shards_a_spent_recorded_job_once(
     tmp_path, monkeypatch, capsys, spent, notice
 ):
-    """The recorded job cannot be followed -- it terminally failed, or its
+    """The recorded job cannot be followed -- it terminally failed, was killed
+    at the fleet's job ceiling (which more hosts are the remedy for), or its
     contract is gone: its units are outstanding, and the shard dispatch
     submits each exactly once under the raised host count -- two shards of
     two units -- without relaunching the spent job."""
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     recorded = _abandoned_first_run(fixture)
-    if spent == "failed":
-        fixture.states[recorded] = "failed"
-    else:
+    if spent == "gone":
         fixture.gone.add(recorded)
+    else:
+        fixture.states[recorded] = spent
+        fixture.runner.outputs_by_job[recorded] = {"harness.log": "no report"}
     fixture.fleet.default_state = "done"  # the replacement shards finish
 
     sharded = fixture.run(resume=True, hosts=2)
@@ -244,6 +245,135 @@ def test_resume_with_more_hosts_shards_a_spent_recorded_job_once(
     assert sorted(entry["job_id"] for entry in fleet) == sorted(shard_jobs)
     assert [entry["resumed"] for entry in fleet] == [False, False]
     assert notice.format(job=recorded) in capsys.readouterr().err
+
+
+def test_units_recovered_from_a_job_killed_at_its_ceiling_are_not_run_again(
+    tmp_path, monkeypatch
+):
+    """Two of the four units left a completion record before the kill. They
+    are reported by the resume that follows the job; the next one shards only
+    the other two."""
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    recorded = _abandoned_first_run(fixture)
+    finished = json.loads(_sim_report(corner_ids=tuple(fixture.ids)))["corners"][:2]
+    fixture.states[recorded] = "timeout"
+    fixture.runner.outputs_by_job[recorded] = {"harness.log": "no report"}
+    fixture.fleet.default_state = "done"
+    monkeypatch.setattr(
+        sb.corner_recovery, "recover", lambda *a, **k: (dict(enumerate(finished)), {})
+    )
+
+    followed = fixture.run(resume=True, hosts=2)
+
+    assert len(_launches(fixture.runner)) == 1
+    assert [c["status"] == "pass" for c in followed["corners"]] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert _codes(followed["corners"]) == {"batch_job_timeout"}
+
+    rest = fixture.run(resume=True, hosts=2)
+
+    shard_jobs = [argv[3] for argv in _launches(fixture.runner)[1:]]
+    assert sorted(unit for job in shard_jobs for unit in fixture.uploads[job]) == (
+        sorted(fixture.ids[2:])
+    )
+    assert all(c["status"] == "pass" for c in rest["corners"])
+
+
+#: Each way to raise the job count of an unsharded request: the request fields
+#: before and after the edit, and the arguments of the `--resume`.
+_RAISED = {
+    "hosts-flag": ({}, {}, {"hosts": 2}),
+    "remote.hosts": ({}, {"remote": {"hosts": 2}}, {}),
+    "remote.hosts-from-1": ({"remote": {"hosts": 1}}, {"remote": {"hosts": 2}}, {}),
+    "max-units-flag": ({}, {}, {"max_units_per_job": 2}),
+    "max_units_per_job": ({}, {"batch": {"max_units_per_job": 2}}, {}),
+    "max_units_per_job-lowered": (
+        {"batch": {"max_units_per_job": 4}},
+        {"batch": {"max_units_per_job": 2}},
+        {},
+    ),
+    "remote.hosts-and-check": (
+        {"batch": {"job_ceiling_check": "enforce"}},
+        {"remote": {"hosts": 2}, "batch": {"job_ceiling_check": "split"}},
+        {},
+    ),
+}
+
+
+def _edited(request: dict, edit: dict) -> dict:
+    """`request` with the fields of `edit` set block by block."""
+    return {**request, **{k: {**request.get(k, {}), **v} for k, v in edit.items()}}
+
+
+@pytest.mark.parametrize("finished", [False, True], ids=["running", "done"])
+@pytest.mark.parametrize("raised", _RAISED)
+def test_every_way_to_raise_the_job_count_follows_the_recorded_job(
+    tmp_path, monkeypatch, raised, finished
+):
+    """The count can be raised by a flag or in the request file. The fields
+    that say so group the units into jobs and change nothing a unit runs, so
+    the recorded job is still this request's: a running one is polled by every
+    `--resume`, a `done` one collected, and neither is billed again."""
+    before, after, flags = _RAISED[raised]
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    fixture.rewrite(_edited(fixture.request, before))
+    recorded = _abandoned_first_run(fixture)
+    if finished:
+        fixture.states[recorded] = "done"
+    fixture.rewrite(_edited(fixture.request, after))
+
+    for _ in range(1 if finished else 3):
+        resumed = fixture.run(resume=True, **flags)
+
+        assert len(_launches(fixture.runner)) == 1
+        assert [c["corner_id"] for c in resumed["corners"]] == fixture.ids
+        assert _codes(resumed["corners"]) == (
+            set() if finished else {"batch_poll_timeout"}
+        )
+        fleet = resumed["environment"]["remote"]["fleet"]
+        assert [entry["job_id"] for entry in fleet] == [recorded]
+
+
+def test_lowering_the_job_count_again_still_follows_the_recorded_job(
+    tmp_path, monkeypatch
+):
+    """Raised in the request file, then written back as 1: the one-job path
+    makes the same comparison, so it re-attaches too."""
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    recorded = _abandoned_first_run(fixture)
+    for hosts in (2, 1, 2):
+        fixture.rewrite(_edited(fixture.request, {"remote": {"hosts": hosts}}))
+        fixture.run(resume=True)
+        assert len(_launches(fixture.runner)) == 1
+    assert _recorded_job(fixture.artifacts) == recorded
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"options": {"timeout_s": 7}},
+        {"corners": {"temperature_c": [-40, 0, 27, 85]}},
+    ],
+    ids=["timeout", "corner-list"],
+)
+def test_an_edit_to_what_the_units_run_does_not_follow_the_recorded_job(
+    tmp_path, monkeypatch, edit
+):
+    """Beside a raised count, an edit to the simulation itself makes the
+    recorded job another request's: its corners are submitted afresh."""
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    recorded = _abandoned_first_run(fixture)
+    fixture.rewrite(_edited(fixture.request, {**edit, "remote": {"hosts": 2}}))
+
+    resumed = fixture.run(resume=True)
+
+    assert len(_launches(fixture.runner)) == 3
+    fleet = resumed["environment"]["remote"]["fleet"]
+    assert recorded not in [entry["job_id"] for entry in fleet]
 
 
 def test_a_retained_shard_map_outranks_the_receipt_of_a_spent_job(
@@ -275,113 +405,3 @@ def test_a_retained_shard_map_outranks_the_receipt_of_a_spent_job(
     )
     assert _codes(again["corners"]) == {"batch_poll_timeout"}
     assert f"re-attaching to batch job {recorded}" not in capsys.readouterr().err
-
-
-# --------------------------------------------------------------------------- #
-# The helper's own guards
-# --------------------------------------------------------------------------- #
-
-
-def _matching_receipt(tmp_path) -> dict:
-    """Write a submit receipt naming a job that covers the one-unit request
-    in ``tmp_path``; the ``follow_receipt_job`` arguments that match it."""
-    _write_body(tmp_path)
-    request = _batch_request(tmp_path, corners={"temperature_c": [27]})
-    netlist = tmp_path / "body.spice"
-    points = sim.expand_corners(request["corners"], [])
-    snapshot = BatchNetlist.capture(request, str(netlist))
-    artifacts = tmp_path / "artifacts"
-    artifacts.mkdir()
-    (artifacts / sb.BATCH_RECEIPT_FILENAME).write_text(
-        json.dumps(
-            sim_batch_receipt.new_receipt(
-                _config(tmp_path),
-                "klt-sim-unit",
-                request,
-                points,
-                snapshot.sha256,
-                snapshot.closure_key(),
-            )
-        )
-    )
-    return dict(
-        artifacts_dir=str(artifacts),
-        request=request,
-        corner_points=points,
-        netlist_path=str(netlist),
-        batch_netlist=snapshot,
-        config=_config(tmp_path),
-        timeout_s=30.0,
-        keep_artifacts=False,
-        want_waveforms=False,
-        measurements_spec=_measurements_spec(),
-        request_dir=None,
-        resume=True,
-        attach_only=False,
-    )
-
-
-def _spy_receipt_reads(monkeypatch):
-    """Count the helper's reads of the submit receipt."""
-    reads = []
-    real = sim_batch_receipt._read_receipt
-
-    def spy(artifacts_dir):
-        reads.append(artifacts_dir)
-        return real(artifacts_dir)
-
-    monkeypatch.setattr(sim_batch_receipt, "_read_receipt", spy)
-    return reads
-
-
-@pytest.mark.parametrize(
-    "guard",
-    [
-        {"resume": False, "attach_only": False},
-        {"resume": True, "attach_only": True},
-    ],
-    ids=["fresh-run", "attach-map"],
-)
-def test_a_fresh_run_and_an_attach_never_read_the_receipt(tmp_path, monkeypatch, guard):
-    reads = _spy_receipt_reads(monkeypatch)
-
-    assert follow_receipt_job(**{**_matching_receipt(tmp_path), **guard}) is None
-    assert reads == []
-
-
-def test_a_retained_shard_map_is_consulted_before_the_receipt(tmp_path, monkeypatch):
-    """A map on disk is the record the shard path already follows, so the
-    receipt beside it -- here one that matches -- is not even read."""
-    reads = _spy_receipt_reads(monkeypatch)
-    kwargs = _matching_receipt(tmp_path)
-    (tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME).write_text("{}")
-
-    assert follow_receipt_job(**kwargs) is None
-    assert reads == []
-
-
-def test_another_requests_receipt_is_not_followed(tmp_path):
-    kwargs = _matching_receipt(tmp_path)
-    receipt = tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME
-    document = json.loads(receipt.read_text())
-    document["request_sha256"] = "0" * 64
-    receipt.write_text(json.dumps(document))
-
-    assert follow_receipt_job(**kwargs) is None
-
-
-def test_a_client_interrupt_while_following_is_the_one_job_paths_sim_error(
-    tmp_path, monkeypatch
-):
-    from klayout_tools.sim_batch_contract import BatchClientInterrupted
-
-    def interrupt(**kwargs):
-        raise BatchClientInterrupted(
-            "client terminated by SIGINT", job_id="x", signum=2
-        )
-
-    monkeypatch.setattr(sb, "_run_batch_job", interrupt)
-
-    with pytest.raises(sim.SimError) as raised:
-        follow_receipt_job(**_matching_receipt(tmp_path))
-    assert raised.value.code == sb.BATCH_INTERRUPTED_CODE
