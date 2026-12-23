@@ -566,7 +566,14 @@ written to every block.
       `klt signoff` quotes that block on an analog item-7 citation and,
       under the entry's `require_digital_in_place`, grades the coupled
       report `met` and an analog-only one `unmet` /
-      `digital_not_in_place`. A block whose stream does not yet have the
+      `digital_not_in_place`. The entry names the digital cell it expects
+      (`digital_in_place_cell`), since `klt pex` accepts any placed cell;
+      a report declaring another one, or quoting a source card that never
+      switches during the run, is `digital_not_in_place` too, and the
+      opt-in is read on a `mixed-signal` block only (#10301). The static
+      check does not read the nodes a source drives, so that a named source
+      reaches the digital cell remains the claimant's to show.
+      A block whose stream does not yet have the
       digital neighbour placed records the shortfall as a declared gap
       beside its `klt pex` citation (a `spec_rows."7"` row in the gap forms
       item 5 uses), and `klt signoff` keeps item 7 `unmet` /

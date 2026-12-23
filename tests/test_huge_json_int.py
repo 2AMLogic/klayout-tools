@@ -15,6 +15,9 @@ integer literal in request/report JSON too large for a ``float``:
   ``_paths.py`` loaders let it escape. ``JSONDecodeError`` is a
   ``ValueError`` subclass, so widening the handlers preserves every existing
   message.
+- **Part C** (issue #10421) -- the same parse-time ``ValueError`` in the two
+  ``--params`` loaders that do not go through ``_paths.py``:
+  ``draw.load_params_arg`` and ``gen.load_params_arg``.
 """
 
 from __future__ import annotations
@@ -26,12 +29,13 @@ import sys
 
 import pytest
 
-from klayout_tools import gen_compose, op_sanity, signoff
+from klayout_tools import draw, gen, gen_compose, op_sanity, signoff
 from klayout_tools._paths import (
     load_request_arg,
     load_request_json,
     load_spec_json,
 )
+from klayout_tools.cli import main
 
 HUGE = 10**400
 
@@ -194,3 +198,64 @@ def test_malformed_json_still_gets_the_jsondecode_message(tmp_path):
     with pytest.raises(_LoaderError, match="is not valid JSON"):
         load_request_json(str(path), _LoaderError)
     assert json.loads('{"x": 1}') == {"x": 1}
+
+
+# --------------------------------------------------------------------------- #
+# Part C: `klt draw` / `klt gen` --params loaders (issue #10421)
+# --------------------------------------------------------------------------- #
+
+#: Verb -> (argv up to ``--params``, its ``--params`` loader).
+_PARAMS_VERBS = {
+    "draw": (["draw"], draw.load_params_arg),
+    "gen": (["gen", "mos_array"], gen.load_params_arg),
+}
+
+
+def _params_value(form: str, tmp_path, literal: str) -> str:
+    """A ``--params`` value holding ``literal`` in a scalar field: the path of
+    a params file (``form == "file"``) or the inline JSON document itself."""
+    document = '{"x": ' + literal + "}"
+    if form == "inline":
+        return document
+    path = tmp_path / "params.json"
+    path.write_text(document)
+    return str(path)
+
+
+@pytest.mark.parametrize("form", ["file", "inline"])
+@pytest.mark.parametrize("verb", sorted(_PARAMS_VERBS))
+def test_cli_params_over_limit_int_is_one_error_envelope(verb, form, tmp_path, capsys):
+    """``--params`` holding an over-limit integer literal is an application
+    error like any other unparseable params: exit 1, empty stdout, nothing
+    written, and the whole of stderr is one error envelope naming the verb --
+    never a ``ValueError`` traceback. Each form reports through its own
+    branch of the loader, so each keeps its own wording."""
+    argv_head, _ = _PARAMS_VERBS[verb]
+    output = tmp_path / "out.gds"
+    value = _params_value(form, tmp_path, _over_limit_literal())
+
+    code = main([*argv_head, "--params", value, "-o", str(output), "--format", "json"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == verb
+    wording = (
+        f"params file '{value}' is not valid JSON"
+        if form == "file"
+        else "--params must be a path to a JSON file or an inline JSON object"
+    )
+    assert wording in error["message"]
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("form", ["file", "inline"])
+@pytest.mark.parametrize("verb", sorted(_PARAMS_VERBS))
+def test_params_at_limit_literal_still_parses(verb, form, tmp_path):
+    """A literal exactly at the digit budget is valid JSON and keeps loading
+    -- the fix widens the error net, never the accepted input."""
+    _, load_params_arg = _PARAMS_VERBS[verb]
+    literal = _at_limit_literal()
+    params = load_params_arg(_params_value(form, tmp_path, literal))
+    assert params == {"x": int(literal)}

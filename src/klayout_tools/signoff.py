@@ -162,6 +162,7 @@ from .signoff_details import (
     _drc_rule_selection_detail,
     synthesis_disclosure,
 )
+from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
 from .signoff_disclosed_evidence import _lookup_evidence as _lookup_evidence
 from .signoff_disclosed_evidence import (
     apply_disclosed_evidence,
@@ -276,11 +277,11 @@ from .signoff_na import (
     na_rows_refusal,
 )
 
-# The cited `klt pex` envelope's extraction disclosures (issues #1983/#6559)
-# and its item-7 parasitics gate (#6606), split out for the size-ratchet ceiling.
+# PEX extraction disclosures and item-7 parasitics, model-set and digital-cell checks.
 from .signoff_pex_disclosure import (
-    DIGITAL_IN_PLACE_OPTION,
-    REFUSAL_HINTS,
+    HINT_MODEL_SET_MISMATCH,
+    REASON_DIGITAL_NOT_IN_PLACE,
+    REASON_MODEL_SET_MISMATCH,
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
@@ -2283,14 +2284,10 @@ def _kind_gated_check(
     refusal = _coverage_refusal(check_kind, envelope)
     if refusal is not None:
         return refusal, False
-    if item_id == 7 and check_kind == "pex" and (refusal := pex_leg_refusal(envelope)):
-        return refusal, False
-    if (
-        item_id == 7
-        and check_kind == "pex"
-        and (refusal := digital_in_place_refusal(spec, envelope)) is not None
-    ):
-        return refusal, False
+    if item_id == 7 and check_kind == "pex":
+        refusal = pex_leg_refusal(envelope) or digital_in_place_refusal(spec, envelope)
+        if refusal is not None:
+            return refusal, False
     rehash_unverifiable = False
     if check_kind == "lvs":
         refusal, rehash_unverifiable = check_runset(envelope)
@@ -3655,24 +3652,24 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     silently reading as "off" -- an opt-in requirement must never fail open.
 
     The ``sta`` booleans (:data:`.signoff_sta_geometry.STA_BOOL_OPTIONS`; issues
-    #3258/#5234/#7711/#9742), ``require_sdf_delay_complete`` (#9512) and
-    ``require_digital_in_place`` (#10244) are boolean-only;
-    ``foundry_cell_exceptions`` (disclosed foundry-cell DRC exceptions
-    for item 3) is issue #4530.
+    #3258/#5234/#7711/#9742) and ``require_sdf_delay_complete`` (#9512) are
+    boolean-only; ``require_digital_in_place`` and the cell it may name are
+    :func:`.signoff_digital_in_place.digital_in_place_options` (#10244, #10301);
+    ``foundry_cell_exceptions`` (item 3's disclosed DRC exceptions) is #4530.
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
     ratchet is on. ``artifact_manifest``/``artifact_member`` (issue #5963)
     name the committed store manifest and optional member for a yield samples
     pin. Both must be strings when present, and the manifest path must be non-empty.
     """
-    keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION, DIGITAL_IN_PLACE_OPTION)
+    keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION)
     flags = {key: raw.get(key, False) for key in keys}
     if not all(isinstance(value, bool) for value in flags.values()):
         return None
     cell_exceptions = foundry_cell.normalize_exceptions(
         raw.get("foundry_cell_exceptions")
     )
-    if cell_exceptions is None:
+    if cell_exceptions is None or (coupled := digital_in_place_options(raw)) is None:
         return None
     if raw.get("artifact_manifest") == "":
         return None
@@ -3681,6 +3678,7 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
             return None
     return {
         **flags,
+        **coupled,
         "foundry_cell_exceptions": cell_exceptions,
         "coverage_disclosed": raw.get("coverage_disclosed"),
         "artifact_manifest": raw.get("artifact_manifest"),
@@ -4322,14 +4320,16 @@ def _kind_gated_failure_detail(
     Malformed coverage also names the cited artifact and the validator's error (#5643).
 
     Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
-    carries :mod:`.signoff_sdf_delay`'s own detail. Issues #10244 and #10462: the
-    ``digital_not_in_place`` and ``model_set_mismatch`` refusals carry ``detail.hint``.
+    carries :mod:`.signoff_sdf_delay`'s own detail. Item 7 gives a remedy for a
+    model-set or digital-in-place refusal and names both cells for a cell mismatch.
     """
     if kind_gated == _REASON_CHECK_FAILED:
         refusal = sdf_delay_refusal(check_kind, spec, envelope)
         return refusal[3] if refusal is not None else {}
-    if kind_gated in REFUSAL_HINTS:
-        return {"hint": REFUSAL_HINTS[kind_gated]}
+    if kind_gated == REASON_MODEL_SET_MISMATCH:
+        return {"hint": HINT_MODEL_SET_MISMATCH}
+    if kind_gated == REASON_DIGITAL_NOT_IN_PLACE:
+        return digital_in_place_detail(spec, envelope)
     if kind_gated == _REASON_NOTHING_CHECKED:
         return vacuous.nothing_checked_item_detail(
             envelope, _citation(dict(resolution))
@@ -5317,9 +5317,9 @@ def _build_tier_item(
     post_layout_rows, report_list = _evidence_route(
         item_id, raw_entry, corner_box, spec_rows, spec_rows_invalid
     )
-    # Decided before the evidence is resolved at all: an item this build has no
-    # rules for, and (issue #7807) a `requires` on any item but 5.
-    refusal = pre_grading_refusal(item_id, raw_entry, graded_by_build)
+    # Decided before the evidence is resolved: an item this build has no rules for,
+    # a `requires` off item 5 (#7807), a digital-in-place opt-in off mixed-signal.
+    refusal = pre_grading_refusal(item_id, raw_entry, graded_by_build, partition)
     if refusal is not None:
         reason, failure_detail = refusal
     elif (

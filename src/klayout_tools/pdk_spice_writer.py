@@ -37,7 +37,13 @@ from .pdk_models import (
     format_um,
     format_um2,
 )
-from .pdk_spice_cards import _device_param, _name_and_pins, _write_unbound_device
+from .pdk_resistor_models import RESISTOR_MODEL_BINDING
+from .pdk_spice_cards import (
+    _device_param,
+    _name_and_pins,
+    _write_resistor_card_with_geometry,
+    _write_unbound_device,
+)
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -229,6 +235,13 @@ def create_model_binding_delegate(
     #1157); an unbound **MoM-capacitor** class (``cap_cmomi``/``cap_cmomf``)
     gets a ``PARAMS:``-free, unit-suffixed ``X`` card (issue #2355).
 
+    One *bound* kind is the mirror image (issue #10380): a binding whose
+    ``kind`` is :data:`~klayout_tools.pdk_resistor_models
+    .RESISTOR_MODEL_BINDING` names a ``.model`` the PDK ships with no
+    ``.subckt`` (sky130's ``sky130_fd_pr__res_generic_mN``), so the device
+    keeps the unbound ``R`` card shape and writes that model as its token --
+    see :func:`~klayout_tools.pdk_resistor_models.primitive_resistor_bindings`.
+
     ``global_nets`` (issue #1503) is an independent, additive concern: when
     non-empty, the delegate's ``write_header`` override emits one
     ``.GLOBAL <net> <net> ...`` card, once, before the first ``.SUBCKT`` --
@@ -274,6 +287,12 @@ def create_model_binding_delegate(
                 # Every unbound class the three rewrites do not own still
                 # defers to KLayout's default primitive-card writer.
                 if not _write_unbound_device(self, device):
+                    super().write_device(device)
+                return
+            if binding.kind == RESISTOR_MODEL_BINDING:
+                # Issue #10380: a `.model` with no `.subckt` keeps the unbound
+                # `R` card, written under the model's name.
+                if not _write_resistor_card_with_geometry(self, device, binding.subckt):
                     super().write_device(device)
                 return
             _write_bound_device(self, device, binding, self.substitution_notes)

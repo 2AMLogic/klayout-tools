@@ -113,7 +113,7 @@ def test_resolve_mom_spec_explicit_background_permittivity_skips_the_slab_check(
         )
     )
 
-    spec, _ports, echo = resolve_mom_spec(str(spec_path))
+    spec, _ports, echo, _layers = resolve_mom_spec(str(spec_path))
 
     assert spec["background_permittivity"] == 1.0
     assert [entry["conductor"] for entry in spec["stackup"]] == ["m1", "m2"]

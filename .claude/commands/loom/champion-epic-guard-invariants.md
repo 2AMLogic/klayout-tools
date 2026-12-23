@@ -19,6 +19,17 @@ changes if and only if the epic is actually edited. Full derivation:
 `champion-issue-promo.md` → "Why a body hash and NOT the issue's `updatedAt`
 (#4966)".
 
+**Not quite, for a task-list epic (#17553).** GitHub rewrites a `- [ ] #N` entry
+to `- [x] #N` in the epic body when #N closes, and back when it reopens, so the
+raw hash moves with no editor involved. For the rejection marker that is left as
+is: an epic with open task-list children stands down in Step 0.5 before the skip
+and escalate branches commit, and no instance has been observed. Step 0.5's own
+key therefore hashes the body with every task-list checkbox outside a code
+fence read as unchecked (`champion-epic-standdown.md` §0.5b). Do not "fix" `BODY_HASH` here to match: a
+normalised rejection hash would stop matching the markers already posted on
+live rejected epics. `test-champion-epic-umbrella-hash-normalization.sh` pins
+both halves.
+
 ## The counters, and why the skip must cost something
 
 | Mechanism | Counts | Written by | Survives a silent skip? |
@@ -102,7 +113,9 @@ Invariants a future edit must preserve:
   something else wrote the marker — ignore it; counting it would escalate an epic
   nobody ever rejected. Any future verdict type (a pass, a stand-down, a status
   note) must carry its own marker name and idempotency rule — Step 0.5 is the
-  worked example.
+  worked example, and since #17553 it carries its own key too, because the raw
+  hash is the wrong idempotency rule for a note that a checkbox flip must not
+  repeat.
 - **…and the READER must verify that, not just the marker (#8795).** #7666 fixed
   the *writing* half, but strays written before it are already posted on live
   epics and cannot be un-written. `PRIOR_REJECTIONS ≥ 1` does not rule one out:

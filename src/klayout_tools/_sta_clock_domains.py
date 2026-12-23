@@ -1,0 +1,170 @@
+"""Clock domains beyond the primary port clock for ``klt sta``: port-less
+(virtual) clocks (issue #10192) and the asynchronous ``constraints.
+clock_groups`` over port and virtual clocks (issue #4241).
+
+Every ``constraints.clocks`` entry names a top-level port, so before #10192
+a clock that never enters the block could not be declared and an input
+launched by an external asynchronous domain had no faithful constraint (see
+``docs/cli/sta.md``, "Timing exceptions"). ``constraints.virtual_clocks`` is
+the ``create_clock -name <n> -period <p>`` with no source object that SDC
+uses for that case: an additive request key that, omitted, emits nothing.
+The primary port clock stays the default I/O clock, and a virtual clock
+cannot be a generated clock's ``source`` (a generated clock traces its
+master through a linked pin).
+
+The name is a bare word in ``create_clock -name`` and ``set_*_delay -clock``
+(:func:`klayout_tools._tcl.tcl_literal` quotes it), a member of a braced Tcl
+list in ``set_clock_groups -group [get_clocks {...}]``, and a pattern
+argument to ``get_clocks`` (``*`` and ``?`` are wildcards), so whitespace,
+control characters, braces, backslashes, ``$ ; "`` and the wildcards are
+rejected; numeric bus indices such as ``[0]`` are kept, as the
+generated-clock pin rule keeps them.
+
+A name that equals a port clock's or a generated clock's is a request error:
+OpenSTA does not refuse a second ``create_clock`` under an existing name, it
+silently redefines the clock (verified live on ``26Q3-1510-g6cb3f2b704`` --
+the port clock lost its source and every register turned unclocked), so
+nothing downstream would report the collision.
+
+Split out of ``post_route_sta.py`` (per-file size ratchet); validation raises
+the shared ``PostRouteStaError``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+from typing import Any
+
+from ._sta_period_maps import validate_period
+from ._tcl import tcl_literal
+from .post_route_sta_errors import PostRouteStaError
+
+#: Entry keys of one ``constraints.virtual_clocks`` row, in either order.
+_KEYS = {"name", "period_ns"}
+#: One clock name: any character but whitespace, controls and the Tcl-list,
+#: Tcl-word and glob metacharacters, except a numeric bus index (``[0]``).
+_NAME = re.compile(r'(?:[^\s\x00-\x1f\x7f\\{};$"*?\[\]]|\[[0-9]+\])+')
+_NAME_RULE = (
+    "a non-empty clock name without whitespace, control characters, a "
+    'leading dash or any of \\ { } $ ; " * ? [ ] (a numeric bus index '
+    "such as [0] is allowed)"
+)
+
+
+def _name(entry: Any, where: str) -> str:
+    """One entry's validated ``name``; the entry's keys are checked here."""
+    if not isinstance(entry, dict):
+        raise PostRouteStaError(f"{where} must be a {{name, period_ns}} object")
+    unknown = sorted(set(entry) - _KEYS)
+    if unknown:
+        raise PostRouteStaError(
+            f"{where} has unknown key(s): {', '.join(unknown)} "
+            "(allowed: name, period_ns)"
+        )
+    name = entry.get("name")
+    if not isinstance(name, str) or name.startswith("-") or not _NAME.fullmatch(name):
+        raise PostRouteStaError(f"{where}.name must be {_NAME_RULE}")
+    return name
+
+
+def validate_virtual_clocks(
+    constraints: dict[str, Any],
+    port_clocks: Collection[object],
+    generated: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """``constraints.virtual_clocks`` (issue #10192) as ``[{name, period_ns}]``
+    in request order, ``[]`` when omitted or empty.
+
+    ``period_ns`` follows the port-clock rule (:func:`validate_period`): a
+    positive number, or a ``{corner: period}`` map that
+    :func:`klayout_tools._sta_period_maps.check_period_maps` then checks
+    against ``pdk.corners`` like any other clock's. A name repeated in the
+    list is a request error naming the entry, and so is a name already
+    taken by the primary clock, a ``constraints.clocks`` port
+    (``port_clocks``) or a generated clock (``generated``)."""
+    raw = constraints.get("virtual_clocks")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise PostRouteStaError(
+            "request.constraints.virtual_clocks must be an array of "
+            "{name, period_ns} objects"
+        )
+    taken = {*port_clocks, *(row["name"] for row in generated)}
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"request.constraints.virtual_clocks[{index}]"
+        name = _name(entry, where)
+        if name in seen:
+            raise PostRouteStaError(f"{where}.name '{name}' is listed more than once")
+        if name in taken:
+            raise PostRouteStaError(
+                f"{where}.name '{name}' is already a declared clock"
+            )
+        seen.add(name)
+        rows.append(
+            {"name": name, "period_ns": validate_period(entry.get("period_ns"), where)}
+        )
+    return rows
+
+
+def virtual_clock_lines(rows: Collection[dict[str, Any]]) -> list[str]:
+    """``create_clock -name <n> -period <p>`` per virtual clock, with no
+    ``[get_ports]``: OpenSTA keeps the clock's source list empty and refuses
+    to propagate it (``STA-0450 virtual clock <n> can not be propagated``,
+    verified live), so ``propagated_clock`` never marks a virtual clock."""
+    return [
+        f"create_clock -name {tcl_literal(row['name'])} -period {row['period_ns']}"
+        for row in rows
+    ]
+
+
+def declared_clock_names(
+    clock_port: str, clock_extras: dict[str, Any] | None
+) -> set[str]:
+    """I/O delays may reference port, virtual and generated clocks by name."""
+    extras = clock_extras or {}
+    return (
+        {clock_port}
+        | {clock["port"] for clock in extras.get("clocks", [])}
+        | {clock["name"] for clock in extras.get("virtual_clocks", [])}
+        | {clock["name"] for clock in extras.get("generated_clocks", [])}
+    )
+
+
+def validate_clock_groups(
+    groups_raw: Any, declared: Collection[object]
+) -> list[list[str]]:
+    """``constraints.clock_groups`` (issue #4241) as de-duplicated name lists,
+    each naming only ``declared`` clocks -- the primary clock, the secondary
+    ``constraints.clocks`` ports and (issue #10192) the ``virtual_clocks``
+    names; at least two groups are required."""
+    if not isinstance(groups_raw, list) or not groups_raw:
+        raise PostRouteStaError(
+            "request.constraints.clock_groups must be a non-empty array "
+            "of non-empty clock-name arrays"
+        )
+    groups: list[list[str]] = []
+    for index, group in enumerate(groups_raw):
+        where = f"request.constraints.clock_groups[{index}]"
+        if not isinstance(group, list) or not group:
+            raise PostRouteStaError(f"{where} must be a non-empty array")
+        names: list[str] = []
+        for name in group:
+            if not isinstance(name, str) or not name:
+                raise PostRouteStaError(f"{where} entries must be clock names")
+            if name not in declared:
+                raise PostRouteStaError(
+                    f"{where} names '{name}', which is not a declared clock"
+                )
+            if name not in names:
+                names.append(name)
+        groups.append(names)
+    if len(groups) < 2:
+        raise PostRouteStaError(
+            "request.constraints.clock_groups needs at least two groups "
+            "for an asynchronous relationship"
+        )
+    return groups

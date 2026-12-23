@@ -23,7 +23,6 @@ from klayout_tools.signoff_pex_disclosure import (
     HINT_MODEL_SET_MISMATCH,
     REASON_DIGITAL_NOT_IN_PLACE,
     REASON_MODEL_SET_MISMATCH,
-    REFUSAL_HINTS,
     model_set_refusal,
     pex_leg_refusal,
 )
@@ -137,13 +136,6 @@ def test_an_absent_key_is_no_statement_either(tmp_path):
     assert REASON_MODEL_SET_MISMATCH == "model_set_mismatch"
 
 
-def test_each_refusal_with_a_remedy_carries_its_own_hint():
-    assert REFUSAL_HINTS == {
-        REASON_DIGITAL_NOT_IN_PLACE: HINT_DIGITAL_IN_PLACE,
-        REASON_MODEL_SET_MISMATCH: HINT_MODEL_SET_MISMATCH,
-    }
-
-
 def test_the_report_the_producer_grades_not_checked_keeps_check_failed(tmp_path):
     """The #9443 shape is refused one gate earlier, by the envelope's own
     status; the refusal here exists for the report that predates it."""
@@ -239,13 +231,31 @@ def test_no_parasitics_outranks_the_model_set_refusal(tmp_path):
     assert pex_leg_refusal(PEX_PASS_ENVELOPE) is None
 
 
-def test_model_set_outranks_the_digital_in_place_opt_in(tmp_path):
-    item = _item7(
-        tmp_path, PEX_PASS_MODEL_SET_ENVELOPE, {DIGITAL_IN_PLACE_OPTION: True}
+@pytest.mark.parametrize(
+    ("envelope", "reason", "hint"),
+    [
+        (
+            PEX_PASS_MODEL_SET_ENVELOPE,
+            REASON_MODEL_SET_MISMATCH,
+            HINT_MODEL_SET_MISMATCH,
+        ),
+        (PEX_PASS_ENVELOPE, REASON_DIGITAL_NOT_IN_PLACE, HINT_DIGITAL_IN_PLACE),
+    ],
+)
+def test_model_set_outranks_the_digital_in_place_opt_in(
+    tmp_path, envelope, reason, hint
+):
+    entry = {
+        "file": _write(tmp_path, "pex.json", envelope),
+        DIGITAL_IN_PLACE_OPTION: True,
+    }
+    report = build_tier_report(_mixed_signal_manifest(evidence={"7.analog": entry}))
+    item = next(
+        i for i in report["items"] if i["id"] == 7 and i["partition"] == "analog"
     )
 
-    assert item["reason"] == REASON_MODEL_SET_MISMATCH
-    assert item["detail"] == {"hint": HINT_MODEL_SET_MISMATCH}
+    assert item["reason"] == reason
+    assert item["detail"] == {"hint": hint}
 
 
 def test_wrong_kind_outranks_the_model_set_refusal(tmp_path):
