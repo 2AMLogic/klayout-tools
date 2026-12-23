@@ -1445,12 +1445,10 @@ def _reject_multiplicity(
     bipolar's ``mult`` is handled separately, see
     :func:`_convert_bipolar_card`).
 
-    ``exclude`` (issue #1487) skips a named parameter entirely -- the MOS
-    call site passes ``_MOS_EXCLUDED_MULTIPLICITY_PARAMS``
-    because :func:`_convert_mos_card` already resolved and validated
-    ``nf``/``m``/``mult`` itself (expanded or ignored, not rejected);
-    resistor/capacitor call sites pass no ``exclude``, so their own ``nf``
-    is still rejected exactly as before.
+    ``exclude`` (issue #1487) skips a parameter the call site resolved itself:
+    a MOS call's ``nf``/``m``/``mult``, a capacitor's ``m`` and an ``mf`` equal
+    to it. A value below 1 (``m=0.5``) is not refused and has no effect on the
+    converted card, so it is recorded as dropped (issue #10538).
     """
     for param in _MULTIPLICITY_PARAMS:
         if param in exclude:
@@ -1472,6 +1470,8 @@ def _reject_multiplicity(
                 "flatten it in the schematic netlist (one device per drawn "
                 "gate) before comparing"
             )
+        if value != 1:
+            _instance_parameters.unused(params, param)
 
 
 def binding_known(

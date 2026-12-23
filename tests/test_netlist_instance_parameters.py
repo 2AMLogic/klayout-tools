@@ -14,9 +14,14 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools._instance_parameters import CardRef, recording
-from klayout_tools.netlist_normalize import NormalizeError, convert_reference_netlist
+from klayout_tools._instance_parameters import CardRef, ClassParameters, recording
+from klayout_tools.netlist_normalize import (
+    _MULTIPLICITY_PARAMS,
+    NormalizeError,
+    convert_reference_netlist,
+)
 from klayout_tools.netlist_normalize_includes import convert_subckt_call_closure
+from klayout_tools.pdk_models import DeviceLookup, build_device_binding_map
 
 CAP = "cap_mim_2f0_m4m5_noshield"
 
@@ -78,10 +83,148 @@ def test_a_multiplier_the_conversion_expands_or_checks_is_read():
     _, classes = _convert(f"X1 a b {CAP} c_length=10u c_width=20u m=2\n")
     assert classes[CAP].read == ("c_length", "c_width", "m")
     assert classes[CAP].cards == 1
-    # A resistor's m must be 1: the value is checked, so it is read.
+    # A resistor's m=1 asks for nothing the converted card does not say.
     _, classes = _convert("X1 a b sub ppolyf_u_1k r_length=10u r_width=1u m=1\n")
     assert classes["ppolyf_u_1k"].read == ("m", "r_length", "r_width")
     assert classes["ppolyf_u_1k"].dropped == {}
+
+
+@pytest.mark.parametrize("value", ["0.5", "0", "-1"])
+@pytest.mark.parametrize(
+    ("deck", "card", "names"),
+    [
+        (
+            "gf180mcu",
+            "X1 a b sub ppolyf_u_1k r_length=10u r_width=1u",
+            ("m", "nf", "mult", "mf"),
+        ),
+        ("gf180mcu", f"X1 a b {CAP} c_length=10u c_width=20u", ("nf", "mult", "mf")),
+        (
+            "sky130",
+            "X1 a b sky130_fd_pr__diode_pw2nd_05v5 area=4p perim=8u",
+            ("m", "nf", "mult", "mf"),
+        ),
+        ("sky130", "X1 d g s b sky130_fd_pr__nfet_01v8 L=0.15 W=1", ("mf",)),
+    ],
+    ids=["resistor", "capacitor", "diode", "mos"],
+)
+def test_a_multiplier_checked_but_left_off_the_card_is_dropped(
+    deck, card, names, value
+):
+    """Only a multiplier above 1 is refused. A lower one passes the check and
+    has no effect on the converted card, while a simulator scales the device
+    by it: ``m=0.5`` on a poly resistor halves its current, as ``s=2`` does."""
+    plain, _ = _convert(f"{card}\n", deck=deck)
+    for name in names:
+        result, classes = _convert(f"{card} {name}={value}\n", deck=deck)
+        assert result.text == plain.text
+        (row,) = classes.values()
+        assert name not in row.read
+        assert row.dropped == {name: [CardRef("X1", None)]}
+        _, classes = _convert(f"{card} {name}=1\n", deck=deck)
+        (row,) = classes.values()
+        assert name in row.read
+        assert row.dropped == {}
+
+
+def test_a_multiplier_is_judged_card_by_card():
+    card = "a b sub ppolyf_u_1k r_length=10u r_width=1u"
+    _, classes = _convert(f"X1 {card} m=1\nX2 {card} m=0.5\n")
+    row = classes["ppolyf_u_1k"]
+    assert "m" in row.read
+    assert row.dropped == {"m": [CardRef("X2", None)]}
+
+
+def test_a_capacitor_mf_that_repeats_m_is_read():
+    """``MF=2 m=2`` is one multiplier (issue #4951), and the card carries it."""
+    _, classes = _convert(f"X1 a b {CAP} c_length=10u c_width=20u mf=2 m=2\n")
+    assert classes[CAP].read == ("c_length", "c_width", "m", "mf")
+    assert classes[CAP].dropped == {}
+
+
+def test_a_diode_pj_is_dropped_when_perim_is_the_one_read():
+    diode = "X1 a b sky130_fd_pr__diode_pw2nd_05v5 area=4p"
+    both, classes = _convert(f"{diode} perim=8u pj=99u\n", deck="sky130")
+    assert "P=8U" in both.text
+    (row,) = classes.values()
+    assert row.kind == "diode"
+    assert row.read == ("area", "perim")
+    assert row.dropped == {"pj": [CardRef("X1", None)]}
+
+    alone, classes = _convert(f"{diode} pj=8u\n", deck="sky130")
+    assert alone.text == both.text
+    (row,) = classes.values()
+    assert row.read == ("area", "pj")
+    assert row.dropped == {}
+
+
+_NODES = {"mos": "d g s b", "resistor": "a b", "capacitor": "a b", "diode": "a b"}
+
+#: Every name a converter reads, and some none does.
+_NAMES = sorted(
+    {"l", "w", "r_length", "r_width", "c_length", "c_width", "area", "perim", "pj"}
+    | {"ad", "as", "pd", "ps", "nrd", "nrs", "sa", "sb", "sd", "ng", "par", "s"}
+    | {"trise", "no_such_parameter", *_MULTIPLICITY_PARAMS}
+)
+_VALUES = ("0", "0.5", "1", "2", "-1", "3u")
+
+
+def _bases(lookup: DeviceLookup) -> list[dict[str, str]]:
+    """Cards to add one parameter to: the bare call and the sized one."""
+    sized = {name: "10u" for name in (lookup.length_param, lookup.width_param) if name}
+    if lookup.kind == "mos":
+        return [{"l": "10u", "w": "10u"}]
+    if lookup.kind == "diode":
+        return [{}, sized, {"area": "4p", "perim": "8u"}, {**sized, "area": "4p"}]
+    return [{}, sized]
+
+
+def _try(
+    deck: str, name: str, nodes: str, params: dict[str, str]
+) -> tuple[str, ClassParameters] | None:
+    stated = "".join(f" {key}={value}" for key, value in params.items())
+    try:
+        result, classes = _convert(f"X1 {nodes} {name}{stated}\n", deck=deck)
+    except NormalizeError:
+        return None
+    (row,) = classes.values()
+    return result.text, row
+
+
+@pytest.mark.parametrize("deck", ["sky130", "gf180mcu", "sg13g2", "sg13cmos5l"])
+def test_a_read_parameter_changes_the_card_and_a_dropped_one_does_not(deck):
+    """The rule behind the three buckets, over every device shape of a deck
+    and every parameter name: a name listed as read changes the converted
+    card, or is a multiplier of 1; any other name leaves the card as it is
+    without the parameter. A refused card reports nothing."""
+    shapes = {
+        (b.kind, b.length_param, b.width_param, b.emitter_area_um2 is None): (name, b)
+        for name, b in build_device_binding_map(deck).items()
+    }
+    checked = {"read": 0, "not read": 0}
+    for subckt, lookup in shapes.values():
+        nodes = _NODES.get(lookup.kind, "c b e")
+        for base in _bases(lookup):
+            for name in _NAMES:
+                without = {key: base[key] for key in base if key != name}
+                reference = _try(deck, subckt, nodes, without)
+                for value in _VALUES:
+                    converted = _try(deck, subckt, nodes, {**without, name: value})
+                    if converted is None:
+                        continue
+                    case = f"{subckt} {without} {name}={value}"
+                    text, row = converted
+                    buckets = [name in row.read, name in row.ignored]
+                    assert sum([*buckets, name in row.dropped]) == 1, case
+                    changed = reference is None or text != reference[0]
+                    if name in row.read:
+                        neutral = value == "1" and name in _MULTIPLICITY_PARAMS
+                        assert changed or neutral, case
+                        checked["read"] += 1
+                    else:
+                        assert not changed, case
+                        checked["not read"] += 1
+    assert all(checked.values()), checked
 
 
 def test_mos_parasitic_estimates_and_mult_are_ignored_not_dropped():
@@ -240,3 +383,25 @@ def test_included_files_are_recorded_and_a_refused_one_is_not(tmp_path, capsys):
         "par": [CardRef("X1", "blk")],
     }
     assert "bad.spice" in capsys.readouterr().err
+
+
+def test_an_include_that_stays_as_written_for_its_path_records_nothing(
+    tmp_path, capsys
+):
+    """``mid`` converts, but it names a path no quote can hold, so no copy of
+    it is made and the reader opens the original: its cards were not
+    converted either."""
+    (tmp_path / "mid.spice").write_text(
+        ".include it's.spice\n.subckt mid a b\n"
+        f"X1 a b {CAP} c_length=10u c_width=20u par=2\n.ends\n"
+    )
+    top = tmp_path / "top.spice"
+    text = (
+        ".include mid.spice\n.subckt top a b sub\nX9 a b mid\n"
+        "X8 a b sub ppolyf_u_1k r_length=10u r_width=1u s=2\n.ends\n"
+    )
+    top.write_text(text)
+    with recording() as recorded:
+        convert_subckt_call_closure(text, str(top), deck="gf180mcu")
+    assert "cannot be made absolute" in capsys.readouterr().err
+    assert list(_classes(recorded)) == ["ppolyf_u_1k"]

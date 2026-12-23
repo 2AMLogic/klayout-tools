@@ -2501,7 +2501,9 @@ parameter/unit mapping into a sign-off tool must never pass silently):
 - `nf`/`m`/`mult`/`mf` > 1 on a resistor call, or `nf`/`mult` > 1 on a capacitor call (a multiplied device the
   curated plain-element form cannot represent) is **rejected** with a specific error naming the device —
   never silently dropped or misinterpreted. Flatten it (one device per
-  drawn gate) in the schematic netlist first. Two exceptions: bipolar's
+  drawn gate) in the schematic netlist first. A value below 1 (`m=0.5`) is
+  not rejected and has no effect on the converted card, so it is reported as
+  dropped (issue #10538, below). Two exceptions: bipolar's
   `mult` is carried onto `NE`, not rejected, since
   `DeviceClassBJT3Transistor` can represent multiple parallel emitters that
   way; MOS's own `nf` and `m` are *expanded*, not rejected (see above); and a
@@ -5680,7 +5682,7 @@ section this engine buckets rather than fully structures:
 | `top_level_pin_anchoring` | object | Issue #8197. The **effective** top-level pin anchoring state, `{"enabled": <boolean>, "anchored_pin_count": <integer>}`, so "did anchoring run?" is answerable from a named field rather than by pinning the informational [`topology.top_level_pins_anchored`](#topologytop_level_pins_anchored-top-level-pin-names-were-used-as-compare-anchors) entry in `mismatches[]`. `enabled` is `options.anchor_top_level_pins` *as resolved*: the caller's boolean, else the form-dependent default (on for `reference.form: "gate-level-verilog"`, off for every other form); always `false` on `"engine": "netgen"`, which has no `same_nets` hook to anchor through whatever the form resolved to. `anchored_pin_count` is how many top-level pin names were asserted on the comparer for the reported compare — the same number as the disclosure entry's `details.pin_count` whenever that entry is present, and `0` when `enabled` is `true` but no pin name is declared on both sides (no entry is emitted then, so a boolean alone could not tell it from a run that anchored). After a `compare.timeout` only the timeout is reported, so there a nonzero count states what was asserted before the compare ran out of time (`status` is `"inconclusive"`). The block never feeds grading: `status`, `error_count` and `category_error_counts` are unchanged. `options.anchor_top_level_pins` (the `options` row above) stays the **request echo** — `null` when omitted — so a committed report round-trips into `--check --rerun`, which never reports drift for a report committed before this block existed. Omitted on `"engine": "klayout-runset"`, whose `options` refuse `anchor_top_level_pins`. See "Top-level pin anchoring" above. |
 | `derived_net_anchors` | object | Issue #9146. Present only when `options.derive_net_anchors` was on: `{"enabled": true, "method": "connectivity_refinement", "pairs": [[<layout_net>, <reference_net>], ...], "pair_count": <integer>, "skipped_occupied_count": <integer>, "ambiguous_class_count": <integer>, "unmatched_class_count": <integer>, "rounds": <integer>}` — every net pair the compare pass that supplied the verdict asserted on the comparer's behalf, derived from the two prepared top circuits before comparing (an unnamed layout net by its `$<cluster id>` expanded name), with the classes left to KLayout counted. The automatic counterpart of `same_nets_applied`, which stays the caller's own declarations and never shares an endpoint with these pairs. `pair_count` equals the `topology.net_anchors_derived` entry's `details.pair_count` when that entry is present (`pairs` is empty and the entry absent when the refinement found no unique pair). Omitted when the option was off and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before. Expiry observed during refinement also omits the block. Expiry observed when derivation returns includes the completed result, even with `pairs: []` (issue #9163, "Budget" above). The pairs name nets of one extraction, so `--check --rerun` replays the opt-in (`options.derive_net_anchors`) and derives its own rather than replaying them as `hints.same_nets`; a report committed before the block existed is not reported as drift. See "Derived net anchors" above. |
 | `device_parameter_coverage` | array \| `null` | Issue #2461; MOS added by issue #5653. Per participating **resistor/capacitor/MOS** device class, which of its declared parameters this compare actually covered — reported beside `status` rather than folded into it. For a resistor/capacitor class this is the machine-checkable form of the `device.geometry_not_compared` warning (see below); a MOS class's `L`/`W` *are* compared, so its entry never raises that warning — the entry exists so the block positively says its sizing took part instead of leaving an empty array ambiguous. One object per class, sorted by class name: `class` (the device class's own name), `device_kind` (`"resistor"` \| `"capacitor"` \| `"mos"`), `layout_devices` / `reference_devices` (how many instances each side contributed), `compared` (the parameters `NetlistComparer` compared, in the class's own declaration order), and `not_compared` (one `{"parameter": <string>, "reason": <string>}` object per parameter that took no part, with `reason` identifying the source. `"secondary"` means KLayout declares the parameter non-primary. `"placeholder_value"` identifies a placeholder in the reference, `"deck"` identifies a parameter excluded by the layout deck, and `"compare_parameters"` identifies a parameter excluded by the caller’s option. Each of the latter three has its own `mismatches[]` disclosure). `"compare_parameters"` is reserved for a parameter that was **primary, and therefore actually being compared, until that option scoped its class to a subset that does not name it** (issue #2654): since the option can only narrow, it also disables every sibling the caller did not name, and a sibling the class itself declares secondary reads `"secondary"` — the honest reason — rather than crediting the caller's option with an exclusion that was KLayout's own class default. So a resistor class scoped to `["R", "L", "W"]` reports `compared: ["R", "L", "W"]` with the derived `A`/`P` as `"secondary"`, not as `"compare_parameters"`. Issue #5653: a participating **MOS** class (`device_kind: "mos"`) is reported too, so the block positively says its `L`/`W` took part (`compared: ["L", "W"]`, with `AS`/`AD`/`PS`/`PD` as `"secondary"`; `options.compare_parameters: {"nfet": ["W"]}` narrows it to `compared: ["W"]` with `L` as `"compare_parameters"`). The `device.geometry_not_compared` *warning* stays resistor/capacitor-only — a MOS class's `L`/`W` are compared, so a per-run warning would be noise. This is an additive JSON-contract change: a caller asserting `device_parameter_coverage == []` on a MOS design now sees entries. `[]` means no resistor, capacitor or MOS class participated, and `null` for `"engine": "netgen"`, which builds no KLayout device classes to read this from. This field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts` — answering "was this class's sizing verified?" is exactly its purpose, and the answer is routinely "no" on a perfectly good `"match"`. |
-| `reference_parameter_coverage` | array | Issue #10538. Present **only** for `reference.form: "subckt-call"` (`"engine": "klayout"` and `"netgen"`); absent for every other form, so those reports are unchanged. Per device class the conversion emitted, which **instance parameters of the reference cards** it read, which it ignored by a stated rule and which it dropped — the gradeable form of the `reference.parameter_dropped` finding (see below), present whether or not anything was dropped. One object per class, sorted by class name: `class` (the device class as the conversion names it, e.g. `nfet`, `cap_mim_2f0_m4m5_noshield`), `device_kind` (`"mos"` \| `"resistor"` \| `"capacitor"` \| `"bipolar"` \| `"diode"` \| `"inductor"` \| `"varactor"`), `cards` (how many reference cards of the class were converted; a card with `m=2` counts once), `read` (sorted names of the parameters whose value the conversion consulted on at least one card: it shaped the converted card — geometry, an expanded multiplier or finger count — or was checked against what the plain-element form can represent, as a resistor's `m` is, which must be 1), `ignored` (sorted names, stated on at least one card, that are on the conversion's stated not-carried list for the device kind: for `"mos"` the parasitic estimates `ad`, `as`, `pd`, `ps`, `nrd`, `nrs`, `sa`, `sb`, `sd` and `mult`, which is only checked to be numeric; always `[]` for every other kind. They are not compared either, and raise no entry) and `dropped` (sorted names of every other parameter the conversion never read on at least one card; the compare ran as if the card did not state them, and each class with any has one `reference.parameter_dropped` entry). Names are lower-cased, as the conversion reads them. `[]` when the reference converted no device card. Covers `X` cards and the value-less foundry-style plain `C`/`R` cards that take the same conversion, in the top-level file and in every `.include`d file the conversion converts. A plain `M` card, a custom-device `X` card passed through to the reader and a hierarchical instance are not converted and not listed. This is not `device_parameter_coverage`, which says which **device-class** parameters (`L`, `W`, `A`, `P`, …) the comparer covered, and which spells a class as the comparer does (`CAP_MIM_2F0_M4M5_NOSHIELD`): match the two on a case-folded name. |
+| `reference_parameter_coverage` | array | Issue #10538. Present **only** for `reference.form: "subckt-call"` (`"engine": "klayout"` and `"netgen"`); absent for every other form, so those reports are unchanged. Per device class the conversion emitted, which **instance parameters of the reference cards** it read, which it ignored by a stated rule and which it dropped — the gradeable form of the `reference.parameter_dropped` finding (see below), present whether or not anything was dropped. One object per class, sorted by class name: `class` (the device class as the conversion names it, e.g. `nfet`, `cap_mim_2f0_m4m5_noshield`), `device_kind` (`"mos"` \| `"resistor"` \| `"capacitor"` \| `"bipolar"` \| `"diode"` \| `"inductor"` \| `"varactor"`), `cards` (how many reference cards of the class were converted; a card with `m=2` counts once), `read` (sorted names of the parameters whose value the conversion used on at least one card: it shaped the converted card — geometry, an expanded multiplier or finger count — or is a multiplier of exactly 1, which changes nothing), `ignored` (sorted names, stated on at least one card, that are on the conversion's stated not-carried list for the device kind: for `"mos"` the parasitic estimates `ad`, `as`, `pd`, `ps`, `nrd`, `nrs`, `sa`, `sb`, `sd` and `mult`, which is only checked to be numeric; always `[]` for every other kind. They are not compared either, and raise no entry) and `dropped` (sorted names of every other parameter, on at least one card: the conversion never looked at it, or checked it and left it off the converted card, as it does a resistor's `m=0.5` or a diode's `pj` beside `perim`; the compare ran as if the card did not state them, and each class with any has one `reference.parameter_dropped` entry). Names are lower-cased, as the conversion reads them. `[]` when the reference converted no device card. Covers `X` cards and the value-less foundry-style plain `C`/`R` cards that take the same conversion, in the top-level file and in every `.include`d file the conversion converts. A plain `M` card, a plain `R`/`C` card that states a value, a custom-device `X` card passed through to the reader and a hierarchical instance are not converted and not listed. A card in a `.subckt` that `reference.top` never instantiates is converted, so it is listed. This is not `device_parameter_coverage`, which says which **device-class** parameters (`L`, `W`, `A`, `P`, …) the comparer covered, and which spells a class as the comparer does (`CAP_MIM_2F0_M4M5_NOSHIELD`): match the two on a case-folded name. |
 | `mismatch_count` | integer | `len(mismatches)`. Can be nonzero even when `status` is `"match"` — a `severity: "warning"` entry (e.g. an ambiguity the comparer resolved on its own) does not change the verdict. |
 | `mismatches_omitted` | boolean | Issue #5610. Always present; `true` when this run was produced with `--omit-mismatches` / `request.omit_mismatches` — `mismatches` below is then emitted as `[]` (the key stays present, schema-required) while `mismatch_count`/`error_count`/`category_counts`/`category_error_counts` above keep their full-run values, all tallied over the complete list before it was blanked. `false` otherwise: the list is complete. `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from this echo. |
 | `error_count` | integer | Issue #1132: the number of `mismatches[]` entries with `severity: "error"` — `sum(category_error_counts.values())`. `mismatch_count` alone cannot tell a caller this without re-reading every entry, since a nonzero `mismatch_count` can be entirely `severity: "warning"` (e.g. a report whose only finding is a `device.bulk_reconciled` disclosure). `0` on a `status: "match"` report except for the one diagnostic-only `error` category: a `pin.declared_short` entry (issue #2854) names a layout defect against its *declared interface* that the compare's topology-only verdict may legitimately not reflect (a reference modelling the same short), so a `"match"` can carry it. A `reference.unresolved_subckt_call` error (issue #2952) is never on a `"match"` report: it forces `"mismatch"`. |
@@ -8822,7 +8824,7 @@ device class that dropped any parameter. It is `severity: "warning"` unless
 {
   "category": "reference.parameter_dropped",
   "severity": "warning",
-  "description": "reference device class 'ppolyf_u_1k' was converted from 1 subcircuit-call card(s) (request.reference.form: \"subckt-call\") and the conversion did not read instance parameter(s) 's' on X1 in 'r' -- each was dropped before the compare, which ran as if the card did not state it: a 'match' does not confirm the layout agrees with it, and a simulator reading the same card may see a different device. Parameters the conversion read for this class: 'r_length', 'r_width'. Take a parameter the card should not state out of the reference, or set options.strict_reference_parameters to fail the run on it (see docs/cli/lvs.md, 'reference.parameter_dropped')",
+  "description": "reference device class 'ppolyf_u_1k' was converted from 1 subcircuit-call card(s) (request.reference.form: \"subckt-call\") and the conversion did not carry instance parameter(s) 's' on X1 in 'r' -- each was dropped before the compare, which ran as if the card did not state it: a 'match' does not confirm the layout agrees with it, and a simulator reading the same card may see a different device. Parameters the conversion read for this class: 'r_length', 'r_width'. Take a parameter the card should not state out of the reference, or set options.strict_reference_parameters to fail the run on it (see docs/cli/lvs.md, 'reference.parameter_dropped')",
   "side": "reference",
   "net": null,
   "device": {"layout": null, "reference": null, "class": "ppolyf_u_1k"},
@@ -8848,33 +8850,40 @@ device class that dropped any parameter. It is `severity: "warning"` unless
 | ----- | ----- |
 | `device_kind` | The converted device family: `"mos"`, `"resistor"`, `"capacitor"`, `"bipolar"`, `"diode"`, `"inductor"` or `"varactor"`. |
 | `cards` | How many reference cards of this class were converted. A card with `m=2` counts once. |
-| `read_parameters` | Sorted names of the parameters the conversion read on at least one card of the class. |
+| `read_parameters` | Sorted names of the parameters the conversion used on at least one card of the class. |
 | `ignored_parameters` | Sorted names, stated on at least one card of the class, that are on the conversion's ignored list for the device kind. `[]` for every kind but `"mos"`. They are not what the entry is about and never raise one. |
 | `dropped_parameters` | One object per dropped parameter, sorted by name. |
 | `dropped_parameters[].parameter` | The parameter name, lower-cased. |
-| `dropped_parameters[].instance_count` | How many cards of the class state the parameter. |
+| `dropped_parameters[].instance_count` | How many cards of the class state the parameter and had it dropped. |
 | `dropped_parameters[].instances` | The first 20 of those cards in conversion order: `instance` is the card's instance name as the file spells it (`X1`, `XM3`, `C7`), `circuit` the `.subckt` that encloses it, lower-cased, or `null` for a card outside every `.subckt`. |
-| `dropped_parameters[].instances_truncated` | `true` when more than 20 cards state the parameter. `instance_count` always carries the full number. |
+| `dropped_parameters[].instances_truncated` | `true` when `instance_count` is more than 20. `instance_count` always carries the full number. |
 
 **Read, ignored and dropped.** Each parameter a card states is one of three:
 
-- *Read*: the conversion consulted its value. The value shaped the converted
-  card (`c_length`/`c_width`, a MOS `nf`/`m`, a capacitor's `m`, a bipolar's
-  `mult`), or it was checked against what the plain-element form can
-  represent (a resistor's `nf`/`m`/`mult`/`mf` must not exceed 1, and a value
-  that does is refused before the compare).
+- *Read*: the conversion used its value. The value shaped the converted card
+  (`c_length`/`c_width`, a MOS `nf`/`m`, a capacitor's `m`, a bipolar's
+  `mult`), or it is a multiplier of exactly 1, which asks for nothing the
+  card does not say.
 - *Ignored*: it is on the conversion's stated not-carried list for the
   device kind. The list has entries for MOS only: `ad`, `as`, `pd`, `ps`,
   `nrd`, `nrs`, `sa`, `sb` and `sd`, the schematic's estimates of
   layout-dependent parasitics, which `klt extract` does not carry either;
   and `mult`, which is only checked to be numeric (see "Conversion (opt-in)"
   above). They are listed and raise no entry.
-- *Dropped*: anything else. The conversion never looked at it, and the entry
-  names it.
+- *Dropped*: anything else, and the entry names it. Either the conversion
+  never looked at it, or it checked the value and left it off the card. There
+  are two of the second kind. A multiplier the conversion does not expand
+  (`nf`/`m`/`mult`/`mf` on a resistor or a diode, `nf`/`mult`/`mf` on a
+  capacitor, `mf` on a MOS card) is refused only above 1, so `m=0.5` or `m=0`
+  converts as if it were not stated, while a simulator halves the current of
+  a resistor card with `m=0.5`. And a diode's `pj` has no effect when the
+  card also states `perim`.
 
-Read and dropped follow the conversion's own reads, so the listing cannot
-disagree with what the conversion did. The ignored list is fixed and per
-device kind: `ad=1p` on a resistor card is dropped, not ignored.
+Each card is judged on its own, so one name can be in both `read` and
+`dropped`: a resistor class with `m=1` on one card and `m=0.5` on another
+lists `m` in both, and the entry names the second card only. The ignored list
+is fixed and per device kind: `ad=1p` on a resistor card is dropped, not
+ignored.
 
 A parameter the PDK's subcircuit declares and a name no model defines are
 reported alike: the conversion does not read the PDK's model files, so it
@@ -8914,11 +8923,19 @@ entry naming `X1`. Three ways to act on it:
 warning the category never appears in `category_error_counts`; under the
 strict option it counts every entry.
 
-**Not covered.** A plain `M` card keeps its own parameters for KLayout's
-reader, which is outside this conversion. `layout.form: "subckt-call"`
-converts a layout netlist the same way and is not reported here. The
-`"klayout-runset"` engine stages its own reference and carries neither the
-block nor the entry.
+**Not covered.** A plain-element card is not converted: it keeps its own
+parameters for KLayout's reader, and nothing here reports one the reader
+drops. That is every plain `M` card, and a plain `R` or `C` card that states a
+value: `R1 a b sub 10000 ppolyf_u_1k L=10u W=1u s=2` raises no entry, also
+under the strict option, while the same card without the `10000` takes the
+conversion and does. `layout.form: "subckt-call"` converts a layout netlist
+the same way and is not reported here. The `"klayout-runset"` engine stages
+its own reference and carries neither the block nor the entry.
+
+**Cells outside `reference.top`.** The conversion covers the whole reference
+file and every file it includes, so a dropped parameter in a `.subckt` that
+`reference.top` never instantiates is listed too, raises the entry and fails a
+strict run. `dropped_parameters[].instances[].circuit` names the cell.
 
 #### Net-merge/net-split classification (a documented simplification)
 

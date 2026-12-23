@@ -55,6 +55,7 @@ from ..lvs_net_merge_split import write_net_mismatch_markers
 from ..lvs_pin_order_check import parse_pin_order_file_overrides
 from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
 from ._parsing import parse_deck_options
+from ._stdout_encoding import escaped
 from .output import (
     emit_error,
     emit_success,
@@ -438,7 +439,10 @@ def _print_text(report: dict) -> None:
 
     print()
     for entry in mismatches:
+        # Issue #10538: a description names what the reference file states (a
+        # dropped parameter's own spelling), so a control character in it is
+        # shown as an escape rather than sent to the terminal.
         print(
             f"[{entry['severity']}] {entry['category']}  ({entry['side']})  "
-            f"{entry['description']}"
+            f"{escaped(entry['description'])}"
         )

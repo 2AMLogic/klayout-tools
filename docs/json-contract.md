@@ -923,9 +923,9 @@ it had. Each class with a dropped parameter adds one
 `options.strict_reference_parameters: true`, which is echoed only when on.
 One upgrade-visible behaviour change rides along for an *existing* request
 shape. A `subckt-call` reference whose cards state a parameter the
-conversion neither reads nor ignores (`par=2` on a gf180mcu MIM capacitor,
-`pblow=0` on an `efuse`) now carries that warning, so its `mismatch_count`
-and `category_counts` grow by one entry per such device class; `status`,
+conversion neither uses nor ignores (`par=2` on a gf180mcu MIM capacitor,
+`pblow=0` on an `efuse`, `m=0.5` on a resistor) now carries that warning, so
+its `mismatch_count` and `category_counts` grow by one entry per such device class; `status`,
 `error_count` and the exit code are unchanged. `klt lvs --check --rerun` of a
 report committed before the change therefore reports `drifted` on
 `mismatch_count`, `mismatches` and

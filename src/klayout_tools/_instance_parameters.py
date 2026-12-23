@@ -12,15 +12,18 @@ This module records what was dropped, so a caller can say so. Inside a
 to :func:`tracked`, which returns a map that remembers each value the
 converter then consults. Each parameter a card states is then one of:
 
-* **read** -- its value was consulted: it shaped the converted card, or it
-  was checked against what the plain-element form can represent (a
-  resistor's ``m`` must be 1);
+* **read** -- its value was consulted and the converted card stands for it: it
+  shaped the card, or it is a multiplier of exactly 1, which asks for
+  nothing the card does not say;
 * **ignored** -- it is on :data:`_IGNORED`, the short list of parameters the
   conversion documents as not carried for that device kind;
-* **dropped** -- anything else: the conversion never looked at it.
+* **dropped** -- anything else: the conversion never looked at it, or it
+  checked the value and then left it off the card (a resistor's ``m=0.5``:
+  only a multiplier above 1 is refused), which the converter states by
+  calling :func:`unused`.
 
-Read and dropped follow the converter's own accesses, so the record cannot
-disagree with the conversion about a parameter.
+Read and dropped follow the converter's own accesses, less the ones it
+declares unused.
 
 Outside a :func:`recording` nothing is recorded and :func:`tracked` returns
 its argument, so every other caller of the converter is unaffected. The
@@ -65,12 +68,13 @@ class ClassParameters(NamedTuple):
     class.
 
     ``cards`` counts the converted cards of the class. ``read`` is every
-    parameter name the conversion read on at least one of them and
+    parameter name the conversion used on at least one of them and
     ``ignored`` every name on the kind's documented not-carried list that a
     card states, both sorted. ``dropped`` maps each other parameter name the
-    conversion did not read on at least one card to those cards, in
+    conversion did not use on at least one card to those cards, in
     conversion order; the names are sorted. A name can be in both ``read``
-    and ``dropped`` when a converter reads it only beside another parameter.
+    and ``dropped``: a resistor's ``m`` when one card states 1 and another
+    0.5, a diode's ``pj`` when only one of two cards also states ``perim``.
     """
 
     device_class: str
@@ -82,13 +86,15 @@ class ClassParameters(NamedTuple):
 
 
 class _Tracked(dict[str, str]):
-    """A card's parameter map that remembers which values were consulted.
+    """A card's parameter map that remembers which values were consulted,
+    and which of those the converter then declared :func:`unused`.
     A membership test consults nothing: the converters use one to ask whether
     a card states a parameter before reading its value."""
 
     def __init__(self, params: Mapping[str, str]) -> None:
         super().__init__(params)
         self.consulted: set[str] = set()
+        self.unused: set[str] = set()
 
     def __getitem__(self, key: str) -> str:
         value = super().__getitem__(key)
@@ -133,10 +139,11 @@ class InstanceParameters:
             dropped: dict[str, list[CardRef]] = {}
             for card in cards:
                 not_carried = _IGNORED.get(card.kind, frozenset())
+                used = card.params.consulted - card.params.unused
                 for name in card.params:
                     if name in not_carried:
                         ignored.add(name)
-                    elif name in card.params.consulted:
+                    elif name in used:
                         read.add(name)
                     else:
                         dropped.setdefault(name, []).append(card.ref)
@@ -217,6 +224,14 @@ def tracked(
     return watched
 
 
+def unused(params: Mapping[str, str], name: str) -> None:
+    """Record that the converter read ``name`` only to check it and leaves its
+    value off the converted card, so the parameter is dropped, not read. Does
+    nothing for a map :func:`tracked` did not wrap."""
+    if isinstance(params, _Tracked):
+        params.unused.add(name)
+
+
 __all__ = [
     "CardRef",
     "ClassParameters",
@@ -224,4 +239,5 @@ __all__ = [
     "plain_card",
     "recording",
     "tracked",
+    "unused",
 ]

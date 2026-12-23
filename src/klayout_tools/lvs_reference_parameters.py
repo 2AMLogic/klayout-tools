@@ -144,7 +144,7 @@ def _description(row: ClassParameters, strict: bool) -> str:
     return (
         f"reference device class '{row.device_class}' was converted from "
         f"{row.cards} subcircuit-call card(s) (request.reference.form: "
-        '"subckt-call") and the conversion did not read instance '
+        '"subckt-call") and the conversion did not carry instance '
         f"parameter(s) {dropped} -- each was dropped before the compare, "
         "which ran as if the card did not state it: a 'match' does not "
         "confirm the layout agrees with it, and a simulator reading the same "

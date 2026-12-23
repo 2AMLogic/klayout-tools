@@ -18,5 +18,7 @@
   and raise no entry, so a reference whose MOS cards carry only those keeps
   its counts. An existing `subckt-call` report whose reference states any
   other unread parameter gains one warning per such device class, and
-  `mismatch_count` and `category_counts` grow by that entry.
-  `"engine": "klayout"` and `"netgen"`.
+  `mismatch_count` and `category_counts` grow by that entry. A multiplier the
+  conversion checks but does not use (`m=0.5` on a resistor, where only a
+  value above 1 is refused) and a diode's `pj` beside `perim` count as
+  dropped too. Applies to `"engine": "klayout"` and `"netgen"`.

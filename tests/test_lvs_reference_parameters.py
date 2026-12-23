@@ -193,6 +193,38 @@ def test_a_resistor_s_is_named_under_its_class(tmp_path):
     assert parameter["instances"] == [{"instance": "X1", "circuit": "r"}]
 
 
+def test_a_resistor_multiplier_below_one_is_reported_and_fails_a_strict_run(tmp_path):
+    """``m=0.5`` halves the simulated current, as ``s=2`` does, and the card
+    converts as if it were not there."""
+    tail = "r_length=10u r_width=1u m=0.5"
+    report = _res(tmp_path, tail)
+    assert report["status"] == "match"
+    assert _coverage(report)[RES]["read"] == ["r_length", "r_width"]
+    assert _coverage(report)[RES]["dropped"] == ["m"]
+    (entry,) = _dropped(report)
+    assert entry["severity"] == "warning"
+    assert "did not carry instance parameter(s) 'm' on X1" in entry["description"]
+    validate_schema(report)
+    strict = _res(tmp_path, tail, strict_reference_parameters=True)
+    assert strict["status"] == "mismatch"
+    assert strict["category_error_counts"] == {CATEGORY_REFERENCE_PARAMETER_DROPPED: 1}
+
+
+def test_a_control_character_in_a_parameter_name_is_escaped_in_the_text_report(
+    tmp_path, capsys
+):
+    """The finding quotes the reference file, so a name holding an ANSI
+    sequence must not reach the terminal as one. The JSON keeps the name."""
+    name = "p\x1b[31mq"
+    tail = f"c_length=10u c_width=20u {name}=2"
+    assert _coverage(_cap(tmp_path, tail))[CAP]["dropped"] == [name]
+    capsys.readouterr()
+    assert main(["lvs", str(tmp_path / "request.json"), "--format", "text"]) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "'p\\x1b[31mq' on X1" in out
+
+
 def test_strict_option_fails_the_same_input(tmp_path, capsys):
     tail = "c_length=10u c_width=20u par=2"
     lenient = _cap(tmp_path, tail)
