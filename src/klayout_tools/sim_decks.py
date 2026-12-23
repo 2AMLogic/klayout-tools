@@ -556,24 +556,24 @@ def _scan_deck_closure(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Resolve local references relative to their parent and leave host paths
     in ``host_resolved``. Stage and count each source/destination pair once.
-    A file reached through both ``.include`` and ``.lib`` must parse both ways.
-    Both modes yield the same outgoing references for a valid file, so only
-    its first visit needs to follow those references.
+
+    A file that any ``.lib <file> <section>`` reference reaches is read as
+    a library, however the deck reached it (#10528): ngspice reads a
+    commented section header in it either way, and a bare ``.include`` of
+    a library fails in ngspice with or without one, so there is no stricter
+    reading a second visit of the same file could check.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
     staged_files: set[tuple[str, str]] = set()
-    scheduled = {(deck_name, False)}
-    queue = [(deck_path, deck_name, False)]
-    scanned_files: set[str] = set()
+    libraries = _library_destinations(deck_path, deck_name, roots=roots, where=where)
+    scheduled = {deck_name}
+    queue = [(deck_path, deck_name)]
     total_bytes = 0
     while queue:
-        path, dest, library = queue.pop(0)
+        path, dest = queue.pop(0)
         raw = _read_closure_file(path, where=where)
-        validate_only = dest in scanned_files
-        if not validate_only:
-            total_bytes += len(raw)
-            scanned_files.add(dest)
+        total_bytes += len(raw)
         if total_bytes > sim_staging.MAX_STAGED_BYTES:
             raise SimError(
                 f"{where}: include closure exceeds "
@@ -582,12 +582,17 @@ def _scan_deck_closure(
                 "environment variable (e.g. `$PDK_ROOT/...`) so it is not "
                 "staged per unit"
             )
-        text = raw.decode("utf-8", errors="replace")
-        for index, line in enumerate(text.splitlines(), start=1):
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        library = dest in libraries
+        for index, line in enumerate(lines, start=1):
             directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}", library=library
+                line,
+                where=f"{where} line {index}",
+                library=library,
+                lines=lines,
+                index=index,
             )
-            if directive_target is None or validate_only:
+            if directive_target is None:
                 continue
             directive, target = directive_target
             staged, host_target = _classify_include_target(
@@ -617,11 +622,68 @@ def _scan_deck_closure(
                         "as the byte cap: keep host-resident libraries under the "
                         "PDK root or behind an environment variable"
                     )
-            as_library = directive == "`.lib`"
-            if directive != "`pre_osdi`" and (rel_dest, as_library) not in scheduled:
-                scheduled.add((rel_dest, as_library))
-                queue.append((resolved, rel_dest, as_library))
+            if directive == "`.lib`":
+                libraries.add(rel_dest)
+            if rel_dest not in scheduled:
+                scheduled.add(rel_dest)
+                queue.append((resolved, rel_dest))
     return includes, host_resolved
+
+
+def _library_destinations(
+    deck_path: str, deck_name: str, *, roots: tuple[str, ...], where: str
+) -> set[str]:
+    """The unit-relative destinations that a ``.lib <file> <section>``
+    reference reaches anywhere in the deck's closure.
+
+    Every file is read as a library on this walk, so a commented section
+    header cannot stop it before the reference that justifies it. Nothing
+    is staged, counted or refused here, and the walk stops at the staging
+    caps: the scan that calls this does all three over, and reads as a
+    library every destination this returns."""
+    destinations: set[str] = set()
+    scheduled = {deck_name}
+    queue = [(deck_path, deck_name)]
+    total_bytes = 0
+    while queue:
+        path, dest = queue.pop(0)
+        try:
+            raw = _read_closure_file(path, where=where)
+        except SimError:
+            continue
+        total_bytes += len(raw)
+        if (
+            total_bytes > sim_staging.MAX_STAGED_BYTES
+            or len(scheduled) > sim_staging.MAX_STAGED_INCLUDES
+        ):
+            break
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        for index, line in enumerate(lines, start=1):
+            try:
+                found = sim_deck_expand.closure_directive_target(
+                    line, where=where, library=True, lines=lines, index=index
+                )
+                if found is None or found[0] == "`pre_osdi`":
+                    continue
+                staged, _ = _classify_include_target(
+                    found[1],
+                    origin_path=path,
+                    origin_dest=dest,
+                    roots=roots,
+                    where=where,
+                    directive=found[0],
+                )
+            except SimError:
+                continue
+            if staged is None:
+                continue
+            resolved, rel_dest = staged
+            if found[0] == "`.lib`":
+                destinations.add(rel_dest)
+            if rel_dest not in scheduled:
+                scheduled.add(rel_dest)
+                queue.append((resolved, rel_dest))
+    return destinations
 
 
 def _read_closure_file(path: str, *, where: str) -> bytes:
