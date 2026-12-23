@@ -219,12 +219,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch_async import (
-    SUBMIT_ONLY_UNSUPPORTED_CODE,
-    refuse_hosts_over_units,
-    refuse_sharded_deck_submit,
-    shard_scoped_points,
-)
+from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -237,6 +232,7 @@ from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
+from .sim_batch_submit_record import check_submit_token
 from .sim_cause import _NGSPICE_FATAL_CODES
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
     DEFAULT_MC_SEED_MODE,
@@ -495,6 +491,8 @@ from .sim_request_overrides import (
     _with_capacity_wait_override,
     _with_forwarded_budget,
     refuse_corner_only_flags,
+    refuse_sharded_deck_submit,
+    refuse_unsupported_submit_only,
     with_forwarded_max_workers,
 )
 from .sim_request_overrides import (
@@ -1464,6 +1462,7 @@ def run_sim(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     report_out: str | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1549,6 +1548,8 @@ def run_sim(
       bound as ``environment.remote.job_ceiling`` in a blocking report.
       See "Asynchronous submit, status and cancel" and the guide's
       "Deck-list jobs and the fleet's whole-job ceiling".
+    - ``submit_token`` (``--submit-token``): the caller's name for a single-job
+      submit, stored with the job and returned by ``--job-status`` (#10745).
     - ``report_out``: caller's receipt destination for a split deck submit,
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
@@ -1591,6 +1592,7 @@ def run_sim(
     releases locks acquired by this run when it ends.
     See the guide's "Output-directory ownership".
     """
+    check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
@@ -1645,6 +1647,7 @@ def run_sim(
             attach_job_id=attach_job_id,
             capacity_wait_s=capacity_wait_s,
             report_out=report_out,
+            submit_token=submit_token,
             _ownership=_ownership,
         )
     return _run_sim_corners(
@@ -1669,6 +1672,7 @@ def run_sim(
         pdk_root=pdk_root,
         collect_partial=collect_partial,
         timeout_s=timeout_s,
+        submit_token=submit_token,
         _ownership=_ownership,
     )
 
@@ -1758,6 +1762,7 @@ def _dispatch_deck_request(
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
     report_out: str | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
@@ -1787,7 +1792,7 @@ def _dispatch_deck_request(
     )
     # Validate detached deck submissions before dispatching a job or shard map.
     if submit_only:
-        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
+        refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
             refuse_sharded_deck_submit(hosts)
     _apply_attach(
@@ -1850,27 +1855,12 @@ def _dispatch_deck_request(
         collect_partial=collect_partial,
         capacity_wait_flag=capacity_wait_s,
         report_out=report_out,
+        submit_token=submit_token,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only
     )
     return sim_list_report.scope_list_outdir(report, outdir, request_dir)
-
-
-def _refuse_unsupported_submit_only(
-    backend: str, resume: bool | None, plot_dir: str | None
-) -> None:
-    """``--submit-only`` is one batch job: refuse everything else by name,
-    before the first S3 write (issue #3073)."""
-    reason = None
-    if backend != "batch":
-        reason = f"requires backend 'batch' (resolved backend: '{backend}')"
-    elif resume:
-        reason = "cannot be combined with --resume"
-    elif plot_dir is not None:
-        reason = "cannot be combined with --plot (nothing is collected)"
-    if reason is not None:
-        raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
 
 
 @dataclass(frozen=True)
@@ -2704,6 +2694,7 @@ def _run_sim_corners(
     pdk_root: str | None = None,
     collect_partial: bool = False,
     timeout_s: float | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
@@ -3103,7 +3094,7 @@ def _run_sim_corners(
         )
 
     if submit_only:
-        _refuse_unsupported_submit_only(backend, resume, plot_dir)
+        refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
         assert isinstance(netlist_digests, BatchNetlist)
         return _submit_batch_only(
@@ -3118,6 +3109,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             artifacts_dir=artifacts_dir,
             shard_fingerprint=shard_fingerprint,
+            submit_token=submit_token,
         )
 
     history = sim_batch_history.begin(

@@ -1921,6 +1921,33 @@ or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
+**Naming the submission** ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)).
+`--submit-token TOKEN` stores a name of the caller's choosing with the job, so
+the job can be tied to the submission that staged it from the fleet's own copy:
+
+```bash
+klt sim request.json --backend batch --submit-only --submit-token nightly-42 --format json
+klt sim request.json --job-status klt-sim-0123456789ab --format json   # "submit_token": "nightly-42"
+```
+
+The token is 1 to 128 letters, digits, `.`, `_` or `-`; anything else fails
+before any S3 write with `error.code: "batch_submit_token_invalid"`. Use a new
+token for each submission: `klt` does not check that it is unique, and a retry
+that repeats it cannot be told from the first attempt. It is
+stored as object metadata (`submit-token`) by the upload of `job.json`, the
+write that stages the job, so a job that was staged and never launched already
+carries it. The `job.json` body, `request_sha256`, the submit receipt and the
+payload above are the same with and without a token.
+
+A token names **one** job. A request that is split into several
+(`--hosts`, `--max-units-per-job`, a `split` ceiling check), corners or decks,
+refuses it before any S3 write with
+`error.code: "batch_submit_token_unsupported"`; its shard map already holds
+every job id before that job is uploaded. Without `--submit-only`, or with
+`--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
+`--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
+error (exit `2`) that names the flag. It is never accepted and then dropped.
+
 **Sharded form** ([#4620](https://github.com/2AMLogic/klayout-tools/issues/4620),
 [#5281](https://github.com/2AMLogic/klayout-tools/issues/5281)).
 When the batch config splits the request (`--max-units-per-job N` /
@@ -2183,7 +2210,10 @@ flag-only policy; see "Requiring a PDK revision match", issue
 
 `--job-status JOB_ID` makes one `status.json` read and exits `0` whatever
 the *job's* state — the exit code describes the read, `state` describes the
-job. An old `running` / `executing` record adds one bounded, best-effort read
+job. One `head-object` of the job's `job.json` finds its submit token
+([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)); a `pending`
+job makes that read anyway.
+An old `running` / `executing` record adds one bounded, best-effort read
 of the job's `job.json` to bound its `stale` verdict (see `stale` below,
 [#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The
 positional request is optional
@@ -2199,6 +2229,7 @@ backend" for the resolution order and the no-bucket error):
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and the same "never started" message `--attach` prints. Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332)) |
+| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read the submit token of batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
@@ -2379,7 +2410,8 @@ continues to its normal timeout.
 `--submit-only` also writes the [submit receipt](#submit-receipt-and-client-termination-3065)
 (`batch-receipt.json`, `state: null`) into the artifacts directory, so the job
 id survives the caller; a sharded submit, corners or a split deck list alike,
-writes the shard map instead, which holds every shard's job id. Collecting a
+writes the shard map instead, which holds every shard's job id. Until the
+receipt is written, the [submit record](#submit-record) holds the id. Collecting a
 finished `--submit-only` job's report is
 `--attach`, below: the full flow is `--submit-only` → `--job-status` (repeat) →
 `--attach <job_id>`, and an `interrupted` job is reported, never re-launched.
@@ -2649,6 +2681,39 @@ that still has `state: null` means the client died (or timed out polling) while
 the job was in flight — the job id there is the one to look up before
 resubmitting. A receipt that cannot be written is a stderr warning, not a
 failed sweep. `--format json` stdout is unchanged.
+
+<a id="submit-record"></a>
+**Submit record: a `--submit-only` stopped before its receipt**
+([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)). The receipt
+exists only once the launch has answered, which under `--wait-for-capacity` can
+take minutes. A single-job `--submit-only`, corners or a deck list, therefore
+writes `batch-submit-<job-id>.json` into the artifacts directory before its
+first upload, and removes it once the receipt names the same job. It holds
+`schema_version` (`1`), `job_id`, `jobs_prefix`, `region`, `profile`,
+`request_sha256` (the digest the receipt would record), `started_at` (UTC) and,
+when one was given, `submit_token`.
+
+| What happened | What is in the directory |
+| ------------- | ------------------------ |
+| The launch succeeded | `batch-receipt.json` only |
+| The client was stopped during the upload, the launch command or the capacity wait | The record |
+| The upload or the launch answered with an error, such as `batch_no_capacity` | The record: the job may be staged, and the error does not name it |
+| The launch succeeded but the receipt could not be written (a warning) | The record, the only trace of a launched job |
+| The record itself cannot be written | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload |
+
+A record says that a submission got as far as choosing this job id, not that the
+job was staged or launched. `klt sim --job-status <job_id>` answers that:
+`batch_job_not_found` means `job.json` was never uploaded, `pending` means the job is
+staged and no instance has reported yet, and any other state is the fleet's own
+record of it. The record is not a receipt: `--resume` does not read it and submits
+afresh, as in an empty directory. Each job has its own file, so a retry into the
+same directory keeps the earlier job's record. `klt` never removes the record of
+an unfinished submit; delete it once the job is accounted for.
+
+A deck list submitted without `-o` has no artifacts directory, so it writes
+neither a receipt nor a record. Blocking runs write no record. A sharded submit
+does not need one, because `batch-shards.json` names every job before that job is
+uploaded.
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt

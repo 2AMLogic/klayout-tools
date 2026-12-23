@@ -1695,6 +1695,7 @@ def _run_decks_offhost(
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
     report_out: str | None = None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
@@ -1713,6 +1714,7 @@ def _run_decks_offhost(
             artifacts_dir=artifacts_dir,
             report_out=report_out,
             capacity_wait_flag=capacity_wait_flag,
+            submit_token=submit_token,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split
@@ -1763,6 +1765,7 @@ def run_deck_request(
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
     report_out: str | None = None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
     The dispatcher rejects corner-only flags. Off-host executors receive
@@ -1782,18 +1785,14 @@ def run_deck_request(
     ``resumed: true``; the rest run as usual.
 
     Batch ``submit_only`` returns a receipt for later ``attach_job_id``
-    collection (#3958, #9978). ``report_out`` is the caller's receipt path,
-    checked against the actual map by :mod:`sim_decks_split_submit`.
+    collection (#3958, #9978) and stores ``submit_token`` with an unsplit job
+    (#10745). ``report_out`` is the caller's receipt path, checked against the
+    actual map by :mod:`sim_decks_split_submit`.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
 
-    if resume and (submit_only or attach_job_id is not None):
-        raise SimError(
-            "--resume/options.resume cannot be combined with --submit-only or "
-            "--attach for a deck-list request -- the submitted job is one "
-            "unit of work that is collected whole"
-        )
+    sim_decks_resume.refuse_async(resume, submit_only or attach_job_id is not None)
     options = request_options(request)
     if max_workers is not None:
         # The off-host worker receives only the staged JSON, including CLI overrides.
@@ -1849,6 +1848,7 @@ def run_deck_request(
             collect_partial=collect_partial,
             capacity_wait_flag=capacity_wait_flag,
             report_out=report_out,
+            submit_token=submit_token,
         )
 
         return add_deck_init_hints(report, ngspice_init_lines)

@@ -161,6 +161,7 @@ def _submit_decks_batch_only(
     worker_request: dict[str, Any],
     *,
     artifacts_dir: str | None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
@@ -177,4 +178,5 @@ def _submit_decks_batch_only(
         unit_count=len(worker_request[DECKS_FIELD]),
         job_ceiling=job_ceiling,
         artifacts_dir=artifacts_dir,
+        submit_token=submit_token,
     ) | sim_batch_plan.prelaunch_diagnostics_field(config)
