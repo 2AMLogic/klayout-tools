@@ -13,6 +13,10 @@
   searches beside the real file for a `.lib` and beside the written path for
   an `.include`: `models.lib` and the per-section libraries follow the first
   rule and `models.param_file` the second, as the corner deck reads them.
+  A library the design reaches through a link into the PDK (`models/` linked
+  to the PDK's `libs.tech/ngspice`, or a link to the one file) ships with the
+  relative files below it, so the job does not need the same tree on the
+  runner; a path the design writes under the PDK root still resolves there.
   Staged names, the reported paths of the library itself and the resume key
   of a library that is not a symlink are unchanged. `docs/cli/sim.md` states
   the rule under "A symlinked library searches its real file's directory".

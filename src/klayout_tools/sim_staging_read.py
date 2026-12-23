@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 from collections.abc import Iterator
@@ -12,10 +13,12 @@ from .sim_staging import (
     _LIB_RE,
     IncludeStagingError,
     StagedFile,
+    _is_under,
     _Pending,
     _read_source,
     _Stager,
     _unquote,
+    client_pdk_root,
 )
 from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY, _MODEL_MODES
 
@@ -104,6 +107,24 @@ def _netlist_lib_tokens(
     return [(index, token) for _, token in tokens]
 
 
+def _visit(stager: _Stager, item: _Pending) -> None:
+    """Add the directory ngspice searches for ``item`` to the search list.
+
+    A netlist library or fragment read from inside a PDK root is there only
+    through a link in the design: a path written under the root is left to the
+    worker and never read. Record its directory, so its own relative targets
+    ship with it. The netlist itself (depth 0) may live under the root, and
+    its targets stay with the worker."""
+    stager.search.visit(item.search_path)
+    if not item.depth or item.mode in _MODEL_MODES:
+        return
+    directory = os.path.dirname(os.path.abspath(item.search_path))
+    client = client_pdk_root()
+    roots = (*stager.roots, *([client] if client else []))
+    if any(_is_under(directory, root) for root in roots):
+        stager.shipped_pdk_dirs.add(directory)
+
+
 def _scan(
     stager: _Stager,
     item: _Pending,
@@ -112,7 +133,7 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.search_path)
+    _visit(stager, item)
     text, decodable, raw_bytes = _read_source(item.local_path)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)

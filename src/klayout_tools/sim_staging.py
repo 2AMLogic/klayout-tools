@@ -808,6 +808,7 @@ class _Stager(_DirectiveRewriter):
         self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
         self.search = IncludeSearchPath()
+        self.shipped_pdk_dirs: set[str] = set()
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
@@ -940,12 +941,10 @@ class _Stager(_DirectiveRewriter):
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
-        if not _is_under(resolved, client):
+        if not _is_under(resolved, client) or self._beside_shipped(target, resolved):
             return None
         rel = os.path.relpath(resolved, client)
-        if rel == ".":
-            return None
-        return "$PDK_ROOT/" + rel.replace(os.sep, "/")
+        return None if rel == "." else "$PDK_ROOT/" + rel.replace(os.sep, "/")
 
     def _resolve(self, target: str, *, origin: str) -> str | None:
         """Absolute local path ``target`` names, or ``None`` when the
@@ -954,7 +953,7 @@ class _Stager(_DirectiveRewriter):
             return None
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
-            return None
+            return resolved if self._beside_shipped(target, resolved) else None
         return resolved
 
 

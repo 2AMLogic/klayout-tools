@@ -127,6 +127,7 @@ class _DirectiveRewriter:
     if TYPE_CHECKING:
         host_directives: list[tuple[str, str, str]]
         search: IncludeSearchPath
+        shipped_pdk_dirs: set[str]
         design_only: bool
         local_libraries: bool
         resolve_host: bool
@@ -138,6 +139,18 @@ class _DirectiveRewriter:
         def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None: ...
 
         def _resolve(self, target: str, *, origin: str) -> str | None: ...
+
+    def _beside_shipped(self, target: str, resolved: str) -> bool:
+        """Whether the search found relative ``target`` in the PDK directory
+        of a file this job ships (a design's link into the PDK, issue #10636).
+        The worker owns what a design names under the PDK root, but it may not
+        have what a shipped copy names beside itself, so that ships too."""
+        if os.path.isabs(os.path.expanduser(target)):
+            return False
+        for directory in self.search.dirs:
+            if os.path.abspath(os.path.join(directory, target)) == resolved:
+                return directory in self.shipped_pdk_dirs
+        return False
 
     def _rewrite_line(
         self,

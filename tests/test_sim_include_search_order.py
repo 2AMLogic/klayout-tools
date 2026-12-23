@@ -448,3 +448,29 @@ def test_symlinked_model_library_keeps_its_staged_name(tmp_path):
         "selected.lib": os.path.join("lib", "selected.lib")
     }
     assert job.request["models"]["lib"] == "selected.lib"
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+def test_nested_model_library_that_is_a_link_searches_its_real_directory(
+    tmp_path, backend
+):
+    """A model library's own ``.lib`` target can be a link as well; the engine
+    opens it by its real path, so its include sits beside the real file."""
+    _write(tmp_path, "body.spice", "R1 a b 1k\n")
+    _write(tmp_path, "lib/models.lib", ".lib tt\n.lib nested.lib tt\n.endl tt\n")
+    _write(tmp_path, "deep/nested.lib", LIBRARY)
+    _write(tmp_path, "deep/corner.inc", _params(1000))
+    os.symlink("../deep/nested.lib", tmp_path / "lib" / "nested.lib")
+    request = {
+        "netlist": "body.spice",
+        "models": {"lib": "lib/models.lib"},
+        **MODEL_REQUEST,
+    }
+
+    job = _stage_job(tmp_path / "body.spice", backend, request)
+
+    assert _sources(tmp_path, job.model_files) == {
+        "models.lib": os.path.join("lib", "models.lib"),
+        "nested.lib": os.path.join("lib", "nested.lib"),
+        "corner.inc": os.path.join("deep", "corner.inc"),
+    }
