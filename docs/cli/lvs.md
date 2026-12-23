@@ -329,8 +329,10 @@ is shared with the `klayout` engine and is not affected.
 For `gf180mcu.lvs`, `layout.abstract_cells` accepts one case-sensitive cell-name
 glob or an array of globs. The layout top stays visible. Each matched pad is
 replaced in temporary layout and reference inputs by one GF180 NMOS anchor
-per named CDL port. The stock runset compares the parent wiring and the pad
-boundary. For `gf180mcu_fd_io__asig_5p0` that boundary has six ports
+per named CDL port. That temporary layout is GDS2: a database unit GDS2
+cannot carry stops the request with exit `1` before any pad is replaced,
+naming the unit (issue #10527). The stock runset compares the parent wiring
+and the pad boundary. For `gf180mcu_fd_io__asig_5p0` that boundary has six ports
 (`ASIG5V`, `DVDD`, `DVSS`, `VDD`, `VSS`, and the runset's substrate `SUB`).
 The report lists the patterns and matched cell types. A missing labelled
 reference port produces an error finding naming the cell and port.
