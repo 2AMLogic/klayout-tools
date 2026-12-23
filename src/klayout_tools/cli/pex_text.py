@@ -304,7 +304,7 @@ def _print_text(report: dict) -> None:
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
-        print(f"critical_nets: {', '.join(critical_nets)}")
+        print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
     # Additive (issue #977): only printed when --distributed-rc was given.
     if extraction.get("distributed_rc"):
         print("distributed_rc: on")
