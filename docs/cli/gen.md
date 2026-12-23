@@ -4108,6 +4108,29 @@ whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`
 the opposite. `--list-pdk-pcells` does not mark which cells read the variable
 — klt does not inspect vendor code — and every gf180mcu draw gets it.
 
+### Negative counts on gf180mcu cells
+
+`klt gen --pdk-pcell` refuses a negative array or finger count on a
+`gf180mcu_klayoutapi` cell with an application error (exit `1`), before the
+vendor's draw starts and with no file written (issue #10730):
+
+| Parameter | Cells |
+| --- | --- |
+| `array_x`, `array_y` | the 12 resistors, `metal_resistor` included, and `efuse` |
+| `nf` | `nfet`, `pfet`, `nfet_06v0_nvt` |
+
+The vendor's code hands these counts to KLayout, which reads a negative one as
+a very large one: on the resistors and FETs the draw never returned and kept
+allocating memory. (`efuse` fails on open_pdks `f6eeac7` whatever its
+parameters.) The error names each negative parameter and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nplus_u_resistor': params.array_x=-1 must not be negative -- KLayout reads a negative count as a very large one, so the vendor's draw may never return (issue #10730)" } }
+```
+
+Counts of `0` and above are passed to the vendor unchanged. klt does not limit
+how large a count may be, and does not check counts in other PCell libraries.
+
 ### Choice parameters
 
 A vendor `list` parameter whose `--list-pdk-pcells` entry carries a non-empty
