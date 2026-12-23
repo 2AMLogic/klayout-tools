@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -88,6 +89,22 @@ def output_dbu_problem(path: str, dbu_um: float) -> str | None:
     return stream_dbu_problem(dbu_um, stream_format(path, kdb.SaveLayoutOptions()))
 
 
+def _descriptor_path(path: str) -> str | None:
+    """The ``/dev/fd`` or ``/proc/<pid>/fd`` entry that ``path`` is, or leads to
+    through symbolic links as ``/dev/stdout`` does, or ``None``.
+    ``os.path.realpath`` would continue to the file open behind the entry."""
+    for _ in range(40):  # as many links as Linux follows
+        folder = os.path.realpath(os.path.dirname(path))
+        path = os.path.join(folder, os.path.basename(path))
+        if re.fullmatch(r"/dev/fd/\d+|/proc/.+/fd/\d+", path):
+            return path
+        try:
+            path = os.path.join(folder, os.readlink(path))
+        except OSError:
+            return None
+    return None
+
+
 def _staging_directory(target: str, path: str) -> tempfile.TemporaryDirectory[str]:
     """A temporary directory beside ``target``, or in the system's temporary
     directory when ``target`` is a file whose own directory takes no entries.
@@ -112,11 +129,24 @@ def _write_replacing(layout: Any, path: str, options: Any) -> None:
     place. The staged name keeps the requested extension, which selects the
     compression, and nothing else: KLayout misplaces its backup of a file
     whose name starts with "~".
+
+    Magic output, URLs and descriptors such as ``/dev/fd/3`` go straight to
+    KLayout, so a failed write can still damage those.
     """
     # KLayout expands a leading "~" itself, but not inside a staged path.
-    target = os.path.realpath(os.path.expanduser(path))
-    if path.startswith(("file:", "pipe:", "http:", "https:")) or (
-        os.path.exists(target) and not os.path.isfile(target)
+    expanded = os.path.expanduser(path)
+    target = os.path.realpath(expanded)
+    descriptor = _descriptor_path(expanded)
+    if descriptor in ("/dev/fd/1", f"/proc/{os.getpid()}/fd/1"):
+        # native_stdout_to_stderr() has a temporary file there, so the stream
+        # would be lost, or end up on stderr, and still count as written.
+        raise RuntimeError("a layout cannot be written to standard output")
+    if (
+        # One file per cell, each named after its cell, all beside ``path``.
+        options.format == "MAG"
+        or descriptor
+        or path.startswith(("file:", "pipe:", "http:", "https:"))
+        or (os.path.exists(target) and not os.path.isfile(target))
     ):
         # KLayout resolves the URL, or refuses the directory or device.
         layout.write(path, options)
@@ -156,7 +186,9 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     leave a stream that cannot be read back or that reads back at a zero unit.
 
     A write that raises leaves an existing ``path`` as it was and a new one
-    absent (issue #10725).
+    absent (issue #10725). Magic (``.mag``) output is the exception among the
+    file formats: KLayout writes it in place, one file per cell, so a failure
+    can leave damaged or partial files. Standard output is refused.
     """
     # An explicit save unit replaces the layout's own in the stream.
     dbu_um = options.dbu or layout.dbu

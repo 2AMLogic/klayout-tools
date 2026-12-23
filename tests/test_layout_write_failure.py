@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import klayout.db as kdb
@@ -162,6 +163,27 @@ def test_a_url_output_is_still_resolved_by_klayout(tmp_path, monkeypatch):
     assert os.listdir(tmp_path) == ["out.gds"]
 
 
+@pytest.mark.skipif(not os.path.exists("/dev/fd"), reason="needs /dev/fd")
+def test_a_descriptor_output_is_passed_to_klayout_by_name(tmp_path):
+    """The name leads to a regular file here, which must not make it a path to
+    stage for and replace."""
+
+    class Recorder:
+        dbu = 0.001
+        written: list[str] = []
+
+        def write(self, path, options):
+            self.written.append(path)
+
+    with open(tmp_path / "open.gds", "wb") as stream:
+        names = [f"/dev/fd/{stream.fileno()}", str(tmp_path / "link.gds")]
+        os.symlink(*names)
+        for name in names:
+            write_layout(Recorder(), name, _WriteError)
+
+    assert Recorder.written == names
+
+
 def test_a_directory_as_output_is_refused(tmp_path):
     output = tmp_path / "out.gds"
     output.mkdir()
@@ -236,6 +258,24 @@ def test_an_io_error_klayout_does_not_raise_keeps_the_existing_file(tmp_path, na
     assert _tree(tmp_path) == before
 
 
+@pytest.mark.parametrize("name", ["out.oas", "out.gds"])
+def test_an_io_error_names_the_output_and_not_the_staged_file(tmp_path, name):
+    """KLayout puts the path it was given into this message."""
+    resource = pytest.importorskip("resource")
+    output = tmp_path / name
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))
+    try:
+        with pytest.raises(_WriteError) as excinfo:
+            write_layout(_layout(4000), str(output), _WriteError)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+    assert f"Write error on file: {output} (errno=" in str(excinfo.value)
+    assert _tree(tmp_path) == {}
+
+
 # --- Through the verbs --------------------------------------------------------
 
 
@@ -301,3 +341,48 @@ def test_cli_in_place_failure_keeps_the_input(tmp_path, capfd, command, name, wo
     _assert_one_error(command(source, source), source, words, capfd)
 
     assert _tree(tmp_path) == before
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/fd"), reason="needs /dev/fd")
+@pytest.mark.parametrize("name", ["/dev/stdout", "/dev/fd/1", "link.gds"])
+def test_cli_standard_output_is_refused(tmp_path, monkeypatch, capfd, name):
+    """fd 1 is a temporary file during the write, so the layout used to land on
+    stderr or in a stray file while the command reported success."""
+    source = tmp_path / "in.gds"
+    write_layout(_layout(), str(source), _WriteError)
+    (tmp_path / "link.gds").symlink_to("/dev/stdout")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    _assert_one_error(_draw(source, Path(name)), Path(name), "standard output", capfd)
+
+    assert sorted(os.listdir(tmp_path)) == ["in.gds", "link.gds"]
+    assert os.readlink("link.gds") == "/dev/stdout"
+
+
+def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
+    """KLayout writes one Magic file per cell and names the top cell after the
+    output, so the stream cannot be staged under another name."""
+    layout = _layout()
+    top, sub = layout.top_cell(), layout.create_cell("SUB")
+    top.shapes(layout.layer(9, 0)).insert(kdb.Box(0, 0, 500, 500))  # `klt cut` drops it
+    sub.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
+    top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(5000, 0)))
+    options = kdb.SaveLayoutOptions()
+    options.format = "MAG"
+    options.mag_lambda = 0.1
+    options.mag_tech = "scmos"
+    source, output = tmp_path / "in" / "TOP.mag", tmp_path / "out" / "TOP.mag"
+    source.parent.mkdir()
+    output.parent.mkdir()
+    layout.write(str(source), options)
+
+    assert main([*_cut(source, output), "--format", "json"]) == 0
+
+    assert "not corresponding to an existing cell name" not in capfd.readouterr().err
+    assert sorted(os.listdir(output.parent)) == ["SUB.mag", "TOP.mag"]
+    for path, cells in ((output, {"TOP", "SUB"}), (output.parent / "SUB.mag", {"SUB"})):
+        written = kdb.Layout()
+        written.read(str(path))
+        assert {cell.name for cell in written.each_cell()} == cells
+        assert not written.top_cell().bbox().empty()

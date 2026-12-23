@@ -8,4 +8,7 @@
   stream into place, so a failed write leaves an existing file unchanged and
   creates no new one. Some disk-full and file-size-limit errors that KLayout
   reports nowhere used to exit 0 with the old file still in place. They now
-  exit 1. Successful output is byte-identical to before.
+  exit 1. Successful output is byte-identical to before. Magic (`.mag`) output
+  is not protected: KLayout writes one file per cell beside the output, so it
+  still writes them in place. `-o /dev/stdout` is now refused with exit 1. On
+  Linux it used to exit 0 with the layout on stderr.
