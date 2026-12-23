@@ -74,7 +74,10 @@ def _toolchain(out_dir: Path, repo_root: Path) -> dict[str, Any]:
     """The sessions' toolchain, built once per ledger directory."""
     key = str(out_dir.resolve())
     if key not in _toolchains:
-        _toolchains[key] = iso.build_toolchain(out_dir / "toolchain", repo_root)
+        try:
+            _toolchains[key] = iso.build_toolchain(out_dir / "toolchain", repo_root)
+        except iso.IsolationError as exc:
+            raise LayoutExecutorError(f"cannot build the toolchain: {exc}") from exc
     return _toolchains[key]
 
 

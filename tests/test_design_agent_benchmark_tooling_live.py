@@ -168,6 +168,7 @@ def test_live_session_is_confined_by_landlock(
 
 
 @needs_landlock
+@needs_tools
 def test_a_live_run_never_starts_where_nothing_can_be_confined(
     tmp_path: Path,
     protocol: dict[str, Any],
