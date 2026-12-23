@@ -95,6 +95,7 @@ class _DirectiveRewriter:
     if TYPE_CHECKING:
         host_directives: list[tuple[str, str, str]]
         search: IncludeSearchPath
+        inline_pending: _Pending | None
         design_only: bool
         local_libraries: bool
         resolve_host: bool
@@ -103,9 +104,13 @@ class _DirectiveRewriter:
             self, item: _Pending, path: str, *, mode: str, where: str
         ) -> str: ...
 
-        def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None: ...
+        def _client_pdk_root_form(
+            self, target: str, *, origin: str, library: bool = False
+        ) -> str | None: ...
 
-        def _resolve(self, target: str, *, origin: str) -> str | None: ...
+        def _resolve(
+            self, target: str, *, origin: str, library: bool = False
+        ) -> str | None: ...
 
     def _rewrite_line(
         self,
@@ -155,7 +160,7 @@ class _DirectiveRewriter:
             return None  # `.lib <section>` -- a section definition, kept intact
         target, section = tokens
         resolved = self._resolve_model_target(
-            target, item=item, index=index, directive="`.lib`"
+            target, item=item, index=index, library=True
         )
         self._require_decodable(item, index, decodable)
         name = self._read_include(
@@ -180,9 +185,7 @@ class _DirectiveRewriter:
         tail = match.group("tail") + comment
         resolved: str | None
         if item.mode == _MODE_MODEL:
-            resolved = self._resolve_model_target(
-                target, item=item, index=index, directive="`.include`"
-            )
+            resolved = self._resolve_model_target(target, item=item, index=index)
         else:
             target = self._include_spelling(target, item, index)
             env_form = self._client_pdk_root_form(target, origin=local_path)
@@ -217,6 +220,9 @@ class _DirectiveRewriter:
             mode=_MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode,
             where=f"included from '{local_path}' line {index}",
         )
+        if self.inline_pending is None:
+            # An already-staged model include has no read frame to finish.
+            self.search.finished_include(resolved)
         return f'{match.group("lead")}"{name}"{tail}'
 
     def _include_spelling(self, target: str, item: _Pending, index: int) -> str:
@@ -236,7 +242,9 @@ class _DirectiveRewriter:
         self, target: str, item: _Pending, index: int
     ) -> tuple[str | None, str | None]:
         """Return the local library path, or the spelling owned by the worker."""
-        env_form = self._client_pdk_root_form(target, origin=item.local_path)
+        env_form = self._client_pdk_root_form(
+            target, origin=item.local_path, library=True
+        )
         if env_form is not None:
             self.host_directives.append(("lib", env_form, "env_var"))
             return None, env_form
@@ -254,7 +262,7 @@ class _DirectiveRewriter:
             "$" in target or not os.path.isabs(os.path.expanduser(target))
         ):
             return None, None
-        resolved = self._resolve(target, origin=item.local_path)
+        resolved = self._resolve(target, origin=item.local_path, library=True)
         if resolved is None:
             reason = "env_var" if "$" in target else "pdk_root"
             if self.local_libraries:
@@ -372,13 +380,14 @@ class _DirectiveRewriter:
         )
 
     def _resolve_model_target(
-        self, target: str, *, item: _Pending, index: int, directive: str
+        self, target: str, *, item: _Pending, index: int, library: bool = False
     ) -> str:
         """Resolve a dependency of a staged model file on *this* host. A
         staged model closure is self-contained, so ``$VAR`` targets are
         expanded here and PDK-rooted targets are staged like any other;
         anything that does not resolve to a readable file is an error."""
         where = f"'{item.local_path}' line {index}"
+        directive = "`.lib`" if library else "`.include`"
         if not target:
             raise ModelStagingError(
                 f"{item.field}: {directive} in {where} names no file"
@@ -391,7 +400,7 @@ class _DirectiveRewriter:
                 "options.stage_model_inputs resolves the model closure on the "
                 "submitting host, so set the variable or use a literal path"
             )
-        resolved = self.search.resolve(expanded, item.local_path)
+        resolved = self.search.resolve(expanded, item.local_path, library=library)
         if not os.path.isfile(resolved):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} does "

@@ -1680,6 +1680,16 @@ starts at the netlist's own directory. The off-host stager, the
 resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
 request load the same files.
 
+A quoted include such as `.include "b b/header.cir"` opens that file, but
+ngspice splits its directory into words when adding it to the search path.
+A later `.include params.cir` can therefore find `b/params.cir`. If the
+search path has no match, ngspice tries the directory of the carrying file,
+then the directory of the most recently completed include, each in full.
+A comma or semicolon outside parentheses or square brackets also separates
+search-path words. For a `.lib` reached through a symlink, the rewritten
+copies search the real library's directory. An inline `.include` uses the
+directory of the link.
+
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the
 `supply_waveforms` copy and the gated copy all sit outside the netlist's

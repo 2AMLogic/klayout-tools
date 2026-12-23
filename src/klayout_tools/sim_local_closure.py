@@ -32,21 +32,25 @@ class _LocalIdentityStager(_ss._Stager):
     local_libraries = True
     netlist_path = ""
 
-    def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
+    def _client_pdk_root_form(
+        self, target: str, *, origin: str, library: bool = False
+    ) -> str | None:
         if self.resolve_host:
             return None
-        return super()._client_pdk_root_form(target, origin=origin)
+        return super()._client_pdk_root_form(target, origin=origin, library=library)
 
-    def _resolve(self, target: str, *, origin: str) -> str | None:
+    def _resolve(
+        self, target: str, *, origin: str, library: bool = False
+    ) -> str | None:
         if not self.resolve_host:
-            return super()._resolve(target, origin=origin)
+            return super()._resolve(target, origin=origin, library=library)
         if "$" in target:
             if origin != self.netlist_path:
                 raise _ss.IncludeStagingError(
                     f"nested host-resolved include {target!r} in '{origin}'"
                 )
             target = _expand_host_target(target)
-        return self.search.resolve(target, origin)
+        return self.search.resolve(target, origin, library=library)
 
     def stage(
         self,

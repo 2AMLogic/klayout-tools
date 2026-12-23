@@ -928,7 +928,9 @@ class _Stager(_DirectiveRewriter):
                 )
         return name
 
-    def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
+    def _client_pdk_root_form(
+        self, target: str, *, origin: str, library: bool = False
+    ) -> str | None:
         """``$PDK_ROOT/<rel>`` when ``target`` is an absolute path under this
         host's own ``$PDK_ROOT`` and not under a forwarded root, else
         ``None``. The submitting host's ``$PDK_ROOT`` is not forwarded to the
@@ -937,7 +939,7 @@ class _Stager(_DirectiveRewriter):
         client = client_pdk_root()
         if client is None or not target or "$" in target:
             return None
-        resolved = self.search.resolve(target, origin)
+        resolved = self.search.resolve(target, origin, library=library)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
         if not _is_under(resolved, client):
@@ -947,12 +949,14 @@ class _Stager(_DirectiveRewriter):
             return None
         return "$PDK_ROOT/" + rel.replace(os.sep, "/")
 
-    def _resolve(self, target: str, *, origin: str) -> str | None:
+    def _resolve(
+        self, target: str, *, origin: str, library: bool = False
+    ) -> str | None:
         """Absolute local path ``target`` names, or ``None`` when the
         executing host owns its resolution (see this module's docstring)."""
         if not target or "$" in target:
             return None
-        resolved = self.search.resolve(target, origin)
+        resolved = self.search.resolve(target, origin, library=library)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
         return resolved

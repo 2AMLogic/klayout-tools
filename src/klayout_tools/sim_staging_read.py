@@ -148,6 +148,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child, scope
+            stager.search.finished_include(child.local_path)
 
 
 def _scan_tree(

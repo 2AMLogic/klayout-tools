@@ -22,6 +22,7 @@ from .sim_include_env import (
     expand_leading_variable,
     unset_include_diagnostic,
 )
+from .sim_include_search import IncludeSearchPath as IncludeSearchPath
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -39,53 +40,6 @@ def _split_include_target(match: re.Match[str]) -> tuple[str, str]:
     raw = match.group("target")
     quote = raw[0] if raw[0] in "\"'" else ""
     return quote, (raw[1:-1] if quote else raw)
-
-
-class IncludeSearchPath:
-    """ngspice's include search, as klt reproduces it (issue #10229).
-
-    Measured on ngspice-46 and ngspice-47 (``inp_read`` and
-    ``inp_pathresolve_at``): the engine keeps a ``sourcepath`` list -- the
-    directory of every file it has read so far, in first-appearance order,
-    the top-level deck's first -- and resolves a relative ``.include``/
-    ``.inc``/``.lib`` target by trying the working directory, then each
-    list entry in order, loading the first file that exists. A file's
-    directory joins the list when the file is read: an included file as its
-    directive is met (so the order is the deck's textual, depth-first read
-    order, and a directory met through an earlier sibling include is
-    searched too), a ``.lib`` file when its section is expanded after the
-    deck. The carrying file's own directory is one entry of that list, not
-    a priority: the directory read first wins.
-
-    ``klt sim`` starts the engine with its working directory and its
-    top-level deck (the generated ``corner.cir``) in a klt-owned directory
-    that holds no netlist file, so for a request netlist the list starts at
-    the netlist's own directory.
-    """
-
-    def __init__(self) -> None:
-        self.dirs: list[str] = []
-
-    def visit(self, path: str) -> None:
-        """The file ``path`` is being read: its directory joins the list."""
-        directory = os.path.dirname(os.path.abspath(path))
-        if directory not in self.dirs:
-            self.dirs.append(directory)
-
-    def resolve(self, target: str, origin: str) -> str:
-        """Find the first existing target, defaulting to the carrier for diagnostics."""
-        expanded = os.path.expanduser(target)
-        if os.path.isabs(expanded):
-            return os.path.abspath(expanded)
-        own = os.path.dirname(os.path.abspath(origin))
-        candidates = [
-            os.path.abspath(os.path.join(directory, expanded))
-            for directory in (*self.dirs, own)
-        ]
-        for candidate in candidates:
-            if os.path.isfile(candidate):
-                return candidate
-        return candidates[-1]
 
 
 def _expand_include_line(
@@ -127,7 +81,7 @@ class IncludeRelocationError(ValueError):
 def _quote(path: str, quote: str) -> str:
     """``path`` in ``quote``'s own quoting; an unquoted path is quoted only
     once it needs it."""
-    if not quote and any(char.isspace() for char in path):
+    if not quote and any(char.isspace() or char == ";" for char in path):
         quote = '"'
     return f"{quote}{path}{quote}"
 
@@ -252,6 +206,7 @@ class _ClosureWalk:
                 if child is not None:
                     hit, content, child_strict = child
                     yield hit, content, child_strict, section
+                    self.search.finished_include(hit)
                 elif source.refs and source.refs[-1].index == index:
                     included = os.path.realpath(source.refs[-1].hit)
                     libs.extend(
@@ -307,9 +262,8 @@ class _ClosureWalk:
                     if strict and ref.relative:
                         raise
                     continue
-                libraries[key] = self.read(
-                    ref.hit, content, strict=strict, library=True
-                )
+                # ngspice reads a library relative to its canonical filename.
+                libraries[key] = self.read(key, content, strict=strict, library=True)
             pending.extend(
                 child for child in reversed(libraries[key]) if child.section == section
             )
@@ -347,7 +301,11 @@ class _ClosureWalk:
             span,
             quote,
             target,
-            self.search.resolve(target, source.path),
+            self.search.resolve(
+                target,
+                source.path,
+                library=bool(_LIB_DIRECTIVE.match(source.lines[card_index])),
+            ),
         )
 
     def _expand_target(self, source: _Source, target: str) -> str:
@@ -375,6 +333,7 @@ class _ClosureWalk:
         if os.path.realpath(ref.hit) in self.sources:
             # ngspice reads it again, and searches the directory of this path too.
             self.search.visit(ref.hit)
+            self.search.finished_include(ref.hit)
             return None
         if self.skip and self.skip(ref.hit):
             return None

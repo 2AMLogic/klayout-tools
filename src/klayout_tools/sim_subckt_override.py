@@ -29,6 +29,7 @@ import shutil
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from typing import Any
 
 from . import sim_staging
@@ -37,7 +38,12 @@ from ._spice_text import spice_lib_tokens
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 from .sim_include_env import engine_env
-from .sim_netlist_includes import _LIB_DIRECTIVE, _NETLIST_INCLUDE_RE, _Source
+from .sim_netlist_includes import (
+    _LIB_DIRECTIVE,
+    _NETLIST_INCLUDE_RE,
+    _Reference,
+    _Source,
+)
 from .sim_netlist_includes import _read as _read_any
 from .sim_pdk_include_search import PdkClosureWalk
 
@@ -185,20 +191,20 @@ def _collect_edits(
     overrides: list[SubcktOverride],
     *,
     repo_root: str | None,
-) -> tuple[dict[str, str], list[dict[str, Any]]]:
+) -> tuple[dict[str, str], dict[str, list[tuple[int, int]]], list[dict[str, Any]]]:
     """path -> new text (each override edits the possibly already edited file),
     plus the report entries (``stripped_sha256`` filled in later)."""
     from . import env_provenance
 
     current = dict(texts)
-    edited: set[str] = set()
+    blocks: dict[str, list[tuple[int, int]]] = {}
     report: list[dict[str, Any]] = []
     for item in overrides:
         path, block = _locate(item, files, current)
         current[path] = _strip(
             current[path], block, f".include {_quote(item.replacement)}"
         )
-        edited.add(path)
+        blocks.setdefault(path, []).append(block)
         report.append(
             {
                 "name": item.name,
@@ -212,7 +218,7 @@ def _collect_edits(
                 "_path": path,
             }
         )
-    return {path: current[path] for path in edited}, report
+    return {path: current[path] for path in blocks}, blocks, report
 
 
 def _walk(path: str, pdk_root: str | None) -> PdkClosureWalk:
@@ -223,20 +229,44 @@ def _walk(path: str, pdk_root: str | None) -> PdkClosureWalk:
     return walk
 
 
-def _edited(source: _Source, text: str) -> _Source:
-    """``source`` with ``text`` for its content, each directive still naming
-    the file it names in the original.
-
-    An edit moves lines, so a directive is recognised by its target as
-    written. That has one meaning per file: the directories ngspice searches
-    are only ever appended to, and the first match wins. A directive the
-    original does not have (the replacement's own ``.include``) is left as is.
-    """
-    lines = text.split("\n")
-    known = {
-        (_LIB_DIRECTIVE.match(source.lines[ref.card_index]) is None, ref.spelling): ref
-        for ref in source.refs
+def _original_rows(
+    original: list[str], edited: list[str], blocks: Sequence[tuple[int, int]]
+) -> dict[int, int]:
+    """Edited row -> original row for directives whose spelling is ambiguous."""
+    if blocks:
+        # Replay the exact block splices. An inserted replacement has no original.
+        rows: list[int | None] = list(range(len(original)))
+        for first, last in blocks:
+            rows[first : last + 1] = [None]
+        return {new: old for new, old in enumerate(rows) if old is not None}
+    # Sensitivity edits keep include cards but can shift them with generated lines.
+    return {
+        new + offset: old + offset
+        for old, new, count in SequenceMatcher(
+            None, original, edited
+        ).get_matching_blocks()
+        for offset in range(count)
     }
+
+
+def _index_refs(source: _Source) -> dict[tuple[bool, str], _Reference | None]:
+    """Each spelling's original target, or None if its meaning changed mid-read."""
+    known: dict[tuple[bool, str], _Reference | None] = {}
+    for ref in source.refs:
+        key = (_LIB_DIRECTIVE.match(source.lines[ref.card_index]) is None, ref.spelling)
+        previous = known.get(key, ref)
+        known[key] = ref if previous is not None and previous.hit == ref.hit else None
+    return known
+
+
+def _edited(source: _Source, text: str, blocks: Sequence[tuple[int, int]]) -> _Source:
+    """Keep the original target of each surviving directive after an edit."""
+    lines = text.split("\n")
+    known = _index_refs(source)
+    originals = (
+        _original_rows(source.lines, lines, blocks) if None in known.values() else {}
+    )
+    by_row = {ref.index: ref for ref in source.refs}
     refs = []
     for index, line in enumerate(lines):
         include = _NETLIST_INCLUDE_RE.match(line)
@@ -250,7 +280,14 @@ def _edited(source: _Source, text: str) -> _Source:
             row, span = tokens[0][0], tokens[0][1].span()
         else:
             continue
-        ref = known.get((include is not None, lines[row][slice(*span)]))
+        key = (include is not None, lines[row][slice(*span)])
+        ref = known.get(key)
+        if ref is None and key in known:
+            ref = by_row.get(originals.get(row, -1))
+            if ref is None:
+                raise OverrideError(
+                    f"cannot identify original directive in '{source.path}': {line}"
+                )
         if ref is not None:
             refs.append(
                 replace(
@@ -291,7 +328,7 @@ def apply_overrides(
     ambiguous name, a replacement that does not define the subcircuit, or a
     definition in a file the rewritten netlist would not read."""
     files, texts = read_closure(netlist_path, roots)
-    edits, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
+    edits, blocks, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
     copy_of = write_closure_copies(
         netlist_path,
         edits,
@@ -299,6 +336,7 @@ def apply_overrides(
         top_name="netlist.subckt-override.cir",
         pdk_root=pdk_root,
         added=[item.replacement for item in overrides],
+        replaced_blocks=blocks,
     )
     for entry in report:
         entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
@@ -332,6 +370,7 @@ def write_closure_copies(
     top_name: str,
     pdk_root: str | None = None,
     added: Sequence[str] = (),
+    replaced_blocks: dict[str, list[tuple[int, int]]] | None = None,
 ) -> dict[str, str]:
     """Write a copy of the netlist, of every file in ``edits`` (path -> new
     text) and of every other file the move would change into ``work_dir``;
@@ -353,7 +392,9 @@ def write_closure_copies(
     for path, text in edits.items():
         source = walk.sources.get(os.path.realpath(path))
         if source is not None:
-            walk.sources[os.path.realpath(path)] = _edited(source, text)
+            walk.sources[os.path.realpath(path)] = _edited(
+                source, text, (replaced_blocks or {}).get(path, ())
+            )
     read = _read_from(walk, top)
     for path in edits:
         if os.path.realpath(path) not in read:
