@@ -1587,11 +1587,11 @@ def _deck_dry_run_report(
     staged: list[sim_staging.StagedFile] = []
     prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
-        staged, worker_request = stage_deck_job(request, request_dir=request_dir)
+        staged, _worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, *_rest = sim_decks_batch._prepare_decks_batch(
-                    request, staged, worker_request, dry_run=True
+                config, _ceiling = sim_decks_batch.assess_deck_list(
+                    request, units, check_runner=True, for_launch=False
                 )
                 prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
