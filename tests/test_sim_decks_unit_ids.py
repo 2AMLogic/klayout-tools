@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -170,9 +171,7 @@ class TestCaseVariantDeckIds:
 
 
 class TestNonAsciiDeckIds:
-    """A deck id is any single path segment, so letter case is not the only
-    difference a case-insensitive filesystem can ignore. In addition to
-    plain casefolding the planner checks for canonical caseless matches."""
+    """Unicode assignment, plain casefolding and canonical caseless matches."""
 
     def test_two_spellings_of_one_accented_letter_are_refused(self, tmp_path):
         """The precomposed and the decomposed ``é`` are one name to a
@@ -191,29 +190,38 @@ class TestNonAsciiDeckIds:
         assert not (tmp_path / "out").exists()
 
     @pytest.mark.parametrize(
-        ("first", "second", "printed"),
+        ("first", "second"),
         [
             # Case alone, beyond ASCII.
-            ("\u00c9tude", "\u00e9tude", ("'\\xe9tude'", "'\\xc9tude'")),
+            ("\u00c9tude", "\u00e9tude"),
             # A fold that changes the length: sharp s and SS.
-            ("stra\u00dfe", "STRASSE", ("'STRASSE'", "'stra\\xdfe'")),
+            ("stra\u00dfe", "STRASSE"),
             # Case and normalization at once.
-            ("\u00c9", "e\u0301", ("'e\\u0301'", "'\\xc9'")),
+            ("\u00c9", "e\u0301"),
+            # A length-changing fold and decomposition are both necessary.
+            ("\u00df\u00e9", "SSe\u0301"),
+            # Canonical ordering before the fold moves the cedilla before
+            # the combining ypogegrammeni, which folds to a spacing iota.
+            ("\u1e5e\u0345\u0327", "\u0156\u0331\u0345"),
         ],
     )
-    def test_caseless_matches_beyond_ascii_are_refused(
-        self, tmp_path, first, second, printed
-    ):
+    def test_caseless_matches_beyond_ascii_are_refused(self, tmp_path, first, second):
         message = _refusal(tmp_path, "local", first, second)
 
-        later, earlier = printed
         assert message == (
-            f"request.decks[1].id ({later}) differs only by letter case or "
-            f"Unicode normalization from request.decks[0].id ({earlier})" + _WHY
+            f"request.decks[1].id ({second!a}) differs only by letter case or "
+            f"Unicode normalization from request.decks[0].id ({first!a})" + _WHY
         )
 
+    def test_unassigned_character_inside_a_single_id(self, tmp_path):
+        message = _refusal(tmp_path, "local", "unit\ufdd0x")
+
+        assert "request.decks[0].id ('unit\\ufdd0x')" in message
+        assert "U+FDD0" in message
+        assert "unassigned" in message
+
     def test_dotless_i_stays_a_distinct_id(self, tmp_path):
-        """The comparison's one measured gap: uppercasing maps ``i`` and
+        """Uppercasing maps ``i`` and
         dotless ``ı`` to the same ``I``, a canonical caseless match does not
         join them, and the planner accepts the pair. Planned only -- on a
         filesystem that folds names through an uppercase table the two could
@@ -228,8 +236,8 @@ class TestNonAsciiDeckIds:
 
 #: Distinct names on a case-sensitive and on a case-insensitive filesystem: a
 #: shared prefix, a digit suffix, punctuation, and an accented letter beside
-#: its bare one.
-DISTINCT_IDS = ("A", "a2", "a-b", "a_b", "a.b", "\u00e9", "e")
+#: its bare one, and a fullwidth A beside ASCII A (compatibility variants).
+DISTINCT_IDS = ("A", "a2", "a-b", "a_b", "a.b", "\u00e9", "e", "\uff21")
 
 
 class TestIdsDifferingOtherwise:
@@ -269,6 +277,28 @@ def _run_cli(tmp_path: Path, backend: str, fmt: str, *ids: str) -> int:
 class TestCliCaseVariantDeckIds:
     """Exit 1, empty stdout and the ``klt sim`` diagnostic on stderr -- the
     refusal an exact duplicate id already gets."""
+
+    @pytest.mark.parametrize("backend", BACKENDS)
+    def test_rams_horn_pair_refused_before_execution(
+        self, tmp_path, capsys, transport, engine_runs, backend
+    ):
+        # The capital was introduced in Unicode 16. Older interpreters
+        # cannot identify the pair, but must still reject the request.
+        small, capital = "\u0264", "\ua7cb"
+        assert _run_cli(tmp_path, backend, "json", small, capital) == 1
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        message = json.loads(captured.err)["error"]["message"]
+        assert f"request.decks[1].id ({capital!a})" in message
+        if unicodedata.category(capital) == "Cn":
+            assert "U+A7CB" in message
+            assert "unassigned" in message
+        else:
+            assert f"request.decks[0].id ({small!a})" in message
+        assert engine_runs == []
+        assert transport == []
+        assert not (tmp_path / "out").exists()
 
     @pytest.mark.parametrize("backend", BACKENDS)
     @pytest.mark.parametrize(

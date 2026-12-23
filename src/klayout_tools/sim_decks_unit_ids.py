@@ -14,11 +14,15 @@ name one directory on APFS. Both comparisons are needed because decomposing
 before folding can reorder combining marks in Greek ids. The planner uses
 the same rules on every filesystem and backend.
 
+The filesystem may recognize a case pair newer than Python's Unicode tables.
+The planner therefore refuses even a single id containing a code point that
+the running Python classifies as unassigned (category ``Cn``).
+
 The match is wider than some filesystems' own (``straße`` and ``STRASSE``
-match), which only refuses a pair that would have been safe there. It is
-narrower in one measured case: uppercasing maps dotless ``ı`` (U+0131) and
-``i`` to the same ``I``, so a filesystem that folds names through an
-uppercase table can merge those two, and this comparison keeps them apart.
+match), which only refuses a pair that would have been safe there. Uppercasing
+maps dotless ``ı`` (U+0131) and ``i`` to the same ``I``, so a filesystem
+that folds names through an uppercase table can merge those two, and this
+comparison keeps them apart.
 
 Imports :mod:`sim_errors` at load time; :mod:`sim_decks` imports this module
 at load time.
@@ -45,6 +49,13 @@ class DeckIdClaims:
         self._by_canonical: dict[str, tuple[str, str]] = {}
 
     def claim(self, unit_id: str, where: str) -> None:
+        for char in unit_id:
+            if unicodedata.category(char) == "Cn":
+                raise SimError(
+                    f"{where}.id ({unit_id!a}) contains U+{ord(char):04X}, which "
+                    "is unassigned in this Python's Unicode "
+                    f"{unicodedata.unidata_version} tables -- use assigned characters"
+                )
         folded = unit_id.casefold()
         canonical = _caseless_key(unit_id)
         earlier = self._by_casefold.get(folded) or self._by_canonical.get(canonical)
