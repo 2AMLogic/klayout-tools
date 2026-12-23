@@ -1,16 +1,19 @@
-"""Read a staged closure in ngspice's include and library expansion order."""
+"""Read a staged netlist in ngspice's include and library expansion order.
+
+A staged model closure has its own reader, :mod:`klayout_tools.sim_staging_models`:
+the engine expands only the library sections a deck selects (issue #10324).
+"""
 
 from __future__ import annotations
 
 import re
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
-    _MODE_MODEL,
     IncludeStagingError,
     StagedFile,
     _Pending,
@@ -18,7 +21,7 @@ from .sim_staging import (
     _Stager,
     _unquote,
 )
-from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
+from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY, _ModelHit
 
 
 @dataclass
@@ -29,17 +32,23 @@ class _FileRead:
     decodable: bool
     raw_bytes: bytes
     changed: bool = False
+    #: A model file's file-bearing directive lines (issue #10324): what
+    #: each names and, once a corner has met it, what it was rewritten to.
+    cards: dict[int, _Card] = field(default_factory=dict)
+    hits: dict[int, _ModelHit] = field(default_factory=dict)
 
     def rewrite(self, stager: _Stager, index: int) -> _Pending | None:
         raw_line = self.lines[index]
         body = raw_line.rstrip("\r\n")
         ending = raw_line[len(body) :]
-        rewritten = stager._rewrite_line(
+        rewritten, hit = stager._rewrite_line(
             body, self.item, index + 1, self.decodable, lines=self.lines
         )
         if rewritten is not None:
             self.lines[index] = rewritten + ending
             self.changed = True
+        if hit is not None:
+            self.hits[index] = hit
         child = stager.inline_pending
         stager.inline_pending = None
         return child
@@ -53,6 +62,18 @@ class _FileRead:
             source_path=self.item.local_path,
             source_bytes=self.raw_bytes if capture_bytes else None,
         )
+
+
+@dataclass(frozen=True)
+class _Card:
+    """One file-bearing directive of a model file: ``"include"`` or
+    ``"lib"``, the section it sits in (``None`` outside every section), its
+    target as written and, for ``.lib <file> <section>``, that section."""
+
+    kind: str
+    scope: str | None
+    target: str
+    section: str | None = None
 
 
 @dataclass
@@ -74,12 +95,11 @@ class _Library:
         self.frame.changed = True
 
 
-_Deferred = tuple[_FileRead, int] | _Library
-
-
-def _in_scope(entries: list[_Deferred], scope: str | None) -> Iterator[_Deferred]:
+def _in_scope(entries: list[_Library], scope: str | None) -> Iterator[_Library]:
+    """A file included from inside a section carries its own top-level
+    library cards into that section."""
     for entry in entries:
-        if scope and isinstance(entry, _Library) and entry.scope is None:
+        if scope and entry.scope is None:
             yield replace(entry, scope=scope)
         else:
             yield entry
@@ -110,7 +130,7 @@ def _scan(
     item: _Pending,
     label: str,
     frames: list[_FileRead],
-    deferred: list[_Deferred],
+    deferred: list[_Library],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
     stager.search.visit(item.local_path)
@@ -119,29 +139,26 @@ def _scan(
     frames.append(frame)
     for index, line in enumerate(frame.lines):
         if _LIB_RE.match(line.rstrip("\r\n")):
-            if item.mode == _MODE_MODEL:
-                deferred.append((frame, index))
-            else:
-                tokens = _netlist_lib_tokens(stager, frame, index)
-                if len(tokens) == 1:
-                    scope = tokens[0][1].group().lower()
-                elif len(tokens) == 2:
-                    row, target = tokens[0]
-                    deferred.append(
-                        _Library(
-                            frame,
-                            index,
-                            scope,
-                            target,
-                            row,
-                            tokens[1][1].group().lower(),
-                        )
+            tokens = _netlist_lib_tokens(stager, frame, index)
+            if len(tokens) == 1:
+                scope = tokens[0][1].group().lower()
+            elif len(tokens) == 2:
+                row, target = tokens[0]
+                deferred.append(
+                    _Library(
+                        frame,
+                        index,
+                        scope,
+                        target,
+                        row,
+                        tokens[1][1].group().lower(),
                     )
-                elif tokens and stager.local_libraries:
-                    raise IncludeStagingError(
-                        f"netlist '{item.local_path}' line {index + 1}: "
-                        "unsupported .lib directive"
-                    )
+                )
+            elif tokens and stager.local_libraries:
+                raise IncludeStagingError(
+                    f"netlist '{item.local_path}' line {index + 1}: "
+                    "unsupported .lib directive"
+                )
             continue
         if line.lstrip().lower().startswith(".endl"):
             scope = None
@@ -155,12 +172,12 @@ def _scan_tree(
     item: _Pending,
     label: str,
     frames: list[_FileRead],
-    includes: dict[str, list[_Deferred]],
-) -> list[_Deferred]:
+    includes: dict[str, list[_Library]],
+) -> list[_Library]:
     """Read inline includes depth-first, inheriting the section at each call site."""
-    deferred: list[_Deferred] = []
+    deferred: list[_Library] = []
     stack: list[
-        tuple[str, Iterator[tuple[_Pending, str | None]], list[_Deferred], str | None]
+        tuple[str, Iterator[tuple[_Pending, str | None]], list[_Library], str | None]
     ] = [
         (item.staged_name, _scan(stager, item, label, frames, deferred), deferred, None)
     ]
@@ -179,9 +196,10 @@ def _scan_tree(
         if child.staged_name in includes:
             entries.extend(_in_scope(includes[child.staged_name], scope))
         elif child.staged_name not in active:
-            nested: list[_Deferred] = []
-            kind = "model" if child.mode == _MODE_MODEL else "include"
-            reader = _scan(stager, child, f"{kind} {child.staged_name}", frames, nested)
+            nested: list[_Library] = []
+            reader = _scan(
+                stager, child, f"include {child.staged_name}", frames, nested
+            )
             stack.append((child.staged_name, reader, nested, scope))
             active.add(child.staged_name)
     return deferred
@@ -190,25 +208,16 @@ def _scan_tree(
 def _expand_libraries(
     stager: _Stager,
     frames: list[_FileRead],
-    deferred: deque[_Deferred],
-    includes: dict[str, list[_Deferred]],
+    deferred: deque[_Library],
+    includes: dict[str, list[_Library]],
 ) -> None:
     # A library is read once, but different sections can request different
     # nested libraries. Inline includes were already read in textual order.
-    by_file: dict[str, list[_Deferred]] = {}
+    by_file: dict[str, list[_Library]] = {}
     expanded: set[tuple[str, str]] = set()
     rewritten: set[tuple[str, int]] = set()
     while deferred:
         entry = deferred.popleft()
-        if not isinstance(entry, _Library):
-            frame, index = entry
-            child = frame.rewrite(stager, index)
-            if child is not None:
-                nested = _scan_tree(
-                    stager, child, f"model {child.staged_name}", frames, includes
-                )
-                deferred.extendleft(reversed(nested))
-            continue
         item = entry.frame.item
         card = (item.staged_name, entry.index)
         if card in rewritten:
@@ -239,7 +248,7 @@ def _expand_libraries(
             deferred.extendleft(
                 nested
                 for nested in reversed(by_file[name])
-                if isinstance(nested, _Library) and nested.scope == entry.section
+                if nested.scope == entry.section
             )
 
 
@@ -261,8 +270,11 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
         return staged
 
     frames: list[_FileRead] = []
-    includes: dict[str, list[_Deferred]] = {}
+    includes: dict[str, list[_Library]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    # The deck is read: a corner's library cards resolve against what the
+    # deck's own reads reached, before any library is expanded (#10324).
+    stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

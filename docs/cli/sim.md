@@ -11232,6 +11232,16 @@ them with the job
   unsupported `.lib` form (no arguments, more than two, unbalanced quotes)
   is a named error. Shared dependencies are uploaded once; cycles
   (including a library that `.lib`-references itself) terminate.
+  A dependency is resolved where the engine reads it ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324)):
+  a deck's `.lib <file> <section>` card reads only that section, so a
+  relative target inside it is resolved against the directories *that
+  corner* read before it -- never against a directory an unselected section,
+  or another corner, happens to reach. Sections no corner selects still
+  ship (the closure is whole), but are read last and cannot move a selected
+  section's target. A dependency that two corners would resolve to
+  different files cannot share one staged copy, so the submit is refused by
+  name (library, section, file and line, both files) before anything is
+  uploaded.
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under
