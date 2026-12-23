@@ -181,17 +181,6 @@ def resume_due(report: dict[str, Any], used: int, limit: int) -> bool:
     )
 
 
-def passed_units(report: dict[str, Any]) -> frozenset[str]:
-    """Ids of the deck units that passed in ``report``: what the next
-    ``--retry-interrupted`` attempt may reuse as this invocation's own
-    (issue #10639)."""
-    return frozenset(
-        unit["id"]
-        for unit in report.get("units") or ()
-        if unit.get("status") == "pass" and "id" in unit
-    )
-
-
 def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     return {
         diagnostic.get(field)

@@ -55,7 +55,6 @@ from .sim_set_member import (
     cancel_stalled_job,
     collect_partial_attach,
     collected_fields,
-    passed_units,
     print_set_text,  # noqa: F401  (re-exported for the CLI)
     raised_fields,
     resume_due,
@@ -178,7 +177,6 @@ def _run_one(
     attempt = 0
     interrupted_retries = 0
     resuming = False
-    finished_units: frozenset[str] = frozenset()
     record = _record_job(manifest, index)
 
     def _on_job(job_id: str) -> None:
@@ -200,7 +198,6 @@ def _run_one(
         observer = tracker.observer(path, _on_job, capacity_retries, launch_budget_s)
         observer = replace(
             observer,
-            finished_units=finished_units,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
         )
@@ -229,7 +226,6 @@ def _run_one(
             interrupted_retries += 1
             entry["interrupted_retries"] = interrupted_retries
             resuming = True
-            finished_units = passed_units(report)
             backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
