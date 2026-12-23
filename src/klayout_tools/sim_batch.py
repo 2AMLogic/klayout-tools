@@ -2875,6 +2875,7 @@ def _run_batch(
     deadline: float | None = None,
     initial_ppid: int | None = None,
     checkpoint: _Checkpoint | None = None,
+    retry_jobs: set[str] | None = None,
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
@@ -2978,6 +2979,7 @@ def _run_batch(
                 shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
+                retry_jobs=retry_jobs,
                 batch_netlist=batch_netlist,
             )
         except BatchError as exc:
@@ -3466,6 +3468,7 @@ def _run_batch_fleet(
     shard_fingerprint: str | None = None,
     resume: bool = False,
     attach_only: bool = False,
+    retry_jobs: set[str] | None = None,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
@@ -3530,6 +3533,14 @@ def _run_batch_fleet(
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:
         staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
+        if manifest is not None and retry_jobs:
+            # Harvest identified terminal worker skips whose limits changed.
+            # Even an identical partition now needs fresh job contracts.
+            manifest.prior = {
+                index: entry
+                for index, entry in manifest.prior.items()
+                if entry["job_id"] not in retry_jobs
+            }
         _prerecord_shards(manifest, shards, retain=True)
 
     fleet = _BatchFleetRun(

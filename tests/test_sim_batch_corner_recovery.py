@@ -11,6 +11,7 @@ from helpers.subprocess_fakes import fake_completed, inputs_upload_of, job_id_of
 from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import sim
 from klayout_tools import sim_batch_corner_recovery as recovery
+from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -38,6 +39,7 @@ class WorkerFleet(_FakeRunner):
         self.grades = {}
         self.interrupt_at = None
         self.real_engine = False
+        self.keep_report = False
         self.default = fake_completed(
             _status("timeout", exit_code="124", concurrency="1")
         )
@@ -49,6 +51,10 @@ class WorkerFleet(_FakeRunner):
             shutil.copytree(source, self.root / job_id_of(uri) / "inputs")
         if "cp" in argv:
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
+            if dest == "-" and source.endswith("/inputs/request.json"):
+                return fake_completed(
+                    (self.root / job_id_of(source) / "inputs/request.json").read_text()
+                )
             if dest.startswith("s3:") and dest.endswith("/job.json"):
                 self.run_worker(job_id_of(dest), json.loads(Path(source).read_text()))
             if source.startswith("s3:") and "/outputs/" in source:
@@ -60,6 +66,7 @@ class WorkerFleet(_FakeRunner):
     def run_worker(self, job_id, spec):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
+        report = None
         with self.monkeypatch.context() as worker:
             identity = next(
                 (
@@ -74,13 +81,15 @@ class WorkerFleet(_FakeRunner):
             if not self.real_engine:
                 worker.setattr(sim, "_run_corner_with_retry", self.grade)
             with contextlib.suppress(WorkerKilled):
-                sim.run_sim(
+                report = sim.run_sim(
                     str(inputs / "request.json"),
                     backend=self.backend,
                     artifacts_dir=str(outputs / "artifacts"),
                 )
         outputs.mkdir(exist_ok=True, parents=True)
-        (outputs / "report.json").write_text("")
+        (outputs / "report.json").write_text(
+            json.dumps(report) if self.keep_report else ""
+        )
 
     def grade(self, *, point, artifacts_dir, keep_artifacts, netlist_path, **kwargs):
         temp = point.temperature_c
@@ -325,3 +334,126 @@ def test_aggregate_reports_observed_width(tmp_path, monkeypatch, width):
     assert remote["requested_max_workers"] == 4
     assert remote["concurrency"] == "1"
     assert report["corners"][0]["status"] == "pass"
+
+
+@pytest.mark.parametrize("raised", [False, True], ids=["unchanged", "raised"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+@pytest.mark.parametrize(
+    "code,first_skipped,option",
+    [
+        ("timeout_budget_unreachable", 26, "timeout_s"),
+        ("timeout_budget_unreachable", 24, "timeout_s"),
+        ("budget_exceeded", 24, "wall_clock_budget_s"),
+    ],
+)
+def test_resume_wholly_skipped_shards(
+    tmp_path, monkeypatch, code, first_skipped, option, raised, legacy
+):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    fleet.keep_report = True
+    spec = json.loads(request.read_bytes())
+    spec["batch"]["max_concurrent_jobs"] = 1  # workers patch the same process
+    spec["options"][option] = 60
+    request.write_text(json.dumps(spec))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "--hosts", "2", "-o", str(local), "--resume"]
+    grade = fleet.grade
+    attempted = []
+
+    def grade_with_limit(*, point, measurements_spec, netlist_path, **kwargs):
+        attempted.append(point.corner_id)
+        submitted = json.loads(
+            Path(netlist_path).with_name("request.json").read_bytes()
+        )
+        if submitted["options"][option] == 60 and point.temperature_c >= first_skipped:
+            return sim._unrun_corner_report(point, measurements_spec, code), None
+        return grade(
+            point=point,
+            measurements_spec=measurements_spec,
+            netlist_path=netlist_path,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(fleet, "grade", grade_with_limit)
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+    with monkeypatch.context() as first_run:
+        if legacy and code == "timeout_budget_unreachable":
+            # The old client counted a probe skip as a completed corner and
+            # replaced the shard map with a completion record.
+            finish = sim.sim_batch_complete.finish
+
+            def complete_despite_skips(*args, **kwargs):
+                kwargs["outstanding"] = 0
+                return finish(*args, **kwargs)
+
+            first_run.setattr(sim.sim_batch_complete, "finish", complete_despite_skips)
+        assert main(argv) == 4
+    first = json.loads((local / "report.json").read_bytes())["corners"]
+    if legacy and code == "timeout_budget_unreachable":
+        (local / "checkpoint.json").unlink(missing_ok=True)
+    skipped = [c["corner_id"] for c in first if c["diagnostics"][0]["code"] == code]
+    assert skipped == [
+        c["corner_id"] for c in first if c["temperature_c"] >= first_skipped
+    ]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+    if legacy and code == "budget_exceeded":
+        # Earlier clients included budget skips in the checkpoint.
+        shard_map = json.loads((local / "batch-shards.json").read_bytes())
+        (local / "checkpoint.json").write_text(
+            json.dumps(
+                {
+                    "fingerprint": shard_map["fingerprint"],
+                    "completed": {c["corner_id"]: c for c in first},
+                }
+            )
+        )
+
+    attempted.clear()
+    if raised:
+        spec["options"][option] = 999 if option == "timeout_s" else 6000
+        request.write_text(json.dumps(spec))
+        fleet.default = fake_completed(_status("done"))
+    assert main(argv) == (0 if raised else 4)
+    resumed = json.loads((local / "report.json").read_bytes())
+    assert sorted(attempted) == (sorted(skipped) if raised else [])
+    assert len(fleet.argvs_matching("launch", "--apply")) == (4 if raised else 2)
+    assert resumed["passed"] == (4 if raised else 4 - len(skipped))
+    assert [c["corner_id"] for c in resumed["corners"]] == [
+        c["corner_id"] for c in first
+    ]
+    for old, new in zip(first, resumed["corners"], strict=True):
+        if not raised or old["corner_id"] not in skipped:
+            assert old == new
+
+
+def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    fleet.keep_report = True
+    spec = json.loads(request.read_bytes())
+    spec["batch"]["max_concurrent_jobs"] = 1
+    request.write_text(json.dumps(spec))
+    argv = [
+        "sim",
+        str(request),
+        "--resume",
+        "--hosts",
+        "2",
+        "-o",
+        str(tmp_path / "client"),
+    ]
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+    with monkeypatch.context() as first:
+
+        def orphan(*, point, measurements_spec, **kwargs):
+            return sim._unrun_corner_report(point, measurements_spec, "orphaned"), None
+
+        first.setattr(fleet, "grade", orphan)
+        assert main(argv) == 4
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert len(fleet.grades) == 4
+    assert len(fleet.argvs_matching("launch", "--apply")) == 4
