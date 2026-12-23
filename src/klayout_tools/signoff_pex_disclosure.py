@@ -8,6 +8,9 @@ Item 7 checks whether a passing runset leg carried parasitics. Its body-bias
 and substrate-return disclosures travel with the citation, and -- since
 issue #10244 -- so does the run's own ``digital_in_place`` statement, which
 the entry-level ``require_digital_in_place`` opt-in can make load-bearing.
+Since issue #10301 the opt-in may name the digital cell it expects and
+refuses a quoted switching card that provably never switches; the entry's
+own keys are read in :mod:`.signoff_digital_in_place`.
 ``_pex_schematic_inputs`` is the one reader of a ``pex`` envelope's
 schematic-side content identities, moved here verbatim from ``signoff.py``
 for its file-size ratchet in the same change and re-imported there by name.
@@ -15,10 +18,15 @@ for its file-size ratchet in the same change and re-imported there by name.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
-from ._spice_voltage_source import is_switching_source_card, voltage_source_name
+from ._spice_voltage_source import (
+    is_switching_source_card,
+    static_waveform_reason,
+    voltage_source_name,
+)
 from .pex_boundary_paths import boundary_paths, critical_net_reach
 
 
@@ -185,9 +193,15 @@ def _pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, A
 #: an opt-in requirement must never fail open.
 DIGITAL_IN_PLACE_OPTION = "require_digital_in_place"
 
+#: The evidence-entry key naming the digital cell the opt-in expects (issue
+#: #10301): optional, a non-blank string beside the opt-in when present
+#: (:func:`.signoff_digital_in_place.digital_in_place_options`).
+DIGITAL_IN_PLACE_CELL_OPTION = "digital_in_place_cell"
+
 #: The item-7 refusal of that opt-in: a cited ``klt pex`` report that makes
-#: no digital-in-place statement, or one too malformed to stand as the
-#: claim. Distinct from ``no_parasitics`` and ``not_post_layout`` per issue
+#: no digital-in-place statement, one too malformed to stand as the claim,
+#: or one declaring another cell than the entry names (issue #10301).
+#: Distinct from ``no_parasitics`` and ``not_post_layout`` per issue
 #: #826's rule that the report name exactly what is missing: the remedy is
 #: "re-run ``klt pex --digital-in-place`` on the enclosing top".
 REASON_DIGITAL_NOT_IN_PLACE = "digital_not_in_place"
@@ -236,10 +250,31 @@ def _cards_ok(cards: object, names: set[str], benches: list) -> bool:
             return False
         if not isinstance(name, str) or name not in names:
             return False
-        if not isinstance(card, str) or not is_switching_source_card(card, name):
+        if not isinstance(card, str) or not _card_switches(entry, card, name):
             return False
         seen.add((index, name))
     return len(seen) == len(cards)
+
+
+def _card_switches(entry: Mapping[str, Any], card: str, name: str) -> bool:
+    """A ``PULSE``/``PWL`` card that is not provably static (issue #10301).
+
+    The level checks need nothing but the card, so they reach every report,
+    whenever it was written. The first-edge check needs the transient stop
+    time the run compared it with, which ``klt pex`` writes beside the card
+    as ``tran_stop_s`` since #10301: ``null`` when the request stated none,
+    and absent from a report written before then, whose delay therefore
+    cannot be re-checked here and grades as it did. A present value that is
+    not a positive finite number is one ``klt pex`` could not have written.
+    """
+    stop = entry.get("tran_stop_s")
+    if stop is not None and not (
+        type(stop) in (int, float) and math.isfinite(stop) and stop > 0
+    ):
+        return False
+    return is_switching_source_card(card, name) and (
+        static_waveform_reason(card, name, stop) is None
+    )
 
 
 def _stimulus_ok(stimulus: object, envelope: Mapping[str, Any]) -> bool:
@@ -382,7 +417,10 @@ def digital_in_place_refusal(
     ``None`` when the entry did not opt in (every manifest that predates the
     option, which therefore grades exactly as before) and when the envelope
     carries a well-formed ``digital_in_place`` block
-    (:func:`digital_in_place_block`). Otherwise
+    (:func:`digital_in_place_block`) declaring the cell the entry names, if
+    it names one (issue #10301: ``klt pex`` accepts any cell placed under
+    the top, the analog one included, so only the manifest can say which
+    cell is the digital block). Otherwise
     :data:`REASON_DIGITAL_NOT_IN_PLACE`: a ``klt pex`` of the analog cell
     alone is a complete, honest result for the block *without its
     neighbour*, and the opt-in is how a manifest says that is not the claim
@@ -391,4 +429,8 @@ def digital_in_place_refusal(
     """
     if spec.get(DIGITAL_IN_PLACE_OPTION) is not True:
         return None
-    return None if digital_in_place_block(envelope) else REASON_DIGITAL_NOT_IN_PLACE
+    block = digital_in_place_block(envelope)
+    expected = spec.get(DIGITAL_IN_PLACE_CELL_OPTION)
+    if block is None or (expected is not None and block["cell"] != expected):
+        return REASON_DIGITAL_NOT_IN_PLACE
+    return None

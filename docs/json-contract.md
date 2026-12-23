@@ -4165,6 +4165,17 @@ requested legs, including any skipped in preflight. `klt signoff` quotes the blo
 `citation.digital_in_place` on a `pex` citation. All are additive, so **no
 `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
 
+Issue #10301 adds `tran_stop_s` (number or `null`) to each
+`stimulus.cards[]` entry: the transient stop time the card's first edge was
+checked against. On the `klt signoff` side it adds the optional
+evidence-entry key `digital_in_place_cell` (string) and, beside a
+`digital_not_in_place` refusal for a cell mismatch, `detail.expected_cell`
+and `detail.reported_cell`. All additive, **no `schema_version` bump**. Two
+verdicts tighten: `require_digital_in_place: true` on item 7 of a block that
+is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
+quoted switching card is provably static is now `digital_not_in_place`. See
+[`cli/signoff.md`](cli/signoff.md).
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,
