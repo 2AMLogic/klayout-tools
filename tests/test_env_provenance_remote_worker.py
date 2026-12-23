@@ -75,6 +75,29 @@ def test_lint_exempts_split_deck_shard_worker_pdk():
     assert ep.find_absolute_path_fields(payload) == []
 
 
+def test_lint_exempts_each_split_deck_shards_own_worker_environment():
+    """#10200: a shard's own ``remote`` block is the unsplit
+    ``environment.remote`` one level down, so the worker capture under it is
+    skipped like the unsplit one -- and only there: the rest of that block
+    is still linted."""
+    shards = [
+        {"index": 0, "remote": {"worker_environment": _worker_env_block()}},
+        {"index": 1, "remote": {"worker_environment": None}},
+    ]
+    assert (
+        ep.find_absolute_path_fields({"environment": {"remote": {"shards": shards}}})
+        == []
+    )
+    unscoped = {
+        "environment": {"remote": {"shards": [{"remote": _worker_env_block()}]}}
+    }
+    assert [f["field"] for f in ep.find_absolute_path_fields(unscoped)] == [
+        "environment.remote.shards.0.remote.pdk.root",
+        "environment.remote.shards.0.remote.simulator.selected_path",
+        "environment.remote.shards.0.remote.diagnostics.0",
+    ]
+
+
 def test_lint_split_deck_shard_exemption_is_limited_to_worker_pdk():
     """Only the worker's PDK block is skipped: any other path a shard summary
     carries, and a ``worker_pdk`` anywhere but ``remote.shards[<i>]``, is

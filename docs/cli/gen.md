@@ -183,7 +183,10 @@ availability on your install and `--list-pdk-pcells` to list the cells.
   `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
   the vendor seal ring generated and read back. The volare `gf180mcuD` build
   ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
-  `0`).
+  `0`). `klayout_api_cells` reads the `USER` environment variable when it is
+  imported; a service or CI environment that sets none still loads it,
+  because klt supplies the account name for the load (issue #10500, see
+  [`unavailable[].reason`](#--list-pdk-pcells-json)).
 - **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
   The PDK's own `pycell4klayout-api` submodule must be populated; on a release
   tarball or an uninitialized submodule the packages that need that shim are
@@ -1330,6 +1333,12 @@ reporting it as a spurious unmatched device under `klt lvs`.
 `flavor` selects which recognised poly-resistor *device class* the array
 draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
+In a straight array, masks that enclose the whole unit or its contacted heads
+extend at least halfway across the column gap. The generator rounds their
+outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+`0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
+and overlap by `0.005` µm. The poly bars keep the requested spacing.
+
 `"generic"` (the default) is each family's base, lowest-sheet-rho flavour —
 sky130's `res_generic_po` (~48 Ω/□, marker only) and gf180mcu's `ppolyf_u`
 (marker + `Pplus` + `SAB`). On sky130, `"high"` (`res_high_po`, ~320 Ω/□)
@@ -1485,8 +1494,9 @@ generator's end-contacted unit:
 unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
 unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
 the larger of the table value and half the gap, including at the array
-boundary and on a single unit. This lets neighbouring masks merge and clears
-the `0.4` µm spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+boundary and on a single unit, with the outer edges rounded outward to the
+mask grid. This lets neighbouring masks merge and clears the `0.4` µm
+spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
 Against the PDK's own deck (`klt drc
 --engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
 run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
@@ -1496,7 +1506,14 @@ die-level density rules; all 16 bodies enter the selector (a copy with each
 `HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
 reports every unit, `width_um` is never widened, and the request carries a
 `warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
-space between neighbouring high-sheet poly bars. `HRES.12b`'s `20` µm spacing between
+space between neighbouring high-sheet Poly2 bars, including dummies. If a
+drawn gap falls below the limit, `warnings[]` reports the smallest gap and
+the number of HRES.3 markers (issue #10273). The check also measures across
+folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
+clearance into `0.399` µm. Bars that abut form a single polygon for this check.
+The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
+at `0.4`. The warning leaves the drawn geometry unchanged.
+`HRES.12b`'s `20` µm spacing between
 `RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
@@ -3823,6 +3840,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
@@ -3927,7 +3966,7 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
   the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
   for it — see [Choice parameters](#choice-parameters). For every other type
   `choices` is reported for information only; the type check is unchanged.
-- `unavailable[].reason` — distinguishes three causes, never the same generic
+- `unavailable[].reason` — distinguishes four causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
     `missing_dependency` non-`null`): `"requires Python module '<name>', which
@@ -3950,6 +3989,19 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
     third-party PyPI dependency klt would need to add."` — the fix here is
     the same re-fetch-with-submodules fix as the previous case, never a
     third-party `pip install`.
+  - a **package that reads `USER` when it is imported, with no `USER` set
+    and no account entry for the process's uid** (issue #10500 — open_pdks
+    gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+    `os.environ["USER"]` at module scope): `"KeyError: 'USER' -- the package
+    reads the USER environment variable when it is imported, USER is unset,
+    and no account name could be looked up for this process to supply one;
+    set USER to the local service account name and retry"`. This is the
+    fallback. When `USER` is unset, klt supplies the process's account name
+    (Python's `getpass.getuser()`) while each vendor package loads and
+    removes it again afterwards, so the library loads as it does in a login
+    shell; the reason appears only where that lookup fails, such as a
+    container running under a uid with no passwd entry. A `USER` the caller
+    sets is passed through unchanged.
 
   See
   [`klt pdk pcell-check`'s "The `reason` string" section](pdk.md#the-reason-string-missing-dependency-vs-empty-vendored-directory)
