@@ -236,6 +236,68 @@ ERC output is only consulted with `--erc` (below). xschem's stock
 `devices/` symbols need no rc file to resolve — see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
+## A record without `{...}` is a failure, not a netlist
+
+Most records in an xschem schematic end in a `{...}` property string, which
+may be empty: a wire is `N x1 y1 x2 y2 {}`. xschem looks for that string by
+skipping to the next `{`, line breaks included. In
+
+```
+N 0 30 100 30
+C {devices/res.sym} 0 0 0 0 {name=R1 value=1k m=1}
+C {devices/res.sym} 100 0 0 0 {name=R2 value=2k m=1}
+```
+
+the wire takes `{devices/res.sym}` from the next line, xschem discards the
+rest of that line, and `R1` is absent from the netlist. The only trace is a
+`SKIPPING |...|` line on stderr with the discarded text, which xschem also
+prints for spaces after a complete record. xschem itself writes the braces, so
+this affects hand-written and generated schematics.
+
+`klt netlist` reads the schematic records itself. A record whose string lies
+past text on a later line is an error (exit `1`) with
+`error.code: "record_without_braces"`, and nothing is written. It applies to
+`--check` too, which fails with this cause and leaves the committed netlist as
+it was, and to `--output-dir`, which publishes no file. It is on by default;
+there is no flag. To fix it, give the record its own `{...}`, or remove it.
+
+`error.records_without_braces` lists the first 20 records, and
+`error.record_without_braces_count` is how many were found:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `line` | integer | The line the record starts on. |
+| `record` | string | The record, with each run of white space as one space, cut to 200 characters. |
+| `consumed_line` | integer | The line on which the text it consumed starts. |
+| `consumed` | string | That text, in the same form. |
+
+The top schematic is read, and so is each subcircuit schematic the export
+names in a `** sch_path:` comment. These are not read:
+
+- A file that cannot be read on this host.
+- A generator program, which is what that comment names for a generated
+  subcircuit. klt skips a file that starts with `#!`, and an executable file
+  that does not start with a `v {...}` record. A record without braces in a
+  generator's output is therefore not detected.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- A wire, line, box, arc, polygon, text or `G` record without its string loses
+  the instance on the next line, in the top sheet. The wire was also measured
+  in a subcircuit's schematic.
+- The run fails whether or not the consumed record would have reached the
+  netlist.
+- These still generate: `{}` on a line of its own after the record, comment
+  lines between the two, coordinates split over two lines, and spaces after a
+  complete record. So does a schematic whose last record has no string,
+  because xschem keeps that record.
+- A string that is opened and never closed is not detected. Its text can span
+  lines, so it reads as one long property string.
+
+`--backend batch` runs `klt netlist` on the runner, so it returns this code
+when the runner's `klt` has this check. That was not measured.
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
