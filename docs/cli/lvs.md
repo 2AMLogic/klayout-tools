@@ -789,6 +789,16 @@ categories including `device.unmatched`, `device.property`, `device.connectivity
 `net.unmatched`, `pin.unmatched` and `topology`. When a paired device mismatch
 has identical primary parameter values on both sides, `device.connectivity`
 reports the terminal mismatch. Both parameter dictionaries appear in `details`.
+A device pair the compare grades `MatchWithWarning` is one that connectivity
+pairs, but whose parameters or device classes do not compare equal (issue
+#10564). It is a `device.property` error that names both devices, with the
+same two dictionaries in `details`, and it is not counted in
+`counts.devices.matched`. `details.layout_class` and `details.reference_class`
+are added when the two class names differ. The grade is the runset's own, so
+a value inside the tolerance the runset declares for the class stays a match
+and produces no finding. The database does not record which parameter the
+compare rejected: the description lists the primary parameters whose stored
+values differ.
 With `deck_vars.top_lvl_pins` set to `true` or `"true"`, every pin declared
 by the compared reference top needs a successful layout pin pair. Each
 missing pin produces a `pin.unmatched` error naming the reference pin and
