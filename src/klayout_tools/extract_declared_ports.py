@@ -4,7 +4,8 @@
 and box, or by cell edge. On a net with declared ports those ports are the
 graph's only terminals: the contacts, device faces and promoted pins the graph
 otherwise finds by itself carry no current in a port-to-port measurement, so
-they are left out. Every other net keeps its geometry-derived terminals.
+they are left out, and so is the idealized diffusion under a MOS source or
+drain contact. Every other net keeps its geometry-derived terminals.
 
 A box port holds all of the net's metal on its layer inside the box at one
 potential. An edge port attaches along the metal that ends on the cell edge.
@@ -21,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 from ._jsonnum import is_finite_number
 from .extract_base import ExtractError, spice_safe_net_name
 from .extract_cut_resistance import cut_resistance_resolver
-from .extract_graph_mos import mos_graph_inputs
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
 from .extract_resistance_graph import (
     GraphDiagnostic,
@@ -393,10 +393,10 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             super().attach(entry, net, dbu)
             return
         contacts, vias = self._landings[net]
-        mos_roles, _faces = mos_graph_inputs(
-            self._l2n, net, self._sd_layers, contacts, dbu
-        )
-        roles = mos_roles + self._roles[net]
+        # No MOS source/drain roles here: their zero sheet resistance stands
+        # for the way to a device face, and would short the rail between its
+        # own diffusion contacts.
+        roles = self._roles[net]
         resolver = cut_resistance_resolver(self._r_cut_ohm, self._deck)
         landings, _ports, _cuts = _graph_landings_and_ports(
             roles, contacts, vias, dbu, resolver, {}

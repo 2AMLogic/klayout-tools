@@ -9941,6 +9941,10 @@ resistance, so `selected_resistance_ohm` keeps the legacy scalar with the
 reason `declared_ports`. The written SPICE and every other net are unchanged.
 `klt pex` does not take this flag.
 
+**MOS diffusion.** Source and drain diffusion is not a path between ports. The
+graph models it without sheet resistance, so it would short the rail above it.
+Metal joined only through such diffusion reports `null`.
+
 **Ports that miss.** A port that reaches none of the net's metal is an
 `unattached_port` diagnostic naming the port, net, layer and selector. It keeps
 its place in `terminals` with `null` pairs. If fewer than two ports reach

@@ -279,6 +279,34 @@ def test_declared_ports_replace_the_contacts_under_the_terminal_cap(tmp_path):
     assert [d["code"] for d in refused["S"]["diagnostics"]] == ["graph_too_large"]
 
 
+def test_mos_diffusion_is_not_a_strap_beside_the_rail(tmp_path):
+    """A 12 µm wide GF180 NMOS with ten contacts under its source rail. The
+    graph models contacted diffusion as an ideal conductor up to the device
+    face. As a path between two places on the rail it would short the metal."""
+    comp, nplus, poly, contact = (22, 0), (32, 0), (30, 0), (33, 0)
+    shapes = [
+        (comp, (0, 0, 12, 1.6)),
+        (nplus, (-0.3, -0.3, 12.3, 1.9)),
+        (poly, (-0.4, 0.66, 12.4, 0.94)),
+        (M1, (0, 0.1, 12, 0.5)),
+        (M1, (0, 1.1, 12, 1.5)),
+    ]
+    shapes += [
+        (contact, (x, y, x + 0.22, y + 0.22))
+        for x in (0.4 + 1.2 * i for i in range(10))
+        for y in (0.19, 1.19)
+    ]
+    path = _write(
+        tmp_path / "mos.gds",
+        shapes,
+        [(M1_LABEL, "S", 6, 0.3), (M1_LABEL, "D", 6, 1.3)],
+    )
+    ports = [WEST.replace("VDD", "S"), EAST.replace("VDD", "S")]
+    graphs = _graphs(path, ports)
+    assert _pairs(graphs["S"]) == {("west", "east"): pytest.approx(30 * 0.09)}
+    assert graphs["D"] == _graphs(path, None)["D"]
+
+
 def test_ports_change_only_the_measured_nets_graph(tmp_path):
     """The scalar, the written netlist and undeclared runs are untouched."""
     path = _write(
