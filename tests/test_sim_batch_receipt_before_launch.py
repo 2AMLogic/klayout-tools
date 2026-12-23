@@ -3,8 +3,7 @@
 ``klt sim --backend batch`` used to write ``batch-receipt.json`` after the
 launch, so a write that failed left a paid job nothing on disk named, and
 ``--resume`` launched a second one. These tests drive ``run_sim`` end to end
-against a fake fleet whose jobs publish ``status.json`` only once launched, so
-a launch that never happened reads as one. No cloud call is made.
+against a fake fleet that counts paid launches. No cloud call is made.
 """
 
 from __future__ import annotations
@@ -20,19 +19,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from helpers.batch_launch_fakes import PaidFleet
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_shard_map
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
-    _FakeRunner,
     _install_fake_batch_transport,
-    _sim_report,
     _status,
     _write_body,
     _write_request,
 )
-from test_sim_batch_fleet_status import EARLY, instance, inventory
 
 #: The one unit `_batch_request` expands to; a resumed run reassembles the
 #: collected report by this id.
@@ -42,72 +39,6 @@ UNWRITABLE = "batch_receipt_unwritable"
 LISTING_LAG_S = 30.0
 NO_CAPACITY = fake_completed("", returncode=75, stderr="error: fleet is full")
 UNKNOWN_FAILURE = fake_completed("", returncode=1, stderr="error: create-fleet failed")
-
-
-class _Fleet(_FakeRunner):
-    """A fleet that remembers which jobs an instance was paid for."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.default = fake_completed(_status("done"))
-        self.outputs = {"report.json": _sim_report(corner_ids=(CORNER_ID,))}
-        #: Job ids in launch order: one entry per paid launch.
-        self.paid: list[str] = []
-        #: What the next launches do instead: a completed process, an
-        #: exception, or ``("paid", exception)`` once the fleet took it.
-        self.launch_outcomes: list[object] = []
-        #: Paid jobs whose instance is still booting: listed, no status yet.
-        self.booting: set[str] = set()
-        self.inventory_readable = True
-        #: Called with the job id as each launch command arrives.
-        self.on_launch = lambda job_id: None
-
-    def __call__(self, argv, timeout_s):
-        if argv[1:2] == ["launch"] and "--apply" in argv:
-            self.calls.append(list(argv))
-            return self._launch(argv[argv.index("--job") + 1])
-        if argv[1:3] == ["status", "--json"]:
-            self.calls.append(list(argv))
-            return self._inventory()
-        if argv[-1] == "-" and argv[-2].endswith("/status.json"):
-            job_id = argv[-2].split("/")[-2]
-            if job_id not in self.paid or job_id in self.booting:
-                self.calls.append(list(argv))
-                return fake_completed("", returncode=1, stderr="404 Not Found")
-        return super().__call__(argv, timeout_s)
-
-    def _launch(self, job_id):
-        self.on_launch(job_id)
-        outcome = self.launch_outcomes.pop(0) if self.launch_outcomes else None
-        paid = outcome is None
-        if isinstance(outcome, tuple):
-            paid, outcome = True, outcome[1]
-        if paid:
-            self.paid.append(job_id)
-        if isinstance(outcome, BaseException):
-            raise outcome
-        return outcome or fake_completed(f"launched 1 instance(s) for job {job_id}\n")
-
-    def _inventory(self):
-        if not self.inventory_readable:
-            return fake_completed("", returncode=1, stderr="error: throttled")
-        rows = [instance("i-new", job_id, EARLY) for job_id in self.booting]
-        self.booting.clear()  # up by the time its status is read next
-        return fake_completed(json.dumps(inventory(*rows)))
-
-    @property
-    def waited_s(self) -> float:
-        """Time slept, less the milliseconds ``subprocess`` itself spins for."""
-        return sum(seconds for seconds in self.sleeps if seconds >= 1.0)
-
-    @property
-    def submitted(self) -> set[str]:
-        """Every job id whose ``job.json`` was uploaded."""
-        return {
-            argv[-2].split("/")[-2]
-            for argv in self.calls
-            if argv[-1] == "--only-show-errors" and argv[-2].endswith("/job.json")
-        }
 
 
 class _FullDiskStderr(io.StringIO):
@@ -124,7 +55,7 @@ class _FullDiskStderr(io.StringIO):
 
 @pytest.fixture
 def fleet(monkeypatch):
-    return _install_fake_batch_transport(monkeypatch, runner=_Fleet())
+    return _install_fake_batch_transport(monkeypatch, runner=PaidFleet(CORNER_ID))
 
 
 @pytest.fixture
@@ -497,3 +428,31 @@ def test_a_relaunch_that_cannot_be_recorded_is_refused(
     assert refused.value.code == UNWRITABLE
     assert fleet.paid == []
     assert fleet.submitted == {job_id}
+
+
+def test_a_relaunched_job_that_fails_is_reported_like_a_fresh_one(
+    run, fleet, killed_during_launch
+):
+    """Not replaced, as a job that had already failed before --resume is."""
+    job_id = killed_during_launch(age_s=9000.0)
+    fleet.default = fake_completed(_status("failed", exit_code="1"))
+
+    report = run(resume=True)
+
+    assert report["environment"]["remote"]["job_id"] == job_id
+    assert report["corners"][0]["status"] == "error"
+    assert fleet.paid == [job_id]
+    assert fleet.submitted == {job_id}
+
+
+def test_a_recorded_job_that_expired_unlaunched_is_submitted_afresh(
+    run, fleet, killed_during_launch, capsys
+):
+    gone = killed_during_launch(age_s=9000.0)
+    fleet.expired.add(gone)
+
+    report = run(resume=True)
+
+    assert f"batch job {gone} is gone" in capsys.readouterr().err
+    assert len(fleet.paid) == 1 and gone not in fleet.paid
+    _assert_collected(report, fleet.paid[0])

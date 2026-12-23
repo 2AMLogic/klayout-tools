@@ -2638,8 +2638,9 @@ once its first launch can no longer produce an instance:
 
 A resume that comes later than that does not wait at all. One that comes sooner
 says so on stderr and checks again every 30 s; this wait is not charged to
-`batch.poll_timeout_s`. If the launch fails again, the run ends with that error
-and the recorded job is kept, rather than replaced by a second one.
+`batch.poll_timeout_s`. Once launched, the job is treated like a fresh one: if
+the launch or the job itself fails, the run reports that instead of submitting a
+second job.
 `--attach <job_id>` never launches the job, whatever its receipt says.
 
 **Terminating the client does not cancel the job.** The fleet has no cancel

@@ -300,35 +300,32 @@ def _resume_or_submit_one_job(
 
     A receipt still in ``launching`` (issue #10567) does not say whether its
     job was launched. One that never got an instance is launched here under
-    its own id, with the full grace of a fresh job.
+    its own id and is a fresh job from then on.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None:
-        job_id, _, receipt = resume_job
 
         def attach(job_config: BatchConfig, **launch: Any) -> Any:
             return _run_batch_job(
-                config=job_config, job_id=job_id, attach=True, **launch, **job_kwargs
+                config=job_config,
+                job_id=resume_job.job_id,
+                attach=True,
+                **launch,
+                **job_kwargs,
             )
 
-        def reattach() -> Any:
-            return attach(_resume_attach_config(config, resume_grace_s))
-
-        def relaunch() -> Any:
-            return sim_batch_launch_record.relaunch(
+        if sim_batch_launch_record.never_launched(config, resume_job):
+            result = sim_batch_launch_record.relaunch(
                 os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
-                receipt,
+                resume_job,
                 partial(attach, config, launch_if_unlaunched=True),
             )
-
-        launching = receipt.get("state") == sim_batch_launch_record.LAUNCHING_STATE
-        never_launched = launching and sim_batch_launch_record.never_launched(
-            config, job_id, receipt
-        )
-        result = _try_reattach_job(
-            relaunch if never_launched else reattach, job_id=job_id
-        )
+        else:
+            result = _try_reattach_job(
+                lambda: attach(_resume_attach_config(config, resume_grace_s)),
+                job_id=resume_job.job_id,
+            )
         if result is not None:
             if resume_job.closure_verified:
                 sim_batch_receipt.note_closure_verification(result[2], "receipt")

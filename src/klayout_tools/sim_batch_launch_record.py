@@ -25,7 +25,6 @@ from .sim_batch_contract import (
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
-from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig
@@ -170,9 +169,9 @@ def _age_s(receipt: dict[str, Any], field: str) -> float:
         return 0.0
 
 
-def never_launched(config: BatchConfig, job_id: str, receipt: dict[str, Any]) -> bool:
-    """Whether the job of a ``launching`` ``receipt`` never got an instance,
-    so that launching it now pays for it once.
+def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> bool:
+    """Whether ``job`` has a receipt still in ``launching`` and never got an
+    instance, so that launching it now pays for it once.
 
     A published status or an instance in the fleet's inventory says it did.
     Neither being there says it did not, once a launch can no longer land:
@@ -190,6 +189,9 @@ def never_launched(config: BatchConfig, job_id: str, receipt: dict[str, Any]) ->
     from .sim_batch_async import PENDING_STATE
     from .sim_batch_cancel import withdrawal_state
 
+    job_id, _, receipt = job
+    if receipt.get("state") != LAUNCHING_STATE:
+        return False
     if receipt.get("allocation_confirmed") is True:
         return False
     started_s = _age_s(receipt, "launch_started_at")
@@ -222,20 +224,29 @@ def never_launched(config: BatchConfig, job_id: str, receipt: dict[str, Any]) ->
         started_s += pause_s
 
 
-def relaunch(path: str, receipt: dict[str, Any], attach: Callable[..., _T]) -> _T:
-    """Launch and collect the job of a ``launching`` ``receipt`` that never got
-    an instance. ``attach(on_phase=...)`` re-attaches to it, launching it first.
+def relaunch(
+    path: str, job: sim_batch_receipt.ResumableJob, attach: Callable[..., _T]
+) -> _T | None:
+    """Launch and collect a recorded job that never got an instance.
+    ``attach(on_phase=...)`` re-attaches to it, launching it first.
 
-    A failed launch raises :class:`SimError`, which ends the run, rather than
-    the :class:`BatchError` that makes a re-attach submit a replacement: the
-    fleet may have taken this one."""
-    kept = {k: v for k, v in receipt.items() if k != "launch_ended_at"}
+    The job is then a fresh one: whatever happens to it is reported, not
+    answered by submitting a replacement. ``None`` (submit afresh) only when
+    the bucket no longer has it, which is found out before the launch."""
+    from .sim_batch import BATCH_UNKNOWN_JOB_CODE
+
+    receipt = {k: v for k, v in job.receipt.items() if k != "launch_ended_at"}
     record = LaunchRecord(
-        path, kept, sim_batch_observer.ignore_phase, before_launch=True
+        path, receipt, sim_batch_observer.ignore_phase, before_launch=True
     )
     try:
         return record.run(attach)
     except BatchError as exc:
-        if not record.unlaunched:
+        if exc.code != BATCH_UNKNOWN_JOB_CODE:
             raise
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    print(
+        f"klt sim: notice: batch job {job.job_id} is gone and was never launched; "
+        "submitting the request again",
+        file=sys.stderr,
+    )
+    return None
