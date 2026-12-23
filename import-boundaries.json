@@ -773,6 +773,7 @@
         "klayout_tools.cli.lvs_cmd",
         "klayout_tools.lvs",
         "klayout_tools.lvs_abstract_cells",
+        "klayout_tools.lvs_anonymous_handles",
         "klayout_tools.lvs_batch",
         "klayout_tools.lvs_batch_echo",
         "klayout_tools.lvs_batch_job",
