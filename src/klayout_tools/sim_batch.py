@@ -122,7 +122,7 @@ from .remote_launcher import (
 )
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
-from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -2638,7 +2638,7 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
+    observed = launch_single_job(
         config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
     )
     timestamps["client_launched_at"] = now()

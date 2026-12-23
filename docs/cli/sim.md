@@ -2587,6 +2587,24 @@ made. Things worth knowing:
   pending`. A split `decks` request prints the heartbeat and that terminal
   line (a refused slice is still reported on its own decks, and the other
   slices' units are kept), not the launch-progress lines.
+- **A single job's wait is reported too**
+  ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
+  that runs alone -- `--submit-only` on an unsharded request, the blocking
+  one-job path, a deck list that is not split, a command list -- prints
+  `klt sim: waiting for capacity: job <job id>: launch refused [<code>] --
+  <the provisioner's reason>; attempt <n>, <left>s of <budget>s capacity wait
+  left` on stderr before each backoff it is about to sleep. The first refusal
+  prints at once, a changed reason prints at the next attempt, and an
+  unchanged one repeats no sooner than the sharded line's five minutes. The
+  reason is the refusal text the error envelope's `message` carries, so a
+  wait that cannot succeed (a shared budget already past its limit) is
+  visible from the first attempt rather than only once the budget is spent.
+  It is fitted to one line: unprintable characters become spaces, and a
+  reason longer than 2000 characters loses its middle (`... [<n> characters
+  omitted] ...`). A line that cannot be written, because whatever read stderr
+  has gone, is dropped and the wait goes on. Stdout is unchanged; a refusal
+  that ends the launch, once the budget is spent, is reported by the run's
+  own error as before.
 - **Interrupting a sharded run still reports.** SIGINT/SIGTERM while shards
   run (or wait) writes the report for the shards that finished; every other
   shard is a `lost_shard` ("interrupted by client"), `environment.remote.interrupted`

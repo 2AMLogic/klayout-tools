@@ -138,7 +138,7 @@ def _run_decks_batch(
     job_id = sim_batch.new_job_id()
     try:
         sim_batch.submit_job(config, job_id, spec)
-        observed = sim_batch.launch_job(config, job_id)
+        observed = sim_batch.launch_single_job(config, job_id)
         diagnostic = config.feature_diagnostic
         report = sim_decks_collect.collect(
             config,
