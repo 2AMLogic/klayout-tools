@@ -263,7 +263,7 @@ def _read_json_source(source: str, description: str) -> Any:
                 parse_constant=_reject_json_constant,
                 parse_float=_finite_json_float,
             )
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise SignoffError(f"stdin {description} is not valid JSON: {exc}") from exc
 
     if not os.path.exists(source):
@@ -282,7 +282,7 @@ def _read_json_source(source: str, description: str) -> Any:
         raise SignoffError(
             f"could not read {description} file '{source}': {exc}"
         ) from exc
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise SignoffError(
             f"{description} file '{source}' is not valid JSON: {exc}"
         ) from exc

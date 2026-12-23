@@ -5,7 +5,9 @@ rejection shape), the Tcl emission in ``def``/``verilog`` mode and in every
 ``pdk.corners`` session, the negative control (a strobe-clocked port is
 delayed against ``dqs`` and **not** against the primary), byte-identity of
 ``clock``-free and explicit-primary requests, and the ``sdc_check``
-comparison of the SDC ``-clock`` against the entry's clock.
+comparison of the SDC ``-clock`` against the entry's clock. Also the scalar
+default's own clock handling: it is applied to no declared clock port (issue
+#10494).
 """
 
 from __future__ import annotations
@@ -231,6 +233,138 @@ def test_entry_clock_under_per_corner_period_map(tmp_path, monkeypatch):
     assert _DQS_MIN in tt and _DQS_MIN in ss
     assert "create_clock -name dqs -period 2.0 [get_ports dqs]" in tt
     assert "create_clock -name dqs -period 2.5 [get_ports dqs]" in ss
+
+
+# -- the scalar default leaves every declared clock port (issue #10494) ----- #
+
+#: The scalar branch's filter, primary clock first, as `klt place-and-route`
+#: emits it for the same clocks.
+_SCALAR_FILTER = [
+    "set klt_clock_port [get_ports clk]",
+    "set klt_non_clock_inputs "
+    "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
+    "set klt_non_clock_inputs [lsearch -inline -all -not -exact "
+    "$klt_non_clock_inputs [get_ports dqs]]",
+    "set_input_delay 0.2 -clock clk $klt_non_clock_inputs",
+]
+#: The same filter in the per-port map branch.
+_MAP_FILTER = [
+    "set klt_clock_port [get_ports clk]",
+    "set klt_input_candidates "
+    "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
+    "set klt_input_candidates [lsearch -inline -all -not -exact "
+    "$klt_input_candidates [get_ports dqs]]",
+]
+_MAPS = [
+    pytest.param({}, _SCALAR_FILTER, id="scalar-only"),
+    pytest.param({"input_delays": {"a": {"max_ns": 0.5}}}, _MAP_FILTER, id="input-map"),
+    pytest.param(
+        {"output_delays": {"q": {"max_ns": 0.5}}}, _MAP_FILTER, id="output-map"
+    ),
+]
+
+
+def _contains_run(script: str, lines: list[str]) -> bool:
+    """Whether *lines* appear in *script* consecutively and in order."""
+    return "\n".join(lines) in script
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [_setup_success_env, _setup_verilog_success_env],
+    ids=["def", "verilog"],
+)
+@pytest.mark.parametrize(("maps", "expected"), _MAPS)
+def test_scalar_default_skips_secondary_clock_ports(
+    tmp_path, monkeypatch, setup, maps, expected
+):
+    request_path = setup(
+        tmp_path,
+        monkeypatch,
+        constraints={"clocks": _CLOCKS, "input_delay_ns": 0.2, **maps},
+    )
+    _stub_openroad_success(monkeypatch)
+    run_sta(request_path)
+    assert _contains_run(_sta_script_text(tmp_path), expected)
+
+
+@pytest.mark.parametrize(("maps", "expected"), _MAPS)
+def test_every_corner_session_skips_secondary_clock_ports(
+    tmp_path, monkeypatch, maps, expected
+):
+    request_path = _setup_multi_corner_env(
+        tmp_path,
+        monkeypatch,
+        constraints={"clocks": _CLOCKS, "input_delay_ns": 0.2, **maps},
+    )
+    _stub_openroad_multi_corner(monkeypatch)
+    run_sta(request_path)
+    for corner in ("tt_025C_1v80", "ss_100C_1v60"):
+        script = _sta_script_text(tmp_path, f"sta_top__{corner}.tcl")
+        assert _contains_run(script, expected), corner
+
+
+def test_input_delays_entry_on_a_secondary_clock_port_is_emitted(tmp_path, monkeypatch):
+    """Only the *default* skips the port: an entry naming it is the caller's
+    own constraint and is written as given."""
+    request_path = _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        constraints={
+            "clocks": _CLOCKS,
+            "input_delay_ns": 0.2,
+            "input_delays": {"dqs": {"min_ns": 0.1, "max_ns": 0.3}},
+        },
+    )
+    _stub_openroad_success(monkeypatch)
+    run_sta(request_path)
+    script = _sta_script_text(tmp_path)
+    assert _contains_run(script, _MAP_FILTER)
+    for flag, value in (("-min", 0.1), ("-max", 0.3)):
+        assert (
+            f"set_input_delay {flag} {value} -clock clk "
+            "[dict get $klt_ports_by_name dqs]"
+        ) in script
+
+
+@pytest.mark.parametrize("maps", [{}, {"input_delays": {"a": {"max_ns": 0.5}}}])
+def test_one_port_clock_generates_the_shorthand_tcl(tmp_path, monkeypatch, maps):
+    """One port clock has nothing further to exclude: a one-entry ``clocks``
+    list and the shorthand give one script, with the primary's filter only."""
+    scripts = []
+    for clock in (
+        {"clocks": _CLOCKS[:1]},
+        {"clock_port": "clk", "clock_period_ns": 2.0},
+    ):
+        request_path = _setup_success_env(
+            tmp_path,
+            monkeypatch,
+            constraints={**clock, "input_delay_ns": 0.2, **maps},
+        )
+        _stub_openroad_success(monkeypatch)
+        run_sta(request_path)
+        scripts.append(_sta_script_text(tmp_path))
+    assert scripts[0] == scripts[1]
+    assert scripts[0].count("lsearch -inline -all -not -exact") == 1
+
+
+def test_generated_and_virtual_clocks_are_not_looked_up_as_ports():
+    """Neither names an input port, so neither joins the filter."""
+    lines = post_route_sta._sta_script_lines(
+        tech_lef="/t.lef",
+        cell_lef="/c.lef",
+        def_path="/d.def",
+        liberty_path="/l.lib",
+        clock_port="clk",
+        clock_period_ns=2.0,
+        input_delay_ns=0.2,
+        clock_extras={
+            "clocks": [],
+            "groups": [],
+            "virtual_clocks": [{"name": "ext", "period_ns": 8.0}],
+        },
+    )
+    assert sum("lsearch -inline -all -not -exact" in line for line in lines) == 1
 
 
 # -- sdc_check -------------------------------------------------------------- #
