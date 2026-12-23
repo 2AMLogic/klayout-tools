@@ -48,6 +48,7 @@ class StageTimer:
         progress: bool | str = False,
         stream: TextIO | None = None,
         heartbeat_s: float = HEARTBEAT_INTERVAL_S,
+        label: str = "klt extract",
     ) -> None:
         # `True`: stage start/finish lines plus heartbeat. `"heartbeat"`: the
         # heartbeat only, so a short run (and any stderr error envelope that
@@ -56,6 +57,7 @@ class StageTimer:
         self._narrate_stages = progress is True
         self._stream = stream if stream is not None else sys.stderr
         self._heartbeat_s = heartbeat_s
+        self._label = label
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
         self._current: _Stage | None = None
@@ -75,7 +77,7 @@ class StageTimer:
         if not self._progress:
             return
         try:
-            print(f"klt extract: {message}", file=self._stream, flush=True)
+            print(f"{self._label}: {message}", file=self._stream, flush=True)
         except (OSError, ValueError):
             # A closed/broken stderr must never fail an extraction.
             pass

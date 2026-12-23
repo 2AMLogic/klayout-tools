@@ -45,6 +45,7 @@ exclusive with ``file``/``--check`` and refuses the layout-only flags.
 
 import argparse
 import json
+import sys
 
 from ..coverage_work import coverage_work_count
 from ..env_provenance import render_path_field
@@ -111,6 +112,11 @@ def run(args: argparse.Namespace) -> int:
             findings_only=args.findings_only,
             omit_antenna_tables=args.omit_antenna_tables,
             compact=args.compact,
+            progress=(
+                args.progress
+                if args.progress is not None
+                else ("heartbeat" if not sys.stderr.isatty() else False)
+            ),
         )
     except ErcError as exc:
         return emit_error("erc", str(exc), args.format)
@@ -137,6 +143,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
         "--omit-antenna-tables": args.omit_antenna_tables,
         "--compact": args.compact,
         "--rerun": args.rerun,
+        "--progress": args.progress is not None,
     }
     conflicts = [flag for flag, given in layout_only.items() if given]
     if conflicts:

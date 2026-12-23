@@ -103,6 +103,7 @@ from .erc_disclosure import (
 )
 from .erc_findings import _bbox_dict, _finding
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
+from .erc_progress import narrated, staged
 from .erc_provenance import build_erc_provenance
 from .erc_spec import (
     _SPEC_KEYS,
@@ -149,6 +150,7 @@ from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported fo
     _well_selection_coverage,
 )
 from .evidence_canonicalize import rerun_result_for
+from .extract_progress import stage, stage_count
 
 #: `1` -- unchanged since issue #859 (Phase 1a). Phase 1b (#860), Phase 1c
 #: (#861), Phase 3 (#908), issue #1968, and issue #1979 all add fields/
@@ -1342,6 +1344,7 @@ def _expected_conductor_findings(
     return findings
 
 
+@staged("net_findings")
 def _net_connectivity_findings(
     l2n: Any,
     circuit: Any,
@@ -1773,7 +1776,8 @@ def _extract_connectivity(
     _register_tie_graph(l2n, regions, tie_layers)
 
     try:
-        l2n.extract_netlist()
+        with stage("l2n_extract_netlist", note="no further output until it returns"):
+            l2n.extract_netlist()
     except Exception as exc:  # KLayout raises a bare RuntimeError on internal failure
         raise ErcError(f"connectivity extraction failed: {exc}") from exc
 
@@ -1887,6 +1891,7 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     }
 
 
+@staged("gate_loop")
 def _accumulate_gates(
     l2n: Any,
     circuit: Any,
@@ -1959,7 +1964,9 @@ def _accumulate_gates(
     # #2219). Same answer either way; see `_gate_is_floating`.
     gate_floating: list[bool] = []
     gf180_violations: list[tuple[dict[str, Any], Any]] = []
-    for net in candidates:
+    candidate_count = len(candidates)
+    for reached, net in enumerate(candidates, start=1):
+        stage_count(reached, candidate_count, unit="nets")
         gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
 
         # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
@@ -2061,22 +2068,24 @@ def _run_tie_substrate_step(
     substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
     tap_class_coverage: list[dict[str, Any]] = []
     if ties:
-        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
-            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
-        )
+        with stage("tie_extraction"):
+            tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
+                layout, top_cell, stackup, vias, ties, device_cuts, verb=None
+            )
         erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
         degenerate_ties = _degenerate_tie_reasons(tie_layers)
         tap_class_coverage = _tap_class_coverage(
             layout, top_cell, tie_l2n, tie_circuit, tie_layers, nets_decl,
             degenerate_ties, deck_obj,
         )  # fmt: skip
-        substrate_outcome = run_substrate_pass(
-            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
-            common_native_substrate=spec.get("common_native_substrate", False),
-            tie_l2n=tie_l2n,
-            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
-            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
-        )  # fmt: skip
+        with stage("substrate_pass"):
+            substrate_outcome = run_substrate_pass(
+                layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
+                common_native_substrate=spec.get("common_native_substrate", False),
+                tie_l2n=tie_l2n,
+                tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
+                degenerate_ties=degenerate_ties, erc_findings=erc_findings,
+            )  # fmt: skip
     return tie_layers, degenerate_ties, substrate_outcome, tap_class_coverage
 
 
@@ -2093,6 +2102,7 @@ def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
     )
 
 
+@narrated
 def run_erc(
     file: str,
     spec_path: str,
@@ -2263,6 +2273,11 @@ def run_erc(
     ``pass`` nor ``pass_partial`` verbatim, and ``antenna_summary`` counts
     the rest. ``gate_count`` and ``antenna_tables_omitted`` are unchanged.
 
+    ``progress`` (issue #10717) narrates the stages to stderr as ``klt extract
+    --progress`` does, and adds nothing to the report: a keyword of the
+    :func:`~klayout_tools.erc_progress.narrated` wrapper rather than of this
+    signature -- see :mod:`~klayout_tools.erc_progress` for the stages.
+
     Returns a dict matching the documented ``klt erc`` JSON schema (see
     ``docs/cli/erc.md``), including ``schema_version``, (issue #861)
     ``erc_findings``/``erc_finding_count``, (issue #908) each violating
@@ -2374,18 +2389,19 @@ def run_erc(
     # extraction only -- the tie re-extraction below passes no collector.
     label_layers: list[dict[str, Any]] = []
     geometry_checks_requested = keepouts is not None or bool(rail_bindings)
-    l2n, circuit, layer_index, _ = _extract_connectivity(
-        layout,
-        top_cell,
-        stackup,
-        vias,
-        [],
-        device_cuts,
-        verb="klt erc",
-        label_layers=label_layers,
-        allow_empty=(geometry_checks_requested and not nets_decl and not ties)
-        or any(decl["expected_conductor_boxes"] for decl in nets_decl),
-    )
+    with stage("connectivity_extraction"):
+        l2n, circuit, layer_index, _ = _extract_connectivity(
+            layout,
+            top_cell,
+            stackup,
+            vias,
+            [],
+            device_cuts,
+            verb="klt erc",
+            label_layers=label_layers,
+            allow_empty=(geometry_checks_requested and not nets_decl and not ties)
+            or any(decl["expected_conductor_boxes"] for decl in nets_decl),
+        )
 
     gate_role = stackup[0]["name"]
     # (issue #9453) Declared supplies, alias-inclusive, for the gate loop's
