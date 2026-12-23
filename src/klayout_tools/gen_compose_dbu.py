@@ -46,6 +46,9 @@ class DbuReconcileError(Exception):
 #: and near-equals such as ``0.0009999999998`` vs ``0.001`` (``2e-10``).
 _STREAM_DBU_REL_TOL = 1e-14
 
+# Region.grid_check takes signed 32-bit grid spacings in database units.
+_MAX_GRID_SPACING = 2**31 - 1
+
 
 def dbu_matches(a: float, b: float) -> bool:
     """Whether two positive DBUs agree up to stream-encoding / float noise."""
@@ -118,6 +121,12 @@ def _shape_vertex_offender(
             region.merged_semantics = False
             if region.is_empty():
                 continue
+            if ratio > _MAX_GRID_SPACING:
+                raise DbuReconcileError(
+                    f"cannot check vertices on {layer_name} in cell '{cell.name}': "
+                    f"factor {ratio} exceeds the maximum grid spacing of "
+                    f"{_MAX_GRID_SPACING} dbu"
+                )
             offenders = region.grid_check(ratio, ratio)
             if not offenders.is_empty():
                 point = next(iter(offenders.each())).first.p1
