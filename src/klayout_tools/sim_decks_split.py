@@ -48,6 +48,7 @@ from . import (
     sim_decks_batch,
     sim_decks_collect,
     sim_decks_pool,
+    sim_decks_pool_width,
     sim_decks_resume,
     sim_remote,
 )
@@ -136,8 +137,10 @@ def merge_reports(
     """Merge units in request order and recount them. Each shard retains its
     worker's PDK comparison (#9399), capacity wait (#9944), launch configuration
     (#9908), thread pin, generated init and own ``environment.remote`` (#10200).
-    Keep the first slice's pool diagnostic and first reported top-level diagnostics;
-    append one warning (#10282) naming every on-demand shard that ran on Spot."""
+    The run's ``max_workers`` is the one width every shard observed, else
+    ``None`` (#10710). Keep the first slice's pool diagnostic and first reported
+    top-level diagnostics; append one warning (#10282) naming every on-demand
+    shard that ran on Spot."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
@@ -151,15 +154,9 @@ def merge_reports(
     environment = dict(base.get("environment") or {})
     for field in ("threads_per_worker", "ngspice_init"):
         environment.pop(field, None)
-    engine_version = next(
-        (
-            (r.get("environment") or {}).get("engine_version")
-            for r in reports
-            if (r.get("environment") or {}).get("engine_version")
-        ),
-        None,
-    )
-    environment["engine_version"] = engine_version
+    versions = [(r.get("environment") or {}).get("engine_version") for r in reports]
+    environment["engine_version"] = next((v for v in versions if v), None)
+    environment["max_workers"] = sim_decks_pool_width.common_pool_width(shards)
     environment["remote"] = {
         "provider": "aws-batch-fleet",
         "split": True,

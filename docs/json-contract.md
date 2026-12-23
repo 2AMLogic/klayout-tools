@@ -1380,6 +1380,25 @@ own request is never the fallback. The fields describe the launch
 configuration; a caller init line or a netlist `.control` command can override
 the pin afterwards. Additive fields only; no `schema_version` bump.
 
+**Deck-list pool width (issue #10710).** A `mode: "decks"` report's
+`environment.max_workers` is the pool the worker ran, read from the worker's
+own report or -- for a `batch` job killed before it published one
+(`batch_job_timeout`, `batch_job_failed`) -- recovered from the pool record
+(`artifacts/pool.json`) the worker wrote before its first unit, which also
+restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied. A
+runner image predating the record leaves `max_workers` `null`: unknown, never
+taken from the request. A recovered width is compared with an explicit
+`options.max_workers` exactly as a collected one is, so such a report can
+carry `environment.remote.pool_diagnostic`. A split report carries each
+shard's observed width as `environment.remote.shards[].max_workers`
+(`null` when that shard's is unknown), on `--attach` as well, and its
+top-level `environment.max_workers` is the one width every shard observed --
+`null` when they differ or any is unknown, so the first slice's width is
+never presented as the whole run's. `shards[].max_workers` is additive; the
+top-level `max_workers` of a split report, formerly a copy of the first
+slice's, keeps its type. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md), "The worker pool of a batch deck list".
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same

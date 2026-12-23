@@ -91,6 +91,7 @@ from . import (
     sim_batch,
     sim_deck_expand,
     sim_decks_launch,
+    sim_decks_pool_width,
     sim_decks_record,
     sim_decks_staging,
     sim_memory_cap,
@@ -1476,33 +1477,6 @@ def _recover_failed_remote_deck_job(
 # --------------------------------------------------------------------------- #
 
 
-def _deck_batch_command(
-    version_check: str, worker_request: dict[str, Any], model_names: list[str]
-) -> str:
-    """The batch job command for a deck-list request: the same preflight +
-    ``klt sim --backend local-parallel`` invocation the corner job builds,
-    with ``--outdir`` pointed into ``$EDA_OUTPUT_DIR`` **unconditionally**
-    (unit streams are the result, not an opt-in artifact) and the report
-    redirected to ``report.json`` (stdout is not a clean channel back --
-    see ``sim_batch._build_batch_job_spec``). Includes the #5328 capture and
-    the registry feature gate the corner job carries (issue #9032); a request
-    using none builds the command it built before."""
-    return (
-        sim_batch._job_stderr_capture_prefix()
-        + sim_batch.runner_preflight_script(
-            _provenance.klt_version(),
-            enforce=version_check == "enforce",
-            capture=sim_batch._worker_capture_command(worker_request, model_names),
-            required_features=tuple(sim_batch._request_features(worker_request)),
-        )
-        + sim_batch._deck_preflight_lines()
-        + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
-        "--backend local-parallel --format json"
-        f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
-        f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
-    )
-
-
 def _failed_deck_unit(unit: dict[str, Any], code: str, message: str) -> dict[str, Any]:
     """The shared unrun-unit shape for a deck that its job never ran: same
     field-for-field shape as :func:`run_deck_unit`'s result, with the job's
@@ -1862,6 +1836,9 @@ def run_deck_request(
     launch = sim_decks_launch.resolve(  # issue #9908: pinned where the units run
         options.get("threads_per_worker"), workers, len(pending), ngspice_init_lines
     )
+    # Issue #10710: the worker every off-host job re-invokes records its pool
+    # before the first unit starts, so the width survives a lost report.
+    sim_decks_pool_width.record_pool(backend, outdir, units=pending, fields=pool_env)
     report = _run_decks_local(
         pending,
         staging_root=request_dir,

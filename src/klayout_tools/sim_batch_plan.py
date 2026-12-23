@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_decks_pool_width
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -227,11 +227,13 @@ def plan_deck_job(
     ``batch.job_timeout_s`` is announced (issue #8987,
     :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
     every ``job_ceiling_check`` mode: it never refuses, and never reaches
-    the ``job_ceiling`` assessment."""
+    the ``job_ceiling`` assessment. An omitted ``options.max_workers`` then
+    adds the pool-width estimate (issue #10710), under the same rule."""
     if not quiet:
         warning = deck_unit_over_bound_warning(units, config)
         if warning is not None:
             _warn.warn(f"klt sim: warning: {warning}")
+        sim_decks_pool_width.announce_pool_width_warning(units, config, request)
     job_ceiling, _hosts = plan_batch_job(
         config,
         unit_count=1,

@@ -111,7 +111,9 @@ def _worker_request(spec) -> dict:
 
 def _ungated_command(spec) -> str:
     """The deck job command composed without a feature gate: the oracle for
-    "a request using no registry feature is byte-identical"."""
+    "a request using no registry feature is byte-identical". The worker
+    count is the corner job's physical-core default (issue #10710), spelled
+    here as the harness sees it rather than through the helper under test."""
     worker = _worker_request(spec)
     models = [i.staged_name for i in spec.inputs if i.label.startswith("model ")]
     return (
@@ -124,6 +126,7 @@ def _ungated_command(spec) -> str:
         + sb._deck_preflight_lines()
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}"'
         " --backend local-parallel --format json"
+        ' ${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}'
         f' --outdir "$EDA_OUTPUT_DIR/{sb.BATCH_ARTIFACTS_DIRNAME}"'
         f' > "$EDA_OUTPUT_DIR/{sb.BATCH_REPORT_FILENAME}"'
     )

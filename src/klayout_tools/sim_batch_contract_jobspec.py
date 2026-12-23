@@ -44,6 +44,27 @@ if TYPE_CHECKING:
     pass
 
 
+def physical_cores_worker_flag(options: dict[str, Any] | None) -> str:
+    """The ``--max-workers`` a job command adds for a request whose ``options``
+    state no ``max_workers``: one ngspice per PHYSICAL core on the job
+    instance. ``local-parallel``'s own default divides ``os.cpu_count()`` by
+    ``_ASSUMED_THREADS_PER_NGSPICE`` (8), which on a 16-vCPU Spot box is 2
+    workers: a 5-corner grid ran in three waves (575 s) where one wave
+    (~230 s) was available. That default is a guard for SHARED hosts; a job
+    instance is dedicated to this one job, and 2am#117's probe measured
+    one-per-physical-core at 99% efficiency.
+
+    The harness exports ``$EDA_PHYSICAL_CORES`` from lscpu; ``${var:+...}``
+    leaves an image that predates it on the old default rather than on a
+    wrong guess. An explicit ``options.max_workers`` in the request still
+    wins. The corner job and the deck-list job share this, so a deck list
+    gets the pool ``sim.md`` documents for every ``batch`` job (issue
+    #10710); the host and memory caps are still the worker's to apply."""
+    if not (options or {}).get("max_workers"):
+        return ' ${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}'
+    return ""
+
+
 def _build_batch_job_spec(
     remote_request: dict[str, Any],
     netlist_path: str,
@@ -134,17 +155,9 @@ def _build_batch_job_spec(
             "--backend local-parallel --format json"
         )
     )
-    # One ngspice per PHYSICAL core on the job instance. `local-parallel`'s
-    # own default divides os.cpu_count() by _ASSUMED_THREADS_PER_NGSPICE (8),
-    # which on a 16-vCPU Spot box is 2 workers: a 5-corner grid ran in three
-    # waves (575 s) where one wave (~230 s) was available. That default is a
-    # guard for SHARED hosts; a job instance is dedicated to this one job, and
-    # 2am#117's probe measured one-per-physical-core at 99% efficiency. The
-    # harness exports $EDA_PHYSICAL_CORES from lscpu; `${var:+...}` leaves an
-    # image that predates it on the old default rather than on a wrong guess.
-    # An explicit `options.max_workers` in the request still wins.
-    if not (remote_request.get("options") or {}).get("max_workers"):
-        command += ' ${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}'
+    # One ngspice per PHYSICAL core on the job instance, unless the request
+    # says otherwise -- see `physical_cores_worker_flag`.
+    command += physical_cores_worker_flag(remote_request.get("options"))
     # Always collect the per-corner engine logs: without them a deck abort
     # (`could not find a valid modelname`) never reaches the report (#4369).
     # Whether they are installed into the caller's artifact dir is decided
