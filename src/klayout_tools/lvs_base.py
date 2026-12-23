@@ -100,6 +100,9 @@ CATEGORY_DEVICE_COMBINE_INCOMPLETE = "device.combine_incomplete"
 #: Issue #4165: `options.compare_timeout_s` expired; `status` is
 #: `"inconclusive"` and this is the only `mismatches[]` entry.
 CATEGORY_COMPARE_TIMEOUT = "compare.timeout"
+#: Issue #10604: the ``severity: "warning"`` entry of a ``mismatch`` whose
+#: neutral-name retry reached no verdict. See `lvs_anonymous_nets`.
+CATEGORY_COMPARE_RETRY_INCONCLUSIVE = "compare.retry_inconclusive"
 #: Issues #1497/#2374: KLayout's native `Netlist.combine_devices()` can
 #: return **normally** with a combined device's parameters inconsistent with
 #: the parallel group it folded -- with no exception raised and no

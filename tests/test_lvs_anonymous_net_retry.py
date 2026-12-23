@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import multiprocessing
 import re
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ from test_gen import _make_install
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _DISCLOSURE = "topology.anonymous_net_names_ignored"
+_INCONCLUSIVE = "compare.retry_inconclusive"
 
 #: ``M1`` drain, gate, source, then ``M2``'s, as numbered by each side.
 _REFERENCE_NUMBERS = (2, 3, 1, 5, 6, 4)
@@ -72,6 +74,13 @@ def _report(tmp_path: Path, layout: str, reference: str, **request) -> dict:
 
 def _entries(report: dict, category: str) -> list[dict]:
     return [m for m in report["mismatches"] if m["category"] == category]
+
+
+def _without_retry(monkeypatch, *args, **request) -> dict:
+    """The report of the first compare alone."""
+    with monkeypatch.context() as patch:
+        patch.setattr(lvs_pin_anchors, "shared_anonymous_nets", lambda *_: None)
+        return _report(*args, **request)
 
 
 def _count_compares(monkeypatch) -> list[float | None]:
@@ -272,9 +281,7 @@ def test_fault_in_a_large_symmetric_array_returns_within_the_default_limit(
     layout = _extracted(drawn, "sky130")
     reference = re.sub(r" W=([\d.]+)U", " W=9U", layout, count=1)
     assert reference != layout
-    with monkeypatch.context() as without_retry:
-        without_retry.setattr(lvs_pin_anchors, "shared_anonymous_nets", lambda *_: None)
-        first = _report(tmp_path, layout, reference)
+    first = _without_retry(monkeypatch, tmp_path, layout, reference)
     assert capsys.readouterr().err == ""
 
     monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FLOOR_S", 1.0)
@@ -288,7 +295,9 @@ def test_fault_in_a_large_symmetric_array_returns_within_the_default_limit(
     # Far below the unlimited retry, with room for a loaded machine.
     assert elapsed < 10
     assert report["status"] == "mismatch"
-    assert report["mismatches"] == first["mismatches"]
+    (entry,) = _entries(report, _INCONCLUSIVE)
+    assert [m for m in report["mismatches"] if m != entry] == first["mismatches"]
+    assert report["error_count"] == first["error_count"]
     assert report["net_correspondence"] == first["net_correspondence"]
     assert "exceeded 1s" in capsys.readouterr().err
 
@@ -296,7 +305,7 @@ def test_fault_in_a_large_symmetric_array_returns_within_the_default_limit(
 def test_default_limit_follows_the_time_already_spent_with_a_floor():
     limit = lvs_anonymous_nets.default_retry_limit_s
 
-    assert limit(0.0) == limit(0.5) == 5.0
+    assert limit(0.0) == limit(0.5) == 30.0
     assert limit(60.0) == 300.0
 
 
@@ -362,6 +371,64 @@ def test_retry_that_fails_inside_klayout_keeps_the_first_result(
     assert report["error_count"] >= 1
     assert "__RLF_" not in json.dumps(report)
     assert "internal comparer error" in capsys.readouterr().err
+    (entry,) = _entries(report, _INCONCLUSIVE)
+    assert entry["severity"] == "warning"
+    assert entry["details"] == {"reason": "compare_failed"}
+    assert "internal comparer error" in entry["description"]
+    # More time would not have helped.
+    assert "compare_timeout_s" not in entry["description"]
+
+
+def test_report_says_when_the_retry_ran_out_of_time(tmp_path, monkeypatch, capsys):
+    """These two netlists are the same circuit: without the entry the JSON
+    could not be told from a real mismatch. Neither the limit nor the time
+    spent is in it, so a rerun on another machine shows no drift."""
+    netlists = _flat(_LAYOUT_NUMBERS), _flat(_REFERENCE_NUMBERS)
+    monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FACTOR", 0.0)
+    reports = []
+    for floor in (0.0, 1e-9):
+        monkeypatch.setattr(lvs_anonymous_nets, "RETRY_LIMIT_FLOOR_S", floor)
+        reports.append(_report(tmp_path, *netlists))
+        assert "reached no verdict" in capsys.readouterr().err
+    report, rerun = reports
+
+    assert report["status"] == "mismatch"
+    (entry,) = _entries(report, _INCONCLUSIVE)
+    assert entry["severity"] == "warning"
+    assert entry["side"] == "both"
+    assert entry["details"] == {"reason": "time_limit"}
+    assert "numbering" in entry["description"]
+    assert "options.compare_timeout_s" in entry["description"]
+    assert report["mismatches"] == rerun["mismatches"]
+
+    first = _without_retry(monkeypatch, tmp_path, *netlists)
+    assert [m for m in report["mismatches"] if m != entry] == first["mismatches"]
+    assert report["error_count"] == first["error_count"]
+
+
+def test_report_says_when_no_limit_can_be_enforced(tmp_path, monkeypatch):
+    def no_fork(method=None):
+        raise ValueError(f"cannot find context for {method!r}")
+
+    monkeypatch.setattr(multiprocessing, "get_context", no_fork)
+
+    report = _report(tmp_path, _flat(_LAYOUT_NUMBERS), _flat(_REFERENCE_NUMBERS))
+
+    assert report["status"] == "mismatch"
+    (entry,) = _entries(report, _INCONCLUSIVE)
+    assert entry["details"] == {"reason": "compare_failed"}
+    assert "'fork' start method" in entry["description"]
+
+
+def test_retry_that_also_mismatches_adds_no_entry(tmp_path):
+    report = _report(
+        tmp_path,
+        _flat(_LAYOUT_NUMBERS),
+        _flat(_REFERENCE_NUMBERS).replace("W=1U", "W=2U", 1),
+    )
+
+    assert report["status"] == "mismatch"
+    assert not _entries(report, _INCONCLUSIVE)
 
 
 def test_repeated_labels_and_anonymous_nets_share_one_retry(tmp_path, monkeypatch):

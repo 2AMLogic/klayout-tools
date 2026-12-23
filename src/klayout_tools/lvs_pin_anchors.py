@@ -12,11 +12,11 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from ._warn import warn
 from .lvs_anonymous_nets import (
     anonymous_nets_disclosure,
     default_retry_limit_s,
     restore_logger_net_names,
+    retry_inconclusive,
     shared_anonymous_nets,
 )
 from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED, LvsError
@@ -133,15 +133,6 @@ def _rename_nets_neutral(
     return restore
 
 
-def _note_retry_abandoned(reason: object) -> None:
-    """Say on stderr that the retry reached no verdict. The report is the
-    first pass's, which cannot show that a second compare was cut short."""
-    warn(
-        "klt: warning: the netlist compare's retry with neutral net names "
-        f"reached no verdict ({reason}); reporting the first compare's mismatch"
-    )
-
-
 def _match_under_neutral_names(
     budget: CompareBudget,
     comparer: Any,
@@ -150,17 +141,16 @@ def _match_under_neutral_names(
     context: Mapping[str, Any],
     layout_rename: Mapping[str, Sequence[Any]],
     reference_rename: Mapping[str, Sequence[Any]],
-) -> dict[str, str] | None:
+) -> dict[str, str] | Exception | None:
     """Run the retry's compare with the given nets renamed, then restore them.
 
-    A real match returns the temporary names' originals. ``None`` is every
-    other outcome, all of which keep the first pass's result: a mismatch, a
-    budget spent by the derivation (issue #9163) or by the compare, and a
-    comparer that failed internally or that no deadline can be enforced on.
+    A real match returns the temporary names' originals, a mismatch ``None``.
+    An exception is returned, not raised, when there is no verdict: a budget
+    spent by the derivation (issue #9163) or by the compare, or a comparer
+    that failed internally or that no deadline can be enforced on.
     """
     if budget.spent is not None:
-        _note_retry_abandoned(budget.spent)
-        return None
+        return budget.spent
     restore = _rename_nets_neutral(layout_rename, "L") + (
         _rename_nets_neutral(reference_rename, "R")
     )
@@ -170,17 +160,13 @@ def _match_under_neutral_names(
             comparer, layout_netlist, reference_netlist, context
         )
     except LvsError as exc:
-        _note_retry_abandoned(exc)
-        return None
+        return exc
     finally:
         # Reversed: a family net that is also anonymous was renamed twice.
         for net, name in reversed(restore):
             net.name = name
-    if timeout is not None:
-        _note_retry_abandoned(timeout)
-        return None
-    if not matched:
-        return None
+    if timeout is not None or not matched:
+        return timeout
     return {name: net.expanded_name() for name, net in neutral_names}
 
 
@@ -218,9 +204,10 @@ def _retry_with_neutral_family_names(
     ``first_pass`` is ``(compare_result, logger, same_nets_hints,
     equivalent_pins_applied, constant_bindings, constant_warnings,
     anchored_pins, anchor_warnings, derived)`` of the first compare. The retry
-    is optional, so that tuple is returned unchanged unless the retry reaches
-    a real ``match`` (see :func:`_match_under_neutral_names`); then the
-    same-shaped tuple of the retry, with the disclosure added, is returned.
+    is optional, so that tuple is returned unchanged when the retry mismatches
+    too, and with a ``compare.retry_inconclusive`` warning when it reached no
+    verdict (see :func:`_match_under_neutral_names`). Only a real ``match``
+    returns the retry's own tuple, with the disclosure added.
 
     Renaming anonymous nets can make comparing two circuits that really differ
     hundreds of times slower. Without ``compare_timeout_s`` that retry is
@@ -266,7 +253,7 @@ def _retry_with_neutral_family_names(
         # Cannot collide with a family: those base names are upper-cased.
         layout_rename["$n"] = anonymous.layout
         reference_rename["$n"] = anonymous.reference
-    original_names = _match_under_neutral_names(
+    outcome = _match_under_neutral_names(
         retry_budget,
         retry_comparer,
         layout_netlist,
@@ -275,9 +262,12 @@ def _retry_with_neutral_family_names(
         layout_rename,
         reference_rename,
     )
-    if original_names is None:
+    if outcome is None:
         return first_pass
-    restore_logger_net_names(retry_logger, original_names)
+    if isinstance(outcome, Exception):
+        warnings = [*first_pass[7], retry_inconclusive(outcome)]
+        return (*first_pass[:7], warnings, *first_pass[8:])
+    restore_logger_net_names(retry_logger, outcome)
     families = sorted(set(layout_family) | set(reference_family))
     if families:
         retry_anchor_warnings = _with_repeated_label_retry_disclosure(

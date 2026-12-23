@@ -8,7 +8,7 @@ two extractions of one circuit can mismatch only because they number their
 nets differently. :func:`~klayout_tools.lvs_pin_anchors.\
 _retry_with_neutral_family_names` renames these nets for its one retry; this
 module finds them, puts the compare logger's records back under the original
-names, and builds the disclosure.
+names, and builds the retry's report entries.
 """
 
 from __future__ import annotations
@@ -17,8 +17,13 @@ import re
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from .lvs_base import CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED
+from ._warn import warn
+from .lvs_base import (
+    CATEGORY_COMPARE_RETRY_INCONCLUSIVE,
+    CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED,
+)
 from .lvs_mismatch import _mismatch
+from .lvs_timeout import CompareTimeout
 
 #: ``$12``, or ``1.$12`` once a flatten has prefixed the instance path. The
 #: stored name (``Net.name``), not the escaped ``expanded_name()`` spelling.
@@ -27,10 +32,11 @@ _ANONYMOUS_NET_NAME = re.compile(r"(?:.*\.)?\$\d+")
 #: The retry's own time limit when ``options.compare_timeout_s`` is not set:
 #: this many times what the run has already spent comparing, and never less
 #: than the floor. The comparer is slow on symmetric circuits that differ once
-#: names give it no help (hundreds of times the first compare), while a retry
-#: that matches takes about as long as the first compare did.
+#: names give it no help (hundreds of times the first compare). A retry that
+#: matches is much faster than that, but on a large array it can still take
+#: tens of times a first compare that failed early, hence the high floor.
 RETRY_LIMIT_FACTOR = 5.0
-RETRY_LIMIT_FLOOR_S = 5.0
+RETRY_LIMIT_FLOOR_S = 30.0
 
 
 def default_retry_limit_s(compared_for_s: float) -> float:
@@ -120,4 +126,36 @@ def anonymous_nets_disclosure(nets: AnonymousNets) -> dict[str, Any]:
             "reference_net_count": len(nets.reference),
             "shared_name_count": nets.shared_name_count,
         },
+    )
+
+
+def retry_inconclusive(reason: Exception) -> dict[str, Any]:
+    """The ``severity: "warning"`` entry of a retry that reached no verdict,
+    also announced on stderr.
+
+    The report is then the first compare's ``mismatch``, which the names alone
+    may have caused, so it must not read like a confirmed one. The entry
+    leaves out the limit and the time spent: both depend on the machine, and a
+    rerun would report them as drift. The stderr line has them.
+    """
+    warn(
+        "klt: warning: the netlist compare's retry with neutral net names "
+        f"reached no verdict ({reason}); reporting the first compare's mismatch"
+    )
+    if isinstance(reason, CompareTimeout):
+        code = "time_limit"
+        cause = "ran out of time"
+        advice = "; set or raise options.compare_timeout_s to let it finish"
+    else:
+        code = "compare_failed"
+        cause = f"failed ({reason})"
+        advice = ""
+    return _mismatch(
+        CATEGORY_COMPARE_RETRY_INCONCLUSIVE,
+        "warning",
+        "the first compare mismatched, and the retry with repeated-label and "
+        f"anonymous net names neutralised {cause}. This mismatch may come from "
+        "the numbering of those nets alone, not from a real difference" + advice,
+        "both",
+        details={"reason": code},
     )

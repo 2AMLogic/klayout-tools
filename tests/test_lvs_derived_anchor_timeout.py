@@ -38,6 +38,7 @@ clock = cb.clock  # pytest collects the fixture by module-level name
 _spy = cb._spy
 
 _TIMEOUT = "compare.timeout"
+_RETRY_INCONCLUSIVE = "compare.retry_inconclusive"
 _DERIVED = "topology.net_anchors_derived"
 _LADDER_PAIRS = [["A", "A"], ["B", "B"], ["T0", "T0"], ["T1", "T1"]]
 _BUDGET = 10.0
@@ -396,7 +397,7 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     ``mismatch``, and it is optional: when its derivation spends the budget
     the report is that first pass -- ``mismatch``, exit 3, no
     ``compare.timeout`` entry -- and its mismatches equal those of a run
-    that never retried."""
+    that never retried, plus the warning that the retry reached no verdict."""
     path = _swapped_pairing_request(
         tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET
     )
@@ -422,6 +423,12 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     )
     _, without_retry = _cli(path, capsys)
 
+    (entry,) = (
+        m for m in expired["mismatches"] if m["category"] == _RETRY_INCONCLUSIVE
+    )
+    assert entry["severity"] == "warning"
+    assert entry["details"] == {"reason": "time_limit"}
+    expired["mismatches"].remove(entry)
     assert expired["mismatches"] == without_retry["mismatches"]
     assert expired["derived_net_anchors"] == without_retry["derived_net_anchors"]
 
