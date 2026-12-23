@@ -3500,7 +3500,7 @@ an inventory the author did not write.
 | | `external_records`: list of repo paths | no | the citation path for records produced **outside klt** (issue #6939) — an ORFS result collect, a vendor tool report, a lab measurement sheet. A listed path skips recognition: its `envelope` check records `kind: "external"` and passes on presence alone, its bytes are hashed by its `present` check like any citation, and the caller's `envelope_checks` command stays the freshness proof. Every listed path must be cited by at least one spec row (an uncited one is refused, exit `1`, the same refusal an `envelope_checks` entry naming an uncited path gets); a non-list, empty list or non-string member is refused (exit `1`), as is any path under the ordinary rules (absolute, `..`, symlink). A path that *is* a recognised klt envelope may also be listed — recognition is still skipped, `kind` reads `"external"`. An unlisted non-klt citation fails exactly as before (#5688). klt records the record's hash and runs the freshness command; it did not produce the numbers and does not verify them — an external record's *content* is the claimant's word. A `.json.gz` record is read gzip-transparent, so it can be metric-bound too |
 | | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`. A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
 | | `unmeasured_metrics`: list of `{"corner": "<declared corner>", "metric": "area\|"fmax\|"power", "reason": "<non-blank text>"}` | no (digital partitions only) | one `unmeasured_metric` check per entry (role `digital`), **passing**, in the corner/metric position its `metric` check would have held: the gap is disclosed to the grader with its corner, metric and reason instead of failing the attestation or being hidden by dropping the `corners`/`metrics` block (issue #7259). A **declared** gap is a passing disclosure; an *undeclared* missing binding is still a **failed check**. Refused (exit `1`): a non-list value, an entry that is not exactly `{corner, metric, reason}`, a `corner` not in `corners`, a `metric` other than `area`/`fmax`/`power`, a blank or non-string `reason`, the same pair declared twice, a pair that `metrics` also binds (measured and unmeasured is a contradiction), and the field on an inventory with no `corners`/`metrics` block (even an empty list). An empty list on a digital inventory is accepted and adds no check. An invalid bound value and a failed citation or freshness command still fail. *First ships in `klt 0.10.0`; earlier builds refuse `unmeasured_metrics` as an unknown field.* See "A declared gap" below. |
-| **9** Testbenches shipped | `testbenches`: list of paths, or `{"path", "cold_start", "depends_on", "sources"}` objects (mixing is fine; the object form first ships in 0.9.0, `sources` in 0.9.3) | yes, non-empty | each file exists (`present`, role `testbench`); every member also emits a passing `dependency_binding` check (role `testbench`) recording how many dependencies it declared |
+| **9** Testbenches shipped | `testbenches`: list of paths, `{"glob": "<pattern>"}` objects (schema 2; every match runs under the top-level `cold_start`, see "Glob members" below), or `{"path", "cold_start", "depends_on", "sources"}` objects (mixing is fine; the object form first ships in 0.9.0, `sources` in 0.9.3) | yes, non-empty | each file exists (`present`, role `testbench`); every member also emits a passing `dependency_binding` check (role `testbench`) recording how many dependencies it declared |
 | | `sources` (on a `{"path", ...}` entry): non-empty list of paths | no | each file exists (`present`, role `source`, plus `testbenches: [<bench path>, ...]` — the sorted benches that declared it). The same source named by several benches is hashed once and lists all of them; a path declared both as a bench and as a source is refused (exit `1` — its bytes are already pinned as the bench). *First ships in 0.9.3.* |
 | | `cold_start`: command, or a non-empty list of `{name, ...}` commands (each `name` a non-empty string, unique within its entry; the list form is refused otherwise, exit `1`) | yes, unless **every** testbench entry carries its own `cold_start` | exits `0` (`command`, role `cold_start`). A per-bench `cold_start` is a command too and yields a `command` check with `testbench: "<path>"`, so a failure names its bench. The list form declares several cold starts over the same file: each member yields its own `command` check carrying `testbench` **and** `name`, graded independently, while the file is still inventoried (and hashed) exactly once — the honest way to attest N benches that share one implementation module, where minting one wrapper file per bench would hash hollow files and leave the real module attested by nothing. Members are emitted in `name` order after benches sorted by path. When both forms are present, the top-level command runs as well. A cold start (either form) may add `documented_argv` — the full reproducing invocation, recorded and never run; see "A cold start that only validates its bench" below. *Per-bench `cold_start` first ships in `klt 0.10.0`; the list form adds no envelope field for today's single-command inventories (no `schema_version` bump).* |
 | | `depends_on`: list of paths, on an object-form `testbenches` entry (issue #5850) | no | each declared dependency exists and is hashed (`present`, role `testbench_dependency`, carrying its `testbench`), so editing a helper a shipped bench depends on is caught by `--check` instead of passing green. Binding is **shallow**: a member's own dependencies are not resolved and not checked unless `depends_on` declares them — the always-passing `dependency_binding` row makes that visible instead of inferred from a green check. A path repeated across entries is fine (a shared helper is the normal case) and may also be an inventoried member; a repeat *within* one entry, or a non-list value, is refused (exit `1`), as is any path under the ordinary path rules (absolute, `..`, symlink). *First ships in `klt 0.10.0`.* |
@@ -3585,10 +3585,10 @@ their length, or appear more than once across the inventory's path lists.
 The inventory file itself must not be a symlink, and must be a file (`-` is
 refused: there is no path to pin).
 
-**Glob members (schema 2, issue #5614).** A `sources` (item 1) or `hygiene`
-(item 10) entry may instead be `{"glob": "<pattern>"}`, expanded at attest
-time to the **git-tracked** files matching the pattern — each expanded member
-then appears in the envelope as its own `present` check with its own
+**Glob members (schema 2, issue #5614).** A `sources` (item 1), `testbenches`
+(item 9, issue #10712) or `hygiene` (item 10) entry may instead be
+`{"glob": "<pattern>"}`, expanded at attest time to the **git-tracked** files
+matching the pattern — each expanded member then appears in the envelope as its own `present` check with its own
 `content_hash`, exactly as if it had been listed literally, so the envelope
 stays a literal, checkable record of what was bound. Patterns are
 repository-relative and follow `fnmatch` rules: `*` matches any characters
@@ -3610,6 +3610,34 @@ expanded set, **a file added to a covered directory after the envelope was
 committed is drift**: `--attest --check` re-expands the glob, sees the extra
 `present` check and changed `check_count`, and exits non-zero. Re-attesting
 is the repo owner's action (the item-10 rule below).
+
+In item 9, a glob covers "every bench file under this directory", so a bench
+added without touching the inventory is drift instead of going unnoticed:
+
+```json
+{
+  "schema_version": 2,
+  "kind": "t1-attestation-inventory",
+  "t1_item": 9,
+  "testbenches": [
+    {"glob": "tb/*.spice"},
+    {"path": "tb_slow/ota_mc.spice", "cold_start": {"argv": ["make", "mc"]}}
+  ],
+  "cold_start": {"argv": ["make", "benches"]},
+  "pins": {"pdk": {"name": "sky130A", "revision": "0fe599b2"}, "tools": {"ngspice": "42"}}
+}
+```
+
+Globbed benches run under the inventory's top-level `cold_start`; without one
+the inventory is refused (exit `1`), naming the matched files that have no
+cold start. The glob object takes no other key. A bench that needs its own
+`cold_start`, `depends_on` or `sources` must be listed by `path` **and kept
+outside the glob's pattern** — a file that is both listed and matched is
+refused as a duplicate, and a glob that matches a bench's `sources` path is
+refused because that file would be both a testbench and a source. `*` crosses
+directories, so `tb/*.spice` also matches `tb/slow/ota_mc.spice`; the example
+keeps the slow bench in a sibling directory for that reason. `depends_on` and
+`sources` themselves take literal paths only.
 
 #### Hashing rules
 
