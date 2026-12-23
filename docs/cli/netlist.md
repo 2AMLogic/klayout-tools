@@ -236,6 +236,60 @@ ERC output is only consulted with `--erc` (below). xschem's stock
 `devices/` symbols need no rc file to resolve — see
 [Stock `devices/` symbols](#stock-devices-symbols).
 
+## A symbol that loads empty, or a missing child schematic, is a failure
+
+`unresolved_symbol` needs xschem to say so. Two neighbouring failures on
+xschem 3.4.7 leave no `IS MISSING` marker and no usable stderr line, and
+still produce a "fresh" `.spice` with exit `0`:
+
+| Case | What xschem writes |
+| --- | --- |
+| A symbol *generator* that fails (`gen.sh(1)` exits non-zero, is not executable, or names an interpreter that is not installed), or a zero-byte `.sym` | For `format="@name @pinlist @model L=@L W=@W m=@m"`: `M1 nfet_03v3 L=0.5u W=2u m=3`, no terminals. Without a `format` the device is dropped, and nothing marks it. |
+| A subcircuit symbol whose `.sch` is missing | The instance (`x1 net1 child`) and an empty `.subckt child A` / `.ends`: an open circuit in a simulator. |
+
+After the `IS MISSING` scan the local backend therefore checks the top
+sheet's own instances, the symbol files it can locate, and xschem's **full**
+stderr (the payload keeps only the last 4096 bytes). A hit is an error (exit
+`1`) and nothing is written — under `--check` too, which fails with this
+cause instead of reporting `match` and leaves the committed file untouched,
+and under `--output-dir`, which publishes nothing.
+
+- `error.code: "empty_symbol"`. An instance is refused when its symbol file
+  holds no symbol at all (no `K {...}` element, no legacy `G {...}`
+  attributes and no pin), when its card is shorter than its `format` requires
+  — a `@pinlist`, `@@pin` or `@#N` placeholder expanded to nothing — or when
+  a generator's instance has no card at all. The message names the instance
+  and the symbol reference; `error.instance` and `error.symbol` carry both.
+- `error.code: "missing_schematic"`, on xschem's
+  `load_schematic(): unable to open file: ...` line. The message and
+  `error.schematic` name the missing file, at any depth (a child two sheets
+  down still prints it).
+
+Deliberately **not** refused:
+
+- a pinless symbol that says so: `devices/title.sym` (`type=logo`),
+  `devices/code.sym` and `devices/code_shown.sym`, or any symbol whose
+  `format` names no pin placeholder;
+- a black box: `type=primitive`, or `spice_sym_def=` on the symbol, both
+  without a `.sch` — xschem prints no `load_schematic()` line for them;
+- an instance with `spice_ignore=true`, by the `empty_symbol` check. It does
+  not skip `missing_schematic`: for a missing child behind an ignored
+  instance xschem still prints the line and still appends the empty
+  `.subckt`;
+- an instance whose symbol klt cannot locate on its own search path (the rc
+  file's `XSCHEM_LIBRARY_PATH`, `--symbol-path`, the schematic's directory,
+  the working directory). That is `unresolved_symbol`'s case, and a symbol
+  klt cannot read is never judged.
+
+`spice_stop=true` (on the instance or on the symbol), a `schematic=` redirect
+to a missing file, and `spice_ignore=true` in front of a missing child **are**
+refused under `missing_schematic`: xschem prints the line for all of them,
+and their decks carry the same empty `.subckt`. The check covers the top
+sheet's instances, and klt never runs a generator itself — what it returned
+is read from the deck. Local backend only: `--backend batch` relies on the
+runner's own `klt netlist`; the client's re-check of the collected bytes does
+not repeat this one. This is on by default; there is no flag.
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
@@ -467,6 +521,8 @@ envelope's `error.code` classifies it:
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
 | `unresolved_symbol` | The netlist contains an `IS MISSING` marker: xschem could not resolve a symbol (see above). Also returned by the local backend. |
+| `empty_symbol` | Local backend only. A top-sheet instance's symbol loaded with no content: a failed generator or an empty `.sym`, netlisted without terminals or dropped (see above). `error.instance` / `error.symbol` name it. |
+| `missing_schematic` | Local backend only. xschem could not open the schematic of a subcircuit symbol, and wrote an empty `.subckt` for it (see above). `error.schematic` names the file. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot

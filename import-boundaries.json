@@ -913,6 +913,7 @@
         "klayout_tools.netlist_diff",
         "klayout_tools.netlist_port_order",
         "klayout_tools.netlist_resistor_recovery",
+        "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_xschem"
       ]
     },
