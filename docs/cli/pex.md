@@ -2988,6 +2988,12 @@ a non-match when:
   row with `field: "testbenches"`. In every mode, a value that is not a list
   is that same row, and an entry that is not an object is
   `testbenches[i]`;
+- **`testbenches` has lost an entry.** `delta[].testbench` names the
+  testbenches the run compared, so in every mode, rows naming more distinct
+  testbenches than the list holds add that same non-matching `testbenches`
+  row. The count is a lower bound: a removed entry that no `delta[]` row
+  names, or one whose request shares a file stem with another's, leaves no
+  trace;
 - **the report records no digest for an input its mode should carry.** A
   report with no `provenance.input.content_hash`, or a pre-#2875 envelope
   with no `*_sha256`, is `drifted` with `expected: null` on each owed row and
@@ -2996,7 +3002,11 @@ a non-match when:
   from the report itself: every `testbenches[]` entry owes all three, and
   `reference_netlist` is owed unless the run had none.
 
-A digest the report *does* record is always compared, whatever its mode.
+An *input* digest the report does record (the rows of the table above) is
+always compared, whatever its mode. Digests of the run's own output netlists
+(`extraction.netlist_sha256`, `device_only_netlist_sha256`,
+`schematic_flatten.netlist_sha256`) are not compared; `not_checked` names
+those files.
 
 ### `--extract-only` and `--measure-command` reports
 
@@ -3013,8 +3023,8 @@ record:
 
 ### What a `match` does not cover: `not_checked[]`
 
-`match` means every digest the report recorded still re-hashes. It is not a
-statement that the run would reproduce. The payload's additive `not_checked`
+`match` means every input digest the report recorded still re-hashes. It is not
+a statement that the run would reproduce. The payload's additive `not_checked`
 list names what was not compared, as fixed codes:
 
 | Code | When | Why |
@@ -3022,8 +3032,10 @@ list names what was not compared, as fixed codes:
 | `nested_includes` | always | A file reached only through a netlist's own `.include`/`.inc`/`.lib` lines -- a model file the DUT includes, a corner library the body `.lib`s -- is **not recorded** by `klt pex`, and so is not checked: editing one leaves `status: match`. `klt sim` records its whole include closure for exactly this reason; `klt pex` hashes the three files per testbench above and no deeper. |
 | `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). A `--deck-file` runset is not re-hashed either, even one kept in the working tree. |
 | `def_pins` | always | The `--def-pins` file decides which pins the extracted netlist declares. The report echoes the names derived from it (`extraction.def_pins`) but records neither the file nor its digest, so an edit to it leaves `status: match`. |
-| `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed. Editing, replacing or deleting it leaves `status: match`. |
+| `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed, although `extraction.netlist_sha256` records its digest; nor are the per-top netlists under `tops[]`. Editing, replacing or deleting it leaves `status: match`. |
 | `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. |
+| `device_only_netlist` | the report names a `device_only_netlist` (`--device-only-leg`) | The parasitic-free netlist is an output of the run; neither it nor `device_only_netlist_sha256` is compared. |
+| `flattened_schematic` | the report records a `schematic_flatten` (`--flatten-schematic`) | The flattened DUT is an output of the run; neither `schematic_flatten.netlist` nor its `netlist_sha256` is compared. The original DUT it was made from is checked. |
 | `measure_command` | `measurement.mode` is `"command"` | The command is echoed in `measurement.command` and never hashed or run. Its *inputs* (the layout and the reference netlist) are checked; the command's own code, and anything it reads beyond those two files, is not. |
 
 The list covers files. The installed `klt`, KLayout and simulator versions

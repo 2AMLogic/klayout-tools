@@ -13,8 +13,10 @@ engine, PDK or network, only hashing over the files the report already names
 :mod:`klayout_tools._report_verify`, as ``klt drc``/``lvs``/``extract``/``sim
 --check`` are.
 
-**What is compared.** One ``checks[]`` row per content identity the report
-carries, each its recorded ``sha256:`` digest against the file re-hashed now:
+**What is compared.** One ``checks[]`` row per *input* identity the report
+carries, each its recorded ``sha256:`` digest against the file re-hashed now
+(digests of the run's own output netlists are not compared; ``not_checked``
+names them):
 
 - :data:`LAYOUT_FIELD` -- the layout the ``layout`` field names, hashed once
   by the ``klt extract`` run and republished as this report's ``provenance``;
@@ -47,7 +49,9 @@ row is a non-match when:
 - ``testbenches`` cannot be read: only a ``--measure-command`` or
   ``--extract-only`` report may have none, so in any other mode (a missing or
   unknown one included) an absent or empty list is a row of its own, as is, in
-  every mode, a value that is not a list or an entry that is not an object.
+  every mode, a value that is not a list or an entry that is not an object;
+- ``testbenches`` has lost an entry: in every mode, ``delta[]`` rows naming
+  more distinct testbenches than the list holds add that same row.
 
 A ``--measure-command`` or ``--extract-only`` report has no ``testbenches[]``
 and is checked on what it does record. ``not_checked`` names what a ``match``
@@ -113,7 +117,12 @@ NO_TESTBENCH_MODES = (COMMAND_MODE, EXTRACT_ONLY_MODE)
 #: - ``def_pins``: the ``--def-pins`` file, which decides the declared pins,
 #:   is not recorded;
 #: - ``extracted_netlist``: the netlist the report names in ``netlist`` is the
-#:   run's output, and is not re-hashed;
+#:   run's output, and is not re-hashed (nor is ``extraction.netlist_sha256``,
+#:   or any per-top netlist under ``tops[]``);
+#: - ``device_only_netlist``: the parasitic-free netlist of
+#:   ``--device-only-leg`` is an output too; listed when the report names one;
+#: - ``flattened_schematic``: so is ``schematic_flatten.netlist``
+#:   (``--flatten-schematic``); listed when the report records one;
 #: - ``request_files``: what a testbench request names besides its
 #:   ``netlist`` (the ``models.lib`` model library, for one) is not recorded;
 #:   listed unless the mode is one that has no testbench;
@@ -124,6 +133,8 @@ DECK = "deck"
 DEF_PINS = "def_pins"
 EXTRACTED_NETLIST = "extracted_netlist"
 REQUEST_FILES = "request_files"
+DEVICE_ONLY_NETLIST = "device_only_netlist"
+FLATTENED_SCHEMATIC = "flattened_schematic"
 MEASURE_COMMAND = "measure_command"
 
 
@@ -155,17 +166,35 @@ def pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, An
     return found
 
 
+def _delta_testbenches(envelope: Mapping[str, Any]) -> int:
+    """How many distinct testbenches the ``delta[]`` rows name (a
+    ``--measure-command`` row's ``testbench`` is ``null``). A lower bound on
+    the run's: two requests sharing a file stem are one name."""
+    delta = envelope.get("delta")
+    rows = delta if isinstance(delta, list) else []
+    names = (row.get("testbench") for row in rows if isinstance(row, Mapping))
+    return len({name for name in names if isinstance(name, str)})
+
+
+def _listed_testbenches(envelope: Mapping[str, Any]) -> int:
+    testbenches = envelope.get("testbenches")
+    return len(testbenches) if isinstance(testbenches, list) else 0
+
+
 def _testbench_roles(envelope: Mapping[str, Any], mode: Any) -> list[str]:
     """``testbenches[i].<role>`` for every entry, whether or not it carries
     the digest -- the same entries :func:`pex_schematic_inputs` reads. What
     cannot be read is named itself (:data:`TESTBENCHES_FIELD`, or
-    ``testbenches[i]``), so a damaged list never silently owes nothing."""
+    ``testbenches[i]``), so a damaged list never silently owes nothing; nor
+    does one holding fewer entries than ``delta[]`` names testbenches."""
     testbenches = envelope.get("testbenches")
+    short = _delta_testbenches(envelope) > _listed_testbenches(envelope)
     if testbenches is None or testbenches == []:
-        return [] if mode in NO_TESTBENCH_MODES else [TESTBENCHES_FIELD]
+        owes_none = mode in NO_TESTBENCH_MODES and not short
+        return [] if owes_none else [TESTBENCHES_FIELD]
     if not isinstance(testbenches, list):
         return [TESTBENCHES_FIELD]
-    roles: list[str] = []
+    roles = [TESTBENCHES_FIELD] if short else []
     for index, entry in enumerate(testbenches):
         name = f"testbenches[{index}]"
         if isinstance(entry, Mapping):
@@ -222,18 +251,24 @@ def _input_row(
     return check
 
 
-def _missing_row(role: str) -> dict[str, Any]:
+def _missing_row(role: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
     """An owed identity the report carries no digest for, or a
-    ``testbenches`` list or entry that cannot be read."""
+    ``testbenches`` list or entry that cannot be read or has been lost."""
     check = hash_check(role, None, None)
     unreadable = role.startswith(TESTBENCHES_FIELD) and not role.endswith(
         TESTBENCH_ROLES
     )
-    problem = (
-        f"the report's {role} is absent, empty or malformed"
-        if unreadable
-        else f"the report records no {role}_sha256 digest"
-    )
+    named = _delta_testbenches(envelope)
+    listed = _listed_testbenches(envelope)
+    if role == TESTBENCHES_FIELD and named > listed:
+        problem = (
+            f"the report's delta[] rows name {named} testbench(es) but "
+            f"testbenches holds {listed}"
+        )
+    elif unreadable:
+        problem = f"the report's {role} is absent, empty or malformed"
+    else:
+        problem = f"the report records no {role}_sha256 digest"
     check["error"] = f"{problem}, so it cannot be verified; regenerate the report"
     return check
 
@@ -254,8 +289,8 @@ def check_pex_report(report_path: str) -> dict[str, Any]:
     """``klt pex --check``: re-hash a finished report's recorded inputs
     against the working tree. Raises :class:`~klayout_tools.pex_errors.PexError`
     for a missing or unparseable report; a report that records too little is
-    a ``drifted`` result, never an error and never ``match``. Every digest the
-    report records is compared, even one its mode did not owe."""
+    a ``drifted`` result, never an error and never ``match``. Every input
+    digest the report records is compared, even one its mode did not owe."""
     report = load_committed_report(report_path, PexError)
     mode = get_path(report, ("measurement", "mode"))
     recorded = {
@@ -270,11 +305,15 @@ def check_pex_report(report_path: str) -> dict[str, Any]:
             echoed, digest = recorded[role]
             checks.append(_input_row(role, echoed, digest, report_path))
         else:
-            checks.append(_missing_row(role))
+            checks.append(_missing_row(role, report))
     result = build_check_result(report_path=report_path, checks=checks)
     not_checked = [NESTED_INCLUDES, DECK, DEF_PINS, EXTRACTED_NETLIST]
     if mode not in NO_TESTBENCH_MODES:
         not_checked.append(REQUEST_FILES)
+    if report.get("device_only_netlist") is not None:
+        not_checked.append(DEVICE_ONLY_NETLIST)
+    if report.get("schematic_flatten") is not None:
+        not_checked.append(FLATTENED_SCHEMATIC)
     if mode == COMMAND_MODE:
         not_checked.append(MEASURE_COMMAND)
     result["not_checked"] = not_checked

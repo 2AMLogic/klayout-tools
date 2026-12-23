@@ -41,6 +41,9 @@ ALWAYS_UNCHECKED = ["nested_includes", "deck", "def_pins", "extracted_netlist"]
 #: Stands for "the report has no ``testbenches`` key".
 NO_KEY = object()
 
+#: ``checks[].field`` of a list that cannot be read or has lost an entry.
+TESTBENCHES = "testbenches"
+
 
 def _with_testbenches(data: dict, value) -> dict:
     if value is NO_KEY:
@@ -402,3 +405,78 @@ def test_unreadable_input_is_a_drifted_row_with_an_error(tree, role):
         assert (row["expected"], row["actual"]) == (recorded, None)
         assert row["error"].startswith("could not read this input: ")
         assert "Permission denied" in row["error"]
+
+
+def _two_testbench_envelope(tree) -> dict:
+    """Two testbenches, each named by a ``delta[]`` row."""
+    data = _envelope(tree)
+    data["testbenches"] *= 2
+    data["delta"] = [{"testbench": "a"}, {"testbench": "a"}, {"testbench": "b"}]
+    return data
+
+
+def test_delta_naming_every_listed_testbench_is_a_match(tree):
+    result = check_pex_report(_write(tree, _two_testbench_envelope(tree)))
+    assert result["status"] == "match"
+    assert TESTBENCHES not in [check["field"] for check in result["checks"]]
+
+
+@pytest.mark.parametrize("removed", [0, 1])
+def test_one_removed_testbenches_entry_of_several_is_not_a_match(tree, removed):
+    data = _two_testbench_envelope(tree)
+    del data["testbenches"][removed]
+    result = check_pex_report(_write(tree, data))
+    assert result["status"] == "drifted"
+    assert _drifted(result) == [TESTBENCHES]
+    assert result["checks"][1]["field"] == TESTBENCHES
+    assert (
+        "name 2 testbench(es) but testbenches holds 1"
+        in (_row(result, TESTBENCHES)["error"])
+    )
+
+
+@pytest.mark.parametrize("envelope", [_command_envelope, _extract_only_envelope])
+def test_emptied_testbenches_with_delta_rows_is_not_a_match_in_any_mode(tree, envelope):
+    data = envelope(tree)
+    data["delta"] = [{"testbench": "a"}]
+    result = check_pex_report(_write(tree, data))
+    assert _drifted(result) == [TESTBENCHES]
+    assert (
+        "name 1 testbench(es) but testbenches holds 0"
+        in (_row(result, TESTBENCHES)["error"])
+    )
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [None, {}, ["not a row"], [{}], [{"testbench": None}], [{"testbench": ["a"]}]],
+)
+def test_delta_rows_naming_no_testbench_owe_none(tree, delta):
+    data = _command_envelope(tree)
+    data["delta"] = delta
+    assert check_pex_report(_write(tree, data))["status"] == "match"
+
+
+@pytest.mark.parametrize(
+    "key, value, code",
+    [
+        (
+            "device_only_netlist",
+            {"path": "device-only.spice", "scope": "repo"},
+            "device_only_netlist",
+        ),
+        (
+            "schematic_flatten",
+            {"netlist": {"path": None, "scope": "external"}},
+            "flattened_schematic",
+        ),
+    ],
+)
+def test_output_netlists_a_report_records_are_named_unchecked(tree, key, value, code):
+    data = _envelope(tree)
+    data[key] = value
+    result = check_pex_report(_write(tree, data))
+    assert result["status"] == "match"
+    assert result["not_checked"] == [*ALWAYS_UNCHECKED, "request_files", code]
+    data[key] = None
+    assert code not in check_pex_report(_write(tree, data))["not_checked"]
