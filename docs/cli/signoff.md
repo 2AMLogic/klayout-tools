@@ -1233,7 +1233,7 @@ citation gains `sim_closure`:
 | --- | --- | --- |
 | `verified` | Every include re-hashed to its recorded digest. | unchanged |
 | `stale` | An include was read and differs. `stale[]` names it as `{path, recorded, actual}`. A comment-only edit counts, exactly as for the top deck; `klt sim --check` gives the `cosmetic`/`electrical` diagnosis. | **`false`** |
-| `partial` | Nothing drifted, but some include could not be judged here: a host-resolved `$VAR`/`$PDK_ROOT` target, a `scope: "external"` entry, a file not readable from the grading context, or one git does not track. `unverifiable[]` names each with a `reason`. | unchanged |
+| `partial` | Nothing drifted, but some include could not be judged here: a host-resolved `$VAR`/`$PDK_ROOT` target, a `scope: "external"` entry, a file not readable from the grading context, one git does not track, or one the report recorded as Git-ignored (`scope: "repo-ignored"`, below). `unverifiable[]` names each with a `reason`. | unchanged |
 | `not_recorded` | The report carries no closure (it predates #2799) or `netlist_closure_error` is set; `reason` says which. Top-deck-only, as before. | unchanged |
 
 This is disclosure, as `input_verified` is for every kind but the
@@ -1249,6 +1249,20 @@ set, so existing citations grade exactly as before. `input_verified: true` on a
 `sim_closure.status` for how far the include check reached. `sim_closure` is
 absent on every other kind, and `klt sim` reports and the meaning of
 `provenance.input.content_hash` are unchanged.
+
+**An include the report recorded as Git-ignored (issue #10246).** A report
+written with `klt sim --closure-ignored-paths` names an include git ignores
+as `{path, scope: "repo-ignored", sha256}`. Signoff grades the commit, and
+that entry says the commit does not carry the file, so it is never read: its
+`unverifiable[]` row is `{"path": "<recorded path>", "reason": "ignored"}`,
+decided from the entry before any filesystem or index lookup. The row is the
+same on the host that still has the file, after the file was edited, in a
+clone that never had it, and over a tree with no git to ask (where an
+ordinary include is hashed by presence). The include is therefore never
+`verified` and never `stale`. The recorded path is what the opt-in adds: the
+gap is attributable to a file instead of a bare `external` row with `path:
+null`. To have the include graded, commit the file and re-run the
+simulation, which then records it as `scope: "repo"`.
 
 **`klt functional-verification` sources (issue #10460).** A
 `functional-verification` report names no single input artifact. It records
