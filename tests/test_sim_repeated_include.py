@@ -258,6 +258,22 @@ def test_a_local_copy_leaves_an_unsearched_library_to_the_engine(tmp_path, monke
     assert str(tmp_path / "p p/n.cir") in open(copy).read()
 
 
+def test_a_local_copy_never_pins_a_library_card_that_failed_once(tmp_path, monkeypatch):
+    """ngspice stops at the first ``.lib m.lib``. The second one would find the
+    file, because the card between them adds ``a/`` to the search."""
+    monkeypatch.setenv("EMPTY", str(_write(tmp_path, "empty.cir", "* empty\n")))
+    _write(tmp_path, "p p/n.cir", ".lib m.lib tt\n")
+    library = _write(tmp_path, "a/m.lib", ".lib tt\n.endl tt\n")
+    card = '.include "p p/n.cir"\n'
+    body = _write(
+        tmp_path, "body.cir", f".include $EMPTY\n{card}.lib a/m.lib tt\n{card}"
+    )
+    text = open(_local(body, tmp_path)).read()
+    assert f".lib {library} tt\n" in text
+    # n.cir is read where it lies, so its card is as written.
+    assert text.count(f'.include "{tmp_path}/p p/n.cir"\n') == 2
+
+
 _BRACKETS = [
     ("b[b,c]", "b[b,c]"),
     ("b(b;c)", "b(b;c)"),

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from ._spice_text import spice_lib_tokens
 from .sim_errors import SimError
@@ -145,6 +145,7 @@ class _Source:
     refs: list[_Reference]
     origin: str  # the path ngspice searches from
     strict: bool  # refuse a card whose file is in doubt
+    missed: set[int] = field(default_factory=set)  # `.lib` cards not found once
 
     def render(self, destinations: dict[str, str]) -> bytes:
         lines = list(self.lines)
@@ -270,7 +271,9 @@ class _ClosureWalk:
                 entry.source, entry.index, entry.card_index, entry.span
             )
             if ref is None or not os.path.isfile(ref.hit):
-                continue
+                entry.source.missed.add(entry.card_index)
+            if ref is None or entry.card_index in entry.source.missed:
+                continue  # ngspice stops at the first miss, so never pin it later
             self.search.record(entry.source.path, entry.card_index + 1)
             entry.source.refs.append(ref)
             if self.skip and self.skip(ref.hit):
@@ -367,13 +370,7 @@ class _ClosureWalk:
         key = os.path.realpath(ref.hit)
         self.search.record(source.path, index + 1, child=key)
         if key in self.sources:
-            self.search.reread(
-                key,
-                ref.written,
-                source.path,
-                index + 1,
-                strict=source.strict,
-            )
+            self.search.reread(key, ref.written, source.path, index + 1, source.strict)
             return None
         self.search.visit(ref.written)
         if self.skip and self.skip(ref.hit):

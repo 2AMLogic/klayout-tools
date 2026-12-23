@@ -179,7 +179,6 @@ class IncludeSearchPath:
         path: str,
         origin: str,
         line: int,
-        *,
         strict: bool = True,
     ) -> None:
         """Follow the inline includes of a file that already has a rewritten
