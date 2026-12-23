@@ -12256,11 +12256,17 @@ executed exactly as given with no crossing
   crossed point has an identical `corner_id` (`--resume` checkpoints and
   `pre_completed` reuse work across both forms). `corners[]` in the report is
   in record order, and `monte_carlo` clones each unit as usual.
-- Mutually exclusive with `corners.process` / `supply_v` / `temperature_c`
-  and with `exclude`; an empty list, a non-object record, an unknown record
-  key, an array-valued `supply_v`, or two records with the same `corner_id`
-  (supply is formatted to 3 decimals, so 0.1004 V and 0.1001 V collide) is a
-  `SimError`.
+- Mutually exclusive with `corners.process` / `supply_v` / `temperature_c` /
+  `options` and with `exclude`; an empty list, a non-object record, an unknown
+  record key, an array-valued `supply_v`, or two records with the same
+  `corner_id` (supply is formatted to 3 decimals, so 0.1004 V and 0.1001 V
+  collide) is a `SimError`. For `corners.options` only a nonempty map is
+  refused ([#10685](https://github.com/2AMLogic/klayout-tools/issues/10685)):
+  `{}` or `null` declares no axis and expands as if omitted, while a declared
+  axis is a `SimError` naming both fields before any corner runs. Before
+  #10685 such a request ran the units with none of the options and reported
+  `pass`. A setting shared by every unit belongs in
+  [`options.ngspice_options`](#solver-options-optionsngspice_options-issue-3111).
 - `corners.supply_waveforms` (#2902) may accompany `corners.units`
   (issue #4981): the top-level array applies to every unit, and each name
   must be a `supply_v` key of every unit, whose value is the supply the
