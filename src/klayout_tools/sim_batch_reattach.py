@@ -4,6 +4,7 @@ file-size ceiling."""
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -313,6 +314,34 @@ def _resume_or_submit_one_job(
             return result
     return _run_batch_job(
         config=config, job_id=new_job_id(), attach=False, **job_kwargs
+    )
+
+
+def resumes_a_recorded_shard(
+    artifacts_dir: str,
+    fingerprint: str | None,
+    corner_points: list[Any],
+    *,
+    resume: bool,
+) -> bool:
+    """Whether a retained shard map holds a job these units must re-attach to
+    (issue #10613): an attached entry -- one whose job may still be running,
+    :func:`sim_batch_shard_map.attached` -- whose recorded units are all among
+    ``corner_points``. The one-job path reads the submit receipt alone and
+    would submit again beside that job; told, it takes the fleet path, whose
+    plan keeps the recorded group. The harvest already checked the map
+    against ``fingerprint``."""
+    from . import sim_batch, sim_batch_shard_map
+
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    if not resume or fingerprint is None or not os.path.isfile(path):
+        return False
+    manifest = sim_batch._ShardManifest.open(artifacts_dir, fingerprint, 1, resume=True)
+    wanted = {point.corner_id for point in corner_points}
+    return any(
+        sim_batch_shard_map.attached(entry, manifest.probed) and set(units) <= wanted
+        for entry in manifest.prior.values()
+        if (units := sim_batch_shard_map.recorded_units(entry))
     )
 
 

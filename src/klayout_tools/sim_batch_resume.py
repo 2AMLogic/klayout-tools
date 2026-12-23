@@ -134,6 +134,7 @@ def _collect_resume_entry(
     by_id: dict[str, Any],
     known: frozenset[str] | set[str],
     *,
+    probed: dict[str, str | None],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -149,7 +150,9 @@ def _collect_resume_entry(
     never launched (``pending``/``submitted``) and a non-terminal status all
     stay untouched for the dispatch, each skip but the deliberate
     never-launched/known ones announced on stderr. A terminal entry is
-    collected through the attach machinery on its probe: never wait or launch."""
+    collected through the attach machinery on its probe: never wait or launch.
+    ``probed`` receives what the probe read (the job's state, or ``None`` when
+    ``status.json`` could not be read), for the dispatch (issue #10613)."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched, so there is no status to read (a `pending` shard
         # has not even uploaded its job, #8441) and no results to harvest;
@@ -165,7 +168,8 @@ def _collect_resume_entry(
         return None
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
-    state = str((status or {}).get("state") or "unknown")
+    probed[job_id] = (status or {}).get("state")
+    state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"
         _skip_notice(entry, reason)
@@ -263,8 +267,10 @@ def harvest_resume_shards(
     dispatch, which launches a submitted one under the recorded id when the
     partition is unchanged). A terminal entry is collected through the plain
     attach machinery (:func:`sim_batch._run_batch_job` with ``attach=True``)
-    and marked ``collected`` in the map; anything else is left alone. Returns
-    ``(corners, engine_version, remote_environment)`` -- the corners
+    and marked ``collected`` in the map; anything else is left alone, and the
+    map records what the probe read of it for the dispatch, which keeps a
+    shard whose job may still be running (issue #10613). Returns ``(corners,
+    engine_version, remote_environment)`` -- the corners
     :func:`_record_batch_checkpoint` filters and records (a terminally
     *failed* shard returns unrun corners, which that filter leaves
     outstanding). The environment carries only shards whose corners ran,
@@ -280,11 +286,11 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
-    if config is None:
-        config = sim_batch.resolve_batch_config(
-            request, corner_count=len(corner_points), timeout_s=timeout_s
-        )
+    config = config or sim_batch.resolve_batch_config(
+        request, corner_count=len(corner_points), timeout_s=timeout_s
+    )
     by_id = {point.corner_id: point for point in corner_points}
+    probed: dict[str, str | None] = {}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
@@ -297,6 +303,7 @@ def harvest_resume_shards(
             config,
             by_id,
             known,
+            probed=probed,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -326,7 +333,9 @@ def harvest_resume_shards(
         if environment is None or not environment.get("client_collected_at"):
             continue
         collected_indexes.append(index)
-    if collected_indexes or recovered:
+    if collected_indexes or recovered or probed:
+        # What the probe read rides the same write for the dispatch (#10613).
+        document[sim_batch_shard_map.PROBED_KEY] = probed
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
     if not fleet:
