@@ -38,7 +38,9 @@ collector re-attaches it (:func:`grading_request`) for the two reads that
 need it: ``_read_job_identity`` -- which marks the comparison ``required``
 and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
 :func:`attach_shard_stamps` keeps every slice's stamp on a split report,
-and the ``capacity_wait`` of each slice this client launched (issue #9944).
+under ``remote`` on each shard the slice's own ``environment.remote``
+block (issue #10200), and the ``capacity_wait`` of each slice whose launch
+is known to the reporting client or recorded in the map (issue #9944).
 
 **Launch configuration (issue #9908).** The worker's deck report records
 the thread pin and the init klt generated for it
@@ -172,7 +174,13 @@ def attach_shard_stamps(
     the merged report has no single value and keeps each shard's own. The
     capacity each shard's job was selected for (issue #10198) -- the
     persisted one under ``--attach`` -- is copied the same way, ``None``
-    for a shard whose job left no environment."""
+    for a shard whose job left no environment.
+    Under ``remote`` each shard keeps its whole ``environment.remote``
+    block, as the client that collected the job assembled it (issue #10200):
+    instance type, elapsed seconds, runner identity, ``worker_environment``
+    and the launch facts the map recorded -- each of the last two ``None``
+    when unknown or nothing was collected. The merge keeps one ``remote``
+    for the run and would otherwise drop every slice's own."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
@@ -186,6 +194,14 @@ def attach_shard_stamps(
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
         if recovery:
             shard[sim_decks_recovery.UNIT_RECOVERY_KEY] = recovery
+        # Always there, ``None`` when unknown: ``job_ceiling`` when the submit
+        # recorded no assessment for the shard, ``worker_environment`` when
+        # the job's outputs were not collected.
+        shard["remote"] = {
+            **remote,
+            "job_ceiling": remote.get("job_ceiling"),
+            "worker_environment": remote.get("worker_environment"),
+        }
 
 
 def _failure_message(

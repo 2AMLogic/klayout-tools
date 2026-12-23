@@ -47,11 +47,12 @@ CORPUS = (
 #: on issue #9037 when `decks/sky130_tap.py` added `difftap.10`, and on
 #: issue #9295 when the SKY130 deck docstring explained the MiM capacitance estimate,
 #: on issue #10032 when the unmodeled MiM rule inventory was reconciled with
-#: the native decks, on issue #10072 when the inductor definitions joined the
-#: deck identity, and on issue #10385 when the deck recorded the latch-up and ESD
-#: notes, the published hvntm.7 id and five area markers.
+#: the native decks, on issue #10072 when the inductor definitions joined
+#: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
+#: added rpm.3 and rpm.7, and on #10385 when the latch-up and ESD
+#: disclosures and five area markers joined the deck.
 SKY130_DECK_HASH = (
-    "sha256:21a6cb82ff530dfba3c59b5b5f970a5c5ea40f8a6fda05b544ea03970ae188c7"
+    "sha256:c399c730b434a74266fbe1292fbf7cac476c01ed0a1237d5000a399b2a5ae7e7"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

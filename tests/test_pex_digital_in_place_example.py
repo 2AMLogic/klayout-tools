@@ -119,6 +119,38 @@ def test_only_the_active_source_can_supply_the_waveform(
         )
 
 
+@pytest.mark.parametrize("run", [run_pex_dry_run, run_pex])
+@pytest.mark.parametrize(
+    ("card", "message"),
+    [
+        ("Vsw A 0 PULSE(0 0 2n 0.5n 0.5n 40n 80n)", "PULSE levels are both 0"),
+        ("Vsw A 0 PULSE(1.8 1.8 2n 0.5n 0.5n 40n 80n)", "levels are both 1.8"),
+        ("Vsw A 0 PULSE(0 1.8 900n 0.5n 0.5n 40n 80n)", "delay 900n is at or past"),
+        ("Vsw A 0 PULSE(0 1.8 200n 0.5n 0.5n 40n 80n)", "delay 200n is at or past"),
+        ("Vsw A 0 PWL(0 0 100n 0)", "every PWL value is 0"),
+        ("Vsw A 0 PWL(0 0 250n 0 251n 1.8)", "PWL holds 0 until 250n"),
+    ],
+)
+def test_a_static_switching_card_is_refused_before_anything_runs(
+    example, monkeypatch, run, card, message
+):
+    """Issue #10301: the committed request stops at 200n, and both entry
+    points read that off it."""
+    _unreachable(monkeypatch, "run_extract")
+    _unreachable(monkeypatch, "run_sim")
+    bench = example / "testbench.spice"
+    bench.write_text(bench.read_text().replace(_PULSE_CARD, card))
+    with pytest.raises(PexError, match=message):
+        run(
+            str(example / "mixed-signal.gds"),
+            [str(example / "pex.request.json")],
+            "sky130",
+            declared_pins=_PINS,
+            digital_in_place_cell="INV",
+            digital_switch_sources=["Vsw"],
+        )
+
+
 def test_dry_run_checks_the_declaration_like_the_real_run(example):
     args = (
         str(example / "mixed-signal.gds"),
@@ -188,7 +220,14 @@ def test_example_runs_both_blocks_through_one_request(example, capsys, monkeypat
     )
     assert block["stimulus"] == {
         "sources": ["Vsw"],
-        "cards": [{"testbench": 0, "source": "Vsw", "card": _PULSE_CARD}],
+        "cards": [
+            {
+                "testbench": 0,
+                "source": "Vsw",
+                "card": _PULSE_CARD,
+                "tran_stop_s": 2e-07,
+            }
+        ],
         "legs": ["schematic", "extracted"],
         "verification": "source_cards_only",
     }
@@ -215,6 +254,43 @@ def test_example_runs_both_blocks_through_one_request(example, capsys, monkeypat
     item = _item7_analog(json.loads(capsys.readouterr().out))
     assert (item["status"], item["reason"]) == ("met", None)
     assert item["citation"]["digital_in_place"] == block
+
+
+@_SKIP_NO_NGSPICE
+def test_a_run_declaring_the_analog_cell_is_not_the_manifests_claim(
+    example, capsys, monkeypatch
+):
+    """Issue #10301, finding 1: `ANALOG_R` is placed under the top, so the
+    run is a well-formed coupled report -- of a cell the manifest did not
+    name as its digital one."""
+    monkeypatch.chdir(example.parents[2])
+    exit_code, report = _pex(
+        example,
+        capsys,
+        "--digital-in-place",
+        "ANALOG_R",
+        "--digital-switch-source",
+        "Vsw",
+    )
+
+    assert exit_code == 0 and report["status"] == "pass"
+    assert report["digital_in_place"]["cell"] == "ANALOG_R"
+    assert (
+        main(
+            [
+                "signoff",
+                "--manifest",
+                str(example / "manifest.json"),
+                "--format",
+                "json",
+            ]
+        )
+        == 3
+    )
+    item = _item7_analog(json.loads(capsys.readouterr().out))
+    assert (item["status"], item["reason"]) == ("unmet", "digital_not_in_place")
+    assert item["detail"]["expected_cell"] == "INV"
+    assert item["detail"]["reported_cell"] == "ANALOG_R"
 
 
 @_SKIP_NO_NGSPICE

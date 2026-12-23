@@ -179,6 +179,7 @@
       "pad.angle.1",
       "pad.ongrid.1",
       "poly.enclosing.licon.1",
+      "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
       "psdm.space.1",
@@ -191,6 +192,7 @@
       "pwell_rs.ongrid.1",
       "rpm.angle.1",
       "rpm.ongrid.1",
+      "rpm.separation.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.enclosed.nwell.1",
@@ -519,11 +521,9 @@
       "rfdiode.2",
       "rpm.10",
       "rpm.2",
-      "rpm.3",
       "rpm.4",
       "rpm.5",
       "rpm.6",
-      "rpm.7",
       "rpm.8",
       "rpm.9",
       "thkox.1",
@@ -1048,6 +1048,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.rpm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "psdm.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -1093,6 +1097,10 @@
       },
       {
         "id": "rpm.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.separation.poly.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1236,7 +1244,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:21a6cb82ff530dfba3c59b5b5f970a5c5ea40f8a6fda05b544ea03970ae188c7",
+      "content_hash": "sha256:c399c730b434a74266fbe1292fbf7cac476c01ed0a1237d5000a399b2a5ae7e7",
       "released": null
     },
     "input": {

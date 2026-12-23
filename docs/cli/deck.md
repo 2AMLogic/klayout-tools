@@ -310,7 +310,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 128,
+      "enforced_rule_count": 136,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]
@@ -367,7 +367,7 @@ The example uses a placeholder hash and shows selected device classes.
   `hvntm.7`, which neither open KLayout runset checks. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
   families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
-  end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.3d`/`Vn.4b`/`Vn.4c` ids (issue #3968) (the example above is abbreviated). A clean `klt drc` result covers only the
+  end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.4b` ids (issue #3968) (the example above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is enforced since issue #10348). A clean `klt drc` result covers only the
   modeled rules, not full native-runset coverage. Additive and optional for
   consumers.
 

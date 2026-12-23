@@ -85,7 +85,8 @@ There is no separate template for sampled files.
 > `hermit.md` + `hermit-patterns.md`; a cron Guide reads only `guide.md`), and
 > there is no shared file an agent can `source`. A cross-file pointer would force
 > a role to load another role's prompt, breaking self-containment. Keep each copy
-> standalone; if you change the goal-discovery logic, update all three.
+> standalone. The three roadmap paths are the shared part: change them in all
+> three. Architect's copy adds its own ordered lookup and age check.
 
 ### Goal Discovery Function
 
@@ -102,11 +103,14 @@ discover_project_goals() {
     grep -i "milestone\|current:\|target:" README.md | head -5
   fi
 
-  # 2. Check roadmap
-  if [ -f docs/roadmap.md ] || [ -f ROADMAP.md ]; then
-    echo "Roadmap deliverables:"
-    grep -E "^- \[.\]|^## M[0-9]" docs/roadmap.md ROADMAP.md 2>/dev/null | head -10
-  fi
+  # 2. Check roadmap: the first of the three recognised paths
+  local f
+  for f in ROADMAP.md docs/ROADMAP.md docs/roadmap.md; do
+    [ -f "$f" ] || continue
+    echo "Roadmap deliverables ($f):"
+    grep -E "^- \[.\]|^## M[0-9]" "$f" | head -10
+    break
+  done
 
   # 3. Current priority work
   echo "Current priority work:"

@@ -153,6 +153,16 @@ corner-invariant echo appears only when the field was given, and a
 same entry keys through the shared validator. See
 [`docs/cli/sta.md`](cli/sta.md)'s "Multicycle paths" and "Timing exceptions".
 
+`klt sta`'s virtual clocks are a third case (issue #10192): the additive
+request key `constraints.virtual_clocks` (`[{name, period_ns}]`, port-less
+clocks that `input_delays[].clock`, `output_delays[].clock` and
+`clock_groups` may name), again with no `schema_version` bump. Every request
+without the key generates byte-identical Tcl and an unchanged response; on
+the response side `clock_targets` gains `virtual_clocks` only when the key
+was given. An older `klt` silently ignores the key the same way, since
+`constraints` has no unknown-key check, so that echo is how a caller confirms
+the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
@@ -1339,6 +1349,22 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 > `$KLT_BATCH_CAPACITY_WAIT_S` > unset, and `source` says `flag`, `request`,
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
+
+**Deck-list unit content hashes (issue #10397).** Each unit result in a
+`klt sim` deck report carries five additive fields in `schema_version: 4`.
+`output_sha256` maps every declared unit-relative output path to its raw-byte
+SHA-256 or `null` for missing or unrecorded content. `stdout_sha256` and
+`stderr_sha256` identify the captured stream bytes. `input_sha256` and
+`include_sha256` map staged names to the declared input and include digests
+from the completion key. A known empty map is `{}`.
+
+Resume and recovery report the runner's recorded evidence. An older version
+1 completion record supplies the output and closure digests and leaves the
+stream digests `null`. For a unit without completion evidence or a collected
+report from an older runner, both stream digests and closure maps are `null`,
+and each declared output maps to `null`. This includes partial streams
+recovered after interruption. See [deck-list response](cli/sim.md#response)
+for the field definitions.
 
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
@@ -3708,8 +3734,16 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+The same holds for a diagnostic line that follows a report: `klt version
+--require` still emits its report and exits `3` for a missing command, and
+`klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
 For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
 reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
+
+A `klt` started with file descriptor 2 already closed (`klt ... 2>&-`) behaves
+as if its stderr were the null device: what it would write there is dropped,
+none of it is written to stdout instead, and the exit code is the one a
+connected stderr gets (issue #10415).
 
 **Warning delivery (issues #6935, #7203).** The CLI defers `klt`'s
 human-readable warning lines for the duration of a `--format json`
@@ -4139,6 +4173,17 @@ Failed or incomplete runs use `stimulus.planned_legs` to identify the
 requested legs, including any skipped in preflight. `klt signoff` quotes the block as
 `citation.digital_in_place` on a `pex` citation. All are additive, so **no
 `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
+Issue #10301 adds `tran_stop_s` (number or `null`) to each
+`stimulus.cards[]` entry: the transient stop time the card's first edge was
+checked against. On the `klt signoff` side it adds the optional
+evidence-entry key `digital_in_place_cell` (string) and, beside a
+`digital_not_in_place` refusal for a cell mismatch, `detail.expected_cell`
+and `detail.reported_cell`. All additive, **no `schema_version` bump**. Two
+verdicts tighten: `require_digital_in_place: true` on item 7 of a block that
+is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
+quoted switching card is provably static is now `digital_not_in_place`. See
+[`cli/signoff.md`](cli/signoff.md).
 
 ### `klt pex` schematic-side content digests (issue #2875)
 
