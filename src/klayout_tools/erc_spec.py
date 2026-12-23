@@ -754,8 +754,9 @@ def _parse_well_complement_of(
     (see :func:`~klayout_tools.erc_well_regions._tie_well_region`), so it follows the
     layout instead of going stale like a hand-kept ``well_boxes`` list.
 
-    Omitted/``null`` -> ``[]``. Valid only with ``well_layer: null``
-    (:func:`_parse_well_declaration`).
+    With ``well_boxes`` too, the region is the boxes minus these layers
+    (issue #10379). Omitted/``null`` -> ``[]``. Valid only with
+    ``well_layer: null`` (:func:`_parse_well_declaration`).
     """
     raw = entry.get("well_complement_of")
     if raw is None:
@@ -863,8 +864,8 @@ def _parse_well_selection(
 def _parse_well_declaration(
     entry: dict[str, Any], spec_path: str, index: int
 ) -> dict[str, Any]:
-    """One ``ties[]`` entry's well declaration -- the ``well_layer`` /
-    ``well_boxes`` keys, of which exactly one is populated (issue #2255), plus
+    """One ``ties[]`` entry's well declaration -- the ``well_layer`` key or a
+    substrate source (issues #2255, #3750 and #10379), plus
     the four well-side class selectors that ride on the first
     (:func:`_parse_well_selection`).
 
@@ -885,7 +886,8 @@ def _parse_well_declaration(
       separating marker cannot use.
     - ``"well_layer": null`` + a non-empty ``well_boxes`` -- the
       native-substrate form: nothing is drawn, so the caller names the
-      region they are claiming.
+      region they are claiming. ``well_complement_of`` may replace the boxes,
+      or cut its drawn layers out of them (issue #10379).
 
     The selectors (``well_requires``/``well_excludes``, issue #2339;
     ``well_requires_boxes``/``well_excludes_boxes``, issue #2540) ride on the
@@ -917,12 +919,6 @@ def _parse_well_declaration(
         **_parse_well_selection(entry, spec_path, index, raw is not None),
     }
     if raw is None:
-        if well_boxes and complement:
-            raise ErcError(
-                f"spec '{spec_path}': ties[{index}] declares both well_boxes "
-                "and well_complement_of; they are alternative ways to name "
-                "the substrate region, so give exactly one"
-            )
         if not well_boxes and not complement:
             raise ErcError(
                 f"spec '{spec_path}': ties[{index}].well_layer is null, so "
@@ -930,7 +926,8 @@ def _parse_well_declaration(
                 "this tie covers (a non-empty array of [left, bottom, right, "
                 f"top] micrometre boxes) or ties[{index}].well_complement_of "
                 "must name the well layer(s) the substrate is the complement "
-                "of; to declare no tie at all, omit the "
+                "of (or both: the boxes minus those layers); to declare no "
+                "tie at all, omit the "
                 "entry and state why in the top-level 'ties_disclosure'"
             )
         return {"well_layer": None, **declaration}
@@ -939,7 +936,7 @@ def _parse_well_declaration(
             f"spec '{spec_path}': ties[{index}].well_complement_of derives a "
             f"substrate region for a tie with no drawn well, so "
             f"ties[{index}].well_layer must be null (got {str(raw)!r}); it "
-            "cannot be combined with a drawn well_layer or with well_boxes"
+            "cannot be combined with a drawn well_layer"
         )
     if well_boxes:
         raise ErcError(
@@ -971,9 +968,10 @@ def _validate_ties(
     or declared dedicated. A named ``through`` via qualifies its physical
     connection to the ``connect_to`` role. Omission uses polygon overlap.
 
-    A tie names its drawn well layer or asserts substrate geometry with
-    ``well_boxes`` when ``well_layer`` is null (#2255). An assertion covering
-    the whole cell is graded as skipped (see :func:`_degenerate_tie_reasons`).
+    A tie names its drawn well layer, or sets ``well_layer`` to null and gives
+    ``well_boxes`` and/or ``well_complement_of`` (#2255, #3750, #10379). An
+    assertion covering the whole cell is graded as skipped
+    (see :func:`_degenerate_tie_reasons`).
 
     ``well_requires``/``well_excludes`` (optional arrays of
     ``"<layer>/<datatype>"``, issue #2339) narrow the *drawn* well the way

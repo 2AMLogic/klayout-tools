@@ -45,6 +45,8 @@ from pathlib import Path
 
 import yaml
 
+from helpers.ci_run_scripts import pytest_node_ids
+
 REPO_ROOT = Path(__file__).parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
@@ -150,8 +152,9 @@ def _step_by_name(job: dict, name: str) -> dict:
 
 
 def _pytest_files(run: str) -> set[str]:
-    """Every test file a pytest invocation names, node ids reduced to files."""
-    return {node.split("::", 1)[0] for node in re.findall(r"\btests/\S+", run)}
+    """Every test file a pytest invocation names, node ids reduced to files,
+    shell comments excluded."""
+    return {node.split("::", 1)[0] for node in pytest_node_ids(run)}
 
 
 def _pdk_store_cache_steps(job: dict, uses_prefix: str) -> list[dict]:
@@ -450,9 +453,11 @@ def test_cross_check_job_runs_the_gf180mcu_sibling_native_oracles() -> None:
     step is skipif-skipped on every leg (no `klayout` binary, no gf180mcuD)
     while the verdict keeps claiming an agreement CI never ran -- the #8443
     hole reopening at the edges. Compared as whole node ids: a whole-file
-    entry would also collect those modules' other skipif tests."""
+    entry would also collect those modules' other skipif tests. Node ids are
+    read outside shell comments, so one left only in a ``#`` line does not
+    count."""
     run = _step_by_name(_cross_check_job(), CROSS_CHECK_PYTEST_STEP)["run"]
-    listed = set(re.findall(r"\btests/\S+", run))
+    listed = pytest_node_ids(run)
     missing = set(CROSS_CHECK_SIBLING_NATIVE_ORACLES) - listed
     assert not missing, (
         f"Add to the {CROSS_CHECK_JOB} job's `{CROSS_CHECK_PYTEST_STEP}` step: "

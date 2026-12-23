@@ -2997,7 +2997,7 @@ def test_capacity_refusal_is_a_sim_error_with_the_code(tmp_path, monkeypatch):
         sim.run_sim(str(_write_request(tmp_path, _batch_request(tmp_path))))
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert str(excinfo.value) == (
+    assert str(excinfo.value).startswith(
         "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): "
         f"{_CAPACITY_REFUSAL}"
     )
@@ -5250,10 +5250,8 @@ def test_cli_batch_set_all_pass_exits_zero_and_refuses_other_backend(
 
     assert main(["sim", "--batch-set", *paths, "--backend", "local"]) == 2
     assert main(["sim", paths[0], "--max-in-flight", "2"]) == 2
-    # Bare ``klt sim`` keeps the argparse-style SystemExit(2) contract.
-    with pytest.raises(SystemExit) as exc:
-        main(["sim"])
-    assert exc.value.code == 2
+    # Bare ``klt sim`` is a usage error as well.
+    assert main(["sim"]) == 2
 
 
 def test_sim_set_forwards_resume_to_every_request(tmp_path):

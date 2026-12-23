@@ -1,6 +1,7 @@
 """A fresh client collects a split deck list's ``--submit-only`` map with
-``--attach`` (issue #9978), and the submit reports a shard the fleet
-refused. The submit itself is ``test_sim_decks_split_submit.py``.
+``--attach`` (issue #9978), the submit reports a shard the fleet refused,
+and each collected shard keeps its own worker facts (issue #10200). The
+submit itself is ``test_sim_decks_split_submit.py``.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import write_request
-from test_sim_decks_batch_split import _request, _staged_ids
+from test_sim_decks_batch_split import _request, _run, _staged_ids
 from test_sim_decks_split_capacity import (
     _EXHAUSTED,
     _abandoned,
@@ -24,6 +25,12 @@ from test_sim_decks_split_capacity import (
     _refuse_shard,
     _waiter,
     _waiting,
+)
+from test_sim_decks_split_shard_facts import (
+    _FACTS,
+    _STATUS_FIELDS,
+    _install_workers,
+    _two_unit_request,
 )
 from test_sim_decks_split_submit import (
     _IDS,
@@ -57,6 +64,56 @@ def test_a_fresh_client_attaches_the_map_in_request_order(tmp_path, monkeypatch)
         s["job_id"] for s in submitted["shards"]
     ]
     assert [s["state"] for s in remote["shards"]] == ["collected"] * 3
+
+
+def test_each_shard_keeps_its_own_worker_facts(tmp_path, monkeypatch):
+    """Two one-deck jobs, each reporting its own worker (#10200): from a
+    shard's job id and deck id one reaches its own instance type, elapsed
+    time, CPU model and engine banner -- the fields a one-job report carries
+    under ``environment.remote`` -- and the fleet's ``done`` still reads
+    ``collected``. The fake fleet and its per-deck facts are those of
+    ``test_sim_decks_split_shard_facts.py``."""
+    _fleet, _calls = _install_workers(monkeypatch)
+    request = _two_unit_request(tmp_path)
+    submitted = _run(tmp_path, request, submit_only=True)
+
+    report = _attach(tmp_path, request, submitted["manifest_path"])
+
+    assert [u["id"] for u in report["units"]] == ["d0", "d1"]
+    assert [u["status"] for u in report["units"]] == ["pass", "pass"]
+    remote = report["environment"]["remote"]
+    assert remote["split"] is True and remote["shard_count"] == 2
+    assert [s["state"] for s in remote["shards"]] == ["collected", "collected"]
+    assert [s["job_id"] for s in remote["shards"]] == [
+        s["job_id"] for s in submitted["shards"]
+    ]
+    for shard in remote["shards"]:
+        fact = _FACTS[shard["unit_ids"][0]]
+        own = shard["remote"]
+        assert own["job_id"] == shard["job_id"]
+        assert {field: own[field] for field in _STATUS_FIELDS} == fact["status"]
+        assert own["state"] == "done" and own["exit_code"] == "0"
+        assert own["runner_klt_version"] == fact["runner"]
+        assert own["runner_compatibility"] == "match"
+        worker = own["worker_environment"]
+        assert worker["capture"] == "ok"
+        assert (
+            worker["simulator"]["version_banner"]
+            == fact["capture"]["simulator"]["version_banner"]
+        )
+        assert worker["cpu_model"] == fact["capture"]["cpu_model"]
+        assert worker["pdk"]["stamp_sha256"] == fact["capture"]["pdk"]["stamp_sha256"]
+        # The shard's #9399 stamps are the same worker's.
+        assert shard["worker_pdk"] == worker["pdk"]
+        assert shard["pdk_stamp_comparison"] == worker["pdk_stamp_comparison"]
+    first, second = (s["remote"] for s in remote["shards"])
+    for field in _STATUS_FIELDS:
+        assert first[field] != second[field], field
+    assert (
+        first["worker_environment"]["simulator"]["version_banner"]
+        != second["worker_environment"]["simulator"]["version_banner"]
+    )
+    assert first["runner_klt_version"] != second["runner_klt_version"]
 
 
 def test_attach_without_the_split_override_is_refused(tmp_path, monkeypatch):

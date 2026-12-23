@@ -2938,8 +2938,12 @@ with the two-stack `klt components` recipe in
 
 sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
-sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
-bare `R`-card form, never a guessed `X` subcircuit call; see "SPICE model
+sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` never turns them into a
+guessed `X` subcircuit call. They keep the plain `R`-card form, and under
+`--pdk` the card's model token is that `.model` name (issue #10380):
+`R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, which the PDK's own
+`sky130.lib.spice` corner sections resolve. Without `--pdk` the token is the
+bare class name (`res_generic_m1`), as before; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
 flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
 `tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
@@ -4264,7 +4268,13 @@ naming the option.
 None of them has a FinFET implementation. `--pins` and `--def-net-names`
 (issue #4559) are supported: they reuse the planar declared-pin demotion and
 DEF net-name rename, which is what `klt place-and-route`'s `post_route_spef`
-pass needs on a routed ASAP7 GDS. ASAP7 DRC is the separate
+pass needs on a routed ASAP7 GDS. A hard macro placed from an abstract
+LEF view contributes no devices on this deck. With `--def-net-names`, a
+named route connected only to such macro pins keeps its wire parasitics
+when the device-free instances are purged. Ports keep their pins and
+macro-to-macro nets stay internal. Without the option the purge still
+drops these nets (issue #10321, see “Hard macros are abstracted” in
+[`place-and-route.md`](place-and-route.md)). ASAP7 DRC is the separate
 DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
 [`docs/cli/drc.md`](drc.md)), and `klt lvs` compares a FinFET deck with an
 `nfin`-preserving reference reader (issue #2813; see
@@ -6223,7 +6233,7 @@ recognised analog device classes):
 | Device class | sky130 | gf180mcu | sg13g2 | Geometry on the `X` card |
 |---|---|---|---|---|
 | MOS (`nfet`/`pfet`) | ✅ (plus `hvi`-scoped `g5v0d10v5` flavour, issue #1369) | ✅ (plus `Dualgate`-scoped `06v0` flavour, issue #1111) | ✅ `sg13_lv_*` (plus `ThickGateOx`-scoped `sg13_hv_*` flavour, issue #1231) | `L`/`W`/`AS`/`AD`/`PS`/`PD`, read off the device (issue #695) |
-| Resistor | ✅ poly flavours; ❌ `res_generic_m1`..`res_generic_m5` (verified carve-out, issue #1621 — no real subcircuit exists) | ✅ (all flavours) | ✅ `rsil`/`rppd`/`rhigh` (issue #1457); ❌ `res_metal1`/`res_metal2` (verified carve-out — no real subcircuit exists) | `l`/`w` (sky130 or sg13g2) or `r_length`/`r_width` (gf180mcu), read off the device |
+| Resistor | ✅ poly flavours; `res_generic_m1`..`res_generic_m5` keep their `R` card under the PDK's `.model` name `sky130_fd_pr__res_generic_mN` (issue #10380; no `.subckt` exists, #1621) | ✅ (all flavours) | ✅ `rsil`/`rppd`/`rhigh` (issue #1457); ❌ `res_metal1`/`res_metal2` (verified carve-out — no real subcircuit or model exists) | `l`/`w` (sky130 or sg13g2) or `r_length`/`r_width` (gf180mcu), read off the device |
 | Capacitor (MiM) | ✅ | ✅ | ✅ `cap_cmim`/`rfcmim` (issue #1470) | `l`/`w` (sky130 or sg13g2) or `c_length`/`c_width` (gf180mcu), derived from the extracted plate area+perimeter |
 | Capacitor (MoM) | — (no MoM recognition in that deck) | — (no MoM recognition in that deck) | ❌ (bare, unmodelled-value card — `cap_cmomi`/`cap_cmomf` are recognised as of issue #1466, on `sg13g2` **and** `sg13cmos5l`, with no `C` at all to bind; a curated `--pdk` model table is out of scope until this device gets a real compact model to bind against) | n/a |
 | Bipolar | ✅ (`pnp`) | ❌ (carve-out) | — (no bipolar recognition in that deck yet) | none — a geometry-named variant selected by emitter area |
@@ -6525,11 +6535,23 @@ future epic):
   `res_generic_po` (its base poly flavour) but defines **only** a bare
   `.model sky130_fd_pr__res_generic_mN r ...` card for every metal flavour
   — no `.subckt` at all — so there is no real subcircuit for this binding to
-  call. They stay bare `R` cards under `--pdk`, the same discipline as
+  call. They keep the plain `R` card under `--pdk`, the same discipline as
   sg13g2's `res_metal1`/`res_metal2` immediately above; see
   `decks/sky130.py`'s provenance comment on these five entries for the full
   verification (including the milliohm/ohm unit-convention mismatch between
-  `sky130.lvs`'s metal- and poly-resistor blocks).
+  `sky130.lvs`'s metal- and poly-resistor blocks). **The card's model token
+  is that `.model` name** (issue #10380): `R$1 RA RB 0.72
+  sky130_fd_pr__res_generic_m1 L=6U W=1U` — value, nodes and `L=`/`W=` are
+  the same card the bare form writes, and `devices[].class` and
+  `device_counts` still report `res_generic_m1`. Before #10380 the token was
+  the bare class name, which nothing under `libs.tech/ngspice` defines, so
+  `klt sim` stopped at netlist load on every `sky130.lib.spice` corner with
+  `unknown parameter (res_generic_m1)`. sg13g2's `res_metal1`/`res_metal2`
+  are unchanged: their install defines no model to name, so the bare class
+  token stays. A `--pdk` deck still reads back as its class in `klt lvs`, so
+  the extracted layout compares against a schematic that spells the device
+  either way (see [`docs/cli/lvs.md`](lvs.md), the foundry-style `R` card
+  note under `reference.form: "subckt-call"`).
 - **Three curated decks** (`sky130`, `gf180mcu`, `sg13g2` — the last as of
   issue #1231, resolved from the `ihp-sg13g2` variant name IHP-Open-PDK
   installs use); a resolved PDK whose
@@ -10538,7 +10560,15 @@ pre-extracted `layout.netlist` stays a faithful serialization of the same
 testbench adds a matching `.model res_generic_po r`. (Unrelated to
 `--parasitics`, whose injected R/C elements are deliberately emitted as
 *bare* `R`/`C` cards with no model token and no `L=`/`W=` — see "Drawn
-resistors" below for the scope of the geometry suffix.)
+resistors" below for the scope of the geometry suffix.) **One family needs no
+testbench model under `--pdk`** (issue #10380): a sky130 drawn metal resistor
+is written as `R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U`, the
+`.model` name the PDK's own `sky130_fd_pr__model__r+c.model.spice` defines,
+so a testbench that `.lib`s `sky130.lib.spice` resolves it directly; the bare
+class token it used to carry (`res_generic_m1`) is defined nowhere in that
+library, and ngspice stopped at load with `unknown parameter
+(res_generic_m1)`. Without `--pdk` the token is still the class name, and
+the testbench supplies the `.model` as for any other class above.
 
 **Three-terminal (bulk-bearing) resistor classes are written as `X` calls,
 not `R` cards (issue #1157).** A drawn-resistor class whose recognised

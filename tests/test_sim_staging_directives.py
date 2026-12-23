@@ -112,7 +112,9 @@ def test_commented_include_inside_a_staged_include_is_staged_too(tmp_path):
     assert staged.host_resolved_detail == ()
 
 
-def test_commented_env_var_include_is_host_resolved_by_its_real_target(tmp_path):
+def test_commented_env_var_include_uses_its_real_target(tmp_path, monkeypatch):
+    model = _write(tmp_path / "model", "b.sp", "* local model\n")
+    monkeypatch.setenv("INCDIR", str(model.parent))
     netlist = _write(
         tmp_path,
         "tb.spice",
@@ -122,11 +124,13 @@ def test_commented_env_var_include_is_host_resolved_by_its_real_target(tmp_path)
 
     staged = _stage(netlist)
 
-    assert staged.includes == ()
-    assert staged.netlist.local_path == str(netlist)
+    assert [file.local_path for file in staged.includes] == [str(model)]
+    assert staged.netlist.content == (
+        '.include "$PDK_ROOT/libs.tech/ngspice/foo.spice" $ models\n'
+        '.inc "b.sp" ; models\n'
+    )
     assert staged.host_resolved_detail == (
         ("$PDK_ROOT/libs.tech/ngspice/foo.spice", "env_var"),
-        ("${INCDIR}/b.sp", "env_var"),
     )
 
 

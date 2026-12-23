@@ -95,6 +95,50 @@ pub struct MomRequest {
     /// `fullwave.rs`'s "Ports and de-embedding" module docs.
     #[serde(default)]
     pub ports: Vec<PortRequest>,
+    /// The stratified dielectric/substrate stack under and around the
+    /// conductors (#10058, phase 1): oxide over one or more finite-resistivity
+    /// silicon layers, optional ground plane. Omitted (the default) by every
+    /// pre-#10058 request, which keeps solving in the single homogeneous
+    /// `background_permittivity` medium. When present it is validated
+    /// (`layered::LayeredMedium::from_request`) and echoed by a warning: this
+    /// release's `capacitance_matrix_ff` still comes from the homogeneous
+    /// solve, because the substrate-aware capacitance path is #10059's. See
+    /// docs/cli/mom.md's "Dielectric and substrate layers".
+    #[serde(default)]
+    pub dielectric_stack: Option<DielectricStackRequest>,
+}
+
+/// The dielectric layers of a request's [`MomRequest::dielectric_stack`],
+/// bottom to top (see docs/cli/mom.md's "Dielectric and substrate layers"
+/// for units and conventions). The half-space above the top layer is the
+/// `background_permittivity` medium; a `ground_plane` is a perfect conductor
+/// at the bottom face of the layer carrying it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DielectricStackRequest {
+    /// At least one layer; `layers[0]` may not be a bottom half-space when
+    /// it carries the ground plane.
+    pub layers: Vec<DielectricLayerRequest>,
+}
+
+/// One dielectric (or conductive-substrate) layer of the stack, in
+/// micrometres. Distinct from [`ConductorRequest`]'s own
+/// `conductivity_s_per_m`: that is the metal's, this is the medium's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DielectricLayerRequest {
+    pub z0_um: f64,
+    pub z1_um: f64,
+    /// Relative permittivity (real, positive).
+    pub permittivity: f64,
+    /// Conductivity, siemens per meter; zero (the default) is a lossless
+    /// layer.
+    #[serde(default)]
+    pub conductivity_s_per_m: f64,
+    /// A perfect-conductor plane at this layer's bottom face (`z0_um`). Only
+    /// the bottom-most layer may carry it.
+    #[serde(default)]
+    pub ground_plane: bool,
 }
 
 /// One port definition for the full-wave solve's S-parameter extraction

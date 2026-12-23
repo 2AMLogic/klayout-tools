@@ -17,11 +17,11 @@ from . import remote_transport
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
     _BATCH_LAUNCH_TIMEOUT_S,
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
     BatchClientInterrupted,
     BatchError,
 )
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import capacity_code, capacity_error, capacity_limit
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, BatchJobSpec
@@ -31,9 +31,6 @@ LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
-_RETRYABLE_LAUNCH_CODES = frozenset(
-    {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
-)
 
 DEFAULT_AWS_METADATA_SERVICE_TIMEOUT = "10"
 DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS = "10"
@@ -378,6 +375,7 @@ def _run_checked(
     label: str,
     *,
     classify: Callable[[str, int], str | None] | None = None,
+    launch_profile: str | None = None,
     redact: str | None = None,
     aws_transfer: bool = False,
     before_retry: Callable[[], None] | None = None,
@@ -390,6 +388,7 @@ def _run_checked(
     because the message can reach committed reports (issue #3890).
     A replayable AWS transfer opts into credential retries with ``aws_transfer``.
     Uploads use ``before_retry`` to recheck admission after each backoff.
+    A launch with a submitted image profile includes its capacity refusal evidence.
     Credential failures never copy raw stderr into the error message.
     """
     try:
@@ -402,40 +401,24 @@ def _run_checked(
     except OSError as exc:
         raise BatchError(f"{label} could not be spawned: {exc}") from exc
     if result.returncode != 0:
-        detail = (result.stderr or "").strip()
-        code = classify(detail, result.returncode) if classify is not None else None
+        stderr = (result.stderr or "").strip()
+        detail = stderr.replace(redact, "<bucket>") if redact else stderr
+        message = f"{label} failed (exit {result.returncode}): {detail}"
+        if launch_profile is not None:
+            limit = capacity_limit(stderr, result.returncode)
+            if limit is not None:
+                raise capacity_error(
+                    message, launch_profile, limit, result.stdout or ""
+                )
+        code = classify(stderr, result.returncode) if classify is not None else None
         if code == BATCH_LAUNCH_CREDENTIALS_CODE:
             raise _credential_error(
                 label,
                 result.returncode,
-                _classify_credential_reason(detail) or "unresolvable",
+                _classify_credential_reason(stderr) or "unresolvable",
             )
-        if redact:
-            detail = detail.replace(redact, "<bucket>")
-        raise BatchError(
-            f"{label} failed (exit {result.returncode}): {detail}",
-            code=code,
-        )
+        raise BatchError(message, code=code)
     return result
-
-
-#: The fragment of 2am's ``batch-fleet-provision.sh launch`` refusal line
-#: (``fail "no capacity in any of the N pools after K attempt(s) -- this is
-#: the capacity-refusal case, ..."``) that identifies a Spot capacity refusal.
-_CAPACITY_REFUSAL_MARKER = "no capacity in any of the"
-
-#: The fragment of the same script's concurrency-cap refusal (``fail "N
-#: instance(s) already running + K requested exceeds
-#: BATCH_MAX_CONCURRENT_INSTANCES=M"``), checked before any launch record is
-#: opened (issue #2917).
-_CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
-
-#: The fragment of the same script's shared vCPU-budget refusal (``fail "N
-#: vCPU already running + K instance(s) of up to M vCPU exceeds
-#: BATCH_MAX_VCPU=V ... the spot quota is shared with ci-spot"``). Transient
-#: shared-quota exhaustion, so it is classified with the Spot capacity refusal
-#: (issue #4103).
-_VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
 
 
 def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
@@ -444,12 +427,9 @@ def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
     identifiable credential/IMDS failures get :data:`BATCH_LAUNCH_CREDENTIALS_CODE`."""
     if returncode == 76:
         return LAUNCH_LIMIT_EXHAUSTED
-    if _CAPACITY_REFUSAL_MARKER in stderr:
-        return BATCH_NO_CAPACITY_CODE
-    if _CONCURRENCY_CAP_MARKER in stderr:
-        return BATCH_CONCURRENCY_CAP_CODE
-    if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
-        return BATCH_NO_CAPACITY_CODE
+    limit = capacity_limit(stderr, returncode)
+    if limit is not None:
+        return capacity_code(limit)
     if _classify_credential_reason(stderr) is not None:
         return BATCH_LAUNCH_CREDENTIALS_CODE
     return None
@@ -468,6 +448,7 @@ def _verify_launch_limit(
             _BATCH_LAUNCH_TIMEOUT_S,
             "batch-fleet-provision.sh launch report",
             classify=_classify_launch_failure,
+            launch_profile=config.image_profile,
             redact=config.bucket,
         )
     except (BatchError, UnicodeError) as exc:

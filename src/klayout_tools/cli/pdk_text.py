@@ -4,8 +4,8 @@ function prints the ``--format text`` rendering of one ``klt pdk`` report."""
 
 import math
 import shlex
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..pdk import alternative_variants_warning
 from ..pdk_compat import compatibility_warning
 from ..pdk_descriptor import ASSET_KEYS
@@ -39,7 +39,7 @@ def _print_find_text(report: dict) -> None:
     _print_compatibility_text(report)
     alternatives = alternative_variants_warning(report)
     if alternatives:
-        print(alternatives, file=sys.stderr)
+        print_diagnostic(alternatives)
 
 
 def _print_check_text(report: dict) -> None:
@@ -84,7 +84,7 @@ def _print_compatibility_text(report: dict) -> None:
     print(f"compatibility: {compat['status']}")
     warning = compatibility_warning(compat)
     if warning:
-        print(warning, file=sys.stderr)
+        print_diagnostic(warning)
 
 
 def _print_list_text(report: dict) -> None:
