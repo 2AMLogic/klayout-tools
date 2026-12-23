@@ -88,6 +88,59 @@ def output_dbu_problem(path: str, dbu_um: float) -> str | None:
     return stream_dbu_problem(dbu_um, stream_format(path, kdb.SaveLayoutOptions()))
 
 
+def _staging_directory(target: str, path: str) -> tempfile.TemporaryDirectory[str]:
+    """A temporary directory beside ``target``, or in the system's temporary
+    directory when ``target`` is a file whose own directory takes no entries.
+    ``path`` is the caller's name for ``target``, for the error."""
+    try:
+        return tempfile.TemporaryDirectory(
+            dir=os.path.dirname(target), prefix=".klt-write-"
+        )
+    except OSError as exc:
+        if not os.path.exists(target):
+            raise OSError(exc.errno, exc.strerror, path) from exc
+        return tempfile.TemporaryDirectory(prefix="klt-write-")
+
+
+def _write_replacing(layout: Any, path: str, options: Any) -> None:
+    """``layout.write(path, options)``, except that ``path`` changes only once
+    KLayout has finished the stream (issue #10725).
+
+    KLayout opens the destination before it meets the geometry the format
+    cannot store, so a write it abandons has already replaced the file. The
+    stream is written into a temporary directory instead and then moved into
+    place. The staged name keeps the requested extension, which selects the
+    compression, and nothing else: KLayout misplaces its backup of a file
+    whose name starts with "~".
+    """
+    # KLayout expands a leading "~" itself, but not inside a staged path.
+    target = os.path.realpath(os.path.expanduser(path))
+    if path.startswith(("file:", "pipe:", "http:", "https:")) or (
+        os.path.exists(target) and not os.path.isfile(target)
+    ):
+        # KLayout resolves the URL, or refuses the directory or device.
+        layout.write(path, options)
+        return
+    with _staging_directory(target, path) as staging:
+        staged = os.path.join(staging, "stream" + os.path.splitext(path)[1])
+        try:
+            # KLayout does not raise every I/O error. After some it only puts
+            # back the file it was overwriting, so give it an empty one.
+            with open(staged, "wb"):
+                pass
+            layout.write(staged, options)
+            if os.path.getsize(staged) == 0:
+                raise OSError("KLayout could not write the complete stream")
+            try:
+                os.replace(staged, target)
+            except OSError:
+                # Staged on another filesystem, or a file that cannot be
+                # renamed over, such as a mount point. Rewrite its contents.
+                shutil.copyfile(staged, target)
+        except Exception as exc:
+            raise RuntimeError(str(exc).replace(staged, path)) from exc
+
+
 def write_stream(layout: Any, path: str, options: Any) -> None:
     """``layout.write(path, options)`` with the stream format taken from the
     extension of ``path`` and native stdout diagnostics sent to stderr for the
@@ -101,6 +154,9 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     A database unit the selected format cannot carry raises ``ValueError``
     before the file is opened (issue #10381). KLayout's writers take one, and
     leave a stream that cannot be read back or that reads back at a zero unit.
+
+    A write that raises leaves an existing ``path`` as it was and a new one
+    absent (issue #10725).
     """
     # An explicit save unit replaces the layout's own in the stream.
     dbu_um = options.dbu or layout.dbu
@@ -108,4 +164,4 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     if problem:
         raise ValueError(f"the database unit ({dbu_um!r} um) {problem}")
     with native_stdout_to_stderr():
-        layout.write(path, options)
+        _write_replacing(layout, path, options)
