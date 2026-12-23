@@ -13,6 +13,7 @@
 # Format: <test-file.sh>  <reason>
 
 test-install-reinstall-safety.sh  Already wired in the "Installer Integration Tests" job (#4188); excluded here to avoid double-running it.
+tests/install/test-guard-first-resync.sh  Runs in Lint, whose full-history checkout includes the v0.20.146 resync script.
 
 # #15851: Guide's Step 5 is `loom-daemon guide create-docs-pr`, so the suites that pin
 # what Step 5 produces drive the real verb (lib/guide-docs-pr-fixture.sh). Wired in the

@@ -37,6 +37,7 @@ from .extract_passive_regions import mom_capacitor_device_class
 from .lvs_resistor_bends import attach_reference_bend_parameters
 from .netlist_class_registry import shared_device_class as _shared_device_class
 from .netlist_inductor_recovery import recover_inductor_x_card
+from .netlist_plain_r_cards import r_card_model
 from .netlist_resistor_recovery import (
     bulk_resistor_device_class as bulk_resistor_device_class,
 )
@@ -402,6 +403,7 @@ def make_capacitor_class_recovery_reader(
     *,
     custom_device_classes: Mapping[str, str] | None = None,
     resistor_classes: Mapping[str, str] | None = None,
+    resistor_model_classes: Mapping[str, str] | None = None,
     inductor_classes: Mapping[str, InductorDevice] | None = None,
     defined_subckt_names: Collection[str] | None = None,
 ) -> kdb.NetlistSpiceReader:
@@ -429,7 +431,9 @@ def make_capacitor_class_recovery_reader(
     :func:`~klayout_tools.netlist_resistor_recovery.resistor_classes_for_deck`)
     recognises the same way an ``X`` card naming a *drawn-resistor* class as
     a real 3-terminal ``DeviceClassResistor`` device; ``None``/``{}`` leaves
-    every such card to the default handling, unchanged.
+    every such card to the default handling, unchanged. A *valued* ``R`` card
+    naming a key of ``resistor_model_classes`` is read under that key's class
+    (issue #10380; :func:`~klayout_tools.netlist_plain_r_cards.r_card_model`).
 
     ``inductor_classes`` (issue #6726, see
     :func:`~klayout_tools.netlist_inductor_recovery.inductor_classes_for_deck`)
@@ -474,6 +478,7 @@ def make_capacitor_class_recovery_reader(
             nets: Sequence[kdb.Net],
             params: dict[str, Any],
         ) -> bool:
+            model = r_card_model(element_type, model, resistor_model_classes)
             if element_type == "C" and not model:
                 if _recover_bare_capacitor_c_card(
                     self, recovered, class_registry, circuit, name, value, nets

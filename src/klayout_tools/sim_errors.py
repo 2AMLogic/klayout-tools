@@ -6,7 +6,9 @@ from __future__ import annotations
 import errno
 import os
 import shutil
-from typing import Any
+import tempfile
+from collections.abc import Sequence
+from typing import Any, NoReturn
 
 from ._jsonnum import is_finite_number, is_number
 
@@ -109,7 +111,53 @@ def positive_seconds(value: Any, field: str, default: float | None = None) -> fl
     return float(value)
 
 
-def ensure_outdir(outdir: str) -> None:
+def _plain_directory(path: str) -> bool:
+    """Whether ``path`` is a directory and not a symbolic link to one."""
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def _refuse_blocked(path: str, leftover: str) -> NoReturn:
+    raise SimError(
+        f"cannot create output directory {path!r}: {leftover} "
+        "(remove it or choose another output directory)"
+    )
+
+
+def _ensure_replaceable(path: str) -> None:
+    """Raise :class:`SimError` naming ``path`` when something is there that
+    :func:`ensure_fresh_dir` could not replace: a regular file, or a
+    symbolic link -- to a directory or to nothing. A plain directory, or
+    nothing at all, is accepted."""
+    if os.path.lexists(path) and not _plain_directory(path):
+        _refuse_blocked(path, "a file or symbolic link is in its place")
+
+
+def _ensure_writable(path: str) -> None:
+    """Raise :class:`SimError` if a probe cannot be created and removed in ``path``.
+
+    The creation in :func:`ensure_outdir` accepts an existing directory this
+    identity cannot write into; the refusal would otherwise surface only
+    once something is written there. Proven by a real creation -- a probe
+    directory, removed again -- because mode bits alone do not establish it
+    (``root`` writes through ``0o555``).
+    """
+    try:
+        probe = tempfile.mkdtemp(prefix=".klt-probe-", dir=path)
+    except OSError as exc:
+        raise SimError(
+            f"cannot create output directory {path!r}: the directory exists "
+            f"but is not writable ({exc.strerror or exc})"
+        ) from exc
+    try:
+        os.rmdir(probe)
+    except OSError as exc:
+        raise SimError(
+            f"cannot create output directory {path!r}: could not remove "
+            f"probe directory {probe!r} ({exc.strerror or exc})"
+        ) from exc
+
+
+def ensure_outdir(outdir: str, *, for_units: Sequence[str] = ()) -> None:
     """Create the output directory ``outdir`` when it is missing, or raise
     :class:`SimError` naming it when it cannot be (issue #9320).
 
@@ -120,6 +168,14 @@ def ensure_outdir(outdir: str) -> None:
     lets through otherwise reached the ``klt sim`` caller as a traceback
     instead of the error envelope. Every other ``OSError`` from the creation
     is reported the same way, with the cause preserved.
+
+    With ``for_units``, the names of the unit directories a batch run will
+    install under ``outdir``, the directory is also proven ready to receive
+    them (issue #10311): a refusal at the install would come after the fleet
+    job had run, and take its paid-for outputs with it. So ``outdir`` must
+    be writable, and no unit's path may be taken by a file or a symbolic
+    link. A unit directory an earlier run left is accepted; the install
+    replaces it.
     """
     try:
         os.makedirs(outdir, exist_ok=True)
@@ -131,6 +187,10 @@ def ensure_outdir(outdir: str) -> None:
             else exc.strerror or str(exc)
         )
         raise SimError(f"cannot create output directory {outdir!r}: {detail}") from exc
+    if for_units:
+        _ensure_writable(outdir)
+        for name in for_units:
+            _ensure_replaceable(os.path.join(outdir, name))
 
 
 def ensure_fresh_dir(path: str) -> None:
@@ -144,14 +204,7 @@ def ensure_fresh_dir(path: str) -> None:
     :func:`ensure_outdir` (issue #10280).
     """
     shutil.rmtree(path, ignore_errors=True)
-    if os.path.lexists(path):
-        leftover = (
-            "an earlier directory could not be removed"
-            if os.path.isdir(path) and not os.path.islink(path)
-            else "a file or symbolic link is in its place"
-        )
-        raise SimError(
-            f"cannot create output directory {path!r}: {leftover} "
-            "(remove it or choose another output directory)"
-        )
+    if os.path.lexists(path) and _plain_directory(path):
+        _refuse_blocked(path, "an earlier directory could not be removed")
+    _ensure_replaceable(path)
     ensure_outdir(path)
