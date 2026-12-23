@@ -22,6 +22,7 @@
   {"repo": "2AMLogic/gf180-jpeg-codec", "slug": "gf180-jpeg-codec", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-ldo", "slug": "gf180-ldo", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-mcml-vco", "slug": "gf180-mcml-vco", "pdk": "gf180mcu", "ref": null},
+  {"repo": "2AMLogic/gf180-modexp", "slug": "gf180-modexp", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-nuclear-event-detector", "slug": "gf180-nuclear-event-detector", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-opamp", "slug": "gf180-opamp", "pdk": "gf180mcu", "ref": null},
   {"repo": "2AMLogic/gf180-oscillator", "slug": "gf180-oscillator", "pdk": "gf180mcu", "ref": null},
