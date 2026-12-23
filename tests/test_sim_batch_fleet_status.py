@@ -141,7 +141,10 @@ def test_request_supplies_region_and_profile(tmp_path, monkeypatch, runner, caps
     )
     assert main(["sim", str(path), "--list-jobs", "--format", "text"]) == 0
     text = capsys.readouterr().out
-    assert "job-a" in text and "1" in text and AT in text
+    assert "job-a" in text and AT in text
+    assert "Instance cap: 1 of 10 (9 remaining)" in text
+    assert "Shared vCPU budget: 16 of 96 (80 remaining)" in text
+    assert "Spot capacity" in text and "profile vCPU slice" in text
     assert len(runner.calls) == 1
     assert runner.calls[0][-4:] == [
         "--profile",

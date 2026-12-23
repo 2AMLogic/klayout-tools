@@ -9,11 +9,14 @@ is the API.
 import sys
 
 from .. import _warn
+from .._broken_pipe import ensure_stderr
 from ..build_identity import build_version
 from .parser import create_parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Before anything can write: argparse's usage output included.
+    ensure_stderr()
     parser = create_parser()
     args = parser.parse_args(argv)
 

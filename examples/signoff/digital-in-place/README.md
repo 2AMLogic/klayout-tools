@@ -10,7 +10,9 @@ Before #10244 no `klt` verb produced that evidence, so a `mixed-signal`
 manifest could only record the shortfall as a declared gap beside its
 `klt pex` citation (#9559). This directory is the copy-paste starting point
 for the run that does, and for the `require_digital_in_place` entry that
-makes `klt signoff` refuse an analog-only report.
+makes `klt signoff` refuse an analog-only report — and, by naming the
+digital cell it expects, a coupled report of the wrong cell
+([#10301](https://github.com/2AMLogic/klayout-tools/issues/10301)).
 
 | File | What it is |
 | --- | --- |
@@ -19,7 +21,7 @@ makes `klt signoff` refuse an analog-only report.
 | `schematic.spice` | The schematic DUT: the enclosing top's own devices, declaring the pins the extracted `.SUBCKT MIXED_TOP` declares. |
 | `testbench.spice` | The analog suite: generic level=1 MOS models, DC supplies, and `Vsw`, a `PULSE` source on the inverter input. |
 | `pex.request.json` | The `klt sim` request: one corner, two spec rows on the analog output. |
-| `manifest.json` | A `kind: "mixed-signal"` block manifest whose analog item 7 cites `pex.json` with `require_digital_in_place: true`. |
+| `manifest.json` | A `kind: "mixed-signal"` block manifest whose analog item 7 cites `pex.json` with `require_digital_in_place: true` and `digital_in_place_cell: "INV"`. |
 
 `pex.json` and `extracted.spice` are **outputs** and are deliberately not
 committed — nothing simulated here can drift from what `klt` emits.
@@ -47,7 +49,10 @@ testbench, one report. `--digital-in-place INV` declares the placed digital
 cell; `--digital-switch-source Vsw` names the testbench source that switches
 it. `klt pex` refuses the declaration before anything simulates if `INV` is
 not instantiated under the extracted top, or if any testbench drives `Vsw`
-with something other than a `PULSE`/`PWL` card.
+with something other than a `PULSE`/`PWL` card — or with one that provably
+never switches during the run: equal levels (`PULSE(0 0 ...)`,
+`PWL(0 0 100n 0)`), or a first edge at or past the request's 200 ns stop
+time (`PULSE(0 1.8 900n ...)`).
 
 ## What the report says
 
@@ -61,7 +66,8 @@ The envelope's `digital_in_place` block, beside the usual `delta[]`:
   "stimulus": {
     "sources": ["Vsw"],
     "cards": [{"testbench": 0, "source": "Vsw",
-               "card": "Vsw A 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)"}],
+               "card": "Vsw A 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)",
+               "tran_stop_s": 2e-07}],
     "legs": ["schematic", "extracted"],
     "verification": "source_cards_only"
   },
@@ -83,7 +89,9 @@ Read it as three separate statements:
   digital neighbour to compare against, and `legs` says what each leg was
   given rather than leaving it to be inferred. `verification` is the honest
   bound on the claim: `klt pex` checked that the source cards are
-  time-varying; it did **not** observe the logic toggling.
+  time-varying and change value before `tran_stop_s`, the request's stop
+  time; it did **not** observe the logic toggling, and it did not check
+  that node `A` reaches `INV` — the card is quoted so a reader can.
 - **Which boundary paths the model covered.** One extraction holds both
   blocks' nets, so vertical-overlap coupling between them would be in the
   extracted netlist. This layout has no such crossover (and lateral coupling
@@ -107,8 +115,9 @@ Read it as three separate statements:
 ```
 
 Item 7 analog is `met` because the cited report passes **and** carries the
-`digital_in_place` block the entry demanded; the block is quoted verbatim on
-the citation. The command still exits `3`: the other T1 items are uncited
+`digital_in_place` block the entry demanded, declaring the cell the entry
+names; the block is quoted verbatim on the citation. The command still exits
+`3`: the other T1 items are uncited
 (`no_evidence`), and that is the point — a skipped check never reads as a
 pass.
 
@@ -121,6 +130,14 @@ declaration. The example manifest then grades analog item 7 as follows.
 [UNMET] T1 #7 [analog] Post-layout verification
         reason: digital_not_in_place
 ```
+
+Declaring the wrong cell is refused the same way. `ANALOG_R` is placed
+under `MIXED_TOP` too, so `klt pex --digital-in-place ANALOG_R
+--digital-switch-source Vsw` runs and passes, and its report is a
+well-formed coupled one. The manifest names `INV`, so `klt signoff` grades it
+`digital_not_in_place`, with `detail.expected_cell: "INV"` and
+`detail.reported_cell: "ANALOG_R"`. Without `digital_in_place_cell` the
+manifest could not tell the two runs apart.
 
 To extract the analog cell alone, select `--top ANALOG_R --pins VOUT`.
 Its schematic and testbench must match the resistor's single labelled port.

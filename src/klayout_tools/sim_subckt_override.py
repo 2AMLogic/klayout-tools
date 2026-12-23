@@ -312,7 +312,10 @@ def read_closure(
     for an include that resolves nowhere or a file that is not UTF-8."""
     try:
         staged = sim_staging.stage_netlist(
-            netlist_path, netlist_staged_name="netlist.cir", roots=roots
+            netlist_path,
+            design_only=True,
+            netlist_staged_name="netlist.cir",
+            roots=roots,
         )
     except sim_staging.IncludeStagingError as exc:
         raise OverrideError(str(exc)) from exc

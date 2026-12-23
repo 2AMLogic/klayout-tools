@@ -11,6 +11,50 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-22
 
+- **PR #10222**: feat(sta): add virtual clocks for asynchronous input domains
+- **PR #10337**: fix(draw): refuse a dbu_um above what OASIS output can resolve
+- **PR #10382**: docs(probit): qualify source wording for crossings and link verdict
+- **PR #10331**: fix(gen): give GF180 spiral via landings the Vn.3d/Vn.4c side overlap
+- **PR #10372**: fix(sim): read deck include/lib targets without their trailing comment
+- **PR #4772**: Report per-member plans in batch-set dry runs
+- **PR #10327**: feat: extend spiral inductor recognition to three more PDKs
+- **PR #10364**: feat(rescale): add klt rescale to rewrite a stream's database unit
+- **PR #10368**: feat: expose detailed-route pin-access controls in place-and-route
+- **PR #10326**: docs(gen): add TAP_PAD migration note for custom routing clients
+- **PR #10322**: fix(signoff): escape control characters in --attest text rows
+- **PR #10360**: feat(sim): warn when an on-demand batch job is observed on Spot
+- **PR #10362**: fix(bench): limit the GF180 generator to one klt interpreter retry
+- **PR #10262**: feat(pex): add --digital-in-place and the item-7 opt-in
+- **PR #10146**: build(deps): Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
+- **PR #10241**: fix(sim): keep deck unit transcripts when a runner is killed
+- **PR #10356**: fix: refuse sim max_job_seconds above the profile ceiling
+- **PR #10358**: test: fix scheduling races in the sim batch shard-resume fixture
+- **PR #10347**: fix: own the klt sta scratch directory for the whole run
+- **PR #10353**: fix: resolve case aliases in output-directory locks
+- **PR #10354**: test(sim): stop asserting two unseeded ngspice draws disagree
+- **Issue #10502** (closed): drc: curated gf180mcu misses MIMTM.10 for Via3 under an MIM-B top plate
+- **Issue #10192** (closed): klt sta: no virtual clock, so an input from an external asynchronous domain cannot be given a launch clock and its capture pin stays an unconstrained endpoint
+- **Issue #10346** (closed): docs(probit): align source crossing and link-verdict descriptions with CLI documentation
+- **Issue #10325** (closed): klt draw: OASIS output with dbu_um above ~1e6 is written but unreadable (Invalid resolution)
+- **Issue #10298** (closed): spiral_inductor gf180mcu underpass landing: 0.015 um far-end overlap with a < 0.06 um side overlap fails native Vn.3d
+- **Issue #10468** (closed): test flake: test_full_ingest_real_public_canary_with_layout fails on Tests (Python 3.11) when gh api returns a 5xx
+- **Issue #10305** (closed): sim: deck-list closure scan reads a commented .include target with its comment
+- **Issue #10441** (closed): test flake: test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed fails on Tests (Python 3.14): gh api visibility probe hits a GitHub outage (PR #10411)
+- **Issue #4771** (closed): Friction: klt sim --batch-set --dry-run submits real batch jobs; --wait-for-capacity is refused with --batch-set
+- **Issue #10072** (closed): klt extract: generated spiral inductor recognition across three additional PDKs
+- **Issue #10340** (closed): no klt verb rewrites an existing stream at a chosen database unit (exact rescale)
+- **Issue #10349** (closed): ASAP7 place-and-route: pin access lands cut-flush V1 pads the packaged deck rejects, and the request has no access-point control
+- **Issue #10315** (closed): Document gf180mcu mos_array tap-pad ports for custom routing clients
+- **Issue #10267** (closed): benchmarks/drc generator: --jog documented as the wrong segment, and _ensure_klayout can re-exec forever
+- **Issue #10282** (closed): klt sim batch: warn when an on-demand job's observed status says it ran on Spot
+- **Issue #10302** (closed): signoff --attest --skip-local-only text output prints carried control characters raw
+- **Issue #10244** (closed): Friction: no klt verb produces the coupled post-layout run (analog block extracted with a routed digital block placed beside it and switching), so the T1 item 7 mixed-signal claim can only be declared as a gap -- the remaining capability after #9559 / #9570
+- **Issue #10199** (closed): klt sim decks: a unit cut off from outside the runner (Spot reclaim, job-ceiling kill) leaves no transcript
+- **Issue #10328** (closed): klt sim batch: the sim verb's longest whole-job ceiling is 7200 s (simlong), so a single unit that needs longer can never complete
+- **Issue #10345** (closed): test flake: test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one fails on Tests (Python 3.13)
+- **Issue #10330** (closed): klt sta: concurrent runs whose requests share a directory overwrite each other's generated Tcl, so a session executes the other request's constraints or a spliced script
+- **Issue #10351** (closed): sim test flakes when two unseeded ngspice runs report the same current
+- **Issue #10350** (closed): output_lock: differently-cased spellings of one directory escape outdir_locked on case-insensitive filesystems
 - **PR #10295**: fix(sim): type-check measurement limits before any corner runs
 - **PR #10339**: fix: refuse synthesize clock periods outside ABC's picosecond int range
 - **PR #10338**: docs(yield-threshold): qualify crossing estimates and link verdict

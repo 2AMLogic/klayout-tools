@@ -71,7 +71,7 @@ from typing import Any
 
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
-    VendorImportConflict,
+    diagnosed_reason,
     libraries_for_technology,
     live_libraries,
     load_package,
@@ -594,9 +594,9 @@ def _unavailable_entry(
     Anything else keeps its own text -- never a traceback.
     """
     missing = getattr(exc, "name", None) if isinstance(exc, ImportError) else None
-    # A known import collision takes precedence over guesses about vendor dependencies.
-    if isinstance(exc, VendorImportConflict):
-        return {"package": package, "missing_dependency": None, "reason": str(exc)}
+    # A diagnosed failure takes precedence over guesses about vendor dependencies.
+    if (diagnosed := diagnosed_reason(exc)) is not None:
+        return {"package": package, "missing_dependency": None, "reason": diagnosed}
     empty_subdir = _find_empty_vendor_subdir(package_dir)
     if empty_subdir is not None:
         where = package if empty_subdir == "." else f"{package}/{empty_subdir}"
