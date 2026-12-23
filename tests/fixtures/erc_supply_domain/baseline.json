@@ -10,6 +10,12 @@
   "findings_only": false,
   "gate_role": "poly",
   "gate_count": 0,
+  "gate_population": {
+    "unit": "extracted_net",
+    "membership": "positive_gate_layer_area",
+    "gate_layer": "30/0",
+    "active_layer": null
+  },
   "antenna_tables_omitted": false,
   "gates": [],
   "nets": [

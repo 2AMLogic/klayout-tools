@@ -155,7 +155,7 @@ def test_env_var_target_is_host_resolved_by_its_token_alone(tmp_path, monkeypatc
     netlist = _write(
         tmp_path,
         "tb.spice",
-        ".include $PDK_ROOT/models.spice * baked\n.inc ${INCDIR}/b.sp ; c\n",
+        ".include $PDK_ROOT/models.spice * baked\n.inc ${PDK_ROOT}/b.sp ; c\n",
     )
 
     staged = _stage(netlist)
@@ -164,7 +164,7 @@ def test_env_var_target_is_host_resolved_by_its_token_alone(tmp_path, monkeypatc
     assert staged.netlist.local_path == str(netlist)
     assert staged.host_resolved_detail == (
         ("$PDK_ROOT/models.spice", "env_var"),
-        ("${INCDIR}/b.sp", "env_var"),
+        ("${PDK_ROOT}/b.sp", "env_var"),
     )
 
 

@@ -8,7 +8,8 @@
   "evidence": {
     "7.analog": {
       "file": "examples/signoff/digital-in-place/pex.json",
-      "require_digital_in_place": true
+      "require_digital_in_place": true,
+      "digital_in_place_cell": "INV"
     }
   }
 }
