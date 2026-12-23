@@ -159,11 +159,7 @@ from ._netlist_purge import purge_unconnected_nets as _purge_truly_floating_nets
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import (
-    content_hash,
-    explicit_deck_options,
-    sha256_file,
-)
+from ._provenance import content_hash, explicit_deck_options, sha256_file
 from ._report_verify import (
     build_input_check_result,
     get_path,
@@ -171,6 +167,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from .build_identity import require_supported_klayout
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -2139,6 +2136,7 @@ def run_extract(
     extract_runset.validate_engine(engine)
     extract_runset.require_deck_file(engine, deck_file)
     extract_runset.require_runset_engine_for_deck_vars(engine, deck_vars)
+    require_supported_klayout(ExtractError)
     if engine == extract_runset.RUNSET_ENGINE:
         given = locals()
         extract_runset.refuse_unsupported(

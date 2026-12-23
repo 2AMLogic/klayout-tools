@@ -1272,6 +1272,7 @@
         "klayout_tools._json_pointer",
         "klayout_tools._jsongz",
         "klayout_tools._jsonnum",
+        "klayout_tools._klayout_version_floor",
         "klayout_tools._layer_spec",
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",

@@ -102,6 +102,30 @@ selects one of two independent comparator implementations behind the same
 request/response contract. An unsupported value is an application error
 (exit 1).
 
+### Minimum `klayout` module version (issue #10822)
+
+`klt lvs` needs the `klayout` Python module at `0.30` or later — the floor
+`pyproject.toml` declares as `klayout>=0.30`. A resolver never pairs this
+package with an older module, but an install made with `--no-deps` beside one
+does. On `klayout==0.28.17.post1`, `klt lvs` died mid-run with
+`AttributeError: 'Netlist' object has no attribute 'top_circuits'` — for a
+layout input, during extraction, and for a netlist-only request with no `top`,
+where the sole top circuit is selected. Every engine now checks the imported
+module's version before it runs, and a below-floor version is an application
+error (exit 1):
+
+```text
+klt lvs: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that `klt extract`, `klt lvs` and `klt pex` are built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
+```
+
+Under `--format json` the same message is the `error.message` of the
+[error envelope](../json-contract.md#error-shape) on stderr, with empty
+stdout. `--check <report> --rerun` re-runs the compare and reports the same
+error. `0.30` and every later release run as before, an unresolvable or
+unparseable version never blocks, and `--check` without `--rerun` runs no
+engine. `klt extract` has the same check; see
+[`extract.md`](extract.md) → "Minimum `klayout` module version".
+
 ### `"klayout"` (default)
 
 Runs fully headless via the pip `klayout` package's native
