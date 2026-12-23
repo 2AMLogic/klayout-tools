@@ -2082,7 +2082,7 @@ successful "this PDK ships no PyCell library", not an error.
 
 ### The `reason` string: missing dependency vs. empty vendored directory
 
-`unavailable[].reason` distinguishes three causes, rather than reporting every
+`unavailable[].reason` distinguishes four causes, rather than reporting every
 failure with the same generic import-error text:
 
 - **A genuinely missing third-party dependency** (issue #1535,
@@ -2112,8 +2112,21 @@ failure with the same generic import-error text:
   `sys.path` before importing the package that needs it (no manual step
   required once it is populated) — this reason only fires when that
   directory is still missing or empty afterward.
+- **A package that reads `USER` when it is imported, with no `USER` set and
+  no account entry for the process's uid** (issue #10500) — open_pdks
+  gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+  `os.environ["USER"]` at module scope: `"KeyError: 'USER' -- the package
+  reads the USER environment variable when it is imported, USER is unset, and
+  no account name could be looked up for this process to supply one; set USER
+  to the local service account name and retry"`. The fix is the one it names.
+  This is the fallback: when `USER` is unset, klt supplies the process's
+  account name (Python's `getpass.getuser()`) while each vendor package loads
+  and removes it again afterwards, so a service or CI environment loads the
+  library as a login shell does. The reason appears only where that lookup
+  fails, such as a container running under a uid with no passwd entry. A
+  `USER` the caller sets is passed through unchanged.
 
-Both of the latter two cases have the same fix, distinct from the
+The second and third cases have the same fix, distinct from the
 missing-dependency case: re-fetch the PDK with its submodules initialized
 (`git submodule update --init --recursive`, or use a checksum-verified clone
 script like [`scripts/fetch-ihp-sg13g2.sh`](../../pdks/README.md) rather than

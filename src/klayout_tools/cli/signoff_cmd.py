@@ -704,11 +704,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             for part in citation.get("parts") or []:
                 if part is citation or part.get("kind") == citation["kind"]:
                     continue
-                part_source = (
-                    part["file"] if part["file"] is not None else part["command"]
-                )
+                source = part["file"] if part["file"] is not None else part["command"]
                 print(
-                    f"        also: {part_source} "
+                    f"        also: {escaped(source)} "
                     f"(kind={part['kind']}, status={part['check_status']})"
                 )
             _print_power_delivery(citation)
