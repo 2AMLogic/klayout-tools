@@ -8,4 +8,6 @@
   `error.code: "batch_receipt_unwritable"`. A launch refused for capacity
   leaves the directory as it was. After any other interrupted or failed launch,
   `--resume` checks the fleet for the recorded job, re-attaches to it if it
-  runs, and otherwise launches that same job once.
+  runs, and otherwise launches that same job once. If the job's status cannot
+  be read it stops with `error.code: "batch_job_status_unreadable"` instead of
+  launching a job that may be running.

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -20,17 +21,24 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import _warn, sim_batch_observer, sim_batch_receipt
 from .sim_batch_contract import (
+    _BATCH_AWS_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
     _LAUNCHING_UNSTARTED_LIMIT_S,
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
+from .sim_batch_transport import BatchCredentialError, run_aws
+from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
 #: ``error.code`` of a launch refused because its receipt cannot be written.
 RECEIPT_UNWRITABLE_CODE = "batch_receipt_unwritable"
+
+#: ``error.code`` of a ``--resume`` that cannot tell whether its job was launched.
+STATUS_UNREADABLE_CODE = "batch_job_status_unreadable"
 
 #: Receipt ``state`` from before the launch command until its outcome is known.
 LAUNCHING_STATE = "launching"
@@ -169,59 +177,143 @@ def _age_s(receipt: dict[str, Any], field: str) -> float:
         return 0.0
 
 
+def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
+    """Whether ``job_id`` has a ``status.json``, which only a launched job does.
+
+    ``False`` only when the bucket says the object is missing. Any other failed
+    read says nothing about the launch and raises the :class:`BatchError` to
+    stop with, unless something else settles it."""
+    from . import sim_batch
+    from .sim_batch_cancel import _status_object_missing
+
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
+    label = "aws s3 cp (status.json)"
+    code: str | None = STATUS_UNREADABLE_CODE
+    cause: Exception | None = None
+    try:
+        result = run_aws(run, argv, _BATCH_AWS_TIMEOUT_S, label)
+    except BatchCredentialError as exc:
+        cause, code, reason = exc, exc.code, str(exc)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        cause, reason = exc, f"{label} failed: {exc}"
+    else:
+        if result.returncode == 0:
+            return True
+        detail = (result.stderr or "").strip()
+        # The CLI may print warnings of its own before the error.
+        if any(_status_object_missing(line, uri) for line in detail.splitlines()):
+            return False
+        reason = f"{label} failed (exit {result.returncode}): {detail}"
+    raise BatchError(
+        f"cannot tell whether batch job {job_id} was launched, so it was not "
+        f"launched again: {reason.replace(config.bucket, '<bucket>')}",
+        code=code,
+        recovery_hint=(
+            "Run again with --resume once its status can be read, or collect it "
+            f"with `klt sim <request> --backend batch --attach {job_id}`"
+        ),
+    ) from cause
+
+
+def _instance_listed(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> bool | None:
+    """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
+    when it cannot be read, or lists an instance without saying whose it is."""
+    from .sim_batch_fleet_status import read_fleet_inventory
+
+    try:
+        jobs = read_fleet_inventory(config, runner=run)["jobs"]
+    except SimError:
+        return None
+    listed = {job["job_id"] for job in jobs}
+    if job_id in listed:
+        return True
+    return None if None in listed else False
+
+
+def _landed_by_s(receipt: dict[str, Any], started_s: float) -> float:
+    """How long after its start a launch can still produce a listed instance."""
+    if "launch_ended_at" not in receipt:
+        return _LAUNCHING_UNSTARTED_LIMIT_S
+    ran_s = started_s - _age_s(receipt, "launch_ended_at")
+    return ran_s + DEFAULT_POLL_INTERVAL_S
+
+
 def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> bool:
     """Whether ``job`` has a receipt still in ``launching`` and never got an
     instance, so that launching it now pays for it once.
 
     A published status or an instance in the fleet's inventory says it did.
-    Neither being there says it did not, once a launch can no longer land:
+    Its status being missing says it did not, once a launch can no longer land:
 
     - ``launch_ended_at`` is recorded: one poll interval after it, since a new
       instance takes a moment to be listed.
     - It is not: the client was killed, which its launch command can outlive.
       :data:`_LAUNCHING_UNSTARTED_LIMIT_S` after the command started.
-    - The inventory or the status cannot be read: only age is left.
+    - The inventory cannot be read: only age is left.
       :data:`_BATCH_PROVISION_SLACK_S` after the start, when every batch path
       takes a job with no status for one that never started.
 
-    Until then this waits, looking again every poll interval."""
+    Until then this waits, looking again every poll interval. Age decides
+    nothing while the status cannot be read, since the job may be running or
+    finished: that raises, after a second look at the least."""
     from . import sim_batch
-    from .sim_batch_async import PENDING_STATE
-    from .sim_batch_cancel import withdrawal_state
 
     job_id, _, receipt = job
-    if receipt.get("state") != LAUNCHING_STATE:
+    confirmed = receipt.get("allocation_confirmed") is True
+    if confirmed or receipt.get("state") != LAUNCHING_STATE:
         return False
-    if receipt.get("allocation_confirmed") is True:
-        return False
+    run = sim_batch._run_subprocess
     started_s = _age_s(receipt, "launch_started_at")
-    landed_by_s = _LAUNCHING_UNSTARTED_LIMIT_S
-    if "launch_ended_at" in receipt:
-        ran_s = started_s - _age_s(receipt, "launch_ended_at")
-        landed_by_s = ran_s + DEFAULT_POLL_INTERVAL_S
+    landed_by_s = _landed_by_s(receipt, started_s)
+    unreadable_since_s: float | None = None
     announced = False
     while True:
         sim_batch_observer.admit_dispatch()
-        state = withdrawal_state(config, job_id, sim_batch._run_subprocess)
-        if state not in (None, PENDING_STATE):
-            return False
-        limit_s = _BATCH_PROVISION_SLACK_S if state is None else landed_by_s
+        # In this order a job that ends in between is seen by its status.
+        listed = _instance_listed(config, job_id, run)
+        unreadable: BatchError | None = None
+        try:
+            if listed or status_published(config, job_id, run):
+                return False
+        except BatchError as exc:
+            unreadable = exc
+        if unreadable is None:
+            unreadable_since_s = None
+            limit_s = _BATCH_PROVISION_SLACK_S if listed is None else landed_by_s
+        else:
+            if unreadable_since_s is None:
+                unreadable_since_s = started_s
+            limit_s = max(landed_by_s, unreadable_since_s + DEFAULT_POLL_INTERVAL_S)
         remaining_s = limit_s - started_s
         if remaining_s <= 0:
+            if unreadable is not None:
+                raise unreadable
             return True
         if not announced:
-            print(
-                f"klt sim: batch job {job_id} may still be starting: its launch "
-                f"began {started_s:.0f}s ago and has no recorded outcome; waiting "
-                f"up to {remaining_s:.0f}s for it before launching it again",
-                file=sys.stderr,
-            )
+            _announce_wait(job_id, started_s, remaining_s, unreadable)
             announced = True
         # Count the time slept rather than re-reading the clock, so a clock
         # that is stepped back cannot prolong the wait.
         pause_s = min(DEFAULT_POLL_INTERVAL_S, remaining_s)
         time.sleep(pause_s)
         started_s += pause_s
+
+
+def _announce_wait(
+    job_id: str, started_s: float, remaining_s: float, unreadable: BatchError | None
+) -> None:
+    if unreadable is None:
+        line = (
+            f"batch job {job_id} may still be starting: its launch began "
+            f"{started_s:.0f}s ago and has no recorded outcome; waiting up to "
+            f"{remaining_s:.0f}s for it before launching it again"
+        )
+    else:
+        line = f"{unreadable.detail}; trying again for up to {remaining_s:.0f}s"
+    print(f"klt sim: {line}", file=sys.stderr)
 
 
 def relaunch(

@@ -2626,15 +2626,15 @@ job is never resubmitted -- it may still be running on the fleet.
 launched ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)). A
 job with a `status.json`, or with an instance in the fleet's inventory
 (`klt sim --list-jobs`), was: it is re-attached to and never launched again. A
-job with neither is launched under its own id, with nothing uploaded again,
-once its first launch can no longer produce an instance:
+job whose `status.json` is confirmed missing is launched under its own id, with
+nothing uploaded again, once its first launch can no longer produce an instance:
 
 - 30 s after `launch_ended_at`, since a new instance takes a moment to be
   listed;
 - without `launch_ended_at`, 600 s after `launch_started_at`;
-- when the inventory or the status cannot be read, 1800 s after
-  `launch_started_at`, the age at which any job without a `status.json` counts
-  as never started.
+- when the inventory cannot be read, or lists an instance without a job tag,
+  1800 s after `launch_started_at`, the age at which any job without a
+  `status.json` counts as never started.
 
 A resume that comes later than that does not wait at all. One that comes sooner
 says so on stderr and checks again every 30 s; this wait is not charged to
@@ -2642,6 +2642,15 @@ says so on stderr and checks again every 30 s; this wait is not charged to
 the launch or the job itself fails, the run reports that instead of submitting a
 second job.
 `--attach <job_id>` never launches the job, whatever its receipt says.
+
+A `status.json` that cannot be read (throttling, a network failure, expired
+credentials) is not a missing one: the job may be running or finished, so its
+age decides nothing. Unless the inventory lists the job, the resume looks again
+after 30 s, or for as long as it was waiting anyway, and then stops with
+`error.code: "batch_job_status_unreadable"` (`batch_launch_credentials` for a
+credential failure). Nothing is launched and the receipt is left as it was, so a
+later `--resume` decides once the status reads; `--attach <job_id>` collects the
+job without that decision.
 
 **Terminating the client does not cancel the job.** The fleet has no cancel
 primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming

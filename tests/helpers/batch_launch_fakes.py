@@ -27,6 +27,12 @@ class PaidFleet(_FakeRunner):
         self.launch_outcomes: list[object] = []
         #: Paid jobs whose instance is still booting: listed, no status yet.
         self.booting: set[str] = set()
+        #: Jobs with a status whose instance is still up, so still listed.
+        #: ``None`` stands for an instance without a job tag.
+        self.up: set[str | None] = set()
+        #: What the next ``status.json`` reads do instead: a completed process
+        #: or an exception. ``None`` lets one through.
+        self.status_reads: list[object] = []
         #: Jobs whose ``job.json`` the bucket no longer has.
         self.expired: set[str] = set()
         self.inventory_readable = True
@@ -48,6 +54,12 @@ class PaidFleet(_FakeRunner):
             )
         if argv[-1] == "-" and argv[-2].endswith("/status.json"):
             job_id = argv[-2].split("/")[-2]
+            failure = self.status_reads.pop(0) if self.status_reads else None
+            if failure is not None:
+                self.calls.append(list(argv))
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
             if job_id not in self.paid or job_id in self.booting:
                 self.calls.append(list(argv))
                 return fake_completed("", returncode=1, stderr="404 Not Found")
@@ -68,7 +80,8 @@ class PaidFleet(_FakeRunner):
     def _inventory(self):
         if not self.inventory_readable:
             return fake_completed("", returncode=1, stderr="error: throttled")
-        rows = [instance("i-new", job_id, EARLY) for job_id in self.booting]
+        listed = [*self.booting, *self.up]
+        rows = [instance(f"i-{n}", job_id, EARLY) for n, job_id in enumerate(listed)]
         self.booting.clear()  # up by the time its status is read next
         return fake_completed(json.dumps(inventory(*rows)))
 

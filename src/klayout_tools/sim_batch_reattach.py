@@ -182,8 +182,12 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    status = _read_status(config, job_id, run)
-    if status is not None or identified():
+    if record[1] is None:
+        # Only the fleet can say: a status that cannot be read stops this launch.
+        published = sim_batch_launch_record.status_published(config, job_id, run)
+    else:  # the shard map records that no launch was attempted
+        published = _read_status(config, job_id, run) is not None
+    if published or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
