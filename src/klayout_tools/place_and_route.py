@@ -1031,6 +1031,7 @@ def _run_single_corner(
     liberty_warning_lines: list[str] = []
 
     for stage in stages_to_run:
+        clocks = clocks.timed_after(stages)  # issue #10681
         script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
@@ -1101,8 +1102,6 @@ def _run_single_corner(
         can_resume = record is not None
         if record is not None:
             stages.append(record["stage_entry"])
-            stages[-1].setdefault("threads", 1)
-            stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
             # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
@@ -1158,6 +1157,7 @@ def _run_single_corner(
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
             inventory = clocks.stage_inventory(metrics, completed.stdout or "")
+            inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
