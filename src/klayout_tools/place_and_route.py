@@ -41,6 +41,7 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
@@ -1269,6 +1270,7 @@ def _run_single_corner(
         )
         stages[-1]["threads"] = actual_threads
         stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
+        stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1384,7 +1386,7 @@ def _run_single_corner(
     # and what the row-rail fallback emitted -- is built in
     # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
     power_info, row_rail_info = power_response_block(
-        power, cell_library, library, target_stage, macros
+        power, cell_library, library, target_stage, macros, stages
     )
 
     # Additive field (issue #2086): what this run's own DEF says was
@@ -1437,12 +1439,7 @@ def _run_single_corner(
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
     last_stage = stages[-1]
-    warnings = _response_warnings(
-        power_info["placed"],
-        power_requested=power is not None,
-        row_rail_emitted=row_rail_info["emitted"],
-        row_rail_layer=row_rail_info["layer"],
-    )
+    warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
     warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
     warnings.extend(_layer_map_warnings(layer_map_info))
@@ -1613,13 +1610,13 @@ def _run_single_corner(
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
-        # Additive field (issue #2086): non-fatal conditions a caller must
-        # see before trusting this run's numbers. Always present (`[]` when
-        # there is nothing to say), never `null`, mirroring the same
-        # `warnings: [str, ...]` shape `klt extract`/`klt pdk`/`klt
-        # lef-abstract` already use. Each `extend` above adds one producer
-        # (the first was the power-delivery audit). A warning, not a refusal:
-        # `request.power` stays optional, so `status`/exit codes are unchanged.
+        # Additive field (issue #2086): non-fatal conditions a caller must see
+        # before trusting this run's numbers. Always present (`[]` when there is
+        # nothing to say), never `null`, mirroring the same `warnings: [str, ...]`
+        # shape `klt extract`/`klt pdk`/`klt lef-abstract` already use. Each statement
+        # above is one producer. A warning, not a refusal: `request.power` is optional,
+        # and `status`/exit codes are unchanged unless its `require_connected_supplies`
+        # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
         "provenance": {**provenance, **bindings},
     }

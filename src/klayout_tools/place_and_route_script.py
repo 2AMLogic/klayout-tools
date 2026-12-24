@@ -56,7 +56,7 @@ from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
-from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
 from .place_and_route_row_cut_halo import (
@@ -400,6 +400,11 @@ def _power_delivery_lines(
     the sequence starts at ``add_global_connection``. Every other line below
     is identical either way.
 
+    The ``add_global_connection`` rules are the pin table's, then the
+    caller's ``power.global_connections[]`` (issue #10923); behind ``pdngen``
+    a probe counts the supply pins still without a net. Both are
+    :mod:`klayout_tools.place_and_route_power_supplies`'s.
+
     See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
     """
     power_net = power["power_net"]
@@ -417,15 +422,7 @@ def _power_delivery_lines(
         _effective_row_cut_halo(cell_library, library, macros or []),
     )
 
-    for net_role, pin_pattern, is_primary in applied_power_pins(cell_library, library):
-        net = power_net if net_role == "power" else ground_net
-        flag = ""
-        if is_primary:
-            flag = " -power" if net_role == "power" else " -ground"
-        lines.append(
-            f"add_global_connection -net {{{net}}} -inst_pattern {{.*}} "
-            f"-pin_pattern {{{pin_pattern}}}{flag}"
-        )
+    lines += global_connection_lines(power, cell_library, library)
     lines.append("global_connect")
     lines.append(
         f"set_voltage_domain -name {{CORE}} -power {{{power_net}}} "
@@ -441,6 +438,7 @@ def _power_delivery_lines(
     # module's docstring has carried since issue #1091.
     lines += _macro_pdn_grid_lines(macros or [], power)
     lines.append("pdngen")
+    lines += supply_probe_lines()
     return lines
 
 

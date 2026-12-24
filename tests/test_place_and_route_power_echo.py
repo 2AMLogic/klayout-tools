@@ -272,3 +272,50 @@ def test_stubbed_floorplan_with_spacing_and_connect_tuning_reproduces_platform_p
         "add_pdn_stripe -grid {grid} -layer {met5} -width {1.6} -pitch {27.2} "
         "-offset {13.6} -extend_to_boundary" in floorplan_lines
     )
+
+
+def test_global_connections_echo_the_applied_rules_in_request_order():
+    """Issue #10923: the caller's additive rules come back validated, in
+    request order, each with the instance pattern that was applied -- the
+    default when none was given."""
+    validated = _validate_power(
+        {
+            "preset": "sky130hd",
+            "global_connections": [
+                {"net_role": "power", "pin_pattern": "^VDDMAC$"},
+                {
+                    "net_role": "ground",
+                    "pin_pattern": "^VSSMAC$",
+                    "inst_pattern": "^u_sram_.*$",
+                },
+            ],
+        },
+        "sky130_fd_sc_hd",
+        None,
+    )
+
+    power_info, _ = power_response_block(
+        validated, "sky130_fd_sc_hd", None, "floorplan", []
+    )
+
+    assert power_info["preset"] == "sky130hd"
+    assert power_info["global_connections"] == [
+        {"net_role": "power", "pin_pattern": "^VDDMAC$", "inst_pattern": ".*"},
+        {
+            "net_role": "ground",
+            "pin_pattern": "^VSSMAC$",
+            "inst_pattern": "^u_sram_.*$",
+        },
+    ]
+
+
+def test_global_connections_echo_empty_without_rules_or_request_power():
+    """No rules, no ``request.power``: ``[]``, and no supply count to
+    restate -- ``null``, never a fabricated ``0``."""
+    for power in (None, _validate_power({"preset": "sky130hd"})):
+        power_info, _ = power_response_block(
+            power, "sky130_fd_sc_hd", None, "floorplan", []
+        )
+
+        assert power_info["global_connections"] == []
+        assert power_info["unconnected_supplies"] is None

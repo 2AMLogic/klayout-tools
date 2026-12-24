@@ -14,7 +14,9 @@ Producers:
 - the power-delivery audit's strings (issue #2086,
   :func:`klayout_tools.place_and_route_power_audit.power_delivery_warnings`)
   and the row-rail fallback caveat (issue #1985), composed by
-  :func:`_response_warnings`;
+  :func:`_response_warnings` together with the supply pins the floorplan
+  stage left without a net (issue #10923, text from
+  :mod:`klayout_tools.place_and_route_power_supplies`);
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
 - what the declared clocks do not cover (:func:`clock_warnings`): an
   unconstrained run's skipped passes (issue #5672), the registers no
@@ -60,6 +62,7 @@ from .place_and_route_power_audit import (
 from .place_and_route_power_audit import (
     row_rail_fallback_warning as row_rail_fallback_warning,
 )
+from .place_and_route_power_supplies import supply_warnings
 from .place_and_route_script import (
     _antenna_diode_absent as _antenna_diode_absent,
 )
@@ -172,15 +175,12 @@ def _antenna_repair_warnings(
 
 
 def _response_warnings(
-    placed: dict[str, Any],
-    *,
-    power_requested: bool,
-    row_rail_emitted: bool,
-    row_rail_layer: str | None,
+    power: dict[str, Any], *, stages: list[dict[str, Any]]
 ) -> list[str]:
-    """Compose the response's top-level ``warnings`` array for one run.
+    """Compose the response's top-level ``warnings`` array for one run from
+    its own ``power`` block.
 
-    Two producers, kept in one place so the response assembly stays a
+    Three producers, kept in one place so the response assembly stays a
     single call (and one fewer decision point in the already-baselined
     :func:`klayout_tools.place_and_route.run_place_and_route` --
     ``complexity-baseline.json``, the same reason
@@ -188,27 +188,33 @@ def _response_warnings(
     function of its own):
 
     - the power-delivery audit's own strings (issue #2086,
-      :func:`power_delivery_warnings`): what the DEF was measured to
-      place, for an omitted ``request.power`` or a supplied one whose
-      grid came back incomplete/unverifiable;
+      :func:`power_delivery_warnings`), read off ``power.placed``: what the
+      DEF was measured to place, for an omitted ``request.power`` or a
+      supplied one whose grid came back incomplete/unverifiable;
     - the row-rail fallback caveat (issue #1985,
-      :func:`row_rail_fallback_warning`), appended -- never folded into
-      the audit's strings, so each entry stays true to its own evidence:
-      the audit's prose is measured from the DEF and already refuses to
-      claim "no rails" on the fallback path, while the caveat states the
-      structural fact (horizontal rails only, no vertical straps, no
-      tapcells, no multi-layer PDN vias) that makes the grid incomplete
-      even when every measured count came back nonzero.
+      :func:`row_rail_fallback_warning`) for ``power.row_rail``, appended --
+      never folded into the audit's strings, so each entry stays true to its
+      own evidence: the audit's prose is measured from the DEF and already
+      refuses to claim "no rails" on the fallback path, while the caveat
+      states the structural fact (horizontal rails only, no vertical straps,
+      no tapcells, no multi-layer PDN vias) that makes the grid incomplete
+      even when every measured count came back nonzero;
+    - the unconnected supply pins of the floorplan stage (issue #10923,
+      :func:`supply_warnings`), read off that stage's entry in ``stages``.
 
-    ``row_rail_emitted`` is ``True`` only when the fallback actually ran
-    (``request.power`` omitted, ``"route"`` stage reached, a
-    :data:`klayout_tools.place_and_route._ROW_RAIL_STRAP` library) -- never
-    alongside a real PDN -- so a full-PDN run's ``warnings`` is exactly
-    what the audit alone produces.
+    Nothing is passed twice: ``pdn`` is ``True`` exactly when
+    ``request.power`` was given, and ``row_rail.emitted`` is ``True`` only
+    when the fallback actually ran (``request.power`` omitted, ``"route"``
+    stage reached, a :data:`klayout_tools.place_and_route._ROW_RAIL_STRAP`
+    library) -- never alongside a real PDN -- so a full-PDN run's
+    ``warnings`` is exactly what the audit produces, plus any supply pin
+    left without a net.
     """
-    warnings = power_delivery_warnings(placed, power_requested=power_requested)
-    if row_rail_emitted:
-        warnings.append(row_rail_fallback_warning(row_rail_layer))
+    row_rail = power["row_rail"]
+    warnings = power_delivery_warnings(power["placed"], power_requested=power["pdn"])
+    if row_rail["emitted"]:
+        warnings.append(row_rail_fallback_warning(row_rail["layer"]))
+    warnings.extend(supply_warnings(stages))
     return warnings
 
 

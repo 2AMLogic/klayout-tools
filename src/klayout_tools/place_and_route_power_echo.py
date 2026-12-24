@@ -16,6 +16,7 @@ from .place_and_route_cell_libraries import _ROW_RAIL_STRAP
 from .place_and_route_pdn_script import _pdn_connects_applied
 from .place_and_route_power_pins import rail_label_evidence
 from .place_and_route_power_request import _effective_tapcell_distance
+from .place_and_route_power_supplies import response_block as _supply_measurement
 from .place_and_route_row_cut_halo import _effective_row_cut_halo
 from .place_and_route_script import _filler_masters, _tapcell_masters
 
@@ -68,13 +69,22 @@ def power_response_block(
     library: dict[str, Any] | None,
     target_stage: str,
     macros: list[dict[str, Any]],
+    stages: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(power_info, row_rail_info)``: the response's additive ``power``
     block -- what ``request.power`` drove -- and its ``row_rail`` member.
     Pure construction from the validated ``power``/``library`` inputs; the
     measured ``power.placed`` audit is attached by the caller.
     ``row_cut_halo_um`` (issue #10203) echoes the halo the ``tapcell`` call
-    put on the row cut around ``macros``."""
+    put on the row cut around ``macros``.
+
+    ``global_connections`` (issue #10923) echoes the caller's own
+    ``add_global_connection`` rules, normalized, in request order -- ``[]``
+    when none were given or ``request.power`` was omitted.
+    ``unconnected_supplies`` restates the floorplan stage's own measurement
+    from ``stages`` (``None`` without one); like ``placed``, which the
+    caller attaches, it is measured, not configured.
+    """
     # Additive field (issue #1091): reports what `request.power` actually drove, so a
     # caller can tell a signal-only "route" result from a power-complete one without
     # parsing the DEF for a missing `SPECIALNETS` section. See "Power delivery" in
@@ -129,6 +139,8 @@ def power_response_block(
             "filler_masters": [],
             "straps": [],
             "connects": [],
+            "global_connections": [],
+            "unconnected_supplies": _supply_measurement(stages or []),
             "row_rail": row_rail_info,
         }
     else:
@@ -155,6 +167,10 @@ def power_response_block(
             ),
             "straps": [dict(strap) for strap in power["straps"]],
             "connects": _pdn_connects_applied(power),
+            "global_connections": [
+                dict(rule) for rule in power.get("global_connections", ())
+            ],
+            "unconnected_supplies": _supply_measurement(stages or []),
             "row_rail": row_rail_info,
         }
 
