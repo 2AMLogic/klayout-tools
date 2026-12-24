@@ -303,6 +303,10 @@ markers = [
 source = ["klayout_tools"]
 branch = true
 omit = ["*/klayout_tools/_vendor/*"]
+# `klt lvs` prepares the layout and compares in a worker process
+# (lvs_supervisor.py, issue #10590). `multiprocessing` measures that worker;
+# without it, code reached only through the CLI reads as uncovered.
+concurrency = ["multiprocessing", "thread"]
 
 [tool.coverage.report]
 show_missing = false

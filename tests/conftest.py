@@ -197,6 +197,15 @@ def _tripwire_active(config):
     return not os.environ.get(_ALLOW_ENV) and not hasattr(config, "workerinput")
 
 
+def pytest_configure(config):
+    # Coverage restarts in the worker `klt lvs` forks (issue #10590) and reads
+    # the data file name again. A relative name would follow a test's `chdir`
+    # there, stranding that data and leaving a stray file behind.
+    if config.getoption("cov_source", default=None):
+        name = os.environ.get("COVERAGE_FILE", ".coverage")
+        os.environ["COVERAGE_FILE"] = os.path.abspath(name)
+
+
 def pytest_sessionstart(session):
     _check_import_origin(session.config)
     if not _tripwire_active(session.config):
