@@ -1253,8 +1253,8 @@ def test_deck_info_reports_unmodeled_rules_per_deck(_history_table):
 
 
 def test_deck_rules_reports_marker_blind_layers():
-    """Issue #3815: deck-static, discoverable pre-layout, not narrowed by rule."""
-    assert history.deck_rules("sky130")["marker_blind_layers"] == ["81/2"]
-    one = history.deck_rules("sky130", rule_id="poly.width.1")
-    assert one["marker_blind_layers"] == ["81/2"]
+    """Issues #3815, #10385: deck-static, pre-layout, not narrowed by rule."""
+    blind = ["81/2", "81/6", "81/7", "81/8", "81/14", "81/19"]
+    for rule_id in (None, "poly.width.1"):
+        assert history.deck_rules("sky130", rule_id)["marker_blind_layers"] == blind
     assert history.deck_rules("gf180mcu")["marker_blind_layers"] == []

@@ -506,7 +506,9 @@ def run_tap_distance(
     top: str | None = None,
 ) -> dict[str, Any]:
     """Assert every point of ``subject`` is within ``max_distance_um`` (Euclidean) of a
-    qualifying tap.
+    qualifying tap. The one bound applies to all of the subject: only the layers the
+    expressions name are read, so no marker (e.g. sky130's ``areaid.ld`` waiver, 81/14)
+    changes it (issue #10385).
 
     ``subject`` / ``taps`` / ``island`` are layer expressions (see
     :func:`parse_layer_expr`). ``island``, when given, partitions the check: each merged
@@ -514,14 +516,11 @@ def run_tap_distance(
     that touch or overlap the island count for it (taps are not clipped, so a tap
     straddling an island edge counts for each island it touches). Subject outside every
     island is not checked. ``tap_nets`` restricts taps to those wired to one of the
-    named nets through the ``net_spec`` connectivity (``{"stackup", "vias",
-    "tap_connect_to"}``); asking for a net filter without a ``net_spec`` is reported
-    ``"unsupported"``. ``region_um`` is an optional micrometre clip window applied to
-    the subject.
-
-    Status is ``"pass"``, ``"fail"``, or ``"unsupported"`` (a rule that could not be
-    evaluated -- empty/absent layer, unknown net, no extraction available; never a
-    pass). See ``docs/cli/tap-distance.md``."""
+    named nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a net
+    filter without a ``net_spec`` is ``"unsupported"``. ``region_um`` is an optional
+    micrometre clip window on the subject. Status is ``"pass"``, ``"fail"`` or
+    ``"unsupported"`` (not evaluable: empty or absent layer, unknown net, no extraction;
+    never a pass). See ``docs/cli/tap-distance.md``."""
     if not isinstance(max_distance_um, (int, float)) or max_distance_um <= 0:
         raise TapDistanceError("--max-distance-um must be a positive number")
     terms = {
@@ -549,6 +548,7 @@ def run_tap_distance(
         "tap_nets": nets,
         "net_spec": net_spec,
         "max_distance_um": float(max_distance_um),
+        "max_distance_scope": "all_subject_geometry",
         "region_um": list(region_um) if region_um else None,
         "dbu_um": dbu,
         "reason": None,

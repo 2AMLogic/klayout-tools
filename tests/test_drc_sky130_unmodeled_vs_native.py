@@ -220,6 +220,7 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "hvntm.4",
         "hvntm.5",
         "hvntm.6a",
+        "hvntm.7",
         "hvntm.9",
         "hvnwel.9",
         "hvnwell.8",

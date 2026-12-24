@@ -14,6 +14,11 @@ A note describes what the deck can and cannot check, for any input. It makes
 no claim about whether a particular shape violates a foundry rule, and it is
 emitted whether or not the layers it names are drawn in the stream.
 
+A family without a published rule id (such as sky130 tap distance, issue
+#10385) has a note with empty ``rules``: the note is then its only disclosure,
+and it also carries the deck's decision -- ``disposition``, ``reason``,
+``missing`` and ``markers`` (see :data:`.sky130_tap.LATCHUP_NOTES`).
+
 Kept out of ``decks/__init__.py`` and ``drc.py``, both at their file-size
 ceiling (``file-size-baseline.json``).
 """
@@ -23,6 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import get_unmodeled_rules
+from .sky130_tap import LATCHUP_NOTES
 
 #: Notes the curated sky130 deck declares. ``rules`` must be a subset of
 #: ``sky130_unmodeled.UNMODELED_RULES`` (``tests/test_drc_sky130_implants.py``
@@ -52,6 +58,8 @@ SKY130_UNMODELED_NOTES: tuple[dict[str, Any], ...] = (
             "whether diffusion or tap has implant over it."
         ),
     },
+    # Latch-up tap distance; guard ring and ESD (issue #10385).
+    *LATCHUP_NOTES,
 )
 
 _NOTES_BY_DECK: dict[str, tuple[dict[str, Any], ...]] = {
@@ -61,7 +69,8 @@ _NOTES_BY_DECK: dict[str, tuple[dict[str, Any], ...]] = {
 
 def get_unmodeled_notes(name: str) -> list[dict[str, Any]]:
     """Return ``name``'s notes as JSON-ready ``{"topic", "rules",
-    "description"}`` objects, ``rules`` sorted.
+    "description"}`` objects, ``rules`` sorted. A note that records a decision
+    also has ``disposition``, ``reason``, ``missing`` and ``markers``.
 
     A note is a statement about the deck, not about any input, so it does not
     depend on which layers a stream draws. A deck that declares none (and an
@@ -69,7 +78,10 @@ def get_unmodeled_notes(name: str) -> list[dict[str, Any]]:
     into another's report. Each call returns fresh objects.
     """
     return [
-        {**note, "rules": sorted(note["rules"])}
+        {
+            **{k: list(v) if isinstance(v, tuple) else v for k, v in note.items()},
+            "rules": sorted(note["rules"]),
+        }
         for note in _NOTES_BY_DECK.get(name, ())
     ]
 
