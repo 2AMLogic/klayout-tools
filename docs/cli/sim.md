@@ -1712,6 +1712,36 @@ starts at the netlist's own directory. The off-host stager, the
 resolve by this one rule, so `local`, gated and `batch`/`remote` runs of one
 request load the same files.
 
+**A symlinked library searches its real file's directory** ([#10636](https://github.com/2AMLogic/klayout-tools/issues/10636)).
+Which directory a read file adds to that list depends on the directive that
+reached it (ngspice 46 and 47). A file read through `.lib <file> <section>`
+is opened by its real path, so the directory searched for its own relative
+`.include`/`.inc` and `.lib` targets is that of the real file: with
+`lib/models.lib -> ../shared/models.lib`, a `.include corner.inc` in the
+library loads `shared/corner.inc`, and a name that exists only beside the
+symlink is not found. A file read through `.include`/`.inc` keeps the
+directory of the path as written, so a symlinked include searches beside the
+symlink, not beside its real file. The request's `models.lib` and
+`corners.process[].sections[].lib` are read through `.lib`, and
+`models.param_file` through `.include`, so the same split applies to them
+and to each file below them. The stager, the local `--resume` key and
+`environment.netlist_closure` follow the engine: a staged job ships the file
+the local run loads (it used to ship the one beside the symlink, or refuse
+the one beside the real file), the report lists its hash, and editing it
+makes `--resume` recompute a finished corner. A library is still staged
+under the name of the path as written, and a library that is not a symlink
+stages exactly as before.
+
+A design can link to the PDK (`models/` as a link to the PDK's
+`libs.tech/ngspice`, or one library file as a link into it) and name the
+library through that link, `.lib models/sky.lib tt`. The written path is
+outside the PDK, so the library is staged, and every relative target found
+beside it or beside a file it brings in is staged too, although those files
+lie under `$PDK_ROOT` or `models.pdk_root`. The job needs no matching PDK
+tree on the runner. An absolute path under either root, and a relative path
+that leads from the design into one, still resolve on the runner (see
+"PDK-root includes resolve on the runner" below).
+
 The same holds when the engine runs a **copy** of the netlist: the
 include-expanded copy (a `$VAR`/`~` include in the body), the
 `supply_waveforms` copy and the gated copy all sit outside the netlist's
@@ -1738,7 +1768,9 @@ host's own `$PDK_ROOT` is not forwarded, so an absolute include under it
 root, and is reported in `host_resolved_detail` with the `env_var` reason.
 Any other absolute path under a PDK install the runner may not share fails
 with ngspice's `Could not find include file ...`. Includes *outside* both
-roots are staged from the submitting host. When the runner cannot
+roots are staged from the submitting host, and so are the relative targets of
+a library staged through a link into the PDK (see "A symlinked library
+searches its real file's directory" above). When the runner cannot
 resolve an include, the per-corner `diagnostics[]` carries a
 `missing_include` entry naming the file (when the engine log is retrieved,
 which needs `keep_artifacts`), not only `measurement ... produced no value`.
