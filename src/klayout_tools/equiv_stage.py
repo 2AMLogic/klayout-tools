@@ -127,10 +127,13 @@ def stage_fingerprint(
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    # Issue #3466: only fingerprinted when set, so existing records stay valid.
+    # `defines` (#10879) change what `read_verilog` elaborates just as
+    # `parameters` (#3466) do. Only fingerprinted when set, so existing
+    # records stay valid.
     for label, side in (("gold", gold), ("gate", gate)):
-        if side.get("parameters"):
-            payload[label]["parameters"] = side["parameters"]
+        for field in ("parameters", "defines"):
+            if side.get(field):
+                payload[label][field] = side[field]
         # Issue #9652: the declared-module files change what elaborates, so a
         # stage record made without (or with other) ones must not resume.
         for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):

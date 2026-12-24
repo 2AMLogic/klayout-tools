@@ -202,21 +202,19 @@ def _side_prep_lines(
     *,
     extra_opt: bool = False,
 ) -> list[str]:
-    """Build the ``.ys`` script lines that read, elaborate, flatten, and
-    stash one side (``"gold"``/``"gate"``) of an equivalence request --
-    shared between the combinational engine's own miter/sat script
-    (:func:`_write_script`) and the ``"yosys-sequential"`` engine's
-    ``equiv_make``-based scripts (:func:`_write_sequential_stage1_script`/
-    :func:`_write_sequential_stage2_script`).
+    """Build the ``.ys`` script lines that read, elaborate, flatten, and stash one side
+    (``"gold"``/``"gate"``) of an equivalence request -- shared between the
+    combinational engine's own miter/sat script (:func:`_write_script`) and the
+    ``"yosys-sequential"`` engine's ``equiv_make``-based scripts
+    (:func:`_write_sequential_stage1_script`/ :func:`_write_sequential_stage2_script`).
 
     ``extra_opt`` (issue #1353): runs a real ``opt -noff`` pass (the full
-    ``opt_expr``/``opt_muxtree``/``opt_reduce``/``opt_merge``/``opt_clean``
-    convergence loop, ``-noff`` skipping only the ``opt_dff`` sub-pass)
-    after ``flatten``, in addition to the plain dead-code-only ``opt_clean``
-    both engines already ran. Only the ``"yosys-sequential"`` engine's own
-    script writers pass ``extra_opt=True`` -- the combinational engine
-    (:func:`_write_script`) keeps its original, narrower ``opt_clean``-only
-    normalization unchanged.
+    ``opt_expr``/``opt_muxtree``/``opt_reduce``/``opt_merge``/``opt_clean`` convergence
+    loop, ``-noff`` skipping only the ``opt_dff`` sub-pass) after ``flatten``, in
+    addition to the plain dead-code-only ``opt_clean`` both engines already ran. Only
+    the ``"yosys-sequential"`` engine's own script writers pass ``extra_opt=True`` --
+    the combinational engine (:func:`_write_script`) keeps its original, narrower
+    ``opt_clean``-only normalization unchanged.
 
     **What it buys, measured rather than assumed.** Every liberty cell here
     was already expanded into real primitive logic by ``read_liberty``'s own
@@ -263,8 +261,7 @@ def _side_prep_lines(
         # `hierarchy` error if the netlist actually instantiates it.
         liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
-    # `-nowb` (issue #10929): a `(* whitebox *)` module of the sources is this
-    # side's logic -- left marked it is never derived, lowered or flattened.
+    # `-nowb` (#10929): a `(* whitebox *)` module left marked is never flattened.
     defines, parameters = side.get("defines") or {}, side.get("parameters")
     for path in side["sources"]:
         lines.append(read_verilog_line(path, defines, parameters, no_whitebox=True))
@@ -275,29 +272,19 @@ def _side_prep_lines(
     # A library cell the RTL names resolves from the liberty as real logic
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
-    # would reject as a re-definition. A macro stays an opaque `-lib` module:
-    # `-nowb` drops a stub's `(* whitebox *)`, which `-lib` alone keeps (#10929).
+    # would reject as a re-definition. A macro stays opaque (`-lib -nowb`, #10929).
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += [
-        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
-    ]
-    lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
-        for path in side.get("blackbox_liberty", ())
-    ]
+    stubs, macros = side.get("blackbox_verilog", ()), side.get("blackbox_liberty", ())
+    lines += [f"read_verilog -lib -nowb {path}" for path in stubs]
+    lines += [f"read_liberty -lib {_engine_liberty_path(path)}" for path in macros]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
-        # Every sequential-engine script writer (stage 1, stage 2 and the
-        # transition check) passes extra_opt=True; the combinational engine
-        # does not. `hierarchy` precedes `proc` because module-qualified
-        # overrides defer elaboration (issue #9770). `memory_map` (issue
-        # #5369) lowers every inferred memory to logic and flip-flops: one
-        # flip-flop per bit of a writable array, read logic for an array that
-        # is never written. equiv_make refuses a module that still has one.
+        # Sequential engine only. `memory_map` (#5369) lowers inferred memories to flops
+        # and read logic; `hierarchy` runs first: overrides defer elaboration (#9770).
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override
@@ -308,10 +295,7 @@ def _side_prep_lines(
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
         lines += [hierarchy, "proc", "opt_clean"]
-    # Issue #10919: `flatten` keeps a `(* keep_hierarchy *)` module or
-    # instance intact, and `equiv_make` then pairs it as a shared free
-    # source whose inputs and body are never compared. Clear the attribute
-    # on modules and on cells so `flatten` inlines it on both sides.
+    # Issue #10919: else `flatten` keeps these and `equiv_make` never compares them.
     lines += ["setattr -mod -unset keep_hierarchy", "setattr -unset keep_hierarchy */*"]
     lines += ["flatten", "opt_clean"]
     if side.get("opaque_cut"):

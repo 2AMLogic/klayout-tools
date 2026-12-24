@@ -115,7 +115,7 @@ def _stage1_script(tmp_path: Path) -> Path:
 def test_side_script_cuts_the_named_instance_right_after_flatten():
     side = {"top": "t", "sources": ["/a.v"], "liberty": None, "opaque_cut": _CUT_ECHO}
     lines = _side_prep_lines("gate", side, {}, extra_opt=True)
-    assert lines[lines.index("opt_clean") + 1 : lines.index("opt -noff")] == [
+    assert lines[lines.index("flatten") : lines.index("opt -noff")] == [
         "flatten",
         "opt_clean",
         "expose -evert c:u_sram",
@@ -135,6 +135,7 @@ def test_stage_fingerprint_follows_only_the_selection(tmp_path):
             engine="yosys-sequential",
             induction_depth=1,
             sim_backend="iverilog",
+            engine_version=None,
         )
 
     cut = {**plain, "opaque_cut": {**_CUT_ECHO, "instance": "u_a.u_sram"}}
