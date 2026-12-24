@@ -230,6 +230,7 @@
         "klayout_tools.drc_klayout_rdb",
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
+        "klayout_tools.drc_plate_spacing",
         "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
@@ -237,6 +238,7 @@
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
         "klayout_tools.drc_unmodeled_families",
+        "klayout_tools.drc_variant_rules",
         "klayout_tools.drc_via_side_overlap",
         "klayout_tools.drc_violation_cap"
       ]
@@ -496,6 +498,7 @@
         "klayout_tools.functional_verification",
         "klayout_tools.functional_verification_base",
         "klayout_tools.functional_verification_check",
+        "klayout_tools.functional_verification_command",
         "klayout_tools.functional_verification_from_synthesize",
         "klayout_tools.functional_verification_initial_state",
         "klayout_tools.functional_verification_mutation",
@@ -770,6 +773,7 @@
         "klayout_tools.cli.lvs_cmd",
         "klayout_tools.lvs",
         "klayout_tools.lvs_abstract_cells",
+        "klayout_tools.lvs_anonymous_handles",
         "klayout_tools.lvs_batch",
         "klayout_tools.lvs_batch_echo",
         "klayout_tools.lvs_batch_job",
@@ -954,6 +958,7 @@
         "klayout_tools.decks.gf180mcu_inductor",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_metal",
+        "klayout_tools.decks.gf180mcu_metaltop",
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
@@ -1267,6 +1272,7 @@
         "klayout_tools._json_pointer",
         "klayout_tools._jsongz",
         "klayout_tools._jsonnum",
+        "klayout_tools._klayout_version_floor",
         "klayout_tools._layer_spec",
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",
@@ -1485,6 +1491,7 @@
         "klayout_tools.sim_model_paths",
         "klayout_tools.sim_batch_async",
         "klayout_tools.sim_batch_stale",
+        "klayout_tools.sim_batch_launch",
         "klayout_tools.sim_batch_transport",
         "klayout_tools.sim_batch_cancel",
         "klayout_tools.sim_batch_capacity",
@@ -1861,6 +1868,7 @@
         "klayout_tools.yield_csv_reader",
         "klayout_tools.yield_provenance",
         "klayout_tools.yield_readers",
+        "klayout_tools.yield_report_check",
         "klayout_tools.yield_samples",
         "klayout_tools.yield_sampling_fields"
       ]
