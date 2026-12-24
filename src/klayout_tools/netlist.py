@@ -77,8 +77,9 @@ The module is the orchestrator; the pieces live in sibling modules, each
 re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
 (issue #8678): the xschem subprocess (:mod:`klayout_tools.netlist_xschem`),
 input validation and output (:mod:`klayout_tools.netlist_export`), the
-``--check`` comparison (:mod:`klayout_tools.netlist_diff`) and the SPICE
-content gates (:mod:`klayout_tools.netlist_diagnostics`).
+``--check`` comparison (:mod:`klayout_tools.netlist_diff`), the SPICE
+content gates (:mod:`klayout_tools.netlist_diagnostics`) and the gates on a
+symbol that loaded empty (:mod:`klayout_tools.netlist_symbol_content`).
 """
 
 from __future__ import annotations
@@ -147,6 +148,10 @@ from .netlist_port_order import sibling_symbol as _sibling_symbol
 from .netlist_record_braces import check_no_record_without_braces
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
 from .netlist_short_records import check_no_short_record
+from .netlist_symbol_content import (
+    check_no_missing_schematic,
+    check_symbol_content,
+)
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -392,6 +397,8 @@ def run_netlist(
         warnings = check_content(fresh_data)
         if output_dir is None:
             check_run()  # A split export runs it after its sibling decks.
+        check_symbol_content(work_dir)
+        check_no_missing_schematic(stdout, stderr, work_dir, [top, *siblings])
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 
