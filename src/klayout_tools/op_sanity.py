@@ -400,7 +400,7 @@ class IncludeState:
     __slots__ = ("seen", "base_dir")
 
     def __init__(self, base_dir: str | None) -> None:
-        self.seen: set[str] = set()
+        self.seen: dict[str, str] = {}  # real path -> path as included
         self.base_dir = base_dir
 
 
@@ -429,7 +429,7 @@ def expand_includes(
         real = os.path.realpath(path)
         if real in state.seen or len(state.seen) >= _MAX_INCLUDE_FILES:
             continue
-        state.seen.add(real)
+        state.seen[real] = path
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 text = handle.read()

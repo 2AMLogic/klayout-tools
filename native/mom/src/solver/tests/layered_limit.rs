@@ -174,6 +174,9 @@ fn identical_layers_reproduce_the_homogeneous_capacitance_on_the_same_mesh() {
         false,
     )
     .expect("valid medium");
+    let (production, sweep) = super::shunt::solve(&medium, &panels, 2, &[]).unwrap();
+    assert!(sweep.is_empty());
+    assert!(worst_relative(&production, &reference) < 1e-8);
     let layered = layered_fill(&panels, &medium);
     // Nothing to reflect: the layered fill is the production fill.
     assert_eq!(layered, build_potential_matrix(&panels, EPS0_SI * 3.9));
@@ -221,6 +224,10 @@ fn a_ground_plane_under_identical_layers_matches_the_image_charge_fill() {
             capacitance_from_matrix(&panels, 2, &layered_fill(&panels, &medium)),
             capacitance_from_matrix(&panels, 2, &image_fill(&panels)),
         );
+        let (production, _) = super::shunt::solve(&medium, &panels, 2, &[]).unwrap();
+        let production_error = worst_relative(&production, &b);
+        println!("{label}: production vs polar-integrated image reference {production_error:.3e}");
+        assert!(production_error < 1e-4);
         let worst = worst_relative(&a, &b);
         println!("{label}: layered kernel vs image-charge fill, same mesh, worst entry movement {worst:.3e}");
         assert!(worst < 1e-9, "{label}: worst entry movement {worst:.3e}");

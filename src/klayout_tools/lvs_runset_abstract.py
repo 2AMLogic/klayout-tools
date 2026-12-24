@@ -10,6 +10,7 @@ from typing import Any
 
 import klayout.db as kdb
 
+from ._c_stdout import output_dbu_problem
 from ._layout import load_layout
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from .lvs_base import LvsError
@@ -358,6 +359,13 @@ def prepare_abstract_inputs(
     echo: dict[str, Any] = {"abstract_cells": list(patterns), "abstracted_cells": []}
     if not counts:
         return layout_path, reference_path, echo
+    gds = Path(work_dir) / "abstract.gds"
+    problem = output_dbu_problem(str(gds), layout.dbu)
+    if problem:
+        raise LvsError(
+            f"cannot write the abstract layout of '{layout_path}': "
+            f"the database unit ({layout.dbu!r} um) {problem}"
+        )
     deck = _metal_stack(recipe, metal_level)
     lines = _cards(Path(reference_path))
     definitions, calls = _references(lines)
@@ -381,7 +389,6 @@ def prepare_abstract_inputs(
         "equivalent_parent_net_swaps_detected": False,
     }
     _lift_top_metal(layout, deck, root, counts, placements)
-    gds = Path(work_dir) / "abstract.gds"
     spice = Path(work_dir) / "abstract.sp"
     root.write(str(gds))
     spice.write_text(_rewrite(lines, definitions, calls, selected))

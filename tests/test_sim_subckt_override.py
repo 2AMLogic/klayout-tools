@@ -1,5 +1,6 @@
 """``netlist_overrides.subckt`` -- replace a named ``.subckt`` of the include
-closure (issue #3919). Deck-text assertions only; no real SPICE run."""
+closure (issue #3919). Deck-text assertions, except the test marked
+``requires_ngspice``."""
 
 import json
 import re
@@ -7,6 +8,7 @@ import subprocess
 
 import pytest
 
+from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from klayout_tools import sim_subckt_override as ovr
 
@@ -85,6 +87,63 @@ def test_relative_includes_of_copy_are_absolutized(tmp_path):
 
     copy = re.search(r'\.include "([^"]+heavy\.sp)"', open(path).read()).group(1)
     assert f'.include "{tmp_path / "lib" / "sub" / "leaf.sp"}"' in open(copy).read()
+
+
+#: One reference to a library by absolute path, on one line and split.
+ABSOLUTE_LIB = [".lib {lib} tt\n", ".lib {lib}\n+ tt\n", ".lib\n+ {lib} tt\n"]
+
+
+@pytest.mark.parametrize("card", ABSOLUTE_LIB)
+def test_absolute_lib_outside_the_pdk_root_is_kept_as_written(
+    tmp_path, monkeypatch, card
+):
+    """Nothing here is uploaded, so the off-host staging refusals do not apply
+    (issue #10617)."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdks"))
+    lib = tmp_path / "models" / "m.lib"
+    lib.parent.mkdir()
+    lib.write_text(".lib tt\n.param r=1k\n.endl tt\n")
+    card = card.format(lib=lib)
+
+    path, (entry,) = _apply(tmp_path, top=card + TOP)
+
+    top = open(path).read()
+    assert top.startswith(card)
+    copy = re.search(r'\.include "([^"]+heavy\.sp)"', top).group(1)
+    assert "reduced.sp" in open(copy).read()
+    assert entry["name"] == "BIG"
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("card", ABSOLUTE_LIB)
+def test_ngspice_runs_the_override_with_an_absolute_lib(tmp_path, monkeypatch, card):
+    """The library's 1k resistor becomes the replacement's 4k one."""
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    lib = tmp_path / "models" / "m.lib"
+    lib.parent.mkdir()
+    lib.write_text(".lib tt\n.param RVAL=1k\n.endl tt\n")
+    (tmp_path / "body.cir").write_text(
+        "* body\n" + card.format(lib=lib) + ".subckt dut a b\nR1 a b {RVAL}\n.ends\n"
+        "V1 d 0 1\nXR d 0 dut\n"
+    )
+    (tmp_path / "repl.cir").write_text(".subckt dut a b\nR9 a b {4*RVAL}\n.ends\n")
+    plain = {
+        "netlist": "body.cir",
+        "analysis": {"kind": "op", "args": ""},
+        "measurements": [{"name": "i", "expr": "i(v1)"}],
+    }
+    override = {"subckt": [{"name": "dut", "replacement": "repl.cir"}]}
+    request = tmp_path / "request.json"
+
+    for doc, current in (
+        (plain, -1e-3),
+        ({**plain, "netlist_overrides": override}, -0.25e-3),
+    ):
+        request.write_text(json.dumps(doc))
+        report = sim.run_sim(str(request), backend="local")
+        assert report["status"] == "pass", report["corners"][0]["diagnostics"]
+        (measured,) = report["corners"][0]["measurements"]
+        assert measured["value"] == pytest.approx(current)
 
 
 def test_unknown_name_is_refused(tmp_path):

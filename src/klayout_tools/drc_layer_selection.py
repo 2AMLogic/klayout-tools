@@ -25,10 +25,10 @@ from .decks import DrcRule, sky130_cuts
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
+    _BOUNDARY_CHECKS,
     _DENSITY_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TWO_LAYER_CHECKS,
-    _VERTEX_CHECKS,
 )
 
 # Check kinds for which an *empty primary region* -- the rule's own `layer`
@@ -60,8 +60,7 @@ from .drc_check_kinds import (
 #   drawn shapes, never the absence of one).
 # - `_DENSITY_CHECKS`: `_run_density_check` tiles `region.bbox()` and returns
 #   no violations for an empty bbox -- a minimum-density rule included.
-# - `_VERTEX_CHECKS`: `empty.merged().grid_check(...)` / `.with_angle(...)`
-#   have no vertices and no edges to fault.
+# - `_BOUNDARY_CHECKS`: an empty region has no corners or edges to check.
 # - `_ANTENNA_CHECKS`: `_run_antenna_check` returns `None` as soon as the
 #   primary region's area is zero (its absent-*protection*-layer fault needs
 #   a non-empty primary region).
@@ -76,7 +75,7 @@ SELECTION_VACUOUS_CHECKS = (
     | _TWO_LAYER_CHECKS
     | _AREA_CHECKS
     | _DENSITY_CHECKS
-    | _VERTEX_CHECKS
+    | _BOUNDARY_CHECKS
     | _ANTENNA_CHECKS
 )
 

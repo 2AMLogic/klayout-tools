@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from ._openroad_io_delay import io_delay_lines
@@ -35,6 +36,7 @@ def _io_delay_lines(
     clock_port: str,
     input_delay_ns: float | None,
     output_delay_ns: float | None,
+    other_clock_ports: Sequence[str] = (),
 ) -> list[str]:
     """``set_input_delay``/``set_output_delay`` -- issue #1865's
     ``request.constraints.input_delay_ns``/``.output_delay_ns``.
@@ -47,11 +49,13 @@ def _io_delay_lines(
     accepts and emits its ``constraints`` block independently, with no import
     dependency on ``klt place-and-route``.
 
-    With neither field set this emits nothing at all, reproducing this
-    command's generated Tcl byte-for-byte as it was before issue #1865.
+    ``other_clock_ports`` are the request's secondary clock ports, which take
+    no default input delay either (issue #10494). With neither field set this
+    emits nothing at all.
     """
+    others = [_tcl_literal(port) for port in other_clock_ports]
     return io_delay_lines(
-        clock_port, _tcl_literal(clock_port), input_delay_ns, output_delay_ns
+        clock_port, _tcl_literal(clock_port), input_delay_ns, output_delay_ns, others
     )
 
 
@@ -68,6 +72,7 @@ def _request_io_delay_lines(
     report_instances: list[str] | None = None,
     boundary: dict[str, Any] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
+    other_clock_ports: Sequence[str] = (),
 ) -> list[str]:
     """All I/O-timing Tcl for one session. With no per-port map, no
     ``input_transitions``, no ``report_ports``, no ``false_path_from`` and no
@@ -80,15 +85,14 @@ def _request_io_delay_lines(
     :func:`_port_io_delay_lines` when a delay map is present, else
     :func:`_io_delay_lines` -- then :func:`_input_transition_lines` (nothing
     when no transition field was given) and, last, the
-    :func:`_false_path_lines` and :func:`_false_path_edge_lines` exceptions
-    (``false_path_edges`` is the last parameter: existing call sites stay
-    positional)."""
+    :func:`_false_path_lines` and :func:`_false_path_edge_lines` exceptions.
+    ``other_clock_ports`` reaches the delay Tcl only."""
+    scalars = (clock_port, input_delay_ns, output_delay_ns)
     if input_delays or output_delays:
-        delay_lines = _port_io_delay_lines(
-            clock_port, input_delay_ns, output_delay_ns, input_delays, output_delays
-        )
+        maps = (input_delays, output_delays)
+        delay_lines = _port_io_delay_lines(*scalars, *maps, other_clock_ports)
     else:
-        delay_lines = _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+        delay_lines = _io_delay_lines(*scalars, other_clock_ports)
     if (
         input_delays
         or output_delays
@@ -222,6 +226,7 @@ def _port_io_delay_lines(
     output_delay_ns: float | None,
     input_delays: IoDelayMap | None,
     output_delays: IoDelayMap | None,
+    other_clock_ports: Sequence[str] = (),
 ) -> list[str]:
     """Per-port ``set_input_delay``/``set_output_delay`` (issue #2740).
 
@@ -230,8 +235,8 @@ def _port_io_delay_lines(
     default is applied to that filtered set only, so it is never written to
     a mapped port and later partially overwritten. Each mapped port then gets
     exactly the bounds its entry gives (``-min``/``-max``), and nothing for a
-    bound it omits. The clock port is excluded from the input default
-    exactly as in :func:`_io_delay_lines`. ``all_inputs``/``all_outputs``
+    bound it omits. Every declared clock port is excluded from the input
+    default as in :func:`_io_delay_lines`. ``all_inputs``/``all_outputs``
     enumerate bit-level ports (verified live), so a mapped bus bit
     (``b[0]``) is excluded from the default individually while its sibling
     bits keep it. Mapped ports are fetched from ``$klt_ports_by_name``
@@ -256,6 +261,11 @@ def _port_io_delay_lines(
                     f"set klt_clock_port [get_ports {_tcl_literal(clock_port)}]",
                     "set klt_input_candidates "
                     "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
+                    *(
+                        "set klt_input_candidates [lsearch -inline -all -not -exact "
+                        f"$klt_input_candidates [get_ports {_tcl_literal(port)}]]"
+                        for port in other_clock_ports
+                    ),
                 ]
                 candidates = "$klt_input_candidates"
             else:
