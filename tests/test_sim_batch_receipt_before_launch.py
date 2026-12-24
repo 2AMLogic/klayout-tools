@@ -402,6 +402,26 @@ def test_a_relaunch_refused_for_capacity_is_not_submitted_as_a_second_job(
     assert fleet.paid == [job_id]
 
 
+def test_a_relaunch_that_waits_out_a_refusal_says_so(tmp_path, fleet, capsys):
+    """Like any job that launches alone (issue #10649)."""
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path)
+    request["batch"]["capacity_wait_s"] = 600
+    path = str(_write_request(tmp_path, request))
+    fleet.launch_outcomes = [UNKNOWN_FAILURE, NO_CAPACITY]
+    with pytest.raises(sim.SimError):
+        sim.run_sim(path, artifacts_dir=str(tmp_path / "out"))
+    capsys.readouterr()
+
+    report = sim.run_sim(path, artifacts_dir=str(tmp_path / "out"), resume=True)
+
+    (job_id,) = fleet.paid
+    line = f"waiting for capacity: job {job_id}: launch refused [batch_no_capacity]"
+    assert capsys.readouterr().err.count(line) == 1
+    assert fleet.submitted == {job_id}
+    _assert_collected(report, job_id)
+
+
 def test_a_relaunch_with_an_unknown_outcome_is_not_submitted_as_a_second_job(
     run, fleet, killed_during_launch
 ):

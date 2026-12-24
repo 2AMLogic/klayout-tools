@@ -81,10 +81,10 @@ class LaunchRecord:
         self._recorded = False
         self._allocated = False
 
-    def run(self, launch: Callable[..., _T]) -> _T:
-        """``launch(on_phase=...)``, with its phases recorded."""
+    def run(self, launch: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        """``launch(*args, on_phase=..., **kwargs)``, with its phases recorded."""
         try:
-            return launch(on_phase=self._on_phase)
+            return launch(*args, on_phase=self._on_phase, **kwargs)
         except BaseException as exc:
             if isinstance(exc.__cause__, OSError):  # the command never started
                 self._withdraw()
@@ -261,7 +261,7 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
     finished: that raises, after a second look at the least."""
     from . import sim_batch
 
-    job_id, _, receipt = job
+    job_id, receipt = job.job_id, job.receipt
     confirmed = receipt.get("allocation_confirmed") is True
     if confirmed or receipt.get("state") != LAUNCHING_STATE:
         return False
