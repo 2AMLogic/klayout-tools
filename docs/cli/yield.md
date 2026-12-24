@@ -16,6 +16,7 @@ requiring a pre-run sample set.
 klt yield <samples> [--limits <file>] [--confidence <c>]
                     [--target-ci-halfwidth <h>] [--min-samples <n>]
                     [--measurement <name>]... [--format text|json]
+klt yield --check <report.json> [--format text|json]
 ```
 
 - `<samples>` — a `klt sim --format json` **Monte Carlo report**, or a plain
@@ -23,6 +24,7 @@ klt yield <samples> [--limits <file>] [--confidence <c>]
   entry may also be a **count entry** — an operating point whose binary
   counts are graded as given, each against a named criterion; see
   ["Count entries"](#count-entries-per-operating-point-binary-counts).
+  Required unless `--check` is given; the two cannot be combined.
 - `--limits` — a **spec-limits file** supplying (or overriding) each
   measurement's `min`/`max`/`target_yield`, plus optional run-level defaults.
   Required when the sample document carries no limits of its own.
@@ -35,11 +37,19 @@ klt yield <samples> [--limits <file>] [--confidence <c>]
   floor `2`).
 - `--measurement` — restrict the analysis to this measurement. Repeatable,
   and comma-separated names are accepted.
+- `--check <report.json>` — **re-verify a finished report's inputs without
+  running the statistics** ([#10807](https://github.com/2AMLogic/klayout-tools/issues/10807)):
+  re-hash the samples file (and `--limits` file) that a committed `klt yield
+  --format json` report names, and compare each with the digest the report
+  recorded. No native extension, PDK or network; nothing is written. Exit
+  `0` match, `3` drifted, `1` unreadable report — see
+  ["Verifying a committed report: `--check`"](#verifying-a-committed-report---check).
 - `--format` — `text` (default) or `json`.
 
-The command is headless and safe in CI, **except** that it requires the
-`klt_yield_native` Rust extension to be built and importable — see "Building
-the native extension" below.
+The command is headless and safe in CI, **except** that an analysis
+requires the `klt_yield_native` Rust extension to be built and importable —
+see "Building the native extension" below. `--check` does not: it only
+hashes files.
 
 ## Never a bare point estimate
 
@@ -1459,6 +1469,8 @@ item-6 claim for the full ratified spec row.
 {
   "samples": "examples/yield/mc-samples.json",
   "limits": "examples/yield/spec-limits.json",
+  "samples_sha256": "sha256:979a9897e896480b2b78d526bff6fa55f63223f07d975d2b51ba2181ba1dc8e4",
+  "limits_sha256": "sha256:9c4d36aa772a80479de9f8ede0c839285a0be690c2826c29475cced21b4c58d7",
   "source": {
     "kind": "sample-set",
     "netlist": null,
@@ -1572,6 +1584,8 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`; per-command, per [`docs/json-contract.md`](../json-contract.md)). |
 | `samples` | string | Echo of the `<samples>` argument. |
 | `limits` | string \| null | Echo of `--limits`, or `null`. |
+| `samples_sha256` | string | `sha256:`-prefixed SHA-256 of the **exact bytes** of the `<samples>` file that were parsed — the file as stored, so a gzip-compressed input is hashed compressed. What [`--check`](#verifying-a-committed-report---check) re-hashes. Additive, no `schema_version` bump; a report written before [#10807](https://github.com/2AMLogic/klayout-tools/issues/10807) carries neither digest. |
+| `limits_sha256` | string \| null | The same for the `--limits` file, or `null` when none was given. |
 | `source` | object | `kind` (`"sim-report"` or `"sample-set"`), `netlist` (string \| `null`), `monte_carlo` (echoed from a sim report, else `null`), `provenance` (the echoed [run provenance](#run-provenance-and-spec_row) block, else `null`), `sample_count` (usable samples analysed across every reported measurement, plus the `denominator` of every count criterion), and `native` (`{"module": "klt_yield_native", "version": <installed `klt-yield-native` distribution version, or `null` when no distribution metadata exists, e.g. a `maturin develop` build>}` -- which native build produced the report; additive, no `schema_version` bump). |
 | `confidence` | number | Effective two-sided confidence level. |
 | `target_ci_halfwidth` | number | Effective sample-size target. |
@@ -1644,6 +1658,99 @@ Each `criteria[]` entry reports the comparison where it was specified:
 | `verdict` | string | `"pass"` when `value comparator threshold` holds, else `"fail"`. |
 | `estimate` | object | `{"method": "clopper-pearson", "estimate", "confidence", "confidence_interval": {"low", "high"}, "n"}` for the count pair: `n` is `denominator`, and the interval is the two-sided exact binomial interval at the run's `confidence` — the same one the expanded binary sample produces. |
 | `sample_size` | object | The precision qualification evaluated on this criterion's **own** denominator: `n`, `observed_ci_halfwidth`, `target_ci_halfwidth`, `required_n`, `verdict` (`"sufficient"`/`"insufficient"`), `method`, `required_n_for_target` (always `null` — the criterion is the claim) and `variance_reduced` (`null`) — see "Sample-size verdict". |
+
+## Verifying a committed report: `--check`
+
+A yield report is only trustworthy for as long as the files it was computed
+from are still the files on disk — and until
+[#10807](https://github.com/2AMLogic/klayout-tools/issues/10807) a report
+said only *where* its inputs were: `samples` and `limits` were paths, with
+nothing to compare against. `klt yield` now records a digest of each input
+(`samples_sha256`, `limits_sha256` above), and `--check` is the reader half:
+the command an item-8 `envelope_checks` entry runs over a cited yield report
+([`signoff.md`](signoff.md)).
+
+```bash
+klt yield --check yield-report.json
+klt yield --check yield-report.json --format json
+```
+
+**Which bytes are hashed.** Each input is read once and the digest is over
+those exact bytes — the file **as stored**. A gzip-compressed input is
+therefore hashed compressed (the same bytes `klt signoff` re-hashes for a
+yield citation), and `--check` applies the identical rule, so the two sides
+always compare like with like. The digest answers *"is this the file that was
+analysed?"*, not *"are the statistics the same?"*: re-saving a plain file as
+gzip, or a whitespace edit, changes it although no parsed value moved.
+
+**Where the inputs are looked for.** `samples` and `limits` are recorded
+exactly as typed, and `--check` resolves a relative one against the
+**current working directory** — the convention `klt drc --check`
+established — never against the report's own directory. Run `--check`, and
+write the `cwd` of an `envelope_checks` entry, where the original `klt yield`
+was run. When a missed input does exist beside the report, the row's
+`input_not_found` block says so.
+
+**Payload.** The shared `--check` payload — `schema_version`, `mode:
+"check"`, `report`, `status`, `checks[]` — with one row per recorded input:
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check",
+  "report": "yield-report.json",
+  "status": "match",
+  "checks": [
+    {
+      "field": "samples_sha256",
+      "file": "examples/yield/mc-samples.json",
+      "expected": "sha256:979a9897e896480b2b78d526bff6fa55f63223f07d975d2b51ba2181ba1dc8e4",
+      "actual": "sha256:979a9897e896480b2b78d526bff6fa55f63223f07d975d2b51ba2181ba1dc8e4",
+      "match": true
+    },
+    {
+      "field": "limits_sha256",
+      "file": "examples/yield/spec-limits.json",
+      "expected": "sha256:9c4d36aa772a80479de9f8ede0c839285a0be690c2826c29475cced21b4c58d7",
+      "actual": "sha256:9c4d36aa772a80479de9f8ede0c839285a0be690c2826c29475cced21b4c58d7",
+      "match": true
+    }
+  ]
+}
+```
+
+| Exit | `status` | Meaning |
+| --- | --- | --- |
+| `0` | `match` | Every input the report names re-hashes to its recorded digest. |
+| `3` | `drifted` | An input was edited, cannot be located, or has no recorded digest. The failing row's `field` names which file — `samples_sha256` or `limits_sha256`; a missing one carries `input_not_found` (the path looked for, and where to run from), a report without the digest reads `status: "not_recorded"`. |
+| `1` | — | The report itself is missing, unreadable or not JSON. |
+
+- `--check` takes no `<samples>` argument and no analysis option
+  (`--limits`, `--confidence`, `--target-ci-halfwidth`, `--min-samples`,
+  `--measurement`); each combination is a usage error (exit `2`).
+- It needs no `klt_yield_native` extension, PDK or network, and writes
+  nothing — safe on a CI runner or inside an `envelope_checks` entry.
+- A report written before the digests existed has nothing to compare:
+  `--check` exits `3` and each of its rows reads `not_recorded`. It is never
+  reported as `match`. Re-run `klt yield` on the same inputs and cite the
+  new report.
+
+**What `--check` does not cover.** It verifies the files the report names
+directly, and nothing behind them:
+
+- A **derived sample set** — from
+  [`klt yield-samples`](#deriving-a-sample-set-from-two-klt-sim-reports-klt-yield-samples)
+  or [`klt yield-csv`](#deriving-a-sample-set-from-a-per-draw-csv-klt-yield-csv)
+  — records the campaigns it was derived from in its `derivation` block,
+  with their own hashes. Those campaigns are **not** re-hashed here; only the
+  derived file is.
+- A `klt sim` **Monte Carlo report** used as the samples input is hashed as
+  one file. The **netlist** behind it is not: [`klt sim --check`](sim.md)
+  re-hashes that closure, and is the freshness command for the netlist.
+- A [`klt yield-campaign`](yield-campaign.md) report names the
+  **generated** sample-set file under its output directory, and its
+  `limits` is `null`: a `--check` of one covers that file, not the campaign
+  spec that launched it.
 
 ## Why Rust
 
@@ -1945,13 +2052,14 @@ whole epic:
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Analysis ran; every declared criterion (`target_yield`, `target_sigma`, `min_converged_samples`, and each [count criterion](#count-entries-per-operating-point-binary-counts)) was met at the stated confidence (or none was declared). |
-| `1` | Failed to run: input file not found/unreadable, an unrecognised document shape, no measurement with spec limits, a sample set too small to carry a confidence interval, a degenerate `--confidence`, an invalid count pair or criterion threshold, or the `klt_yield_native` extension is not installed. |
-| `2` | Usage error (argparse) — missing/invalid arguments. |
-| `3` | Analysis ran; at least one measurement's yield or sigma claim, or at least one operating point's count criterion, was not supported at the stated confidence (`status: "fail"`). |
+| `1` | Failed to run: input file not found/unreadable, an unrecognised document shape, no measurement with spec limits, a sample set too small to carry a confidence interval, a degenerate `--confidence`, an invalid count pair or criterion threshold, or the `klt_yield_native` extension is not installed. With `--check`: the report itself is missing, unreadable or not JSON. |
+| `2` | Usage error — missing/invalid arguments: neither `<samples>` nor `--check` given, the two combined, or an analysis option combined with `--check`. |
+| `3` | Analysis ran; at least one measurement's yield or sigma claim, or at least one operating point's count criterion, was not supported at the stated confidence (`status: "fail"`). With `--check`: an input was edited, cannot be located, or has no recorded digest (`status: "drifted"`). |
 | `4` | Analysis ran; nothing failed but the evidence cannot decide (`status: "insufficient_evidence"` — fewer converged samples than `min_converged_samples`, or a `target_sigma` that is not evaluable). Only emitted for a spec that declares one of those keys. |
 
 Exit `3` matches [`klt sim`](sim.md#exit-codes)'s "ran successfully, a limit
-was missed" precedent rather than inventing a new number.
+was missed" precedent rather than inventing a new number; `--check`'s `0`
+match / `3` drifted / `1` unreadable are [`klt sim --check`](sim.md)'s own.
 
 **Gate on the payload's own verdict, not the exit code.** These codes are
 additive — a future release may add a new one above `3` — and the exit code

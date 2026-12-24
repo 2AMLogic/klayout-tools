@@ -441,6 +441,7 @@ def build_congestion(
         reasons["global_route.overflow_regions"] = _NO_CONGESTION_REPORT
         reasons["global_route.overflow_by_region"] = _NO_CONGESTION_REPORT
         reasons["global_route.blocked_gcell_segments"] = _NO_CONGESTION_REPORT
+    reasons.update((overflow or {}).get("null_reasons", {}))
     gr["max_gcell_usage_pct"] = None
     reasons["global_route.max_gcell_usage_pct"] = _NO_GCELL_USAGE
 

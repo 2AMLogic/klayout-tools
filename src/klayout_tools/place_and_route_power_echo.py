@@ -153,10 +153,7 @@ def power_response_block(
                 if target_stage == "route"
                 else []
             ),
-            "straps": [
-                {"layer": strap["layer"], "spacing_um": strap["spacing_um"]}
-                for strap in power["straps"]
-            ],
+            "straps": [dict(strap) for strap in power["straps"]],
             "connects": _pdn_connects_applied(power),
             "row_rail": row_rail_info,
         }

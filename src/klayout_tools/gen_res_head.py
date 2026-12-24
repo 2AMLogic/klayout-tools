@@ -140,6 +140,32 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
 }
 
 
+#: Manufacturing grid (um) a resistor mask's outer edges are rounded outward to
+#: when ``family``'s curated deck declares no ``ongrid`` rule on its layer
+#: (issue #10431): sky130 urpm, and the IHP pSD, nSD and EXTBlock. sky130A_mr.drc
+#: itself grid-checks every neighbouring mask (``x.1b`` OFFGRID, 0.005um) but not
+#: urpm, so there is no urpm rule to curate. IHP's native decks do check its
+#: three layers at 5 nm (``geometry/3_1_offgrid.drc``; ``OffGrid.*`` in
+#: ``sg13cmos5l_maximal.drc``), the ``"grid": 0.005`` of ``sg13g2_tech.json`` and
+#: ``sg13cmos5l_tech.json``; the curated decks do not carry those rules.
+_PDK_RES_MASK_FALLBACK_GRID_UM: dict[str, float] = {
+    "sky130": 0.005,
+    "sg13g2": 0.005,
+    "sg13cmos5l": 0.005,
+}
+
+
+def _res_mask_grid_um(family: str, pair: tuple[int, int] | None) -> float:
+    """The grid (um) requires-mask ``pair`` of ``family`` is rounded outward to:
+    the curated deck's own, else :data:`_PDK_RES_MASK_FALLBACK_GRID_UM`'s --
+    ``0.0`` for ``pair=None``, an unused mask slot."""
+    from .gen_layer_params import mfg_grid_um
+
+    if pair is None:
+        return 0.0
+    return mfg_grid_um(family, pair) or _PDK_RES_MASK_FALLBACK_GRID_UM.get(family, 0.0)
+
+
 def _res_mask_head_enclosure_um(family: str, pair: tuple[int, int] | None) -> float:
     """Enclosure (um) of the whole unit -- end heads included -- by the
     requires-mask ``pair`` on ``family`` (see
@@ -228,7 +254,7 @@ def _res_flavor_slot_params(
     every slot absent."""
     import klayout.db as kdb
 
-    from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS, mfg_grid_um
+    from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS
 
     side_ext_um, end_ext_um = sab_geometry_um
     resolved: dict[str, Any] = {}
@@ -240,7 +266,7 @@ def _res_flavor_slot_params(
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
         resolved[f"res_flavor_{i}_present"] = present
-        resolved[f"res_flavor_{i}_grid_um"] = mfg_grid_um(family, pair)
+        resolved[f"res_flavor_{i}_grid_um"] = _res_mask_grid_um(family, pair)
         resolved[f"res_flavor_{i}_head_implant_um"] = _res_mask_head_implant_um(
             family, flavor, pair
         )
