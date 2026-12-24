@@ -318,7 +318,8 @@ rejection. Capacitance-only solves of the same winding are unchanged.
 ([#2730](https://github.com/2AMLogic/klayout-tools/issues/2730)).**
 `classify_full_wave_bars` routes each conductor through
 `classify_conductor_topology` exactly as `discretize_bars` does and keeps a
-winding as its `OrientedPath` (`FullWaveBarLayout::windings`). `fullwave.rs`
+winding as its `OrientedPath` (`FullWaveConductorGeom::Winding`, beside
+`Wire` for a bundle: one geometry per conductor). `fullwave.rs`
 meshes each electrical leg into cells carrying that leg's signed unit
 direction, cell length and equal-area radius, and sums the retarded double
 integral over cell pairs with `u_p . u_q` and both lengths taken per pair.

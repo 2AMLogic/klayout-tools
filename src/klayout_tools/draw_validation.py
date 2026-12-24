@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeGuard
 
 from ._c_stdout import output_dbu_problem
+from ._jsonnum import is_int
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -17,6 +18,12 @@ from ._c_stdout import output_dbu_problem
 #: ``rect_um``) is caught instead of silently dropped. Same posture as
 #: ``klt gen-compose``'s ``request.pdk`` (``gen_compose._ALLOWED_PDK_KEYS``).
 ANNOTATION_KEY_PREFIX = "_"
+
+#: Inclusive ceiling on ``nx * ny`` for one ``shapes[].array``. ``draw`` inserts
+#: one shape per placement, so the product bounds its time and memory whatever
+#: area the array covers: a zero pitch stacks every placement on one spot.
+#: Sized to leave the documented 71 x 71 via farm far inside it (issue #10412).
+MAX_ARRAY_PLACEMENTS = 1_000_000
 
 
 class DrawError(Exception):
@@ -51,6 +58,34 @@ def _reject_unknown_keys(
         f" (keys beginning with '{ANNOTATION_KEY_PREFIX}' are reserved for "
         "caller annotations and ignored)"
     )
+
+
+def _is_array_count(count: Any) -> TypeGuard[list[int]]:
+    """True for a well-formed ``array.count``: ``[nx, ny]`` of positive integers."""
+    return (
+        isinstance(count, list)
+        and len(count) == 2
+        and all(is_int(v) and v > 0 for v in count)
+    )
+
+
+def _require_array_counts_within_limit(shapes: list[Any]) -> None:
+    """Refuse an ``array.count`` above :data:`MAX_ARRAY_PLACEMENTS`.
+
+    Runs over every shape before any layout exists, so an oversized array is
+    refused without expanding the valid shapes ahead of it. An absent or
+    malformed ``array`` is skipped: the per-shape validation reports it, in
+    request order. The message carries the limit but not the product, which a
+    caller can make too large to print.
+    """
+    for index, shape in enumerate(shapes):
+        array = shape.get("array") if isinstance(shape, dict) else None
+        count = array.get("count") if isinstance(array, dict) else None
+        if _is_array_count(count) and count[0] * count[1] > MAX_ARRAY_PLACEMENTS:
+            raise DrawError(
+                f"shape[{index}].array.count must satisfy nx * ny <= "
+                f"{MAX_ARRAY_PLACEMENTS} (the per-array placement limit)"
+            )
 
 
 def _require_writable_dbu(

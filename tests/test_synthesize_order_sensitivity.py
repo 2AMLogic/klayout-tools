@@ -30,6 +30,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import synthesize
 from klayout_tools import synthesize_order_sensitivity as sensitivity
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
+from klayout_tools.synthesize_declaration_order import Reordering
 from test_synthesize import (
     _GCD_MODULE_STATS,
     _GCD_RTL,
@@ -70,11 +71,14 @@ def _request(
     return str(request)
 
 
-def _stub_variants(monkeypatch, *, counts: list[int] | None = None, failing=()):
+def _stub_variants(
+    monkeypatch, *, counts: list[int] | None = None, failing=(), top: str = "gcd"
+):
     """`_stub_yosys_success` for the as-written run, plus one distinct
     answer per variant script: `num_cells = 300 + index` (or `counts[
-    index]`, `area = 100 * num_cells`), or a failed run for `failing`."""
-    _stub_yosys_success(monkeypatch)
+    index]`, `area = 100 * num_cells`), or a failed run for `failing`. The
+    design's top module is `top`."""
+    _stub_yosys_success(monkeypatch, hdl_toplevel=top)
     inner = synthesize.subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
@@ -92,7 +96,7 @@ def _stub_variants(monkeypatch, *, counts: list[int] | None = None, failing=()):
                 json.dump(
                     {
                         "modules": {
-                            "\\gcd": {
+                            f"\\{top}": {
                                 **_GCD_MODULE_STATS,
                                 "num_cells": count,
                                 "area": 100.0 * count,
@@ -226,9 +230,7 @@ def test_every_variant_failing_leaves_no_band(tmp_path, monkeypatch):
 def test_a_variant_that_is_not_a_reordering_is_a_hard_error(tmp_path, monkeypatch):
     request = _request(tmp_path, monkeypatch)
     _stub_variants(monkeypatch)
-    monkeypatch.setattr(
-        sensitivity, "permute", lambda lines, movable, order: lines[:-1]
-    )
+    monkeypatch.setattr(Reordering, "variant", lambda self, index: self.lines[:-1])
 
     with pytest.raises(SynthesizeError, match="not a reordering of 'gcd.v'"):
         run_synthesize(request, order_sensitivity=1)
@@ -243,6 +245,7 @@ def test_nothing_to_permute_reports_why_without_running(tmp_path, monkeypatch):
     assert block["movable_declarations"] == 1
     assert block["variants"] == [] and block["instance_count"] is None
     assert "at least 2 are needed" in block["reason"]
+    assert "gcd: 1" in block["reason"]
 
     missing = _request(tmp_path, monkeypatch, run="missing", hdl_toplevel="missing")
     _stub_yosys_success(monkeypatch, hdl_toplevel="missing")
@@ -266,9 +269,11 @@ def _record_scripts(monkeypatch):
     return lambda: recorded
 
 
-def test_locate_reports_an_unreadable_source_cleanly():
+def test_an_unreadable_source_or_control_stats_file_is_reported_cleanly():
     with pytest.raises(SynthesizeError, match="could not read RTL source"):
-        sensitivity._locate(("/nonexistent/top.v",), "top")
+        sensitivity._read_sources(("/nonexistent/top.v",))
+    with pytest.raises(SynthesizeError, match="could not read stats output"):
+        sensitivity._used_modules("/nonexistent/top_stats.json", "top", [])
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
