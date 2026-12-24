@@ -146,14 +146,18 @@ def _interrupted_state_hook(
 ) -> Callable[[str], None] | None:
     """The poller's ``on_state`` for shard ``index``: stamp ``interrupted_at``
     into the shard map the first time the job is seen ``interrupted`` (issue
-    #8518), so the stall is visible in the map without reading stderr.
-    ``state`` is not advanced -- the shard stays ``launched`` under its job id
+    #8518), so the stall is visible in the map without reading stderr, and
+    move a shard still ``launching`` to ``launched`` once any state of its
+    job has been read (issue #10670): the launch went through, so no later
+    ``--resume`` may wait it out as never started and pay for it twice. A
+    shard already ``launched`` is not advanced -- it stays under its job id
     until its outputs collect, and ``--resume`` harvests it as before.
     ``None`` when there is no shard map to stamp."""
     if manifest is None or index is None:
         return None
 
     def _on_state(state: str) -> None:
+        manifest.mark(index, "launched")
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
