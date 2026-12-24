@@ -216,7 +216,8 @@ def prepare_reference(
 ) -> tuple[str, str | None, str | None, Passthrough, SourceCardFilter, NetTies]:
     """Prepared path, scan top, source top, DEVICE_LIST passthrough, removed
     cards, and the applied net ties."""
-    from .lvs_runset import RUNSET_ENGINE, _deck_device_list
+    from .lvs_runset import RUNSET_ENGINE
+    from .lvs_runset_census import _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
 
     ref_spec = request["reference"]
@@ -451,7 +452,7 @@ def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
     class cannot prove a call to it survived, so nothing is exempt."""
     if is_sg13g2_runset(deck_file):
         return set()
-    from .lvs_runset import _deck_device_list
+    from .lvs_runset_census import _deck_device_list
 
     return {
         str(n).upper() for side in declared.values() for n in side or []

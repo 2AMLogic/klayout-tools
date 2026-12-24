@@ -12,6 +12,10 @@ runset reads a *prepared copy* of the reference -- converted, renamed, source
 cards removed -- but both the digest and the closure are taken from the file
 on disk the request named, and the closure's paths are anchored on the
 layout's checkout like the report's ``layout`` field.
+
+``extracted_netlist`` is the path ``options.keep_extracted`` wrote the
+layout-side netlist to (issue #11103, :mod:`klayout_tools.lvs_runset_netlist`),
+or ``None`` when the option was off.
 """
 
 from __future__ import annotations
@@ -30,11 +34,13 @@ def runset_environment(
     layout: str,
     reference: str,
     reference_spec: dict[str, Any],
+    extracted_netlist: str | None = None,
 ) -> dict[str, Any]:
     """``environment`` of a ``klayout-runset`` report: the engine and the
     binary that ran it, the layout and reference digests, the reference's
     include closure (or why it was not recorded), and ``extracted_netlist``
-    -- always ``None``, since the runset writes its own ``.lvsdb``."""
+    -- ``None`` unless ``options.keep_extracted`` retained the layout-side
+    netlist the runset left in its ``.lvsdb`` (issue #11103)."""
     from .lvs_runset import RUNSET_ENGINE
 
     return {
@@ -51,5 +57,5 @@ def runset_environment(
             reference_spec.get("form", "plain-element"),
             checkout_root_for(layout),
         ),
-        "extracted_netlist": None,
+        "extracted_netlist": extracted_netlist,
     }

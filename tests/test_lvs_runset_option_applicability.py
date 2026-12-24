@@ -145,10 +145,22 @@ def test_other_options_are_not_swept_into_the_refusal(tmp_path):
     assert main(["lvs", path, "--format", "json"]) == 0
 
 
-def test_runset_allowlist_is_the_exclusive_keys_plus_power_connectivity():
+def test_shared_keep_extracted_is_listed_once_among_the_known_options(tmp_path, capsys):
+    """Issue #11103: ``keep_extracted`` is read by both engines and reaches
+    the request-field check through the runset allowlist, so the "known
+    fields" diagnostic names it once."""
+    path = _request(tmp_path, {}, options={"keep_extracted": True, "bogus": 1})
+
+    assert main(["lvs", path, "--format", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert message.count("keep_extracted") == 1
+
+
+def test_runset_allowlist_is_the_exclusive_keys_plus_the_shared_options():
     """The refusal and the runset parser share one definition, so they cannot
     drift: the engine's own allowlist (its message order, its report echo) is
-    unchanged."""
+    the runset-only keys, then the two the ``klayout`` engine reads too."""
     assert lvs_runset.RUNSET_ONLY_OPTIONS == (
         "runset_timeout_s",
         "klayout_binary",
@@ -157,4 +169,9 @@ def test_runset_allowlist_is_the_exclusive_keys_plus_power_connectivity():
     assert lvs_runset._ALLOWED_OPTIONS == (
         *lvs_runset.RUNSET_ONLY_OPTIONS,
         "power_connectivity",
+        "keep_extracted",
+    )
+    # The two shared keys are no runset-only option: the other engines read them.
+    assert not {"power_connectivity", "keep_extracted"} & set(
+        lvs_runset.RUNSET_ONLY_OPTIONS
     )

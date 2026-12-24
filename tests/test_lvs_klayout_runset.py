@@ -24,7 +24,7 @@ import lvs_tmp_repo
 from helpers import lvs_runset_fixtures as fx
 from helpers.lvs_runset_fixtures import SPICE_ONE
 from helpers.lvs_runset_fixtures import request as _request
-from klayout_tools import lvs_runset, runset_launch
+from klayout_tools import lvs_runset, lvs_runset_census, runset_launch
 from klayout_tools.coverage import coverage_validation_error
 from klayout_tools.env_provenance import find_absolute_path_fields
 from klayout_tools.lvs import LvsError, check_lvs_report, run_lvs
@@ -140,8 +140,8 @@ def test_x_call_in_deck_device_list_is_not_reported(tmp_path, fake_klayout):
 def test_deck_device_list_parsing(tmp_path):
     deck = tmp_path / "d.lvs"
     deck.write_text('X = 1\nDEVICE_LIST = [\n "a_b".upcase, # c "z"\n "c".upcase\n]\n')
-    assert lvs_runset._deck_device_list(str(deck)) == {"A_B", "C"}
-    assert lvs_runset._deck_device_list(str(tmp_path / "missing")) == set()
+    assert lvs_runset_census._deck_device_list(str(deck)) == {"A_B", "C"}
+    assert lvs_runset_census._deck_device_list(str(tmp_path / "missing")) == set()
 
 
 def test_deck_device_list_parses_real_sky130_block():
@@ -153,7 +153,7 @@ def test_deck_device_list_parses_real_sky130_block():
         "sky130_lvs_deck",
         "device_list_excerpt.lvs",
     )
-    names = lvs_runset._deck_device_list(deck)
+    names = lvs_runset_census._deck_device_list(deck)
     assert {
         "SKY130_FD_PR__NFET_01V8",
         "SKY130_FD_PR__PFET_01V8_HVT",
@@ -174,7 +174,7 @@ def test_deck_device_list_parses_installed_sky130_deck():
     )
     if not decks:
         pytest.skip("no installed sky130 klayout LVS runset")
-    names = lvs_runset._deck_device_list(decks[0])
+    names = lvs_runset_census._deck_device_list(decks[0])
     assert "SKY130_FD_PR__SPECIAL_NFET_01V8" in names
     assert len(names) > 50
 

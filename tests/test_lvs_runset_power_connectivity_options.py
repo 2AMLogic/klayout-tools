@@ -293,7 +293,7 @@ def test_unsupported_option_error_names_power_connectivity(tmp_path, fake_klayou
     assert str(refused.value) == (
         "options.combine_devices is not supported by engine 'klayout-runset' "
         "(supported: runset_timeout_s, klayout_binary, "
-        "abstract_cell_name_binding, power_connectivity)"
+        "abstract_cell_name_binding, power_connectivity, keep_extracted)"
     )
 
 
