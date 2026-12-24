@@ -15,7 +15,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
-from klayout_tools import sim, sim_batch_shard_map
+from klayout_tools import sim, sim_batch_shard_open
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_fingerprint as sbf
 from test_sim_batch import (
@@ -437,5 +437,5 @@ def test_attach_fingerprint_with_a_plain_or_missing_fingerprint():
 
 
 def test_a_requirement_is_recorded_only_for_a_request_at_hand():
-    assert sim_batch_shard_map.pdk_requirement_field(None) == {}
+    assert sim_batch_shard_open.pdk_requirement_field(None) == {}
     assert "shard job ids: none recorded" in sbf.kept_map_route({"hosts": "many"})

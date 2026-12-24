@@ -147,6 +147,7 @@ from .sim_batch_hints import (
     hint_existing_fatal,
     with_runner_hints,
 )
+from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
@@ -175,7 +176,6 @@ from .sim_batch_reattach import (
     _resume_or_submit_one_job,
     _try_reattach_shard,
     attach_recorded_job,
-    require_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
@@ -2293,6 +2293,7 @@ class _ShardManifest:
         a refusal for that, which never advises deleting the map (issue
         #10900)."""
         from . import sim_batch_shard_fingerprint, sim_batch_shard_map
+        from .sim_batch_shard_open import retained_identity
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
@@ -2325,7 +2326,7 @@ class _ShardManifest:
             raise sim_batch_shards.mismatch_error(
                 path, data, fingerprint, submit_only, attach=attach
             )
-        location = sim_batch_shard_map.retained_identity(data, location)
+        location = retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
             path, fingerprint, hosts, prior=shards, location=location, probed=probed
@@ -3494,6 +3495,7 @@ def _run_batch_fleet(
     (:mod:`sim_batch_resume_receipt`).
     """
     from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from .sim_batch_shard_open import open_manifest
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3521,7 +3523,7 @@ def _run_batch_fleet(
     )
     if followed is not None:
         return followed
-    manifest = sim_batch_shard_map.open_manifest(
+    manifest = open_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,
@@ -3629,11 +3631,11 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
-    from . import sim_batch_shard_map
+    from .sim_batch_shard_open import open_manifest
 
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = sim_batch_shard_map.open_manifest(
+    manifest = open_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,

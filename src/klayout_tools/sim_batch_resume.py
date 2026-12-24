@@ -22,7 +22,8 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_reattach import JOB_UNKNOWN_CODES
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
-from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_run_identity import map_records_request
+from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up

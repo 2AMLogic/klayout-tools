@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_batch_worker_library
 from .ngspice_build import engine_version, probe_engine_build
-from .sim_batch_shards import resume_request_sha256
+from .sim_batch_run_identity import resume_request_sha256
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_echo_checks import OFFHOST_BACKENDS
 
