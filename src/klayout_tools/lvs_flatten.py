@@ -99,3 +99,85 @@ def flatten_keeping(netlist: Any, keep: list[str] | None) -> tuple[int, int, str
     note = f" (kept un-flattened: {', '.join(sorted(kept))})" if kept else ""
     after = sum(1 for _ in netlist.each_circuit())
     return before - len(kept), after - len(kept), note
+
+
+def uncalled_survivors(
+    netlist: Any, keep: list[str] | None, top: str | None
+) -> list[tuple[str, bool]]:
+    """The circuits nothing instantiates that a flatten leaves beside the
+    selected ``top``, as ``(name, has_devices)`` sorted by name (issue
+    #10816).
+
+    ``Netlist.flatten()`` keeps every uncalled circuit: beside the top, that
+    is a device-less cell the extraction kept without an instance call (fill,
+    tap) or an unrelated circuit of a SPICE file. Each is removed before the
+    compare, so none is a second top. Never the selected circuit itself, nor
+    a kept one, which the ``kept un-flattened`` suffix already names. ``[]``
+    when ``top`` is not given or names no circuit in ``netlist``: nothing
+    then tells the top apart from the rest.
+    """
+
+    selected = netlist.circuit_by_name(top) if top is not None else None
+    if selected is None:
+        return []
+    patterns = [g.lower() for g in keep or []]
+    return sorted(
+        (circuit.name, any(True for _ in circuit.each_device()))
+        for circuit in netlist.each_circuit()
+        if circuit.name != selected.name
+        and not any(True for _ in circuit.each_ref())
+        and not any(fnmatch.fnmatchcase(circuit.name.lower(), g) for g in patterns)
+    )
+
+
+def uncalled_note(survivors: list[tuple[str, bool]]) -> str:
+    """The ``topology.flattened`` clause naming ``uncalled_survivors``, or
+    ``""`` when there are none (issue #10816).
+
+    Device-less circuits and those carrying devices are listed apart, so an
+    uncalled circuit of a SPICE file is never described as an empty cell.
+    """
+
+    if not survivors:
+        return ""
+    device_less = [name for name, has_devices in survivors if not has_devices]
+    with_devices = [name for name, has_devices in survivors if has_devices]
+    groups = []
+    if device_less:
+        groups.append(f"{', '.join(device_less)} (no devices)")
+    if with_devices:
+        groups.append(f"{', '.join(with_devices)} (with devices)")
+    return (
+        f"; {len(survivors)} circuit(s) that nothing instantiates are pruned "
+        f"before the compare: {' and '.join(groups)}"
+    )
+
+
+def flatten_and_describe(
+    netlist: Any, side: str, keep: list[str] | None, top: str | None
+) -> str | None:
+    """Flatten ``netlist`` in place (:func:`flatten_keeping`) and return the
+    ``topology.flattened`` description for ``side``, or ``None`` when nothing
+    was flattened.
+
+    The ``top-level circuit(s)`` count leaves out the circuits nothing
+    instantiates that the flatten left beside ``top``, which the description
+    names instead (issue #10816): each is removed before the compare, so
+    none is a second top. A side with no such circuit reads exactly as it
+    did before.
+    """
+
+    circuits_before, circuits_after, kept_note = flatten_keeping(netlist, keep)
+    if circuits_before == circuits_after:
+        return None
+    survivors = uncalled_survivors(netlist, keep, top)
+    return (
+        f"options.flatten_{side} flattened the {side} netlist before "
+        f"comparing: {circuits_before} circuit(s) were collapsed into "
+        f"{circuits_after - len(survivors)} top-level circuit(s), substituting "
+        "every subcircuit-call instance in place"
+        + uncalled_note(survivors)
+        + " -- this compare verified topology only after removing the original "
+        "hierarchy boundaries on "
+        f'this side{kept_note} (see docs/cli/lvs.md, "topology.flattened")'
+    )

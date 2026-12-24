@@ -19,6 +19,7 @@
 mod contract;
 mod fullwave;
 mod geometry;
+pub mod layered;
 mod peec;
 mod solver;
 
@@ -43,17 +44,48 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let request: MomRequest = serde_json::from_str(request_json)
         .map_err(|e| PyValueError::new_err(format!("invalid mom request JSON: {e}")))?;
 
+    let medium = request
+        .dielectric_stack
+        .as_ref()
+        .map(|stack| {
+            let medium =
+                layered::LayeredMedium::from_request(stack, request.background_permittivity)?;
+            medium.validate_conductors(&request.conductors)?;
+            Ok::<_, String>(medium)
+        })
+        .transpose()
+        .map_err(PyValueError::new_err)?;
+    if request.shunt_only && medium.is_none() {
+        return Err(PyValueError::new_err(
+            "shunt_only requires a dielectric_stack",
+        ));
+    }
+    if request.shunt_only && !request.ports.is_empty() {
+        return Err(PyValueError::new_err(
+            "shunt_only is incompatible with full-wave ports",
+        ));
+    }
     let panel_size_um = request.panel_size_um.unwrap_or(DEFAULT_PANEL_SIZE_UM);
     let panels =
         geometry::discretize(&request.conductors, panel_size_um).map_err(PyValueError::new_err)?;
 
     let conductor_count = request.conductors.len();
-    let capacitance_matrix_ff = solver::solve_capacitance_matrix_ff(
-        &panels,
-        conductor_count,
-        request.background_permittivity,
-    )
-    .map_err(PyValueError::new_err)?;
+    let homogeneous = || {
+        solver::solve_capacitance_matrix_ff(
+            &panels,
+            conductor_count,
+            request.background_permittivity,
+        )
+        .map_err(PyValueError::new_err)
+    };
+    let (capacitance_matrix_ff, shunt_sweep) = if let Some(medium) = &medium {
+        let (cap, sweep) =
+            solver::shunt::solve(medium, &panels, conductor_count, &request.frequencies_hz)
+                .map_err(PyValueError::new_err)?;
+        (cap, Some(sweep))
+    } else {
+        (homogeneous()?, None)
+    };
 
     let (inductance_matrix_nh, resistance_ohm, filament_count) = if request.compute_inductance {
         let filament_size_um = request.filament_size_um.unwrap_or(DEFAULT_FILAMENT_SIZE_UM);
@@ -80,30 +112,43 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
         ));
     }
 
-    let (full_wave_sweep, full_wave_segment_count) = if !request.frequencies_hz.is_empty() {
-        let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
-        let (points, segment_count) = fullwave::solve_full_wave_sweep(
-            &request.conductors,
-            request.background_permittivity,
-            &request.frequencies_hz,
-            segment_size_um,
-            &capacitance_matrix_ff,
-            &request.ports,
-        )
-        .map_err(PyValueError::new_err)?;
-        (Some(points), Some(segment_count))
-    } else {
-        (None, None)
-    };
+    let (full_wave_sweep, full_wave_segment_count) =
+        if !request.frequencies_hz.is_empty() && !request.shunt_only {
+            let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
+            // The retarded model needs its own homogeneous C. A real projection
+            // of the layered shunt at the first frequency is not that model.
+            let full_wave_cap = if medium.is_some() {
+                Some(homogeneous()?)
+            } else {
+                None
+            };
+            let (points, segment_count) = fullwave::solve_full_wave_sweep(
+                &request.conductors,
+                request.background_permittivity,
+                &request.frequencies_hz,
+                segment_size_um,
+                full_wave_cap.as_ref().unwrap_or(&capacitance_matrix_ff),
+                &request.ports,
+            )
+            .map_err(PyValueError::new_err)?;
+            (Some(points), Some(segment_count))
+        } else {
+            (None, None)
+        };
 
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
+    if let Some(medium) = &medium {
+        warnings.extend(medium.ground_gap_warnings(&panels, &conductors));
+        warnings.push("dielectric_stack drives quasi-static capacitance and shunt admittance. PEEC and full-wave outputs exclude substrate effects.".into());
+    }
 
     let response = MomResponse {
         schema_version: RESPONSE_SCHEMA_VERSION,
         conductors,
         capacitance_matrix_ff,
+        shunt_sweep,
         panel_count: panels.len(),
         warnings,
         inductance_matrix_nh,

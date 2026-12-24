@@ -275,6 +275,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     parasitics = normalized.get("parasitics")
     if isinstance(parasitics, dict):
         _canonicalize_set_statistics(parasitics.get("set_statistics"))
+        _canonicalize_unmodelled_overlaps(parasitics)
         parasitics_nets = parasitics.get("nets")
         if isinstance(parasitics_nets, list):
             parasitics["nets"] = sorted(
@@ -329,6 +330,38 @@ def parasitics_net_attachment_key(entry: Mapping[str, Any]) -> str:
             if isinstance(terminal, dict)
         )
     )
+
+
+def _unmodelled_overlap_sort_key(finding: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The order ``klt extract`` lists ``parasitics.unmodelled_overlaps[]`` in
+    (issue #10570), read off one finding whose net names the walk above has
+    already rewritten."""
+    lower, upper = finding["lower"], finding["upper"]
+    return (
+        lower["net"],
+        upper["net"],
+        lower["metal_index"],
+        upper["metal_index"],
+        finding["area_um2"],
+    )
+
+
+def _canonicalize_unmodelled_overlaps(parasitics: dict[str, Any]) -> None:
+    """Re-sort ``unmodelled_overlaps[]`` by its rewritten names, as
+    ``parasitics.nets[]`` is re-sorted above (issue #10570): the list's
+    extraction-time key starts with the net names, so two builds that number
+    the same anonymous nets differently would list the same findings in a
+    different order and the order alone would read as drift."""
+    overlaps = parasitics.get("unmodelled_overlaps")
+    if isinstance(overlaps, list):
+        parasitics["unmodelled_overlaps"] = sorted(
+            overlaps,
+            key=lambda finding: (
+                _unmodelled_overlap_sort_key(finding)
+                if isinstance(finding, dict)
+                else ("",)
+            ),
+        )
 
 
 def _canonicalize_set_statistics(statistics: Any) -> None:
