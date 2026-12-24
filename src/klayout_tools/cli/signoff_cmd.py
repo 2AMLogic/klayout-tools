@@ -179,7 +179,7 @@ from .signoff_tier_text import (
     _print_t1_scope_shortfall,
     input_verified_statement,
     print_citation_disclosures,
-    print_layout_stream_mismatch,
+    print_unmet_listings,
     print_unverified_graded_citations,
     print_upstream_source,
 )
@@ -719,9 +719,9 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             _print_binding_members(
                 (item.get("detail") or {}).get("artifact_binding", {}).get("members")
             )
-            # Issue #9884: an item 2 refused on another layout stream names
-            # each conflicting physical report and both digests.
-            print_layout_stream_mismatch(item)
+            # Issues #9884, #10448: name the conflicting layout streams, or
+            # the `klt sta` corners that failed timing.
+            print_unmet_listings(item)
 
     # Issue #5691: the per-spec-row table, when the manifest declared a
     # top-level `spec_rows` map (silent otherwise, like every disclosure).
