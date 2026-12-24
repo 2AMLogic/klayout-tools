@@ -125,7 +125,7 @@ def off_track_pins(
     )
 
 
-def _slabs(points: Sequence[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
+def _slabs(points: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
     """Rectangles covering a rectilinear polygon: between each pair of
     consecutive y coordinates, one per run of its cross-section. Their union
     is the polygon, so a line crosses one of them exactly where it crosses

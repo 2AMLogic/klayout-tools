@@ -24,8 +24,8 @@ from klayout_tools.place_and_route_macro_pin_tracks import (
     pin_track_fields,
     pin_track_probe_lines,
     pin_track_warnings,
+    with_require_pins_on_track,
 )
-from klayout_tools.place_and_route_request import _validate_macros
 from test_place_and_route import _setup_success_env, _stub_openroad_success
 from test_place_and_route_macro_pin_tracks import (
     _SIGNALS,
@@ -136,41 +136,33 @@ def test_many_off_track_pins_are_counted_after_eight_named(tmp_path):
         pin_track_fields("floorplan", SimpleNamespace(stdout=stdout(terms)), [record])
 
 
-@pytest.mark.parametrize("value", [1, "yes", "false", [True]])
-def test_require_pins_on_track_must_be_a_boolean(tmp_path, value):
-    lef(tmp_path / "blk.lef")
-    entry = {"instance": "u0", "lef": "blk.lef", "x_um": 1, "y_um": 1}
-    with pytest.raises(PlaceAndRouteError, match="boolean"):
-        _validate_macros(
-            [
-                entry,
-                {
-                    "instance": "u1",
-                    "lef": "blk.lef",
-                    "x_um": 1,
-                    "y_um": 1,
-                    "require_pins_on_track": value,
-                },
-            ],
-            str(tmp_path),
-        )
+@pytest.mark.parametrize("value", [1, "yes", "false", [True], None])
+def test_require_pins_on_track_must_be_a_boolean(value):
+    record = {"instance": "u0"}
+    raw = [{"instance": "u0", "require_pins_on_track": value}]
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=r"macros\[0\]\.require_pins_on_track must be a boolean",
+    ):
+        with_require_pins_on_track([record], raw, PlaceAndRouteError)
 
 
-def test_require_pins_on_track_is_echoed_in_the_validated_record(tmp_path):
-    lef(tmp_path / "blk.lef")
-    entry = {"instance": "u0", "lef": "blk.lef", "x_um": 1, "y_um": 1}
-    (default,) = _validate_macros([entry], str(tmp_path))
-    (strict,) = _validate_macros(
-        [{**entry, "require_pins_on_track": True}], str(tmp_path)
-    )
-    (relaxed,) = _validate_macros(
-        [{**entry, "require_pins_on_track": False}], str(tmp_path)
-    )
-    assert (
-        default["require_pins_on_track"],
-        strict["require_pins_on_track"],
-        relaxed["require_pins_on_track"],
-    ) == (False, True, False)
+def test_require_pins_on_track_is_recorded_on_the_validated_macros():
+    raw = [
+        {"instance": "u0", "require_pins_on_track": True},
+        {"instance": "u1", "require_pins_on_track": False},
+        {"instance": "u2"},
+    ]
+    records = [{"instance": entry["instance"]} for entry in raw]
+
+    assert with_require_pins_on_track(records, raw, PlaceAndRouteError) is records
+
+    assert [record.get("require_pins_on_track") for record in records] == [
+        True,
+        False,
+        False,
+    ]
+    assert with_require_pins_on_track([], None, PlaceAndRouteError) == []
 
 
 # -- the generated script and the stubbed flow -------------------------------- #

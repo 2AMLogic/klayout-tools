@@ -28,7 +28,7 @@ at the route stage.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -82,30 +82,25 @@ def pin_track_probe_lines(macros: list[dict[str, Any]]) -> list[str]:
     ]
 
 
-def _ints(fields: Sequence[str]) -> list[int] | None:
-    try:
-        return [int(field) for field in fields]
-    except ValueError:
-        return None
-
-
-def _facts(
-    stdout: str,
-) -> tuple[Tracks, tuple[int, int] | None, dict[str, dict[str, Any]], str | None]:
-    """The track patterns, ``(dbu, manufacturing grid)``, per-instance facts
-    and the probe's failure reason, from a floorplan stage's stdout."""
-    tracks: Tracks = {}
-    units: tuple[int, int] | None = None
-    instances: dict[str, dict[str, Any]] = {}
-    failed: str | None = None
+def _lines(stdout: str) -> Iterator[tuple[str, str, list[str]]]:
+    """``(kind, remainder, fields)`` of every probe line in a floorplan
+    stage's stdout; the engine's own lines are left out."""
     for raw in stdout.splitlines():
         marker, _, rest = raw.partition(" ")
-        if marker != _PREFIX:
-            continue
-        kind, _, rest = rest.partition(" ")
-        fields = rest.split()
+        if marker == _PREFIX:
+            kind, _, remainder = rest.partition(" ")
+            yield kind, remainder, remainder.split()
+
+
+def _grid(stdout: str) -> tuple[Tracks, tuple[int, int] | None, str | None]:
+    """The track patterns, ``(dbu, manufacturing grid)`` and the failure
+    reason the probe printed."""
+    tracks: Tracks = {}
+    units: tuple[int, int] | None = None
+    failed: str | None = None
+    for kind, remainder, fields in _lines(stdout):
         if kind == "FAILED":
-            failed = rest.strip() or failed
+            failed = remainder.strip() or failed
         elif kind == "UNITS" and len(fields) == 2 and (numbers := _ints(fields)):
             units = (numbers[0], numbers[1])
         elif kind == "LAYER" and len(fields) == 2:
@@ -114,15 +109,24 @@ def _facts(
             kind == "PATTERN"
             and len(fields) == 5
             and fields[0] in tracks
-            and fields[1].lower() in ("x", "y")
+            and fields[1] in ("X", "Y")
             and (numbers := _ints(fields[2:]))
         ):
-            axis = fields[1].lower()
             layer = tracks[fields[0]]
-            tracks[fields[0]] = replace(
-                layer, **{axis: (*getattr(layer, axis), tuple(numbers))}
-            )
-        elif kind == "MISSING" and len(fields) == 1:
+            pattern = (numbers[0], numbers[1], numbers[2])
+            if fields[1] == "X":
+                tracks[fields[0]] = replace(layer, x=(*layer.x, pattern))
+            else:
+                tracks[fields[0]] = replace(layer, y=(*layer.y, pattern))
+    return tracks, units, failed
+
+
+def _terms(stdout: str) -> dict[str, dict[str, Any]]:
+    """Per instance: whether it was found, its master and type, and the
+    terminals the router checks."""
+    instances: dict[str, dict[str, Any]] = {}
+    for kind, _, fields in _lines(stdout):
+        if kind == "MISSING" and len(fields) == 1:
             instances[fields[0]] = {"found": False}
         elif kind == "INSTANCE" and len(fields) == 3:
             instances[fields[0]] = {
@@ -134,7 +138,23 @@ def _facts(
         elif kind == "TERM" and len(fields) == 3 and fields[0] in instances:
             if fields[2] == "1":
                 instances[fields[0]]["checked"].add(fields[1])
-    return tracks, units, instances, failed
+    return instances
+
+
+def _facts(
+    stdout: str,
+) -> tuple[Tracks, tuple[int, int] | None, dict[str, dict[str, Any]], str | None]:
+    """The track patterns, ``(dbu, manufacturing grid)``, per-instance facts
+    and the probe's failure reason, from a floorplan stage's stdout."""
+    tracks, units, failed = _grid(stdout)
+    return tracks, units, _terms(stdout), failed
+
+
+def _ints(fields: Sequence[str]) -> list[int] | None:
+    try:
+        return [int(field) for field in fields]
+    except ValueError:
+        return None
 
 
 def _um(value: int, dbu: int) -> float:
@@ -294,6 +314,25 @@ def _block_warnings(block: dict[str, Any] | None) -> list[str]:
             "stages[0].macro_pin_tracks still lists each macro"
         )
     return warnings
+
+
+def with_require_pins_on_track(
+    macros: list[dict[str, Any]], raw: Any, error_cls: type[Exception]
+) -> list[dict[str, Any]]:
+    """Record on each validated macro its ``require_pins_on_track``, read
+    from ``raw``, the request's own ``macros``, and validated there (issue
+    #10922). The request layer builds the records without it.
+    """
+    if raw is None:
+        return macros
+    for index, (record, entry) in enumerate(zip(macros, raw, strict=True)):
+        value = entry.get("require_pins_on_track", False)
+        if not isinstance(value, bool):
+            raise error_cls(
+                f"request.macros[{index}].require_pins_on_track must be a boolean"
+            )
+        record["require_pins_on_track"] = value
+    return macros
 
 
 def refuse_off_track(

@@ -510,12 +510,6 @@ def _validate_macro_entry(
             + ", ".join(sorted(_MACRO_ORIENTATIONS))
         )
 
-    # Issue #10922: opt in to failing the floorplan stage when a routing
-    # track crosses none of this macro's checked pins.
-    require_pins_on_track = macro.get("require_pins_on_track", False)
-    if not isinstance(require_pins_on_track, bool):
-        raise PlaceAndRouteError(f"{label}.require_pins_on_track must be a boolean")
-
     return {
         "instance": instance,
         "lef": lef_path,
@@ -524,7 +518,6 @@ def _validate_macro_entry(
         "x_um": float(macro["x_um"]),
         "y_um": float(macro["y_um"]),
         "orientation": orientation,
-        "require_pins_on_track": require_pins_on_track,
         "gds": macro_spec.resolve_optional_macro_file(
             macro,
             "gds",
