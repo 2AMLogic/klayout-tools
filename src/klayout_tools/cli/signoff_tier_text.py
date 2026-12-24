@@ -10,7 +10,7 @@ sub-blocks that supply their evidence.
 
 from __future__ import annotations
 
-import shlex
+import json
 
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
 from ..signoff_coverage_disclosure import drc_citation_lines
@@ -21,7 +21,7 @@ from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_text_line import print_report_line
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
-from ._stdout_encoding import escaped
+from ._stdout_encoding import encodable_on_stdout, escaped
 from .color import Palette
 
 
@@ -239,6 +239,48 @@ def print_layout_stream_mismatch(item: dict) -> None:
         )
 
 
+def _sta_corner_label(entry: dict) -> str:
+    """The corner an ``sta_timing_failed`` entry names, fitted to one line.
+
+    The name is copied from the cited `klt sta` report, so a string goes
+    through :func:`escaped`: an ESC or a line break in it prints as ``\\x1b``
+    or ``\\n`` instead of driving the terminal or starting a row. A name that
+    is not a string prints as its JSON, like the values beside it. Only a
+    missing or empty name reads as unnamed."""
+    corner = entry["corner"]
+    if corner is None or corner == "":
+        return "(single corner)" if entry.get("single_corner") else "(unnamed corner)"
+    return escaped(corner) if isinstance(corner, str) else json.dumps(corner)
+
+
+def _print_sta_timing_failed(item: dict) -> None:
+    """Issue #10448: one line per `klt sta` corner that failed the slack or
+    ``timing_status`` rule, with the values compared, so a ``check_failed``
+    row says which corner and which side. Prints nothing for every other
+    item.
+
+    The corner name and the citation label are the report's and the
+    manifest's own text, so both are escaped; the values are JSON, which
+    escapes a control character itself."""
+    for entry in (item.get("detail") or {}).get("sta_timing_failed") or []:
+        values = ", ".join(
+            f"{key}={json.dumps(entry[key])}"
+            for key in ("worst_slack_ns", "worst_hold_slack_ns", "timing_status")
+        )
+        source = f" [{escaped(entry['citation'])}]" if "citation" in entry else ""
+        line = (
+            f"        timing failed: {_sta_corner_label(entry)} "
+            f"({', '.join(entry['failed'])}): {values}{source}"
+        )
+        print_report_line(encodable_on_stdout(line))
+
+
+def print_unmet_listings(item: dict) -> None:
+    """The per-offender lines under an unmet item's ``reason:`` line."""
+    _print_sta_timing_failed(item)
+    print_layout_stream_mismatch(item)
+
+
 def print_binding_members(members: list[dict] | None) -> None:
     """Print each member's status (issue #3044) and its ``reason``, if any
     (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
@@ -405,66 +447,3 @@ def print_citation_disclosures(citation: dict, item: dict | None = None) -> None
             _print_citation_deck_drift(member, where, label)
     for line in drc_citation_lines(citation):
         print_report_line(f"        {line}")
-
-
-def command_scorer_statement(block: dict, where: str = "") -> str:
-    """The ``scoring command:`` text for one ``scoring_command`` block (issue
-    #10814): the command as ``shlex.join`` shows it, then the block's own
-    statement.
-
-    Each ``argv`` element goes through :func:`escaped` before the join, so a
-    newline, CR, ESC or U+2028 in a recorded argument prints as its escape
-    and neither ends the line nor starts a row: ``argv`` is the cited
-    report's text, never the renderer's. A report that records no ``argv``
-    says so instead of naming a command.
-    """
-    argv = block.get("argv")
-    shown = (
-        shlex.join(escaped(part) for part in argv)
-        if isinstance(argv, list)
-        else "(argv not recorded)"
-    )
-    return f"scoring command{where}: {shown} -- {block.get('statement')}"
-
-
-def command_scorer_suffix(detail: dict | None) -> str:
-    """What the envelope-aggregation text appends to a check's own line for a
-    report scored by the caller's command (issue #10814); ``""`` for every
-    other check."""
-    block = (detail or {}).get("scoring_command")
-    return f" ({command_scorer_statement(block)})" if block else ""
-
-
-def print_command_scorers(item: dict) -> None:
-    """One ``scoring command:`` line per caller-scored report a tier item
-    cites (issue #10814), or nothing when it cites none.
-
-    A ``met`` item is read through ``citation`` and every ``citations[]``
-    member, an unmet one through ``citations_graded[]`` and, failing that,
-    ``detail.cited_evidence``. So a functional report listed after the
-    group's first member -- the only one the ``cite:`` line names -- still
-    says who scored it, whether it or another member is what failed. A list
-    qualifies each line with the member's position and evidence label, as
-    the ``deck_drift:`` lines do.
-    """
-    citations = item.get("citations") or []
-    if not citations and item.get("citation"):
-        citations = [item["citation"]]
-    graded = item.get("citations_graded") or []
-    cited = (item.get("detail") or {}).get("cited_evidence") or {}
-    if citations:
-        members = [(c, c.get("file") or c.get("command")) for c in citations]
-    elif graded:
-        members = [(g, g.get("citation")) for g in graded]
-    else:
-        members = [(cited, cited.get("file") or cited.get("command"))]
-    for position, (member, label) in enumerate(members, start=1):
-        block = member.get("scoring_command")
-        if not block:
-            continue
-        where = (
-            f" (member {position} of {len(members)}: {escaped(label)})"
-            if len(members) > 1
-            else ""
-        )
-        print_report_line(f"        {command_scorer_statement(block, where)}")

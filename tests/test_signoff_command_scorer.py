@@ -253,9 +253,9 @@ def test_unmet_by_another_member_still_discloses_the_passing_command_scored_one(
     }
     lines = _item_5_text(tmp_path, capsys, sta, fv)
     assert lines[0] == f"[UNMET] {_ITEM_5}"
-    assert lines[1:3] == [
-        "        reason: check_failed",
-        f"        scoring command (member 2 of 2: {fv}): {_SAID}",
+    assert lines[1] == "        reason: check_failed"
+    assert _scoring_lines(lines) == [
+        f"        scoring command (member 2 of 2: {fv}): {_SAID}"
     ]
 
 
