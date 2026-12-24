@@ -149,6 +149,19 @@ annotations — see ["Unrecognised keys"](#unrecognised-keys) below.
 - `text` (string, **required**) — the label string.
 - `at_um` (**required**) — an `[x, y]` anchor point in microns.
 
+### OASIS coordinate span
+
+For OASIS output, the x and y spans of a cell must each fit within
+**2,147,483,647 database units** after rounding. Measure each span from the
+smallest to the largest coordinate, including zero, all shape edges, label
+anchors and array copies. For a path kept from `base_gds`, include its
+centerline points too, since a negative end extension leaves an end point
+outside the path's edges. In a preserved hierarchy the check uses each cell's
+local coordinates and includes child placement origins. This conservative
+bound keeps dimensions and relative offsets representable by KLayout. If
+an entry exceeds it, draw names the entry and exits before writing the file.
+GDS2 accepts coordinates from −2,147,483,648 through +2,147,483,647 dbu.
+
 ## Refining an existing layout
 
 Use `base_gds` to patch an existing layout. For example, this request trims a
@@ -325,7 +338,7 @@ this one.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | The stream was written; the success payload is on stdout. |
-| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, a coordinate outside the [signed 32-bit database-unit range](#params-schema) (or an erase window outside the range its region boolean supports), an [unrecognised key](#unrecognised-keys), empty `shapes`, an `array.count` above the [per-array placement limit](#shape-entry), an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode or OASIS cannot resolve, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
+| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, a coordinate outside the [signed 32-bit database-unit range](#params-schema) (or an erase window outside the range its region boolean supports), an [unrecognised key](#unrecognised-keys), empty `shapes`, an `array.count` above the [per-array placement limit](#shape-entry), an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode or OASIS cannot resolve, a cell exceeding the OASIS coordinate span, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
 | `2`  | Usage error (bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

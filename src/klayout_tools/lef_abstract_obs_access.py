@@ -8,8 +8,8 @@ that rectangle is then covered on the higher layer, so no via stack can be
 dropped onto it -- and the run used to report nothing. Two changes:
 
 - **Openings** (:func:`pin_access_openings`, :func:`coarse_obstruction`). On
-  every routing layer above a pin's, each ``PORT`` rectangle grown on all
-  sides by that layer's ``WIDTH + SPACING`` is cut out of the bounding
+  every routing layer above a pin's, each ``PORT`` shape's bounding box grown
+  on all sides by that layer's ``WIDTH + SPACING`` is cut out of the bounding
   rectangle -- a deliberately generous bound that reads no via rule. On the
   topmost routing layer only, the window is extended as a slot of the same
   width to the nearest outline edge in the layer's preferred direction: a
@@ -38,7 +38,7 @@ from typing import Any
 
 
 def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
-    """How far (dbu) a ``PORT`` rectangle grows on each side into its opening
+    """How far (dbu) a ``PORT`` shape grows on each side into its opening
     on routing ``layer``: the layer's ``WIDTH`` plus its plain ``SPACING``.
     ``None`` when either is undeclared, or when the sum does not survive the
     conversion to the layout's database unit (rounds to zero) -- the caller
@@ -53,7 +53,7 @@ def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
 
 def pin_access_openings(
     *,
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    pin_shapes_by_layer: dict[str, list[Any]],
     routing_layers: dict[str, dict[str, Any]],
     routing_stack: tuple[str, ...],
     dbu_um: float,
@@ -62,14 +62,14 @@ def pin_access_openings(
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """The pin-access openings ``coarse`` mode cuts (issue #10902).
 
-    ``pin_boxes_by_layer`` holds the resolved ``PORT`` rectangles per LEF
-    layer in macro-local dbu -- what :func:`~klayout_tools.lef_abstract_resource.
-    resolve_obs_regions` receives -- and ``routing_stack`` names the routing
-    layers bottom to top.
+    ``pin_shapes_by_layer`` holds the resolved ``PORT`` shapes (``kdb.Box``, or
+    ``kdb.Polygon`` for 45-degree metal) per LEF layer in macro-local dbu
+    -- what :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions`
+    receives -- and ``routing_stack`` names the routing layers bottom to top.
 
     Returns ``(openings, unopenable)``. ``openings`` maps each routing layer
     above some pin's to the ``kdb.Region`` cut out of its coarse bounding
-    rectangle: every such pin's ``PORT`` rectangles grown by
+    rectangle: the bounding box of every such pin's ``PORT`` shapes grown by
     :func:`access_margin_dbu`, plus -- on the topmost layer only, when it
     declares a ``DIRECTION`` -- a slot of each window's width from that
     window to the nearest outline edge in the preferred direction. A layer
@@ -84,8 +84,8 @@ def pin_access_openings(
     top_windows: list[Any] = []
     unopenable: set[str] = set()
     for index, pin_layer in enumerate(stack):
-        boxes = pin_boxes_by_layer.get(pin_layer)
-        if not boxes:
+        shapes = pin_shapes_by_layer.get(pin_layer)
+        if not shapes:
             continue
         for above in stack[index + 1 :]:
             margin = access_margin_dbu(routing_layers[above], dbu_um)
@@ -93,8 +93,8 @@ def pin_access_openings(
                 unopenable.add(above)
                 continue
             opening = openings.setdefault(above, kdb.Region())
-            for box in boxes:
-                window = kdb.Box(*box).enlarged(margin, margin)
+            for shape in shapes:
+                window = shape.bbox().enlarged(margin, margin)
                 opening.insert(window)
                 if above == top:
                     top_windows.append(window)
@@ -109,7 +109,7 @@ def pin_access_openings(
 def coarse_obstruction(
     *,
     drawn: Any,
-    pin_boxes: list[tuple[int, int, int, int]] | None,
+    pin_shapes: list[Any] | None,
     opening: Any | None,
 ) -> Any:
     """One layer's ``coarse`` obstruction from its ``drawn`` region (already
@@ -125,9 +125,9 @@ def coarse_obstruction(
     region = kdb.Region(drawn.bbox())
     if opening is not None:
         region -= opening
-    if not pin_boxes:
+    if not pin_shapes:
         return region | drawn
-    ports = _boxes_region(pin_boxes)
+    ports = _shapes_region(pin_shapes)
     return (region - ports) | (drawn - ports)
 
 
@@ -152,11 +152,15 @@ def report_obs_coverage(
     the topmost routing layer but the free area over it there does not reach
     the outline edge: the opening is enclosed or cut by drawn metal. A pin
     already reported as covered on that layer is not reported twice."""
+    import klayout.db as kdb
+
     stack = list(routing_stack)
     top = stack[-1] if stack else None
     top_region = obs_regions.get(top) if top is not None else None
     for pin in pins_report:
-        port = _boxes_region(pin["rects_dbu"])
+        port = _shapes_region(
+            [kdb.Box(*box) for box in pin["rects_dbu"]] + pin["polygons_dbu"]
+        )
         above = _layers_above(stack, pin["lef_layer"])
         covering = [
             name
@@ -232,12 +236,12 @@ def _layers_above(stack: list[str], pin_layer: str | None) -> list[str]:
     return stack[stack.index(pin_layer) + 1 :] if pin_layer in stack else []
 
 
-def _boxes_region(boxes: list[tuple[int, int, int, int]]) -> Any:
+def _shapes_region(shapes: list[Any]) -> Any:
     import klayout.db as kdb
 
     region = kdb.Region()
-    for box in boxes:
-        region.insert(kdb.Box(*box))
+    for shape in shapes:
+        region.insert(shape)
     return region
 
 

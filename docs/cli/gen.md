@@ -3906,8 +3906,8 @@ Each exits `0` in about a second. A size above the limits is drawn, but is
 not necessarily a usable or a DRC-clean diode: just above a limit the
 vendor's own contact columns overlap, and klt does not check the result. The
 limits are klt's knowledge about this vendor code as shipped in open_pdks
-`f6eeac7`, not a rule of the PDK. The library's other 29 cells are not
-size-checked.
+`f6eeac7`, not a rule of the PDK. Of the library's other 29 cells, only
+`nfet` and `pfet` have a length check.
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4093,11 +4093,13 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. klt refuses two kinds of request on the vendor's behalf,
-  both gf180mcu draws that would never return: a [diode size below the
+  vendor default. klt refuses three kinds of request on the vendor's behalf,
+  all for gf180mcu draws that may never return: a [diode size below the
   measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w),
-  where an omitted parameter counts at that default, and a [negative array or
-  finger count](#negative-counts-on-gf180mcu-cells).
+  where an omitted parameter counts at that default, a [negative array or
+  finger count](#negative-counts-on-gf180mcu-cells), and a [non-positive gate
+  length on an `nfet` or `pfet` with a guard
+  ring](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
   The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
@@ -4225,6 +4227,51 @@ $ klt gen --list-pdk-pcells --pdk ihp-sg13g2 --format json
 # Instantiate one of them.
 $ klt gen --pdk-pcell SG13_native_pcell_lib/Via --params '{"w": 1.5}' \
     --pdk ihp-sg13g2 -o output/via.gds --format json
+```
+
+### Non-positive gate length on gf180mcu `nfet` and `pfet` with a guard ring
+
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/nfet` and
+`gf180mcu_klayoutapi/pfet` with an application error (exit `1`) when the
+request has `bulk` set to `"Guard Ring"`, no `volt`, and `l` ≤ 0 — before the
+vendor's draw starts and with no file written (issue #10768). The error names
+`l` and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nfet': params.l=-2 um must be positive with bulk 'Guard Ring' and volt unset -- the vendor raises l to its minimum only when volt is set, and without that a non-positive l can turn its guard-ring contact count negative, which KLayout reads as a very large one, so the draw never returns (issue #10768). Pass a positive l, or set volt" } }
+```
+
+The vendor cell raises `l` to the cell's minimum only when `volt` names one
+of its choices. With `volt` unset a non-positive `l` reaches the draw as
+given, and the guard ring's horizontal contact count is derived from `l`. On
+open_pdks `gf180mcuD` revision `f6eeac7`, a guard-ring `nfet` requested with
+`l` = -2 µm and no `volt` stayed inside the vendor's draw routine at full
+CPU, writing no file and printing nothing. Where that starts depends on the
+other parameters (`nf` = 1 from `l` = -1.8 µm down, `nf` = 5 already at
+`l` = -1 µm), so klt refuses every `l` ≤ 0 in this configuration; `l` = 0
+and `l` = -1 at the default `nf` used to draw a file, which is not a device
+either. klt sets no time limit on a vendor draw.
+
+This length check lets these requests through:
+
+| Request | Why |
+| --- | --- |
+| `l` > 0, or `l` omitted (the vendor's default is 0.28 µm) | a positive length |
+| any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
+| any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
+
+Apart from the [minimum diode
+sizes](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), klt checks no
+length or width on any other gf180mcu cell or in any other PCell library.
+
+```bash
+# Refused: exit 1, no file.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":-2}' -o n.gds --format json
+
+# Drawn: a positive length.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":1}' -o n.gds --format json
 ```
 
 ## Text format

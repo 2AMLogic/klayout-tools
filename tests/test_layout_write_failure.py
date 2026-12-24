@@ -392,12 +392,12 @@ def test_cli_standard_output_is_refused(tmp_path, monkeypatch, capfd, name):
     assert os.readlink("link.gds") == "/dev/stdout"
 
 
-def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
+def test_magic_output_keeps_every_cell_file(tmp_path, capfd):
     """KLayout writes one Magic file per cell and names the top cell after the
-    output, so the stream cannot be staged under another name."""
+    output, so the stream cannot be staged under another name. Through the
+    shared writer: `klt cut` and `klt fill` refuse Magic output (#10748)."""
     layout = _layout()
     top, sub = layout.top_cell(), layout.create_cell("SUB")
-    top.shapes(layout.layer(9, 0)).insert(kdb.Box(0, 0, 500, 500))  # `klt cut` drops it
     sub.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
     top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(5000, 0)))
     options = kdb.SaveLayoutOptions()
@@ -409,7 +409,9 @@ def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
     output.parent.mkdir()
     layout.write(str(source), options)
 
-    assert main([*_cut(source, output), "--format", "json"]) == 0
+    loaded = kdb.Layout()
+    loaded.read(str(source))  # carries the lambda the MAG writer needs
+    write_layout(loaded, str(output), _WriteError)
 
     assert "not corresponding to an existing cell name" not in capfd.readouterr().err
     assert sorted(os.listdir(output.parent)) == ["SUB.mag", "TOP.mag"]

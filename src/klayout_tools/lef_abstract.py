@@ -27,10 +27,18 @@ from .lef_abstract_no_layout import (
     tech_lef_reference,
 )
 from .lef_abstract_obs_access import report_obs_coverage
-from .lef_abstract_pins import group_pins_by_name, report_pins, unroutable_pins
+from .lef_abstract_pins import (
+    group_pins_by_name,
+    report_pins,
+    unroutable_pins,
+    warn_oversize_pin_shapes,
+)
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .lef_abstract_write import (
+    _decompose_pin_polygon,
+    _polygon_points_um,
     _polygon_to_um_shape,
+    _rect_tuple,
     _write_lef,
     dedupe_emission,
 )
@@ -138,7 +146,7 @@ def run_lef_abstract(
     height_um = outline["y1"] - outline["y0"]
 
     warnings: list[str] = []
-    pins_report, pin_boxes_by_layer = _resolve_pins(
+    pins_report, pin_shapes_by_layer = _resolve_pins(
         layout=layout,
         top_cell=top_cell,
         pins=descriptor["pins"],
@@ -155,7 +163,7 @@ def run_lef_abstract(
         top_cell=top_cell,
         gds_to_lef=gds_to_lef,
         routing_layers=routing_layers,
-        pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_shapes_by_layer=pin_shapes_by_layer,
         origin_x_dbu=origin_x_dbu,
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
@@ -308,20 +316,21 @@ def _invert_gds_to_lef(
 # --------------------------------------------------------------------------- #
 
 
-def _match_drawn_boxes(
+def _match_drawn_shapes(
     layout: Any,
     top_cell: Any,
     search_layers: list[tuple[int, int]],
     point: Any,
-) -> list[tuple[int, int, int, int]]:
-    """Return the placed bboxes of every polygon on ``search_layers`` that
-    contains ``point``.
+) -> list[Any]:
+    """Return every placed polygon on ``search_layers`` that contains
+    ``point``.
 
     Issue #4283: tests the polygon itself (edges inclusive), not its bbox --
     a notched/holed polygon whose bbox merely covers the pin must not become
-    the pin's PORT.
+    the pin's PORT. Issue #10897: returns the matched polygons, not their
+    bounding boxes, so the PORT and the OBS subtraction use the drawn metal.
     """
-    boxes: list[tuple[int, int, int, int]] = []
+    shapes: list[Any] = []
     for search_layer in search_layers:
         layer_index = layout.find_layer(*search_layer)
         if layer_index is None:
@@ -331,11 +340,10 @@ def _match_drawn_boxes(
             polygon = iterator.shape().polygon
             if polygon is not None:
                 placed = polygon.transformed(iterator.trans())
-                bbox = placed.bbox()
-                if bbox.contains(point) and placed.inside(point):
-                    boxes.append((bbox.left, bbox.bottom, bbox.right, bbox.top))
+                if placed.bbox().contains(point) and placed.inside(point):
+                    shapes.append(placed)
             iterator.next()
-    return boxes
+    return shapes
 
 
 def _resolve_pins(
@@ -349,18 +357,20 @@ def _resolve_pins(
     origin_y_dbu: int,
     dbu_um: float,
     warnings: list[str],
-) -> tuple[list[dict[str, Any]], dict[str, list[tuple[int, int, int, int]]]]:
+) -> tuple[list[dict[str, Any]], dict[str, list[Any]]]:
     """Resolve each descriptor pin's LEF layer, direction/use, and port
-    geometry. Returns ``(pins_report, pin_boxes_by_lef_layer_dbu)`` -- the
-    second value (macro-local dbu boxes, keyed by LEF layer name) is reused
-    by :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions` to
+    geometry. Returns ``(pins_report, pin_shapes_by_lef_layer_dbu)`` -- the
+    second value (macro-local dbu ``kdb.Box``/``kdb.Polygon`` shapes, keyed
+    by LEF layer name) is reused by
+    :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions` to
     subtract declared pin geometry back out of the obstruction region.
     """
     import klayout.db as kdb
 
     pins_report: list[dict[str, Any]] = []
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]] = {}
+    pin_shapes_by_layer: dict[str, list[Any]] = {}
     lef_layer_to_gds = _invert_gds_to_lef(gds_to_lef)
+    to_local = kdb.Trans(kdb.Vector(-origin_x_dbu, -origin_y_dbu))
 
     for pin in pins:
         layer_tuple = pin["layer"]
@@ -384,6 +394,8 @@ def _resolve_pins(
                     "geometry_source": "none",
                     "rects_um": [],
                     "rects_dbu": [],
+                    "polygons_um": [],
+                    "polygons_dbu": [],
                 }
             )
             continue
@@ -404,21 +416,36 @@ def _resolve_pins(
         y_dbu = round(pin["y"] / dbu_um)
         point = kdb.Point(x_dbu, y_dbu)
 
-        drawn_boxes = (
-            _match_drawn_boxes(layout, top_cell, search_layers, point)
+        drawn_shapes = (
+            _match_drawn_shapes(layout, top_cell, search_layers, point)
             if layout is not None
             else []
         )
+        local_boxes: list[tuple[int, int, int, int]] = []
+        local_polygons: list[Any] = []
 
-        if drawn_boxes:
+        if drawn_shapes:
             geometry_source = "drawn"
-            boxes_dbu = drawn_boxes
-            _warn_oversize_pin_rects(pin, drawn_boxes, dbu_um, warnings)
+            warn_oversize_pin_shapes(
+                pin,
+                [_rect_tuple(shape.bbox()) for shape in drawn_shapes],
+                dbu_um,
+                warnings,
+            )
+            for shape in drawn_shapes:
+                rects, polygons = _decompose_pin_polygon(shape.transformed(to_local))
+                local_boxes.extend(rects)
+                local_polygons.extend(polygons)
         else:
             geometry_source = "synthesized"
-            boxes_dbu = [
+            local_boxes = [
                 _synthesized_pin_box(
-                    pin, lef_layer, routing_layers, x_dbu, y_dbu, dbu_um
+                    pin,
+                    lef_layer,
+                    routing_layers,
+                    x_dbu - origin_x_dbu,
+                    y_dbu - origin_y_dbu,
+                    dbu_um,
                 )
             ]
             if layout is None:
@@ -440,16 +467,9 @@ def _resolve_pins(
                 "rectangle"
             )
 
-        local_boxes = [
-            (
-                x0 - origin_x_dbu,
-                y0 - origin_y_dbu,
-                x1 - origin_x_dbu,
-                y1 - origin_y_dbu,
-            )
-            for x0, y0, x1, y1 in boxes_dbu
-        ]
-        pin_boxes_by_layer.setdefault(lef_layer, []).extend(local_boxes)
+        pin_shapes = pin_shapes_by_layer.setdefault(lef_layer, [])
+        pin_shapes.extend(kdb.Box(*box) for box in local_boxes)
+        pin_shapes.extend(local_polygons)
 
         direction, use = _pin_classification(pin)
         pins_report.append(
@@ -464,11 +484,15 @@ def _resolve_pins(
                     [round(v * dbu_um, 6) for v in box] for box in local_boxes
                 ],
                 "rects_dbu": local_boxes,
+                "polygons_um": [
+                    _polygon_points_um(polygon, dbu_um) for polygon in local_polygons
+                ],
+                "polygons_dbu": local_polygons,
             }
         )
 
     pins_report.sort(key=lambda p: p["name"])
-    return pins_report, pin_boxes_by_layer
+    return pins_report, pin_shapes_by_layer
 
 
 def _sibling_lef_layer(
@@ -490,33 +514,6 @@ def _sibling_lef_layer(
         return None
     candidates.sort(key=lambda item: (item[0] != 20, item[0]))
     return candidates[0][1]
-
-
-def _warn_oversize_pin_rects(
-    pin: dict[str, Any],
-    boxes_dbu: list[tuple[int, int, int, int]],
-    dbu_um: float,
-    warnings: list[str],
-) -> None:
-    """Warn (never drop) when a matched drawn rect exceeds the pin's
-    declared ``width_um``/``height_um`` (issue #4283)."""
-    width_um = pin.get("width_um")
-    height_um = pin.get("height_um")
-    if width_um is None and height_um is None:
-        return
-    tol_um = dbu_um
-    for x0, y0, x1, y1 in boxes_dbu:
-        w_um = (x1 - x0) * dbu_um
-        h_um = (y1 - y0) * dbu_um
-        if (width_um is not None and w_um > width_um + tol_um) or (
-            height_um is not None and h_um > height_um + tol_um
-        ):
-            warnings.append(
-                f"pin '{pin['name']}': PORT rectangle "
-                f"({round(x0 * dbu_um, 6)}, {round(y0 * dbu_um, 6)}, "
-                f"{round(x1 * dbu_um, 6)}, {round(y1 * dbu_um, 6)}) um is larger "
-                f"than the declared {width_um} x {height_um} um pin size"
-            )
 
 
 def _pin_classification(pin: dict[str, Any]) -> tuple[str, str]:

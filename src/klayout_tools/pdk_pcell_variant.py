@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from . import gf180mcu_ldmos
 from .pdk_output_dbu import resolve_output_dbu
-from .pdk_pcell_checks import check_pcell_counts, check_pcell_size
+from .pdk_pcell_checks import (
+    check_pcell_counts,
+    check_pcell_length,
+    check_pcell_size,
+)
 from .pdk_pcell_env import VariantEnv, add_variant, variant_env
 from .pdk_pcell_params import resolve_pcell_params
 
@@ -125,6 +129,10 @@ def produce_pdk_pcell(
     :func:`~klayout_tools.pdk_pcell_checks.check_pcell_counts`) -- all before
     the draw starts, so none of them can stall or mislead.
 
+    A gate length the vendor's guard-ring draw never returns for is refused
+    before the draw starts (issue #10768,
+    :func:`~klayout_tools.pdk_pcell_checks.check_pcell_length`).
+
     KLayout swallows a vendor ``produce`` failure and leaves an unnamed cell
     (issue #5936), so the variant is validated right after
     ``add_pcell_variant``. Otherwise identical in shape to klt's own
@@ -172,6 +180,7 @@ def produce_pdk_pcell(
     values = resolve_pcell_params(entry["library"], pcell_name, declaration, raw_params)
     check_pcell_size(entry["library"], pcell_name, declaration, values)
     check_pcell_counts(entry["library"], pcell_name, values)
+    check_pcell_length(entry["library"], pcell_name, declaration, values)
 
     layout = kdb.Layout()
     layout.dbu = resolve_output_dbu(pdk_info) or _FALLBACK_DBU_UM
