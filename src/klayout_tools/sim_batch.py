@@ -147,16 +147,20 @@ from .sim_batch_hints import (
     hint_existing_fatal,
     with_runner_hints,
 )
+from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
 from .sim_batch_launch import (
     RefusalWait,
-    _classify_launch_failure,
     _verify_launch_limit,
+)
+from .sim_batch_launch import (
+    _classify_launch_failure as _classify_launch_failure,
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
+from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
@@ -351,6 +355,7 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
+from .sim_batch_launch_record import LaunchRecord
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -1277,16 +1282,8 @@ def launch_job(
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
                 with sim_batch_observer.launch_phase(on_phase):
-                    result = _run_checked(
-                        run,
-                        argv,
-                        _BATCH_LAUNCH_TIMEOUT_S,
-                        "batch-fleet-provision.sh launch",
-                        classify=_classify_launch_failure,
-                        launch_profile=config.image_profile,
-                        redact=config.bucket,
-                    )
-            allocated = sim_batch_observer.report_launched(job_id, result.stdout)
+                    allocated = run_paid_launch(config, job_id, argv, run)
+            sim_batch_observer.report_launched(job_id, allocated)
             if allocated:
                 on_phase("allocated")
             return tally.observed(allocated)
@@ -2283,6 +2280,7 @@ class _ShardManifest:
         resume: bool,
         location: dict[str, Any] | None = None,
         submit_only: bool = False,
+        attach: bool = False,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
@@ -2291,8 +2289,11 @@ class _ShardManifest:
         never a silent restart that would re-bill every shard (the shard
         count is not compared, issue #4821: resume re-splits under the new
         count). The recorded request identity is kept through this run's
-        rewrites (issue #9983)."""
-        from . import sim_batch_shard_map
+        rewrites (issue #9983). ``attach`` (``--attach <shard map>``) words
+        a refusal for that, which never advises deleting the map (issue
+        #10900)."""
+        from . import sim_batch_shard_fingerprint, sim_batch_shard_map
+        from .sim_batch_shard_open import retained_identity
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
@@ -2313,17 +2314,19 @@ class _ShardManifest:
                 str(entry["units_sha256"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
+                sim_batch_shard_fingerprint.unreadable_message(
+                    path, exc, attach=attach
+                ),
                 code=BATCH_SHARD_MANIFEST_CODE,
             ) from exc
         # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
         if stored_fingerprint != fingerprint:
             from . import sim_batch_shards
 
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
-        location = sim_batch_shard_map.retained_identity(data, location)
+            raise sim_batch_shards.mismatch_error(
+                path, data, fingerprint, submit_only, attach=attach
+            )
+        location = retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
             path, fingerprint, hosts, prior=shards, location=location, probed=probed
@@ -2559,13 +2562,7 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record is not None else job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        if not job_exists(config, job_id, runner=runner):
-            raise BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=BATCH_UNKNOWN_JOB_CODE,
-            )
+        require_recorded_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
         sim_batch_observer.notify_attached(
             config,
@@ -2648,12 +2645,6 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_single_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
-    timestamps["client_launched_at"] = now()
-    notify("launched")
-    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2661,9 +2652,14 @@ def _run_batch_job(
         corner_points,
         batch_netlist.sha256 if batch_netlist else None,
         batch_netlist.closure_key() if batch_netlist else None,
-        allocation_confirmed=observed.allocated,
     )
-    _write_batch_receipt(receipt_path, receipt)
+    record = LaunchRecord(receipt_path, receipt, notify, before_launch=not receipt_name)
+    observed = record.run(
+        launch_single_job, config, job_id, runner=runner, **(launch_kwargs or {})
+    )
+    timestamps["client_launched_at"] = now()
+    notify("launched")
+    receipt = record.launched()  # before its id is printed, which can fail (#10562)
     print_diagnostic(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
@@ -2904,10 +2900,9 @@ def _run_batch(
     ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
     enforced or reported as configured (issue #2833).
 
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
-    a split reroute that has no checkpoint (a run without ``--resume``): it
-    makes the split write its shard map anyway, so a stopped client leaves
-    a record of which jobs were submitted and which launched.
+    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
+    split reroute without a checkpoint (no ``--resume``): the split still writes its
+    shard map, so a stopped client leaves a record of which jobs were launched.
 
     ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
     instead of submitting a new one: no job-ceiling assessment, no upload, no
@@ -2962,6 +2957,7 @@ def _run_batch(
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
+    from .sim_batch_resume_receipt import recorded_job
 
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
@@ -3007,15 +3003,13 @@ def _run_batch(
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
             resume_grace_s=_RESUME_INTERRUPTED_GRACE_S,
-            resume_job=sim_batch_receipt.resumable_job(
+            resume_job=recorded_job(
                 artifacts_dir,
                 request,
-                len(corner_points),
-                checkpoint is not None,
-                batch_netlist.sha256,
-                units_sha256=sim_batch_receipt.units_digest(corner_points),
+                corner_points,
+                batch_netlist,
+                resume=checkpoint is not None,
                 require_units_digest=explicit_points is not None,
-                netlist_closure=batch_netlist.closure_key(),
             ),
             batch_netlist=batch_netlist,
             corner_points=corner_points,
@@ -3051,36 +3045,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
-
-
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
 
 
 def _prerecord_shards(
@@ -3456,7 +3420,7 @@ class _BatchFleetRun:
         self.abort.set()
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
-            "marking the rest lost (re-run with --resume to finish them; "
+            "marking the rest lost (verifiable inputs can resume in the same outdir; "
             "launched jobs keep running -- the fleet has no cancel)"
         )
         return "interrupted by client before this shard finished"
@@ -3521,8 +3485,17 @@ def _run_batch_fleet(
 
     ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
     fresh shard's job is built from the bytes it captured.
+
+    ``resume`` with no map on disk first consults the submit receipt
+    (issue #10663): when it names a job that covered exactly ``corner_points``
+    -- a prior run dispatched as one job, whose ``--resume`` raises the host
+    count -- that job is followed for the whole dispatch set, a ``done`` one
+    collected and a live one polled, and nothing is launched. Only a job
+    that cannot be followed is shard-dispatched afresh
+    (:mod:`sim_batch_resume_receipt`).
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from .sim_batch_shard_open import open_manifest
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3533,8 +3506,31 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
+    followed = sim_batch_resume_receipt.follow_receipt_job(
+        artifacts_dir=artifacts_dir,
+        request=request,
+        corner_points=corner_points,
+        netlist_path=netlist_path,
+        batch_netlist=batch_netlist,
+        config=config,
+        timeout_s=timeout_s,
+        keep_artifacts=keep_artifacts,
+        want_waveforms=want_waveforms,
+        measurements_spec=measurements_spec,
+        request_dir=request_dir,
+        resume=resume,
+        attach_only=attach_only,
+    )
+    if followed is not None:
+        return followed
+    manifest = open_manifest(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        config=config,
+        request=None if attach_only else request,
+        attach=attach_only,
     )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
@@ -3635,9 +3631,11 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
+    from .sim_batch_shard_open import open_manifest
+
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
+    manifest = open_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,
@@ -3645,6 +3643,7 @@ def _submit_batch_shards(
         config=config,
         request_identity=request_identity,
         submit_only=True,
+        request=request,
     )
     assert manifest is not None
     shards = _shard_corner_points(corner_points, hosts)

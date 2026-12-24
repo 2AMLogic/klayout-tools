@@ -66,6 +66,7 @@ from .sim_batch_stale import stale_fields
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
+from .sim_exit_reason import failed_job_exit_reason
 
 #: Schema version of the two payloads this module builds. They are new
 #: documents (not a field on the sim report), so they start at 1.
@@ -354,19 +355,23 @@ def launch_prepared_job(
 
 
 def _job_head(
-    config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    name: str = "job.json",
 ) -> dict[str, Any] | None:
-    """``head-object`` of ``job.json`` (parsed JSON, ``{}`` if not JSON), or
-    ``None`` on a 404; any other failure is a transport error."""
-    bucket_key = f"{config.jobs_prefix}/{job_id}/job.json"
+    """``head-object`` of the job's ``name`` (parsed JSON, ``{}`` if not JSON),
+    or ``None`` on a 404; any other failure is a transport error."""
+    what = f"aws s3api head-object ({name})"
+    bucket_key = f"{config.jobs_prefix}/{job_id}/{name}"
     argv = _aws_argv(
         config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
     )
     try:
-        result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
+        result = run_aws(run, argv, 60.0, what)
     except (OSError, subprocess.TimeoutExpired) as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
-        raise BatchError(f"aws s3api head-object (job.json) failed: {detail}") from exc
+        raise BatchError(f"{what} failed: {detail}") from exc
     if result.returncode == 0:
         try:
             head = json.loads(result.stdout or "")
@@ -377,36 +382,9 @@ def _job_head(
     if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
     raise BatchError(
-        f"aws s3api head-object (job.json) failed (exit {result.returncode}): "
+        f"{what} failed (exit {result.returncode}): "
         f"{detail.replace(config.bucket, '<bucket>')}"
     )
-
-
-def _failed_job_exit_reason(
-    config: BatchConfig,
-    job_id: str,
-    status: dict[str, Any],
-    run: remote_transport.CommandRunner,
-) -> dict[str, Any]:
-    """``{"exit_reason": ...}`` for a terminal ``failed`` job with a verdict
-    exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
-    parse failure yields ``{}`` -- never turns a good status read into an
-    error (issue #5019)."""
-    from .sim_exit_reason import exit_reason_env, status_exit_code
-
-    if status_exit_code(status) not in (3, 4):
-        return {}
-    argv = _aws_argv(
-        config, "s3", "cp", f"{job_uri(config, job_id)}/outputs/report.json", "-"
-    )
-    try:
-        result = run(argv, 60.0)
-        if result.returncode != 0:
-            return {}
-        report = json.loads(result.stdout or "")
-    except Exception:  # - best-effort enrichment
-        return {}
-    return exit_reason_env(status, report) if isinstance(report, dict) else {}
 
 
 def read_job_status(
@@ -469,7 +447,7 @@ def read_job_status(
         if key in document:
             payload[key] = document[key]
     if state == "failed":
-        payload.update(_failed_job_exit_reason(config, job_id, document, run))
+        payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(unstarted_fields(job_id, status, job_head, now))
     payload.update(

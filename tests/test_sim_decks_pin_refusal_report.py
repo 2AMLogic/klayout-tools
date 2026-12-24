@@ -31,7 +31,12 @@ import pytest
 from klayout_tools import sim, sim_pin_settle
 from klayout_tools import sim_decks as sd
 from klayout_tools.sim import SimError
-from klayout_tools.sim_batch_refusal import refusal_fields
+from klayout_tools.sim_batch_refusal import (
+    LAUNCH_UNKNOWN,
+    BatchLaunchUnknown,
+    refusal_fields,
+    sim_launch_error,
+)
 from klayout_tools.sim_set_member import raised_fields
 from test_sim_decks import (
     _FakeFleet,
@@ -284,12 +289,24 @@ def test_the_kept_report_reaches_the_envelope_of_a_run_and_of_a_set_member():
     )
 
     assert refusal_fields(exc) == {"collected_report": "/out/report.unvouched.json"}
-    assert raised_fields(exc, [], "/out")["error"] == {
+    assert raised_fields(exc, [], "/out", "/r.json")["error"] == {
         "message": "refused",
         "code": sim.ENGINE_VERSION_UNMET_CODE,
         "collected_report": "/out/report.unvouched.json",
     }
     assert refusal_fields(SimError("plain")) == {}
+
+
+def test_an_unknown_launch_keeps_the_fields_its_wrapper_carries():
+    """The job id of a launch nobody confirmed joins the wrapper's own fields
+    (issues #10665, #10833); neither replaces the other."""
+    exc = SimError("wrapped", code=LAUNCH_UNKNOWN, details={"kept": "/out/r.json"})
+    exc.__cause__ = BatchLaunchUnknown("job-1", "timed out")
+
+    message, fields = sim_launch_error(exc, "/r.json")
+
+    assert fields == {"kept": "/out/r.json", "job_id": "job-1"}
+    assert message.startswith("wrapped Check `klt sim /r.json --job-status job-1`")
 
 
 def test_a_unit_killed_at_its_timeout_records_the_engine_it_ran(tmp_path):

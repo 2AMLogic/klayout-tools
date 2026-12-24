@@ -258,7 +258,7 @@ def test_run_sim_resume_reports_scope_from_batch_dispatch(
     if replace_job:
         runner.queue(
             f"{_lost_job_id(tmp_path / 'artifacts', launches, hosts)}/job.json",
-            fake_completed(returncode=1),
+            fake_completed(returncode=254, stderr="404"),
         )
 
     resumed = _run(path, tmp_path, hosts=requested_hosts, resume=True)

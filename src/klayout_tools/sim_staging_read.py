@@ -211,6 +211,8 @@ def _expand_libraries(
         target = _unquote(entry.target.group())
         path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
+            if not stager.design_only:  # that scan follows no library
+                stager.worker_libraries.append(worker_name or target)
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
             continue

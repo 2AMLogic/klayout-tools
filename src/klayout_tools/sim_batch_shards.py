@@ -9,7 +9,12 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_shard_map
+from . import (
+    _batch_common,
+    sim_batch,
+    sim_batch_shard_fingerprint,
+    sim_batch_shard_map,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
@@ -53,6 +58,26 @@ def receipt_request_sha256(request: dict[str, Any]) -> str:
     ``batch.capacity_wait_s`` in) hashes the same as the original file
     (issue #5194). Used by single-job corner receipts."""
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
+
+
+#: Codes of a corner stopped by its time limit, a kill (often for memory) or the
+#: fail-fast probe. ``resume_request_sha256`` ignores the options that set those
+#: limits.
+_LIMIT_CODES = frozenset({"timeout", "engine_killed", "timeout_budget_unreachable"})
+
+
+def stopped_by_limit(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
+
+
+def drop_stopped_corners(completed: dict[str, dict[str, Any]], checkpoint: Any) -> None:
+    """Retry a stopped corner with the outstanding set: a partial checkpoint
+    does not record the limits its corners ran under."""
+    for unit, corner in list(completed.items()):
+        if stopped_by_limit(corner):
+            del completed[unit]
+            checkpoint.completed.pop(unit, None)
+            checkpoint.worker_models_lib.pop(unit, None)
 
 
 def without_submission_only(
@@ -181,11 +206,20 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
 
 
 def mismatch_error(
-    path: str, stored: dict[str, Any], fingerprint: str, submit_only: bool
+    path: str,
+    stored: dict[str, Any],
+    fingerprint: str,
+    submit_only: bool,
+    *,
+    attach: bool = False,
+    request: dict[str, Any] | None = None,
 ) -> Exception:
     """Refusal for a shard map written for a different request. Issue #4979:
     a ``--submit-only`` caller passed no ``--resume``, so name what they ran
-    and keep the first request's map (and its ``--attach`` path) intact."""
+    and keep the first request's map (and its ``--attach`` path) intact. So
+    does ``--attach <shard map>`` (issue #10900), worded by
+    :func:`sim_batch_shard_fingerprint.attach_message`: it never says
+    ``--resume`` nor advises deleting the map."""
     difference = sim_batch._manifest_difference(stored["fingerprint"], fingerprint)
     if submit_only:
         message = (
@@ -193,6 +227,10 @@ def mismatch_error(
             f"({difference}); use a distinct -o directory for this request, or "
             "finish/attach the first one (deleting the map would lose its "
             "--attach path)"
+        )
+    elif attach:
+        message = sim_batch_shard_fingerprint.attach_message(
+            path, stored, difference, request=request
         )
     else:
         message = (
@@ -289,7 +327,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     raise sim_batch.BatchError(
         f"shard still unfinished (--collect-partial): remote job {job_id} "
         f"is {state}; re-run --attach (without --collect-partial) or "
-        "--resume to finish it",
+        "--resume with verifiable inputs to finish it",
         code="batch_shard_unfinished",
     )
 
@@ -351,8 +389,8 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched; rerun with --resume and the "
-        f"same outdir to launch them (shard map: {manifest.path})"
+        f"submitted but never launched. For verifiable inputs, rerun with "
+        f"--resume and the same outdir to launch them (shard map: {manifest.path})",
     )
 
 
@@ -374,17 +412,19 @@ def attach_batch_shards(
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
-    fingerprint); a shard whose job is gone is reported lost, never
-    resubmitted."""
+    fingerprint; only the PDK requirement changing is tolerated, issue
+    #10900); a shard whose job is gone is reported lost, never resubmitted."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
         hosts = int(document["hosts"])
-        fingerprint = str(document["fingerprint"])
+        stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
-            f"--attach: shard map {manifest_path} is unreadable ({exc})",
+            sim_batch_shard_fingerprint.unreadable_message(
+                manifest_path, exc, attach=True
+            ),
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
     mismatch = shard_map_mismatch(document, request)
@@ -395,6 +435,9 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
+        manifest_path, document, request, shard_fingerprint
+    )
     try:
         return sim_batch._run_batch_fleet(
             corner_points=corner_points,
@@ -408,7 +451,7 @@ def attach_batch_shards(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             config=config,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint) or fingerprint,
+            shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,

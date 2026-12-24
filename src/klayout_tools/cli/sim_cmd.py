@@ -43,7 +43,7 @@ from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
-from ..sim_batch_refusal import refusal_fields
+from ..sim_batch_refusal import sim_launch_error
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
@@ -53,7 +53,7 @@ from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
-from .sim_job_text import print_sharded_submit_text
+from .sim_job_text import attach_command, print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
     print_engine,
@@ -190,8 +190,15 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
+        message, details = sim_launch_error(
+            exc, args.request, partial(attach_command, args)
+        )
         return emit_sim_error(
-            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
+            exc,
+            args.format,
+            message=message,
+            details=details,
+            requests=(args.request,),
         )
 
     report = portable_batch_report(

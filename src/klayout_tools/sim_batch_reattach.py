@@ -4,18 +4,22 @@ file-size ceiling."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_observer, sim_batch_receipt
+from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
+    BATCH_RECEIPT_FILENAME,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
@@ -44,18 +48,32 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
 
-#: Failures of a re-attach that say nothing against the recorded job itself,
-#: so they propagate instead of submitting a replacement (issue #10485 added
-#: the unconfirmed reservation: its launch requested no instance).
-_KEEP_JOB_CODES = frozenset(
+#: ``BatchError.code`` when the lookup of a recorded job's ``job.json`` failed
+#: for a reason other than a missing object or credentials (issue #10605).
+BATCH_JOB_LOOKUP_FAILED_CODE = "batch_job_lookup_failed"
+
+#: Failures that do not say what became of a recorded job. It may be running or
+#: finished, so a resume must not pay for another one in its place.
+JOB_UNKNOWN_CODES = frozenset(
     {
         BATCH_LAUNCH_CREDENTIALS_CODE,
         BATCH_COLLECT_CREDENTIALS_CODE,
-        BATCH_RESERVATION_UNCONFIRMED_CODE,
+        BATCH_JOB_LOOKUP_FAILED_CODE,
     }
 )
 
+#: Failures of a re-attach that say nothing against the recorded job itself,
+#: so they propagate instead of submitting a replacement (issue #10485 added
+#: the unconfirmed reservation: its launch requested no instance; issue #10665
+#: the unknown launch: its job may still start).
+_KEEP_JOB_CODES = JOB_UNKNOWN_CODES | {
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
+    LAUNCH_UNKNOWN,
+}
+
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
+
+_JobResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
 
 
 class _AllocationIdentified(Exception):
@@ -175,7 +193,7 @@ def _launch_attached_if_unlaunched(
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed."""
-    from .sim_batch import _read_status, _run_subprocess, launch_job
+    from .sim_batch import _read_status, _run_subprocess, launch_single_job
 
     def identified() -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
@@ -191,15 +209,19 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    status = _read_status(config, job_id, run)
-    if status is not None or identified():
+    if record[1] is None:
+        # Only the fleet can say: a status that cannot be read stops this launch.
+        published = sim_batch_launch_record.status_published(config, job_id, run)
+    else:  # the shard map records that no launch was attempted
+        published = _read_status(config, job_id, run) is not None
+    if published or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
         admit_dispatch()
     try:
         with sim_batch_observer.guard_attached_launch(check_allocation):
-            observed = launch_job(
+            observed = launch_single_job(
                 config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
             )
     except _AllocationIdentified:
@@ -225,8 +247,9 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate, as does
-    an unconfirmed launch reservation: that job is intact and merely unlaunched.
+    past its grace. Client interrupts, :data:`JOB_UNKNOWN_CODES` and unknown
+    launch outcomes propagate so the caller keeps the recorded job ID, as does an
+    unconfirmed launch reservation: that job is intact and merely unlaunched.
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -320,11 +343,16 @@ def _resume_or_submit_one_job(
     config: BatchConfig,
     resume_job: sim_batch_receipt.ResumableJob | None,
     resume_grace_s: float,
+    submit: Callable[[], _JobResult] | None = None,
     **job_kwargs: Any,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Run the single-job (unsharded) batch path, re-attaching to
     the selected receipt's job when ``--resume`` recorded one and submitting afresh
     otherwise (issue #5459).
+
+    ``submit`` replaces the fresh one-job submission when another dispatch
+    owns it: the shard path follows a receipt's job by these same rules, but
+    submits its shards itself (issue #10663).
 
     This gives the one-job path the policy :func:`_try_reattach_shard` already
     gives a fleet shard (issue #5371). The recorded job waited out the full
@@ -341,25 +369,43 @@ def _resume_or_submit_one_job(
     running on the fleet, so resubmitting it would bill the same work twice.
     For the same reason a recorded job that cannot be attached to because the
     worker reads one of its includes is refused until it has finished.
+
+    A receipt still in ``launching`` (issue #10567) does not say whether its
+    job was launched. One that never got an instance is launched here under
+    its own id and is a fresh job from then on.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None and resume_job.unverifiable:
         _refuse_beside_unfinished_job(config, resume_job)
     elif resume_job is not None:
-        result = _try_reattach_job(
-            lambda: _run_batch_job(
-                config=_resume_attach_config(config, resume_grace_s),
+
+        def attach(job_config: BatchConfig, **launch: Any) -> Any:
+            return _run_batch_job(
+                config=job_config,
                 job_id=resume_job.job_id,
                 attach=True,
+                **launch,
                 **job_kwargs,
-            ),
-            job_id=resume_job.job_id,
-        )
+            )
+
+        if sim_batch_launch_record.never_launched(config, resume_job):
+            result = sim_batch_launch_record.relaunch(
+                os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
+                resume_job,
+                partial(attach, config, launch_if_unlaunched=True),
+            )
+        else:
+            result = _try_reattach_job(
+                lambda: attach(_resume_attach_config(config, resume_grace_s)),
+                job_id=resume_job.job_id,
+            )
         if result is not None:
             if resume_job.closure_verified:
                 sim_batch_receipt.note_closure_verification(result[2], "receipt")
             return result
+    if submit is not None:
+        return submit()
     return _run_batch_job(
         config=config, job_id=new_job_id(), attach=False, **job_kwargs
     )

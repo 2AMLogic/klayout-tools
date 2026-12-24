@@ -25,11 +25,13 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
+    sim_decks_inputs,
     sim_decks_shard_map,
     sim_decks_split,
 )
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
@@ -52,6 +54,7 @@ class _Slice:
     config: sim_batch.BatchConfig
     spec: sim_batch.BatchJobSpec
     ceiling: dict[str, Any]
+    deck_inputs: dict[str, str]
 
 
 def submit(
@@ -74,6 +77,7 @@ def submit(
     as the CLI gave it, so a shard's recorded ``capacity_wait.source`` says
     ``flag`` (issue #10200), as a blocking split run's does."""
     map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+    digests = sim_decks_inputs.input_digests(units, request_dir)
     with hold_output_dir(outdir):
         document = None
         if os.path.lexists(map_path):
@@ -91,6 +95,7 @@ def submit(
                     worker,
                     artifacts_dir=outdir if artifacts_dir is not None else None,
                     submit_token=submit_token,
+                    deck_inputs=digests,
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
         sim_batch_submit_record.refuse_sharded_token(submit_token, len(slice_ids))
@@ -98,6 +103,7 @@ def submit(
         prepared = _prepare(
             request,
             slice_ids,
+            digests,
             request_dir=request_dir,
             capacity_wait_flag=capacity_wait_flag,
         )
@@ -207,6 +213,7 @@ def _check_collection_dirs(
 def _prepare(
     request: dict[str, Any],
     slices: list[list[str]],
+    digests: dict[str, str],
     *,
     request_dir: str,
     capacity_wait_flag: float | None = None,
@@ -223,7 +230,8 @@ def _prepare(
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        prepared.append(_Slice(index, ids, config, spec, ceiling))
+        inputs = {deck_id: digests[deck_id] for deck_id in ids}
+        prepared.append(_Slice(index, ids, config, spec, ceiling, inputs))
     return prepared
 
 
@@ -344,6 +352,7 @@ def _new_plan(
             sim_decks_split.units_digest(item.ids),
             inputs_sha256=digest,
             job_ceiling=item.ceiling,
+            deck_inputs=item.deck_inputs,
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,
@@ -389,6 +398,12 @@ def _launch(
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
+        if state == "launching" and error is None:
+            error = BatchLaunchUnknown(
+                entry["job_id"], "An earlier launch is unconfirmed"
+            )
+        if isinstance(error, BatchLaunchUnknown):
+            error.attach_target = manifest.path
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
@@ -397,14 +412,13 @@ def _launch(
         if first_error is None:
             first_error = error
     if failures:
+        assert first_error is not None
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=(first_error.code or "batch_error")
-            if first_error
-            else "batch_launch_unknown",
+            code=first_error.code or "batch_error",
         ) from first_error
 
 

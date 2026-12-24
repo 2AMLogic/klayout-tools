@@ -1,14 +1,11 @@
-"""The completion record of a finished sharded ``batch`` run (issue #8379).
+"""The completion record of a finished multi-job ``batch`` run.
 
-A sharded batch run that finishes with nothing outstanding used to delete its
-shard map and checkpoint, so a later ``--resume`` against the same ``-o`` (the
-loop a ``--batch-set`` campaign runs until every member is complete) found no
-state and re-submitted every unit. Re-harvesting a retained map instead would
-re-read the jobs' remote objects, which can expire.
-
-Instead, before the map is removed, the run's final corner reports are written
-to ``<artifacts_dir>/batch-complete.json`` together with the resume
-fingerprint and a digest of every unit's identity -- corner id, sample index
+A finished sharded run drops its shard map. An unsharded run that resumes
+across jobs has a submit receipt for only the last job's corners. Before
+clearing recovery state, both save the full sweep's corner reports in
+``<artifacts_dir>/batch-complete.json`` together with the resume fingerprint,
+a digest of the request fields the corners depend on, and a digest of every
+unit's identity -- corner id, sample index
 and drawn seeds, checked on their own so a seed change is refused whichever
 of the two sees it first (corner ids carry no seeds; the fingerprint keys the
 drawn ones only via #8390). ``--resume`` reuses the record locally, before any
@@ -17,7 +14,8 @@ re-reported and nothing is submitted. A record written for a different
 request, different units or a different resolved circuit -- including one
 whose ``.include`` closure has a file only the executing host holds -- is
 refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
-discards it before it dispatches anything.
+discards it before it dispatches anything. A reused record stays as written:
+the resuming request did not produce its corners and must not relabel them.
 
 The record also keeps the run's provenance (issue #9356): the
 ``environment.remote`` it reported -- the shard jobs each unit came from --
@@ -41,7 +39,6 @@ multi-unit grid goes to the fleet and a single corner runs locally
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
@@ -50,13 +47,17 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_job_lookup,
     sim_batch_observer,
     sim_batch_resume,
     sim_batch_reuse,
-    sim_closure_paths,
+    sim_batch_shards,
+    sim_batch_worker_library,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_knobs import _resolve_capacity
+from .sim_batch_run_identity import netlist_identity as netlist_identity
+from .sim_batch_run_identity import resume_request_sha256, units_sha256
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -77,43 +78,6 @@ def record_path(artifacts_dir: str) -> str:
     return os.path.join(artifacts_dir, COMPLETE_FILENAME)
 
 
-def units_sha256(corner_points: Sequence[Any]) -> str:
-    """Digest of each unit's identity, in request order: its corner id plus
-    the Monte Carlo sample index and seeds it draws. The record's own seed
-    check: corner ids carry no seeds and the fingerprint carries the drawn
-    ones only via #8390, so this is what tells a seed-42 record from a
-    seed-43 request wherever the fingerprint alone does not."""
-    units = [
-        [point.corner_id, point.sample_index, point.mc_seed] for point in corner_points
-    ]
-    blob = json.dumps(units, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
-
-
-def netlist_identity(digests: Any) -> str | None:
-    """Digest of the resolved circuit: the top netlist's bytes plus the
-    ``.include`` closure (every transitive file's path and bytes). ``None``
-    when either is unavailable, or when a closure entry is unhashed (a
-    directive left to the executing host: ``sha256`` ``None``) -- only that
-    host holds the file's bytes, so its descriptor reads the same whatever
-    the file holds now and an identity over it would match an edited file.
-    The identity then cannot prove a record still describes this circuit, so
-    :func:`load` refuses rather than guess."""
-    closure = getattr(digests, "closure", {}).get("netlist_closure")
-    top = getattr(digests, "sha256", None)
-    if top is None or closure is None:
-        return None
-    if any(
-        not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str)
-        for entry in closure
-    ):
-        return None
-    # Naming an ignored include (#10246) must not change which run this is.
-    entries = sim_closure_paths.default_shape(closure)
-    blob = json.dumps([top, entries], sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
-
-
 def _refuse(path: str, reason: str) -> SimError:
     return SimError(
         f"--resume: completion record {path} {reason}; delete it or drop "
@@ -127,6 +91,7 @@ def load(
     fingerprint: str,
     corner_points: Sequence[Any],
     netlist_sha: str | None,
+    request: dict[str, Any],
 ) -> (
     tuple[
         dict[str, dict[str, Any]],
@@ -183,6 +148,10 @@ def load(
             "was written for a different request "
             f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
         )
+    if "request_sha256" in document and document["request_sha256"] != (
+        resume_request_sha256(request)
+    ):
+        raise _refuse(path, "was written for a different request (request_sha256)")
     if stored_netlist != netlist_sha:
         raise _refuse(
             path,
@@ -224,7 +193,7 @@ def _write(path: str, document: dict[str, Any]) -> bool:
     except OSError as exc:
         print_diagnostic(
             f"klt sim: warning: could not write completion record {path} "
-            f"({exc}); keeping the shard map for --resume"
+            f"({exc}); retaining recovery state for --resume"
         )
         try:
             os.unlink(tmp_path)
@@ -232,28 +201,6 @@ def _write(path: str, document: dict[str, Any]) -> bool:
             pass
         return False
     return True
-
-
-def _attach_keeps_map(artifacts_dir: str, attach_job_id: str | None) -> bool:
-    """A sharded ``--attach``, which keeps its map (#3300): one that names
-    the map, or a bare job id the map in ``artifacts_dir`` lists -- one
-    shard of a submit whose siblings are still collected through it, so the
-    run ends with neither the map removed nor a completion record standing
-    for the whole submit (issue #10913)."""
-    if attach_job_id is None:
-        return False
-    if attach_job_id.endswith(".json"):
-        return True
-    try:
-        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        with open(path, encoding="utf-8") as handle:
-            shards = json.load(handle)["shards"]
-        return any(
-            isinstance(shard, dict) and shard.get("job_id") == attach_job_id
-            for shard in shards
-        )
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
 
 
 def finish(
@@ -265,38 +212,46 @@ def finish(
     netlist_sha: str | None,
     *,
     backend: str,
+    request: dict[str, Any],
+    checkpoint: Any,
+    resume_subset: bool,
     attach_job_id: str | None,
     outstanding: int,
     remote: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
-    checkpoint: Any = None,
-) -> None:
-    """A finished ``batch`` run's last state change, replacing the plain map
-    removal. A run on another backend, one with a unit ``outstanding``
-    (skipped or lost, so a later ``--resume`` still has work) or a sharded
-    ``--attach`` (:func:`_attach_keeps_map`) is left alone. A sharded run
-    (its map is present) or one re-reported from a record first writes the
-    record, then removes the map: a client killed between the two leaves
-    both, and ``--resume`` reads the record first. If the record cannot be
-    written the map is kept, so ``--resume`` can still harvest it rather than
-    re-submit. ``netlist_sha`` is the resolved netlist identity captured
-    before the run; with none, the record is still written (it is refused,
-    not reused, on resume). ``remote`` and ``history`` are the run's
-    provenance as this invocation reports it -- its ``environment.remote``
-    and :meth:`sim_batch_history.RunHistory.carried` -- kept so a later reuse
-    of the record reports the same shard jobs and run history (issue #9356)
-    without re-reading a remote object. ``checkpoint`` is the run's, still
-    uncleared: the worker library it recorded for each corner is kept too
-    (issue #10653)."""
-    if (
-        backend != "batch"
-        or outstanding
-        or _attach_keeps_map(artifacts_dir, attach_job_id)
-    ):
-        return
+) -> bool:
+    """Save the complete reports and their provenance before removing any map.
+
+    A resume that reused earlier corners needs the whole sweep on disk even
+    without a map, since its last job receipt can cover only a subset. The
+    record names the request only when every reused corner is known to come
+    from it. An unsharded sweep whose checkpoint does not say leaves no record:
+    a later resume runs it again rather than vouch for those corners.
+    ``checkpoint``, not yet cleared, supplies each corner's worker library
+    (#10653). An ``--attach`` keeps the map: a job id may be one shard of it
+    (#10913). Return False when the checkpoint and last
+    receipt are needed for a retry.
+    """
+    if backend != "batch" or outstanding or attach_job_id is not None:
+        return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     path = record_path(artifacts_dir)
-    if os.path.isfile(map_path) or os.path.isfile(path):
+    request_sha256 = (
+        resume_request_sha256(request)
+        if checkpoint is None
+        else checkpoint.request_sha256
+    )
+    # A record still here is the one this run replayed (a fresh run discards
+    # it first), so only the map is left to remove.
+    has_map = os.path.isfile(map_path)
+    if not os.path.isfile(path) and (
+        has_map or (resume_subset and request_sha256 is not None)
+    ):
+        # The last job's receipt checks every option; the completion record
+        # ignores execution limits. Keep the checkpoint paired with that receipt
+        # so the same limits collect the job and changed ones rerun it.
+        if not has_map and any(map(sim_batch_shards.stopped_by_limit, corners)):
+            return False
         document = {
             "schema_version": _SCHEMA_VERSION,
             "fingerprint": fingerprint(),
@@ -308,6 +263,8 @@ def finish(
             "remote": remote,
             "history": history,
         }
+        if request_sha256 is not None:
+            document["request_sha256"] = request_sha256
         if checkpoint is not None:
             document.update(
                 sim_batch_reuse.recorded_payload(
@@ -316,8 +273,9 @@ def finish(
                 )
             )
         if not _write(path, document):
-            return
+            return False
     sim_batch._remove_shard_manifest(artifacts_dir)
+    return True
 
 
 def _discard(path: str) -> None:
@@ -325,6 +283,13 @@ def _discard(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
+    """How many units a resume took from earlier results. One held back by
+    :func:`sim_batch_job_lookup._hold_outstanding` never ran."""
+    unrun = sim_batch_resume._is_unrun_batch_corner
+    return sum(not unrun(corner) for corner in pre_completed.values())
 
 
 def reuse_or_harvest(
@@ -339,6 +304,7 @@ def reuse_or_harvest(
     corner_points: list[Any],
     pre_completed: dict[str, dict[str, Any]],
     netlist_sha: str | None,
+    batch_netlist: Any = None,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
     """``_run_sim_corners``'s resume step: ``(engine version, harvested
@@ -348,9 +314,11 @@ def reuse_or_harvest(
     run keeps the shard jobs its units came from, and its stored history is
     for :func:`sim_batch_history.begin` (issue #9356). Otherwise
     :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as before and
-    the history is ``None``. A batch run that is not resuming discards a
-    stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
-    the record alone."""
+    the history is ``None``. A record or shard map of a deck whose
+    ``batch_netlist`` loads a library only the worker reads is refused first
+    (issue #10632). A batch run that is not resuming discards a stale record
+    before it dispatches. ``--attach`` and ``--dry-run`` leave the record alone.
+    A finished job the harvest could not read holds back every outstanding unit."""
     if resume and backend == "batch":
         # A fully cached resume launches nothing, so nothing later would
         # refuse a bad selection (issue #10198).
@@ -382,7 +350,20 @@ def reuse_or_harvest(
             return version, harvested, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
-            loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
+            sim_batch_worker_library.refuse_retained_results(
+                batch_netlist,
+                path,
+                artifacts_dir,
+                checkpoint.fingerprint,
+                harvest_kwargs["request"],
+            )
+            loaded = load(
+                path,
+                checkpoint.fingerprint,
+                corner_points,
+                netlist_sha,
+                harvest_kwargs["request"],
+            )
             if loaded is not None:
                 corners, engine_version, remote, history, libraries = loaded
                 pre_completed.update(corners)
@@ -394,8 +375,13 @@ def reuse_or_harvest(
                     f"completed run from {path}; nothing submitted"
                 )
                 return engine_version, remote, history
+            if not os.path.isfile(
+                os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+            ):
+                sim_batch_shards.drop_stopped_corners(pre_completed, checkpoint)
         elif not resume:
             _discard(path)
+    unreadable: list[str] = []
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(
         resume=resume,
         backend=backend,
@@ -406,8 +392,14 @@ def reuse_or_harvest(
         artifacts_dir=artifacts_dir,
         corner_points=corner_points,
         pre_completed=pre_completed,
+        unreadable=unreadable,
         **harvest_kwargs,
     )
+    if unreadable:
+        specs = harvest_kwargs["measurements_spec"]
+        sim_batch_job_lookup._hold_outstanding(
+            corner_points, pre_completed, specs, unreadable
+        )
     return version, environment, None
 
 

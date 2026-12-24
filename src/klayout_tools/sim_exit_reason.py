@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from . import remote_transport
+    from .sim_batch import BatchConfig
 
 #: Errored/failed units named individually in ``exit_reason.units`` (bounded so a
 #: 210-unit report cannot bloat the envelope).
@@ -92,3 +97,30 @@ def exit_reason_env(status: dict[str, Any], report: dict[str, Any]) -> dict[str,
     if units is not None:
         reason["exit_reason"]["units"] = units
     return reason
+
+
+def failed_job_exit_reason(
+    config: BatchConfig,
+    job_id: str,
+    status: dict[str, Any],
+    run: remote_transport.CommandRunner,
+) -> dict[str, Any]:
+    """``{"exit_reason": ...}`` for a terminal ``failed`` job with a verdict
+    exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
+    parse failure yields ``{}`` -- never turns a good status read into an
+    error (issue #5019)."""
+    from .sim_batch import _aws_argv, job_uri
+
+    if status_exit_code(status) not in (3, 4):
+        return {}
+    argv = _aws_argv(
+        config, "s3", "cp", f"{job_uri(config, job_id)}/outputs/report.json", "-"
+    )
+    try:
+        result = run(argv, 60.0)
+        if result.returncode != 0:
+            return {}
+        report = json.loads(result.stdout or "")
+    except Exception:  # - best-effort enrichment
+        return {}
+    return exit_reason_env(status, report) if isinstance(report, dict) else {}

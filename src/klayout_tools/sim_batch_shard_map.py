@@ -8,7 +8,8 @@ slices of the request at all; each entry's recorded ``units`` (checked against
 its ``units_sha256``) say what its job ran. A resumed dispatch keeps the
 group of every shard whose job may still be running and splits only the units
 left (issue #10613). Split out of :mod:`sim_batch_shards` to keep both under
-the per-file size ratchet."""
+the per-file size ratchet. A run's map is opened by
+:mod:`sim_batch_shard_open`."""
 
 from __future__ import annotations
 
@@ -116,26 +117,6 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
         for entry in document["shards"]
         if 0 <= int(entry["index"]) < hosts and not is_retired_job(entry["job_id"])
     ]
-
-
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
-
-
-def retained_identity(
-    stored: dict[str, Any], location: dict[str, Any] | None
-) -> dict[str, Any]:
-    """The location fields a resumed manifest is opened with: ``location``
-    plus the request identity the map on disk (``stored``) recorded, so the
-    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
-    a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
-    kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    return {**kept, **(location or {})}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:

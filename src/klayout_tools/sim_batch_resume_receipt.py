@@ -1,0 +1,241 @@
+"""``--resume`` of a sharded ``batch`` dispatch through the submit receipt
+(issue #10663).
+
+An unsharded ``batch`` run records its one job in ``batch-receipt.json`` and
+a sharded run records its jobs in ``batch-shards.json``. ``--resume``
+re-attaches through either record -- the receipt on the unsharded dispatch
+path (:func:`sim_batch_receipt.resumable_job`), the map on the shard path
+(:mod:`sim_batch_resume`) -- but a ``--resume`` that raised ``--hosts`` moved
+from the first path to the second, and the shard path never read the
+receipt. It opened a fresh map and launched one new job per shard while the
+recorded job was still running the same corners, which were then billed
+twice and the first job left uncollected.
+
+:func:`follow_receipt_job` gives the receipt its standing on the shard path.
+A resumed shard dispatch with no map on disk, whose receipt names a job that
+covered exactly the units about to be dispatched, follows that job by the
+one-job path's own rules (:func:`sim_batch_reattach._resume_or_submit_one_job`):
+a ``done`` job is collected, a live or unreadable one is polled, and nothing
+is submitted or launched. Only a job that cannot be followed -- never
+submitted, outputs gone, terminally ``failed``, killed at the fleet's job
+ceiling with nothing recovered, or ``interrupted`` past its grace -- returns
+``None``, and the shard dispatch that follows submits each unit once.
+
+The host count can also be raised in the request file or by
+``--max-units-per-job``, which edits the request the receipt is compared
+with. Those fields say how the units are grouped into jobs, not what a unit
+runs, so :func:`runs_units_of` leaves them out of the comparison.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, Any
+
+from . import (
+    sim_batch,
+    sim_batch_netlist,
+    sim_batch_observer,
+    sim_batch_reattach,
+    sim_batch_receipt,
+    sim_batch_shards,
+)
+from ._broken_pipe import print_diagnostic
+from .sim_batch_contract import BatchError
+from .sim_batch_worker_library import may_reattach
+from .sim_errors import SimError
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import BatchConfig
+    from .sim_batch_netlist import BatchNetlist
+    from .sim_corner_point import CornerPoint
+
+
+#: Request fields that only group the units into jobs: no unit runs differently
+#: under another value, and the shard map accepts an edit to ``remote.hosts``.
+_JOB_GROUPING_FIELDS = (
+    ("remote", "hosts"),
+    ("batch", "max_units_per_job"),
+    ("batch", "job_ceiling_check"),
+)
+
+#: What the shard dispatch answers when it is asked for a one-job submission.
+_NOT_FOLLOWED: sim_batch_reattach._JobResult = ([], None, None)
+
+
+def units_request_sha256(request: dict[str, Any], **remote: Any) -> str:
+    """:func:`sim_batch_shards.receipt_request_sha256` of ``request`` without
+    :data:`_JOB_GROUPING_FIELDS`, and without a block that leaves empty.
+    ``remote`` fields are put back into that block."""
+    kept = sim_batch_shards.without_submission_only(request, drop_empty=True)
+    for block, field in _JOB_GROUPING_FIELDS:
+        if isinstance(kept.get(block), dict):
+            rest = {k: v for k, v in kept[block].items() if k != field}
+            kept = {k: v for k, v in kept.items() if k != block}
+            kept.update({block: rest} if rest else {})
+    if remote:
+        kept = {**kept, "remote": {**(kept.get("remote") or {}), **remote}}
+    return sim_batch_shards.receipt_request_sha256(kept)
+
+
+def request_digests(request: dict[str, Any]) -> dict[str, Any]:
+    """The request digests a submit receipt records: the one ``--attach``
+    verifies, and the one ``--resume`` finds the job by whatever the grouping
+    (:func:`runs_units_of`)."""
+    return {
+        "request_sha256": sim_batch_shards.receipt_request_sha256(request),
+        "units_request_sha256": units_request_sha256(request),
+    }
+
+
+def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
+    """Whether ``receipt``'s job was submitted from ``request``, up to how each
+    groups its units into jobs. The caller compares the units, the deck and
+    its closure.
+
+    A receipt that predates ``units_request_sha256`` records only the digest
+    of the request it was submitted from. A one-job request that said nothing
+    about grouping, or ``remote.hosts: 1``, is still recognized by that."""
+    grouped = units_request_sha256(request)
+    if "units_request_sha256" in receipt:
+        return receipt["units_request_sha256"] == grouped
+    accepted = {
+        sim_batch_shards.receipt_request_sha256(request),
+        grouped,
+        units_request_sha256(request, hosts=1),
+    }
+    if "netlist_sha256" not in receipt:
+        accepted.update(sim_batch_receipt._legacy_digests(request))
+    return receipt.get("request_sha256") in accepted
+
+
+def recorded_job(
+    artifacts_dir: str,
+    request: dict[str, Any],
+    corner_points: list[CornerPoint],
+    netlist: BatchNetlist,
+    *,
+    resume: bool,
+    require_units_digest: bool,
+) -> sim_batch_receipt.ResumableJob | None:
+    """The receipt's job a ``--resume`` of ``corner_points`` re-attaches to:
+    the one selection the one-job path and the shard path both make, so a
+    receipt either path must not reuse is refused by both. So is one of a deck
+    whose ``.lib`` only the worker reads (issue #10632)."""
+    return sim_batch_receipt.resumable_job(
+        artifacts_dir,
+        request,
+        len(corner_points),
+        may_reattach(resume, netlist, artifacts_dir),
+        netlist.sha256,
+        units_sha256=sim_batch_receipt.units_digest(corner_points),
+        require_units_digest=require_units_digest,
+        netlist_closure=netlist.closure_key(),
+    )
+
+
+def _killed_at_ceiling(job_id: str, corners: list[dict[str, Any]]) -> bool:
+    """Whether the followed job was killed at the fleet's job ceiling before
+    any unit could be recovered. The one-job path reports that job again, since
+    one job of the same units would meet the same ceiling. Raising the host
+    count is the remedy, so here its units are submitted as shards. Units that
+    were recovered are kept, and the next ``--resume`` dispatches the rest."""
+    if not corners or not all(
+        any(d.get("code") == "batch_job_timeout" for d in corner["diagnostics"])
+        for corner in corners
+    ):
+        return False
+    sim_batch_observer.report_replaced_job(job_id)
+    print_diagnostic(
+        f"klt sim: notice: batch job {job_id} was killed at the job ceiling; "
+        "submitting its units again as shards",
+    )
+    return True
+
+
+def follow_receipt_job(
+    *,
+    artifacts_dir: str,
+    request: dict[str, Any],
+    corner_points: list[CornerPoint],
+    netlist_path: str,
+    batch_netlist: BatchNetlist | None,
+    config: BatchConfig,
+    timeout_s: float,
+    keep_artifacts: bool,
+    want_waveforms: bool,
+    measurements_spec: list[dict[str, Any]],
+    request_dir: str | None,
+    resume: bool,
+    attach_only: bool,
+) -> sim_batch._ShardResult | None:
+    """The recorded job's ``(corners, engine_version, environment)``, or
+    ``None`` when the shard dispatch owns the units.
+
+    ``None`` unless ``resume`` is set and ``attach_only`` is not (``--attach
+    <map>`` re-attaches through its map and dispatches nothing), no
+    ``batch-shards.json`` is on disk (a retained map is the record the shard
+    path already follows), and the receipt names a job covering exactly
+    ``corner_points`` by the one-job path's own criteria. The dispatch set is
+    all this sees of the grid, so a receipt that records no ``units_sha256``
+    (written before #7208) is not matched by count alone.
+
+    ``environment`` has the shard path's shape -- one ``fleet[]`` entry,
+    ``resumed: true``, with the launch fields every other ``--hosts N``
+    report carries -- so a report's contract does not depend on whether the
+    resume followed a recorded job. A client interrupt and a credentials
+    failure raise :class:`SimError` as the one-job path raises them; every
+    other re-attach failure is ``None``.
+    """
+    if not resume or attach_only:
+        return None
+    if os.path.isfile(os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)):
+        return None
+    snapshot = sim_batch_netlist.job_netlist(request, netlist_path, batch_netlist, None)
+    resume_job = recorded_job(
+        artifacts_dir,
+        request,
+        corner_points,
+        snapshot,
+        resume=True,
+        require_units_digest=True,
+    )
+    if resume_job is None:
+        return None
+    print_diagnostic(
+        f"klt sim: notice: --resume follows batch job {resume_job.job_id}, which "
+        f"covers all {len(corner_points)} outstanding unit(s); no shard is "
+        "dispatched while it may still be running",
+    )
+    try:
+        result = sim_batch_reattach._resume_or_submit_one_job(
+            config=config,
+            resume_job=resume_job,
+            resume_grace_s=sim_batch._RESUME_INTERRUPTED_GRACE_S,
+            submit=lambda: _NOT_FOLLOWED,
+            corner_points=corner_points,
+            netlist_path=netlist_path,
+            timeout_s=timeout_s,
+            keep_artifacts=keep_artifacts,
+            want_waveforms=want_waveforms,
+            artifacts_dir=artifacts_dir,
+            request=request,
+            measurements_spec=measurements_spec,
+            request_dir=request_dir,
+            batch_netlist=snapshot,
+        )
+    except BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    if result is _NOT_FOLLOWED or _killed_at_ceiling(resume_job.job_id, result[0]):
+        return None
+    corners, engine_version, environment = sim_batch._require_shard_environment(
+        sim_batch._mark_resumed(result, True)
+    )
+    return (
+        corners,
+        engine_version,
+        {
+            "fleet": [environment],
+            **config.launch_environment(include_concurrency=True, shards=[environment]),
+        },
+    )

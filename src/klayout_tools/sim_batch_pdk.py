@@ -16,6 +16,10 @@ from .sim_errors import SimError, request_options
 
 PDK_EXPECT_FIELD = "pdk_expect"
 PDK_EXPECT_KEYS = ("stamp_sha256",)
+#: The text fields of the PDK requirement :func:`checkpoint_requirement` keys
+#: into the resume fingerprint; beside ``staged`` they are what a gated run's
+#: shard map records (issue #10900).
+_REQUIREMENT_TEXT_KEYS = ("variant", "scheme", "stamp_sha256")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -280,7 +284,10 @@ def allow_backend_fallback(
 
 
 def checkpoint_requirement(request: dict[str, Any]) -> dict[str, Any] | None:
-    """Only reuse completed corners checked against the same PDK requirement."""
+    """Only reuse completed corners checked against the same PDK requirement.
+    A gated run's shard map records it as well (issue #10900), so a later
+    ``--attach`` can tell a host stamp that changed in between -- no pin, so
+    the stamp is this host's -- from a changed request."""
     if not require_pdk_match_requested(request):
         return None
     models = request.get("models") or {}
@@ -292,6 +299,33 @@ def checkpoint_requirement(request: dict[str, Any]) -> dict[str, Any] | None:
         "stamp_sha256": (pin or local).get("stamp_sha256"),
         "staged": request_options(request).get("stage_model_inputs") is True,
     }
+
+
+def requirement_read_from_host(request: dict[str, Any] | None) -> bool:
+    """Whether a run's PDK requirement is the host's own PDK stamp: a gated
+    run without a ``models.pdk_expect`` pin. Only then is that stamp keyed
+    into the resume fingerprint, where a stamp changed on the host makes a
+    retained shard map differ from the request that reads it again (issue
+    #10900)."""
+    return require_pdk_match_requested(request) and pdk_expectation(request) is None
+
+
+def recorded_requirement(value: Any) -> dict[str, Any] | None:
+    """The PDK requirement a shard map recorded (issue #10900), or ``None``
+    unless it has exactly the shape :func:`checkpoint_requirement` writes:
+    a map is a file anyone can edit, so no other value is taken for the
+    requirement its fingerprint was keyed with."""
+    if not (
+        isinstance(value, dict)
+        and set(value) == {*_REQUIREMENT_TEXT_KEYS, "staged"}
+        and isinstance(value["staged"], bool)
+        and all(
+            value[key] is None or isinstance(value[key], str)
+            for key in _REQUIREMENT_TEXT_KEYS
+        )
+    ):
+        return None
+    return value
 
 
 def _differing_staged_model_inputs(
