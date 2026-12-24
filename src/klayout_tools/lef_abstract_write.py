@@ -1,8 +1,10 @@
 """LEF text emission for ``klt lef-abstract`` (:mod:`klayout_tools.lef_abstract`):
 :func:`_polygon_to_um_shape` (merged region polygon -> the writer's shape
-dict), :func:`_write_lef`, the two coordinate formatters it uses, and
-:func:`dedupe_emission`, which reduces the candidate shapes to one statement
-per distinct shape before they are written and counted (issue #10113).
+dict), :func:`_decompose_pin_polygon` (a matched drawn pin polygon -> the
+exact PORT geometry, issue #10897), :func:`_write_lef`, the coordinate
+formatters it uses, and :func:`dedupe_emission`, which reduces the candidate
+shapes to one statement per distinct shape before they are written and
+counted (issue #10113).
 
 Extracted as pure moves from ``lef_abstract.py`` (issues #9153, #10113) so
 that file, pinned by ``file-size-baseline.json``'s ratchet, does not grow.
@@ -43,6 +45,16 @@ def _fmt_num(value: float) -> str:
     return f"{value:.4f}"
 
 
+def _polygon_points_um(polygon: Any, dbu_um: float) -> list[list[float]]:
+    """Convert one ``kdb.Polygon`` into its ``[[x, y], ...]`` micrometre
+    point list, using :meth:`kdb.Polygon.to_simple_polygon` to resolve any
+    hole into a single, self-touching point list."""
+    simple = polygon.to_simple_polygon()
+    return [
+        [round(pt.x * dbu_um, 6), round(pt.y * dbu_um, 6)] for pt in simple.each_point()
+    ]
+
+
 def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
     """Convert one merged (dbu-space) ``kdb.Polygon`` into a plain,
     um-scaled shape dict -- ``rect`` for a simple axis-aligned box, else
@@ -63,17 +75,36 @@ def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
                 round(bbox.top * dbu_um, 6),
             ],
         }
-    simple = polygon.to_simple_polygon()
-    return {
-        "kind": "polygon",
-        # `each_point()` -- *not* `each_point_hull()`, which exists only on
-        # the hole-bearing `kdb.Polygon`, never on the `kdb.SimplePolygon`
-        # `to_simple_polygon()` just returned (issue #1613).
-        "points_um": [
-            [round(pt.x * dbu_um, 6), round(pt.y * dbu_um, 6)]
-            for pt in simple.each_point()
-        ],
-    }
+    return {"kind": "polygon", "points_um": _polygon_points_um(polygon, dbu_um)}
+
+
+def _rect_tuple(box: Any) -> tuple[int, int, int, int]:
+    """``(left, bottom, right, top)`` of a dbu ``kdb.Box`` -- the pin
+    report's rectangle form (``rects_dbu``)."""
+    return (box.left, box.bottom, box.right, box.top)
+
+
+def _decompose_pin_polygon(
+    polygon: Any,
+) -> tuple[list[tuple[int, int, int, int]], list[Any]]:
+    """Split one placed, macro-local drawn pin polygon into the geometry
+    that represents it exactly (issue #10897): ``(rects, polygons)``.
+
+    When every piece of the polygon's horizontal-trapezoid decomposition is
+    a rectangle, the polygon *is* those rectangles -- a box, an L, a
+    notched shape, a guard ring (hole included: the pieces never cover it)
+    -- so the ``PORT`` and the OBS subtraction use the same drawn metal and
+    ``rects_um`` / ``rects_dbu`` keep their shape. Any other polygon
+    (45-degree metal) has no exact rectangular decomposition and is returned
+    whole, to be emitted as one ``POLYGON``. Neither path ever returns the
+    bounding box, which would offer the router metal that is not drawn.
+    """
+    import klayout.db as kdb
+
+    pieces = list(polygon.decompose_trapezoids(kdb.Polygon.TD_htrapezoids))
+    if all(piece.is_box() for piece in pieces):
+        return [_rect_tuple(piece.bbox()) for piece in pieces], []
+    return [], [polygon]
 
 
 def _shape_statement(shape: dict[str, Any]) -> str:
@@ -85,6 +116,11 @@ def _shape_statement(shape: dict[str, Any]) -> str:
         return _rect_line(*shape["rect_um"])
     coords = " ".join(f"{_fmt_num(x)} {_fmt_num(y)}" for x, y in shape["points_um"])
     return f"        POLYGON {coords} ;"
+
+
+def _polygon_statement(points_um: list[list[float]]) -> str:
+    """The ``POLYGON`` line ``_write_lef`` emits for one PORT polygon."""
+    return _shape_statement({"kind": "polygon", "points_um": points_um})
 
 
 def _first_occurrences(statements: list[str]) -> list[int]:
@@ -118,9 +154,10 @@ def dedupe_emission(
 
     Returns ``(pins_report, obs_report, duplicate_shapes_dropped)`` -- new
     lists; each pin entry is a copy whose parallel ``rects_um`` /
-    ``rects_dbu`` hold the retained rectangles, and the count is the number
-    of repeated PIN and OBS statements suppressed. Shapes the OBS region
-    union already combined never reach this function and are not counted.
+    ``rects_dbu`` hold the retained rectangles and whose ``polygons_um`` (when
+    present) holds the retained polygons; the count is the number of repeated
+    PIN and OBS statements suppressed. Shapes the OBS region union already
+    combined never reach this function and are not counted.
     """
     kept_pins: list[dict[str, Any]] = []
     dropped = 0
@@ -128,13 +165,19 @@ def dedupe_emission(
         rects_um = pin["rects_um"]
         keep = _first_occurrences([_rect_line(*rect) for rect in rects_um])
         dropped += len(rects_um) - len(keep)
-        kept_pins.append(
-            {
-                **pin,
-                "rects_um": [rects_um[index] for index in keep],
-                "rects_dbu": [pin["rects_dbu"][index] for index in keep],
-            }
-        )
+        kept_pin = {
+            **pin,
+            "rects_um": [rects_um[index] for index in keep],
+            "rects_dbu": [pin["rects_dbu"][index] for index in keep],
+        }
+        if "polygons_um" in pin:
+            polygons_um = pin["polygons_um"]
+            keep_polygons = _first_occurrences(
+                [_polygon_statement(points) for points in polygons_um]
+            )
+            dropped += len(polygons_um) - len(keep_polygons)
+            kept_pin["polygons_um"] = [polygons_um[index] for index in keep_polygons]
+        kept_pins.append(kept_pin)
     kept_obs: list[tuple[str, list[dict[str, Any]]]] = []
     for lef_layer, shapes in obs_report:
         keep = _first_occurrences([_shape_statement(shape) for shape in shapes])
@@ -182,9 +225,12 @@ def _write_lef(
         lines.append(f"  PIN {name}")
         lines.append(f"    DIRECTION {group[0]['direction']} ;")
         lines.append(f"    USE {group[0]['use']} ;")
-        for pin in (pin for pin in group if pin["rects_um"]):
+        for pin in (pin for pin in group if pin["rects_um"] or pin.get("polygons_um")):
             lines += ["    PORT", f"      LAYER {pin['lef_layer']} ;"]
             lines += [_rect_line(*rect) for rect in pin["rects_um"]]
+            lines += [
+                _polygon_statement(points) for points in pin.get("polygons_um", [])
+            ]
             lines.append("    END")
         lines.append(f"  END {name}")
 

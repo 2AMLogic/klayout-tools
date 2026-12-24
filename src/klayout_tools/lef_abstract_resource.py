@@ -44,7 +44,7 @@ def resolve_obs_regions(
     top_cell: Any,
     gds_to_lef: dict[tuple[int, int], str],
     routing_layers: dict[str, dict[str, Any]],
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    pin_shapes_by_layer: dict[str, list[Any]],
     origin_x_dbu: int,
     origin_y_dbu: int,
     width_dbu: int,
@@ -101,7 +101,7 @@ def resolve_obs_regions(
         obs_mode=obs_mode,
         routing_stack=routing_stack,
         dbu_um=dbu_um,
-        pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_shapes_by_layer=pin_shapes_by_layer,
         routing_layers=routing_layers,
         width_dbu=width_dbu,
         height_dbu=height_dbu,
@@ -130,13 +130,13 @@ def resolve_obs_regions(
                 )
             region = coarse_obstruction(
                 drawn=region,
-                pin_boxes=pin_boxes_by_layer.get(lef_layer),
+                pin_shapes=pin_shapes_by_layer.get(lef_layer),
                 opening=openings.get(lef_layer),
             )
-        elif pin_boxes_by_layer.get(lef_layer):
+        elif pin_shapes_by_layer.get(lef_layer):
             pin_region = kdb.Region()
-            for box in pin_boxes_by_layer[lef_layer]:
-                pin_region.insert(kdb.Box(*box))
+            for shape in pin_shapes_by_layer[lef_layer]:
+                pin_region.insert(shape)
             region = region - pin_region
         region.merge()
         region &= kdb.Region(local_outline_box)
@@ -189,7 +189,7 @@ def _coarse_openings(
     obs_mode: str,
     routing_stack: tuple[str, ...] | None,
     dbu_um: float | None,
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    pin_shapes_by_layer: dict[str, list[Any]],
     routing_layers: dict[str, dict[str, Any]],
     width_dbu: int,
     height_dbu: int,
@@ -201,7 +201,7 @@ def _coarse_openings(
     if obs_mode != "coarse" or layout is None or not routing_stack or not dbu_um:
         return {}, ()
     return pin_access_openings(
-        pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_shapes_by_layer=pin_shapes_by_layer,
         routing_layers=routing_layers,
         routing_stack=routing_stack,
         dbu_um=dbu_um,
