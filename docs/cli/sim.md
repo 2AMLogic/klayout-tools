@@ -4057,6 +4057,7 @@ includes #5738; that fails safe, as `corners.params` does.
 | `corners.process[].sections[]` (object form) | 0.7.0 |
 | `corners.params` | 0.8.0 |
 | `corners.units` | 0.8.0 |
+| `corners.units[].params` | unreleased |
 | `corners.temperature_param` | 0.8.0 |
 | `corners.options` | 0.8.0 |
 | `options.ngspice_init` | 0.7.0 |
@@ -4328,7 +4329,7 @@ release segment:
 | `twoport` ([#3338](https://github.com/2AMLogic/klayout-tools/issues/3338)) | `analysis.kind` is `"twoport"` | `0.7.1` (**mandatory**, see below) |
 | `measurements[].expr` | any `measurements[]` entry has `expr` | `0.7.0` |
 | `corners.process[].sections[]` | a `corners.process[]` bundle has an object-form `sections[]` entry | `0.7.0` |
-| `corners.params` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)) | `corners.params` is present and non-empty; checked before launch against the published batch image (**mandatory**, see below; refused even under `runner_version_check: warn`; the post-run `params_unsupported_worker` check stays) | `0.8.0` (**mandatory**, see below) |
+| `corners.params` ([#4097](https://github.com/2AMLogic/klayout-tools/issues/4097)) | `corners.params`, or a `corners.units[].params` map, is present and non-empty; checked before launch against the published batch image (**mandatory**, see below; refused even under `runner_version_check: warn`; the post-run `params_unsupported_worker` check stays) | `0.8.0` (**mandatory**, see below) |
 | `corners.options` ([#3125](https://github.com/2AMLogic/klayout-tools/issues/3125)) | `corners.options` is present and non-empty; checked before launch against the published batch image (**mandatory**, see below; refused even under `runner_version_check: warn`; the post-run `options_unsupported_worker` check stays) | `0.8.0` (**mandatory**, see below) |
 | `options.nodeset` ([#3036](https://github.com/2AMLogic/klayout-tools/issues/3036)) | `options.nodeset` is set and non-empty; checked before launch against the published batch image (**mandatory**, see below; refused even under `runner_version_check: warn`; the post-run `nodeset_unsupported_worker` check stays) | `0.8.0` (**mandatory**, see below) |
 | `options.initial_conditions` ([#3881](https://github.com/2AMLogic/klayout-tools/issues/3881)) | `options.initial_conditions` is set and non-empty; checked before launch against the published batch image (**mandatory**, see below; refused even under `runner_version_check: warn`; the post-run `initial_conditions_unsupported_worker` check stays) | `0.8.0` (**mandatory**, see below) |
@@ -12579,6 +12580,9 @@ a corner grid. A stock ngspice without the module still produces the
     `corner_id` (MC suffix included), so close-valued parameters never share a
     directory. Checkpoint identity uses the complete ID and the existing
     request fingerprint.
+  - **One value per point.** This axis runs every row at every PVT point. To
+    give each point its own value, put a `params` map on each
+    [`corners.units`](#explicit-unit-list-cornersunits) record instead.
   - **Support.** ngspice on `local`/`local-parallel`, and on `remote`/`batch`
     **with an updated worker image** (one built from a `klt` that includes
     `corners.params`). `engine: "xyce"` with `corners.params` fails before
@@ -12686,8 +12690,8 @@ The crossed axes above always produce a full cross product. For adaptive
 refinement (a few extra samples at specific coordinates) or a dependent sweep
 (a source level scanned `0..supply` *per* supply value), pass
 **`corners.units`** instead: a non-empty array of
-`{"process"?, "temperature_c"?, "supply_v"?: {rail: number}}` records, each
-executed exactly as given with no crossing
+`{"process"?, "temperature_c"?, "supply_v"?: {rail: number}, "params"?: {name: number}}`
+records, each executed exactly as given with no crossing
 ([#2993](https://github.com/2AMLogic/klayout-tools/issues/2993)).
 
 ```json
@@ -12701,14 +12705,37 @@ executed exactly as given with no crossing
 ```
 
 - Omitted fields collapse to the crossed form's defaults (`process` none,
-  `supply_v` `{}`, `temperature_c` 27); `process` accepts the same string or
-  bundle forms; `supply_v` values are **scalars**, not arrays.
+  `supply_v` `{}`, `temperature_c` 27, `params` `{}`); `process` accepts the
+  same string or bundle forms; `supply_v` and `params` values are
+  **scalars**, not arrays.
+- **`params`** ([#10667](https://github.com/2AMLogic/klayout-tools/issues/10667))
+  sets top-level `.param`s for that unit alone. Use it when each point needs
+  its own value, such as a trip voltage or bias code an earlier request
+  measured there:
+
+  ```json
+  "corners": {"units": [
+    {"process": "tt", "temperature_c": 27,  "params": {"x0": 0.0123}},
+    {"process": "ss", "temperature_c": 125, "params": {"x0": 0.0087}}
+  ]}
+  ```
+
+  This runs two points, `tt/novdd/27C/params:x0=0.0123` and
+  `ss/novdd/125C/params:x0=0.0087`. Name and value rules, the deck, the
+  `corner_id` suffix, the echoed `params` and the `engine: "xyce"` refusal are
+  those of `corners.params` above. A name may not also be a `supply_v` key of
+  the same unit, and an error names the unit (`corners.units[1].params...`).
+  Units need not set the same names: a name a unit omits keeps the netlist's
+  default there. A unit with no `params`, or an empty map, keeps its
+  `corner_id` and report shape.
 - `corner_id`/slug are unchanged, so a unit naming the same coordinates as a
   crossed point has an identical `corner_id` (`--resume` checkpoints and
   `pre_completed` reuse work across both forms). `corners[]` in the report is
   in record order, and `monte_carlo` clones each unit as usual.
 - Mutually exclusive with `corners.process` / `supply_v` / `temperature_c` /
-  `options` and with `exclude`; an empty list, a non-object record, an unknown
+  `options`, with a non-empty top-level `corners.params`, with
+  `corners.temperature_param` (use each unit's `params` in place of these
+  last two), and with `exclude`; an empty list, a non-object record, an unknown
   record key, an array-valued `supply_v`, or two records with the same
   `corner_id` (supply is formatted to 3 decimals, so 0.1004 V and 0.1001 V
   collide) is a `SimError`. For `corners.options` only a nonempty map is
@@ -12725,7 +12752,10 @@ executed exactly as given with no crossing
   rail is a `SimError` naming the unit index. Per-unit waveform lists are not
   supported.
 - Works on every backend, including `remote`/batch (the worker re-expands the
-  same list).
+  same list). Units with `params` go through the `corners.params` runner
+  checks, including `params_unsupported_worker`. An image that has
+  `corners.units` but was built before #10667 refuses the record's `params`
+  key before any simulation.
 
 ### Per-section corner libraries
 
@@ -15424,6 +15454,7 @@ the *response* echoes back.
 | `corners.temperature_c`  | array\<number\>   | Temperature axis, degrees Celsius. Defaults to `[27]`.                                                                                                                 |
 | `corners.params`         | object            | Issue #3035. Numeric design-parameter axis: SPICE parameter name → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after temperature). Applied with `alterparam` + `reset`; each corner echoes `params` and its `corner_id` gains `/params:<pairs>`. See "Corner axes" above. |
 | `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ..., and `seed`, #9014) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). `seed` takes integers 1..2147483647 only and is refused together with `monte_carlo`. Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
+| `corners.units`          | array\<object\>   | Issue #2993. Explicit, non-crossed point list: `{process?, temperature_c?, supply_v?: {rail: number}, params?: {name: number}}` records, each run as given. `params` (#10667) sets that unit's own `.param` values. See "Explicit unit list" above. |
 | `exclude`                | array\<object\>   | Partial corner specs (`process`, `temperature_c`, `supply_v`, `params`, `options`) dropped from the expansion.                                                                      |
 | `monte_carlo.n`          | integer           | Number of samples per expanded corner point. Positive integer, required when `monte_carlo` is present. See "Monte Carlo sampling" above.                              |
 | `monte_carlo.seed`       | integer           | Base seed the sample sequence derives from. Required when `monte_carlo` is present.                                                                                    |
