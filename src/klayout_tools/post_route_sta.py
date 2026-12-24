@@ -68,8 +68,9 @@ bug, not just duplicated code.
 
 Propagated-clock timing is available through ``propagated_clock`` (issue #2739).
 ``fmax_mhz`` comes from OpenROAD's ``report_fmax_metric``. Its clock estimate
-uses same-clock, same-edge, single-cycle paths and can overstate achievable
-frequency when an opposite-edge path limits the period.
+uses same-clock, same-edge, single-cycle paths: it can overstate achievable
+frequency when an opposite-edge path limits the period, and it does not
+follow a declared clock duty cycle (issue #11013).
 
 **Propagated-clock timing (issue #2739).** By default every analyzed corner
 is timed with an **ideal** clock: ``create_clock`` alone, no
@@ -336,9 +337,11 @@ from ._sta_multicycle import (
     validate_multicycle_paths as _validate_multicycle_paths,
 )
 from ._sta_period_maps import (
+    CornerValue,
     check_period_maps,
     clock_period_for_corner,
     clock_targets,
+    shorthand_duty,
     validate_period,
 )
 from ._sta_request_diag import (
@@ -649,11 +652,14 @@ def run_sta(
     (
         clock_port,
         clock_period_ns,
+        clock_duty_pct,
         input_delay_ns,
         output_delay_ns,
     ) = _validate_constraints(request["constraints"])
     clock_extras = _validate_clock_extras(request["constraints"])
-    check_period_maps(clock_period_ns, clock_extras, clock_port, requested_corners)
+    check_period_maps(
+        clock_period_ns, clock_extras, clock_port, requested_corners, clock_duty_pct
+    )
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
         request["constraints"], clock_port, declared_clocks
@@ -796,6 +802,7 @@ def run_sta(
             requested_corners=requested_corners,
             run=run,
             clock_period_ns=clock_period_ns,
+            clock_duty_pct=clock_duty_pct,
             spef_path=spef_path,
             spef_map=spef_map,
             clock_extras=clock_extras,
@@ -814,7 +821,9 @@ def run_sta(
             response,
             sdc_path,
             request_dir=request_dir,
-            clocks=clock_targets(clock_port, clock_period_ns, clock_extras)["clocks"],
+            clocks=clock_targets(
+                clock_port, clock_period_ns, clock_extras, clock_duty_pct
+            )["clocks"],
             clock_port=clock_port,
             input_delay_ns=constraints.input_delay_ns,
             output_delay_ns=constraints.output_delay_ns,
@@ -1030,6 +1039,7 @@ def _response_header(
     engine_version: str | None,
     clock_period_ns: float | dict[str, float],
     clock_extras: dict[str, Any] | None,
+    clock_duty_pct: CornerValue | None = None,
 ) -> dict[str, Any]:
     """The eighteen top-level response keys shared, in this order and with
     these values, by the single-corner response (:func:`_dispatch_sta`) and
@@ -1076,7 +1086,9 @@ def _response_header(
         # `clock_propagation` evidence block (the network latencies it
         # reports *do* vary per corner).
         "clock_mode": "propagated" if run.propagated_clock else "ideal",
-        "clock_targets": clock_targets(run.clock_port, clock_period_ns, clock_extras),
+        "clock_targets": clock_targets(
+            run.clock_port, clock_period_ns, clock_extras, clock_duty_pct
+        ),
         "clock_uncertainty": _clock_uncertainty_block(run.clock_uncertainty),
         "clock_transition": _transition.transition_block(run.clock_transition),
         "timing_derate": _derate.timing_derate_block(run.timing_derate),
@@ -1090,6 +1102,7 @@ def _dispatch_sta(
     requested_corners: list[str] | None,
     run: _StaRunConfig,
     clock_period_ns: float | dict[str, float],
+    clock_duty_pct: CornerValue | None,
     spef_path: str | None,
     spef_map: dict[str, str] | None,
     clock_extras: dict[str, Any] | None,
@@ -1110,16 +1123,19 @@ def _dispatch_sta(
             requested_corners if requested_corners is not None else [requested_corner],
             run=run,
             clock_period_ns=clock_period_ns,
+            clock_duty_pct=clock_duty_pct,
             spef_path=spef_path,
             spef_map=spef_map,
             clock_extras=clock_extras,
         )
 
     assert not isinstance(clock_period_ns, dict)  # maps need pdk.corners
+    assert not isinstance(clock_duty_pct, dict)
     corner_fields, resolution = _run_corner_session(
         run=run,
         corner_name=requested_corner,
         clock_period_ns=clock_period_ns,
+        clock_duty_pct=clock_duty_pct,
         spef_path=spef_path,
         clock_extras=clock_extras,
         script_tag=run.basename,
@@ -1148,6 +1164,7 @@ def _dispatch_sta(
             engine_version=engine_version,
             clock_period_ns=clock_period_ns,
             clock_extras=clock_extras,
+            clock_duty_pct=clock_duty_pct,
         ),
         "worst_slack_ns": corner_fields["worst_slack_ns"],
         "total_negative_slack_ns": corner_fields["total_negative_slack_ns"],
@@ -1210,6 +1227,7 @@ def _run_corner_session(
     clock_extras: dict[str, Any] | None,
     script_tag: str,
     sdf_stem: str | None = None,
+    clock_duty_pct: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one complete, fresh OpenSTA session (``read_lef`` x2, ``read_def``
     or ``read_verilog``/``link_design``, ``read_liberty``, ``create_clock``,
@@ -1219,8 +1237,8 @@ def _run_corner_session(
     ``run`` (issue #7712) carries every corner-invariant request field; the
     unqualified names below (``propagated_clock``, ``macros``,
     ``report_paths``, ...) are its fields. Only what varies per session --
-    the corner, its clock period/extras, its SPEF, and the script/SDF names
-    -- is passed explicitly.
+    the corner, its clock period/duty/extras, its SPEF, and the script/SDF
+    names -- is passed explicitly.
 
     ``propagated_clock`` (issue #2739) marks the request's created clock
     propagated in this session (:func:`_sta_script_lines` emits
@@ -1325,6 +1343,7 @@ def _run_corner_session(
         liberty_path=liberty_path,
         clock_port=run.clock_port,
         clock_period_ns=clock_period_ns,
+        clock_duty_pct=clock_duty_pct,
         input_delay_ns=constraints.input_delay_ns,
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_lefs,
@@ -1509,6 +1528,7 @@ def _run_multi_corner(
     *,
     run: _StaRunConfig,
     clock_period_ns: float | dict[str, float],
+    clock_duty_pct: CornerValue | None,
     spef_path: str | None,
     spef_map: dict[str, str] | None,
     clock_extras: dict[str, Any] | None,
@@ -1565,15 +1585,16 @@ def _run_multi_corner(
         script_tag = f"{run.basename}__{corner_name or 'nominal'}"
         if interconnect is not None:
             script_tag += f"__{interconnect}"
-        corner_period, corner_extras, corner_targets = clock_period_for_corner(
-            corner_name, run.clock_port, clock_period_ns, clock_extras
+        corner = clock_period_for_corner(
+            corner_name, run.clock_port, clock_period_ns, clock_extras, clock_duty_pct
         )
         corner_fields, resolution = _run_corner_session(
             run=run,
             corner_name=corner_name,
-            clock_period_ns=corner_period,
+            clock_period_ns=corner.period_ns,
+            clock_duty_pct=corner.duty_pct,
             spef_path=pair_spef,
-            clock_extras=corner_extras,
+            clock_extras=corner.extras,
             script_tag=script_tag,
             sdf_stem=run.basename if run.write_sdf else None,
         )
@@ -1592,7 +1613,7 @@ def _run_multi_corner(
                 "corner": resolution["corner"],
                 **axis_fields,
                 **corner_fields,
-                **corner_targets,
+                **corner.response_fields,
                 "deck": deck_block(
                     deck_name,
                     resolution["liberty_path"],
@@ -1636,6 +1657,7 @@ def _run_multi_corner(
             engine_version=engine_version,
             clock_period_ns=clock_period_ns,
             clock_extras=clock_extras,
+            clock_duty_pct=clock_duty_pct,
         ),
         "provenance": provenance,
         # Additive field (issue #1871): one entry per requested
@@ -1823,15 +1845,17 @@ def _resolve_verilog(verilog_field: Any, request_dir: str) -> str:
 
 def _validate_constraints(
     constraints: Any,
-) -> tuple[str, float | dict[str, float], float | None, float | None]:
+) -> tuple[str, CornerValue, CornerValue | None, float | None, float | None]:
     """Unlike ``place_and_route.py``'s own ``_validate_constraints`` (where
     a clock is optional -- a ``target_stage: "floorplan"`` run has no
     meaningful clock yet), a standalone STA run has no meaning *without* a
     clock: there is no stage short of "timed" to fall back to. Both fields
     are therefore required here, not just required-together.
 
-    Returns ``(clock_port, clock_period_ns, input_delay_ns,
-    output_delay_ns)``. The last two (issue #1865) are the **I/O timing**
+    Returns ``(clock_port, clock_period_ns, clock_duty_pct, input_delay_ns,
+    output_delay_ns)``. The duty (issue #11013) is ``None`` unless the
+    shorthand declared ``clock_duty_pct`` or the first ``clocks`` entry a
+    ``duty_pct``. The last two (issue #1865) are the **I/O timing**
     constraints -- each independently optional, ``None`` when omitted (which
     reproduces this command's generated Tcl byte-for-byte). This command
     accepts a ``constraints`` block of its own (it can run standalone
@@ -1840,13 +1864,15 @@ def _validate_constraints(
     validated and emitted here too, never inherited."""
     if not isinstance(constraints, dict):
         raise PostRouteStaError("request.constraints must be a JSON object")
-    clocks = _validate_clocks_list(constraints)
+    clocks = _domains.validate_clocks_list(constraints)
     if clocks:
         clock_port = clocks[0]["port"]
         clock_period_ns = clocks[0]["period_ns"]
+        clock_duty_pct = clocks[0].get("duty_pct")
     else:
         clock_port = constraints.get("clock_port")
         clock_period_ns = constraints.get("clock_period_ns")
+        clock_duty_pct = shorthand_duty(constraints)  # reaches -waveform
     if not (isinstance(clock_port, str) and clock_port):
         if constraints.get("generated_clocks"):
             raise PostRouteStaError(
@@ -1865,66 +1891,12 @@ def _validate_constraints(
     output_delay_ns = _validate_io_delay(constraints.get("output_delay_ns"), "output")
     if not isinstance(clock_period_ns, dict):
         clock_period_ns = float(clock_period_ns)
-    return clock_port, clock_period_ns, input_delay_ns, output_delay_ns
-
-
-def _validate_clocks_list(constraints: dict[str, Any]) -> list[dict[str, Any]]:
-    """``constraints.clocks`` (issue #4241) as ``[{port, period_ns}]``, empty
-    when omitted/``null``. The multi-clock alternative to the
-    ``clock_port``/``clock_period_ns`` shorthand -- the two are mutually
-    exclusive, and the first entry is the primary clock (it keeps every role
-    ``clock_port`` has: the I/O-delay ``-clock``, ``report_ports`` /
-    ``false_path_from`` anchors and the input-delay exclusion). Mirrors
-    ``synthesize.py``'s ``constraints.clocks`` (issue #2883) rules."""
-    raw = constraints.get("clocks")
-    if raw is None:
-        return []
-    if constraints.get("clock_port") is not None or (
-        constraints.get("clock_period_ns") is not None
-    ):
-        raise PostRouteStaError(
-            "request.constraints.clocks cannot be combined with "
-            "clock_port/clock_period_ns -- give either the single-clock "
-            "shorthand or the clocks list"
-        )
-    if not isinstance(raw, list) or not raw:
-        raise PostRouteStaError(
-            "request.constraints.clocks must be a non-empty array of "
-            "{port, period_ns} objects"
-        )
-    clocks: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for index, entry in enumerate(raw):
-        clock = _validate_clock_entry(entry, f"request.constraints.clocks[{index}]")
-        if clock["port"] in seen:
-            raise PostRouteStaError(
-                f"request.constraints.clocks[{index}].port "
-                f"'{clock['port']}' is listed more than once"
-            )
-        seen.add(clock["port"])
-        clocks.append(clock)
-    return clocks
-
-
-def _validate_clock_entry(entry: Any, where: str) -> dict[str, Any]:
-    """One ``constraints.clocks`` entry as ``{port, period_ns}`` (issue #4241)."""
-    if not isinstance(entry, dict):
-        raise PostRouteStaError(f"{where} must be a {{port, period_ns}} object")
-    unknown = sorted(set(entry) - {"port", "period_ns"})
-    if unknown:
-        raise PostRouteStaError(
-            f"{where} has unknown key(s): {', '.join(map(str, unknown))} "
-            "(allowed: port, period_ns)"
-        )
-    port = entry.get("port")
-    if not isinstance(port, str) or not port.strip():
-        raise PostRouteStaError(f"{where}.port must be a non-empty string")
-    return {"port": port, "period_ns": validate_period(entry.get("period_ns"), where)}
+    return clock_port, clock_period_ns, clock_duty_pct, input_delay_ns, output_delay_ns
 
 
 def _validate_clock_extras(constraints: dict[str, Any]) -> dict[str, Any] | None:
     """Return None for one base clock to preserve its original Tcl and JSON (#4241)."""
-    clocks = _validate_clocks_list(constraints)
+    clocks = _domains.validate_clocks_list(constraints)
     declared = (
         {c["port"] for c in clocks} if clocks else {constraints.get("clock_port")}
     )
@@ -2452,11 +2424,13 @@ def _resolve_lef(cell_library: str, pdk_info: dict[str, Any]) -> tuple[str, str]
 _UNIT_PIN_LINE = "set_cmd_units -time ns -capacitance pF"
 
 
-def _clock_lines(clock_port: str, clock_period_ns: float) -> list[str]:
+def _clock_lines(
+    clock_port: str, clock_period_ns: float, clock_duty_pct: float | None = None
+) -> list[str]:
+    options = _domains.create_clock_options(clock_port, clock_period_ns, clock_duty_pct)
     return [
         _UNIT_PIN_LINE,
-        f"create_clock -name {_tcl_literal(clock_port)} "
-        f"-period {clock_period_ns} [get_ports {_tcl_literal(clock_port)}]",
+        f"create_clock {options} [get_ports {_tcl_literal(clock_port)}]",
     ]
 
 
@@ -2469,11 +2443,12 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
     """Declare secondary clocks and asynchronous groups before derived clocks."""
     if not clock_extras:
         return []
-    lines = [
-        f"create_clock -name {_tcl_literal(c['port'])} -period {c['period_ns']} "
-        f"[get_ports {_tcl_literal(c['port'])}]"
-        for c in clock_extras["clocks"]
-    ]
+    lines = []
+    for c in clock_extras["clocks"]:
+        options = _domains.create_clock_options(
+            c["port"], c["period_ns"], c.get("duty_pct")
+        )
+        lines.append(f"create_clock {options} [get_ports {_tcl_literal(c['port'])}]")
     lines += _domains.virtual_clock_lines(clock_extras.get("virtual_clocks", []))
     groups = clock_extras["groups"]
     if groups:
@@ -2811,6 +2786,7 @@ def _build_sta_session_lines(
     liberty_path: str,
     clock_port: str,
     clock_period_ns: float,
+    clock_duty_pct: float | None = None,
     input_delay_ns: float | None = None,
     output_delay_ns: float | None = None,
     macro_lefs: list[str] | None = None,
@@ -2844,7 +2820,7 @@ def _build_sta_session_lines(
         for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
     lines = design.load_lines(lefs, liberties)
-    lines += _clock_lines(clock_port, clock_period_ns)
+    lines += _clock_lines(clock_port, clock_period_ns, clock_duty_pct)
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.

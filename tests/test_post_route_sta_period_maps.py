@@ -61,7 +61,7 @@ def test_validate_clock_period_map_accepted():
             {"port": "b", "period_ns": 5.0},
         ]
     }
-    port, period, _, _ = post_route_sta._validate_constraints(constraints)
+    port, period, _, _, _ = post_route_sta._validate_constraints(constraints)
     assert (port, period) == ("a", {_PC[0]: 2.0, _PC[1]: 3.0})
     _sta_period_maps.check_period_maps(
         period, post_route_sta._validate_clock_extras(constraints), port, list(_PC)
@@ -101,7 +101,7 @@ def test_validate_shorthand_period_map_rejects_bad_values(period, message):
 
 
 def test_validate_shorthand_period_map_accepted():
-    _, period, _, _ = post_route_sta._validate_constraints(
+    _, period, _, _, _ = post_route_sta._validate_constraints(
         {"clock_port": "clk", "clock_period_ns": {_PC[0]: 2, _PC[1]: 3.5}}
     )
     assert period == {_PC[0]: 2.0, _PC[1]: 3.5}
@@ -117,7 +117,7 @@ def test_validate_shorthand_period_map_accepted():
 )
 def test_period_map_key_mismatch_is_a_named_error(period, corners, message):
     constraints = {"clocks": [{"port": "a", "period_ns": period}]}
-    port, per, _, _ = post_route_sta._validate_constraints(constraints)
+    port, per, _, _, _ = post_route_sta._validate_constraints(constraints)
     with pytest.raises(PostRouteStaError, match=message):
         _sta_period_maps.check_period_maps(per, None, port, corners)
 
@@ -129,7 +129,7 @@ def test_secondary_period_map_key_mismatch_is_a_named_error():
             {"port": "b", "period_ns": {_PC[0]: 2.0}},
         ]
     }
-    port, per, _, _ = post_route_sta._validate_constraints(constraints)
+    port, per, _, _, _ = post_route_sta._validate_constraints(constraints)
     extras = post_route_sta._validate_clock_extras(constraints)
     with pytest.raises(PostRouteStaError, match="missing corner"):
         _sta_period_maps.check_period_maps(per, extras, port, list(_PC))
