@@ -364,7 +364,7 @@ def _split_tie(tie: Mapping[str, Any], split: SplitPins) -> list[dict[str, Any]]
 
 
 def retie_split_pins(
-    parasitic_nets: tuple[list[dict[str, Any]], Any] | None,
+    parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
     pin_renames: Mapping[str, Any] | None,
     warnings: list[str],
 ) -> None:

@@ -10,15 +10,15 @@ from __future__ import annotations
 #: ``metal5.width.1`` = 0.28um (below the 0.42um ``_VIA_LANDING_SIZE_UM``
 #: baseline, so a deck-driven width floor is a no-op) and
 #: ``metaltop.width.1`` = 0.36um on MetalTop ``(53, 0)`` -- a layer no 5LM
-#: composition draws -- while the 0.44um DRM value is documented there as
-#: not modeled. The *native* runset both shipped 5LM variants select does
-#: model it: its variant table maps ``gf180mcuC`` -> ``5LM, 9K`` and
-#: ``gf180mcuD`` -> ``5LM, 11K`` (5LM being the only stack where Metal5
-#: *is* the top metal, the stack this package's role table resolves), and
-#: ``metaltop.drc`` applies ``MT.1`` = 0.44um for both ``'9K'`` and
-#: ``'11K'`` -- 0.36um only for ``'6K'``, which no shipped variant selects.
-#: gf180mcuA/B (3LM/4LM) are deliberately absent: Metal5 is not their top
-#: metal, and their landing sizes stay exactly as before (#6612 scope).
+#: composition draws -- while the 0.44um DRM value is reached only by a
+#: ``klt drc --pdk`` rebind (#10758), never by the static deck. The *native*
+#: runset both shipped 5LM variants select does model it: its variant table
+#: maps ``gf180mcuC`` -> ``5LM, 9K`` and ``gf180mcuD`` -> ``5LM, 11K`` (5LM
+#: being the only stack where Metal5 *is* the top metal, the stack this
+#: package's role table resolves), and ``metaltop.drc`` applies ``MT.1`` =
+#: 0.44um for both ``'9K'`` and ``'11K'`` -- 0.36um only for ``'6K'``, which
+#: no shipped variant selects. gf180mcuA/B (3LM/4LM) are absent on purpose:
+#: Metal5 is not their top metal; their landing sizes stay as before (#6612).
 TOP_METAL_LANDING_WIDTH_FLOOR_UM: dict[str, float] = {
     "gf180mcuC": 0.44,
     "gf180mcuD": 0.44,

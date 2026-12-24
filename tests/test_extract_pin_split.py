@@ -484,5 +484,5 @@ def test_no_scope_and_no_retie_outside_the_network_mode():
     tie = {"net": "A|B", "pin": "A", "tied_pins": ["B"]}
     renames = {"ties": [tie], "findings": []}
     entries = [{"net": "A"}, {"net": "A", "_split_pins": SplitPins(("A", "B"))}]
-    retie_split_pins((entries, []), renames, [])
+    retie_split_pins((entries, [], {}), renames, [])
     assert renames["ties"] == [tie]

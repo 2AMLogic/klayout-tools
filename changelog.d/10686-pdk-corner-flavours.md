@@ -1,0 +1,1 @@
+- `klt pdk corners` lists each device flavour's skew in the text table when flavours in a family differ (#10686).

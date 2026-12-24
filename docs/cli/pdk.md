@@ -1609,14 +1609,18 @@ pdk: gf180mcuD
 status: ok
 model_lib: /usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice
 
-corner    complete  families
---------  --------  ------------------------------------------------------------------------------
-typical   yes       mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
-ff        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-ss        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-fs        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
-sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+corner   complete  families
+-------  --------  ----------------------------------------------------------------------------------------------------------
+typical       yes  mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
+ff            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+ss            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+fs             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+sf             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
 ```
+
+The table lists each flavour's skew when flavours in a family differ. A dash
+beside a flavour means the corner omits it. When the flavours agree or the
+family has no per-flavour data, the table shows the family-level skew.
 
 ```json
 {

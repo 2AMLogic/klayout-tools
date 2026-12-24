@@ -13,6 +13,7 @@ import pytest
 from klayout_tools import post_route_sta
 from klayout_tools.post_route_sta import run_sta
 from klayout_tools.post_route_sta_path_groups import _aggregate_tol_ns
+from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
 from test_post_route_sta import (
     _WORST_PATH_CAPTURES,
     _boundary_constraints,
@@ -58,6 +59,7 @@ def test_worst_paths_by_group_keeps_every_parsed_row(tmp_path, monkeypatch):
                 "engine_check_role": "setup",
                 "startpoint": "b_in",
                 "endpoint": "ff_b/D",
+                **REGISTER_NET_FIELDS,
                 "slack_ns": 0.69875,
             },
             {
@@ -65,6 +67,7 @@ def test_worst_paths_by_group_keeps_every_parsed_row(tmp_path, monkeypatch):
                 "engine_check_role": "recovery",
                 "startpoint": "rst_n",
                 "endpoint": "ff_a/RESET_B",
+                **REGISTER_NET_FIELDS,
                 "slack_ns": 2.22827,
             },
         ],
@@ -74,6 +77,7 @@ def test_worst_paths_by_group_keeps_every_parsed_row(tmp_path, monkeypatch):
                 "engine_check_role": "removal",
                 "startpoint": "rst_n",
                 "endpoint": "ff_a/RESET_B",
+                **REGISTER_NET_FIELDS,
                 "slack_ns": -0.29559,
             },
             {
@@ -81,6 +85,7 @@ def test_worst_paths_by_group_keeps_every_parsed_row(tmp_path, monkeypatch):
                 "engine_check_role": "hold",
                 "startpoint": "bus[1]",
                 "endpoint": "ff_bus1/D",
+                **REGISTER_NET_FIELDS,
                 "slack_ns": -0.17228,
             },
         ],
@@ -141,6 +146,7 @@ def test_worst_paths_by_group_exposes_data_setup_behind_a_recovery_violation():
         "engine_check_role": "setup",
         "startpoint": "b_in",
         "endpoint": "ff_b/D",
+        **REGISTER_NET_FIELDS,
         "slack_ns": 0.69875,
     }
 

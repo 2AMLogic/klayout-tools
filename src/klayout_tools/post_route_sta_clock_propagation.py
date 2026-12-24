@@ -9,9 +9,11 @@ figures in the block's original three fields.
 
 The count is the engine's answer for that clock alone. The latency rows are
 whatever ``report_clock_latency`` prints under the clock's section, and on
-the pinned build that is not always that clock's own tree: a default input
-delay lands on secondary clock ports too, and the engine then lists the
-secondary clock's sink pins under the primary clock as well (issue #10494).
+the pinned build that is not always that clock's own tree: an input delay
+relative to one clock on another clock's port makes the engine list the second
+clock's sink pins under the first as well. The scalar ``input_delay_ns`` skips
+every declared clock port for that reason (issue #10494); an explicit
+``input_delays`` entry on a secondary clock port still has this effect.
 """
 
 from __future__ import annotations

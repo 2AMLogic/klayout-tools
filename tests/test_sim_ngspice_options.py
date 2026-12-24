@@ -295,6 +295,7 @@ def test_batch_job_with_stale_runner_echo_fails_loudly(tmp_path, monkeypatch):
                 job_timeout_s=None,
                 max_launch_attempts=None,
                 capacity_wait=CapacityWait(),
+                capacity_wait_s=0.0,
             ),
             job_id="job-1",
             corner_points=[sim.CornerPoint(None, {}, 27)],
