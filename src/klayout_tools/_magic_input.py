@@ -18,6 +18,9 @@ runset runs in. A path that cannot be opened, or is not a regular file, is
 left alone by the header check. For a pipe the shared reader checks KLayout's
 transient ``lambda`` metadata after the read, so the stream is read only once.
 GDSII and OASIS may carry their own persisted ``lambda`` metadata.
+
+A ``--backend batch`` run reads the layout on a runner whose ``klt`` may
+predate this module, so each batch packager refuses Magic before any upload.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from __future__ import annotations
 import gzip
 import os
 import zlib
+from collections.abc import Callable
 
 #: The first line of every Magic file. KLayout reads a stream as Magic when
 #: its first line is exactly this, with LF or CRLF line ends or none at all.
@@ -57,7 +61,7 @@ def is_magic_stream(path: str) -> bool:
     return head is not None and head.split(b"\n", 1)[0].rstrip(b"\r") == _MAGIC_HEADER
 
 
-def refuse_magic_input(path: str, error_cls: type[Exception]) -> None:
+def refuse_magic_input(path: str, error_cls: Callable[[str], Exception]) -> None:
     """Raise ``error_cls``, constructed with one message string, when ``path``
     is a Magic layout; return otherwise."""
     if is_magic_stream(path):
