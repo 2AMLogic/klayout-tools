@@ -2274,6 +2274,7 @@ class _ShardManifest:
         resume: bool,
         location: dict[str, Any] | None = None,
         submit_only: bool = False,
+        attach: bool = False,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
@@ -2282,8 +2283,10 @@ class _ShardManifest:
         never a silent restart that would re-bill every shard (the shard
         count is not compared, issue #4821: resume re-splits under the new
         count). The recorded request identity is kept through this run's
-        rewrites (issue #9983)."""
-        from . import sim_batch_shard_map
+        rewrites (issue #9983). ``attach`` (``--attach <shard map>``) words
+        a refusal for that, which never advises deleting the map (issue
+        #10900)."""
+        from . import sim_batch_shard_fingerprint, sim_batch_shard_map
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
@@ -2304,16 +2307,18 @@ class _ShardManifest:
                 str(entry["units_sha256"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
+                sim_batch_shard_fingerprint.unreadable_message(
+                    path, exc, attach=attach
+                ),
                 code=BATCH_SHARD_MANIFEST_CODE,
             ) from exc
         # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
         if stored_fingerprint != fingerprint:
             from . import sim_batch_shards
 
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
+            raise sim_batch_shards.mismatch_error(
+                path, data, fingerprint, submit_only, attach=attach
+            )
         location = sim_batch_shard_map.retained_identity(data, location)
         return cls(path, fingerprint, hosts, prior=shards, location=location)
 
@@ -3033,36 +3038,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     return {"request_feature_diagnostic": config.feature_diagnostic}
 
 
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
-
-
 def _prerecord_shards(
     manifest: _ShardManifest | None,
     shards: Sequence[Sequence[CornerPoint]],
@@ -3512,8 +3487,14 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
+    manifest = sim_batch_shard_map.open_manifest(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        config=config,
+        request=request,
+        attach=attach_only,
     )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
@@ -3616,7 +3597,9 @@ def _submit_batch_shards(
     """
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
+    from . import sim_batch_shard_map
+
+    manifest = sim_batch_shard_map.open_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,
@@ -3624,6 +3607,7 @@ def _submit_batch_shards(
         config=config,
         request_identity=request_identity,
         submit_only=True,
+        request=request,
     )
     assert manifest is not None
     shards = _shard_corner_points(corner_points, hosts)

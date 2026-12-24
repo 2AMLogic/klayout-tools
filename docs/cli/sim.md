@@ -1961,7 +1961,13 @@ with `error.code: "batch_shard_manifest_filename"` before the file is opened
 must be the one submitted (a `request_sha256` or fingerprint mismatch is
 `error.code: "resume_fingerprint_mismatch"`, raised before any shard is read;
 the fingerprint covers Monte Carlo drawn seeds, so a changed `monte_carlo.seed`
-is refused even for a map with no `request_sha256`, #8390). `--attach` only re-attaches: a
+is refused even for a map with no `request_sha256`, #8390). A fingerprint
+refusal on `--attach` keeps the map and names every shard's job id for a
+per-shard `--attach <job id>`; it never asks for the map to be deleted
+([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)). Under
+`options.require_pdk_match` without a pin, a PDK stamp that changed on the
+attaching host alone is tolerated instead
+("Requiring a PDK revision match"). `--attach` only re-attaches: a
 shard whose job is gone is reported as lost, a shard recorded as `launching`
 that has a `job.json` but never publishes a `status.json` stops waiting after
 600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
@@ -3824,6 +3830,11 @@ every sample's drawn `process_seed`/`mismatch_seed`/`rndseed`
 `monte_carlo.seed`, `seed_mode`, `seed_scope` or `vary` is refused even when
 the map has no `request_sha256` (a blocking run's map). The same refusal covers
 the `--resume` harvest and `--attach <batch-shards.json>`, before any collect.
+On `--attach` the refusal is worded for it: the map is kept, never to be
+deleted, and each shard's job id is named for a per-shard `--attach <job id>`;
+a PDK requirement that changed on the host alone is not refused at all
+([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900), see
+"Requiring a PDK revision match").
 A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`.
 Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
@@ -3831,8 +3842,8 @@ overwritten. When the sweep finishes with no unrun corner, the map is replaced
 by a completion record (below); a sharded `--attach` keeps its map (a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
 A refusal names the fingerprint (shown as hash prefixes; it is one hash of
-units, seed, netlist and settings, so which of those changed is not
-recoverable). `hosts` is not compared on resume
+units, seed, netlist, settings and -- for a gated run, its PDK requirement --
+so which of those changed is not recoverable). `hosts` is not compared on resume
 ([#4821](https://github.com/2AMLogic/klayout-tools/issues/4821)): a changed
 shard count re-splits the remaining units under the new count. A shard lost
 at the collect stage
@@ -11791,6 +11802,32 @@ own PDK install; when attaching from another machine, use an explicit pin.
 `--resume` cannot be combined with the gate: a completion record does not
 say which PDK revision its worker used, so the combination is refused before
 anything is submitted.
+
+*Attaching a gated corner grid by its shard map.* A corner request's shard
+map is keyed by the resume fingerprint, and without a pin the gate keys the
+submitting host's own PDK stamp into that fingerprint. A first `--attach
+<shard map>` therefore withholds every corner (`pdk_stamp_mismatch`) while the
+host's stamp is not the workers', and correcting the host's PDK used to
+change the fingerprint the map was written with, so the repeated attach was
+refused ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
+It is now tolerated. Nothing is reused from the map on an attach -- each
+shard's worker evidence is collected and graded again -- so when the PDK
+requirement is the only thing that differs from the request's, the attach
+collects every shard and grades against the attaching host's current stamp,
+and says so on stderr (`klt sim: notice: --attach: shard map ... was
+submitted under another PDK requirement (...); this host's is now ..., and
+the collected results are graded against it`). The map keeps the fingerprint
+and the requirement it was written with (its top-level `pdk_requirement`).
+This needs the requirement the map recorded at submit, which every shard map
+of a gated run carries since #10900. A map written before it cannot be told
+apart from a map of another request, as cannot one whose netlist or seeds
+changed: `--attach` refuses it with `resume_fingerprint_mismatch`, names the
+PDK requirement as the cause when the request shows it changed (or as a
+possible cause when the map does not record it) and lists each shard's job
+id -- collect each shard with the same request, the same `-o` directory and
+`--attach <job id>`. An `--attach` refusal never says `--resume` or asks for
+the map to be deleted. `--resume` still refuses a changed PDK requirement: a
+checkpoint's completed corners were graded under the earlier one.
 
 ### Pinning a PDK build on batch
 

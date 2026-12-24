@@ -10,7 +10,12 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_shard_map
+from . import (
+    _batch_common,
+    sim_batch,
+    sim_batch_shard_fingerprint,
+    sim_batch_shard_map,
+)
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -181,11 +186,20 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
 
 
 def mismatch_error(
-    path: str, stored: dict[str, Any], fingerprint: str, submit_only: bool
+    path: str,
+    stored: dict[str, Any],
+    fingerprint: str,
+    submit_only: bool,
+    *,
+    attach: bool = False,
+    request: dict[str, Any] | None = None,
 ) -> Exception:
     """Refusal for a shard map written for a different request. Issue #4979:
     a ``--submit-only`` caller passed no ``--resume``, so name what they ran
-    and keep the first request's map (and its ``--attach`` path) intact."""
+    and keep the first request's map (and its ``--attach`` path) intact. So
+    does ``--attach <shard map>`` (issue #10900), worded by
+    :func:`sim_batch_shard_fingerprint.attach_message`: it never says
+    ``--resume`` nor advises deleting the map."""
     difference = sim_batch._manifest_difference(stored["fingerprint"], fingerprint)
     if submit_only:
         message = (
@@ -193,6 +207,10 @@ def mismatch_error(
             f"({difference}); use a distinct -o directory for this request, or "
             "finish/attach the first one (deleting the map would lose its "
             "--attach path)"
+        )
+    elif attach:
+        message = sim_batch_shard_fingerprint.attach_message(
+            path, stored, difference, request=request
         )
     else:
         message = (
@@ -375,17 +393,19 @@ def attach_batch_shards(
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
-    fingerprint); a shard whose job is gone is reported lost, never
-    resubmitted."""
+    fingerprint; only the PDK requirement changing is tolerated, issue
+    #10900); a shard whose job is gone is reported lost, never resubmitted."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
         hosts = int(document["hosts"])
-        fingerprint = str(document["fingerprint"])
+        stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
-            f"--attach: shard map {manifest_path} is unreadable ({exc})",
+            sim_batch_shard_fingerprint.unreadable_message(
+                manifest_path, exc, attach=True
+            ),
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
     mismatch = shard_map_mismatch(document, request)
@@ -396,6 +416,9 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
+        manifest_path, document, request, shard_fingerprint
+    )
     try:
         return sim_batch._run_batch_fleet(
             corner_points=corner_points,
@@ -409,7 +432,7 @@ def attach_batch_shards(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             config=config,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint) or fingerprint,
+            shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,

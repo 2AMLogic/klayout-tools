@@ -1512,6 +1512,7 @@
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_reuse",
         "klayout_tools.sim_batch_resume_status",
+        "klayout_tools.sim_batch_shard_fingerprint",
         "klayout_tools.sim_batch_shards",
         "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",

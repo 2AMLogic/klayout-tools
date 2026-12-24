@@ -6,7 +6,8 @@ A plain run's map lists ``hosts`` contiguous slices of the request. A map a
 shards it dispatched for the outstanding units, so its shards need not be
 slices of the request at all; each entry's recorded ``units`` (checked against
 its ``units_sha256``) say what its job ran. Split out of
-:mod:`sim_batch_shards` to keep both under the per-file size ratchet."""
+:mod:`sim_batch_shards` to keep both under the per-file size ratchet.
+:func:`open_manifest` opens a run's map with everything it records."""
 
 from __future__ import annotations
 
@@ -14,9 +15,12 @@ import json
 import os
 from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import sim_batch
+from . import sim_batch, sim_batch_pdk
+
+if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
 
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
@@ -30,22 +34,74 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     ]
 
 
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
+#: What a shard map records of the run beside its shards, each kept verbatim
+#: by every rewrite: the request its shards were submitted from (issue #4878)
+#: and -- a gated run only -- the PDK requirement its fingerprint was keyed
+#: with (issue #10900).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
+
+
+def pdk_requirement_field(request: dict[str, Any] | None) -> dict[str, Any]:
+    """The map field recording the PDK requirement keyed into a gated run's
+    fingerprint (issue #10900): it lets a later ``--attach`` tell a host
+    stamp that changed in between from a changed request. Empty for an
+    ungated run, or with no request at hand (a resume or an attach, which
+    keep what the map recorded)."""
+    if request is None:
+        return {}
+    requirement = sim_batch_pdk.checkpoint_requirement(request)
+    return {} if requirement is None else {"pdk_requirement": requirement}
+
+
+def open_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: str | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: BatchConfig,
+    request: dict[str, Any] | None = None,
+    request_identity: dict[str, Any] | None = None,
+    submit_only: bool = False,
+    attach: bool = False,
+) -> sim_batch._ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896)
+    and -- given the ``request`` of a gated run -- the PDK requirement its
+    fingerprint was keyed with (issue #10900); ``None`` when the run has no
+    fingerprint to key it by. ``request_identity`` is recorded by a sharded
+    ``--submit-only`` only (issue #4620). ``attach`` words a refusal for
+    ``--attach <shard map>``."""
+    if shard_fingerprint is None:
+        return None
+    return sim_batch._ShardManifest.open(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        submit_only=submit_only,
+        attach=attach,
+        location={
+            "jobs_prefix": getattr(config, "jobs_prefix", None),
+            "region": getattr(config, "region", None),
+            "profile": getattr(config, "profile", None),
+            **(request_identity or {}),
+            **pdk_requirement_field(request),
+        },
+    )
 
 
 def retained_identity(
     stored: dict[str, Any], location: dict[str, Any] | None
 ) -> dict[str, Any]:
     """The location fields a resumed manifest is opened with: ``location``
-    plus the request identity the map on disk (``stored``) recorded, so the
-    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
-    a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
+    plus the request identity and the PDK requirement the map on disk
+    (``stored``) recorded, so the rewrites of an ``--attach`` or ``--resume``
+    collect keep them (issue #9983: a rewrite that dropped ``request_sha256``
+    left a collected map no later ``--attach`` could refuse; issue #10900: a
+    rewrite that dropped ``pdk_requirement`` would likewise). Each recorded
+    field goes forward verbatim, a legacy digest included. A map recording
+    none stays without one -- its identity is never inferred from the
+    attaching request -- and a submit that supplies its own keeps that."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
     return {**kept, **(location or {})}
 
