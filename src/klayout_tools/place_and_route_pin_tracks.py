@@ -28,13 +28,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .lef_header import (
-    _BLOCK_RE,
-    _PIN_RE,
-    _PORT_BLOCK_RE,
-    _PORT_STATEMENT_RE,
-    _strip_comments,
-)
+from .lef_pin_shapes import read_lef_macro_pin_shapes
 from .place_and_route_macro_gaps import _PLACE_POINT
 
 #: One track pattern: lines at ``origin + k * step`` for ``k < count``.
@@ -147,88 +141,49 @@ def _slabs(points: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
     return rects
 
 
-def _port_shapes(body: str) -> Iterator[tuple[str, str, list[float]]]:
-    """``(layer, RECT | POLYGON, coordinates)`` per geometry statement of a
-    PORT body. A ``PATH`` or ``VIA`` is left out: ``checkFig`` reads neither."""
-    layer: str | None = None
-    for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
-        key = keyword.upper()
-        args = raw_args.split()
-        if key == "LAYER":
-            layer = args[0] if args else None
-        elif layer is not None and key in ("RECT", "POLYGON"):
-            if args and args[0].upper() == "MASK":
-                args = args[2:]
-            coords = []
-            for token in args:
-                try:
-                    coords.append(float(token))
-                except ValueError:
-                    continue
-            if key == "RECT" and len(coords) >= 4:
-                yield layer, "RECT", coords[:4]
-            elif key == "POLYGON" and len(coords) >= 6 and len(coords) % 2 == 0:
-                yield layer, "POLYGON", coords
-
-
 def macro_pin_figures(
     macro: dict[str, Any], dbu: int
 ) -> dict[str, list[Figure]] | None:
     """The placed figures of each LEF pin of a macro, in database units.
 
-    ``None`` when the LEF cannot be read or has no such ``MACRO``. A pin
-    without a ``RECT`` or ``POLYGON`` maps to ``[]``.
+    ``None`` when the LEF cannot be read, has no such ``MACRO``, or holds a
+    ``PORT`` that cannot be carved out. A pin without a ``RECT`` or
+    ``POLYGON`` is left out.
     """
-    try:
-        with open(macro["lef"], encoding="utf-8", errors="replace") as handle:
-            text = _strip_comments(handle.read())
-    except OSError:
-        return None
     if macro["width_um"] is None or macro["height_um"] is None:
         return None
-    body = next(
-        (
-            block
-            for kind, name, block in _BLOCK_RE.findall(text)
-            if kind == "MACRO" and name == macro["lef_master"]
-        ),
-        None,
-    )
-    if body is None:
+    shapes = read_lef_macro_pin_shapes(macro["lef"], macro["lef_master"])
+    if shapes is None:
         return None
     size = [round(value * dbu) for value in (macro["width_um"], macro["height_um"])]
     origin = [round(value * dbu) for value in (macro["x_um"], macro["y_um"])]
     place = _PLACE_POINT[macro["orientation"]]
     pins: dict[str, list[Figure]] = {}
-    for pin, pin_body in _PIN_RE.findall(body):
-        ports = _PORT_BLOCK_RE.findall(pin_body)
-        if len(ports) != pin_body.upper().replace(";", " ").split().count("PORT"):
-            return None  # a PORT this reader cannot carve out is not evidence
-        for port_body in ports:
-            for layer, kind, coords in _port_shapes(port_body):
-                values = [round(value * dbu) for value in coords]
-                if kind == "RECT":
-                    rects = [
-                        (
-                            min(values[0], values[2]),
-                            min(values[1], values[3]),
-                            max(values[0], values[2]),
-                            max(values[1], values[3]),
-                        )
-                    ]
-                else:
-                    rects = _slabs(list(zip(values[0::2], values[1::2], strict=True)))
-                for x0, y0, x1, y1 in rects:
-                    (xa, ya), (xb, yb) = place(x0, y0, *size), place(x1, y1, *size)
-                    pins.setdefault(pin, []).append(
-                        Figure(
-                            layer,
-                            origin[0] + min(xa, xb),
-                            origin[1] + min(ya, yb),
-                            origin[0] + max(xa, xb),
-                            origin[1] + max(ya, yb),
-                        )
+    for pin, pin_shapes in shapes.items():
+        for layer, kind, coords in pin_shapes:
+            values = [round(value * dbu) for value in coords]
+            if kind == "RECT":
+                rects = [
+                    (
+                        min(values[0], values[2]),
+                        min(values[1], values[3]),
+                        max(values[0], values[2]),
+                        max(values[1], values[3]),
                     )
+                ]
+            else:
+                rects = _slabs(list(zip(values[0::2], values[1::2], strict=True)))
+            for x0, y0, x1, y1 in rects:
+                (xa, ya), (xb, yb) = place(x0, y0, *size), place(x1, y1, *size)
+                pins.setdefault(pin, []).append(
+                    Figure(
+                        layer,
+                        origin[0] + min(xa, xb),
+                        origin[1] + min(ya, yb),
+                        origin[0] + max(xa, xb),
+                        origin[1] + max(ya, yb),
+                    )
+                )
     return pins
 
 

@@ -161,6 +161,8 @@ def test_place_and_route_rebuild_corners_resolves_and_fails_once_on_unset_var(
         run_place_and_route(req_path, pdk_root=str(pdk_root))
 
     cmd = ["place-and-route", req_path, "--pdk-root", str(pdk_root), "--format", "json"]
+    # The library calls above print their warnings straight to stderr.
+    capsys.readouterr()
     assert main(cmd) == 1
     err = json.loads(capsys.readouterr().err)["error"]["message"]
     assert "request.macros[0].lef" in err
