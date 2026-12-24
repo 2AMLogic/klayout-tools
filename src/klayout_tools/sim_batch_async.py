@@ -205,7 +205,6 @@ def submit_only(
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return launch_prepared_job(
         job_id=job_id,
-        request=request,
         config=config,
         spec=spec,
         receipt_identity=sim_batch_receipt.corner_receipt_identity(
@@ -293,20 +292,20 @@ def _submit_sharded(
 
 def launch_prepared_job(
     *,
-    request: dict[str, Any],
     config: BatchConfig,
     spec: Any,
     job_id: str | None = None,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
-    receipt_identity: dict[str, Any] | None = None,
+    receipt_identity: dict[str, Any],
     artifacts_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Upload and launch an already-built job spec, then return the
     ``status: "submitted"`` payload. Shared by the corner and deck-list
     paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
-    path makes (the deck-list path's since issue #8243)."""
+    path makes (the deck-list path's since issue #8243). ``receipt_identity``
+    holds ``request_sha256`` and the path's other receipt fields."""
     job_id = job_id or new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
@@ -314,8 +313,6 @@ def launch_prepared_job(
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if receipt_identity is None:  # deck-list jobs retain their own digest format
-        receipt_identity = {"request_sha256": request_sha256(request)}
     if artifacts_dir is not None:
         _write_batch_receipt(
             os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),

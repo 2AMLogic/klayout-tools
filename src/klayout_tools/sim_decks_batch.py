@@ -358,7 +358,6 @@ def _submit_decks_batch_only(
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return sim_batch_async.launch_prepared_job(
-        request=request,
         config=config,
         spec=spec,
         unit_count=len(worker_request[DECKS_FIELD]),
