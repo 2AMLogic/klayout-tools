@@ -115,3 +115,9 @@ def test_unfinished_legs_unit_cases():
         "resumable": True,
         "shard_map": "m.json",
     }
+    (leg,) = unfinished_legs("tb", {"corners": []}, None, lost)
+    assert (leg["testbench"], leg["side"], leg["corner_ids"]) == (
+        "tb",
+        "device-only",
+        ["c1"],
+    )

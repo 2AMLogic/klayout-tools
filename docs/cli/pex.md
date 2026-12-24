@@ -189,7 +189,10 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   corner exactly as a blocking run does, and carries the `device_only_*`
   fields of a run submitted with `--device-only-leg`. A failed extracted leg
   on attach is reported as error rows as in a blocking run; a failed
-  device-only leg nulls only the device-only fields, as in a blocking run.
+  device-only leg is reported exactly as in a blocking run too — its fields
+  `null`, `backend_failure` under `side: "device-only"`, one stderr line and
+  exit `4`
+  ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)).
   Either keeps every leg's `batch-shards.json` for a repeated `--attach`
   (**Recovery** under `--hosts`, `--resume` above).
   The manifest and the attach command must agree on `--device-only-leg`.
@@ -356,8 +359,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   `--measure-command` the command is run a third time on the parasitic-free
   netlist (`$KLT_PEX_SIDE=device-only`, issue #4293). Under `--submit-only` /
   `--attach` the third leg is submitted and collected like the other two
-  (issue #9558). See "Separating
-  device representation from parasitics (`--device-only-leg`)" below.
+  (issue #9558). A third leg that fails is reported rather than silently
+  reduced to `null` fields: a `backend_failure` record with
+  `side: "device-only"`, one stderr line and exit `4`
+  ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)). See
+  "Separating device representation from parasitics (`--device-only-leg`)"
+  below.
 - `--extract-only` — extract and report, with no measurement leg (issue
   #3739). No testbench, `--measure-command` or placeholder measurement is
   needed, so nothing fake lands in `delta[]`. The response carries
@@ -2370,8 +2377,33 @@ depended on — writes it beside the extracted netlist as
 For positive-valued measurements the parts reconcile:
 `(1 + representation/100) * (1 + parasitic/100) == 1 + delta_pct/100`, within
 rounding. A part is `null` when a value it needs is missing or its base is
-exactly `0`. A device-only leg that fails to simulate nulls only these
-fields for that testbench; `status` and `delta_pct` are unchanged.
+exactly `0`.
+
+**A failed device-only leg is reported**
+([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)). Whether
+the leg raised (`SimError`, e.g. a batch launch refused with
+`batch_no_capacity`) or returned a report whose corners errored, each
+`delta[]` row that should have carried a device-only value keeps its own
+`status` and `delta_pct` — the schematic-versus-extracted comparison stays
+valid, and the report's `status` still grades only those two legs — but:
+
+- the row's device-only fields are `null` and `device_only_status` is
+  `"error"`;
+- a leg that raised is named in [`backend_failure`](#top-level-fields) as
+  `{testbench, side: "device-only", message, code}`; an extracted-side failure
+  keeps precedence over it, whichever testbench each came from;
+- `testbenches[].sides.device_only` carries the leg's evidence when it
+  returned a report (see "Per-side execution evidence"), and is `null` when
+  it did not;
+- lost device-only shards are listed in `unfinished[]` with
+  `side: "device-only"`;
+- one line on stderr names the failure and its cause, in either format;
+- the exit code is `4`.
+
+Rows whose device-only leg was never expected to run — a schematic-only
+observation, `device_only_status: "skipped"` — do not cause that exit `4`.
+The same row rule applies to `--measure-command` runs, so a command that
+returns no device-only value exits `4` as well.
 
 The top level adds `device_only_netlist` (`{path, scope}`),
 `device_only_netlist_sha256`, `device_card_count` and `device_cards_match` —
@@ -2394,8 +2426,11 @@ and a command that disagree on the flag are refused rather than one leg
 being simulated on the spot or silently dropped: `--device-only-leg` against
 a two-leg manifest is `pex_manifest_incomplete`, a three-leg manifest
 attached without the flag is `resume_fingerprint_mismatch`. A device-only
-leg that fails to collect on attach nulls the same fields as a failed
-blocking simulation and no others; it does not fail the run.
+leg that fails to collect on attach is reported exactly as a failed blocking
+simulation is (#10787): `backend_failure` under `side: "device-only"`, one
+stderr line and exit `4`, while `status` and the other legs' values are
+unchanged. A leg that cannot be *submitted* still fails the `--submit-only`
+run (exit `1`), as it does for every leg.
 
 ## Flattening a hierarchical schematic DUT (`--flatten-schematic`)
 
@@ -3232,12 +3267,12 @@ cannot say *why*. Each `testbenches[]` entry therefore also carries:
 
 | Field | Meaning |
 | ----- | ------- |
-| `testbenches[].sides.schematic` / `.extracted` | The side's `klt sim` evidence, or `null` when that side was never simulated (e.g. the extracted side skipped by a pin-count/flat-DUT mismatch). |
+| `testbenches[].sides.schematic` / `.extracted` / `.device_only` | The side's `klt sim` evidence, or `null` when that side was never simulated (e.g. the extracted side skipped by a pin-count/flat-DUT mismatch). `.device_only` exists only with `--device-only-leg` ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)): it is `null` when that leg raised or did not run, and otherwise carries the leg's own `environment` (including `remote`) and per-corner `diagnostics[]`, so a leg that returned errored corners keeps its evidence like the other sides. |
 | `sides.<side>.environment` | The subset of that run's `klt sim` `environment` that identifies where it ran and which model files it was sent: `engine`, `engine_version`, `ngspice_binary`, `engine_host`, `remote` and `staged_model_inputs`, each copied only when `klt sim` reported it (`client_ngspice_binary` is copied the same way but no longer reported by an off-host `klt sim` run, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). `remote` is present only when the off-host backend that ran (`remote` or `batch`) filled `environment.remote`, and carries whatever that backend reports there (for `batch`, its `job_id`; see [`sim.md`](sim.md)). A local run has no `remote` key; nothing is fabricated. `staged_model_inputs` (issue #10713) is the full list `klt sim` reports, present only when `options.stage_model_inputs` staged model files for an off-host run. Its `source_sha256` ties a library that staging rewrote back to the original file, which `remote.runner_model_inputs` cannot do because it has only the digest of the rewritten bytes. |
 | `sides.<side>.corners[]` | One record per corner, keyed by `corner_id` within its testbench: `corner_id`, `status` (the sim corner status), `diagnostics[]` and `produced_value`. |
 | `corners[].diagnostics[]` | The `klt sim` diagnostic objects, copied unchanged (e.g. `batch_job_failed` with `runner_code`). `klt pex` keeps no allow-list of codes; unknown codes and optional keys pass through. |
 | `corners[].produced_value` | `true` when any measurement of that corner on that side has a non-null `value`. |
-| `testbenches[].nothing_simulated_corners` | `corner_id`s where **neither** side produced a non-null measurement, derived from the two sides' corner records (not from `delta[]`). Such a corner is an execution failure: nothing was simulated, so it says nothing about the extracted netlist. `[]` when the extracted side did not run. |
+| `testbenches[].nothing_simulated_corners` | `corner_id`s where **neither** side produced a non-null measurement, derived from the schematic and extracted sides' corner records (not from `delta[]`). Such a corner is an execution failure: nothing was simulated, so it says nothing about the extracted netlist. `[]` when the extracted side did not run. The device-only side never takes part. |
 
 A one-sided failure (schematic `produced_value: true`, extracted `false`) is
 **not** listed in `nothing_simulated_corners`: the schematic side worked and
@@ -3452,8 +3487,8 @@ checkout.
 | `schematic_failed`   | integer           | Issue #2989 (additive). Count of `delta[]` rows whose `schematic_status` is `"fail"`. Reported, not enforced: it never feeds `status`, `coverage` or the exit code, so a response can read `pass` while this is non-zero — check it when the limits are a contract both sides must meet. |
 | `coverage`           | object            | Issue #1996 (additive field). What this `status` was actually compared over: `testbenches`, `delta_rows`, `corners_compared`, plus the shared `nothing_checked`/`nothing_checked_reasons` roll-up. See "`coverage`: an empty `delta[]` is not a pass" below. |
 | `pin_count_mismatch` | object \| null    | `null` on every run whose extracted side simulated (issue #1030 — additive field). Non-`null` names the schematic/extracted top-level pin-list mismatch that made the extracted-side deck unrunnable: `subcircuit`, a `schematic` and an `extracted` object (each `netlist`, `subcircuit`, `pin_count`, `pins` — `null` pin data when the header could not be read), `ngspice_message` (ngspice's own line, `null` when no per-corner log was kept), and a human-readable `detail`. See "The pin lists must match" above. |
-| `backend_failure`    | object \| null    | `null` unless an extracted-side `klt sim` call raised something other than a pin-count mismatch (issue #2990 — additive field), e.g. a batch-fleet capacity refusal. Non-`null` is `{testbench, side, message, code}` for the first such failure (`side` is always `"extracted"`; `code` is the underlying `SimError.code`, e.g. `batch_no_capacity`, or `null`). The run does **not** abort: that testbench's `delta[]` rows are `status: "error"` with the schematic value intact and `extracted_value: null`, and its `testbenches[].sides.schematic` evidence (including a remote job id) is kept, so only the extracted side needs re-running. A caller can retry mechanically on `code`. A schematic-side failure still aborts (nothing completed), but its error envelope now carries `error.code` too. |
-| `unfinished`         | array             | `[]` when every sim leg finished (issue #5282 — additive field). A sharded Batch leg with lost shards or a credential failure during dispatch contributes one `{testbench, side, corner_ids, unfinished_shards, resumable, shard_map}` entry. `corner_ids` lists corners with `lost_shard` or `batch_launch_credentials` diagnostics. Their `delta[]` rows have `status: "error"`. `unfinished_shards`, `resumable`, and `shard_map` come from `klt sim`'s own `environment.remote` data (`shard_map` repo-relative when the shard map lies inside a git repo, absolute otherwise). Corners that finished keep their ordinary `delta[]` rows. Re-run with `--resume` (same `-o`/`--outdir`) to re-dispatch outstanding shards. Completed shards re-attach from the shard map instead of being paid for again. |
+| `backend_failure`    | object \| null    | `null` unless a `klt sim` call raised something other than a pin-count mismatch (issue #2990 — additive field): an extracted-side call, e.g. a batch-fleet capacity refusal, or — with `--device-only-leg` — the device-only leg's call ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)). Non-`null` is `{testbench, side, message, code}` (`side` is `"extracted"` or `"device-only"`; `code` is the underlying `SimError.code`, e.g. `batch_no_capacity`, or `null`). An extracted-side failure is the one recorded whichever testbench order the failures arrived in; without one it is the first device-only failure. For `side: "extracted"` the run does **not** abort: that testbench's `delta[]` rows are `status: "error"` with the schematic value intact and `extracted_value: null`, and its `testbenches[].sides.schematic` evidence (including a remote job id) is kept, so only the extracted side needs re-running. For `side: "device-only"` that testbench's rows keep their own `status` and `delta_pct` with `device_only_status: "error"`, and the exit code is `4`. A caller can retry mechanically on `code`. A schematic-side failure still aborts (nothing completed), but its error envelope now carries `error.code` too. |
+| `unfinished`         | array             | `[]` when every sim leg finished (issue #5282 — additive field). A sharded Batch leg with lost shards or a credential failure during dispatch — the schematic, the extracted or, with `--device-only-leg` ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)), the device-only leg — contributes one `{testbench, side, corner_ids, unfinished_shards, resumable, shard_map}` entry. `corner_ids` lists corners with `lost_shard` or `batch_launch_credentials` diagnostics. Their `delta[]` rows have `status: "error"` (for a device-only entry, `device_only_status: "error"` instead, the row's own `status` unchanged, and the exit code is `4`). `unfinished_shards`, `resumable`, and `shard_map` come from `klt sim`'s own `environment.remote` data (`shard_map` repo-relative when the shard map lies inside a git repo, absolute otherwise). Corners that finished keep their ordinary `delta[]` rows. Re-run with `--resume` (same `-o`/`--outdir`) to re-dispatch outstanding shards. Completed shards re-attach from the shard map instead of being paid for again. |
 | `flat_dut_mismatch`  | object \| null    | `null` unless the schematic DUT is netlisted flat (no `.SUBCKT` wrapper) against a `.SUBCKT`-wrapped extraction (issue #1255, Gap 2 — additive field). Same shape as `pin_count_mismatch` (`subcircuit`, `schematic`/`extracted` objects, `ngspice_message` — always `null` here, no engine is ever invoked — and `detail`); mutually exclusive with `pin_count_mismatch` (the extracted side is never attempted when this fires). See "Flat schematic DUT vs `.SUBCKT`-wrapped extraction" above. |
 | `pin_order_mismatch` | object \| null    | `null` unless both sides declare the top subcircuit with the same pin set in a different order (issue #2890 — additive field). Same shape as `flat_dut_mismatch` (`ngspice_message` always `null`); mutually exclusive with `pin_count_mismatch`/`flat_dut_mismatch`; `null` in `--measure-command` mode. The extracted leg is skipped and the run exits `4`. See "Pin order must match" above. |
 | `model_mismatch`     | object \| null    | `null` when the reference (schematic) and extracted netlists' `M`/`X`/`Q`/`D` device cards instantiate the same models/`.subckt`s the same number of times (issue #2402 — additive field). Non-`null` names the divergence: `kind` (`model_set` or `count_only`, issue #3054), `reference_only`/`extracted_only` (model names unique to one side, by instance count), `counts` (each side's full per-model instance count), and a human-readable `detail`. Unlike `pin_count_mismatch`/`flat_dut_mismatch`, computed unconditionally (independent of whether the top-level pin lists match) and never skips the extracted-side simulation. Issue #9443: `kind: "model_set"` on a report with `delta[]` rows turns an otherwise passing `status` into `"not_checked"` (exit 4) and adds a `warnings` entry, leaving the rows, `delta[]` and `coverage` as measured; `"fail"`/`"error"` keep precedence and `count_only` changes nothing. Issue #5477: also computed in `--extract-only` mode whenever `--reference-netlist` is given (it compares the two netlists' text, so it needs no measurement leg), which is how an extraction missing a whole device family is named at all; `null` in `--extract-only` without a reference. See "A device-model divergence invalidates the comparison too" above. |
@@ -3492,7 +3527,7 @@ their total. Flat curated extractions and non-FinFET decks omit these census fie
 | `device_only_value` | number \| null | Issue #3298 (additive, `--device-only-leg` only). The measurement on the parasitic-free third leg; `null` when that leg produced nothing for this row. |
 | `representation_delta_pct` | number \| null | Issue #3298 (additive, `--device-only-leg` only). `delta_pct`'s rule applied to `schematic_value` → `device_only_value`: the device-representation/geometry part of `delta_pct`. |
 | `parasitic_delta_pct` | number \| null | Issue #3298 (additive, `--device-only-leg` only). `delta_pct`'s rule applied to `device_only_value` → `extracted_value`: the parasitic part of `delta_pct`. |
-| `device_only_status` | string | Issue #3298 (additive, `--device-only-leg` only). `"skipped"` for a schematic-only observation. Otherwise the device-only measurement's own `klt sim` status, or `"error"` when an expected result is missing. |
+| `device_only_status` | string | Issue #3298 (additive, `--device-only-leg` only). `"skipped"` for a schematic-only observation. Otherwise the device-only measurement's own `klt sim` status, or `"error"` when an expected result is missing. A row with `"error"` makes the exit code `4` whatever the row's own `status` says ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)); `"skipped"` and a valued `"fail"` do not. |
 | `extracted_nets` | object | Issue #9560 (additive). Present only on a row whose measurement declares `extracted_nets` (see "Comparing a DUT-internal net under its extracted name" below): `nets` (the declared `{<schematic net>: <extracted net name>}`), `schematic` (the measurement's `spice` card or `expr` as written, which the schematic leg ran) and `extracted` (the same text with every `<DUT instance>.<schematic net>` token rewritten, which the extracted and device-only legs ran). It says which node each side was measured on. |
 
 When the exit code is `4` because rows errored and at least one row carries an
@@ -3501,6 +3536,15 @@ When the exit code is `4` because rows errored and at least one row carries an
 cause's side, stage, code and message. A `SimError` that aborts the run
 (exit `1`) now keeps its `code` (e.g. `batch_no_capacity`) as the error
 envelope's `error.code`.
+
+When rows have `device_only_status: "error"`
+([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)), one
+further line is printed the same way, beside the one above when both apply:
+how many `delta[]` rows lack a trustworthy device-only value, and the cause —
+the `backend_failure` record's testbench, stage, code and message when the
+device-only leg raised; else the first diagnostic of an errored corner in
+`testbenches[].sides.device_only`, with its corner and testbench; else a
+statement that none was recorded.
 
 ### Schematic-only measurements
 
@@ -3526,7 +3570,7 @@ On the extracted and optional device-only legs, each `xres.mid` token of that me
 
 Each delta row of a mapped measurement carries an additive `extracted_nets` object: `nets` (the map), `schematic` (the text as written) and `extracted` (the rewritten text the extracted leg ran). A standalone `klt sim` run ignores the field and measures the expression as written.
 
-A mapped name that is not a net of the extracted netlist yields one row per corner with `status: "error"`, `error.side: "extracted"`, `error.stage: "execute"` and `error.code: "extracted_net_missing"`, naming the net. The measurement is left off that leg and these rows are built from that check, so the error names the net itself rather than reporting whatever the engine says about an unknown node. The device-only leg applies the same rule to its own netlist, which costs only that row's device-only fields.
+A mapped name that is not a net of the extracted netlist yields one row per corner with `status: "error"`, `error.side: "extracted"`, `error.stage: "execute"` and `error.code: "extracted_net_missing"`, naming the net. The measurement is left off that leg and these rows are built from that check, so the error names the net itself rather than reporting whatever the engine says about an unknown node. The device-only leg applies the same rule to its own netlist, which costs that row its device-only fields — `device_only_status: "error"` — and the exit code (`4`, [#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)); the row's own `status` is unchanged.
 
 The following are refused before extraction (exit `1`):
 
@@ -3597,7 +3641,7 @@ ownership".
 | `0`       | At least one actual comparison ran, every `delta[]` row passed, and `model_mismatch` is not a `model_set` finding.                   |
 | `1`       | Failed to run at all — bad layout/testbench, unresolvable deck/PDK, a testbench with no `.include`/`.inc` DUT reference **or more than one** or one that does not plausibly name the DUT (issue #1255, Gap 1), testbenches disagreeing on their schematic DUT, or an extraction/simulation failure. For a `--measure-command` run (issue #2478): also a mis-combined invocation (`--measure-command` with a `<testbench>`, or without `--reference-netlist`; `--reference-netlist`/`--measure-timeout-s` without `--measure-command`), a `--reference-netlist` that is missing or is not a DUT, and any measurement-command failure — unrunnable, non-zero exit, timeout, non-JSON stdout, or a malformed measurement document. With `--flatten-schematic` (issue #2889): a schematic DUT the flattener refuses (cycle, `X`-call pin-count mismatch, unsupported card, unbalanced `.subckt`), classified as `error.code` `schematic_flatten_*`. Documented error shape on stderr (`--format json`). |
 | `3`       | Ran successfully; at least one `delta[]` row's `status` is `"fail"`.                           |
-| `4`       | No actual comparison ran (`status: "not_checked"`), or at least one `delta[]` row's `status` is `"error"` — including a schematic/extracted pin-list mismatch, which reports a named `pin_count_mismatch` block here rather than aborting with exit `1`, and a flat-schematic-DUT-vs-`.SUBCKT`-wrapped-extraction mismatch, which reports a named `flat_dut_mismatch` block the same way (issue #1255, Gap 2), and a same-pins-different-order mismatch, which reports a named `pin_order_mismatch` block the same way (issue #2890), and an extracted-side backend failure, which reports a named `backend_failure` field (issue #2990). Also `status: "not_checked"` when every row passed but the two legs instantiate different device model sets (`model_mismatch.kind: "model_set"`, issue #9443): `warnings` names the models, and the rows and `delta[]` are kept. |
+| `4`       | No actual comparison ran (`status: "not_checked"`), or at least one `delta[]` row's `status` is `"error"` — including a schematic/extracted pin-list mismatch, which reports a named `pin_count_mismatch` block here rather than aborting with exit `1`, and a flat-schematic-DUT-vs-`.SUBCKT`-wrapped-extraction mismatch, which reports a named `flat_dut_mismatch` block the same way (issue #1255, Gap 2), and a same-pins-different-order mismatch, which reports a named `pin_order_mismatch` block the same way (issue #2890), and an extracted-side backend failure, which reports a named `backend_failure` field (issue #2990) — or, with `--device-only-leg`, a `delta[]` row that should carry a device-only value has `device_only_status: "error"` (issue #10787): the row's own `status`, `delta_pct` and the report's `status` are unchanged, so this can be the only reason a run that reads `pass` or `fail` does not exit `0`/`3`; a `backend_failure` field with `side: "device-only"` names a leg that raised. Also `status: "not_checked"` when every row passed but the two legs instantiate different device model sets (`model_mismatch.kind: "model_set"`, issue #9443): `warnings` names the models, and the rows and `delta[]` are kept. |
 
 (`2` is reserved for usage errors, as with every other `klt` subcommand:
 argparse's own, and the one `klt pex` detects itself — a malformed or

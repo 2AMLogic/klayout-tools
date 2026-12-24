@@ -621,18 +621,6 @@ def _pin_count_mismatch_from_message(
     )
 
 
-def _backend_failure(testbench_path: str, exc: SimError) -> dict[str, Any]:
-    """The ``backend_failure`` record for an extracted-side
-    :class:`~klayout_tools.sim.SimError` that is not a pin-count mismatch
-    (issue #2990)."""
-    return {
-        "testbench": testbench_path,
-        "side": "extracted",
-        "message": str(exc),
-        "code": exc.code,
-    }
-
-
 def _pin_count_mismatch_from_report(
     sim_report: dict[str, Any],
     *,
@@ -1568,23 +1556,24 @@ def _run_device_only_sim(
     backend: Any,
     batch_shard: Mapping[str, int | float | bool | None] | None = None,
     net_map: pex_net_map.NetMaps = pex_net_map.NONE,
-) -> dict[str, Any] | None:
-    """One testbench re-run against the parasitic-free netlist (issue #3298),
-    or ``None`` without the leg. It rides ``legs`` like the two measured legs
-    (issue #9558): ``--submit-only`` records it and ``--attach`` collects it.
-    A blocking or attach run measures it only when the extracted leg produced
-    a report; a submit always launches it.
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """One testbench re-run against the parasitic-free netlist (issue #3298)
+    as ``(report, failure)``, or ``(None, None)`` without the leg. It rides
+    ``legs`` like the two measured legs (issue #9558): ``--submit-only``
+    records it and ``--attach`` collects it. A blocking or attach run measures
+    it only when the extracted leg produced a report; a submit always launches it.
 
     A simulation failure costs only the device-only fields of this
-    testbench's rows (``null``, ``device_only_status: "error"``), never the
-    run. A *submit* failure is the exception ``legs.run`` raises for every
-    leg: there is no half-report to keep."""
+    testbench's rows (``null``, ``device_only_status: "error"``) and the exit
+    code (4), never the run's ``status``; ``failure`` is then its
+    ``backend_failure`` record (issue #10787). A *submit* failure is the
+    exception ``legs.run`` raises for every leg: there is no half-report to keep."""
     if device_only_netlist_path is None or (
         extracted_report is None and not legs.submitting
     ):
-        return None
+        return None, None
     try:
-        return legs.run(
+        report = legs.run(
             run_sim,
             _prepare_dut_swapped_request(
                 testbench_path=testbench_path,
@@ -1601,8 +1590,9 @@ def _run_device_only_sim(
             backend=backend,
             **(batch_shard or {}),
         )
-    except SimError:
-        return None
+    except SimError as exc:
+        return None, pex_sim_evidence.device_only_failure(testbench_path, exc)
+    return report, None
 
 
 def _device_only_result_fields(
@@ -1813,7 +1803,7 @@ def run_pex(
     ``X...`` line); ``instance_params_not_carried`` and ``device_delta`` never
     change ``status``, and a ``model_set`` ``model_mismatch`` turns a passing
     one into ``"not_checked"``; ``backend_failure`` and ``unfinished`` record
-    an extracted leg that failed or lost shards.
+    an extracted leg that failed or lost shards, or else a device-only one.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
     whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
@@ -2145,6 +2135,7 @@ def run_pex(
     # Issue #2990: the first extracted-side `SimError` that is not a pin-count
     # mismatch (e.g. a batch-fleet capacity refusal), `None` otherwise.
     backend_failure: dict[str, Any] | None = None
+    device_only_failure: dict[str, Any] | None = None
     # Issue #5282: legs that lost shards (partial result, resumable).
     unfinished: list[dict[str, Any]] = []
     if multi_top:
@@ -2305,8 +2296,8 @@ def run_pex(
                     extracted_netlist=extracted_netlist_path,
                 )
                 if mismatch is None:
-                    backend_failure = backend_failure or _backend_failure(
-                        testbench_path, exc
+                    backend_failure = backend_failure or pex_sim_evidence.leg_failure(
+                        testbench_path, "extracted", exc
                     )
                 else:
                     pin_count_mismatch = pin_count_mismatch or mismatch
@@ -2314,7 +2305,7 @@ def run_pex(
 
         # Issue #9558: routed like the legs above, so `--submit-only` records
         # the device-only leg before the `continue` and `--attach` collects it.
-        device_only_report = _run_device_only_sim(
+        device_only_report, leg_failure = _run_device_only_sim(
             leg_device_only,
             legs=legs,
             extracted_report=extracted_report,
@@ -2326,6 +2317,7 @@ def run_pex(
             batch_shard=batch_shard,
             net_map=net_maps[index],
         )
+        device_only_failure = device_only_failure or leg_failure
 
         device_only_benches += device_only_report is not None
         if legs.submitting:
@@ -2333,7 +2325,13 @@ def run_pex(
             continue
 
         unfinished += pex_sim_evidence.unfinished_legs(
-            label, schematic_report, extracted_report
+            label, schematic_report, extracted_report, device_only_report
+        )
+        testbench_sides = pex_sim_evidence.project_testbench_sides(
+            schematic_report,
+            extracted_report,
+            device_only_report=device_only_report,
+            device_only_leg=device_only_leg,
         )
 
         stem = os.path.splitext(os.path.basename(testbench_path))[0]
@@ -2380,7 +2378,7 @@ def run_pex(
                     "measurement_names": [
                         m["name"] for m in schematic_report["measurements"]
                     ],
-                    **pex_sim_evidence.project_testbench_sides(schematic_report, None),
+                    **testbench_sides,
                 }
             )
             continue
@@ -2428,9 +2426,7 @@ def run_pex(
                     probes=probes,
                     net_map=net_maps[index],
                 ),
-                **pex_sim_evidence.project_testbench_sides(
-                    schematic_report, extracted_report
-                ),
+                **testbench_sides,
             }
         )
 
@@ -2554,13 +2550,13 @@ def run_pex(
         # mismatch that made the extracted-side deck unrunnable, with both
         # sides' pin lists (see `_pin_count_mismatch`).
         "pin_count_mismatch": pin_count_mismatch,
-        # Additive field (issue #2990): `None` on every run whose extracted
-        # side(s) did not raise -- byte-identical information to before.
-        # Non-`None` is `{testbench, side, message, code}` for the first
-        # extracted-side backend failure (`code` is `SimError.code`, e.g.
-        # `batch_no_capacity`, or `None`); that testbench's `delta[]` rows
-        # are `error` rows with the schematic value intact.
-        "backend_failure": backend_failure,
+        # Additive field (issue #2990): `None` on every run whose legs did not
+        # raise -- byte-identical information to before. Non-`None` is
+        # `{testbench, side, message, code}` for the first extracted-side backend
+        # failure (`code` is `SimError.code`), whose testbench's `delta[]` rows
+        # are `error` rows with the schematic value intact; a device-only failure
+        # (side `device-only`, #10787) fills it only when no extracted side raised.
+        "backend_failure": backend_failure or device_only_failure,
         # Additive field (issue #5282): sim legs that lost shards. `[]` when
         # every leg finished; else `{testbench, side, corner_ids,
         # unfinished_shards, resumable, shard_map}` per leg. Finished corners
