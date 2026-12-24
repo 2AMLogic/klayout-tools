@@ -8,7 +8,7 @@ import { GdsViewer } from "@/components/layout";
 import { BlockFieldPanel } from "@/components/field";
 import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
 import { blockAssetUrl } from "@/lib/blockAssets";
-import { cleanCopy } from "@/lib/utils";
+import { renderInlineMarkdown } from "@/lib/inlineMarkdown";
 
 const GdsCanvas = lazy(() => import("@/components/layout/GdsCanvas"));
 
@@ -138,7 +138,7 @@ export function DetailPage({ layout }: DetailPageProps) {
         </div>
         {layout.description && (
           <p className="mt-1.5 text-[0.88rem] leading-[1.55] text-fog-dim">
-            {cleanCopy(layout.description)}
+            {renderInlineMarkdown(layout.description, layout.source)}
           </p>
         )}
         {layout.slug !== displayName && (
@@ -223,22 +223,25 @@ export function DetailPage({ layout }: DetailPageProps) {
           <h2 className="mb-3 font-mono text-[1rem] text-cyan">Specification</h2>
           {layout.spec_summary.status_note && (
             <p className="mb-2.5 text-[0.84rem] text-fog-dim">
-              {cleanCopy(layout.spec_summary.status_note)}
+              {renderInlineMarkdown(layout.spec_summary.status_note, layout.source)}
             </p>
           )}
           <Table>
             <TableBody>
               {layout.spec_summary.rows.map((row) => (
                 <TableRow key={row.parameter}>
-                  <TableHead>{row.parameter}</TableHead>
+                  <TableHead>{renderInlineMarkdown(row.parameter, layout.source)}</TableHead>
                   <TableCell>
-                    {row.target}
+                    {renderInlineMarkdown(row.target, layout.source)}
                     {row.stretch && (
-                      <span className="text-fog-dim"> · stretch: {row.stretch}</span>
+                      <span className="text-fog-dim">
+                        {" "}
+                        · stretch: {renderInlineMarkdown(row.stretch, layout.source)}
+                      </span>
                     )}
                     {row.corner_binding && (
                       <span className="block text-[0.8rem] text-fog-dim">
-                        {row.corner_binding}
+                        {renderInlineMarkdown(row.corner_binding, layout.source)}
                       </span>
                     )}
                   </TableCell>
@@ -262,7 +265,7 @@ export function DetailPage({ layout }: DetailPageProps) {
             />
           </figure>
           <p className="mt-2 font-mono text-[0.76rem] text-fog-dim">
-            {cleanCopy(layout.schematic.provenance)}
+            {renderInlineMarkdown(layout.schematic.provenance, layout.source)}
           </p>
         </section>
       )}

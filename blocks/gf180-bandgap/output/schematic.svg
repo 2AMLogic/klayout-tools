@@ -30,168 +30,41 @@
   the decision above).
 -->
 <style type="text/css">
-.l0{
-  fill: #1f2430;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
+svg { color: #c6cdd6; }
+.l0, .l2, .l3, .l6, .l7, .l8, .l9, .l10, .l11, .l12, .l13, .l14, .l15, .l16, .l17, .l18, .l19, .l20, .l21 {
+  fill: #8d97a5;
+  stroke: #8d97a5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.15;
 }
-.l1{
-  fill: #1f2430;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
+.l1 {
+  fill: none;
+  stroke: #3ee0e8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.35;
 }
-.l2{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
+.l4 {
+  fill: #ffa028;
+  stroke: #ffa028;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.25;
 }
-.l3{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
+.l5 {
+  fill: #2aa8b0;
+  stroke: #2aa8b0;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.15;
 }
-.l4{
-  fill: #1f2430;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l5{
-  fill: #1f2430;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l6{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l7{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l8{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l9{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l10{
-  fill: #1f2430;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l11{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l12{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l13{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l14{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l15{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l16{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l17{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l18{
-  fill: #1f2430; fill-opacity: 0.5;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l19{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l20{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-.l21{
-  fill: #1f2430; fill-opacity: 0.2;
-  stroke: #1f2430;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-width: 0.874676;
-}
-text {font-family: Sans-Serif;}
-text { fill: #1f2430; }
-text { fill: #c6cdd6; }
-@media (prefers-color-scheme: dark) {
-  text { fill: #c6cdd6; }
-  .l0, .l1, .l2, .l3, .l4, .l5, .l6, .l7, .l8, .l9, .l10, .l11, .l12, .l13, .l14, .l15, .l16, .l17, .l18, .l19, .l20, .l21 { fill: #c6cdd6; stroke: #c6cdd6; }
+text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  fill: #c6cdd6;
 }
 </style>
+<rect x="-34.60" y="6.39" width="1034.61" height="727.63" fill="#0b0e13"/>
 <path class="l4" d="M150.656 437.848L150.656 467.004"/>
 <path class="l4" d="M158.755 432.989L158.755 441.088"/>
 <path class="l4" d="M158.755 463.765L158.755 471.863"/>

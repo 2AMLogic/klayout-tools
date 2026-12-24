@@ -14,19 +14,15 @@
     M_i_0/M_i_1 (output inverter). See issue #1123 PR body for the trace.
   -->
   <style>
-    .wire, .body { stroke: #1f2430; fill: none; stroke-width: 2; stroke-linecap: round; }
-    .dot { fill: #1f2430; }
-    .label { fill: #1f2430; font-family: ui-monospace, Menlo, monospace; font-size: 15px; }
-    .label-sm { fill: #1f2430; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
-    .block { stroke: #1f2430; fill: none; stroke-width: 1.5; stroke-dasharray: 4 3; }
-    @media (prefers-color-scheme: dark) {
-      .wire, .body { stroke: #c6cdd6; }
-      .dot { fill: #c6cdd6; }
-      .label { fill: #c6cdd6; }
-      .label-sm { fill: #c6cdd6; }
-      .block { stroke: #c6cdd6; }
-    }
+    .wire { stroke: #3ee0e8; fill: none; stroke-width: 2; stroke-linecap: round; }
+    .body { stroke: #ffa028; fill: none; stroke-width: 2.4; stroke-linecap: round; }
+    .dot { fill: #3ee0e8; }
+    .label { fill: #c6cdd6; font-family: ui-monospace, Menlo, monospace; font-size: 15px; }
+    .label-sm { fill: #8d97a5; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+    .block { stroke: #2aa8b0; fill: #10141b; stroke-width: 1.5; stroke-dasharray: 4 3; }
   </style>
+
+  <rect x="0" y="0" width="500" height="400" fill="#0b0e13" />
 
   <line class="wire" x1="100" y1="40" x2="420" y2="40" />
   <text class="label" x="260" y="26" text-anchor="middle">VDD</text>

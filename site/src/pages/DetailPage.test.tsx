@@ -465,6 +465,47 @@ describe("DetailPage Schematic section (issue #1121)", () => {
   });
 });
 
+describe("DetailPage Specification inline markdown rendering", () => {
+  it("parses inline backticks and relative repo markdown links (including ingested links missing trailing paren)", () => {
+    const { container } = render(
+      <DetailPage
+        layout={makeLayout({
+          slug: "asap7-riscv-core",
+          name: "Asap7 Riscv Core",
+          source: {
+            repo: "2AMLogic/asap7-riscv-core",
+            ref: "09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd",
+            path: "layout/cve2_top.gds",
+          },
+          spec_summary: {
+            status_note: "ratified in [`spec/core.md`](spec/core.md",
+            rows: [
+              {
+                parameter: "DRC",
+                target: "clean against the ratified ASAP7 rule deck under `klt`",
+                stretch: "see [spec/soc.md](spec/soc.md",
+                corner_binding: "see [DRM](https://example.com/drm) — all corners",
+              },
+            ],
+          },
+        })}
+      />,
+    );
+
+    const specLink = screen.getByRole("link", { name: "spec/core.md" });
+    expect(specLink).toHaveAttribute(
+      "href",
+      "https://github.com/2AMLogic/asap7-riscv-core/blob/09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd/spec/core.md",
+    );
+    const extLink = screen.getByRole("link", { name: "DRM" });
+    expect(extLink).toHaveAttribute("href", "https://example.com/drm");
+    expect(container.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain("`");
+    expect(container.textContent).not.toContain("](");
+    expect(container.textContent).not.toContain("\u2014");
+  });
+});
+
 describe("DetailPage Renders section (issue #942)", () => {
   it("shows the overview as a hero image, groups the rest below it with human-readable captions", () => {
     render(

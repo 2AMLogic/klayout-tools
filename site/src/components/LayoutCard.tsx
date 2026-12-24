@@ -6,7 +6,7 @@ import { GdsViewer } from "@/components/layout";
 import { blockAssetUrl } from "@/lib/blockAssets";
 import { pdkOf } from "@/lib/gallery";
 import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
-import { cleanCopy } from "@/lib/utils";
+import { renderInlineMarkdown } from "@/lib/inlineMarkdown";
 
 /**
  * LayoutCard — compact hardware-instrument silicon die card.
@@ -107,7 +107,9 @@ export function LayoutCard({ layout }: LayoutCardProps) {
         <CardContent className="flex-1">
           <CardTitle>{displayName}</CardTitle>
           {layout.description && (
-            <CardDescription>{cleanCopy(layout.description)}</CardDescription>
+            <CardDescription>
+              {renderInlineMarkdown(layout.description, layout.source, { allowLinks: false })}
+            </CardDescription>
           )}
 
           <ul className="mt-0.5 flex flex-wrap gap-1">
