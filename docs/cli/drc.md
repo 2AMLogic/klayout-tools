@@ -5991,7 +5991,10 @@ stack, and no named variant selects 6K (issue #10794):
 | `gf180mcuF` | 6LM | 9K | `MetalTop` (`53/0`) |
 
 The static deck carries the 6K values on `MetalTop` (`53/0`), a layer only
-6LM draws. Until issue #10758 the curated deck graded `Metal5` only by
+6LM draws. The foundry deck measures the top metal's drawn and dummy shapes
+together (`46/0` with `46/4`, for example); this deck measures only the drawn
+datatype-0 layer, so a dummy shape too close to top metal passes here.
+Until issue #10758 the curated deck graded `Metal5` only by
 `metal5.width.1`/`metal5.space.1` (0.28 µm) and listed both `MT.*` rules as
 `no_applicable_geometry`; until #10794 the same held for `Metal4` on
 `gf180mcuB`, and a 0.36 µm `MetalTop` route read `clean` on `gf180mcuE`/`F`
