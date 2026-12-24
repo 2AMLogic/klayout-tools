@@ -2428,7 +2428,7 @@ or item-2 attestation that makes a regeneration claim:
 | The manifest entry pins the same `content_hash` | manifest | not pinned: `unanchored_evidence`; pinned but different: `stale_evidence` |
 | The named artifact re-hashes to that value from the grading context (`input_verified: true`) | filesystem | changed since the envelope was written: `stale_evidence`; not found or not readable here: `unverifiable_provenance` — including a `scope: "repo"` path over a `.git`-less copy of the tree, which [`--repo-root`](#grading-outside-a-git-checkout---repo-root) exists to name a root for. That refusal's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why it was dropped (`untracked`, `not_found`, `unreadable`, `unresolvable_scope` or `no_recorded_hash` — see `unverifiable_provenance` under "`reason` values" below), beside a `detail.hint` with the remedy; text output lists `member <path>: unverifiable (<reason>)` (issue #9471) |
 | **Items 1 and 2, only when claimed** (issue #2887): `provenance.regeneration.regenerated_hash` equals the hash the artifact re-hashed to | envelope | differs: `stale_artifact`; malformed block: `unanchored_evidence`. See "Items 1 and 2: attesting that the artifact was regenerated" below |
-| **Item 1, attested envelopes only** (issue #5640): the envelope binds the set its own `attestation.checks[]` enumerates — `provenance.input.paths` is present whenever a `present` check names a file | envelope | binds its inventory alone (the pre-0.9.0 shape, no `paths` key): `provenance_narrower_than_attested`, with `detail` naming `attested_members` and `bound_paths` |
+| **Item 1, attested envelopes only** (issue #5640): the envelope binds the set its own `attestation.checks[]` enumerates — `provenance.input.paths` (or, in record format, `provenance.input.records`, issue #5945) is present whenever a `present` check names a file | envelope | binds its inventory alone (the pre-0.9.0 shape: no `paths` key, no `records` reference): `provenance_narrower_than_attested`, with `detail` naming `attested_members` and `bound_paths` |
 
 **Which condition failed** (issue #5124). An `unanchored_evidence` binding
 refusal carries `detail.missing`, a list drawn from the fixed vocabulary
@@ -2460,7 +2460,8 @@ producer bound the inventory file alone — and the gap is invisible in a
 `met` row, because the inventory is still pinned and its hash still matches.
 The grader therefore reads the breadth off the envelope itself: an item-1
 envelope whose `attestation.checks[]` enumerates at least one `present`
-file while `provenance.input` declares no `paths` key grades
+file while `provenance.input` declares neither a `paths` key nor a
+`records` reference (the record format, issue #5945) grades
 `unmet`/`provenance_narrower_than_attested`. The envelope proves, in its
 own bytes, that it knew about members it pinned nothing for. `detail`
 carries `missing: ["provenance.input.paths"]`, `attested_members` (how many
@@ -2513,7 +2514,8 @@ The `detail.artifact_binding.members` list names each drifted path; an
 untouched tree grades `met` with an unchanged report. A `--check` re-run also
 reports that as drift. An inventory's `{"glob": ...}` members are re-expanded
 too (issue #10732): a git-tracked file that now matches one and has no
-`present` check is `stale_evidence`, named in the same list with
+`present` check (in record format, no line of that role in the records file)
+is `stale_evidence`, named in the same list with
 `reason: "unattested_glob_match"` — see "Glob members" below for what
 `--manifest` and `--check` each detect.
 
@@ -2926,6 +2928,112 @@ below describes).
 > envelope, pin klt to its recorded `provenance.klt_version`. To migrate,
 > regenerate it with the checking version and update the citing manifest's
 > `content_hash` to the regenerated envelope's `provenance.input.content_hash`.
+
+#### Record format: evidence that git can merge (`--records`, issue #5945)
+
+The envelope above is one file that every re-attest rewrites in full: the
+counts in `summary`, `check_count` and `passed_count`, item 1's combined
+`provenance.input.content_hash`, and the positional `checks[]` array that
+carries each covered file's hash. Two PRs that each re-attest the same item
+after editing *different* covered files both change lines of that one
+envelope, so the second always conflicts, and a hand-resolved conflict can
+silently discard a pin.
+
+`--records FILE` splits the committed evidence in two and moves every
+per-file pin into a file git merges line by line:
+
+```bash
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json
+```
+
+- **The records file** is NDJSON: one line per covered member, sorted by
+  UTF-8 path bytes (pinned Git sources follow the local lines), each line a
+  compact JSON object with sorted keys. A PR that edits a covered file
+  rewrites exactly that file's line.
+- **The envelope** records what was audited and against which claim: the
+  same `generic` envelope without the counts, the combined digest and the
+  per-file `present` checks. Every remaining check -- commands, pins, metric
+  and citation checks -- carries an `id` (its kind, role and identity keys,
+  e.g. `command:audit:ci-run`) and the list is sorted by `id`, so a check
+  one PR adds is its own hunk. `attestation.record_format` is `2`, and
+  `attestation.covered` lists the members attested -- paths only, so it
+  changes only with the inventory, never with a file's content.
+
+A content entry is `{"path", "role", "sha256"}`. The line carries its own
+hashing rule, so the grader recomputes the same digest:
+
+```json
+{"path":"design/ota.sch","role":"source","sha256":"4f6b1ec7…"}
+{"path":"netlist/ota.spice","role":"derived","sha256":"453b503b…"}
+{"attest":"yaml","path":".github/workflows/ci.yml","role":"hygiene","select":"jobs.signoff","sha256":"…"}
+{"attest":"presence","path":"LICENSE","role":"hygiene"}
+```
+
+An `attest: "yaml"` line records the `sha256-canonical-yaml-v1` digest of
+the selected subtree (issue #5862) and no `raw_content_hash`; an `attest:
+"presence"` line (issue #5615) records no digest, because a presence-only
+entry pins nothing. A pinned Git source is `{"path": {"scope": "git",
+"repo", "commit", "path"}, "role": "source", "sha256"}`.
+
+**The manifest pin is the inventory's own hash, for every item.**
+`provenance.input` is `{"path": {"path": "<inventory>", "scope": "repo"},
+"content_hash": <its sha256>, "records": {"path": "<records file>",
+"scope": "repo"}}` -- the binding items 8, 9 and 10 always had, plus the
+records reference. Nothing recomputable from the tree is committed: the
+combined input-set digest item 1 used to carry is not written at all, so an
+edit to a covered file changes neither the envelope nor the manifest's
+`content_hash`. The manifest entry keeps its shape,
+`{"file": "evidence/item1.json", "content_hash": <inventory hash>}`, and
+`--format text` prints it as `manifest entry:` as before.
+
+**The gate is unchanged.**
+
+- `klt signoff --attest N --inventory ... --check evidence/itemN.json`
+  re-attests and compares both artifacts: the judgment envelope, and the
+  records file line by line. A changed, missing or extra line is a `drift[]`
+  entry whose `field` is `records.<path>.<field>` and whose `check` names the
+  member; an absent, empty or malformed records file, or one not written
+  canonically, is one entry naming the file. Each exits 3.
+- `klt signoff --manifest` re-hashes every pinned line with its own rule --
+  raw bytes, the pinned Git blob or the canonical YAML parse -- through the
+  verification the classic envelope's pins already go through. An unrenewed
+  edit is `unmet` / `stale_evidence`; a file, or a records file, the grading
+  context cannot read is `unverifiable_provenance`, naming the member under
+  `detail.artifact_binding.members`. The records file is graded like any
+  other bound artifact -- the git index, not the working tree, is the basis
+  (issue #5857) -- so commit it with the envelope. Because the envelope
+  states what it covered, a records file that lacks an attested member, or
+  vouches for one the attestation never covered, is `unverifiable_provenance`
+  naming it: dropping a line is not a way around the pin.
+- A PR that edits a covered file re-attests to renew that file's line. Two
+  PRs that renew the *same* line still conflict: that conflict is the gate
+  working, not a defect of the format.
+
+`--check` reads the format off the committed envelope
+(`attestation.record_format`), so CI needs no new flag and a classic
+envelope is checked exactly as before. `--records` requires `--output`, is
+refused with `--check`, `--update-tool-pin`, `--record-run` and item 2, and
+must name a different file than the inventory and the envelope.
+`--skip-local-only` and a `takes_candidate` command work as for a classic
+envelope; the candidate such a command is handed is the envelope that gets
+committed.
+
+**`recorded` freshness is refused under `--records`** (exit 1, naming the
+entry). An item-1 `derived[]` entry's `recorded` map is itself a per-file
+hash list inside the inventory: kept there, every regeneration would change
+the inventory, its hash and the manifest pin; moved out, a re-attest could
+no longer tell a regenerated artifact from a stale one and would renew its
+line. Declare `check` instead -- a command that fails while the artifact is
+stale, which may be `local_only`.
+
+**Two limits worth knowing.** `provenance.klt_version` and
+`klayout_version` are recorded as before, so attest with the block's pinned
+`klt` and KLayout or two PRs minted on different builds conflict on those
+lines; `--check` excludes them, so re-attest on the merged tree to settle
+it. And the informational "raw bytes differ; canonical yaml hash unchanged"
+note is not produced for a records-format check, because the raw hash is
+not committed.
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 
@@ -6583,6 +6691,45 @@ or a caller-supplied runner that scores its simulation against a model
 A scoring command always produces `environment.sdf: null`, so it cannot
 supply the SDF evidence for digital item 7.
 
+**A caller-scored report says who gave the verdict** (issue #10814). klt
+cannot tell which sources a scoring command simulated, so a report with
+`engine: "command"` carries a `scoring_command` block wherever signoff states
+its verdict: on the citation of a `met` item — the `citation` itself, every
+`citations[]` member and every `citations_graded[]` entry — on a refusal's
+`detail.cited_evidence`, and on the `detail` of an envelope-aggregation
+check.
+
+```json
+{
+  "file": "evidence/fv.json",
+  "command": null,
+  "kind": "functional-verification",
+  "check_status": "pass",
+  "content_hash": null,
+  "input_verified": null,
+  "exit_status": 0,
+  "scoring_command": {
+    "argv": ["python3", "runner.py"],
+    "statement": "the caller's command gave this verdict; klt did not simulate or score the regression and cannot verify which sources the runner used"
+  }
+}
+```
+
+`argv` is the report's own `environment.command.argv`, kept verbatim (`null`
+when the report records none). It is not the citation's `command` field, which
+is the command `klt signoff` itself ran for a command-backed evidence entry.
+`--format text` prints the same statement under the item as a
+`scoring command:` line that names the command, qualified with the member's
+position and evidence in a list (`scoring command (member 2 of 2:
+evidence/fv.json): python3 runner.py -- the caller's command gave this
+verdict; …`), so a functional report listed after the STA report — whose file
+the `cite:` line never names — still says who scored it, whether it or another
+member is what failed. Envelope aggregation appends it to the check's own
+line. The disclosure is reported and never graded: the status, reason and
+exit code are those of any other `functional-verification` citation, a report
+from any other engine carries nothing, and a control character in an `argv`
+element prints as its escape instead of adding a row.
+
 Whether the run was SDF-annotated is **not** a pass/fail input — an
 unannotated regression is a perfectly valid pre-layout check, and satisfies
 item 5 on its own terms. It only gates item 7, via `not_post_layout` (see
@@ -7467,7 +7614,11 @@ for a matching re-hash, `false` for a mismatch, and `null` when the input
 was not re-hashed. An unmet member retains the values from its disclosed
 evidence. Both fields are `null` when no resolved citation is available.
 For grouped item 11, these fields describe the first part named in that
-manifest group. The full compound citation carries the other parts.
+manifest group. The full compound citation carries the other parts. Since
+issue #10814 an entry whose `functional-verification` report has
+`engine: "command"` also carries that citation's `scoring_command` block,
+whether the member graded `met` or was refused — see "Digital-flow
+evidence" above.
 
 Without `spec_rows`, several passing citations grade `met` as the union of
 their verdicts. A single string/dict entry with no `spec_rows` renders
@@ -9091,6 +9242,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `coverage_qualification` | object | Present when the cited envelope's versioned `coverage` block classifies as `partial` (issue #2109). Contains `reason: "partial_coverage"` and up to the first 20 `skipped` records in producer order (issue #4286). When any record represents multiple units or the list exceeds 20 records, `skipped_total` and `skipped_by_reason` sum `count` across the full list, using one for each omitted count. `truncated: true` indicates that some records were left out of the display. The complete list stays in the cited envelope identified by `file` and `content_hash`. This disclosure comes from the common coverage block and is independent of signoff's grading. A malformed block omits this qualification. Its refusal identifies the evidence and validator error in `detail.cited_evidence` and `detail.coverage_error`. |
 | `pointer`     | string          | **Present only when the evidence entry carried a `pointer`** (issue #5815): the RFC 6901 selector, verbatim, naming where inside the cited document the graded envelope lives — so a citation of *part* of a composite document (one side of a cross-check report, say) is distinguishable in the JSON from a whole-envelope citation of the same file. **Absent** when the entry named none (including the empty pointer `""`, which denotes the whole document). Never consulted by any grading rule — see "Citing an envelope nested inside a composite report" above. |
 | `drc_crosscheck` | object      | **Cross-check (`--engine both`) `drc` citations only** (issue #5815): `{"mode": "crosscheck", "engines": {"curated": …, "native": …}, "comparison_state"}` — what the citation actually graded. Each engine's entry is `{"status", "coverage"}` (its own status token and its three item-3 `coverage` fields, present only when that side carries a coverage block), or `null` for a native side that is absent (`reports.native: null` — the engine was unavailable or failed; the envelope then grades `unmet` on its own `not_checked`, so this appears on a `met` citation only for a hand-shaped artifact). `comparison_state` is the comparison block's own state token. **Absent** for every single-engine citation, and for a side-selected cross-check citation (a `pointer` citation grades the selected side as a standalone envelope). Disclosure only, never graded on — see "Citing a `--engine both` (cross-check) DRC report" above. |
+| `scoring_command` | object | **`functional-verification` citations whose report has `engine: "command"` only** (issue #10814): `{"argv", "statement"}` — the report was scored by the caller's own runner (`testbench.command`), not by klt. `argv` is the report's `environment.command.argv`, verbatim, or `null` when it records none; `statement` says the caller's command gave the verdict and that klt did not simulate or score the regression and cannot verify which sources the runner used. Present wherever the verdict is repeated: `citation`, every `citations[]` member, every `citations_graded[]` entry, and a refusal's `detail.cited_evidence`. Not the citation's `command` field, which is the command `klt signoff` itself ran. **Absent** for a report from any other engine and for every other kind. Never graded; `--format text` renders it as a `scoring command:` line — see "Digital-flow evidence" above. |
 
 #### `reason` values
 
@@ -9507,7 +9659,7 @@ or no two inputs share a comparable field at all (e.g. a single-input run).
 | `kind`        | string              | `"drc"`, `"lvs"`, `"extract"`, `"sim"`, `"yield"`, `"pex"`, `"power"`, `"sta"`, `"functional-verification"`, `"erc"`, `"place-and-route"`, `"socket-check"`, `"lef-abstract"`, `"generic"`, or `"error"` — see "What it does" above. A `socket-check` check passes on `status: "pass"`; a `lef-abstract` check (which has no top-level `status`) on `self_check.status: "pass"` (issue #2839). |
 | `status`      | string \| null      | The source envelope's own `status` field, or `"error"` for an `error`-kind check.         |
 | `passed`      | boolean             | Whether this check counts toward `passed_count`/`failed_count` — see "What it does".      |
-| `detail`      | object              | A small, kind-specific excerpt of the source envelope (not the full `violations[]`/`mismatches[]`/`devices[]`/`corners[]` detail — read the original file for that). Values are quoted verbatim from the cited envelope, so a field's shape follows that envelope's own `schema_version` (e.g. `file`/`layout` are `{path, scope}` objects once the source envelope carries them that way); retyping a source field therefore does not by itself bump `klt signoff`'s `schema_version`. Gains a `critical_metric_blockers` key (issue #1850, absent when there are none) naming any registered `critical: true` metric that failed its declared polarity — see "Critical-metric consumption" above. An `lvs`-kind check's detail also carries `power_connectivity_status` (issue #1965) — the source envelope's `power_connectivity.status`, or `null` when that key is absent entirely (pre-#1964 evidence) — see "`klt lvs` power/ground connectivity" above. A `drc`-kind check's detail gains a `coverage` key (issue #2002, absent when the source envelope carries no `coverage` block) quoting its `layers_in_stream_without_rules`/`rules_skipped`/`deck_scope` — see "DRC coverage is reported, not graded" above. A `drc`-kind check whose source is a `--waivers` run also gains a `waived` key (issue #9549, absent when no waiver file was used) carrying `waived_count`, `waived_rule_counts` and `waivers_content_hash` — the same block `citation.waived` carries, reported and never graded on; see "DRC waivers are reported, not graded" above. A `drc`-kind check whose source is a cross-check (`--engine both`) envelope also gains a `drc_crosscheck` key (issue #6123) — the same `{"mode", "engines", "comparison_state"}` block `citation.drc_crosscheck` carries (issue #5815): each engine's own `status` and coverage fields, naming which engine found what beside a `violation_count` that stays the curated side's. Absent for every single-engine check; disclosure only (`passed` is untouched) — see "Citing a `--engine both` (cross-check) DRC report" above. Any kind's detail gains a `nothing_checked_reasons` key (issue #1996) when the source envelope's `coverage` block reports `nothing_checked: true` — the same condition that forces `passed: false`; absent for every envelope that makes no such statement. See "A check that checked nothing is refused, not reported" above. Any kind's detail also gains a `coverage_qualification` key (issue #2109) when the source envelope's versioned `coverage` block classifies as `partial`, naming the requested work it skipped — see "Partial coverage is qualified, not inferred" above — and a `coverage_state` key naming the rollup row for any envelope carrying versioned coverage at all. A `yield`-kind check's detail gains a `yield_campaign` key (issue #2467, absent when the report carries no measurements) rolling up its per-measurement `sample_size.verdict` and `negative_control` state — reported here, never graded on (`passed` is untouched); the grading gate built on the same statement belongs to `--manifest` item 6, see "Campaign discipline on item 6" below. For a malformed versioned coverage block, `coverage_error` gives the validator’s message about the cited report. |
+| `detail`      | object              | A small, kind-specific excerpt of the source envelope (not the full `violations[]`/`mismatches[]`/`devices[]`/`corners[]` detail — read the original file for that). Values are quoted verbatim from the cited envelope, so a field's shape follows that envelope's own `schema_version` (e.g. `file`/`layout` are `{path, scope}` objects once the source envelope carries them that way); retyping a source field therefore does not by itself bump `klt signoff`'s `schema_version`. Gains a `critical_metric_blockers` key (issue #1850, absent when there are none) naming any registered `critical: true` metric that failed its declared polarity — see "Critical-metric consumption" above. An `lvs`-kind check's detail also carries `power_connectivity_status` (issue #1965) — the source envelope's `power_connectivity.status`, or `null` when that key is absent entirely (pre-#1964 evidence) — see "`klt lvs` power/ground connectivity" above. A `drc`-kind check's detail gains a `coverage` key (issue #2002, absent when the source envelope carries no `coverage` block) quoting its `layers_in_stream_without_rules`/`rules_skipped`/`deck_scope` — see "DRC coverage is reported, not graded" above. A `drc`-kind check whose source is a `--waivers` run also gains a `waived` key (issue #9549, absent when no waiver file was used) carrying `waived_count`, `waived_rule_counts` and `waivers_content_hash` — the same block `citation.waived` carries, reported and never graded on; see "DRC waivers are reported, not graded" above. A `drc`-kind check whose source is a cross-check (`--engine both`) envelope also gains a `drc_crosscheck` key (issue #6123) — the same `{"mode", "engines", "comparison_state"}` block `citation.drc_crosscheck` carries (issue #5815): each engine's own `status` and coverage fields, naming which engine found what beside a `violation_count` that stays the curated side's. Absent for every single-engine check; disclosure only (`passed` is untouched) — see "Citing a `--engine both` (cross-check) DRC report" above. Any kind's detail gains a `nothing_checked_reasons` key (issue #1996) when the source envelope's `coverage` block reports `nothing_checked: true` — the same condition that forces `passed: false`; absent for every envelope that makes no such statement. See "A check that checked nothing is refused, not reported" above. Any kind's detail also gains a `coverage_qualification` key (issue #2109) when the source envelope's versioned `coverage` block classifies as `partial`, naming the requested work it skipped — see "Partial coverage is qualified, not inferred" above — and a `coverage_state` key naming the rollup row for any envelope carrying versioned coverage at all. A `yield`-kind check's detail gains a `yield_campaign` key (issue #2467, absent when the report carries no measurements) rolling up its per-measurement `sample_size.verdict` and `negative_control` state — reported here, never graded on (`passed` is untouched); the grading gate built on the same statement belongs to `--manifest` item 6, see "Campaign discipline on item 6" below. For a malformed versioned coverage block, `coverage_error` gives the validator’s message about the cited report. A `functional-verification` check whose report has `engine: "command"` (issue #10814) gains a `scoring_command` key — `{"argv", "statement"}`, the same block `citation.scoring_command` carries, saying the caller's own command scored the regression and naming it; absent for a report from any other engine, and never graded (`passed` is untouched). `--format text` appends it to the check's line as `(scoring command: …)`. |
 | `provenance`  | object \| null      | The source envelope's own `provenance` block, echoed verbatim (`null` for an `error`-kind check, which carries none). |
 
 ## Regenerating signoff evidence in a consumer repo

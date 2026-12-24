@@ -29,8 +29,8 @@ from klayout_tools.cli.signoff_tier_text import (
     _print_stale_deck_drift,
     print_binding_members,
     print_citation_disclosures,
-    print_layout_stream_mismatch,
 )
+from klayout_tools.cli.signoff_unmet_text import print_layout_stream_mismatch
 from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 from test_signoff import _manifest, _power_delivery_evidence

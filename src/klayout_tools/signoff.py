@@ -162,6 +162,8 @@ from .signoff_details import (
     _DETAIL_BUILDERS,
     _citation_pointer,
     _drc_rule_selection_detail,
+    command_scorer_disclosure,
+    graded_command_scorer,
     synthesis_disclosure,
 )
 from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
@@ -221,9 +223,9 @@ from .signoff_generator_batch import (
 )
 from .signoff_git_source import git_scoped
 from .signoff_input_set import (
+    fold_input_set,
     generic_input_set,
     member_identity,
-    member_set_digest,
     unverified_members,
     verify_generic_input_set,
 )
@@ -330,10 +332,10 @@ from .signoff_runset import (
 from .signoff_sdf_delay import (
     SDF_DELAY_COMPLETE_OPTION,
     _is_post_layout_evidence,
-    _is_sdf_annotated,
-    _sdf_metadata,
     sdf_delay_refusal,
 )
+from .signoff_sdf_delay import _is_sdf_annotated as _is_sdf_annotated
+from .signoff_sdf_delay import _sdf_metadata as _sdf_metadata
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -2469,24 +2471,10 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
             "constraint_completeness_status": constraint_completeness_status(worst),
             **sta_check_disclosure(envelope),
         }
-    elif kind == "functional-verification":
-        sdf = _sdf_metadata(envelope)
-        detail = {
-            "hdl_toplevel": envelope.get("hdl_toplevel"),
-            "testbench": envelope.get("testbench"),
-            "test_count": envelope.get("test_count"),
-            "passed_count": envelope.get("passed_count"),
-            "failed_count": envelope.get("failed_count"),
-            "skipped_count": envelope.get("skipped_count"),
-            # Whether this regression ran against back-annotated SDF timing
-            # -- informational here, load-bearing for item 7 (see
-            # :func:`_is_post_layout_evidence`).
-            "sdf_annotated": _is_sdf_annotated(envelope),
-            "sdf_corner": sdf.get("corner"),
-        }
     elif kind in _DETAIL_BUILDERS:
-        # erc/place-and-route/socket-check/lef-abstract/synthesize: one builder each,
-        # looked up rather than branched on (issue #2839).
+        # erc/place-and-route/socket-check/lef-abstract/synthesize/
+        # functional-verification: one builder each, looked up rather than
+        # branched on (issues #2839, #10814).
         detail = _DETAIL_BUILDERS[kind](envelope)
     elif kind == "generic":
         detail = {
@@ -4679,38 +4667,6 @@ def _generic_binding_present(envelope: Mapping[str, Any]) -> bool:
     return _generic_binding_path(envelope) is not None
 
 
-def _fold_generic_input_set(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    recorded_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
-    """Verify a generic envelope's ``provenance.input.paths`` (issue #3044)
-    and fold it into ``input_verified``, replacing whatever the single-path
-    check said -- a set envelope's ``input.content_hash`` is the combined
-    digest, not any one file's.
-
-    Returns ``(members, input_verified)``; ``members`` is ``None`` (and
-    ``input_verified`` unchanged) for an envelope with no set, and a
-    malformed set yields ``(None, None)``. ``False`` when any member is
-    stale or the recorded combined digest is not the one its own members
-    produce (member hashes rewritten without the digest); ``True`` only when
-    every member re-hashes and the digest is consistent; else ``None``."""
-    declared, parsed = generic_input_set(envelope)
-    if not declared:
-        return None, input_verified
-    if parsed is None:
-        return None, None
-    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
-    combined = member_set_digest(parsed)
-    statuses = {member["status"] for member in members}
-    if "stale" in statuses or recorded_hash != combined:
-        return members, False
-    return members, True if statuses == {"verified"} else None
-
-
 def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
     """The ``detail`` an unmet anchored set citation carries (issue #3044):
     every member with its ``status``, so the drifted one is named. ``{}``
@@ -4804,7 +4760,7 @@ def _fold_kind_inputs(
     comparison, verified per role so a changed resolvable input can never keep
     a fully verified citation. Issue #3044: a ``generic`` envelope may bind a
     *set* of artifacts (``provenance.input.paths``) instead of one; its members
-    are verified the same way.
+    are verified the same way (issue #5945: or through a records file).
     """
     pex_inputs: list[dict[str, Any]] | None = None
     input_members: list[dict[str, Any]] | None = None
@@ -4813,7 +4769,7 @@ def _fold_kind_inputs(
             envelope, spec, evidence_file, input_verified, repo_root
         )
     elif check_kind == "generic":
-        input_members, input_verified = _fold_generic_input_set(
+        input_members, input_verified = fold_input_set(
             envelope, spec, evidence_file, actual_hash, input_verified, repo_root
         )
     return pex_inputs, input_members, input_verified
@@ -5020,6 +4976,9 @@ def _citation(
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
+    citation.update(
+        command_scorer_disclosure(resolution["kind"], resolution["envelope"])
+    )
     citation.update(declared_hash_unbound_disclosure(resolution))
     citation.update(sim_closure_disclosure(resolution))
     # Issue #5815: the RFC 6901 `pointer` carried -- additive, never graded.
@@ -5510,6 +5469,7 @@ def _grade_multi_citation(
                 "reason": g[1],
                 **graded_input_provenance(g[2] or g[3].get("cited_evidence")),
                 **graded_entry_campaign(g[2]),
+                **graded_command_scorer(g[2] or g[3].get("cited_evidence")),
                 **(corner_box.member_disclosure(spec, g[0]) if corner_box else {}),
             }
             for spec, rows, g in graded

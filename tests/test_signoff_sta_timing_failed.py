@@ -11,7 +11,7 @@ import json
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.cli.signoff_tier_text import print_unmet_listings
+from klayout_tools.cli.signoff_unmet_text import print_unmet_listings
 from klayout_tools.signoff import build_tier_report, check_tier_report
 from klayout_tools.signoff_sta_geometry import (
     drop_unrecorded_sta_timing_failed,

@@ -30,9 +30,10 @@ after the attest left the row ``met``, and only ``--attest --check`` noticed.
 basis -- the git index, never the filesystem -- so the two commands agree
 about what a glob covers.
 
-This module does not import :mod:`signoff_attest` at module level (which
-imports us): the path validator, the inventory reader and the path-list table
-are imported lazily. The error class comes from the leaf :mod:`signoff_base`.
+This module does not import :mod:`signoff_attest` or :mod:`signoff_input_set`
+at module level (both reach us): the path validator, the inventory reader, the
+path-list table and the input-set readers are imported lazily. The error
+class comes from the leaf :mod:`signoff_base`.
 """
 
 from __future__ import annotations
@@ -49,7 +50,6 @@ from ._jsonnum import is_int
 from .env_provenance import find_repo_root
 from .signoff_artifact import evidence_dir_of, input_artifact_value
 from .signoff_base import AttestationError
-from .signoff_input_set import member_identity
 
 #: The inventory ``schema_version`` that introduced ``{"glob": ...}``
 #: members. A schema-1 inventory is refused, not silently reinterpreted;
@@ -272,13 +272,17 @@ def _path_lists(envelope: Mapping[str, Any]) -> Sequence[tuple[str, str]]:
 def _inventory_binding(resolution: Mapping[str, Any]) -> tuple[Any, Any]:
     """``(path value, recorded hash)`` of the inventory the envelope binds.
 
-    A single-path binding *is* the inventory (items 9 and 10). A set binding
+    A single-path binding *is* the inventory (items 9 and 10, and every item
+    in record format, whose ``input_members`` are its records lines -- issue
+    #5945). A set binding
     (item 1, issue #4764) lists it among the members, and the envelope's
     ``source`` says which one; a ``source`` naming no bound member returns
     it with no hash, which nothing can re-hash to."""
+    from klayout_tools.signoff_input_set import generic_input_set, member_identity
+
     envelope = resolution["envelope"]
     members = resolution.get("input_members")
-    if not members:
+    if not members or not generic_input_set(envelope)[0]:
         return input_artifact_value("generic", envelope), resolution["content_hash"]
     named = {"path": envelope.get("source"), "scope": "repo"}
     identity = member_identity(named)
@@ -337,10 +341,26 @@ def _inventory_globs(
     return globs
 
 
-def _recorded_members(envelope: Mapping[str, Any]) -> set[tuple[str, str]]:
-    """``(role, path)`` of every ``present`` check the envelope records. The
-    role is part of the identity: a re-attest gives a file one check per role
-    it holds, so a path recorded under another role is not this glob's."""
+def _recorded_members(
+    resolution: Mapping[str, Any], repo_root: str | Path | None
+) -> set[tuple[str, str]]:
+    """``(role, path)`` of every ``present`` check the envelope records, or of
+    every line of the records file a record-format envelope (issue #5945)
+    keeps them in. The role is part of the identity: a re-attest gives a file
+    one check per role it holds, so a path recorded under another role is not
+    this glob's."""
+    from klayout_tools.signoff_input_set import attested_record_lines
+
+    envelope = resolution["envelope"]
+    lines = attested_record_lines(
+        envelope, resolution["spec"], evidence_dir_of(resolution), repo_root
+    )
+    if lines is not None:
+        return {
+            (line["role"], line["path"])
+            for line in lines
+            if isinstance(line["path"], str)
+        }
     checks = envelope["attestation"].get("checks")
     return {
         (check["role"], check["path"])
@@ -374,7 +394,7 @@ def _unattested_matches(
     tracked = tracked_files(root) if root is not None else None
     if tracked is None:
         return None
-    recorded = _recorded_members(resolution["envelope"])
+    recorded = _recorded_members(resolution, repo_root)
     return sorted(
         {
             path
