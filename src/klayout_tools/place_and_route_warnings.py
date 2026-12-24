@@ -15,6 +15,10 @@ Producers:
   :func:`klayout_tools.place_and_route_power_audit.power_delivery_warnings`)
   and the row-rail fallback caveat (issue #1985), composed by
   :func:`_response_warnings`;
+- the tap and end-cap cells inside a macro `halo`/`keepout` placement
+  blockage (issue #10925), one entry naming the measured counts, composed
+  by :func:`_response_warnings` from
+  :mod:`klayout_tools.place_and_route_blockage_audit`;
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
 - what the declared clocks do not cover (:func:`clock_warnings`): an
   unconstrained run's skipped passes (issue #5672), the registers no
@@ -53,6 +57,7 @@ from typing import Any
 from . import _liberty_warnings
 from ._openroad_engine import openroad_version
 from ._openroad_io import openroad_banner_version
+from .place_and_route_blockage_audit import blockage_overlap_warning
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_power_audit import (
     power_delivery_warnings as power_delivery_warnings,
@@ -180,7 +185,7 @@ def _response_warnings(
 ) -> list[str]:
     """Compose the response's top-level ``warnings`` array for one run.
 
-    Two producers, kept in one place so the response assembly stays a
+    Three producers, kept in one place so the response assembly stays a
     single call (and one fewer decision point in the already-baselined
     :func:`klayout_tools.place_and_route.run_place_and_route` --
     ``complexity-baseline.json``, the same reason
@@ -198,17 +203,25 @@ def _response_warnings(
       claim "no rails" on the fallback path, while the caveat states the
       structural fact (horizontal rails only, no vertical straps, no
       tapcells, no multi-layer PDN vias) that makes the grid incomplete
-      even when every measured count came back nonzero.
+      even when every measured count came back nonzero;
+    - the tap and end-cap cells inside a macro ``halo``/``keepout``
+      placement blockage (issue #10925,
+      :func:`blockage_overlap_warning`): one entry naming the measured
+      counts when either is nonzero, and nothing for a measured zero --
+      the blockage is documented not to bind ``tapcell``, so a cell in it
+      is disclosed, never graded: ``status`` and ``power.placed.status``
+      are the audit's own whatever this entry says.
 
     ``row_rail_emitted`` is ``True`` only when the fallback actually ran
     (``request.power`` omitted, ``"route"`` stage reached, a
     :data:`klayout_tools.place_and_route._ROW_RAIL_STRAP` library) -- never
-    alongside a real PDN -- so a full-PDN run's ``warnings`` is exactly
-    what the audit alone produces.
+    alongside a real PDN -- so a full-PDN run with no cell inside a blockage
+    reports exactly what the audit alone produces.
     """
     warnings = power_delivery_warnings(placed, power_requested=power_requested)
     if row_rail_emitted:
         warnings.append(row_rail_fallback_warning(row_rail_layer))
+    warnings.extend(blockage_overlap_warning(placed))
     return warnings
 
 

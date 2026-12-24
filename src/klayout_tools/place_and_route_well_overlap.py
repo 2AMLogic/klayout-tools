@@ -34,9 +34,9 @@ from typing import Any
 from ._c_stdout import native_stdout_to_stderr
 from .pdk_families import pdk_variant_family
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP
+from .place_and_route_macro_halo import _macro_footprint
 from .place_and_route_script import (
     _filler_masters,
-    _macro_footprint,
     _power_physical_only_masters,
 )
 
