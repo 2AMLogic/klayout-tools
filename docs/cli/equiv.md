@@ -692,8 +692,10 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), `port_map`, `engine`,
-    `induction_depth`, `sim_backend`, `timeout_s`.
+    whichever way the request named it — issue #10194), each side's
+    `parameters` and `defines` when the request sets them (issues #3466
+    and #10879: they change what elaborates, as the sources do), `port_map`,
+    `engine`, `induction_depth`, `sim_backend`, `timeout_s`.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the

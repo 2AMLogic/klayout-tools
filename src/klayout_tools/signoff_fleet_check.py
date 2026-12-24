@@ -39,6 +39,7 @@ from ._report_verify import (
 from .signoff_base import SignoffError
 from .signoff_generator_batch import GeneratorExecution
 from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
+from .signoff_sta_geometry import drop_unrecorded_sta_timing_failed
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
 
 #: The tier/fleet-report paths ``--check`` excludes from its drift diff
@@ -323,7 +324,10 @@ def _check_signoff_report(
         | REFERENCE_DRIFT_REPORT_PATHS
     )
     committed_graded = strip_path_patterns(committed, ignored)
-    fresh_graded = strip_path_patterns(fresh, ignored)
+    # Issue #10448: a listing the committed report predates is not drift.
+    fresh_graded = drop_unrecorded_sta_timing_failed(
+        committed_graded, strip_path_patterns(fresh, ignored)
+    )
     result = build_rerun_result(
         report_path=report_path,
         committed=committed,

@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
+from ._broken_pipe import ignore_closed_stderr
 from ._stream_dbu import stream_dbu_problem
 
 # File descriptors are process-wide. Concurrent readers must restore them in
@@ -47,7 +48,13 @@ def native_stdout_to_stderr() -> Iterator[None]:
                 finally:
                     os.dup2(saved, 1, inheritable=inheritable)
                     capture.seek(0)
-                    shutil.copyfileobj(capture, sys.stderr)
+                    with ignore_closed_stderr():
+                        shutil.copyfileobj(capture, sys.stderr)
+                        if capture.tell():
+                            # A partial last line stays buffered, so flush
+                            # what was forwarded here, where a reader that
+                            # has gone can still be dropped.
+                            sys.stderr.flush()
         finally:
             os.close(saved)
 
@@ -199,3 +206,65 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
         raise ValueError(f"the database unit ({dbu_um!r} um) {problem}")
     with native_stdout_to_stderr():
         _write_replacing(layout, path, options)
+
+
+def replaced_path(path: str) -> str:
+    """The file an output named ``path`` replaces, symbolic links followed.
+
+    This is where :func:`write_stream` puts a stream named ``path``, so a verb
+    that promises not to change its input can tell whether ``path`` names it
+    (issue #10764). ``~/`` is expanded to the home directory, as
+    :func:`_write_replacing` stages it and KLayout writes it. A ``file:`` name
+    is the path after the scheme, which KLayout resolves itself: relative to
+    the working directory unless it is absolute, a leading ``~/`` being the
+    home directory as well. Every other spelling is an ordinary file name,
+    ``FILE:`` and ``File:`` included, which KLayout does not read as URLs.
+
+    The letter case is kept as given. On a file system that ignores it, a
+    name in other letter case is the same file all the same, which
+    :func:`require_distinct_output` decides by comparing inodes.
+
+    A ``pipe:``, ``http:`` or ``https:`` name names no file: KLayout is given
+    it as it is, and nothing here says where such an output goes.
+    """
+    if path.startswith("file:"):
+        path = path[len("file:") :]
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def require_distinct_output(
+    layout_path: str,
+    output_path: str,
+    error_cls: type[Exception],
+    message: str,
+) -> None:
+    """Raise ``error_cls(message)`` when ``output_path`` names the input
+    ``layout_path``; for the verbs that write a copy and never change the
+    input (issue #10764).
+
+    The output is followed to the file it names (:func:`replaced_path`) and
+    compared with the input by inode, ``os.path.samefile``. That refuses the
+    input's own path and another spelling of it, a symbolic link to it, a
+    hard link, a ``~/`` path, a ``file:`` name, and a name in other letter
+    case on a file system that ignores case. A hard link is left as it is:
+    both of its names keep the input's bytes.
+
+    When either name does not exist -- a new output, or a missing input --
+    the resolved paths are compared instead, so the input's own name is still
+    refused before the read reports the input missing. ``layout_path`` is
+    taken as spelled, as the readers take it: they resolve neither ``~`` nor
+    a URL.
+
+    Any other error from the comparison raises ``error_cls``, so a verb
+    reports it in its own error. A ``pipe:`` output is a shell command that
+    KLayout runs; it names no file here and is not compared.
+    """
+    target = replaced_path(output_path)
+    try:
+        same_file = os.path.samefile(layout_path, target)
+    except (FileNotFoundError, NotADirectoryError):
+        same_file = target == os.path.realpath(layout_path)
+    except OSError as exc:
+        raise error_cls(f"could not compare input and output paths: {exc}") from exc
+    if same_file:
+        raise error_cls(message)
