@@ -86,6 +86,7 @@ from .drc_butted_diffusion import butted_fields, select_not_butted, validate_but
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
+    _BOUNDARY_CHECKS,
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
     _GRID_CHECKS,
@@ -93,7 +94,6 @@ from .drc_check_kinds import (
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
-    _VERTEX_CHECKS,
     rule_threshold_fields,
 )
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
@@ -105,11 +105,19 @@ from .drc_layer_selection import (
     select_other_region,
     selection_empties_every_top_cell,
 )
+from .drc_plate_spacing import separate_peer_plates
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
+from .drc_variant_rules import bind_deck_variant, variant_rule_coverage
+from .drc_via_side_overlap import (
+    _run_enclosing_adjacent_check,
+    run_via_side_overlap,
+    validate_via_side_overlap,
+    via_side_overlap_fields,
+)
 from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
@@ -423,12 +431,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
       the violating polygons of an empty region: none (``_run_area_check``).
     - ``density`` tiles the checked region's own ``bbox()``, which is empty,
       so it tiles no window at all (``_run_density_check``).
-    - ``ongrid``/``angle`` (issue #2642) measure the *vertices* of the
-      checked region's polygons -- an empty region has no polygons, so no
-      corner and no vertex, hence no marker (``_run_grid_check``/
-      ``_run_angle_check``). Both are single-layer kinds that never set
-      ``other_layer``, so the default ``{rule.layer}`` answer below is the
-      whole story for them.
+    - ``ongrid``, ``angle`` and ``edge_orientation`` measure a single layer's
+      boundary. An empty region has no vertices or edges to mark.
     - ``separation``/``enclosing``/``enclosed``/``overlap`` measure facing
       edge pairs between two regions, and issue #318's extra "escaped the
       enclosing region" term is computed with ``Region.interacting`` -- all
@@ -1063,6 +1067,7 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 **rule_threshold_fields(rule, nominal_dbu_um),
                 **edge_band_fields(rule, nominal_dbu_um),
                 **butted_fields(rule),
+                **via_side_overlap_fields(rule, nominal_dbu_um),
             }
         )
         if rule.layer_selection:
@@ -1111,7 +1116,7 @@ def load_waivers(path: str) -> list[dict[str, str]]:
             data = json.load(handle)
     except OSError as exc:
         raise DrcError(f"could not read {label}: {exc.strerror or exc}") from exc
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise DrcError(f"{label} is not valid JSON: {exc}") from exc
     entries = data.get("waivers") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not entries:
@@ -1229,6 +1234,7 @@ class _DrcSetup:
     tile: tuple[int, int] | None = None
     tile_windows: dict[str, tuple[str, Any]] = field(default_factory=dict)
     top: str | None = None
+    variant_bound_ids: frozenset[str] = frozenset()  # per-PDK-variant rebind (#10758)
 
 
 @dataclass
@@ -1392,12 +1398,8 @@ def _prepare_drc(
 ) -> _DrcSetup:
     """The setup phase of :func:`run_drc`: PDK/path/deck resolution, rule
     selection, the layout load and the deck-static layer inventory."""
-    # Resolved only when `--pdk`/`--pdk-root` was given -- this engine's
-    # rules come entirely from `deck_name`, so the resolved PDK is used for
-    # nothing but `provenance.pdk` (issue #1901). Mirrors extract.py's own
-    # `pdk_variant is not None or pdk_root is not None` guard so an omitted
-    # `--pdk` still yields `provenance.pdk: null`, not a spuriously-resolved
-    # default PDK.
+    # Resolved only when `--pdk`/`--pdk-root` was given: `provenance.pdk` (issue
+    # #1901) and the deck's per-variant rebind (#10758); omitted, `pdk: null`.
     pdk_info: dict[str, Any] | None = None
     if pdk_variant is not None or pdk_root is not None:
         try:
@@ -1418,6 +1420,7 @@ def _prepare_drc(
         nominal_dbu_um = get_nominal_dbu(deck_name)
     except UnknownDeckError as exc:
         raise DrcError(str(exc)) from exc
+    deck, variant_bound_ids = bind_deck_variant(deck_name, deck, pdk_info)
     layer_names = get_layer_names(deck_name)
 
     # Issue #2768: resolved against the full deck before the layout is read,
@@ -1461,6 +1464,7 @@ def _prepare_drc(
         tile=tile,
         tile_windows=tile_windows,
         top=top,
+        variant_bound_ids=variant_bound_ids,
     )
 
 
@@ -1493,78 +1497,6 @@ def _record_violation(
         }
     )
     state.rule_counts[rule.id] = state.rule_counts.get(rule.id, 0) + 1
-
-
-def _separate_peer_plates(
-    rule: DrcRule, other_region: Any, base_region: Any, dbu_scale: float
-) -> tuple[Any, Any]:
-    """Split ``other_region`` for a ``derived_layer`` ``"separation"`` rule
-    whose ``other_layer`` is the same drawn layer ``derived_layer.intersect_with``
-    reads (issue #1033); returns ``(other_region, peer_edge_pairs)``."""
-    # A `derived_layer` "separation" rule whose `other_layer` is
-    # the *same* drawn layer `derived_layer.intersect_with` reads
-    # (issue #1033, e.g. gf180mcu's `mim.space.1`: `region` is the
-    # virtual bottom plate carved out of `Metal4`, `other_layer`
-    # is `Metal4` itself) needs `other_region` scoped to exclude
-    # the plate's own footprint -- otherwise `other_region`
-    # trivially contains every shape `region` was built from
-    # (they're the same drawn layer), which is not a meaningful
-    # "spacing to other metal" comparison.
-    #
-    # A plain `other_region - region` is not safe here: `region`
-    # is only the *clipped* fragment of an `other_layer` polygon
-    # that falls inside the oversized `base` window (see
-    # `DerivedLayer`'s docstring) -- any part of that same
-    # physical polygon *outside* the window would be left behind
-    # in `other_region`, touching `region` at the sizing cutoff
-    # with zero gap: a `separation_check` between them reports a
-    # synthetic violation at that seam, an artefact of one
-    # continuous shape being cut in two, not a real spacing gap.
-    #
-    # Instead, exclude the *whole* `other_region` polygon for any
-    # polygon that already overlaps the raw (unsized) `base`
-    # region anywhere. Every polygon that can contribute a
-    # fragment to `region` only does so because it already passed
-    # this same `.interacting(base_region)` pre-filter (see
-    # `region`'s own construction above), so this removes exactly
-    # the candidates `region` was built from, wholesale --
-    # leaving only genuinely distinct `other_layer` geometry (e.g.
-    # ordinary routing/PDN metal with no relationship to any MiM
-    # structure) as "other".
-    other_merged = other_region.merged()
-    peer_region = other_merged.interacting(base_region)
-    other_region = other_merged - peer_region
-
-    # That wholesale exclusion leaves one half of the official
-    # rule unmeasured: gf180mcu's `MIMTM.1` is spacing to the
-    # bottom plate metal "whether adjacent MiM or routing
-    # metal", and every *adjacent MiM* plate has just been
-    # excluded from `other_region` along with this rule's own
-    # plate (both overlap `base`). Measure that half here, as a
-    # peer-to-peer check among the excluded, plate-bearing
-    # polygons themselves, and report it under the same rule id.
-    #
-    # `isolated_check` (spacing between *different* polygons of
-    # one region), not `space_check` (which also measures
-    # intra-polygon notches): a single MiM's own bottom plate
-    # metal is one polygon after `.merged()`, and a legitimate
-    # slot in wide plate metal (a routine density/stress-relief
-    # feature, typically ~1um wide) is not "spacing to another
-    # bottom plate" -- `space_check` would flag it, a fresh
-    # false positive of exactly the kind this issue is about.
-    #
-    # Measured on the *whole* plate-bearing polygons rather than
-    # the sizing-clipped virtual plates, which is deliberate:
-    # clipped plates split a shared bottom plate carrying two
-    # top plates more than `2 * sized_by_um` apart into two
-    # region polygons with no real gap between them (the metal
-    # is continuous), which `isolated_check` would flag. The
-    # residual conservatism this trades for -- two plate-bearing
-    # polygons whose *facing* metal is routing tail rather than
-    # virtual plate on both sides -- is documented in the deck's
-    # own `mim.space.1` note.
-    peer_edge_pairs = peer_region.isolated_check(round(rule.threshold_dbu * dbu_scale))
-    return other_region, peer_edge_pairs
 
 
 def _cell_check_regions(
@@ -1610,6 +1542,10 @@ def _cell_check_regions(
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
 
+    # Issue #5442: whole checked polygons interacting with a text-recognised
+    # device drop out here, as the PDK runset's own operand drops them.
+    region = text_exempt(rule, cell, region)
+
     # Supplementary edge pairs reported under the same rule id, alongside whatever
     # `_run_check` returns -- the same additive pattern `_run_check`'s own
     # `outside_region` escape term already uses (#318). Only ever set for the
@@ -1622,13 +1558,12 @@ def _cell_check_regions(
         and other_region is not None
         and rule.other_layer == rule.derived_layer.intersect_with
     ):
-        other_region, peer_edge_pairs = _separate_peer_plates(
-            rule, other_region, base_region, dbu_scale
+        assert base_region is not None
+        other_region, peer_edge_pairs = separate_peer_plates(
+            region, other_region, base_region, round(rule.threshold_dbu * dbu_scale)
         )
 
-    # Issue #5442: whole checked polygons interacting with a text-recognised
-    # device drop out here, as the PDK runset's own operand drops them.
-    return text_exempt(rule, cell, region), other_region, base_region, peer_edge_pairs
+    return region, other_region, base_region, peer_edge_pairs
 
 
 def _record_polygons(
@@ -1637,9 +1572,12 @@ def _record_polygons(
     layer_label: str,
     cell: Any,
     polygons: Any,
+    merge: bool = True,
 ) -> None:
-    """Record one violation per merged polygon in ``polygons``."""
-    for polygon in polygons.each_merged():
+    """Record one violation per polygon in ``polygons``, strictly merged
+    unless ``merge`` is false (``via_side_overlap`` hands over the runset's
+    own markers)."""
+    for polygon in polygons.each_merged() if merge else polygons.each():
         bbox = polygon.bbox()
         points = [[pt.x, pt.y] for pt in polygon.each_point_hull()]
         _record_violation(state, rule, layer_label, cell, bbox, points)
@@ -1704,10 +1642,10 @@ def _edge_pairs_for_rule(
         return run_edge_band_check(cell, setup, rule, region, other_region)
     if rule.check in _NET_SPACE_CHECKS:
         return _run_net_space_check(cell, setup.layout, rule, setup.dbu_scale), None
-    if rule.check in _VERTEX_CHECKS:
-        # Vertex checks use the layout grid directly and return edge pairs
-        # without an outside region (#2642).
-        return _run_vertex_check(region, rule, setup.layout.dbu), None
+    if rule.check in _BOUNDARY_CHECKS:
+        return _run_boundary_check(region, rule, setup.layout.dbu), None
+    if rule.via_side_overlap_spec is not None:
+        return run_via_side_overlap(setup, rule, region, other_region)
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
 
@@ -1769,6 +1707,11 @@ def _check_rule_on_cell(
     #   holds the merged cuts whose bounding box exceeds the *upper*
     #   bound of a fixed-size rule like gf180mcu's `CO.1`/`Vn.1`
     #   (#2370) -- the half no `Region` check primitive reports.
+    #
+    # `via_side_overlap` records its term unmerged: it is the runset's own
+    # `l1.or(l2).output`, whose marker count `each_merged()` can change -- a
+    # cut whose triggering corner marks the whole cut and whose adjacent side
+    # falls short of the minimum is two markers there, the cut and the strip.
     polygon_terms = [
         term
         for term in (
@@ -1777,8 +1720,9 @@ def _check_rule_on_cell(
         )
         if term is not None
     ]
+    merge = rule.check != "via_side_overlap"
     for polygon_term in polygon_terms:
-        _record_polygons(state, rule, layer_label, cell, polygon_term)
+        _record_polygons(state, rule, layer_label, cell, polygon_term, merge)
 
 
 def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
@@ -1796,6 +1740,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_layer_selection(rule)
     validate_edge_band(rule)
     validate_implant_extension(rule)
+    validate_via_side_overlap(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -2011,6 +1956,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         "voltage_domain_warnings": voltage_domain_warnings,
         "unchecked_rules": unchecked_rules,
         **implant_coverage(setup),
+        **variant_rule_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
         "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
         **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
@@ -2380,13 +2326,12 @@ def run_drc(
     replay; an unscoped run omits the field.
 
     ``pdk_variant``/``pdk_root`` (the ``--pdk``/``--pdk-root`` flags, issue
-    #1901) resolve no rule content -- this curated engine's rules come
-    entirely from ``deck_name`` -- but, when either is given, are resolved
-    via :func:`klayout_tools.pdk.find_pdk` purely so ``provenance.pdk`` can
-    record which PDK revision the run was evidence for (the same shape
-    ``klt extract``/``klt sta``/``klt place-and-route`` already populate).
-    Omitting both (the default) leaves ``provenance.pdk`` ``None``, matching
-    every prior release's behaviour.
+    #1901) are resolved via :func:`klayout_tools.pdk.find_pdk` when either is
+    given, so ``provenance.pdk`` can record which PDK revision the run was
+    evidence for (the shape ``klt extract``/``klt sta``/``klt place-and-route``
+    already populate) and the deck can be rebound to that variant's stack,
+    reported as ``coverage.variant_rules`` (:mod:`~klayout_tools.drc_variant_rules`,
+    issue #10758). Omitting both (the default) leaves ``provenance.pdk`` ``None``.
 
     ``rules`` (issue #2768, the ``--rules`` flag) is a list of selector
     tokens -- exact rule ids or case-sensitive shell-style globs, already
@@ -2853,37 +2798,6 @@ def _run_net_space_check(
     )
 
 
-def _run_enclosing_adjacent_check(
-    region: Any, other_region: Any, d: int
-) -> tuple[Any, Any]:
-    """``check="enclosing_adjacent"``: sky130's two-adjacent-edges enclosure
-    rules (``via.5a``, ``m2.5``, ``via2.5``, ``via3.5``, #3316).
-
-    Mirrors ``sky130A_mr.drc``: the cut edges whose enclosure is below ``d``
-    (``enclosing_check(...).second_edges``) are tested for a *corner* --
-    two short edges meeting at an angle under 100 degrees -- and every cut
-    touching such a corner is a violation. So a cut passes when its short
-    sides (< ``d``) are at most one side or two opposite sides; it fails
-    when two adjacent sides are both short. A cut with no facing edge at
-    all yields no edge pair and is not reported here (the sibling
-    ``enclosing`` rule already reports an escape).
-
-    Returns ``(empty EdgePairs, cuts)``: one polygon per offending cut
-    (reported through ``run_drc``'s polygon-term path), not one entry per
-    corner, which is the official deck's per-cut counting.
-    """
-    import klayout.db as kdb
-
-    short_edges = region.enclosing_check(
-        other_region, d, metrics=kdb.Metrics.Projection
-    ).second_edges()
-    corners = short_edges.width_check(
-        1, metrics=kdb.Metrics.Euclidian, ignore_angle=100
-    )
-    bad_cuts = other_region.interacting(corners.polygons(1))
-    return kdb.EdgePairs(), bad_cuts
-
-
 def _voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
     """Layers whose overlap with a voltage marker can trigger a warning (#1110).
 
@@ -3114,23 +3028,31 @@ def _run_width_max_check(region: Any, rule: DrcRule, dbu_scale: float) -> Any | 
     return region.merged().with_bbox_max(0, max_d + 1, True)
 
 
-def _run_vertex_check(region: Any, rule: DrcRule, dbu: float) -> Any:
-    """Dispatch a :data:`_VERTEX_CHECKS` rule to its primitive (issue #2642).
-
-    The single-call analogue of :func:`_run_check` for the vertex check
-    kinds: ``"ongrid"`` -> :func:`_run_grid_check`, ``"angle"`` ->
-    :func:`_run_angle_check`. Both return an ``EdgePairs`` collection, and
-    neither has an ``outside_region``-style supplementary term, so this
-    returns the collection directly rather than ``_run_check``'s tuple.
-
-    ``dbu`` is the *layout's own* database unit in micrometres, which
-    ``"ongrid"`` needs (its grid is a physical distance, not a count of
-    deck-nominal units -- see :func:`_run_grid_check`); ``"angle"`` is
-    dimensionless and ignores it.
-    """
+def _run_boundary_check(region: Any, rule: DrcRule, dbu: float) -> Any:
+    """Return edge-pair markers for a merged layer's vertices or edges."""
     if rule.check in _GRID_CHECKS:
         return _run_grid_check(region, rule, dbu)
+    if rule.check == "edge_orientation":
+        return _run_edge_orientation_check(region, rule)
     return _run_angle_check(region, rule)
+
+
+def _run_edge_orientation_check(region: Any, rule: DrcRule) -> Any:
+    """One segment marker for each merged boundary edge off the allowed axes."""
+    from klayout.db import EdgePair, Edges
+
+    step = rule.orientation_step_deg
+    if step not in (45, 90):
+        raise DrcError(
+            f"rule '{rule.id}': check 'edge_orientation' requires "
+            f"orientation_step_deg of 45 or 90, got {step!r}"
+        )
+    allowed = Edges.OrthoEdges if step == 90 else Edges.OrthoDiagonalEdges
+    boundary = region.merged().edges()
+    # Merging edges again can cancel opposite sides of a narrow polygon.
+    boundary.merged_semantics = False
+    off_axis = boundary.with_angle(allowed, True)
+    return (EdgePair(edge, edge) for edge in off_axis.each())
 
 
 def _run_grid_check(region: Any, rule: DrcRule, dbu: float) -> Any:
@@ -3218,11 +3140,8 @@ def _run_angle_check(region: Any, rule: DrcRule) -> Any:
     30- and 60-degree corners under a 90 limit, while a rectangle and a
     45-degree-chamfered octagon report nothing under either.
 
-    **This is a minimum-angle bound, not an off-axis-edge detector** -- see
-    :attr:`~klayout_tools.decks.rules.DrcRule.angle_limit_deg` for why a
-    curated rule transcribed from an upstream "non 45 degree angle" rule
-    description still only enforces the bound the upstream primitive
-    actually enforces.
+    For constraints on the direction of the edges themselves, see
+    :func:`_run_edge_orientation_check`.
 
     Merged for the same reasons as every other check (#995; the DRC-DSL
     ``with_angle`` applies merged semantics too) -- the corners of a layer

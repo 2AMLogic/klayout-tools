@@ -127,17 +127,21 @@ def test_real_xschem_warns_on_the_line_an_rc_file_left_open(
     assert not output.exists()
 
 
-@pytest.mark.parametrize(
-    "records, dropped_lines", _RECORDS.values(), ids=list(_RECORDS)
-)
-def test_real_xschem_drops_the_records_the_scan_names(
-    tmp_path, real, records, dropped_lines
-):
+@pytest.mark.parametrize("row", list(_RECORDS))
+def test_real_xschem_drops_the_records_the_scan_names(tmp_path, real, row):
     """Every row of ``_RECORDS`` against xschem itself: it warns once for
     each record the scan names, and for no other."""
+    records, dropped_lines = _RECORDS[row]
     schematic = _schematic(tmp_path, _HEADER + records)
     output = tmp_path / "block.spice"
 
+    if row == "wire-with-three-fields":
+        # No instance is dropped, but the wire gate refuses the wire (#10559).
+        with pytest.raises(NetlistError) as excinfo:
+            run_netlist(schematic, str(output), block=True, **real)
+        assert excinfo.value.code == "incomplete_wire_record"
+        assert not output.exists()
+        return
     if not dropped_lines:
         payload = run_netlist(schematic, str(output), block=True, **real)
         assert _WARNING not in payload["diagnostics"]["stderr"].splitlines()

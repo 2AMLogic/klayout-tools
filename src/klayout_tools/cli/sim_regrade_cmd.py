@@ -26,6 +26,7 @@ from ..output_lock import OutputLockError
 from ..sim_errors import SimError
 from ..sim_regrade_run import run_regrade
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_error import emit_sim_error
 from .sim_report_out import _write_report_out
 
 EXIT_PASS = 0
@@ -133,7 +134,7 @@ def run(args: argparse.Namespace) -> int:
             dry_run=getattr(args, "dry_run", False),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_sim_error(exc, args.format)
     if record.get("dry_run"):
         # The validated selection preview: no dispatch, no companion record.
         from .sim_cmd import _print_dry_run_text

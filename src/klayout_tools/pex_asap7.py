@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 
 from .pex_errors import PexError
 
@@ -47,11 +48,15 @@ def fidelity_warnings_for_deck(deck_name: str | None) -> list[str]:
     ]
 
 
-def with_fidelity_warnings(result: dict, deck_name: str | None) -> dict:
+def with_fidelity_warnings(
+    result: dict, deck_name: str | None, extra: Sequence[str] = ()
+) -> dict:
     """Return ``result`` with the additive ``warnings: array<string>`` field
-    (issue #5203) set from ``fidelity_warnings_for_deck`` -- present only when
-    non-empty, so every non-asap7 report stays byte-identical."""
-    warnings = fidelity_warnings_for_deck(deck_name)
+    (issue #5203) set from ``fidelity_warnings_for_deck``, then ``extra`` --
+    the run's own entries (issue #9443), appended after the deck's. Present
+    only when non-empty, so a report with nothing to warn about stays
+    byte-identical."""
+    warnings = [*fidelity_warnings_for_deck(deck_name), *extra]
     if warnings:
         result["warnings"] = warnings
     return result

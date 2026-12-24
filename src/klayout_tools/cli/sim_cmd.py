@@ -29,12 +29,7 @@ docs/cli/sim.md's "Exit codes" section for the spike's flagged open question.
 ``--op-lint`` (issue #1718) runs the per-device operating-point sanity lint
 (:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request
 document* instead of the corner sweep, and emits that verb's own envelope.
-It is a deliberately separate mode rather than an extra key on the sweep
-payload: the whole point is to be the cheap *first* thing an agent runs when
-a measurement misses, so it must be able to say "fail" on its own exit code
-rather than hiding a dead device inside an otherwise-passing sweep report.
-Its exit codes keep the sweep's meanings (see ``docs/cli/sim.md``'s
-"Operating-point lint" section).
+Its independent envelope uses the sweep's exit codes.
 """
 
 import argparse
@@ -48,14 +43,23 @@ from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
+from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
-from .sim_measurement_text import print_measurement_head, print_monte_carlo
+from .sim_measurement_text import (
+    print_corner,
+    print_engine,
+    print_measurement_head,
+    print_monte_carlo,
+    print_unit_rows,
+)
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
@@ -77,12 +81,12 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
             for key in ("rndseed", "process_seed", "mismatch_seed")
             if key in unit
         )
-        print(f"  {unit.get('corner_id') or unit['id']}{seeds}")
+        print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {staged['name']} ({staged['kind']})")
+        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
-        print(f"  warning: {warning}")
+        print(f"  warning: {escaped(warning)}")
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
@@ -183,7 +187,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_sim_error(exc, args.format, details=refusal_fields(exc))
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -315,7 +319,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_sim_error(exc, args.format)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure
@@ -363,15 +367,7 @@ def _print_commands_text(report: dict, *, outdir: str) -> None:
             f"job {remote.get('job_id', '-')}"
         )
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        print(f"  {unit['id']} [{unit['status']}] exit={exit_desc}  {unit['stdout']}")
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=False)
 
 
 def _print_deck_text(report: dict, *, outdir: str) -> None:
@@ -391,7 +387,7 @@ def _print_deck_text(report: dict, *, outdir: str) -> None:
         f"timed_out: {report['timed_out']}"
     )
     env = report["environment"]
-    print(f"engine: {env['engine']} {env['engine_version'] or '-'}")
+    print_engine(env)
     print(f"outdir: {outdir}")
     if env.get("resume"):
         print(f"resume: skipped {env['resume']['resumed_units']} complete unit(s)")
@@ -401,19 +397,7 @@ def _print_deck_text(report: dict, *, outdir: str) -> None:
         instance = remote.get("instance_type") or "-"
         print(f"remote: {provider} {instance}")
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        resumed_tag = " (resumed)" if unit.get("resumed") else ""
-        print(
-            f"  {unit['id']} [{unit['status']}]{resumed_tag} exit={exit_desc} "
-            f"duration={unit['duration_s']}s  {unit['stdout']}"
-        )
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=True)
 
 
 def _print_text(report: dict) -> None:
@@ -437,7 +421,7 @@ def _print_text(report: dict) -> None:
     )
 
     env = report["environment"]
-    print(f"engine: {env['engine']} {env['engine_version'] or '-'}")
+    print_engine(env)
     # Issue #1274: `models_lib` is the same `{path, scope}` shape as
     # `netlist` above -- rendered through the shared helper so a PDK outside
     # the repo prints `<outside repo>`, never an absolute home path.
@@ -488,13 +472,7 @@ def _print_text(report: dict) -> None:
                 print(f"    plot: {plot}")
             print_monte_carlo(m.get("monte_carlo"))
 
-    corners = report["corners"]
-    if not corners:
-        return
-
-    print()
-    for corner in corners:
-        runtime = corner["runtime_s"]
-        print(f"{corner['corner_id']}  [{corner['status']}]  runtime={runtime}s")
-        for diag in corner["diagnostics"]:
-            print(f"    diagnostic: {diag['code']} - {diag['message']}")
+    if report["corners"]:
+        print()
+        for corner in report["corners"]:
+            print_corner(corner)
