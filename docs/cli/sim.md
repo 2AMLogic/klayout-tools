@@ -1108,7 +1108,12 @@ conservative estimate: `os.cpu_count() // 8`, floored to at least `1` — each
 solve/BLAS), so naive one-worker-per-corner oversubscribes a small box
 immediately. A non-positive or non-integer `max_workers` is an application
 error (exit 1). A `batch` job without a staged `max_workers` runs
-`--max-workers "$EDA_PHYSICAL_CORES"` (eight on a 16-vCPU instance).
+`--max-workers "$EDA_PHYSICAL_CORES"` (eight on a 16-vCPU instance) — a
+deck-list job too, since
+[#10710](https://github.com/2AMLogic/klayout-tools/issues/10710). A runner
+image whose harness does not export the variable gets no flag and falls back
+to that same `os.cpu_count() // 8` estimate (two on a 16-vCPU instance); see
+"The worker pool of a batch deck list".
 
 **Memory cap: `options.mem_per_worker_mb`** ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348)).
 The pool is sized from cores alone, so a deck that peaks near 5 GB per
@@ -1193,6 +1198,10 @@ For batch corners, each job’s `environment.remote` block (or its `fleet[]`
 entry) reports `requested_max_workers` from the submitted options and
 `worker_max_workers` from the worker report or a verified completion record.
 An absent or null worker observation means the effective width is unknown.
+For a batch deck list the width is read from the worker's report, from the
+pool record it wrote before its first deck when a killed job left no report,
+and per shard on a split run — where to find each is under "The worker pool
+of a batch deck list".
 `concurrency` comes from the fleet harness and counts jobs per instance.
 
 **Memory-kill classification** ([#8357](https://github.com/2AMLogic/klayout-tools/issues/8357)).
@@ -5884,18 +5893,82 @@ report gains `environment.remote.pool_diagnostic` and a stderr warning:
 
 It is absent when the pools agree, when the request named no
 `options.max_workers`, when the report carries no pool (a synthesized
-failure report), and when the worker's own `environment.memory_cap` set the
+failure report whose job left no pool record — see "The worker pool of a
+batch deck list"), and when the worker's own `environment.memory_cap` set the
 pool -- `options.mem_per_worker_mb` bounded it, as the request asked
 ([#8373](https://github.com/2AMLogic/klayout-tools/issues/8373)). The
 comparison follows the report, not the job's state label:
 a job that finished `failed`/`timeout` but whose collected outputs hold a
 complete deck report (see "Failed jobs: output recovery and the diagnostic you
 get") carries the diagnostic and the warning too — a pool smaller than
-requested is a leading reason such a job overran its bound. Evidence only: it
+requested is a leading reason such a job overran its bound, and so does a
+job whose report was lost but whose pool record came back. Evidence only: it
 never changes `status`. A split run keeps the first slice's diagnostic on the
 merged report, on a blocking run and on `--attach <shard map>` alike. The
 remedy is the runner image's: a worker-side fix is outside this repository, so
 size the list's serial bound for the pool you actually got, or update the image.
+
+### The worker pool of a batch deck list ([#10710](https://github.com/2AMLogic/klayout-tools/issues/10710))
+
+**The default.** A deck-list job that omits `options.max_workers` runs the
+pool every `batch` job documents: the job command asks its worker for
+`--max-workers "$EDA_PHYSICAL_CORES"` — eight on a 16-vCPU instance — exactly
+as a corner job does. Until #10710 it asked for nothing, so the worker fell
+back to `local-parallel`'s own `os.cpu_count() // 8` estimate and ran about
+two decks at a time where eight were promised, with nothing in the report to
+say so. An explicit `options.max_workers` (or `--max-workers`) is forwarded
+as the request's width and adds no flag. A runner image whose harness does not
+export `$EDA_PHYSICAL_CORES` gets no flag and keeps that fallback (two on a
+16-vCPU instance); the host cap `KLT_SIM_MAX_WORKERS` and the memory cap
+above are applied by the worker on the job instance, as for any pool. With
+eight decks running at once instead of two, a list whose decks are
+memory-heavy should declare `options.mem_per_worker_mb`: the worker's memory
+cap only exists when the option does.
+
+**Where the observed width is.** Before its first deck starts, the
+`local-parallel` runner a batch job re-invokes writes `pool.json` -- the pool
+block its report would carry -- into the job's own output root
+(`$EDA_OUTPUT_DIR`, beside `report.json`). The job command names that
+directory in `KLT_SIM_POOL_RECORD_DIR`; a run you start yourself writes no
+record, so it adds no file to your `--outdir`. So the width is readable in
+every outcome:
+
+| Outcome | Where |
+| --- | --- |
+| A job that published its report | `environment.max_workers`, as collected |
+| A job killed before it published one (`batch_job_timeout`, `batch_job_failed`) | `environment.max_workers`, recovered from `pool.json` with `mem_per_worker_mb` / `memory_cap` when they applied; `null` for a runner image that predates the record |
+| A split run, per slice | `environment.remote.shards[].max_workers` (`null` when that shard's width is unknown) |
+| A split run, the run | `environment.max_workers`: the one width every shard observed, else `null` — the first slice's width is never presented as the whole run's |
+
+A recovered width is compared with the request like a collected one, so a
+job that asked for eight, ran two and lost its report still gets
+`environment.remote.pool_diagnostic` and its stderr warning.
+
+**The pre-submit advisory.** The client cannot see the job instance's pool,
+so before any upload — in `--dry-run` too — a deck list that omits
+`options.max_workers` under a stated `batch.job_timeout_s` is checked against
+an *assumed* width: `$EDA_PHYSICAL_CORES` from the submitting environment when
+it names a positive integer, else 2, the `os.cpu_count() // 8` fallback on a
+16-vCPU instance. The decks' own `timeout_s` budgets are scheduled onto that
+pool in request order, and when the result outlasts the limit the job is
+killed at (the stated bound, or the fleet's `max_job_seconds` when lower),
+one advisory `klt sim: warning:` names the assumed width and its basis, the
+waves and seconds, the limit, and a remedy:
+
+```text
+klt sim: warning: options.max_workers is unset for a deck list of 4 unit(s), so the worker's pool is whatever the job instance resolves: assuming 2 deck(s) at a time (the os.cpu_count() // 8 fallback on a 16-vCPU instance, which a runner image without EDA_PHYSICAL_CORES applies), the decks' timeout_s budgets can keep that pool busy for 2 wave(s), about 1200s -- over the stated batch.job_timeout_s of 1000s, where a job still running is killed and every unit it holds is reported batch_job_timeout. The estimate holds only if every deck uses its whole budget: a deck usually finishes sooner, so it is a bound, not a prediction. Set options.max_workers to at least 4 (the narrowest pool whose estimate fits), raise batch.job_timeout_s (never above the fleet's max_job_seconds), or split the list with batch.max_units_per_job.
+```
+
+The estimate is conditional by construction — four 600 s decks take two
+waves at two wide (1,200 s) although each deck fits, where two of them fit in
+one wave — and the warning is advisory under every `job_ceiling_check` mode:
+it never refuses, adds no `job_ceiling` field, and leaves the ceiling
+assessment serial and independent, as before. Nothing is said when no bound
+is stated (the serial bound is then the limit), when `options.max_workers` is
+stated, or when a single deck's budget is already over the limit (the
+per-unit advisory above owns that case). `--batch-set` prints it at the
+member's submit, not in its silent preflight, and a split announces each
+slice at risk, in `--dry-run` too (a dry run prints identical notices once).
 
 ### Recovering finished decks after a whole-job timeout ([#9412](https://github.com/2AMLogic/klayout-tools/issues/9412))
 
