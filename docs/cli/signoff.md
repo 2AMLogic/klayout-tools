@@ -695,12 +695,33 @@ instead of being graded.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
-**Attribution.** Violations that carry a `source_cell` -- the curated
+**Attribution.** Violations that carry a `source_cell` — the curated
 engine, and (since the `klayout` engine's per-instance attribution) RDB
-markers that fall inside a placed instance (`drc.md`) -- must be an excepted
+markers that fall inside a placed instance (`drc.md`) — must be an excepted
 cell or lie beneath one (an excepted cell appears in its `source_path`).
 Markers with `source_cell: null` (e.g. top-level geometry) are graded by
 per-rule counts alone. A clean report grades as before and ignores the list.
+
+On `--engine klayout`, `source_cell` says where a marker landed, not who
+drew it: it names the innermost placed instance whose bounding box contains
+the marker, whether or not that instance drew anything the rule measures
+(`drc.md`, "Per-instance attribution"). An overlapping instance — a via
+over a pin is the common case — therefore takes a stock cell's own marker,
+and on attribution alone the cell's exception would lapse as
+`violation_outside_excepted_cell` although the cell is unmodified and
+reproduces the marker alone (issue #11092). Such a marker is covered
+instead by a **bare-cell match**: a marker filed under no excepted cell is
+accepted when a marker of an exception's `bare_cell_report`, reported under
+the excepted cell itself, lands exactly on it — same rule, same `bbox` —
+through a placement of the excepted cell in the block layout (`layout`,
+else the report's `file`), whatever that placement's transformation and
+whether it is arrayed or nested. Containment in the excepted cell's
+bounding box is not enough: a violation drawn over the cell by other
+geometry matches no bare-cell marker and still lapses. Each bare-cell
+marker accounts for at most one block marker per placement, so a duplicate
+marker at one spot needs a duplicate in the bare report. A block layout or
+bare-cell report that cannot be read accounts for nothing, and the
+exception lapses as before.
 
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
 (JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`) and as

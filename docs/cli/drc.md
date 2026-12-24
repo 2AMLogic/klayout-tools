@@ -1989,7 +1989,10 @@ real open_pdks install never pays for the extra probe.
   (their coordinates are in another frame than the walk's). An RDB item
   carries no rule or layer identity, so the curated engine's ownership test
   is not available here: a marker that merely lands inside an instance is
-  filed under it, even when that instance drew none of it.
+  filed under it, even when that instance drew none of it — so
+  `source_cell` says where the marker landed, not who drew it, and an
+  overlapping instance can take a stock cell's own marker (issue #11092;
+  see "Per-instance attribution" below).
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -5300,6 +5303,19 @@ are told apart by transform, not by cell name):
 - otherwise they carry the owning placement's cell and instance path as
   usual, including for a child's own corners and for a T-vertex where the
   child's edge supplies the offending coordinate.
+
+**On `--engine klayout`, these fields say where a marker landed, not who
+drew it.** An RDB item carries no source shapes, so its marker gets the
+containment rule alone: the innermost placed instance whose bounding box
+contains it, whether or not that instance drew anything the rule measures.
+An overlapping instance — a via over a pin is the common case — therefore
+takes a stock cell's own marker (issue #11092): the cell is unmodified and
+reproduces the marker alone, yet the marker is filed under the neighbour.
+`klt signoff`'s foundry-cell exceptions cover such a marker by a
+**bare-cell match** against the excepted cell's own report — same rule and
+`bbox`, through a placement of the excepted cell in the block layout —
+instead of by `source_cell`
+([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
 Detection is unchanged — the same markers are reported at the same
 coordinates; only who they are filed under differs. Spacing, enclosure and
