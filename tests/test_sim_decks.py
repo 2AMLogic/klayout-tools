@@ -2176,24 +2176,24 @@ class TestEngineVersionPin:
         assert report["unit_count"] == 2
 
     @pytest.mark.parametrize(
-        ("reported", "ok"), [("46.1", True), ("42", False), (None, False)]
+        ("reported", "refusal"), [("46.1", None), ("42", "unmet"), (None, "unreported")]
     )
     def test_offhost_pin_checked_against_report(
-        self, tmp_path, monkeypatch, reported, ok
+        self, tmp_path, monkeypatch, reported, refusal
     ):
         def fake_run(request, **_):
             return {"environment": {"engine_version": reported}}
 
         monkeypatch.setattr(sim, "run_deck_request", fake_run)
         request = batch_deck_request(tmp_path, engine_version="46")
-        if ok:
+        if refusal is None:
             assert run_local(tmp_path, request)["environment"] == {
                 "engine_version": reported
             }
             return
         with pytest.raises(sim.SimError) as exc:
             run_local(tmp_path, request)
-        assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
+        assert exc.value.code == f"engine_version_{refusal}"  # no version: #11029
 
 
 class TestDecksRequestFeatureReport:
