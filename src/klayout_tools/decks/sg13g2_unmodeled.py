@@ -180,28 +180,42 @@ _BEOL_UNMODELED_RULES: tuple[str, ...] = (
 _CONT_ENDCAP_UNMODELED_RULES: tuple[str, ...] = ("M1.c1",)
 
 #: Transistor rules of the same v0.3.0 ``sg13g2_maximal.drc`` that no rule in
-#: ``DECK`` measures (issue #10705), with their ``sg13g2_tech_default.json``
-#: ``drc_rules`` values:
+#: ``DECK`` measures (issues #10705, #10737), with their
+#: ``sg13g2_tech_default.json`` ``drc_rules`` values where one exists:
 #: - ``Act.c``: min. Activ drain/source extension, 0.23 um.
 #: - ``Cnt.f``: min. Cont on Activ space to GatPoly, 0.11 um.
+#: - ``Cnt.j``: no Cont on GatPoly over Activ.
+#: - ``Gat.c``: min. GatPoly extension over Activ (end cap), 0.18 um.
+#: - ``Gat.f``: no 45-degree or 90-degree angle for GatPoly on Activ.
 #: - ``pSD.i``: min. pSD enclosure of a PFET gate not inside ThickGateOx,
 #:   0.30 um.
+#: - ``pSD.i1``: the same for a PFET gate inside ThickGateOx, 0.40 um.
 #: - ``pSD.j``: min. pSD space to an NFET gate not inside ThickGateOx, 0.30 um.
+#: - ``pSD.j1``: the same for an NFET gate inside ThickGateOx, 0.40 um.
 #: Remove an id here when its rule is added.
 _DEVICE_UNMODELED_RULES: tuple[str, ...] = (
     "Act.c",
     "Cnt.f",
+    "Cnt.j",
+    "Gat.c",
+    "Gat.f",
     "pSD.i",
+    "pSD.i1",
     "pSD.j",
+    "pSD.j1",
 )
 
 #: Everything this deck knowingly does not transcribe, listed sorted in
 #: ``coverage.unmodeled_rules`` so a clean verdict is not read as covering it
 #: (see ``decks.get_unmodeled_rules``): pad and latch-up #3854, BEOL #9209,
-#: Cont endcap #9224, transistor rules #10705, and the DRM rule families of
-#: #9998 -- Passiv, seal ring, metal slits, antenna, ThickGateOxide, 3.3 V
-#: gate lengths, net-aware well spacing, top-metal density and the
+#: Cont endcap #9224, transistor rules #10705 and #10737, and the DRM rule
+#: families of #9998 -- Passiv, seal ring, metal slits, antenna, ThickGateOxide,
+#: 3.3 V gate lengths, net-aware well spacing, top-metal density and the
 #: Activ/GatPoly/TopMetal fillers (:mod:`.sg13g2_unmodeled_families`).
+#:
+#: Not the whole remainder: the runset defines more ids than this deck checks
+#: or lists, so ``klt drc`` reports the list as partial (issue #10737; the
+#: registry of decks that say so is ``decks.unmodeled_notes``).
 UNMODELED_RULES: tuple[str, ...] = tuple(
     sorted(
         _PAD_LATCHUP_UNMODELED_RULES
