@@ -262,8 +262,7 @@ def _parasitic_model_header_comment(
     the scope of.
     """
     lines = ["* parasitic model (--parasitics):"]
-    for key, value in PARASITIC_MODEL_SCOPE.items():
-        lines.append(f"* - {key}: {value}")
+    lines += [f"* - {key}: {value}" for key, value in PARASITIC_MODEL_SCOPE.items()]
     lines.append(_substrate_tie_header_line(substrate_tie_ohms))
     return "\n".join(lines)
 
