@@ -1,11 +1,10 @@
 """Batch job contract constants and exceptions.
 
-First seam split out of :mod:`klayout_tools.sim_batch` (issue #4065), moved
-verbatim, then split by section so each file stays within the size limit:
-this module holds the constants and exceptions; ``sim_batch_contract_spec``,
-``_worker``, ``_preflight`` and ``_jobspec`` hold the rest.
-Patch names in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
-``sim_batch_contract_worker``).
+First seam split out of :mod:`klayout_tools.sim_batch` (issue #4065), then split
+by section so each file stays within the size limit: this module holds the
+constants and exceptions; ``sim_batch_contract_spec``, ``_worker``,
+``_preflight`` and ``_jobspec`` hold the rest. Patch names in the module that
+defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in ``sim_batch_contract_worker``).
 """
 
 from __future__ import annotations
