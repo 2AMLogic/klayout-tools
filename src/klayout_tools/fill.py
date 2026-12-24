@@ -34,10 +34,9 @@ rewritten.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
-from ._c_stdout import magic_output_problem
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number, is_number
 from ._layout import bbox_um_dict, clip_box, load_layout, resolve_top_cell, write_layout
 
@@ -375,8 +374,10 @@ def run_fill(
     this repo with a citable source.
 
     Raises :class:`FillError` before the input is read when ``output_path``
-    resolves to ``layout_path`` (``os.path.realpath``, so another spelling or
-    a symlink counts): fill writes a new layout, it never modifies the input.
+    names the file of ``layout_path``: the same path, another spelling or a
+    symlink to it, and also a hard link, a name in other letter case on a
+    file system that ignores case, a ``~/`` path or a ``file:`` name (issue
+    #10764). Fill writes a new layout, it never modifies the input.
     """
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
@@ -384,11 +385,13 @@ def run_fill(
     problem = magic_output_problem(output_path)
     if problem:
         raise FillError(problem)
-    if os.path.realpath(output_path) == os.path.realpath(layout_path):
-        raise FillError(
-            "--output must differ from the input: klt fill writes a new layout, "
-            "it never modifies the input"
-        )
+    require_distinct_output(
+        layout_path,
+        output_path,
+        FillError,
+        "--output must differ from the input: klt fill writes a new layout, "
+        "it never modifies the input",
+    )
 
     layout = load_layout(layout_path, FillError)
     import klayout.db as kdb
