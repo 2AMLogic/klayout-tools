@@ -75,6 +75,26 @@ async function openViewerFromDownloads(): Promise<HTMLElement> {
 }
 
 describe("DetailPage GdsViewer overlay (issue #943)", () => {
+  it("embeds the live GDS workbench inline at the top when downloadable with a layout_file", async () => {
+    const { container } = render(
+      <DetailPage
+        layout={makeLayout({
+          downloadable: true,
+          layout_file: "buf_4.gds",
+          status: "in design — simulation evidence",
+        })}
+      />,
+    );
+
+    const inlineSection = screen.getByTestId("detail-inline-gds");
+    const inlineCanvas = await within(inlineSection).findByTestId("gds-canvas-stub");
+    expect(inlineCanvas).toHaveAttribute(
+      "data-file-url",
+      "/blocks/sky130_fd_sc_hd__buf_4/buf_4.gds",
+    );
+    expect(container.textContent).not.toContain("\u2014");
+  });
+
   it("renders the download link and a 'View in browser' button that opens the embedded viewer when downloadable with a layout_file", async () => {
     render(
       <DetailPage

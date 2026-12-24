@@ -4,19 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardTitle, CardDescription } from "@/components/ui/card";
 import { GdsViewer } from "@/components/layout";
 import { blockAssetUrl } from "@/lib/blockAssets";
+import { pdkOf } from "@/lib/gallery";
 import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
+import { cleanCopy } from "@/lib/utils";
 
 /**
- * LayoutCard — one gallery card per discovered block (ported from
- * `LayoutCard.astro` in issue #92's Astro -> React migration; originally
- * issue #63, upgraded with 1-click `Inspect GDS`).
- *
- * Renders a thumbnail (preferring the composite `overview` render, else the
- * first `renders` entry, falling back to a static placeholder), the block
- * `name` + `description`, an honest status chip driven by `Layout.status`
- * (omitted entirely for `"ok"` blocks), metric & verification badges, and a
- * direct 1-click `Inspect GDS` trigger whenever the block has a staged
- * downloadable layout stream.
+ * LayoutCard — compact hardware-instrument silicon die card.
  */
 export interface LayoutCardProps {
   layout: Layout;
@@ -53,6 +46,7 @@ export function LayoutCard({ layout }: LayoutCardProps) {
   const displayName = layout.name || layout.slug;
   const href = `/${layout.slug}/`;
   const status = layout.status;
+  const pdk = pdkOf(layout);
 
   const canInspectGds = layout.downloadable === true && layout.layout_file !== undefined;
   const layoutFileUrl = canInspectGds
@@ -79,7 +73,7 @@ export function LayoutCard({ layout }: LayoutCardProps) {
         href={href}
         className="flex flex-1 flex-col no-underline focus-visible:outline-none"
       >
-        <div className="relative aspect-4/3 overflow-hidden bg-night">
+        <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-night p-1">
           <img
             src={thumb.src}
             alt={
@@ -95,10 +89,15 @@ export function LayoutCard({ layout }: LayoutCardProps) {
                 : "block h-full w-full object-contain"
             }
           />
+          {pdk && (
+            <span className="absolute top-1.5 left-1.5 rounded-[2px] border border-border bg-night px-1.5 py-0.5 font-mono text-[0.62rem] tracking-wider text-cyan uppercase">
+              {pdk}
+            </span>
+          )}
           {status !== "ok" && (
             <Badge
               variant={STATUS_BADGE_VARIANT[status]}
-              className="absolute top-2.5 right-2.5 backdrop-blur-sm"
+              className="absolute top-1.5 right-1.5"
             >
               {STATUS_LABEL[status]}
             </Badge>
@@ -107,25 +106,23 @@ export function LayoutCard({ layout }: LayoutCardProps) {
 
         <CardContent className="flex-1">
           <CardTitle>{displayName}</CardTitle>
-          {layout.description && <CardDescription>{layout.description}</CardDescription>}
+          {layout.description && (
+            <CardDescription>{cleanCopy(layout.description)}</CardDescription>
+          )}
 
-          <ul className="mt-1 flex flex-wrap gap-1.5">
+          <ul className="mt-0.5 flex flex-wrap gap-1">
             {layout.layer_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Layers
-                  </span>
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">L</span>
                   <span className="font-semibold text-fog">{layout.layer_count}</span>
                 </Badge>
               </li>
             )}
             {layout.cell_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Cells
-                  </span>
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">C</span>
                   <span className="font-semibold text-fog">
                     {layout.cell_count.toLocaleString()}
                   </span>
@@ -134,10 +131,8 @@ export function LayoutCard({ layout }: LayoutCardProps) {
             )}
             {layout.instance_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Instances
-                  </span>
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">I</span>
                   <span className="font-semibold text-fog">
                     {layout.instance_count.toLocaleString()}
                   </span>
@@ -147,26 +142,26 @@ export function LayoutCard({ layout }: LayoutCardProps) {
             {layout.drc !== undefined && (
               <li>
                 <Badge
-                  variant={layout.drc.violation_count > 0 ? "warn" : "default"}
-                  className="gap-1.5"
+                  variant={layout.drc.violation_count > 0 ? "warn" : "ok"}
+                  className="gap-1"
                 >
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">DRC</span>
+                  <span className="text-[0.6rem] tracking-wide uppercase">DRC</span>
                   <span className="font-semibold">
                     {layout.drc.status === "clean"
                       ? "clean"
-                      : `${layout.drc.violation_count} violation${layout.drc.violation_count === 1 ? "" : "s"}`}
+                      : `${layout.drc.violation_count}`}
                   </span>
                 </Badge>
               </li>
             )}
             {layout.em_export_file !== undefined && (
               <li>
-                <Badge className="border-cyan/50 text-cyan">3D Field</Badge>
+                <Badge variant="ok">3D Field</Badge>
               </li>
             )}
             {layout.schematic !== undefined && (
               <li>
-                <Badge className="border-border text-fog-dim">Schematic</Badge>
+                <Badge className="border-border text-fog-dim">SCH</Badge>
               </li>
             )}
             {layout.signals !== undefined && (
@@ -178,24 +173,26 @@ export function LayoutCard({ layout }: LayoutCardProps) {
         </CardContent>
       </a>
 
-      {canInspectGds && layoutFileUrl && (
-        <div className="flex items-center justify-between border-t border-border bg-night/60 px-4 py-2">
+      <div className="flex items-center justify-between border-t border-border bg-night-900 px-3 py-1.5">
+        {canInspectGds && layoutFileUrl ? (
           <button
             type="button"
             onClick={() => setIsViewerOpen(true)}
             aria-label={`Inspect GDS for ${displayName}`}
-            className="rounded border border-orange/80 bg-panel px-2.5 py-1 font-mono text-[0.73rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-orange-dim bg-night px-2 py-0.5 font-mono text-[0.7rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
             Inspect GDS
           </button>
-          <a
-            href={href}
-            className="font-mono text-[0.73rem] text-fog-dim no-underline hover:text-cyan"
-          >
-            Details &rarr;
-          </a>
-        </div>
-      )}
+        ) : (
+          <span className="font-mono text-[0.68rem] text-fog-dim">Renders + metrics</span>
+        )}
+        <a
+          href={href}
+          className="font-mono text-[0.7rem] text-fog-dim no-underline hover:text-cyan"
+        >
+          Bench &rarr;
+        </a>
+      </div>
 
       {canInspectGds && layoutFileUrl && (
         <GdsViewer
