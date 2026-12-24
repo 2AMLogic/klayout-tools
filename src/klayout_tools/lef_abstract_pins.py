@@ -1,13 +1,37 @@
 """Per-pin helpers for ``klt lef-abstract`` that work on the resolved
-``pins_report`` entries alone: grouping same-named socket pins into one LEF
-``PIN`` (issue #8336) and the ``unroutable_pins[]`` echo (issue #464). Kept
-out of ``lef_abstract.py`` so that file, pinned by
-``file-size-baseline.json``'s ratchet, does not grow.
+``pins_report`` entries alone: the report's ``pins[]`` array, grouping
+same-named socket pins into one LEF ``PIN`` (issue #8336) and the
+``unroutable_pins[]`` echo (issue #464). Kept out of ``lef_abstract.py`` so
+that file, pinned by ``file-size-baseline.json``'s ratchet, does not grow.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+
+def report_pins(pins_report: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The report's ``pins[]`` array: the public subset of each resolved pin
+    entry, in ``pins_report``'s own (name-sorted) order. Moved here unchanged
+    from ``lef_abstract.py`` (issue #10902) so that file does not grow;
+    ``obs_covering_layers`` is set on each entry beforehand by
+    :func:`~klayout_tools.lef_abstract_obs_access.report_obs_coverage`."""
+    return [
+        {
+            "name": pin["name"],
+            "direction": pin["direction"],
+            "use": pin["use"],
+            "layer": pin["lef_layer"],
+            # Issue #2839: the descriptor's declared GDS (layer,
+            # datatype), so a consumer can match this PIN against the
+            # same pin's `klt socket-check` port facts.
+            "gds_layer": pin["gds_layer"],
+            "geometry_source": pin["geometry_source"],
+            "rects_um": pin["rects_um"],
+            "obs_covering_layers": pin["obs_covering_layers"],
+        }
+        for pin in pins_report
+    ]
 
 
 def unroutable_pins(pins_report: list[dict[str, Any]]) -> list[dict[str, Any]]:

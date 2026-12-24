@@ -26,7 +26,8 @@ from .lef_abstract_no_layout import (
     resolve_tech_context,
     tech_lef_reference,
 )
-from .lef_abstract_pins import group_pins_by_name, unroutable_pins
+from .lef_abstract_obs_access import report_obs_coverage
+from .lef_abstract_pins import group_pins_by_name, report_pins, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .lef_abstract_write import (
     _polygon_to_um_shape,
@@ -160,6 +161,18 @@ def run_lef_abstract(
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
         obs_mode=obs_mode,
+        routing_stack=tuple(routing_layers),  # declaration order: bottom to top
+        dbu_um=dbu_um,
+        warnings=warnings,
+    )
+    report_obs_coverage(
+        pins_report=pins_report,
+        obs_regions=obs_regions,
+        routing_stack=tuple(routing_layers),
+        width_dbu=round(width_um / dbu_um),
+        height_dbu=round(height_um / dbu_um),
+        obs_mode=obs_mode,
+        warnings=warnings,
     )
     obs_report = [
         (name, [_polygon_to_um_shape(poly, dbu_um) for poly in region.each_merged()])
@@ -222,21 +235,7 @@ def run_lef_abstract(
         "frame_shift_um": {"x": round(frame_um[0], 6), "y": round(frame_um[1], 6)},
         "cell_library": cell_library,
         "tech_lef": tech_lef_reference(tech_lef, pdk_info),
-        "pins": [
-            {
-                "name": pin["name"],
-                "direction": pin["direction"],
-                "use": pin["use"],
-                "layer": pin["lef_layer"],
-                # Issue #2839: the descriptor's declared GDS (layer,
-                # datatype), so a consumer can match this PIN against the
-                # same pin's `klt socket-check` port facts.
-                "gds_layer": pin["gds_layer"],
-                "geometry_source": pin["geometry_source"],
-                "rects_um": pin["rects_um"],
-            }
-            for pin in pins_report
-        ],
+        "pins": report_pins(pins_report),
         "pin_count": len(pins_report),
         "unroutable_pins": unroutable_pins(pins_report),
         "obs_mode": obs_mode,

@@ -92,15 +92,16 @@ LAYER li1
   PITCH 0.46 0.34 ;
   OFFSET 0.23 0.17 ;
   WIDTH 0.17 ;
+  SPACING 0.23 ;
 END li1
 """
-    header = parse_lef_header(text)
-    assert header["layers"] == [
+    assert parse_lef_header(text)["layers"] == [
         {
             "name": "li1",
             "type": "ROUTING",
             "direction": "VERTICAL",
             "width_um": 0.17,
+            "spacing_um": 0.23,
             "pitch_x_um": 0.46,
             "pitch_y_um": 0.34,
             "offset_x_um": 0.23,
@@ -132,8 +133,7 @@ END met1
 
 def test_non_routing_layer_has_type_but_no_pitch_offset():
     text = "LAYER nwell\n  TYPE MASTERSLICE ;\nEND nwell\n"
-    header = parse_lef_header(text)
-    layer = header["layers"][0]
+    (layer,) = parse_lef_header(text)["layers"]
     assert layer["type"] == "MASTERSLICE"
     assert layer["pitch_x_um"] is None
     assert layer["offset_x_um"] is None
@@ -142,7 +142,7 @@ def test_non_routing_layer_has_type_but_no_pitch_offset():
 def test_layer_statements_not_confused_by_a_spacingtable_stanza():
     """A multi-line SPACINGTABLE statement (no nested block, just a
     multi-line statement ending in `;`) must not break the single-block
-    LAYER regex or leak WIDTH/PITCH from the wrong statement."""
+    LAYER regex or leak WIDTH/PITCH/SPACING from the wrong statement."""
     text = """\
 LAYER met1
   TYPE ROUTING ;
@@ -157,9 +157,9 @@ LAYER met1
   RESISTANCE RPERSQ 0.125 ;
 END met1
 """
-    header = parse_lef_header(text)
-    assert len(header["layers"]) == 1
-    assert header["layers"][0]["width_um"] == 0.14
+    (layer,) = parse_lef_header(text)["layers"]
+    assert layer["width_um"] == 0.14
+    assert layer["spacing_um"] is None
 
 
 def test_parses_thickness_current_density_and_resistance():

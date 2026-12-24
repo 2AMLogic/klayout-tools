@@ -55,7 +55,9 @@ def resolve_tech_context(
 
     Returns ``(pdk_info, tech_lef, tech_header, routing_layers,
     gds_to_lef)``. Raises ``error`` for an unresolvable PDK, a missing tech
-    LEF for ``cell_library``, or a missing KLayout layer map.
+    LEF for ``cell_library``, or a missing KLayout layer map. ``layers`` in
+    ``tech_header``, and so ``routing_layers``, keep the tech LEF's
+    declaration order (bottom to top) rather than a name sort.
     """
     try:
         pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
@@ -70,7 +72,11 @@ def resolve_tech_context(
             f"under resolved PDK install '{pdk_info['variant']}' at "
             f"'{pdk_info['root']}'"
         )
-    tech_header = read_lef_header(tech_lef)
+    tech_header = read_lef_header(tech_lef, sort_layers=False)
+    # Declaration order -- a tech LEF declares its stack bottom to top, the
+    # convention `klt place-and-route`'s route layer ranges rely on too -- is
+    # what "above a pin's layer" means for issue #10902's pin-access report;
+    # every consumer of this mapping looks layers up by name or sorts them.
     routing_layers = {
         layer["name"]: layer
         for layer in tech_header["layers"]
