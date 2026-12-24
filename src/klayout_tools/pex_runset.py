@@ -206,6 +206,22 @@ def pin_control_fields(options: PexExtractOptions) -> dict[str, Any]:
     return fields
 
 
+#: The key a merged leg's report carries the curated leg's warnings about its
+#: ``--critical-net*`` selection under (issue #11075): the strings ``klt pex``
+#: copies into its own ``warnings``, which carry no other extraction warning.
+CRITICAL_NET_WARNINGS = "critical_net_warnings"
+
+
+def critical_net_warnings(extract_report: Mapping[str, Any]) -> list[str]:
+    """The ``--critical-net*`` selector warnings of a merged leg's report
+    (issue #11075), ``[]`` for every other report.
+
+    They are the curated leg's own, so a selector that matches no net is
+    reported in the ``klt pex`` envelope exactly as ``klt extract`` reports
+    it, under the same flag."""
+    return list(extract_report.get(CRITICAL_NET_WARNINGS) or ())
+
+
 #: The all-defaults bundle (B008: a module-level singleton, so it can serve
 #: as :func:`run_extract_leg`'s argument default). Every field is
 #: ``None``/``False``, the exact options a caller passed before issue #7818
@@ -345,6 +361,10 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
       ``deck`` / ``attached_card_count``. A net that cannot be matched is
       listed here, never silently dropped or silently merged; a connectivity
       disagreement between the two engines is reported, not compared.
+    - ``lateral_coupling`` -- present only on a merged leg given a
+      ``--critical-net*`` selector (issue #11075): ``klt extract``'s own
+      ``"computed"`` / ``"unmodelled"`` capability signal for the lateral
+      pass, which the curated leg runs on the selectors' *curated* net names.
     """
     if extract_report.get("engine") != RUNSET_ENGINE:
         census_keys = (
@@ -374,6 +394,11 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
     else:
         fields["parasitics_carried"] = bool(correspondence.get("attached_card_count"))
         fields["net_correspondence"] = dict(correspondence)
+        lateral_coupling = (extract_report.get("parasitics") or {}).get(
+            "lateral_coupling"
+        )
+        if lateral_coupling is not None:
+            fields["lateral_coupling"] = lateral_coupling
     return fields
 
 
@@ -398,9 +423,9 @@ def run_extract_leg(
       runs the runset leg *and* a curated parasitic extraction, joins them
       by the geometric net correspondence, and attaches the curated
       parasitic network to the runset devices. ``deck_name`` and the
-      ``label_layers``/``device_models`` fields of ``options`` route to the
-      curated leg here; every other option only a richer curated parasitic
-      model could serve is refused by name in there.
+      ``label_layers``/``device_models``/``critical_net*`` fields of
+      ``options`` route to the curated leg here; every other option only a
+      richer curated parasitic model could serve is refused by name in there.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
     for every extraction-side failure and usage refusal.

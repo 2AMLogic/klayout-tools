@@ -169,6 +169,10 @@ def _combine_extract_reports(
       top-level field -- the combined netlist really is missing the second
       top's devices, and that limit disclosure is the field's whole job.
     - ``parasitics`` is :func:`_combine_parasitics`.
+    - the ``--critical-net*`` selector warnings of a merged leg (issue
+      #11075) are concatenated in ``--top`` order: a pattern resolves
+      against *that* top's nets, so one top's zero-match finding is not
+      the next top's.
     - Everything else -- the flag echoes (``label_layers``,
       ``device_models``, ``rename_declared_pins``, ``pin_ties``, ``pdk``) and
       ``provenance`` -- is the first top's. Those are this run's own inputs,
@@ -199,6 +203,16 @@ def _combine_extract_reports(
     combined["parasitics"] = _combine_parasitics(
         [report.get("parasitics") or {} for report in reports]
     )
+    from .pex_runset import CRITICAL_NET_WARNINGS, critical_net_warnings
+
+    # Issue #11075: a `--critical-net*` pattern resolves against *that*
+    # top's nets, so a selector matching nothing in a later top must not be
+    # lost behind the first top's clean result.
+    carried = [critical_net_warnings(report) for report in reports]
+    if any(carried):
+        combined[CRITICAL_NET_WARNINGS] = [
+            warning for warnings in carried for warning in warnings
+        ]
     return combined
 
 

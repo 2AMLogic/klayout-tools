@@ -17,6 +17,14 @@ to the single-lumped-R form the ``parasitics.nets[]`` report already
 publishes (``rc_model: "lumped"``). Unmatched nets get no parasitics --
 listed in the envelope, never silently dropped or silently merged.
 
+The ``--critical-net*`` selectors (issue #11075) are honoured here, and only
+here, under the runset engine: the lateral (same-layer, sidewall) pass runs
+on the curated side, scoped to the *curated* net names the selectors
+resolve to, and every pair it finds reaches the leg through
+``nets[].coupled`` like any vertical pair. A pair whose endpoint the
+correspondence cannot carry is listed in ``omitted_couplings``, never
+guessed.
+
 :func:`merged_runset_extract` drives the whole route: the runset leg
 exactly as the parasitic-free one runs it, a second curated-deck extraction
 **with** parasitics, the join, the merge, and the report enrichment. It
@@ -47,12 +55,16 @@ from .pex_net_correspondence import (
     correspondence,
     preferred_renames,
 )
-from .pex_runset import PexExtractOptions
+from .pex_runset import CRITICAL_NET_WARNINGS, PexExtractOptions
 
 #: The leg header line the merged writer replaces when it attaches cards.
 _HEADER_NO_PARASITICS = (
     "* no parasitics: this engine extracts devices and connectivity only\n"
 )
+
+#: Every warning the curated leg emits about a ``--critical-net*`` selection
+#: names the flag.
+_CRITICAL_NET_FLAG = "--critical-net"
 
 
 def _format_number(value: float) -> str:
@@ -281,6 +293,31 @@ def _rewrite_netlist(
     path.write_text("".join(lines), encoding="utf-8")
 
 
+def _carry_critical_net_selectors(
+    report: dict[str, Any],
+    parasitics: Mapping[str, Any],
+    curated_warnings: Sequence[str],
+) -> None:
+    """Put the curated leg's ``--critical-net*`` selection on the merged
+    report (issue #11075), or nothing at all when no selector was given.
+
+    The curated ``lateral_coupling`` is ``None`` exactly when no selector was
+    requested, so it is the switch. With one, the merged ``parasitics`` block
+    keeps the curated ``critical_nets`` echo (the request, or the resolved
+    names for the pattern/all forms) and ``lateral_coupling`` -- the two
+    fields ``klt pex``'s ``extraction`` block reads back -- and the curated
+    leg's warnings about the selection, a zero-match selector above all, are
+    appended to ``warnings`` and stashed under ``CRITICAL_NET_WARNINGS`` for
+    the envelope. Without one the block stays ``{"model": ...}`` as before."""
+    if parasitics.get("lateral_coupling") is None:
+        return
+    report["parasitics"]["critical_nets"] = parasitics.get("critical_nets") or []
+    report["parasitics"]["lateral_coupling"] = parasitics["lateral_coupling"]
+    selected = [w for w in curated_warnings if _CRITICAL_NET_FLAG in w]
+    report["warnings"].extend(selected)
+    report[CRITICAL_NET_WARNINGS] = selected
+
+
 # --------------------------------------------------------------------------- #
 # The merged-route driver
 # --------------------------------------------------------------------------- #
@@ -324,9 +361,11 @@ def merged_runset_extract(
     ``provenance.deck``, present only on this route so a plain runset leg is
     byte-identical to before the key existed.
     Options requiring a richer parasitic model are refused by name here,
-    from the same table as ``klt extract``, apart from the options
-    the merged route supports. The curated leg selects port names and the
-    geometric correspondence binds their physical clusters to runset nodes.
+    from the same table as ``klt extract``, apart from the ``--critical-net*``
+    selectors (issue #11075): those the curated leg honours, and the merged
+    report carries their echo and warnings. The curated leg selects port
+    names and the geometric correspondence binds their physical clusters to
+    runset nodes.
 
     The three pin-promotion controls ``--top-cell-pins`` / ``--def-pins`` /
     ``--pin-source-cells`` (issue #9556) are refused too: a merged leg's top
@@ -350,10 +389,6 @@ def merged_runset_extract(
             "top_cell_pins_only": options.top_cell_pins_only,
             "def_pins": options.def_pins,
             "pin_source_cells": options.pin_source_cells,
-            "critical_nets": options.critical_nets,
-            "critical_net_patterns": options.critical_net_patterns,
-            "critical_net_all": options.critical_net_all,
-            "critical_net_excludes": options.critical_net_excludes,
             "distributed_rc": options.distributed_rc,
             "resistance_graph": options.resistance_graph,
             "resistance_graph_r_cut_ohm": options.resistance_graph_r_cut_ohm,
@@ -399,6 +434,10 @@ def merged_runset_extract(
             label_layers=options.label_layers,
             declared_pins=options.declared_pins,
             rename_declared_pins=options.rename_declared_pins,
+            critical_nets=options.critical_nets,
+            critical_net_patterns=options.critical_net_patterns,
+            critical_net_all=options.critical_net_all,
+            critical_net_excludes=options.critical_net_excludes,
             no_netlist=True,
         )
         report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
@@ -441,6 +480,7 @@ def merged_runset_extract(
         # The curated integrity rows describe its own star, while this writer
         # emits a lumped network over just the matched clusters.
         report["parasitics"] = {"model": parasitics.get("model")}
+        _carry_critical_net_selectors(report, parasitics, curated["warnings"])
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target
     return report
