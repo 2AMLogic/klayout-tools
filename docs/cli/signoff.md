@@ -2899,6 +2899,65 @@ below describes).
 > regenerate it with the checking version and update the citing manifest's
 > `content_hash` to the regenerated envelope's `provenance.input.content_hash`.
 
+#### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
+
+**A `sources` entry is bound by its whole file, and has no `attest` mode.**
+Every byte of a listed source is hashed into the input set, so an edit that
+touches no value the flow consumes still drifts the evidence. A comment-only
+edit to a helper script listed in `sources` leaves `--attest --check` at
+`status: "drifted"` (exit `3`) with three `drift[]` entries for that one
+file -- its own `present` check, `provenance.input.paths` and the combined
+`provenance.input.content_hash` -- while `fresh_status` is still `pass`;
+`--manifest` grades the row `unmet` / `stale_evidence` without `--check`
+ever running. The `presence` and `yaml` modes described under item 10 below
+do not reach this far: both are refused on an item-1 source (exit `1`,
+naming the entry). No mode binds one named assignment of a script, and that
+is deliberate. The `yaml` mode is sound because YAML has a parse whose
+selected subtree *is* the value; a shell file has none. A later
+reassignment, an override from the environment or a sourced file can change
+the value a caller reads while the selected assignment is untouched, so such
+a mode could report `match` on a changed input.
+
+**Put the consumed value in a committed file of its own, and bind that.**
+Run the reader once, commit its output as a value file, and list the value
+file as a `derived` entry -- bound by its bytes, like a source -- whose
+`check` re-runs the reader and compares. Leave the helper out of `sources`:
+
+```json
+{
+  "schema_version": 1,
+  "kind": "t1-attestation-inventory",
+  "t1_item": 1,
+  "sources": ["design/ota.sch"],
+  "derived": [
+    {"path": "deps/upstream.rev", "generator": "tools/dep_rev.sh",
+     "check": {"argv": ["sh", "-c", "sh tools/dep_rev.sh | cmp - deps/upstream.rev"],
+               "timeout_s": 30}}
+  ]
+}
+```
+
+A comment-only edit to the helper is then not drift: it is not a member, no
+hash moves, and the freshness command still passes, so `--check` reports
+`match` (exit `0`). Change the value the helper prints and the same `check`
+fails -- `--check` exits `3` with `[FAIL] freshness deps/upstream.rev` --
+until the value file is regenerated and re-attested. The helper needs no
+restructuring: it is taken as it stands, and several inventories can share
+it.
+
+**What that leaves unbound is the helper's own bytes.** `generator` is a
+label recorded beside the check, not a bound member: `provenance.input.paths`
+holds the `sources`, the `derived` files and the inventory, nothing else.
+Only the `check` exercises the helper, and only `--attest` and
+`--attest --check` run it. `--manifest` re-hashes the recorded files and
+runs no command, so grading never reads the helper.
+
+**Keep the helper in `sources` when the helper itself is a design source** --
+a generator, a netlister wrapper, a file whose logic is part of the evidence.
+Its bytes are then the attested property, and any edit to them, a comment or
+not, needs a re-attest. That is the intended signal, not drift to arrange
+away.
+
 #### Item 10: what belongs in a hygiene inventory, and who re-attests (issue #4839)
 
 Every `hygiene` path is hashed as raw bytes (`sha256-raw-bytes`) and bound
@@ -3523,7 +3582,7 @@ an inventory the author did not write.
 | | `spec_rows`: list of row ids | yes, non-empty | each row outside `uncited_rows` has at least one citation (`citation`, role `spec_row`) and every envelope it cites exists (`present`, role `evidence`) **and is a recognised evidence envelope** (`envelope`, role `evidence`, with the recognised `kind`, `null` on failure; issue #5688). A refusal of a document that parsed as JSON also carries an additive `reason`, the one `--manifest` grading gives it ([reason values](#reason-values), issue #5986): `"envelope_version_skew"` — a response from an older `klt`, so re-run the check under the current `klt` — or `"unrecognized_envelope"` — not an object, no recognised shape, or malformed for one, so cite a different artifact. The text line names the skew and its remedy. A recognised envelope carries no `reason`, so a passing attestation is byte-identical to before; a file that cannot be read or parsed as JSON at all (missing, bad gzip, nonfinite literal) carries none either |
 | | `citations`: `{row: [envelope path, ...]}` | yes | keys must be declared rows; a declared row with no citation fails its `citation` check unless it is listed in `uncited_rows` |
 | | `uncited_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `uncited_row` check per entry (role `row`), **passing**: the known, owned gap and the issue that owns closing it are visible to the grader instead of the row being dropped from `spec_rows` — item 8's counterpart of item 9's `unbenched_rows`. The `row` must be declared in `spec_rows` and have no cited paths: a row that is both listed and cited, a row not in `spec_rows`, or a malformed entry is refused (exit `1`). Whether an uncited row should fail T1 item 8 is a grading-policy decision this producer does not make. *First ships in `klt 0.10.0`; `v0.9.2` refuses `uncited_rows` as an unknown field.* |
-| | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
+| | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`: `klt yield --check <report>` for a cited `klt yield` report (it re-hashes the `samples`/`limits` files the report names, resolving a relative recorded path from the command's working directory — so write the `cwd` of the entry, or run the attest, where those paths resolve; see [`yield.md`](yield.md#verifying-a-committed-report---check)), `klt sim --check <report>` for a sim report, `klt drc --check <report>` for a DRC one. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
 | | `external_records`: list of repo paths | no | the citation path for records produced **outside klt** (issue #6939) — an ORFS result collect, a vendor tool report, a lab measurement sheet. A listed path skips recognition: its `envelope` check records `kind: "external"` and passes on presence alone, its bytes are hashed by its `present` check like any citation, and the caller's `envelope_checks` command stays the freshness proof. Every listed path must be cited by at least one spec row (an uncited one is refused, exit `1`, the same refusal an `envelope_checks` entry naming an uncited path gets); a non-list, empty list or non-string member is refused (exit `1`), as is any path under the ordinary rules (absolute, `..`, symlink). A path that *is* a recognised klt envelope may also be listed — recognition is still skipped, `kind` reads `"external"`. An unlisted non-klt citation fails exactly as before (#5688). klt records the record's hash and runs the freshness command; it did not produce the numbers and does not verify them — an external record's *content* is the claimant's word. A `.json.gz` record is read gzip-transparent, so it can be metric-bound too |
 | | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`. A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
 | | `unmeasured_metrics`: list of `{"corner": "<declared corner>", "metric": "area\|"fmax\|"power", "reason": "<non-blank text>"}` | no (digital partitions only) | one `unmeasured_metric` check per entry (role `digital`), **passing**, in the corner/metric position its `metric` check would have held: the gap is disclosed to the grader with its corner, metric and reason instead of failing the attestation or being hidden by dropping the `corners`/`metrics` block (issue #7259). A **declared** gap is a passing disclosure; an *undeclared* missing binding is still a **failed check**. Refused (exit `1`): a non-list value, an entry that is not exactly `{corner, metric, reason}`, a `corner` not in `corners`, a `metric` other than `area`/`fmax`/`power`, a blank or non-string `reason`, the same pair declared twice, a pair that `metrics` also binds (measured and unmeasured is a contradiction), and the field on an inventory with no `corners`/`metrics` block (even an empty list). An empty list on a digital inventory is accepted and adds no check. An invalid bound value and a failed citation or freshness command still fail. *First ships in `klt 0.10.0`; earlier builds refuse `unmeasured_metrics` as an unknown field.* See "A declared gap" below. |
@@ -6236,6 +6295,13 @@ old or external envelopes that claim `status: "pass"`. Missing, malformed,
 or contradictory counts cannot qualify either. These checks apply to both
 plain aggregation and digital manifest citations (items 5 and 7). Optional
 Verilator code-coverage percentages are not required or consulted.
+
+The functional half of digital item 5 can come from a cocotb module
+(`testbench.module`), a self-checking Verilog bench (`testbench.verilog_top`),
+or a caller-supplied runner that scores its simulation against a model
+(`testbench.command`). Pair its passing report with passing STA evidence.
+A scoring command always produces `environment.sdf: null`, so it cannot
+supply the SDF evidence for digital item 7.
 
 Whether the run was SDF-annotated is **not** a pass/fail input — an
 unannotated regression is a perfectly valid pre-layout check, and satisfies
