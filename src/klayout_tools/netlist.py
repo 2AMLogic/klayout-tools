@@ -90,6 +90,7 @@ from . import pdk as pdk_module
 from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re-exported for netlist_batch
     _check_no_unevaluated_expr,
     _check_no_unresolved_symbol,
+    check_no_empty_symbol_reference,
     content_gates,
     diagnostics_block,
 )
@@ -108,6 +109,7 @@ from .netlist_diff import (
 from .netlist_diff import (
     STATUS_MATCH as STATUS_MATCH,
 )
+from .netlist_dropped_wires import check_no_dropped_wire
 from .netlist_export import (
     FRESHNESS_TOLERANCE_S as FRESHNESS_TOLERANCE_S,
 )
@@ -332,6 +334,7 @@ def run_netlist(
             stderr=stderr,
             fresh=fresh,
         )
+        check_no_dropped_wire(stderr, schematic, work_dir, fresh)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
 
@@ -339,6 +342,7 @@ def run_netlist(
         siblings = [
             name for name in fresh if name != top and name.lower().endswith(".spice")
         ]
+        check_no_empty_symbol_reference(schematic, work_dir, [top, *siblings])
         block_info = None
         if output_dir is not None:
             output = os.path.join(output_dir, top)

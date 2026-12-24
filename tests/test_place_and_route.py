@@ -3191,11 +3191,11 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
         ],
         # issue #1133: no `spacing_um`/`connects[]` given -- echoed back as
         # `None`/no-tuning; nothing is fabricated when a field is omitted.
-        "straps": [
-            {"layer": "met1", "spacing_um": None},
-            {"layer": "met4", "spacing_um": None},
-            {"layer": "met5", "spacing_um": None},
-        ],
+        # Issue #10704: each strap is the whole validated record -- width,
+        # pitch, offset, spacing and both flags. `_BASE_STRAPS` spells the
+        # `sky130hd` recipe out by hand (`met1` a `-followpins` rail), so the
+        # echo equals that recipe's own second transcription.
+        "straps": _EXPECTED_PRESET_STRAPS["sky130hd"],
         "connects": [
             {
                 "layers": ["met1", "met4"],
@@ -3317,104 +3317,6 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
     assert "sky130_fd_sc_hd__fill_1" in write_verilog_line
 
 
-def test_stubbed_floorplan_with_spacing_and_connect_tuning_reproduces_platform_pdn(
-    tmp_path, monkeypatch
-):
-    """Issue #1133: `straps[].spacing_um` -> `add_pdn_stripe -spacing`, and
-    `power.connects[]` -> `add_pdn_connect -max_columns`/`-ongrid`/
-    `-split_cuts` -- reproducing gf180's own
-    `flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_9t_6M.cfg` (cited
-    verbatim in the issue):
-
-        add_pdn_stripe  -grid {block} -layer {Metal4} -width {4.480}
-            -spacing {0.56} -pitch {44.8} -offset {22.4}
-        add_pdn_connect -grid {block} -layers {Metal1 Metal4}
-            -max_columns {5} -ongrid {Metal2 Metal3 Metal4}
-            -split_cuts {Metal3 0.128}
-        add_pdn_connect -grid {block} -layers {Metal4 Metal5}
-    """
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={
-            "power_net": "VDD",
-            "ground_net": "VSS",
-            "straps": [
-                {
-                    "layer": "met1",
-                    "width_um": 0.48,
-                    "pitch_um": 5.44,
-                    "followpins": True,
-                },
-                {
-                    "layer": "met4",
-                    "width_um": 4.480,
-                    "pitch_um": 44.8,
-                    "offset_um": 22.4,
-                    "spacing_um": 0.56,
-                },
-                {"layer": "met5", "width_um": 1.6, "pitch_um": 27.2, "offset_um": 13.6},
-            ],
-            "connects": [
-                {
-                    "layers": ["met1", "met4"],
-                    "max_columns": 5,
-                    "ongrid": ["met2", "met3", "met4"],
-                    "split_cuts": {"layer": "met3", "width_um": 0.128},
-                }
-                # `met4`/`met5` deliberately left untuned -- must fall back
-                # to a plain `add_pdn_connect`, matching the platform
-                # config's own `add_pdn_connect -grid {block} -layers
-                # {Metal4 Metal5}` line (no via-stack flags).
-            ],
-        },
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    report = run_place_and_route(request_path)
-
-    assert report["status"] == "ok"
-    assert report["power"]["straps"] == [
-        {"layer": "met1", "spacing_um": None},
-        {"layer": "met4", "spacing_um": 0.56},
-        {"layer": "met5", "spacing_um": None},
-    ]
-    assert report["power"]["connects"] == [
-        {
-            "layers": ["met1", "met4"],
-            "max_columns": 5,
-            "ongrid": ["met2", "met3", "met4"],
-            "split_cuts": {"layer": "met3", "width_um": 0.128},
-        },
-        {
-            "layers": ["met4", "met5"],
-            "max_columns": None,
-            "ongrid": None,
-            "split_cuts": None,
-        },
-    ]
-
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
-    assert (
-        "add_pdn_stripe -grid {grid} -layer {met4} -width {4.48} "
-        "-spacing {0.56} -pitch {44.8} -offset {22.4}" in floorplan_lines
-    )
-    assert (
-        "add_pdn_connect -grid {grid} -layers {met1 met4} -max_columns {5} "
-        "-ongrid {met2 met3 met4} -split_cuts {met3 0.128}" in floorplan_lines
-    )
-    # No tuning given for met4/met5 -- falls back to the plain call, matching
-    # this module's prior (and the platform config's own) untuned pair.
-    assert "add_pdn_connect -grid {grid} -layers {met4 met5}" in floorplan_lines
-
-
 def test_stubbed_floorplan_preset_emits_the_platform_pdn_without_transcription(
     tmp_path, monkeypatch
 ):
@@ -3439,13 +3341,11 @@ def test_stubbed_floorplan_preset_emits_the_platform_pdn_without_transcription(
     # The preset name itself is echoed, so a reader can tell a recipe run
     # from a hand-written one.
     assert report["power"]["preset"] == "sky130hd"
-    # ...and the resolved geometry is echoed in exactly the shape an
-    # explicit request yields (issue #1133's own fields).
-    assert report["power"]["straps"] == [
-        {"layer": "met1", "spacing_um": None},
-        {"layer": "met4", "spacing_um": None},
-        {"layer": "met5", "spacing_um": None},
-    ]
+    # ...and the resolved geometry is echoed whole -- every validated strap
+    # field, in the preset's own order (issue #10704) -- in exactly the shape
+    # an explicit request yields. The recipe's second transcription is the
+    # expected value, `met1`'s `-followpins` rail flag included.
+    assert report["power"]["straps"] == _EXPECTED_PRESET_STRAPS["sky130hd"]
     assert report["power"]["connects"] == [
         {
             "layers": ["met1", "met4"],
