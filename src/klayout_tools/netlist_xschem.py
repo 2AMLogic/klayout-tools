@@ -5,9 +5,8 @@ under its file-size ratchet; the behaviour is unchanged. Everything that
 touches the xschem process lives here -- the forced flag set, the private
 process group and its SIGTERM->SIGKILL escalation on timeout (issue #55; see
 :mod:`klayout_tools.netlist`'s module docstring for why a hang, not an error,
-is the failure this exists for), the command line, and the ``--version``
-probe. Its only dependency inside the ``netlist`` group is
-:mod:`klayout_tools.netlist_export`, for :class:`NetlistError`.
+is the failure this exists for), the command line with its forced ``--tcl``
+command, and the ``--version`` probe.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ import time
 from collections.abc import Callable
 
 from .netlist_export import NetlistError
+from .netlist_search_path import report_tcl
 
 #: The flags this wrapper **always** passes, whatever the caller asks for:
 #:
@@ -35,8 +35,9 @@ from .netlist_export import NetlistError
 #: Order is fixed so ``xschem.argv`` in the payload is stable and diffable.
 FORCED_XSCHEM_FLAGS = ("-n", "-s", "-q", "-x", "-r")
 
-#: Tcl every run evaluates inside xschem (``--tcl``), so the stock ``devices/``
-#: library resolves wherever the *running* xschem keeps it (issue #10029).
+#: The part of :data:`FORCED_XSCHEM_TCL` that puts the stock ``devices/``
+#: library on the search path, so it resolves wherever the *running* xschem
+#: keeps it (issue #10029).
 #: A symbol reference carries its directory part (``devices/ipin.sym``) and
 #: xschem looks it up as ``<search path>/devices/ipin.sym``, so the stock
 #: library's parent -- ``$XSCHEM_SHAREDIR/xschem_library`` -- must be on
@@ -55,6 +56,10 @@ STOCK_LIBRARY_TCL = (
     "{append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . "
     '$tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"}'
 )
+
+#: xschem keeps the last ``--tcl`` it is given. Save the path around the
+#: append in that same command, even when an rc file has closed stdout.
+FORCED_XSCHEM_TCL = "; ".join((report_tcl("wb"), STOCK_LIBRARY_TCL, report_tcl("ab")))
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.
@@ -161,15 +166,16 @@ def _build_argv(
     which is exactly how issue #55's gf180-bandgap netlist went silently
     stale.
 
-    ``--tcl STOCK_LIBRARY_TCL`` is as forced as the flag set: whatever rc
+    ``--tcl FORCED_XSCHEM_TCL`` is as forced as the flag set: whatever rc
     file the caller passes, xschem evaluates it first and this command last,
     so the stock ``devices/`` library is on the search path after every
-    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029).
+    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029), and the
+    path is reported around that append (issue #10845).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--tcl", STOCK_LIBRARY_TCL])
+    argv.extend(["--tcl", FORCED_XSCHEM_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
 
