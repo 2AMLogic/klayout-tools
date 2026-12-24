@@ -151,7 +151,9 @@ def corner_receipt_identity(
     *,
     corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
-    identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
+    from .sim_batch_resume_receipt import request_digests
+
+    identity: dict[str, Any] = request_digests(request)
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
@@ -435,6 +437,7 @@ def resumable_job(
     only includes the worker reads keep the keys apart, the job is returned
     with those entries named: it may still be running (issue #10652)."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
+    from .sim_batch_resume_receipt import runs_units_of
 
     if not resume or capacity_retry_report() is not None:
         return None
@@ -456,7 +459,7 @@ def resumable_job(
     unverifiable = resume_blockers(receipt, netlist_closure)
     if unverifiable is None:
         return None
-    if receipt.get("request_sha256") not in _accepted_digests(receipt, request):
+    if not runs_units_of(receipt, request):
         return None
     if unverifiable:
         return ResumableJob(job_id, False, unverifiable)

@@ -1,0 +1,25 @@
+- **`klt sim --resume --hosts N` no longer pays for new jobs while the one
+  job an earlier run recorded is still running** (#10663; no `schema_version`
+  bump). An unsharded `batch` run records its job in `batch-receipt.json`,
+  but a `--resume` that raised the host count took the shard path, which
+  reads only `batch-shards.json`: it opened a fresh map and launched one new
+  job per shard while the recorded job was still running the same corners,
+  which were then billed twice and the first job left uncollected. With no
+  shard map on disk, the resume now follows the job the receipt names when it
+  covered exactly the units about to be dispatched: a `done` job is
+  collected, a live one, or one whose `status.json` cannot be read, is
+  polled, and nothing is submitted or launched. The report's
+  `environment.remote.fleet[]` holds that one job with `resumed: true` and
+  its run summary counts the job's launch from the receipt; no shard map is
+  written, so every further `--resume` follows the same job. The count may be
+  raised by `--hosts`, `--max-units-per-job` or an edit to `remote.hosts`,
+  `batch.max_units_per_job` or `batch.job_ceiling_check` in the request file:
+  the receipt gains `units_request_sha256`, a digest of the request without
+  these fields, and `--resume` compares that. Only a job that cannot be
+  followed (never submitted, outputs gone, terminally `failed`, killed at the
+  fleet's job ceiling with no unit recovered, or still `interrupted` past its
+  grace) hands the units to the shard dispatch, which submits each exactly
+  once under the new host count. A retained shard
+  map still takes precedence, and a receipt written before #7208 (no
+  `units_sha256`) is left to the unsharded path. See `docs/cli/sim.md`,
+  "Waiting, job id, and re-attaching".
