@@ -102,6 +102,30 @@ selects one of two independent comparator implementations behind the same
 request/response contract. An unsupported value is an application error
 (exit 1).
 
+### Minimum `klayout` module version (issue #10822)
+
+`klt lvs` needs the `klayout` Python module at `0.30` or later — the floor
+`pyproject.toml` declares as `klayout>=0.30`. A resolver never pairs this
+package with an older module, but an install made with `--no-deps` beside one
+does. On `klayout==0.28.17.post1`, `klt lvs` died mid-run with
+`AttributeError: 'Netlist' object has no attribute 'top_circuits'` — for a
+layout input, during extraction, and for a netlist-only request with no `top`,
+where the sole top circuit is selected. Every engine now checks the imported
+module's version before it runs, and a below-floor version is an application
+error (exit 1):
+
+```text
+klt lvs: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that `klt extract`, `klt lvs` and `klt pex` are built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
+```
+
+Under `--format json` the same message is the `error.message` of the
+[error envelope](../json-contract.md#error-shape) on stderr, with empty
+stdout. `--check <report> --rerun` re-runs the compare and reports the same
+error. `0.30` and every later release run as before, an unresolvable or
+unparseable version never blocks, and `--check` without `--rerun` runs no
+engine. `klt extract` has the same check; see
+[`extract.md`](extract.md) → "Minimum `klayout` module version".
+
 ### `"klayout"` (default)
 
 Runs fully headless via the pip `klayout` package's native
@@ -5341,7 +5365,7 @@ are unknown fields like any other.
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
 | `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **It also covers `options.derive_net_anchors`** (issue #9163), and it applies **per pass**: the first compare, each `parameter_tolerance` re-pass and the repeated-label retry each get a fresh budget for their own refinement plus compare, the refinement being checked in-process between its phases (after each graph build, at the start of every round, before and after pair collection, and when derivation returns) and the compare then running on the budget less the refinement's time. Those checks are not preemptive: a phase that outlives the budget is left to finish and the next checkpoint reports it, so a run overruns the deadline by at most its longest unchecked phase — one graph build, one refinement round, or the pair-collection and assertion tail — not by at most one round. A refinement that outlives the budget reports the same `compare.timeout` outcome without launching a compare. In the repeated-label retry, which only runs after a first-pass `mismatch`, that expiry keeps the first pass's `status: "mismatch"` (exit 3) with no `compare.timeout` entry, as a retry compare that ran out of time does. A run without `derive_net_anchors`, or with this option unset, is unchanged. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
 | `options.flatten_reference` | boolean \| array\<string\> | **Keep-list form (issue #5322):** an array of circuit-name globs (`fnmatch`, case-insensitive) flattens every non-top circuit *except* those matching a glob, e.g. `["SC_BUF"]` keeps the pin-only stub of an `abstract_cells` cell un-flattened so it still pairs with the layout side's black box. The `topology.flattened` warning names the kept circuits. A glob matching nothing flattens everything (as `true`); `[]` is `false`. Elements must be non-empty strings. Otherwise, when `true`, calls `klayout.db.Netlist.flatten()` on the **reference** netlist in-process, before comparison (issue #1085) -- with one exception (issue #9935): the pin-only library-cell stubs of a `reference.form: "gate-level-verilog"` reference that pair, by name, with a pin-only circuit on the layout side (the black box `klt extract --abstract-cells` writes for an abstracted cell, whether the layout came from `layout.file` + `abstract_cells` or a pre-extracted `layout.netlist`) are left un-flattened, exactly as if the keep-list form above had named them, so they still pair with the layout's black boxes after the design's own module hierarchy is collapsed. Flattening such a stub merges nothing -- it has no devices, so the instance is simply deleted -- which left the layout side with no counterpart for any of its black boxes: `status: "mismatch"`, 0 nets matched, and every anchored top-level pin `hints.rejected`. Only the pairing is spared: a gate-level reference against a transistor-level layout (no black boxes to pair with) is flattened whole as before, and so is every other reference form -- use the keep-list form for a stub those should keep. `klt extract` always extracts a *flat* layout-side netlist — a single top circuit, no subcircuit calls (see `klt extract`'s "flat, not hierarchical" limitation note) — so a hierarchical reference (one leaf `.subckt` plus N instance calls of it, the shape a macro built by tiling one verified leaf cell naturally takes) can never structurally match it: `NetlistComparer` compares circuit-by-circuit, and the flat layout side simply has no subcircuit-call circuit to pair against the reference's, producing an undiagnosable `topology` "circuit could not be matched to a counterpart" mismatch on both sides. Flattening the reference first collapses every subcircuit-call instance in place, so only its top-level circuit(s) remain — directly comparable against the already-flat layout side. Default `false` (today's unconditional per-circuit matching, unchanged) — a caller who genuinely wants a hierarchy-preserving compare (e.g. because both sides are hierarchical, see `tests/test_lvs.py`'s `test_net_correspondence_scopes_dedup_by_circuit`) is never silently flattened out from under them. When `reference.top` names a circuit instantiated by a wrapper, klt first selects that circuit as the root. It then flattens its descendants and honors any keep globs. Each side that is actually flattened (its circuit count changes) is disclosed as a `severity: "warning"`, `category: "topology.flattened"` entry — see "`topology.flattened`" below — so a `"match"` reached after flattening is never silently indistinguishable from one reached against the netlist's original hierarchy; a netlist that already had only its top circuit(s) (nothing to flatten) adds no such entry. |
-| `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape, since that netlist is already flat. Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. |
+| `options.flatten_layout` | boolean | The symmetric counterpart of `options.flatten_reference`, for the **layout** side (issue #1085's item 2): flattens the resolved layout netlist. When `layout.top` selects a circuit inside a wrapper, LVS keeps the selected circuit and inlines its descendants. Meaningful for the pre-extracted `layout.netlist` shape, which can itself be hierarchical (a hand-written or externally-extracted SPICE netlist is under no obligation to be flat the way `klt extract`'s own output always is) — a no-op for the `layout.file` (inline extraction) shape when the extracted netlist is the single top circuit. A stream with device-less cells that carry a net or pin text (the fill and tap cells of a routed block) is not quite that: extraction keeps a circuit for each, with no instance call in its parent, so circuits nothing instantiates sit beside the top. A flatten that collapses the block's real hierarchy leaves them there, and its disclosure names them as pruned before the compare instead of counting them as further top-level circuits — see "`topology.flattened`" below (issue #10816). Default `false`; same `topology.flattened` disclosure and no-op-on-an-already-flat-netlist behaviour as `options.flatten_reference` above. |
 
 
 ### Implicit connections by label
@@ -5815,7 +5839,7 @@ isomorphism reimplemented downstream.
 | `pin` | boolean | Whether this net is one of the compared circuit's declared pins (`Net.pin_count() > 0`), read from the layout side. `same_circuits` pins the layout/reference top circuits together before the compare runs, so a matched pair's declared-pin status agrees on both sides by construction. |
 | `layout_id` | integer \| `null` | The layout net's per-report stable id (issue #5833): a 0-based ordinal assigned per side by the compare logger, enumerating each compared circuit pair's nets in `each_net()` order as the compare visits them (subcircuits before their parent, the comparer's own deterministic order) and numbering consecutively across circuits — so the id is unique per side across the whole report, and two distinct layout nets that share a display string because the name restarts per circuit (every anonymous `\$0`) get distinct ids. The one exception is two nets of the **same** circuit sharing a display string (#1540's flattened siblings — every copy of an instanced sub-circuit's `y` pin): the ordinal is keyed on the name, so those collapse onto one id; read `layout_structural_id` for them. Same inputs → same compare visit order → same ids, so repeated runs against the same inputs stay diff-clean. **Unique within one report and side only** — not stable across re-extractions or runs against changed inputs (cross-extraction structural net identity is a separate, unshipped capability), so join on ids only inside one report. `null` when the event carried no layout-side net object. Absent from the `"klayout-runset"` engine's rows, which this engine builds from its own cross-reference rather than the compare logger (`"netgen"` never populates the array at all). |
 | `reference_id` | integer \| `null` | The reference net's per-report stable id, same assignment rule and scope as `layout_id` but numbered over the reference side's nets. `null` when the event carried no reference-side net object (e.g. a `reference.form: "gate-level-verilog"` run's layout-only supply pins). Two entries can share an id *across* sides (layout net 2 and reference net 2 are unrelated nets) — the side prefixes the identity. |
-| `layout_structural_id` | string \| `null` | The layout net's **attachment-list identity** (issue #9342): its own device terminals as a sorted `<device>.<terminal>` list, comma-joined — e.g. `"$1.d,$7.d"` for an inverter's output, `"$3.g,$8.g"` for the net driving two gates; terminal names are lower-cased. It is read off the net object, not looked up by name, so it is the field that tells same-named nets of one circuit apart where `layout_id` cannot (the flattened-sibling case above), and it does not change when KLayout renumbers anonymous `\$N` names — the list names devices, not nets. It is the same derivation `klt extract`'s `nets[].structural_id` wraps as `$anon<...>` for unnamed nets, computed here for named and unnamed nets alike. **Scope:** unique within one *circuit* on one side, not across the report — sibling circuits repeat their own device names, so every leaf's internal node can carry the same list; key a net within a report by `(layout_id, layout_structural_id)`. Device names are KLayout's per-extraction numbering, so this is not a cross-extraction identity either (issue #5735's scope): join it to `klt extract`'s own netlist only when both commands ran on the same layout with the same options, which is what `klt extract --net-names-from-lvs` already requires. `null` when the event carried no layout-side net object or the net has no device terminal (a pin-only net; a reference-side net wired only to sub-circuit calls). Same engine caveats as `layout_id`. |
+| `layout_structural_id` | string \| `null` | The layout net's **attachment-list identity** (issue #9342): its own device terminals as a sorted `<device>.<terminal>` list, comma-joined — e.g. `"$1.d,$7.d"` for an inverter's output, `"$3.g,$8.g"` for the net driving two gates; terminal names are lower-cased. It is read off the net object, not looked up by name, so it is the field that tells same-named nets of one circuit apart where `layout_id` cannot (the flattened-sibling case above), and it does not change when KLayout renumbers anonymous `\$N` names — the list names devices, not nets. It is the same derivation `klt extract`'s `nets[].structural_id` wraps as `$anon<...>` for unnamed nets, computed here for named and unnamed nets alike. **Scope:** unique within one *circuit* on one side, not across the report — sibling circuits repeat their own device names, so every leaf's internal node can carry the same list; key a net within a report by `(layout_id, layout_structural_id)`. Device names are KLayout's per-extraction numbering, so this is not a cross-extraction identity either (issue #5735's scope): join it to `klt extract`'s own netlist only when both commands ran on the same layout with the same options, which is what `klt extract --net-names-from-lvs` already requires. The numbering is also allocated per *run*, so the `--check --rerun` comparison and `klt evidence canonicalize --kind lvs` read each anonymous device name here as one derived from the device's wiring instead (issue #10819 — see "Full mode (`--rerun`)"); the report itself keeps the handle. `null` when the event carried no layout-side net object or the net has no device terminal (a pin-only net; a reference-side net wired only to sub-circuit calls). Same engine caveats as `layout_id`. |
 | `reference_structural_id` | string \| `null` | The reference net's attachment-list identity, same derivation and scope as `layout_structural_id` but read off the reference side's own devices — so it spells the reference netlist's device names, which need not match the layout side's. `null` when the event carried no reference-side net object or that net has no device terminal. |
 | `layout_circuit` | string \| `null` | Issue #9810: the name of the circuit the layout net belongs to — the layout circuit of the compare scope the pairing was logged in, spelled as `mismatches[].circuit` spells a circuit. An inline extraction is flat, so every row names the one top circuit (the extracted top cell); a hierarchical compare (a pre-extracted `layout.netlist`) names the subcircuit definition the net lives in, which tells two same-named nets of different circuits apart. It does **not** separate same-named nets of one circuit — `layout_structural_id` and `layout_anchor` do. `null` when the event carried no layout-side net object. |
 | `layout_anchor` | object \| `null` | Issue #9810: where the layout net is drawn, as one shape — `{"cell": <string>, "layer": <integer>, "datatype": <integer>, "bbox_um": {"left", "bottom", "right", "top": <float>}}`, the **same payload** a `layout_locations` item carries without its `net` name (and the same first-shape rule: the first of the deck's interconnect layers in stack order that the net has a shape on, and on it the box that sorts first by `(left, bottom, right, top)`). **Frame:** top-cell coordinates, micrometres, rounded to six decimals — the frame `klt extract` and `--markers` use, so a row can be opened on the layout directly. It is the shape of *that very net*, read off the net object: same-named siblings that share a name, a `layout_id` and a circuit (the six `y` outputs of six identical inverters) each carry a different box. **Scope:** a position in *this* run's extraction of *this* layout, not an identity that survives re-extraction (that is issue #5735's scope); join it to `klt extract` output only when both ran on the same layout with the same options. `null` when the layout net could not be resolved to a conductor shape (a substrate net, a net drawn on no conductor layer, a missing layout net), and for **every** row of a run whose layout was not extracted inline — a pre-extracted `layout.netlist` reads no layout — or whose extraction could not be bound. Never omitted on the `"klayout"` engine. |
@@ -7674,6 +7698,23 @@ original hierarchy — the same transparency precedent
 `device.parameter_tolerated`/`device.bulk_reconciled` establish for their own
 opt-in normalisations.
 
+A flatten removes only what something instantiates, so circuits nothing calls
+can be left beside the top (issue #10816). One shape is a device-less cell
+the inline extraction kept for its nets or pin text but wrote no instance
+call for — the fill and tap cells of a routed block; another is an unrelated
+circuit of a SPICE file, pre-extracted layout or reference alike, with or
+without devices. Each is removed when the compared circuit is selected, so
+none is a second top. When `layout.top`/`reference.top` names the circuit the
+compare selects, they are left out of the `top-level circuit(s)` count and
+named instead: `5 circuit(s) were collapsed into 1 top-level circuit(s),
+substituting every subcircuit-call instance in place; 3 circuit(s) that
+nothing instantiates are pruned before the compare: DECAP, FILL, TAP (no
+devices) -- this compare verified ...`. Device-less circuits are named
+first, then any that carry devices, as `(with devices)`. Without a `top` to
+tell the selected circuit from the rest, or when nothing was flattened, the
+description is unchanged. `status`, every other `mismatches[]` entry and the
+circuits compared are the same with or without the clause.
+
 #### `topology.known_limitation`: a pinned unsupported ASAP7 RVT cell participated in the compare (issues #4819, #6931, #8084)
 
 Two shapes, both `severity: "warning"` and both emitted only on a
@@ -9327,9 +9368,38 @@ equal even when the writer reverses their order. Names such as `$01` and
 `$２` compare literally, as do all SPICE netlist names, including `\$17`
 from a resistor named `R$17`. The saved and embedded `fresh` reports keep
 their original order and handles for diagnosis. `klt evidence
-canonicalize --kind lvs` applies the same normalization. (A report committed before issue #1205
-also has `reference_top`/`options` excluded — see below.) Response shape
-mirrors `klt drc --rerun`'s:
+canonicalize --kind lvs` applies the same normalization. (A report committed
+before issue #1205 also has `reference_top`/`options` excluded — see below.)
+
+The same per-run handles reach `layout_structural_id` of
+`net_correspondence[]` and `mismatches[].net`, because a layout net's
+attachment list is spelled `<device>.<terminal>` and an unnamed layout
+device is `$9` (issue #10819). There the comparison replaces each anonymous
+handle with a name derived from the device's own wiring: `$anon<` followed by
+its sorted `<terminal>@<net>` list, `<net>` being the row's `layout_id`. With
+`$9` wired `d` to net 0, `g` to net 1 and `s` to net 2, and `$2` wired `g` to
+net 0, the output row `"$2.g,$9.d"` reads as
+`"$anon<d@0+g@1+s@2>.d,$anon<g@0>.g"`. Both lists are read together, so a
+device has one name in every row it is in, and each list is sorted again
+after the renaming. Renumbering `$2`/`$9` to `$3`/`$10` therefore compares
+equal even though `$10.d` sorts before `$3.g`, while a terminal that moves
+to another device changes that device's name in every row it is in and
+reports `drifted`. A row with no `layout_id` has its display name, as a JSON
+string, for `<net>`.
+
+Same-named nets of one circuit share a `layout_id` (see that field), so where
+the rows under one `<net>` name different attachment lists, each such row's
+`reference` follows it as a JSON string: the drains of two `y` outputs paired
+with `Y0` and `Y1` read `d@5="Y0"` and `d@5="Y1"`, and a terminal moved from
+one to the other reports `drifted`. One limit remains: same-named nets with
+no `reference` (unpaired ones, in a mismatching report) are not told apart,
+so a terminal exchanged between two of them, by devices otherwise wired
+alike, is not reported.
+
+Devices wired exactly alike, as far as the report says, share one name.
+Explicit device names and `reference_structural_id` are compared as written,
+and the raw report keeps its handles, which `klt extract
+--net-names-from-lvs` reads. Response shape mirrors `klt drc --rerun`'s:
 
 ```json
 {
