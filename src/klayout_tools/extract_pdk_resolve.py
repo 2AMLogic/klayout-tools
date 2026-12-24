@@ -17,7 +17,7 @@ from .decks import (
     get_extraction_deck,
 )
 from .extract_spef import ExtractError
-from .pdk import PdkNotFoundError, _abspath, find_pdk
+from .pdk import PdkNotFoundError, find_pdk, normalize_root
 from .pdk_models import DeviceBinding, ModelBindingError, resolve_device_bindings
 from .pdk_resistor_models import primitive_resistor_bindings
 
@@ -54,7 +54,7 @@ def resolve_pdk_and_model_bindings(
         try:
             pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
         except PdkNotFoundError as exc:
-            roots = () if pdk_root is None else (_abspath(pdk_root),)
+            roots = () if pdk_root is None else (normalize_root(pdk_root),)
             carried = tuple(value for value in (pdk_variant, *roots) if value)
             raise ExtractError(str(exc), carried=carried) from exc
 
