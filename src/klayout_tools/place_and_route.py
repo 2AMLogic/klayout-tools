@@ -145,15 +145,14 @@ from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
-from .place_and_route_layers import _signal_layer_range
+from .place_and_route_layers import _signal_layer_range, preflight_layer_floor
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
 
-# Issue #10010: the standard-cell pin-access pre-flight (LEF evidence against
-# the signal range), announced before the first stage runs and echoed in
-# `warnings`, kept out of this file to hold its size ceiling.
+# Issue #10010: the standard-cell pin-access pre-flight (LEF evidence against the
+# signal range), announced before the first stage runs and echoed in `warnings`.
 from .place_and_route_pin_access import preflight_pin_access
 from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
@@ -1013,6 +1012,7 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
+    layer_floor = preflight_layer_floor(cell_library, library, corner_override)
     # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
@@ -1449,7 +1449,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend([*pin_access, *_route_overflow.gap_warnings(stages)])
+    warnings.extend([*layer_floor, *pin_access, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
