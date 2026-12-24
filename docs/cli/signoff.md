@@ -1,6 +1,6 @@
 # `klt signoff`
 
-Six modes, one verb:
+Seven modes, one verb:
 
 1. **Envelope aggregation** (the original mode, issue #309) — combine one or
    more `klt drc`/`klt lvs`/`klt extract`/`klt sim`/`klt yield`/`klt pex`/`klt
@@ -59,6 +59,14 @@ Six modes, one verb:
    the two snapshots but no longer has the manifest, the evidence, or the
    grading build. See "Comparing two saved reports: `--diff-reports`"
    below.
+7. **Which inventories bind a file** (`--bound-by PATH...`, issue #10832) —
+   the read-only reverse of the binding `--attest` records: for each
+   repository-relative path, every git-tracked inventory that binds it,
+   with its item, the list naming the file and the entry's mode — so the
+   cost of editing a bound file is known before the edit, not when a
+   `--check` goes red. See
+   [Which inventories bind a file](#which-inventories-bind-a-file---bound-by-issue-10832)
+   below.
 
 Plus one modifier on modes 2 and 3: **`--check <committed-report>`** (issue
 #2249) re-grades the manifest and reports whether a previously committed
@@ -83,6 +91,7 @@ klt signoff --attest {1,8,9,10} --inventory <file> --check <committed-envelope> 
 klt signoff --attest 2 --input <stream> [--inventory <file>] [--generator CMD --regenerated-hash sha256:<hash>] [-o <envelope> [--skip-local-only]] [--format text|json]
 klt signoff --attest 2 --input <stream> --check <committed-envelope> [--format text|json]
 klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--color auto|always|never] [--no-color]
+klt signoff --bound-by <path>... [--format text|json]
 ```
 
 - `<file>...` — one or more paths to `klt drc`/`klt lvs`/`klt extract`/`klt
@@ -130,6 +139,21 @@ klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--col
   unreadable file, a non-tier report, or an ambiguous duplicate row key.
   Mutually exclusive with `<file>...`/`--manifest`/`--fleet`/`--check` and
   every grading flag. See "Comparing two saved reports: `--diff-reports`"
+  below.
+- `--bound-by` — one or more repository-relative paths: name every
+  git-tracked attestation inventory that binds each file — its path, T1
+  item, the list naming the file and the entry's `attest` mode — before the
+  file is edited (issue #10832). Read-only: it attests, grades, runs and
+  writes nothing. Exits `0` for any completed query, a path bound by
+  nothing included; `1` outside a git repository or when git cannot list
+  the tracked files; `2` for another mode's flag or a path that is not
+  repository-relative (a `--manifest`/`--fleet` grading flag is refused
+  before it, with `1`). A natural feed is
+  `git diff --name-only --no-renames -z`, for a pre-commit or pre-push hook.
+  Mutually exclusive with
+  `<file>...`/`--manifest`/`--fleet`/`--attest`/`--check`/
+  `--describe-grader`/`--repin`/`--diff-reports`/`-o`. See
+  [Which inventories bind a file: `--bound-by`](#which-inventories-bind-a-file---bound-by-issue-10832)
   below.
 - `--describe-grader` — print which T1 item ids this build has grading rules
   for, plus its grading-code content hash. Mutually exclusive with
@@ -3086,6 +3110,166 @@ an *unrelated* PR. A PR whose declared subject **is** the hygiene-evidence
 edit may carry the re-attested envelope: an agent may open such a PR, but
 the owner must review and approve it, the PR body must name the hygiene
 files changed, and an agent must not merge it itself.
+
+#### Which inventories bind a file: `--bound-by` (issue #10832)
+
+`--attest` binds the files an inventory names, and nothing mapped a file
+back to the inventories that bind it: the cost of editing a bound file first
+appeared when a `--check` went red, or had to be found by running every
+inventory's `--check` in turn. `--bound-by` answers **before** the edit. It
+is a read-only query over the **git-tracked** inventories of the checkout —
+the scan the item-9 pin remedy runs to list the inventories sharing a pin —
+keyed by member path:
+
+```bash
+# Before editing: which inventories does this edit stale?
+$ klt signoff --bound-by helper.sh
+helper.sh is bound by 2 inventories:
+  inv.json   item 10  hygiene  content
+  inv1.json  item 1   sources  content
+
+# A pre-commit hook: every staged file in one call. --format comes first
+# because xargs appends the paths; an empty staging area asks nothing (-r).
+# --no-renames lists both sides of a rename; --line-prefix=./ keeps a file
+# named like an option (-notes.md) a path.
+git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt signoff --format json --bound-by
+```
+
+- **Input.** One or more repository-relative paths, normalised the way
+  inventory paths are (`./a//b` is `a/b`) and answered in the order given; a
+  repeated path is answered once. Paths start at the repository root, even
+  when the command runs in a subdirectory. A path need not exist on disk,
+  which is what lets `git diff --name-only -z` be the feed — a deleted file
+  is still named. Keep the `-z`: without it git quotes a non-ASCII name
+  (unless `core.quotePath` is off), and the quoted form matches nothing. Keep
+  `--no-renames` too: with rename detection git names only the destination,
+  and the inventory binds the source. A name that starts with `-` must be
+  passed as `./-name`, or it is read as an option. An absolute path, the
+  repository root itself, or a path outside the repository is refused (exit
+  `2`).
+- **Paths git does not track.** An unbound path that is not a tracked file is
+  also listed in `not_tracked[]`, and the text says so: a path typed from a
+  subdirectory, quoted by git, spelled in another case or Unicode form,
+  reached through a symlinked directory, or naming a directory matches
+  nothing, which does not show the intended file is unbound. A new or
+  staged-for-deletion file gets the same remark.
+- **What binds.** Every inventory field whose named file attestation hashes
+  or records, and nothing else: item 1 `sources` and `derived[].path`; item
+  2 `inputs`; item 8 `report`, `citations` and `external_records`; item 9
+  `testbenches`, `testbenches[].sources` and `testbenches[].depends_on`;
+  item 10 `hygiene`. The inventory file **binds itself** too (`lists` value
+  `inventory`, mode `content`), because attestation hashes its bytes: editing
+  it drifts its envelope. A file named by several lists of one inventory (an
+  `external_records` path is always a citation too; an item-9 member may be
+  another bench's `depends_on`) yields **one** record whose `lists` names
+  all of them, sorted.
+- **What does not bind.** A pinned Git source (item 1) is read from the
+  commit it names, so an edit to the checkout does not drift it. A file
+  named only in a command `argv` is not hashed. An item-9 `pins`
+  `{"from", "key"}` reference binds the value at `key`, not the file's
+  bytes, and **is not reported**: a file an inventory reads only through
+  `pins` answers *bound by nothing*, although changing the selected key
+  drifts that item-9 envelope — check `pins` by hand for a file of that
+  kind. An item-2 `--input` stream is bound, but it is named on the command
+  line and never in a tracked inventory, so no scan of inventories can
+  report it.
+- **Mode.** `content` (the file's bytes), `presence` or `yaml` — plus
+  `select` for a `yaml` entry that has one — exactly as the entry declares
+  it on item 10 `hygiene`; every other binding is `content`. A `presence`
+  entry goes stale only when the file disappears, and a `yaml` one only when
+  the canonical form of the selected content changes.
+- **Globs.** A `{"glob": ...}` entry matches the queried path with the rule
+  attestation expands it by (`fnmatch` over the canonical pattern), applied
+  to the path instead of to `git ls-files`. A file that is a member only
+  through a pattern is therefore found, and so is one that is deleted or not
+  yet tracked — both change the expanded set, and both are what
+  `git diff --name-only --no-renames -z` supplies.
+- **Which files are searched.** Every tracked `*.json`, and any other tracked
+  file whose text names the inventory `kind` — spelled out or with JSON
+  `\u` escapes — in the working tree, the index or `HEAD`, since `--attest`
+  takes an inventory under any name. `--skip-worktree`,
+  `--assume-unchanged` and unmerged files are looked at too, although a plain
+  `git grep` passes over them. A tracked file absent from the working tree
+  (deleted but not staged, or outside a sparse checkout) is read from the
+  index; an unmerged inventory that is absent has no one copy to read, so it
+  is named in `unreadable[]`. Untracked inventories are not searched. Neither
+  are the inventories of a parent repository when the command runs inside a
+  submodule, nor those inside a submodule when it runs in the parent.
+- **Another spelling in an inventory.** A case- or Unicode-form-insensitive
+  disk (the macOS default) lets `--attest` take `Board.TXT`, or the
+  decomposed form of `café.txt`, for a file git tracks as `board.txt`. When a
+  listed path is not itself a tracked file, it binds a queried path that
+  differs from it only so, and the record carries the inventory's spelling in
+  `spelled_as` (in text, `(listed as Board.TXT)`). On a case-sensitive disk
+  such an entry names a missing member.
+- **Read, not validated.** The query does not run the attestation validator,
+  which refuses exactly the inventories whose bindings matter most here: one
+  with a missing member, a duplicate path or a glob that expands to nothing
+  still names the file, so it still answers. An inventory the query *cannot
+  read as an inventory* is never dropped — that would answer *bound by
+  nothing* falsely. It is named in `unreadable[]` with a reason: one whose
+  text names the inventory `kind` but cannot be parsed (a merge conflict, a
+  truncated write, nesting too deep), one that cannot be opened, or one
+  declaring a `schema_version` or `t1_item` this build does not read. (A file
+  not named `*.json` is reported this way only if it starts like a JSON
+  object or a merge conflict, so that docs and sources quoting the kind are
+  not.) A damaged file that no longer names the kind — emptied, or truncated
+  before it — is reported too when its staged, committed or unmerged copy was
+  an inventory. A tracked symlink, which `--attest` refuses, is passed over;
+  the real file behind it is scanned under its own path.
+- **Read-only.** No envelope is minted or changed and no command is run, so
+  the owner-only re-attest rule above is untouched.
+
+`--format json` emits one record per `(path, inventory)` pair, so a hook can
+gate on the payload:
+
+```json
+{
+  "schema_version": 1,
+  "mode": "bound-by",
+  "paths": ["helper.sh"],
+  "bound_by": [
+    {
+      "path": "helper.sh",
+      "inventory": "inv.json",
+      "t1_item": 10,
+      "lists": ["hygiene"],
+      "mode": "content"
+    },
+    {
+      "path": "helper.sh",
+      "inventory": "inv1.json",
+      "t1_item": 1,
+      "lists": ["sources"],
+      "mode": "content"
+    }
+  ],
+  "unbound": [],
+  "not_tracked": [],
+  "unreadable": []
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `schema_version` | `1` — this mode's own, as every `klt signoff` mode versions its own shape. |
+| `mode` | `"bound-by"`. |
+| `paths` | The queried paths, normalised, in the order given. |
+| `bound_by` | One record per `(path, inventory)` pair, in `paths` order then by inventory path: `path`, `inventory` (repo-relative), `t1_item`, `lists` (sorted), `mode` (`content`/`presence`/`yaml`), `select` — only for a `yaml` entry that declares one — and `spelled_as` (the inventory's spellings) — only when no entry names the path letter for letter. |
+| `unbound` | The queried paths no readable git-tracked inventory binds. |
+| `not_tracked` | The paths in `unbound` that are not git-tracked files. |
+| `unreadable` | One `{inventory, reason}` per tracked inventory that could not be read; each may bind any queried path. |
+
+**Gate on the payload, not the exit code.** A completed query exits `0`
+whether or not anything binds the path: the answer is `bound_by`, and a
+non-empty `unreadable` means *unknown*, never *unbound* — a hook that
+treats the two alike passes exactly the inventory it could not read. In
+`--format text` each path gets a block, an unbound path says
+`<path> is bound by no git-tracked inventory` (followed by
+`(not a git-tracked file; paths start at the repository root)` for one in
+`not_tracked`), and the unreadable inventories are listed last as a caveat on
+every answer above them. Control characters in names are printed as visible
+escapes, as are characters the output encoding cannot write.
 
 #### Item 2: attest a committed layout stream (`--input`, issue #4188)
 
@@ -9342,6 +9526,14 @@ Fleet roll-up mode (`--fleet`):
 | `0`       | Any completed comparison, movement included — the movement is the answer, not a failure. Gate on `.changed`, not the exit code. |
 | `1`       | `--diff-reports` was combined with another mode's flag (`<file>...`/`--manifest`/`--fleet`/`--check`/`--attest`/`--describe-grader`/`--repin`/a grading flag/`-o`); or either report was missing/unreadable/not valid JSON/not a JSON object, was not a tier report (no `items` array — a fleet roll-up, an attestation envelope, an unrelated file), or carried two rows with the same `(tier, id, partition)` key. |
 | `2`       | Usage error (bad `--format` value) — from argparse.                      |
+
+`--bound-by` mode (issue #10832):
+
+| Exit code | Meaning                                                                 |
+| --------- | ------------------------------------------------------------------------ |
+| `0`       | Any completed query, a path bound by nothing included — the answer is in `bound_by`/`unbound`/`not_tracked`/`unreadable`, not the code. |
+| `1`       | Not inside a git repository, or git could not list the tracked files — a failed scan is an error, never an empty answer. Also `--artifact-manifest`/`--reproducible`/`--require-grading-ruleset`, which the shared pre-dispatch check refuses as "only applies to `--manifest`/`--fleet`" before this mode is reached. |
+| `2`       | `--bound-by` was combined with another mode's flag (`<file>...`/`--manifest`/`--fleet`/`--attest` and its input flags/`--check`/`--describe-grader`/`--repo-root`/`--tiers-doc`/`-o`), or a queried path was absolute, the repository root, or outside the repository. |
 
 `--attest` mode (issue #2844):
 
