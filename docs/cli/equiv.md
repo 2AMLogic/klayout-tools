@@ -70,7 +70,9 @@ timing is out of scope for both, see "Out of scope" below.
 - **`"yosys-sequential"`** (Phase 2, #1313): **register-correspondence
   sequential equivalence** — `gold`/`gate` may contain flip-flops, as long
   as both sides share an identical, 1:1-by-name set of state elements
-  (registers). This is the case this repo's own `klt place-and-route`
+  (registers). Latches are in scope as well, as long as stage 1 alone
+  decides the pair (see "Latches: a clock gate built from a mapped latch"
+  under this engine below). This is the case this repo's own `klt place-and-route`
   pipeline actually, measurably produces (buffer insertion and
   drive-strength resizing only — zero register-count change; see
   `docs/design/sequential-equivalence-survey.md` §2.2). General sequential
@@ -281,6 +283,156 @@ settling details even for a fully accurate replay.
 **`request.induction_depth`** (integer, default `4`, must be positive) —
 overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
 bound. `4` matches `equiv_induct`'s own Yosys-internal default.
+
+#### Latches: a clock gate built from a mapped latch (issue #10870)
+
+[`klt synthesize`'s `latch_map`](synthesize.md#latch_map-map-inferred-latches-onto-a-library-cell)
+maps an inferred latch onto a library cell, but `latches: 0` says the latch
+was mapped, never that it was mapped correctly. That check is this engine's,
+and it needs no engine change: stage 1 is not limited to flip-flops.
+`clk2fflogic` gives a latch the same kind of model it gives a flip-flop —
+`$ff` cells that sample the data, the output and the enable, and a `$mux`
+that takes the sampled data while the enable is at its transparent level and
+the held output otherwise. The liberty cell arrives as the same
+`$_DLATCH_*_` primitive the RTL's `$dlatch` lowers to, because the liberty's
+`function` and `latch` groups are read as logic, so both sides get the same
+model and `equiv_induct` proves the latch output, the gated clock and the
+register behind it equal in every step.
+
+**Recipe.** Synthesize with `latch_map`, pinning `run_id` so the netlist
+path is stable:
+
+```json
+{
+  "sources": ["clk_gate.v"],
+  "hdl_toplevel": "clk_gate",
+  "pdk": {"cell_library": "sky130_fd_sc_hd"},
+  "latch_map": {
+    "negative": {"cell": "sky130_fd_sc_hd__dlxtn_1", "enable": "GATE_N", "data": "D", "q": "Q"}
+  },
+  "run_id": "clk_gate-v1"
+}
+```
+
+Then prove the netlist against the RTL with this engine and a top-level
+`pdk` selector, which supplies the liberty the gate netlist needs to
+elaborate (see "Resolving a side's liberty from the PDK" below):
+
+```json
+{
+  "gold": {"sources": ["clk_gate.v"], "top": "clk_gate"},
+  "gate": {"sources": [".klt/synthesize/clk_gate-v1/clk_gate_synth.v"], "top": "clk_gate"},
+  "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+  "engine": "yosys-sequential"
+}
+```
+
+Name the `cell_library` the synthesis used, so the cells in the netlist are
+the cells the proof reads; omit `corner` for the library's nominal one.
+`klt synthesize --verify-equivalence --equiv-engine yosys-sequential`
+([`synthesize.md`](synthesize.md#equivalence-gate)) runs the same proof in
+one command — `gold` is the RTL just synthesized, `gate` the netlist just
+written with the synthesis's own liberty — and the verdict is
+`equivalence.status` in the synthesis report. Without `--equiv-engine` the
+gate uses the combinational engine and fails on the design's latch and
+flip-flop.
+
+**Worked example.** A transparent-low latch plus an AND — the usual
+behavioural clock gate — driving one register from the gated clock, which is
+itself a port:
+
+```verilog
+module clk_gate (input clk, input en, input d, output gclk, output reg q);
+  reg en_l;
+  always @* if (!clk) en_l = en;
+  assign gclk = clk & en_l;
+  always @(posedge gclk) q <= d;
+endmodule
+```
+
+Synthesized with the request above, the netlist is one
+`sky130_fd_sc_hd__and2_1`, one `sky130_fd_sc_hd__dlxtn_1` and one
+`sky130_fd_sc_hd__dfxtp_1`, and keeps the RTL wire names `en_l`, `gclk` and
+`q`. Proved with the request above:
+
+```console
+$ klt equiv equiv.json --format json
+{
+  "schema_version": 1,
+  "engine": "yosys-sequential",
+  "engine_version": "0.67+post",
+  "status": "equivalent",
+  "induction_depth": 4,
+  "transition_check": null,
+  ...
+}
+```
+
+Stage 1 decides it: `equiv_make` pairs `en_l`, `gclk` and `q`,
+`equiv_simple` proves none of the three (each depends on state), and
+`equiv_induct -seq 4` proves all three. Stage 2 and the register-transition
+check never run (`transition_check: null`). The same request on an edited
+copy of that netlist gives the statuses below (measured on Yosys
+`0.67+post` and Icarus Verilog 13.0; the matched design and the five edits
+are the `clock_gate_equiv` tests in `tests/test_synthesize_latch_map.py`):
+
+| Gate-side change | Status |
+| --- | --- |
+| as synthesized | `equivalent` |
+| `dlxtn_1` replaced by the active-high `dlxtp_1` (`GATE_N` wired to `GATE`): transparent while `clk` is high | `counterexample` |
+| `and2_1` replaced by `or2_1` | `counterexample` |
+| latch bypassed: the AND's `.B` wired to `en` instead of `en_l` | `counterexample` |
+| latch data replaced: its `.D` wired to `d` instead of `en` | `counterexample` |
+| register input replaced: the `dfxtp_1`'s `.D` wired to `en` instead of `d` | `inconclusive` |
+| latch net `en_l` renamed by hand | `equivalent` |
+
+**Transparent phase, hold phase and enable polarity.** `always @* if (!clk)
+en_l = en;` infers a latch whose enable is active low. It is **transparent
+while `clk` is low** (`en_l` follows `en`) and **holds while `clk` is high**
+(`en_l` keeps the value it had when `clk` rose). The gated clock `clk &
+en_l` is low for the whole transparent phase, so nothing downstream sees
+`en` change, and carries the latched enable for the high phase: the register
+behind it takes one rising edge per `clk` rising edge at which the latched
+enable is high. In the model the transparent phase is the `$mux` select and the
+hold phase its other input, so both are proved, along with what the register
+captures on the gated clock's edge. The `latch_map` entry must have the
+polarity the RTL inferred — `negative` for `if (!clk)`, here
+`sky130_fd_sc_hd__dlxtn_1` (liberty `enable : "!GATE_N"`) — and the proof
+checks that phase rather than the cell's name. The unmapped netlist
+(`$_DLATCH_N_`, no `latch_map`) and the same RTL mapped onto `dlxtp_1` with
+`invert_enable: true` (an inverter on the enable) both reach `equivalent`,
+whereas `dlxtp_1` wired to `clk` directly is the `counterexample` above:
+transparent while `clk` is high, it passes the live enable to the AND during
+the high phase, and every rise of `en` in that phase becomes an extra edge
+on the gated clock.
+
+**What the recipe relies on.**
+
+- **Stage 1 alone must decide the pair.** The register-transition check does
+  not model latches. When stage 1 leaves a cell unproven, the check stops at
+  `unsupported` (`... of type $_DLATCH_N_ is not modelled`) and the run goes
+  on to stage 2, as it did before #8185.
+- **Register names must survive synthesis.** `equiv_make` pairs by name and
+  `equiv_induct` can assume only what is paired, so every register's net
+  must keep its RTL name in the netlist — the same restriction as any
+  register-correspondence proof ("State/register mapping" below). The
+  latch's own net matters less: in the worked example, renaming `en_l` by
+  hand still reaches `equivalent`, because the paired `gclk` lets the
+  induction recover it. With `gclk` internal and two registers on it
+  (`s0 <= d; q <= s0 ^ d;`), the netlist as synthesized is `equivalent`, but
+  renaming the `s0` net by hand — a change with no functional effect — ends
+  `inconclusive`.
+- **A negative check can assert only "not `equivalent`".** A real gate-side
+  break can end `inconclusive` rather than `counterexample`: after the
+  register-input change above, stage 1 leaves a cell unproven and the trace
+  stage 2 finds does not reproduce in simulation
+  (`counterexample_not_reproduced`). Require an altered netlist to be *not*
+  `equivalent`; only `counterexample` additionally means the difference was
+  demonstrated.
+- **Logic only.** This is the document's two-valued, untimed proof. It says
+  which phase is transparent, what the latch captures and what clocks the
+  register — nothing about glitches, clock skew, minimum pulse widths, or a
+  latch that has no reset before its first capture.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
@@ -1002,6 +1154,15 @@ multi-cycle counterexample (`status: "counterexample"`,
 `counterexample.confirmed_by_simulation: true`) — see
 `tests/test_equiv.py`'s `yosys-sequential` engine tests for the full
 request/response pair.
+
+A clock gate built from an inferred latch that `klt synthesize` mapped onto
+`sky130_fd_sc_hd__dlxtn_1`, driving one register from the gated clock,
+reaches `"equivalent"` against its RTL with the same engine and the
+request's `pdk` selector supplying the netlist's liberty, while five
+gate-side edits of that netlist each prevent that verdict — see "Latches: a
+clock gate built from a mapped latch" under the `"yosys-sequential"` engine
+for the requests, the statuses and what the proof relies on, and
+`tests/test_synthesize_latch_map.py` for the request/response pairs.
 
 ## Re-running the real pre/post-route canary
 
