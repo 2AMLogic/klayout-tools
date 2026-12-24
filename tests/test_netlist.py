@@ -349,10 +349,14 @@ def test_stale_output_file_is_not_mistaken_for_this_runs_output(tmp_path):
             stderr="",
         )
 
-    # ...and a file written now, in the same directory, is accepted.
+    # ...and a file written now, in the same directory, is accepted. The start
+    # time is sampled *before* the write, as production samples it before the
+    # launch: sampled after, acceptance hinges on the gap between two
+    # statements staying under FRESHNESS_TOLERANCE_S.
+    started_at = time.time()
     stale.write_text("* fresh\n", encoding="utf-8")
     assert netlist_module._resolve_produced_netlist(
-        str(work_dir), "block", time.time(), exit_status=1, stdout="", stderr=""
+        str(work_dir), "block", started_at, exit_status=1, stdout="", stderr=""
     ) == str(stale)
 
 
