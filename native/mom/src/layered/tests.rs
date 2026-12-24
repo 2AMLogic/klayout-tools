@@ -10,6 +10,7 @@ use crate::layered::Layer;
 
 mod cross_layer;
 mod eddy;
+mod eddy_mesh;
 
 const EPS_SI: f64 = 11.9;
 const EPS_OX: f64 = 3.9;
