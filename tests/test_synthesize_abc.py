@@ -110,6 +110,7 @@ def test_original_script_golden(tmp_path):
     assert out.read_bytes() == (
         b"read_liberty -lib cells.lib\nread_verilog unit.v\n"
         b"hierarchy -check -top unit\n"
+        b"proc\nsetattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i\n"
         b"synth -top unit\ndfflibmap -liberty cells.lib\n"
         b"abc -liberty cells.lib\nclean\n"
         b"tee -q -o out.json stat -liberty cells.lib -json -top unit\n"

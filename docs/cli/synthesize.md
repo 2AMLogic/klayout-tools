@@ -206,13 +206,17 @@ the files still exist; see "Artifacts written to `.klt/synthesize/<run_id>/`"
 below for when that happens and how to locate them from `run_id`.
 
 The generated script is the Yosys survey's own verified pass sequence, with
-the `abc` line carrying the constraint/exclusion flags described below:
+the `abc` line carrying the constraint/exclusion flags described below and
+one `proc`/`setattr` pair carrying `(* keep *)` from a register to its flop
+(see [Fan-out control](#fan-out-control-replicated-drivers-keep_hierarchy)):
 
 ```
 read_verilog <source-1>        # `read_verilog -sv` for .sv/.svh sources
 read_verilog <source-2>
 ...
 hierarchy -check -top <hdl_toplevel>
+proc
+setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
 synth -top <hdl_toplevel>
 dfflibmap -liberty <liberty path>
 tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <picoseconds>] [-dont_use <glob> ...]
@@ -2070,11 +2074,43 @@ it does not gate netlist production.
 To cap fan-out by duplicating a driver (a flop or gate) in RTL, the copies
 must survive synthesis. The generated script runs `synth -top` without
 `flatten`, then `dfflibmap` and `abc`, and Yosys's `opt_merge` folds
-identical drivers back into one unless they sit in separate modules.
+identical drivers back into one.
 
-- **Does not work:** `(* keep *)` on the registers or wires. Two flops with
-  the same `d` still map to **one** flop.
-- **Works:** put the driver and its loads in a small slice module marked
+- **Registers: mark every copy `(* keep *)`.** Two registers with the same
+  `d` map to two flops, each driving its own loads
+  ([#10908](https://github.com/2AMLogic/klayout-tools/issues/10908)):
+
+  ```verilog
+  (* keep *) reg q0;
+  (* keep *) reg q1;
+  always @(posedge clk) begin q0 <= d; q1 <= d; end
+  assign y = {a[7:4] & {4{q1}}, a[3:0] & {4{q0}}};
+  ```
+
+  `(* keep *)` on a Verilog `reg` lands on its wire, and `proc` gives the
+  flop it creates a `src` attribute only, so the wire's attribute never
+  reached `opt_merge` and both flops folded into one. The generated script
+  therefore runs `proc` itself and copies the attribute onto the flop:
+
+  ```
+  proc
+  setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
+  ```
+
+  - **Every copy must be marked.** `keep` protects only the flop that
+    carries it. An unmarked duplicate still folds into a marked one, and
+    the pair maps to **one** flop.
+  - **Mark the register, not a wire that carries its value.** The
+    `setattr` selects the `Q`-ported cell wired to a `keep` wire and stops
+    one step out, so `(* keep *) wire w; assign w = q;` keeps the net `w`
+    and leaves `q`'s flop alone. A `keep` on a module or on an instance
+    marks no flop.
+  - Every register style `proc` emits is covered, clock enable and
+    synchronous or asynchronous reset included, and so is an inferred
+    latch.
+- **Any driver, combinational ones included: `(* keep_hierarchy *)`.**
+  `(* keep *)` on a wire does not stop `opt_merge` folding the gate that
+  drives it. Put the driver and its loads in a small slice module marked
   `(* keep_hierarchy *)` and instantiate it once per copy. Each instance
   keeps its own driver, and the mapped netlist stays hierarchical:
 
@@ -2087,15 +2123,16 @@ identical drivers back into one unless they sit in separate modules.
   endmodule
   ```
 
-Both cases are pinned by `tests/test_synthesize_fanout_keep.py`, which runs
+Both routes are pinned by `tests/test_synthesize_fanout_keep.py`, which runs
 them through `klt synthesize` against sky130 and skips without `yosys` and a
-liberty. There is no request field for this; the RTL attribute is the
-control.
+liberty. The same file reruns a `keep`-free design's script without the
+`proc`/`setattr` pair and gets a byte-identical netlist. There is no request
+field for this; the RTL attribute is the control.
 
 Scope: this covers the `klt synthesize` netlist only. The test checks that
-the mapped netlist keeps one `slice` instance per copy. It does not trace
-the netlist through later P&R steps, so a flatten there could still merge
-the copies; that is out of scope here.
+the mapped netlist keeps one `slice` instance per copy, and one flop per
+marked register. It does not trace the netlist through later P&R steps, so
+a flatten there could still merge the copies; that is out of scope here.
 
 ## `latch_map`: map inferred latches onto a library cell
 
