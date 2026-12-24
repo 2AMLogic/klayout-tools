@@ -47,6 +47,10 @@ _INSTANCE_NAME_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$"
 )
 
+#: A parameter value a Yosys design JSON writes as a fully defined bit vector
+#: (a string that merely looks like one is padded with a space).
+_BIT_VECTOR_RE = re.compile(r"[01]+")
+
 _CUT_FIELD = "request.opaque_cut"
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_SCRIPT = "equiv_opaque_cut.ys"
@@ -173,9 +177,11 @@ def plan_opaque_cut(
     Without ``opaque_cut`` this does nothing and returns ``0.0``. With it, one
     Yosys run elaborates each side exactly as the proof scripts will (minus
     the cut itself) and dumps its design as JSON; the named instance is then
-    looked up on both sides and the two declarations compared -- module,
-    port names, directions and widths (:func:`_matching_interface`). Any
-    mismatch is an :class:`EquivError` naming ``request.opaque_cut``: a
+    looked up on both sides and the two compared -- module, port names,
+    directions, widths and parameter values (:func:`_matching_interface`) --
+    and no instance port may be wider than the cut would expose
+    (:func:`_side_interface`). Any such finding is an
+    :class:`EquivError` naming ``request.opaque_cut``: a
     request-shape problem, like a missing ``blackbox_verilog`` file, not a
     proof outcome -- so nothing is constructed and ``"equivalent"`` is
     unreachable for it. Only the ``"yosys-sequential"`` engine builds its
@@ -254,17 +260,26 @@ def plan_opaque_cut(
     return run.elapsed_s
 
 
-def _side_interface(
-    json_path: str, top: str, instance: str, label: str
-) -> tuple[str, dict[str, tuple[str, int]]]:
-    """``(module, ports)`` of ``instance`` in one elaborated side, read from
-    the planning pass's design JSON: the module it instantiates, and that
-    module's declared ``{port: (direction, width)}``.
+#: ``(module, {port: (direction, width)}, {parameter: value})`` of the cut
+#: instance on one side.
+_Interface = tuple[str, dict[str, tuple[str, int]], dict[str, str]]
+
+
+def _side_interface(json_path: str, top: str, instance: str, label: str) -> _Interface:
+    """The :data:`_Interface` of ``instance`` in one elaborated side, read
+    from the planning pass's design JSON: the module it instantiates, that
+    module's declared ports, and the instance's parameter values -- the
+    declared defaults overlaid with what the instance sets, so a default and
+    the same value written out read alike.
 
     An instance that is not there -- a misspelt name, or the name of a real
     submodule (``flatten`` has already inlined those) -- and an instance of
     anything but a declared blackbox are both request errors here, where they
-    can be named, rather than later inside a proof.
+    can be named, rather than later inside a proof. So is an instance port
+    wider than the declared one: for a parameterized width (``[W-1:0]``)
+    Yosys sizes the connection to the instance's parameters but keeps the
+    module's default port widths, which are what ``expose`` uses -- the extra
+    bits would silently drop out of the comparison.
     """
     try:
         with open(json_path, encoding="utf-8") as handle:
@@ -294,9 +309,44 @@ def _side_interface(
             "of a module declared opaque (blackbox_verilog, blackbox_liberty "
             "or an empty stub)"
         )
-    return module, {
+    declared = {
         name: (port["direction"], len(port["bits"])) for name, port in ports.items()
     }
+    for name, bits in sorted(cell.get("connections", {}).items()):
+        if name in declared and len(bits) > declared[name][1]:
+            raise EquivError(
+                f"{_CUT_FIELD} '{instance}': port '{name}' is {len(bits)} "
+                f"bits wide on {label}'s instance, but '{module}' declares it "
+                f"{declared[name][1]} wide at its default parameter values -- "
+                "the cut exposes only the declared bits, so the rest would not "
+                "be compared. Declare the width the instance uses as the "
+                "parameter's default"
+            )
+    defaults = get_path(modules, (module, "parameter_default_values")) or {}
+    parameters = {**defaults, **cell.get("parameters", {})}
+    return (
+        module,
+        declared,
+        {name: _parameter_value(value) for name, value in parameters.items()},
+    )
+
+
+def _parameter_value(value: Any) -> str:
+    """A design-JSON parameter value in comparable form: a bit vector loses its
+    leading zeros, so one number written at two widths (a ``[7:0]`` default, a
+    32-bit override) compares equal. A string, a real or a vector with ``x`` /
+    ``z`` bits is compared as written."""
+    text = str(value)
+    if _BIT_VECTOR_RE.fullmatch(text):
+        return text.lstrip("0") or "0"
+    return text
+
+
+def _shown_parameter(value: str | None) -> str:
+    """``value`` as the parameter-mismatch message prints it."""
+    if value is None:
+        return "not declared or set"
+    return str(int(value, 2)) if _BIT_VECTOR_RE.fullmatch(value) else repr(value)
 
 
 def _opaque_instances(modules: Any, top_module: Any) -> str:
@@ -334,26 +384,25 @@ def _blackbox_ports(modules: Any, name: Any) -> dict[str, Any] | None:
 
 
 def _matching_interface(
-    instance: str, interfaces: dict[str, tuple[str, dict[str, tuple[str, int]]]]
+    instance: str, interfaces: dict[str, _Interface]
 ) -> dict[str, tuple[str, int]]:
-    """The one interface both sides declare for the cut instance (gold's),
+    """The one set of ports both sides declare for the cut instance (gold's),
     or :class:`EquivError` naming what differs: the module, an unsupported
-    port direction, a port one side lacks, or a port's direction or width.
+    port direction, a port one side lacks, a port's direction or width, or a
+    parameter value.
 
     Yosys cannot be relied on to notice any of these -- after the cut it
     would simply pair the same-named exposed bits that happen to line up.
     """
-    (gold_module, gold_ports), (gate_module, gate_ports) = (
-        interfaces["gold"],
-        interfaces["gate"],
-    )
+    (gold_module, gold_ports, gold_parameters) = interfaces["gold"]
+    (gate_module, gate_ports, gate_parameters) = interfaces["gate"]
     if gold_module != gate_module:
         raise EquivError(
             f"{_CUT_FIELD} '{instance}': gold instantiates '{gold_module}' "
             f"but gate instantiates '{gate_module}' -- the cut assumes the "
             "same macro on both sides"
         )
-    for label, (_, ports) in interfaces.items():
+    for label, (_, ports, _) in interfaces.items():
         for name, (direction, _) in sorted(ports.items()):
             if direction not in _SUPPORTED_DIRECTIONS:
                 raise EquivError(
@@ -373,6 +422,18 @@ def _matching_interface(
         difference = _port_difference(name, gold_ports[name], gate_ports[name])
         if difference:
             raise EquivError(f"{_CUT_FIELD} '{instance}': {difference}")
+    for name in sorted(gold_parameters.keys() | gate_parameters.keys()):
+        gold_value = gold_parameters.get(name)
+        gate_value = gate_parameters.get(name)
+        if gold_value != gate_value:
+            raise EquivError(
+                f"{_CUT_FIELD} '{instance}': parameter '{name}' of "
+                f"'{gold_module}' is {_shown_parameter(gold_value)} on gold but "
+                f"{_shown_parameter(gate_value)} on gate -- the cut assumes the "
+                "same macro on both sides. An unset parameter counts at its "
+                "declared default; numbers are compared as unsigned bits, so "
+                "write a negative value the same way on both sides"
+            )
     return gold_ports
 
 

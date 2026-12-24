@@ -312,6 +312,126 @@ def test_incompatible_declarations_are_rejected_before_any_proof(
     assert not _stage1_script(tmp_path).exists()
 
 
+_PARAMETERIZED_MACRO = """\
+(* blackbox *)
+module sram_256x32 #(parameter W = 4, parameter MODE = 0, parameter [7:0] INIT = 5)
+  (input wire [W-1:0] A, input wire clk, output wire [W-1:0] Q);
+endmodule
+"""
+
+
+def _parameterized_request(
+    tmp_path: Path, gold: str, gate: str, *, gate_bb: str = _PARAMETERIZED_MACRO
+) -> str:
+    """A cut request over the parameterized stub, whose two sides give the
+    instance the ``#(...)`` overrides ``gold`` / ``gate``."""
+    request = _request(
+        tmp_path,
+        rtl=_SEQ.replace("sram_256x32 u_sram", f"sram_256x32 {gold} u_sram"),
+        gate_rtl=_SEQ.replace("sram_256x32 u_sram", f"sram_256x32 {gate} u_sram"),
+        opaque_cut="u_sram",
+    )
+    _write(tmp_path / "gold_bb.v", _PARAMETERIZED_MACRO)
+    _write(tmp_path / "gate_bb.v", gate_bb)
+    return request
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    ("gold", "gate", "gate_bb", "message"),
+    [
+        (
+            "#(.MODE(0))",
+            "#(.MODE(1))",
+            _PARAMETERIZED_MACRO,
+            "parameter 'MODE' of 'sram_256x32' is 0 on gold but 1 on gate",
+        ),
+        (
+            "",
+            "#(3'd4, 3)",
+            _PARAMETERIZED_MACRO,
+            "parameter 'MODE' of 'sram_256x32' is 0 on gold but 3 on gate",
+        ),
+        (
+            "",
+            "",
+            _PARAMETERIZED_MACRO.replace("INIT = 5", "INIT = 6"),
+            "parameter 'INIT' of 'sram_256x32' is 5 on gold but 6 on gate",
+        ),
+    ],
+    ids=["overridden", "positional", "declared-default"],
+)
+def test_different_macro_parameters_are_rejected(
+    tmp_path, gold, gate, gate_bb, message
+):
+    request = _parameterized_request(tmp_path, gold, gate, gate_bb=gate_bb)
+
+    with pytest.raises(equiv.EquivError, match=message):
+        equiv.run_equiv(request)
+    assert not _stage1_script(tmp_path).exists()
+
+
+@needs_yosys
+def test_a_written_out_default_parameter_is_the_default(tmp_path):
+    request = _parameterized_request(tmp_path, "", "#(.W(4), .MODE(1'b0), .INIT(5))")
+
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+
+@needs_yosys
+@pytest.mark.parametrize("port", ["A", "Q"], ids=["input", "output"])
+def test_an_instance_port_wider_than_declared_is_rejected(tmp_path, port):
+    """``[W-1:0]`` at ``#(.W(8))``: the cut would expose, and so compare, only
+    the four bits of the default width."""
+    ports = _BASE_PORTS.replace(f"[3:0] {port}", f"[W-1:0] {port}")
+    stub = _macro(ports).replace(
+        "module sram_256x32 (", "module sram_256x32 #(parameter W = 4) ("
+    )
+    gold_rtl = _SEQ.replace("sram_256x32 u_sram", "sram_256x32 #(.W(8)) u_sram")
+    gold_rtl = gold_rtl.replace("[3:0] q;", "[7:0] q;").replace(
+        "reg [3:0] r;", "reg [7:0] r;"
+    )
+    gate_rtl = gold_rtl.replace("r <= d;", "r <= d ^ 8'hf0;")
+    request = _request(tmp_path, rtl=gold_rtl, gate_rtl=gate_rtl, opaque_cut="u_sram")
+    for name in ("gold_bb.v", "gate_bb.v"):
+        _write(tmp_path / name, stub)
+
+    with pytest.raises(
+        equiv.EquivError,
+        match=f"port '{port}' is 8 bits wide on gold's instance.*declares it 4 wide",
+    ):
+        equiv.run_equiv(request)
+    assert not _stage1_script(tmp_path).exists()
+
+
+@needs_yosys
+def test_an_instance_port_narrower_than_declared_is_proven(tmp_path):
+    request = _parameterized_request(tmp_path, "#(.W(2))", "#(.W(2))")
+
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+
+@needs_yosys
+def test_a_kept_module_with_logic_cannot_be_cut(tmp_path):
+    """Only a blackbox may be cut: a ``keep_hierarchy`` module survives
+    ``flatten`` as an instance too, and cutting it would drop its logic."""
+    kept = """\
+(* keep_hierarchy *)
+module sram_256x32 (input wire [3:0] A, input wire clk, output wire [3:0] Q);
+  assign Q = A;
+endmodule
+"""
+    request = _request(tmp_path, opaque_cut="u_sram")
+    for name in ("gold_bb.v", "gate_bb.v"):
+        _write(tmp_path / name, "")
+    for name in ("gold.v", "gate.v"):
+        _write(tmp_path / name, kept + _SEQ)
+
+    with pytest.raises(equiv.EquivError, match="has no blackbox declaration"):
+        equiv.run_equiv(request)
+    assert not _stage1_script(tmp_path).exists()
+
+
 @needs_yosys
 def test_a_different_module_on_one_side_is_rejected(tmp_path):
     _write(

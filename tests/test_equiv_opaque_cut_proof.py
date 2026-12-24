@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv
+from klayout_tools.cli import main
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
 from test_equiv_declared_modules import _BLACKBOX as _SYNTH_BLACKBOX
 from test_equiv_declared_modules import _MACRO_SEQ as _SYNTH_MACRO_SEQ
@@ -52,6 +53,19 @@ def test_named_cut_turns_an_inconclusive_macro_proof_into_a_verdict(
     assert report["diagnostics"] == []
     assert report["gold"]["opaque_cut"] == _CUT_ECHO
     assert report["gate"]["opaque_cut"] == _CUT_ECHO
+
+
+@needs_yosys
+def test_text_output_states_the_cut_and_its_assumption(tmp_path, capsys):
+    request = _request(tmp_path, opaque_cut="u_sram")
+
+    assert main(["equiv", request, "--format", "text"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[lines.index("status: equivalent") + 1] == (
+        "opaque_cut: instance=u_sram  module=sram_256x32  "
+        "(verdict assumes both sides instantiate the same macro)"
+    )
 
 
 @needs_yosys
@@ -125,11 +139,14 @@ endmodule
 
 
 @needs_yosys
-def test_elapsed_includes_the_planning_pass(tmp_path):
-    cut = equiv.run_equiv(_request(tmp_path, name="cut.json", opaque_cut="u_sram"))
-    uncut = equiv.run_equiv(_request(tmp_path, name="uncut.json"))
+def test_elapsed_includes_the_planning_pass(tmp_path, monkeypatch):
+    # A marked planning time, not two runs' wall clocks: those vary with load.
+    plan = equiv.plan_opaque_cut
+    monkeypatch.setattr(equiv, "plan_opaque_cut", lambda *a: plan(*a) + 1000)
 
-    assert cut["elapsed_s"] > uncut["elapsed_s"]
+    report = equiv.run_equiv(_request(tmp_path, opaque_cut="u_sram"))
+
+    assert report["elapsed_s"] >= 1000
 
 
 @needs_yosys

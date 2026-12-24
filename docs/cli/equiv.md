@@ -963,9 +963,11 @@ In the report and in a `counterexample`, the new ports are named
 **The assumption.** That is a claim about the two designs *with the instance
 removed*, not about the two complete designs. `"equivalent"` means gold and
 gate agree on everything around the instance **provided it is the same macro
-on both sides** — the same module, declared the same way. The proof cannot
-check that; it assumes it, and the report says so
-(`gold.opaque_cut.assumes_same_macro`). A `"counterexample"` is relative to
+on both sides** — the same module, declared the same way, with the same
+parameter values. The proof cannot check that the macro behaves the same; it
+assumes it, and the report says so (`gold.opaque_cut.assumes_same_macro`, and
+an `opaque_cut:` line under `status:` in `--format text`). A
+`"counterexample"` is relative to
 the cut in the same way: the solver chooses the macro's outputs freely, so a
 trace it finds need not be reachable through the real macro. Read a mismatch
 as "the logic around `u_sram` differs" and a match as "equivalent under the
@@ -986,6 +988,15 @@ constructed, so none of them can end `"equivalent"`:
 - the module is not a declared blackbox;
 - the two declarations disagree: a port only one side has, or a port whose
   direction or width differs;
+- the two instances differ in a parameter value (`#(...)` or `defparam`). A
+  parameter an instance does not set counts at its declared default, so
+  writing the default out is no difference. Numbers are compared as unsigned
+  bits, ignoring width; write a negative value the same way on both sides;
+- an instance port is wider than the blackbox declares it, which happens
+  with a parameterized width (`[W-1:0]` declared with `W = 4`, instantiated
+  with `#(.W(8))`): the cut exposes the declared bits only, so the rest would
+  go uncompared. Declare the width the instance uses as the parameter's
+  default;
 - an `inout` port on either side — it has no shared-input or
   compared-output counterpart, so such a macro is refused.
 
@@ -1001,10 +1012,15 @@ The planning pass keeps its own script, log and one design dump per side
 
 **Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It
 proves combinational logic too, so a combinational design with a macro uses
-that engine rather than `"yosys"`. Every *other* opaque instance keeps the
-behavior above — the run is still `"inconclusive"` with an
-`opaque_cell_unprovable` diagnostic naming it — so one `opaque_cut` proves
-around one instance. To select another, change the request: the selection is
+that engine rather than `"yosys"`. The cut does not change how any *other*
+opaque instance is treated — one that stops the proof without a cut still
+leaves the run `"inconclusive"` with an `opaque_cell_unprovable` diagnostic
+naming it — so one `opaque_cut` proves around one instance. One exception,
+with or without a cut: an instance whose outputs are all unused is optimized
+away before the proof, so it is not compared at all
+([#10887](https://github.com/2AMLogic/klayout-tools/issues/10887)).
+
+To select another instance, change the request: the selection is
 part of the `--resume` fingerprint and of cheap `--check`, so neither can
 carry a verdict across a changed selection.
 

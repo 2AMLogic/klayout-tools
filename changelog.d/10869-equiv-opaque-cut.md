@@ -10,9 +10,11 @@
   The verdict is relative to the cut and rests on the assumption that both
   sides instantiate the same macro; the report echoes the match as
   `gold.opaque_cut` / `gate.opaque_cut` (`instance`, `module`, `ports`,
-  `assumes_same_macro`). The selection is validated against both elaborated
+  `assumes_same_macro`), and `--format text` states the same next to the
+  status. The selection is validated against both elaborated
   sides before any proof is built: a missing instance, a different module, a
-  port one side lacks, a direction or width mismatch, an `inout` port and the
+  port one side lacks, a direction or width mismatch, a differing parameter
+  value, an instance port wider than its declaration, an `inout` port and the
   `"yosys"` engine are each refused (exit `1`) naming `request.opaque_cut`.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint
