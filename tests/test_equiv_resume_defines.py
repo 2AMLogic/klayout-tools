@@ -55,10 +55,10 @@ endmodule
 
 _INV = {"INV": None}
 
-#: What ``stage_fingerprint`` returned for this exact request on ``main``
-#: before #10879, i.e. without any ``defines`` in the payload.
+#: What ``stage_fingerprint`` returned for this exact request before #10879,
+#: i.e. without any ``defines`` in the payload (with the payload of #10903).
 _FINGERPRINT_WITHOUT_DEFINES = (
-    "c036cdc7601181090e7bfff653b8b1d0ce7e7fd8bb01c0179633fc9642df6d56"
+    "b81e519a941bf7e397cf7827b51b7f7c4e5afd75c4fc53848ac25ca827853110"
 )
 
 
@@ -86,6 +86,7 @@ def _fingerprint(tmp_path: Path, *, gold_defines=None, gate_defines=None) -> str
         engine="yosys-sequential",
         induction_depth=4,
         sim_backend="iverilog",
+        engine_version=None,
         **sides,
     )
 
