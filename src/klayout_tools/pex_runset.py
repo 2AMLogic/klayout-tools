@@ -19,7 +19,9 @@ runset devices -- unmatched nets and split/merge disagreements disclosed in
 ``extraction.net_correspondence``, never silently dropped or merged. A
 plain runset leg still does **not** by itself satisfy
 ``docs/design-evidence-tiers.md`` T1 item 7's intent, and ``klt signoff``
-now refuses it for item 7 (``no_parasitics``); every ``extraction`` field
+now refuses it for item 7 (``no_parasitics``); ``--digital-in-place`` is
+refused on it too, and the merged route carries it (issue #11089); every
+``extraction`` field
 this module adds says which shape the leg is in machine-readable form, and
 is present **only** under this engine, so a default-engine envelope is
 byte-identical to one produced before the route existed.
@@ -271,6 +273,7 @@ def refuse_unsupported(
     tie_nets: Sequence[tuple[str, str]] | None,
     resistance_network: bool = False,
     digital_in_place: bool = False,
+    merged: bool = False,
 ) -> None:
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
@@ -280,10 +283,16 @@ def refuse_unsupported(
     never computes), plus ``--resistance-network`` (issue #6899): both runset
     shapes re-emit lumped per-net networks, so a reduced terminal network
     the curated extraction wrote would be silently dropped. And
-    ``--digital-in-place`` (issue #10244): its boundary-path disclosure
-    quotes the curated parasitic model's own scope, which this engine does
-    not run. Silence would be worse than refusal: a caller who believes any
-    of these is in force would read the report as if it were.
+    ``--digital-in-place`` (issue #10244) on a **plain** leg: its boundary-path
+    disclosure describes the parasitic network the extracted leg carries, and
+    a plain leg has none. Silence would be worse than refusal: a caller who
+    believes any of these is in force would read the report as if it were.
+
+    ``merged`` says the run gave ``--deck <curated>`` under this engine, so
+    the leg is the merged route and attaches the curated parasitic network:
+    that route carries ``--digital-in-place`` (issue #11089), and the
+    declaration is then checked against the cards it actually wrote. The
+    other three options are refused on both shapes.
     """
     if runset is None:
         return
@@ -293,7 +302,7 @@ def refuse_unsupported(
             ("--device-only-leg", device_only_leg),
             ("--tie-net", tie_nets),
             ("--resistance-network", resistance_network),
-            ("--digital-in-place", digital_in_place),
+            ("--digital-in-place", digital_in_place and not merged),
         )
         if given
     ]
@@ -305,6 +314,13 @@ def refuse_unsupported(
         "to the curated-deck engine's parasitic-annotated extraction. The "
         "runset engine extracts devices and connectivity only, with no "
         "parasitics; see docs/cli/pex.md, 'Runset engine'"
+        + (
+            ". --digital-in-place needs a parasitic network to disclose: the "
+            "merged route (--deck <curated>) attaches the curated one and "
+            "accepts the declaration"
+            if "--digital-in-place" in refused
+            else ""
+        )
     )
 
 

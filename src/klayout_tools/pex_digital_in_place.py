@@ -31,7 +31,17 @@ This is the enclosing-top route, and it adds no extraction engine:
   block: the cell and its instance count, the source cards verbatim, and a
   modelled / not-modelled entry for each boundary path, with the parasitic
   model's own scope statement (``PARASITIC_MODEL_SCOPE``) quoted rather than
-  restated.
+  restated. On the merged runset route (``--engine klayout-runset --deck``,
+  issue #11089) the entries describe the cards that leg wrote instead
+  (:func:`~klayout_tools.pex_boundary_paths.merged_boundary_paths`), read off
+  its ``net_correspondence`` block.
+
+**Which engines can carry it.** The plain runset leg has no parasitics, so no
+boundary path exists to disclose and the declaration is refused by name. The
+merged leg has them only when its correspondence attached at least one card:
+a declared merged run that attached none makes no claim, and
+:func:`require_parasitics` refuses it once the extraction has shown
+that, before any leg simulates.
 
 **What the check proves.** A time-varying source on a digital input is a
 declaration with a static check. It does not prove the logic toggled, and
@@ -63,7 +73,11 @@ from ._spice_voltage_source import (
 )
 from .extract_subcircuit import cell_placement_count
 from .netlist_block_wrapper import DeckScope
-from .pex_boundary_paths import boundary_paths, critical_net_reach
+from .pex_boundary_paths import (
+    boundary_paths,
+    critical_net_reach,
+    merged_boundary_paths,
+)
 from .pex_errors import PexError
 
 __all__ = [
@@ -72,8 +86,10 @@ __all__ = [
     "TIME_VARYING_SOURCE_FUNCTIONS",
     "boundary_paths",
     "extraction_top",
+    "merged_boundary_paths",
     "placement_count",
     "report_block",
+    "require_parasitics",
     "switching_sources",
     "tran_stop_s",
     "validate_declaration",
@@ -376,6 +392,7 @@ def report_block(
     status: str = "pass",
     device_only_complete: bool = True,
     parasitics: Mapping[str, Any],
+    correspondence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The report's ``digital_in_place`` block, or ``None`` when the run
     declared nothing (every other field then byte-identical to before this
@@ -387,6 +404,11 @@ def report_block(
     report says what each leg was given rather than leaving it to be
     inferred. For incomplete or failed runs, ``planned_legs`` records the
     requested configuration because some legs may have been skipped.
+
+    ``correspondence`` is a merged runset leg's ``net_correspondence``
+    block; given, the boundary paths are that leg's own statement (issue
+    #11089) rather than the curated engine's, which describes a network the
+    merged writer did not write.
     """
     if declaration is None:
         return None
@@ -407,10 +429,49 @@ def report_block(
             leg_field: legs,
             "verification": STIMULUS_VERIFICATION,
         },
-        "boundary_paths": boundary_paths(
-            lateral_coupling=matched
-            and parasitics.get("lateral_coupling") == "computed",
-            distributed_rc=ladder,
-            substrate_dc_tie=parasitics.get("substrate_dc_tie"),
+        "boundary_paths": (
+            merged_boundary_paths(correspondence)
+            if correspondence is not None
+            else boundary_paths(
+                lateral_coupling=matched
+                and parasitics.get("lateral_coupling") == "computed",
+                distributed_rc=ladder,
+                substrate_dc_tie=parasitics.get("substrate_dc_tie"),
+            )
         ),
     }
+
+
+def require_parasitics(
+    declaration: DigitalInPlace | None, extract_report: Mapping[str, Any]
+) -> None:
+    """Refuse a declared merged run whose leg attached no parasitic card
+    (issue #11089), before any leg simulates.
+
+    The boundary-path statement is about the parasitic network the extracted
+    leg carries; a merged leg with no cards has none, so there is no path to
+    disclose and the block would describe a model the run did not run. Which
+    nets matched is known only after the correspondence, so this runs once
+    the extraction has returned, unlike the declaration refusals. Nothing is
+    checked for a curated-engine report or an undeclared run; the plain
+    runset leg never reaches here with a declaration, ``refuse_unsupported``
+    having refused it.
+    """
+    if declaration is None:
+        return
+    correspondence = extract_report.get("net_correspondence")
+    if correspondence is None:
+        return
+    if not correspondence.get("attached_card_count"):
+        raise PexError(
+            "--digital-in-place: the merged runset leg attached no parasitic "
+            "card ("
+            f"{len(correspondence.get('unmatched_runset_nets') or [])} runset "
+            "net(s) unmatched, "
+            f"{len(correspondence.get('disagreements') or [])} disagreement(s)"
+            ") -- with no parasitics no boundary path between the blocks is "
+            "modelled, so the digital-in-place claim cannot be made. The leg's "
+            "netlist header names these counts; re-run without "
+            "--digital-in-place for the device-level comparison, whose report "
+            "lists the nets in extraction.net_correspondence"
+        )
