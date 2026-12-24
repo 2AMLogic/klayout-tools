@@ -2628,23 +2628,41 @@ made. Things worth knowing:
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
   `--resume` to launch. When a launch is refused and will be retried, the
   client prints `klt sim: waiting for capacity: K of M shards pending, W
-  waiting on a launch (last refusal: <code>)` on stderr if the waiting set
-  has changed since the last report. For an unchanged set, repeat reports are
-  at least five minutes apart. If one shard launches and another starts
-  waiting, the client reports the new waiter immediately even if W stays the same
-  ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)). For a
-  split `decks` request the same line ends by naming each waiting slice with
-  its own refusal code and the budget its launch draws on: `... (last
-  refusal: <code>); waiting: shard <i> (<job id>) [<code>, capacity wait
-  budget <N>s], ...`. **Every refusal that ends a shard's
-  launch is named on stderr**, including one raised with no budget left to
-  wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
-  was waited for>; shard left submitted, not launched` -- and a run that ends
-  with such shards closes its launch progress with `klt sim: shards N/M
-  launched, ..., K never launched, ...` instead of a line that reads `0
-  pending`. A split `decks` request prints the heartbeat and that terminal
-  line (a refused slice is still reported on its own decks, and the other
-  slices' units are kept), not the launch-progress lines.
+  waiting on a launch (last refusal: <code>, limit <limit>)` on stderr if the
+  waiting set has changed since the last report. For an unchanged set, repeat
+  reports are at least five minutes apart. If one shard launches and another
+  starts waiting, the client reports the new waiter immediately even if W
+  stays the same ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)).
+  For a split `decks` request the same line ends by naming each waiting slice
+  with its own refusal code, its limit and the budget its launch draws on:
+  `... (last refusal: <code>, limit <limit>); waiting: shard <i> (<job id>)
+  [<code>, limit <limit>, capacity wait budget <N>s], ...`. **Every refusal
+  that ends a shard's launch is named on stderr**, including one raised with
+  no budget left to wait: `klt sim: shard <i> (<job id>): launch refused
+  [<code>] (limit <limit>) -- <why nothing was waited for>; shard left
+  submitted, not launched` -- and a run that ends with such shards closes its
+  launch progress with `klt sim: shards N/M launched, ..., K never launched,
+  ...` instead of a line that reads `0 pending`. A split `decks` request
+  prints the heartbeat and that terminal line (a refused slice is still
+  reported on its own decks, and the other slices' units are kept), not the
+  launch-progress lines.
+- **The lines name the limit, not only the code**
+  ([#10848](https://github.com/2AMLogic/klayout-tools/issues/10848)). Each
+  capacity line carries the `error.limit` of the refusal it reports, so a
+  long sharded run shows which limit is refusing launches while it is still
+  retrying, and not only in the error envelope once it has failed. The last
+  refusal's limit follows its code in `(last refusal: <code>, limit <limit>)`,
+  each named waiter's follows its own code inside its brackets, and a refused
+  shard's sits in a group of its own after the code. For example, a shared
+  vCPU budget reads `klt sim: shard 21 (klt-sim-…): launch refused
+  [batch_no_capacity] (limit shared_vcpu_budget) -- capacity wait budget of
+  600s exhausted; shard left submitted, not launched`. A `spot_pools` limit
+  adds the per-pool codes the provisioner printed, the same counts as
+  `error.pool_error_counts`: `(limit spot_pools, pool errors:
+  InsufficientInstanceCapacity=2, SpotInstanceCountLimitExceeded=1)`. They
+  are omitted when it printed none, and for every other limit. The counts
+  are per error code and never name a subnet. A refusal that carries no such
+  evidence leaves both lines as they were.
 - **A single job's wait is reported too**
   ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
   that runs alone -- `--submit-only` on an unsharded request, the blocking
