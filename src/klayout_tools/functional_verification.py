@@ -2021,17 +2021,17 @@ def run_functional_verification(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
                 # Additive (issue #1002, spike §4.2 item 5): `null` on an
-                # ordinary run, an object on an SDF-annotated one -- so a caller
-                # can tell an annotated run from an unannotated one *from the
-                # JSON*, without reading a transcript. `annotated: true` is
-                # load-bearing: reaching this point means the diagnostic scan
-                # above found nothing *actionable* (nothing non-benign left).
-                # `annotated: true` alone cannot distinguish "every delay and
-                # every timing check applied" from "every IOPATH applied and
-                # machine-readable: `partial` is true whenever any benign class
-                # was filtered out of the diagnostic gate above, and `dropped`
-                # names each class with its filtered-line count and a
-                # human-readable reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
+                # ordinary run, an object on an SDF-annotated one, so the JSON
+                # alone tells them apart. `annotated: true` is load-bearing:
+                # the diagnostic scan above found nothing *actionable*. Alone
+                # it cannot distinguish "every delay and timing check applied"
+                # from "every IOPATH applied and every TIMINGCHECK section was
+                # dropped" -- the normal case on Icarus, which has no SDF
+                # TIMINGCHECK support at all (issue #1102). `partial`/`dropped`
+                # make that distinction machine-readable: `partial` is true
+                # whenever any benign class was filtered out of the gate above,
+                # and `dropped` names each class with its filtered-line count
+                # and reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
                 "sdf": (
                     None
                     if sdf is None

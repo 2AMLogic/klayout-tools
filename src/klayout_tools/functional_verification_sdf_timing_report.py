@@ -147,17 +147,17 @@ def timing_checks_report(
     }
 
 
-def _violation_message(violations: Sequence[dict[str, Any]]) -> str:
-    """The failed ``tests`` entry's message: the count, then up to three
-    violations."""
+def _violation_message(violations: Sequence[dict[str, Any]], count: int) -> str:
+    """The failed ``tests`` entry's message: the total ``count``, then up to
+    three of the listed ``violations``, which may be capped below it."""
     shown = "; ".join(
         f"{v['violation']} {v['instance'] or '<root>'} {'/'.join(v['pins'])} limit "
         f"{v['limit_ns']} ns observed {v['observed_ns']} ns at {v['time_ns']} ns"
         for v in violations[:3]
     )
-    more = len(violations) - 3
+    more = count - len(violations[:3])
     return (
-        f"{len(violations)} SDF timing check violation(s), see "
+        f"{count} SDF timing check violation(s), see "
         f"environment.sdf.timing_checks: {shown}"
         + (f"; and {more} more" if more > 0 else "")
     )
@@ -203,7 +203,9 @@ def sdf_timing_checks_verdict(
             "sim_time_ns": None,
             "real_time_s": None,
             "error_type": "SdfTimingCheckViolation",
-            "error_message": _violation_message(block["violations"]),
+            "error_message": _violation_message(
+                block["violations"], block["violation_count"]
+            ),
         }
     )
     report["status"] = "fail"

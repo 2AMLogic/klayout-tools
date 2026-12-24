@@ -182,6 +182,10 @@ def test_long_violation_lists_are_capped_with_a_flag(tmp_path: Path) -> None:
         50,
         True,
     )
+    # The failed test's message counts every violation, not just the listed.
+    message = report["tests"][-1]["error_message"]
+    assert message.startswith("60 SDF timing check violation(s)")
+    assert message.endswith("; and 57 more")
 
 
 # --------------------------------------------------------------------------- #

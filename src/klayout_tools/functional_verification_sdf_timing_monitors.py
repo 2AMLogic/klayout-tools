@@ -222,9 +222,14 @@ def _parse_entry(
     if None in limits:
         unreadable = rvalues[limits.index(None)]
         return _unimplemented(
-            f"limit ({unreadable}) defines no non-negative value at corner {context['corner']}"
+            f"limit ({unreadable}) defines no non-negative value "
+            f"at corner {context['corner']}"
         )
-    return replace(head, pins=tuple(plain), limits_fs=tuple(limits))
+    return replace(
+        head,
+        pins=tuple(pin for pin in plain if pin is not None),
+        limits_fs=tuple(limit for limit in limits if limit is not None),
+    )
 
 
 def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Declared]:
