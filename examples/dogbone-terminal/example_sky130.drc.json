@@ -1193,6 +1193,11 @@
         "rule": "li1.angle.1",
         "class": "edge_orientation",
         "description": "Only the 45-degree corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a across local interconnect. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
+      },
+      {
+        "rule": "poly.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the 90-degree corner bound ran on poly (66/20). sky130A_mr.drc uses polygon corner checks for x.2. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allpoly,polyfill 90`), which this rule leaves unchecked."
       }
     ]
   }
