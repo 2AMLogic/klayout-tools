@@ -177,6 +177,23 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+`klt sta`'s I/O delay `reference_pin` is a fifth case (issue #11037): the
+optional key `reference_pin` on a `constraints.input_delays[]` /
+`output_delays[]` entry, naming the top-level port or `instance/PIN` whose
+propagated clock arrival is added to the delay, and the additive response
+key `io_delay_reference_pins`, one `{side, port, clock, reference_pin}`
+record per entry that used one, hoisted to the top level of both response
+shapes and present only when an entry named a pin. There is no
+`schema_version` bump: every request without the key generates byte-identical
+Tcl and an unchanged response. An older `klt` rejects the key with the
+entry's unknown-key error, since the entry parser validates its keys, so a
+caller cannot be silently ignored; `sdc_drift` (when `sdc_check` is
+supplied) gains the `sdc_reference_pin`/`request_reference_pin` keys on a
+reference-pin mismatch and a `not_compared` list, present only when an SDC
+line's `-reference_pin` could not be read, in which case `status` is
+`drift`. See [`docs/cli/sta.md`](cli/sta.md#boundary-paths-reference_pin-issue-11037)'s
+"Boundary paths: `reference_pin`".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
