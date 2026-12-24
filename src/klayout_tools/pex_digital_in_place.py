@@ -470,8 +470,7 @@ def require_parasitics(
             "net(s) unmatched, "
             f"{len(correspondence.get('disagreements') or [])} disagreement(s)"
             ") -- with no parasitics no boundary path between the blocks is "
-            "modelled, so the digital-in-place claim cannot be made. The leg's "
-            "netlist header names these counts; re-run without "
-            "--digital-in-place for the device-level comparison, whose report "
-            "lists the nets in extraction.net_correspondence"
+            "modelled, so the digital-in-place claim cannot be made; re-run "
+            "without --digital-in-place for the device-level comparison, whose "
+            "report lists the nets in extraction.net_correspondence"
         )

@@ -1535,9 +1535,8 @@ written:
 klt pex: --digital-in-place: the merged runset leg attached no parasitic card
 (30 runset net(s) unmatched, 6 disagreement(s)) -- with no parasitics no
 boundary path between the blocks is modelled, so the digital-in-place claim
-cannot be made. The leg's netlist header names these counts; re-run without
---digital-in-place for the device-level comparison, whose report lists the
-nets in extraction.net_correspondence
+cannot be made; re-run without --digital-in-place for the device-level
+comparison, whose report lists the nets in extraction.net_correspondence
 ```
 
 `--format text` prints `coverage=` beside the coupling entry on this route
