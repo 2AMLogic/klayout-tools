@@ -1420,6 +1420,15 @@ bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
 the diagnostic you get", for the recovery rules and what the record check
 covers.
 
+**Deck-list batch client timestamps (issue #10521).** For a single job,
+`environment.remote` records `client_submitted_at`, `client_launched_at`,
+`client_status_terminal_at` and `client_collected_at`. For a split run,
+each polled shard records its own four fields in
+`environment.remote.shards[i].remote`. Values are RFC3339 UTC timestamps
+or `null` for phases this client did not observe. A deck-list attach leaves
+submit and launch null. Best-effort recovery after a terminal failure leaves
+collection null.
+
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
 `output_sha256` maps every declared unit-relative output path to its raw-byte
@@ -4302,6 +4311,14 @@ verdicts tighten: `require_digital_in_place: true` on item 7 of a block that
 is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
 quoted switching card is provably static is now `digital_not_in_place`. See
 [`cli/signoff.md`](cli/signoff.md).
+
+Issue #10445 adds, removes and renames no field. A declared `klt pex` run
+now refuses a testbench whose request states no readable transient stop time
+(another analysis kind, `analysis_steps`, `commands` / `decks`, or a stop
+time that is not a plain positive number), so every
+`stimulus.cards[].tran_stop_s` it writes is a number. `null` stays readable
+on a report saved before then and grades in `klt signoff` as it did. **No
+`schema_version` bump**.
 
 ### `klt pex` schematic-side content digests (issue #2875)
 
