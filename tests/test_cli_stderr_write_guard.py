@@ -37,6 +37,12 @@ _GUARDED = {
     ("_broken_pipe.py", "ensure_stderr"): "opens the null device for a missing stderr",
     ("_broken_pipe.py", "print_diagnostic"): "writes inside ignore_closed_stderr",
     ("_broken_pipe.py", "print_best_effort"): "silences its stream on EPIPE",
+    ("_broken_pipe.py", "print_progress"): (
+        "skips a line a full stderr cannot take; print_best_effort silences the stream"
+    ),
+    ("_warn.py", "flush"): (
+        "skips a line a full stderr cannot take; writes inside ignore_closed_stderr"
+    ),
     ("_c_stdout.py", "native_stdout_to_stderr"): "copies inside ignore_closed_stderr",
     # Stdlib-only so a chip repo can vendor the file: it inlines the remedy.
     ("artifact_verify.py", "_stderr_line"): "silences stderr on EPIPE",

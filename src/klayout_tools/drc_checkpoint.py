@@ -37,7 +37,7 @@ import re
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any
 
-from ._broken_pipe import print_best_effort
+from ._broken_pipe import print_progress
 from .decks import deck_content_hash
 
 if TYPE_CHECKING:
@@ -178,7 +178,7 @@ def begin(rules: list[Any], setup: _DrcSetup) -> Checkpoint:
 
 
 def _note(message: str) -> None:
-    print_best_effort(message)  # a closed stderr must never fail a DRC run
+    print_progress(message)  # a closed stderr must never fail a DRC run
 
 
 def _tile_restricted(

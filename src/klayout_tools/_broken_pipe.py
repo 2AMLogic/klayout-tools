@@ -100,6 +100,18 @@ def print_diagnostic(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
 
 
+def print_progress(message: str) -> None:
+    """Write a progress line to stderr, unless stderr cannot take it now.
+
+    Progress a run can do without must never change its outcome (issues
+    #10747, #10881): a line that a full, unread pipe cannot take is skipped
+    rather than waited for, and the lines resume once there is room again.
+    One that is written goes through :func:`print_best_effort`, so a stderr
+    that is closed or broken never fails the run either."""
+    if accepts_line(sys.stderr):
+        print_best_effort(message)
+
+
 def ensure_stderr() -> None:
     """Give a process started with descriptor 2 closed (``klt ... 2>&-``) the
     null device for its stderr.

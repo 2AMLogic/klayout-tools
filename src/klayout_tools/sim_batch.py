@@ -114,7 +114,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import print_diagnostic, print_progress
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -2648,7 +2648,7 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
-    print_diagnostic(
+    print_progress(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )

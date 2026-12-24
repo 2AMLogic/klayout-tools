@@ -2479,6 +2479,14 @@ The first line appears as soon as the launch succeeds, so a caller killed by
 an outer wall-clock limit still knows which job it left behind. The state line
 repeats on every `status.json` state change and otherwise every 5 minutes.
 
+None of these lines is ever waited for (issue #10881). While stderr is a pipe
+that is full and not being read, each is skipped and the run goes on --
+submit, launch, poll, collect -- so a caller that reads stdout first still
+gets the report and the exit code of a run whose stderr it reads, and the
+lines resume once there is room again. A line stderr refuses for any other
+reason is dropped the same way and never fails the run; the job id stays in
+`environment.remote.job_id` and in the submit receipt.
+
 `klt sim <request> --backend batch --attach <job_id>` resumes such a job:
 it does not stage, upload, or launch anything, polls until the job is
 terminal (or `batch.poll_timeout_s` elapses), and collects and grades it

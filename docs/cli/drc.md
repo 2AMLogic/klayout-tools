@@ -936,6 +936,11 @@ elimination — the last line printed plus the deck's fixed rule order
 (`--list-rules`). With `--negative-control` the control's run goes first and
 prints its own lines the same way.
 
+The line is never waited for (issue #10881): while stderr is a pipe that is
+full and not being read it is skipped, and the run keeps the report and the
+exit code it has when stderr is read. A checkpoint that cannot be written
+(`drc: checkpoint disabled, …`) is reported the same way.
+
 Every rule is checked against the whole layout flattened per top cell
 ("Limitation: whole-layout, flattened" below), so cost scales with the
 geometry on each rule's layers, not with the hierarchy. Measured on the
