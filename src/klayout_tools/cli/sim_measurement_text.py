@@ -1,4 +1,4 @@
-"""Text-mode engine, measurement and corner rows for ``klt sim``."""
+"""Text-mode engine, unit, measurement and corner rows for ``klt sim``."""
 
 from __future__ import annotations
 
@@ -76,3 +76,23 @@ def print_monte_carlo(mc: dict | None) -> None:
             f"[{window['status']}] (margin={window['margin']!r})"
         )
     _print_population_limits(mc)
+
+
+def print_unit_rows(unit: dict, *, deck: bool) -> None:
+    """Print one deck or command unit, including its diagnostics and missing outputs."""
+    exit_code = "-" if unit["exit_code"] is None else escaped(unit["exit_code"])
+    resumed = " (resumed)" if deck and unit.get("resumed") else ""
+    duration = f" duration={escaped(unit['duration_s'])}s" if deck else ""
+    print(
+        f"  {escaped(unit['id'])} [{escaped(unit['status'])}]{resumed} "
+        f"exit={exit_code}{duration}  {escaped(unit['stdout'])}"
+    )
+    for diagnostic in unit["diagnostics"]:
+        print(
+            f"    diagnostic: {escaped(diagnostic['severity'])} "
+            f"{escaped(diagnostic['code'])} - {escaped(diagnostic['message'])}"
+        )
+    if unit["missing_outputs"]:
+        print(
+            f"    missing outputs: {', '.join(map(escaped, unit['missing_outputs']))}"
+        )

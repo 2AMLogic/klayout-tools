@@ -303,7 +303,19 @@ manifest's) and the digest the broker's key names, and when the size matches
 the entry. Otherwise the temporary file is deleted and `get` exits `1` with
 `error.code` set to `hash_mismatch`, `key_mismatch` or `size_mismatch`. If the
 broker answers a key other than the manifest `uri`'s key, that is also a
-`key_mismatch`. An existing `OUT` is replaced only with `--force`. Missing
+`key_mismatch`.
+
+A download that ends before the `Content-Length` the store announced has
+arrived is not a mismatch: nothing shows the bytes are wrong, only that some
+are missing. `get` deletes the temporary file and exits `1` with
+`transfer_failed` and the message `presigned GET transfer failed: short read,
+got N of M bytes`; `--format json` carries `attempts: 1`, because a download
+is attempted once. Running it again is the cure. `get --all` stops at that
+entry with the same error, and so does `verify`. A complete body is still
+judged by its digest, so tampered bytes of the right length are a
+`hash_mismatch`.
+
+An existing `OUT` is replaced only with `--force`. Missing
 parent directories of `OUT` are created, including intermediate ones, so a
 clean checkout can restore an object at its manifest entry name with
 `klt artifact get MANIFEST#NAME -o NAME` run from the repo root.
@@ -434,8 +446,11 @@ sim/artifacts.manifest.json -> out: ok (0 of 2 failed)
 
 `verify` stats each entry, then fetches it and re-hashes it. It exits `0` when
 every entry is `ok`. It exits `3` when any entry is `missing`, `size_mismatch`,
-`hash_mismatch` or `key_mismatch`. It exits `1` on a malformed manifest or a
-broker refusal other than a missing object. A throttled broker (HTTP 429) is
+`hash_mismatch` or `key_mismatch`. It exits `1` on a malformed manifest, a
+broker refusal other than a missing object, or a download that fails in
+transit (`transfer_failed`). That includes one the store cuts short of its
+announced `Content-Length`: the run stops at that entry, and the entry is not
+reported as a `hash_mismatch`. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 

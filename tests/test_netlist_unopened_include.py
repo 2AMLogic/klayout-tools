@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import netlist_diagnostics
+from klayout_tools import netlist_unopened_include
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from test_netlist import _STUB_PREAMBLE, _write_schematic, _write_stub
@@ -270,4 +270,4 @@ def test_cli_prints_the_warning_in_both_formats(tmp_path, monkeypatch, capsys):
     ids=["silent", "mid-line", "no-reason", "two-line"],
 )
 def test_unopened_includes_read_each_name_as_printed(stdout, expected):
-    assert netlist_diagnostics._unopened_includes(stdout) == expected
+    assert netlist_unopened_include._unopened_includes(stdout) == expected

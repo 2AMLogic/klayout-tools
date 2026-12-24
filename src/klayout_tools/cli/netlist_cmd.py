@@ -32,8 +32,8 @@ import argparse
 from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
-from ..netlist_diagnostics import INCLUDE_NOT_OPENED_CODE
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
+from ..netlist_unopened_include import INCLUDE_NOT_OPENED_CODE
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_OK = 0
