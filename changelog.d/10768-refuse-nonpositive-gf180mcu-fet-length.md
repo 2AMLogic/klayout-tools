@@ -9,6 +9,6 @@
   `l` ≤ 0 is refused in that configuration, including `l` = 0 and `l` = -1 at
   the default `nf`, which used to draw a file. A positive `l`, any `l` with
   `volt` set, and any `l` with `bulk` `"Bulk Tie"`, `"None"` or omitted are
-  drawn as before. No other cell or library is length-checked. See
+  drawn as before. No other FET is length-checked. See
   `docs/cli/gen.md`, "Non-positive gate length on gf180mcu `nfet` and `pfet`
   with a guard ring".

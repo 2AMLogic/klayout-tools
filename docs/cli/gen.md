@@ -3906,8 +3906,8 @@ Each exits `0` in about a second. A size above the limits is drawn, but is
 not necessarily a usable or a DRC-clean diode: just above a limit the
 vendor's own contact columns overlap, and klt does not check the result. The
 limits are klt's knowledge about this vendor code as shipped in open_pdks
-`f6eeac7`, not a rule of the PDK. The library's other 29 cells are not
-size-checked.
+`f6eeac7`, not a rule of the PDK. Of the library's other 29 cells, only
+`nfet` and `pfet` have a length check.
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4093,11 +4093,13 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. klt refuses two kinds of request on the vendor's behalf,
-  both gf180mcu draws that would never return: a [diode size below the
+  vendor default. klt refuses three kinds of request on the vendor's behalf,
+  all for gf180mcu draws that may never return: a [diode size below the
   measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w),
-  where an omitted parameter counts at that default, and a [negative array or
-  finger count](#negative-counts-on-gf180mcu-cells).
+  where an omitted parameter counts at that default, a [negative array or
+  finger count](#negative-counts-on-gf180mcu-cells), and a [non-positive gate
+  length on an `nfet` or `pfet` with a guard
+  ring](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
   The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
@@ -4258,8 +4260,9 @@ This length check lets these requests through:
 | any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
 | any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
 
-klt does not check a length on any other gf180mcu cell or in any other PCell
-library, and does not check `w`.
+Apart from the [minimum diode
+sizes](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), klt checks no
+length or width on any other gf180mcu cell or in any other PCell library.
 
 ```bash
 # Refused: exit 1, no file.
