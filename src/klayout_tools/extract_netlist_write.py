@@ -29,7 +29,7 @@ from .extract_base import (
     spice_safe_net_name,
 )
 from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
-from .extract_netlist_target import _finish_netlist_write
+from .extract_netlist_target import OutputPathError, _finish_netlist_write
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
 from .pdk_models import create_model_binding_delegate
 from .spice_safe_names import (
@@ -255,7 +255,9 @@ def write_flat_netlist(
     except Exception as exc:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-        raise ExtractError(f"could not write netlist '{netlist_path}': {exc}") from exc
+        raise OutputPathError(
+            f"could not write netlist '{netlist_path}': {exc}", netlist_path, str(exc)
+        ) from exc
 
     warnings.extend(_substitution_notes(model_delegates))
 

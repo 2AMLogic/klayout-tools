@@ -39,6 +39,15 @@
           "description": "LVS only: hash of the reference netlist the check compared against."
         }
       }
+    },
+    "externalReport": {
+      "type": "object",
+      "required": ["status", "gds_sha256"],
+      "properties": {
+        "status": { "type": "string", "minLength": 1 },
+        "gds_sha256": { "$ref": "#/$defs/sha256" },
+        "netlist_sha256": { "$ref": "#/$defs/sha256" }
+      }
     }
   },
   "properties": {
@@ -47,7 +56,7 @@
     "protocol_sha256": { "$ref": "#/$defs/sha256" },
     "task_id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "task_sha256": { "$ref": "#/$defs/sha256" },
-    "arm": { "enum": ["draw-only", "gen-only", "gen+refine"] },
+    "arm": { "enum": ["draw-only", "gen-only", "gen+refine", "klt", "bare"] },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -55,7 +64,11 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "provider": { "enum": ["reference", "live-agent", "interactive-agent"] },
-        "model": { "type": ["string", "null"] }
+        "model": { "type": ["string", "null"] },
+        "observed_model": {
+          "type": ["string", "null"],
+          "description": "Optional (protocol 2.0.0). The model the agent CLI reported for the session that ran, beside the requested `model`."
+        }
       }
     },
     "replicate": { "type": "integer", "minimum": 1 },
@@ -86,7 +99,7 @@
         "required": ["seq", "phase", "verb", "class", "exit_code"],
         "properties": {
           "seq": { "type": "integer", "minimum": 1 },
-          "phase": { "enum": ["draw", "generate", "refine"] },
+          "phase": { "enum": ["draw", "generate", "refine", "build"] },
           "verb": { "type": "string", "minLength": 1 },
           "class": { "type": "string", "minLength": 1 },
           "exit_code": { "type": "integer" }
@@ -135,7 +148,16 @@
           "required": ["drc", "lvs"],
           "properties": {
             "drc": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/check" }] },
-            "lvs": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/check" }] }
+            "lvs": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/check" }] },
+            "external": {
+              "type": "object",
+              "description": "Optional (protocol 2.0.0). The independent checkers' reports on the same private copy, bound to it by gds_sha256.",
+              "required": ["drc", "lvs"],
+              "properties": {
+                "drc": { "$ref": "#/$defs/externalReport" },
+                "lvs": { "$ref": "#/$defs/externalReport" }
+              }
+            }
           }
         }
       ]

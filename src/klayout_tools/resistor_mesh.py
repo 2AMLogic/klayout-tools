@@ -7,7 +7,7 @@ These were private helpers of :mod:`klayout_tools.power` (issues #2171,
 (:mod:`klayout_tools.extract_resistance_graph`, issue #2980, Stage 3.D of
 ``docs/design/extract-fidelity-roadmap.md``) can reuse them without importing
 ``klt power``. The moved functions are unchanged except that
-:func:`_decomposition_grid` / :func:`decompose_manhattan_polygon` take
+:func:`decomposition_grid` / :func:`decompose_manhattan_polygon` take
 optional extra cut coordinates, defaulting to none, which reproduces the
 original vertex grid exactly.
 """
@@ -37,7 +37,7 @@ def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]
     return sorted(xs), sorted(ys)
 
 
-def _decomposition_grid(
+def decomposition_grid(
     polygon: kdb.Polygon,
     max_cells: int,
     extra_x: Iterable[int] = (),
@@ -89,12 +89,12 @@ def decompose_manhattan_polygon(
 
     ``extra_x`` / ``extra_y`` (dbu, default none) add cut lines at port
     positions -- a landing or terminal edge -- so a port always lies on a
-    cell boundary (see :func:`_decomposition_grid`). With none the result is
+    cell boundary (see :func:`decomposition_grid`). With none the result is
     the plain vertex grid ``klt power`` consumes.
     """
     import klayout.db as kdb
 
-    xs, ys, reason = _decomposition_grid(polygon, max_cells, extra_x, extra_y)
+    xs, ys, reason = decomposition_grid(polygon, max_cells, extra_x, extra_y)
     if xs is None or ys is None:
         return None, reason
     columns = {x: index for index, x in enumerate(xs)}

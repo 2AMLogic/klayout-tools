@@ -380,9 +380,8 @@ def test_all_four_tap_rules_disclose_when_all_checked(tmp_path):
     assert disclosed == checked_tap
 
 
-def test_deck_without_approximations_emits_no_approximated_rules_key(tmp_path):
-    # No sky130 rule declares approximations, so its `coverage` block is
-    # byte-identical to pre-#5805: no empty-key churn.
+def test_clean_poly_without_approximations_emits_no_approximated_rules_key(tmp_path):
+    # Only checked rules contribute their declared approximations.
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
