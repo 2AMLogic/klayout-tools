@@ -78,7 +78,10 @@ Directory export checks every delivered deck for unresolved symbols and
 unevaluated `expr(...)` before replacing any destination file. A child error
 identifies its filename and line. With `--allow-unevaluated-expr`, the
 warning for a child includes its basename in `file` and its bytes are
-preserved. Unresolved symbols still prevent publication.
+preserved. Unresolved symbols still prevent publication. xschem's stderr
+report of a missing symbol is read after those deck checks, so a deck with an
+`IS MISSING` marker is reported by name. A run with no marker in any deck
+fails on the stderr report and replaces nothing.
 
 With `--output FILE`, local generation still post-processes the top-level
 netlist. If xschem also writes split siblings, the `split_netlists_omitted`
@@ -222,19 +225,61 @@ behaviour only `drift.inputs.changed` gains `pdk_variant`.
 
 ## An unresolved symbol is a failure, not a netlist
 
-When an instance refers to a symbol xschem cannot find, xschem still writes a
-"fresh" `.spice`; the only trace is a comment line such as
-`*  E1 -  no_such_device  IS MISSING !!!!`, and the device is absent from the
-netlist. After the export (and after `--block` post-processing) the netlist is
-scanned — **including** `*` comment lines, since the marker lives in one — for
-`IS MISSING`. A hit is an error (exit `1`) with
-`error.code: "unresolved_symbol"`; the message names the first offending line
-number and text. It applies to `--check` too, which fails with this cause
-instead of reporting `drifted`, and nothing is written. Under `--backend batch`
-the same code is returned. This is on by default; there is no flag. xschem's
-ERC output is only consulted with `--erc` (below). xschem's stock
-`devices/` symbols need no rc file to resolve — see
+When xschem cannot find an instance's symbol, it usually writes a SPICE comment
+such as `*  E1 -  no_such_device  IS MISSING !!!!`. If the instance has its own
+`format`, xschem can emit a device card with no terminal nodes. It still reports
+`l_s_d(): Symbol not found: <symbol>` on stderr. When a schematic serves as
+a symbol, xschem builds its terminal list from the pin symbols inside it.
+A missing pin can silently drop a terminal from the device card. In that case
+xschem reports `l_s_d(): unable to open file to read schematic: <path>`.
+
+`klt netlist` checks the exported SPICE for `IS MISSING` and xschem's full
+stderr for either lookup diagnostic, even after other text on the same line.
+A marker or diagnostic triggers exit `1` with
+`error.code: "unresolved_symbol"` before writing output or comparing a
+committed netlist with `--check`. The message gives the first marked SPICE line
+and its number when present, or the symbol name from stderr when xschem printed
+one, along with the rc file and PDK environment. This check is always active,
+including on a batch runner. The batch client also checks the collected SPICE
+for the marker.
+For xschem's stock `devices/` symbols, see
 [Stock `devices/` symbols](#stock-devices-symbols).
+
+**An instance left out of the netlist counts too.** The stderr report fails
+the run even when the only instance that uses the missing symbol has
+`spice_ignore` set, with or without `--check`. There is no flag to accept it:
+make the symbol resolvable or remove the instance. xschem prints the report
+while it loads the schematic, before it decides which instances to netlist, so
+the report is the same for an ignored instance and for one that is netlisted,
+and it does not name the instance. Measured on xschem 3.4.7 with three
+resistors in series, the middle one ignored:
+
+| Middle instance | Netlist when its symbol is missing |
+| --- | --- |
+| `spice_ignore=true` or `open` | Identical to the netlist with the symbol loaded. |
+| `spice_ignore=short` | Wrong. The outer resistors are no longer connected: a symbol that did not load has no pins to short together. No `IS MISSING` marker is written. |
+
+A missing instance used only for drawing inside a `.sym` file can produce the
+same file-read diagnostic as a missing pin. The export fails in both cases,
+even when the drawing has no effect on the netlist.
+
+**The stderr report can carry no symbol name.** xschem prints the reference
+after expanding the `@` tokens in it. That, or a line break at the start of
+the reference, can leave nothing after `Symbol not found:` on the report's
+line. Measured on xschem 3.4.7, with a custom `format` on the instance so that
+no `IS MISSING` marker is written:
+
+| Symbol reference | Name in xschem's report |
+| --- | --- |
+| `@lib/nfet_03v3.sym`, with or without `lib` set on the instance | None. |
+| `@model.sym` with `model` set on the instance, and `@sym` | None. |
+| A reference that starts with a line break | None on that line. The reference follows on the next line. |
+| `no_such_lib/@model` with `model=nfet_03v3` | `no_such_lib/nfet_03v3` |
+
+A run fails on a report without a name as it does on one with a name. The
+message then says that xschem printed no name, and gives `@lib/nfet.sym`,
+`@model.sym` and a leading line break as forms to look for. When xschem names
+one missing symbol and not another, the message gives the first name.
 
 ## A record without `{...}` is a failure, not a netlist
 
@@ -309,6 +354,54 @@ names in a `** sch_path:` comment. These are not read:
 `--backend batch` runs `klt netlist` on the runner, so it returns this code
 when the runner's `klt` has this check. That was not measured.
 
+## An empty symbol reference is a failure, not a netlist
+
+An instance record whose symbol reference is empty, such as
+`C {} 0 0 0 0 {name=M1 model=nfet_03v3}`, names no symbol to netlist. xschem
+drops the record while it loads the schematic and reports nothing about the
+instance: the `.spice` it writes has no card and no comment for `M1`. A
+hand-written or generated schematic can hold such a record.
+
+`klt netlist` reads the schematic records itself. A hit is an error (exit `1`)
+with `error.code: "empty_symbol_reference"`, and nothing is written.
+`error.empty_symbol_references` lists up to 20 records, and
+`error.empty_symbol_reference_count` is how many were found:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `line` | integer | The line of the record's `C` tag. |
+| `record` | string | The record, with each run of white space as one space, cut to 200 characters. |
+
+It applies to `--check` too, which fails with this cause instead of reporting
+`match` or `drifted`, and leaves the committed netlist as it was. This is on
+by default; there is no flag.
+
+The top schematic is read, and so is each subcircuit schematic the export
+names in a `** sch_path:` comment. A named file that cannot be read on this
+host is skipped. For a generated subcircuit, xschem records the path to the
+generator program. Its emitted schematic exists only during export, so an
+empty reference in that output can still produce a `generated` or `match`
+result. The check skips scripts starting with `#!`. For other executable
+subcircuit files, it checks for a schematic data record at the start of the file.
+
+A reference that holds only spaces (`C { }`) is not empty:
+xschem looks for a symbol of that name, so the instance is an
+[unresolved symbol](#an-unresolved-symbol-is-a-failure-not-a-netlist) and
+this check does not report it.
+
+xschem's stderr does not identify the instance. For the record above it prints
+`SKIPPING | 0 0 0 0 {name=M1 model=nfet_03v3}|`, which is its report of any
+text left on a record's line. A valid instance followed by two spaces prints
+`SKIPPING |  |` and netlists correctly, and a dropped record whose placement
+fields are on the next line prints no `SKIPPING` line.
+
+**Verified (xschem 3.4.7, local backend):** the record is dropped, and the run
+now fails, when it stands alone, beside a valid instance, without placement
+fields, with its fields or its `{}` on the next line, and in a subcircuit's
+schematic. A valid instance followed by two spaces, or by text shaped like
+the tail of an instance record, still generates the same netlist (#10545).
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
@@ -327,6 +420,44 @@ are shorted pins: two differently-named `ipin`s wired to one net make xschem
 print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 `error.code: "erc_findings"` and `error.findings: ["Error: Net shorted: A - B"]`
 (fixture `tests/data/netlist/shorted_pins.sch`, #4962).
+
+## A wire record with missing coordinates is a failure, not a netlist
+
+A wire record is `N x1 y1 x2 y2 {attributes}`. When fewer than four
+coordinates convert, xschem prints
+`WARNING:  missing fields for WIRE object, ignoring` on stderr and drops the
+record. The pins the wire joined are then on separate nets, and the netlist
+carries no trace of it. A schematic with `N 0 30 100 {lab=MID}` between two
+resistors used to report `status: "generated"` with no node in common between
+them, and `--check` then reported `match` against that netlist (#10559).
+
+That warning is now an error (exit `1`) with
+`error.code: "incomplete_wire_record"`, and nothing is written. It applies to
+`--check` too, which fails with this cause and leaves the committed file as it
+was, and to `--output-dir`, which publishes no file. It is on by default;
+there is no flag. The error carries:
+
+| Field | Description |
+| --- | --- |
+| `error.incomplete_wire_records` | The first 20 records klt located. Each has `schematic` (the file), `line` (of the record's `N` tag) and `record` (the text xschem discarded, on one line, cut to 200 characters). |
+| `error.incomplete_wire_record_count` | How many records klt located. |
+| `error.xschem_warning_count` | How many times xschem printed the warning. |
+
+The warning decides the failure, and it does not say which record xschem
+dropped. So klt then reads the schematic, and each subcircuit schematic that
+the exported netlist names in a `** sch_path:` comment, to name the record.
+The run still fails when klt cannot locate it, for example when a generator
+script printed the subcircuit's schematic.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- xschem prints one warning for each dropped wire, on the top sheet and in a
+  subcircuit's schematic. A subcircuit used twice warns once.
+- The coordinates can continue on the next line: `N 0 30 100`, then
+  `30 {lab=MID}`, is a complete record.
+- When the next line does not start with a number, xschem discards that line
+  too. After `N 0 30 100` with no attributes, an instance on the next line is
+  missing from the netlist as well. `record` then shows both lines.
 
 ## Success is the output file, not the exit status
 
@@ -539,7 +670,7 @@ envelope's `error.code` classifies it:
 | `batch_job_timeout` | The harness stopped the job at its `timeout_seconds`. |
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
-| `unresolved_symbol` | The netlist contains an `IS MISSING` marker: xschem could not resolve a symbol (see above). Also returned by the local backend. |
+| `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot
