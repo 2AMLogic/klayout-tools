@@ -239,6 +239,7 @@
         "klayout_tools.drc_rule_progress",
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
+        "klayout_tools.drc_two_mask",
         "klayout_tools.drc_unmodeled_families",
         "klayout_tools.drc_variant_rules",
         "klayout_tools.drc_via_side_overlap",

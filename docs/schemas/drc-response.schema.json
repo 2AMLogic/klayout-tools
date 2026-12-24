@@ -311,6 +311,33 @@
         "polygon": {
           "type": ["array", "null"],
           "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+        },
+        "cycle_shapes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Curated `mask_split` findings only (issue #10984): the shapes of one odd cycle, in cycle order, or the one shape holding a too-narrow notch.",
+          "items": {
+            "type": "object",
+            "required": ["bbox", "polygon"],
+            "properties": {
+              "bbox": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "integer"},
+                  "bottom": {"type": "integer"},
+                  "right": {"type": "integer"},
+                  "top": {"type": "integer"}
+                },
+                "additionalProperties": true
+              },
+              "polygon": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": true
