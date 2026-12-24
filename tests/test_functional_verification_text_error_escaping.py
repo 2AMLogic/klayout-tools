@@ -26,8 +26,9 @@ with other verbs, whose output does not change.
 
 Hermetic: no simulator is reached -- each request fails while it is
 validated, or while the initial-state shim reads its netlist, ahead of the
-first build. The hostile values and the control-character check are
-``test_functional_verification_text_escaping.py``'s.
+first build -- and the host's ``$PDK`` selects no variant for the PDK
+lookup, whose search the ``--pdk-root`` cases pin. The hostile values and
+the control-character check are ``test_functional_verification_text_escaping.py``'s.
 """
 
 from __future__ import annotations
@@ -330,12 +331,16 @@ def _case(tmp_path, name: str) -> tuple[list[str], str, str]:
 
 @pytest.mark.parametrize("fmt", ["text", "json"])
 @pytest.mark.parametrize("name", _CASES)
-def test_error_line_shows_the_callers_strings_escaped(name, fmt, tmp_path, capsys):
+def test_error_line_shows_the_callers_strings_escaped(
+    name, fmt, tmp_path, capsys, monkeypatch
+):
     """Each error's message names a string the caller gave or the request
     holds. The ``--format text`` line shows each of its control characters
     as an escape and stays one line; the JSON ``error.message`` is the
     message as composed, and the exit status is the same in either
-    format."""
+    format. The host's ``$PDK`` is unset, so it selects no variant for the
+    PDK lookup."""
+    monkeypatch.delenv("PDK", raising=False)
     argv, message, shown = _case(tmp_path, name)
 
     assert main(["functional-verification", *argv, "--format", fmt]) == 1
