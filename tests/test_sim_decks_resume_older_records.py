@@ -190,3 +190,42 @@ def test_a_failure_already_collected_from_an_older_map_is_submitted(tmp_path, fl
     _drop_digests(path)
     _run(path)
     assert fleet.new_jobs() == [IDS[2:]]
+
+
+@pytest.mark.parametrize("change", ["edited", "unreadable", "removed", "unset"])
+@pytest.mark.parametrize("digests", [True, False], ids=["current", "older-record"])
+@pytest.mark.parametrize("batch", [{}, {"max_units_per_job": 2}], ids=["one", "two"])
+def test_a_changed_host_pdk_file_buys_no_second_job(
+    tmp_path, fleet, monkeypatch, batch, digests, change
+):
+    """The worker reads its own PDK, so this host's copy is no part of what a
+    running job was given (issues #10656 and #10669)."""
+    library = tmp_path / "pdk" / "x.lib"
+    library.parent.mkdir()
+    library.write_text(".lib tt\n.endl\n")
+    monkeypatch.setenv("PDK_ROOT", str(library.parent))
+    path = _request(tmp_path, **batch)
+    for deck in IDS:
+        (tmp_path / f"{deck}.spice").write_text(
+            f'* {deck}\n.lib "$PDK_ROOT/x.lib" tt\n'
+        )
+    fleet.decks = dict.fromkeys(IDS, "running")
+    _run(path, resume=False)
+    assert sum(map(len, fleet.new_jobs())) == len(IDS)
+    if not digests:
+        _drop_digests(path)
+    if change == "edited":
+        library.write_text(".lib tt\n* another revision\n.endl\n")
+    elif change == "unreadable":
+        library.unlink()
+        library.mkdir()
+    elif change == "removed":
+        library.unlink()
+    else:
+        monkeypatch.delenv("PDK_ROOT")
+
+    _run(path)
+    fleet.decks = {}
+    report = _run(path)
+    assert _statuses(report) == dict.fromkeys(IDS, "pass")
+    assert fleet.new_jobs() == []
