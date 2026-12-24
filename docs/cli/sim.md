@@ -147,7 +147,13 @@ this document (and the code) win.
   input and include resolution, the off-host staging closure, and (on `batch`)
   the batch config and runner-support checks; its response has `mode: "decks"`,
   `dry_run: true`, `status: "valid"`, `engine`, `backend`, `unit_count`,
-  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus
+  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus,
+  on `batch`, `job_ceiling`: the whole-job-ceiling assessment of the planned
+  slice with the greatest bound, in the shape a deck `--submit-only` payload
+  reports (`image_profile` names the selected profile, and under the default
+  `job_ceiling_check: "warn"` an over-ceiling list stays `valid` with the
+  stderr warning's text at `warning`;
+  [#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)) -- plus
   a top-level `diagnostics[]` on `batch` when the pre-launch check under
   `batch.runner_version_check: "warn"` finds a feature the fleet runner
   predates, as a corner dry-run reports it
@@ -2622,23 +2628,41 @@ made. Things worth knowing:
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
   `--resume` to launch. When a launch is refused and will be retried, the
   client prints `klt sim: waiting for capacity: K of M shards pending, W
-  waiting on a launch (last refusal: <code>)` on stderr if the waiting set
-  has changed since the last report. For an unchanged set, repeat reports are
-  at least five minutes apart. If one shard launches and another starts
-  waiting, the client reports the new waiter immediately even if W stays the same
-  ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)). For a
-  split `decks` request the same line ends by naming each waiting slice with
-  its own refusal code and the budget its launch draws on: `... (last
-  refusal: <code>); waiting: shard <i> (<job id>) [<code>, capacity wait
-  budget <N>s], ...`. **Every refusal that ends a shard's
-  launch is named on stderr**, including one raised with no budget left to
-  wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
-  was waited for>; shard left submitted, not launched` -- and a run that ends
-  with such shards closes its launch progress with `klt sim: shards N/M
-  launched, ..., K never launched, ...` instead of a line that reads `0
-  pending`. A split `decks` request prints the heartbeat and that terminal
-  line (a refused slice is still reported on its own decks, and the other
-  slices' units are kept), not the launch-progress lines.
+  waiting on a launch (last refusal: <code>, limit <limit>)` on stderr if the
+  waiting set has changed since the last report. For an unchanged set, repeat
+  reports are at least five minutes apart. If one shard launches and another
+  starts waiting, the client reports the new waiter immediately even if W
+  stays the same ([#9976](https://github.com/2AMLogic/klayout-tools/issues/9976)).
+  For a split `decks` request the same line ends by naming each waiting slice
+  with its own refusal code, its limit and the budget its launch draws on:
+  `... (last refusal: <code>, limit <limit>); waiting: shard <i> (<job id>)
+  [<code>, limit <limit>, capacity wait budget <N>s], ...`. **Every refusal
+  that ends a shard's launch is named on stderr**, including one raised with
+  no budget left to wait: `klt sim: shard <i> (<job id>): launch refused
+  [<code>] (limit <limit>) -- <why nothing was waited for>; shard left
+  submitted, not launched` -- and a run that ends with such shards closes its
+  launch progress with `klt sim: shards N/M launched, ..., K never launched,
+  ...` instead of a line that reads `0 pending`. A split `decks` request
+  prints the heartbeat and that terminal line (a refused slice is still
+  reported on its own decks, and the other slices' units are kept), not the
+  launch-progress lines.
+- **The lines name the limit, not only the code**
+  ([#10848](https://github.com/2AMLogic/klayout-tools/issues/10848)). Each
+  capacity line carries the `error.limit` of the refusal it reports, so a
+  long sharded run shows which limit is refusing launches while it is still
+  retrying, and not only in the error envelope once it has failed. The last
+  refusal's limit follows its code in `(last refusal: <code>, limit <limit>)`,
+  each named waiter's follows its own code inside its brackets, and a refused
+  shard's sits in a group of its own after the code. For example, a shared
+  vCPU budget reads `klt sim: shard 21 (klt-sim-…): launch refused
+  [batch_no_capacity] (limit shared_vcpu_budget) -- capacity wait budget of
+  600s exhausted; shard left submitted, not launched`. A `spot_pools` limit
+  adds the per-pool codes the provisioner printed, the same counts as
+  `error.pool_error_counts`: `(limit spot_pools, pool errors:
+  InsufficientInstanceCapacity=2, SpotInstanceCountLimitExceeded=1)`. They
+  are omitted when it printed none, and for every other limit. The counts
+  are per error code and never name a subnet. A refusal that carries no such
+  evidence leaves both lines as they were.
 - **A single job's wait is reported too**
   ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
   that runs alone -- `--submit-only` on an unsharded request, the blocking
@@ -3941,7 +3965,7 @@ account number ([#3777](https://github.com/2AMLogic/klayout-tools/issues/3777)).
 Reports committed before #9187 keep those fields unchanged.
 
 The four `client_*_at` fields are **client-observed wall-clock times**
-(RFC3339 UTC), read on the submitting host, so they are subject to its clock
+(RFC3339 UTC), read on the reporting client, so they are subject to its clock
 skew. Unlike `elapsed_seconds` (the runner's view, from `status.json`) they
 show where the wait went:
 
@@ -3950,11 +3974,17 @@ show where the wait went:
 | `client_submitted_at` | immediately before the job contract is uploaded |
 | `client_launched_at` | just after the launch call returns |
 | `client_status_terminal_at` | when polling saw a terminal `status.json` state |
-| `client_collected_at` | after the job's outputs were collected (`null` when nothing was collected) |
+| `client_collected_at` | after the normal output download completes |
 
-A phase that was not reached is `null`, never fabricated: a poll-timeout run
-reports only the first two, a failed job the first three. Under sharding every
-`fleet[]` entry carries its own set. Queue/provisioning time is approximately
+An unobserved phase is `null`. A client that launched a job records only the
+first two times if polling times out. If the job reaches terminal failure,
+best-effort output recovery leaves `client_collected_at` null. A client that
+only attaches to a job leaves the submit and launch times null.
+
+Each `fleet[]` entry of a sharded corner run carries its own set. A deck-list
+batch report carries the four times in `environment.remote` for one job and
+in `environment.remote.shards[i].remote` for each polled job of a split run.
+Queue/provisioning time is approximately
 `client_status_terminal_at - client_submitted_at - elapsed_seconds`; it is an
 approximation, since it also includes upload, launch and polling latency.
 
@@ -5756,7 +5786,15 @@ Both splitting modes keep the decks in request order.
 An over-ceiling slice refuses the split, including a single deck whose
 timeout plus startup overhead exceeds the ceiling. A stated
 `batch.job_timeout_s` applies to every slice. The dry-run report keeps its
-usual `status: "valid"` on success and omits `job_ceiling`.
+usual `status: "valid"` on success and carries a top-level `job_ceiling`:
+the assessment of the planned slice with the greatest bound, in the shape
+the `--submit-only` payload reports
+([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). Its
+`unit_count` is `1` whatever the deck count, the job being assessed as one
+unit, so a `--format text` deck dry run prints no `batch plan:` line. Under
+the default `"warn"` an over-ceiling list stays `valid`, with the stderr
+warning's text at `job_ceiling.warning`; the stderr line and `warnings[]`
+are unchanged.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and

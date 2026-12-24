@@ -45,7 +45,6 @@ from __future__ import annotations
 import functools
 import math
 import os
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -59,6 +58,7 @@ from . import (
     sim_batch,
     sim_batch_job_timeout,
 )
+from ._broken_pipe import print_diagnostic
 from .extract_base import REQUEST_SCHEMA
 from .extract_batch_files import (
     BATCH_NETLIST_FILENAME,
@@ -481,7 +481,7 @@ def run_extract_batch(
     }
     tail = remote["stderr_tail"]
     if tail:
-        print(f"klt extract: runner stderr (tail):\n{tail}", file=sys.stderr)
+        print_diagnostic(f"klt extract: runner stderr (tail):\n{tail}")
     return report
 
 

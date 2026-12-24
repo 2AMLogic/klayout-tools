@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
+from ._broken_pipe import ignore_closed_stderr
 from ._magic_input import MagicInputError, magic_input_message, refuse_magic_input
 from ._stream_dbu import stream_dbu_problem
 
@@ -53,7 +54,13 @@ def native_stdout_to_stderr() -> Iterator[None]:
                 finally:
                     os.dup2(saved, 1, inheritable=inheritable)
                     capture.seek(0)
-                    shutil.copyfileobj(capture, sys.stderr)
+                    with ignore_closed_stderr():
+                        shutil.copyfileobj(capture, sys.stderr)
+                        if capture.tell():
+                            # A partial last line stays buffered, so flush
+                            # what was forwarded here, where a reader that
+                            # has gone can still be dropped.
+                            sys.stderr.flush()
         finally:
             os.close(saved)
 

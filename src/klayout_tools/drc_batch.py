@@ -51,7 +51,6 @@ import functools
 import json
 import math
 import os
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -66,6 +65,7 @@ from . import (
     sim_batch,
     sim_batch_job_timeout,
 )
+from ._broken_pipe import print_diagnostic
 from .drc import DrcError
 from .sim_errors import SimError
 
@@ -480,9 +480,7 @@ def run_drc_batch(
         "remote": remote,
     }
     if remote["stderr_tail"]:
-        print(
-            f"klt drc: runner stderr (tail):\n{remote['stderr_tail']}", file=sys.stderr
-        )
+        print_diagnostic(f"klt drc: runner stderr (tail):\n{remote['stderr_tail']}")
     return report
 
 
