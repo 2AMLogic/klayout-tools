@@ -19,6 +19,7 @@ from typing import Any
 from ._jsonnum import is_int
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_path_groups import _path_group_entry, parse_side_path_block
+from .post_route_sta_register_nets import note_path_pins
 
 #: Issue #7418: brackets the bounded violating-endpoint list
 #: (:func:`_violating_endpoint_lines`), emitted only when the request set
@@ -98,6 +99,7 @@ def _violating_endpoint_lines(max_violating_endpoints: int | None) -> list[str]:
         '                    puts "VPATH\\t$klt_ve_side\\t[$klt_pe check_role]\\t'
         "$klt_ve_s\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
         '[get_full_name [get_property $klt_pe endpoint]]\\t$klt_ve_group"',
+        f"                    {note_path_pins('klt_pe')}",
         "                }",
         "            }",
         "        }",

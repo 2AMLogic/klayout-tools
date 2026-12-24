@@ -130,8 +130,9 @@ def test_bound_resistor_model_writes_the_r_card_under_the_model(tmp_path):
             if line[:1] in ("R", "X")
         ]
 
+    # bare micrometres under the model (issue #10429); the suffix without it
     (bound,) = card(primitive_resistor_bindings("sky130", "sky130A"))
-    assert bound == "R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6U W=1U"
+    assert bound == "R$1 RA RB 0.72 sky130_fd_pr__res_generic_m1 L=6 W=1"
     (bare,) = card({})
     assert bare == "R$1 RA RB 0.72 res_generic_m1 L=6U W=1U"
 
@@ -258,13 +259,12 @@ def test_pdk_layout_metal_resistor_compares_with_its_schematic(
     layout = _extract_with_pdk(
         tmp_path, gds_layer, "layout", _make_pdk_install(tmp_path, "sky130A")
     )
-    assert (
-        f"R$1 RA RB {r_ohm} sky130_fd_pr__{name} L=6U W=1U" in Path(layout).read_text()
-    )
+    assert f"R$1 RA RB {r_ohm} sky130_fd_pr__{name} L=6 W=1" in Path(layout).read_text()
     model = f"sky130_fd_pr__{name}" if prefixed else name
     value = "" if form == "subckt-call" else f"{r_ohm} "
     reference = tmp_path / "ref.spice"
-    # unit-suffixed geometry reads as microns under either form
+    # an independent spelling of the same bar: unit-suffixed geometry reads
+    # as microns under either form, the layout's bare `L=6 W=1` under its model
     reference.write_text(
         f".subckt RES RA RB\nR1 RA RB {value}{model} W=1U L=6U\n.ends\n"
     )
