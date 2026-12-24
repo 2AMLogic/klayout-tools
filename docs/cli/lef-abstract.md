@@ -43,9 +43,11 @@ klt lef-abstract (<file> | --no-layout) --socket <descriptor.json> --macro-name 
 - `--obs-mode {detailed,coarse}` — obstruction granularity (issue #4283).
   `detailed` (default) emits every merged routing-layer region, unchanged.
   `coarse` emits, per routing LEF layer, the merged region's bounding
-  rectangle minus the declared pin ports (ports stay unblocked), so the OBS
-  size is O(pins) instead of O(shapes). The mode used is reported as the
-  `obs_mode` JSON field.
+  rectangle minus the declared pin ports and minus a pin-access opening
+  over every lower-layer pin (issue #10902; see "Pin access through the
+  obstruction" below), keeping any metal the layer itself draws inside an
+  opening, so the OBS size is O(pins) instead of O(shapes). The mode used is
+  reported as the `obs_mode` JSON field.
 - `--require-power-pins` — exit `3` when the supply-pin verdict
   (`power_pins`, issue #2839) fails. Without it the verdict is reported only.
 - `--format` — `text` (default, a human-readable summary) or `json`.
@@ -82,6 +84,12 @@ LEF importer does not expose:
 - **Each routing layer's own `WIDTH`.** The synthesized-pin-geometry
   fallback (see "Pins" below) uses it when a pin has no drawn geometry and
   no declared `width_um`/`height_um`.
+- **Each routing layer's plain `SPACING`, and the layers' declaration
+  order.** Issue #10902's `coarse`-mode pin-access openings grow a
+  lower-layer pin's `PORT` by the higher layer's `WIDTH + SPACING`, and
+  read "above" in the order the tech LEF declares its `LAYER` blocks (bottom
+  to top) — the same convention `klt place-and-route`'s route layer ranges
+  use. See "Pin access through the obstruction" below.
 
 An unresolvable PDK, tech LEF, or KLayout layer-map file is a clear
 application error (exit `1`), matching `klt place-and-route`'s own posture.
@@ -202,6 +210,78 @@ it leaves, two statements are the same when they are the same kind with
 equal coordinates at the writer's four-decimal precision -- the first
 occurrence is kept. The same statement on another layer is kept there.
 
+### Pin access through the obstruction
+
+Issue #10902. A `PORT` on one routing layer is reached from above through
+the routing layers over it, so `OBS` on a higher layer that covers the
+`PORT` is a pin no via stack can be dropped onto. In `coarse` mode, where
+each layer collapses to one bounding rectangle, that used to happen to
+every lower-layer pin inside the rectangle — while the report came back
+clean. Two things now cover it: openings in the geometry (`coarse` mode
+only) and a per-pin report (both modes).
+
+- **Openings.** On every routing layer above a pin's, the `PORT`
+  rectangles are grown on all sides by *that layer's* tech-LEF
+  `WIDTH + SPACING`, and the grown windows are cut out of the bounding
+  rectangle (a layer declaring `WIDTH 0.28 ; SPACING 0.28 ;` grows each
+  side by 0.56 um). It is a deliberately generous bound that reads no
+  `VIA`/`VIARULE` — wide enough for a via and its enclosure plus a
+  same-layer neighbour. **On the topmost routing layer only**, each window
+  is also extended as a slot of the same width to the nearest outline edge
+  along the layer's `DIRECTION`: a window enclosed on the top layer could
+  not be entered, there being no layer above it. Windows of nearby pins
+  that overlap become one opening.
+- **Nothing real is opened.** A layer's own drawn geometry, minus its own
+  ports, is always part of its `OBS`, including where it falls inside an
+  opening or a slot. Per layer the `coarse` result is
+  `(bounding rectangle − ports − openings) ∪ (drawn − ports)`. A layer with
+  no pin below it, and every layer in `detailed` mode, is exactly what it
+  was.
+
+Two limits of the window rule are reported rather than guessed around:
+
+- A layer above some pin whose `LAYER` block lacks a plain
+  `WIDTH <v> ;` or `SPACING <v> ;` statement — only a `SPACINGTABLE` (IHP
+  sg13g2's `Metal1`–`Metal5`), a `RANGE`/`ADJACENTCUTS`/`BY` form, or
+  nothing — or whose sum rounds to zero in the layout's database unit, is
+  left **closed** and named once in `warnings[]`:
+  `coarse obs: layer 'Metal2' has no usable WIDTH + SPACING -- left closed
+  over lower-layer pins (no pin-access opening)`.
+- A topmost layer with no usable `DIRECTION` gets its windows but no slot:
+  they stay **enclosed**, and each pin below is named as described next.
+
+**The report.** Every `pins[]` entry carries `obs_covering_layers`: the
+routing layers above the pin's, bottom to top, whose final `OBS` geometry
+overlaps its `PORT` rectangle — `[]` when none. It is computed in either
+`--obs-mode`, from the same regions the LEF writes, so drawn metal over a
+pin shows up in `detailed` mode too. Each pin with a non-empty list gets
+one `warnings[]` entry:
+
+```
+pin 'VOUT': PORT on li1 is covered by OBS on higher layer(s): met1, met2
+```
+
+In `coarse` mode a pin also gets one entry when its `PORT` is open on the
+topmost routing layer but the free area over it there does not reach the
+outline edge — drawn metal cuts the slot, or no slot could be cut:
+
+```
+pin 'VOUT': PORT on li1 is open on top layer met2, but its opening does not reach the outline edge (enclosed or blocked by drawn metal)
+```
+
+**What this check is not.** It is geometry on the layers the abstract
+draws, not a router. It parses no via rule, does not model a route that
+weaves between layers, and says nothing about same-layer access to a
+`PORT`. A pin with `obs_covering_layers: []` and no such warning has its
+`PORT` itself open on every higher layer; that is not a promise that a
+router completes the connection, and a pin named in either warning may
+still be reachable another way — through a free intermediate layer, or on
+its own layer in `detailed` mode. Both are warnings only: `self_check`,
+`unroutable_pins` (which keeps its issue #464 meaning, no `PORT` at all)
+and the exit code do not change. A `--no-layout` abstract cuts no
+openings — a black box blocks by design — and so reports every higher
+layer as covering each lower-layer pin.
+
 ### Routing-resource figure
 
 Issue #5677 (additive). A hierarchical floorplan has to answer, before it
@@ -231,6 +311,9 @@ One entry exists per routing layer of the tech LEF — including layers with
 no OBS geometry at all, so a fully free layer is never silently absent. In
 `coarse` mode a layer whose bounding rectangle spans the outline honestly
 reports `free_tracks: 0`; in `detailed` mode the real remainder shows.
+The pin-access openings `coarse` mode cuts (issue #10902) are part of those
+regions: they lower `obstructed_fraction`, and free a track only when the
+track's whole strip falls inside an opening or slot.
 A layer missing a usable `DIRECTION`, `PITCH`, or `WIDTH` — or whose pitch
 or width does not survive the conversion to the layout's database units
 (rounds to ≤ 0 dbu) — cannot enumerate a track grid: it reports
@@ -255,8 +338,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "cell_library": "sky130_fd_sc_hd",
   "tech_lef": "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
   "pins": [
-    { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]] },
-    { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]] }
+    { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]], "obs_covering_layers": [] },
+    { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]], "obs_covering_layers": [] }
   ],
   "pin_count": 2,
   "unroutable_pins": [],
@@ -298,7 +381,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `frame_shift_um` | object | Issue #9153 (additive): `{x, y}` — the outline's lower-left corner snapped to the database unit. It is the shift every emitted `PIN`/`OBS` coordinate received (`(-x, -y)` into the macro-local frame) and the point written to the LEF's `FOREIGN` statement — rounded like `size_um`. `{x: 0.0, y: 0.0}` for an outline at the origin. See "GDS frame alignment" below. |
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
-| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
+| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). `obs_covering_layers` (issue #10902, additive) lists the routing layers above the pin's, bottom to top in tech-LEF declaration order, whose final `OBS` geometry overlaps its `PORT` — `[]` when none, `[]` for `geometry_source: "none"`; see "Pin access through the obstruction" above for the openings `coarse` mode cuts and for what the field does not say. |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
@@ -306,7 +389,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `obs_shape_count` | integer | Sum of every `obs[].shape_count`: the obstruction statements actually written. |
 | `duplicate_shapes_dropped` | integer | Issue #10113 (additive): the number of repeated `PIN` and `OBS` statements that were not written, so that each `PORT` and each `OBS` layer carries a statement once. Two shapes are the same statement when they are the same kind (`RECT` or `POLYGON`) with equal coordinates at the LEF's four-decimal precision -- the first occurrence is kept. An equal statement in another `PORT` or on another layer is not a repeat. `0` when nothing was dropped. Shapes the per-layer `OBS` union already combined are never counted here. |
 | `routing_resource` | array\<object\> | Issue #5677 (additive): one entry per routing layer of the tech LEF — layers with OBS geometry and fully free layers alike — layer-name sorted: `{layer, direction, pitch_um, obstructed_fraction, free_tracks}`. See "Routing-resource figure" below. |
-| `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, or a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess). `[]` on a run with no such notes. |
+| `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess), or, since issue #10902, a `PORT` covered by `OBS` on a higher layer (`obs_covering_layers`), a `coarse`-mode opening that does not reach the outline edge, or a `coarse`-mode layer left closed for want of a usable `WIDTH + SPACING` (see "Pin access through the obstruction"). `[]` on a run with no such notes. |
 | `self_check` | object | Structural self-check of the LEF file **read back from disk** after writing (issue #2769) — see "Structural self-check" below. `{status, findings, missing_macros, unexpected_macros}`; `status` is `"pass"` or `"fail"` and is the verdict of record for whether `output` may be consumed. |
 | `power_pins` | object | Issue #2839 (additive): the supply-pin verdict over the same read-back bytes — see "Supply-pin verdict" below. Affects the exit code only with `--require-power-pins`. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF; `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `<file>`. |
@@ -368,7 +451,9 @@ general LEF parser and checks no geometry, layer names or statement
 semantics. **A structural pass does not prove routability or P&R
 acceptance.** A `PORT`-less pin (`geometry_source: "none"`, listed in
 `unroutable_pins`) and a synthesized pin are structurally present and keep
-their `warnings` — neither is a structural failure.
+their `warnings` — neither is a structural failure. Nor is a `PORT` covered
+from above: `obs_covering_layers` (issue #10902) and its warning are
+reported and do not change `status`.
 
 On `"fail"` the LEF is **left on disk** for diagnosis and the normal report
 is still emitted; callers must gate consumption of `output` on
@@ -411,7 +496,9 @@ envelope for the GDS side) to check that every declared supply has a LEF
 
 A pin resolving to synthesized (rather than drawn) geometry, or to no
 `PORT` at all, is reported in `warnings`/`unroutable_pins` and never by
-itself produces exit `3`.
+itself produces exit `3`. Neither does a `PORT` covered by `OBS` on a
+higher layer, or a `coarse`-mode opening that stays enclosed (issue #10902,
+`obs_covering_layers`/`warnings`).
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
@@ -433,6 +520,9 @@ descriptor alone is a sufficient declaration — no second schema:
 - **OBS** — one rectangle per routing LEF layer covering the whole outline,
   minus the declared pin ports (the `coarse` shape with the outline as the
   region): the interior is out of scope and the pins are the only way in.
+  No pin-access opening is cut (issue #10902): a black box blocks by
+  design, so every higher layer is reported in each lower-layer pin's
+  `obs_covering_layers`, with its warning.
 - **Database unit** — taken from the tech LEF's `DATABASE MICRONS`.
 - **Report** — `file` is `{"path": null, "scope": "absent"}`;
   `provenance.input` pins the socket descriptor with role `source`.
