@@ -812,13 +812,13 @@ def run_deck_unit(
     )
     duration_s = round(time.monotonic() - started, 3)
 
-    # `ngspice -b <deck>` prints no version banner, so the stdout extraction
-    # finds nothing; ask the binary itself (issue #4543). A unit whose engine
-    # never spawned has no engine to attribute and keeps `null`.
+    # `ngspice -b <deck>` prints no version banner, so the stdout extraction finds
+    # nothing; ask the binary itself (issue #4543), of a unit killed at its timeout
+    # too (issue #10833); a unit whose engine never spawned keeps `null`.
     engine_version = ngspice_build.engine_version(
         spawn.stdout.decode("utf-8", errors="replace")
     )
-    if engine_version is None and spawn.exit_code is not None:
+    if engine_version is None and (spawn.exit_code is not None or spawn.timed_out):
         engine_version = _probe_engine_version("ngspice", ngspice_binary)
     status = _unit_status(spawn, diagnostics)
     if status == "error" and spawn.exit_code is not None:

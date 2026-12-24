@@ -91,12 +91,16 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
 
 
 def refusal_fields(exc: BaseException) -> dict[str, Any]:
-    """Recover the launch evidence across same-code budget, shard and sim wrappers."""
+    """The structured ``error`` fields of a sim refusal: whatever the refusal
+    itself carries (``SimError.details``, issue #10833), with the launch
+    evidence recovered across same-code budget, shard and sim wrappers over
+    it."""
+    fields: dict[str, Any] = dict(getattr(exc, "details", None) or {})
     cause: BaseException | None = exc
     code = getattr(exc, "code", None)
     if code in RETRYABLE_LAUNCH_CODES:
         while isinstance(cause, (SimError, BatchError)) and cause.code == code:
             if isinstance(cause, BatchError) and cause.refusal is not None:
-                return cause.refusal
+                return {**fields, **cause.refusal}
             cause = cause.__cause__
-    return {}
+    return fields

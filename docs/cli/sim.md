@@ -31,7 +31,11 @@ this document (and the code) win.
   remains the way to choose another path (`.gz` included) and wins outright
   when both are given; a path directly inside `<outdir>` gets the directory
   created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)).
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A deck
+  list's report that the `engine_version` pin refused is kept apart from both
+  as `<outdir>/report.unvouched.json`
+  ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)); see
+  "Pinning the simulator version".
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -471,6 +475,45 @@ carries, so a satisfiable pin no longer fails the submit after it has
 launched the job ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
 the pre-submit manifest check above still refuses both.
 
+**A refused deck report is kept
+([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)).** That
+comparison runs after the job is collected: a blocking run or `--attach` has
+already downloaded every unit tree under `outdir` when the pin refuses the
+report, and the refusal used to leave the report nowhere -- the units on disk
+and readable only through each `<outdir>/<id>/unit.json`, a runner record
+that is no documented contract. The refusal is unchanged -- exit `1`,
+`error.code: "engine_version_unmet"`, nothing on stdout, whether the collected
+version mismatches the pin or is missing -- and the report a satisfied pin
+would have returned is now kept beside the units, as
+`<outdir>/report.unvouched.json`. The envelope names it in the additive
+string field `error.collected_report` (a `--batch-set` member's `error`
+carries the same key), and `error.message` ends with the path, which is where
+`--format text` shows it. The file is that report in full -- unit verdicts,
+streams, outputs and diagnostics included, its `outdir` retyped the way a
+returned report's is -- and is not vouched for: read it as evidence of what
+the units produced, never as the pinned run's result, whatever its `status`
+says (units that passed on a mismatching engine leave it `"pass"`). It is
+never written as `<outdir>/report.json` or to `--report-out`, which stay the
+report of a run klt vouches for; without `-o` it lands in the default
+`.klt/sim/` next to the request. A report that cannot be written changes
+nothing but the message, which then says it was not kept. `--submit-only` and
+`--dry-run` collect nothing and keep nothing. A job whose runner failed for
+another reason and left no usable report ("Reading `the batch runner's report
+reported no ngspice version`", below) is refused the same way, and its
+synthesized failure report is what is kept.
+
+**A unit killed at `timeout_s` reports its engine's version (#10833).** A
+unit's `engine_version` is the binary's own answer to `ngspice --version`
+(#4543), and the binary is the one the unit was launched from. A unit the
+timeout killed used to report `null`, because it has no exit code, so a job
+whose every unit timed out carried no `environment.engine_version` at all and
+a pinned `--attach` refused it -- the case the kept report covers. The version
+is now asked for a timed-out unit too, so on a runner image that carries this
+change such a report settles the pin and is returned (exit `4`: the units
+timed out). `null` remains only for a unit whose engine never launched
+(`engine_not_found`). Jobs run by older runners still depend on the kept
+report.
+
 **Reading `the batch runner's report reported no ngspice version`
 ([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700)).** That
 top-level `engine_version_unmet` means the submit-side check had no
@@ -481,7 +524,12 @@ report. If recovery finds a runner error envelope, each unit's
 `error.code` as `runner_code` when present. Look for the envelope in the
 job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds no
 envelope, check the exit code in the `batch_job_failed` diagnostic and read
-`harness.log` under the job's S3 prefix.
+`harness.log` under the job's S3 prefix. For a deck list (`decks[]`), the
+report klt collected before refusing -- the worker's own, or the synthesized
+failure report of a job that left none -- is kept locally as
+`<outdir>/report.unvouched.json` and named by `error.collected_report` ("A
+refused deck report is kept", above), so the job's failure and whichever unit
+streams came back are read from there.
 
 On 2026-12-10, 46 shards across four requests failed within about 90 seconds
 of launch ([#9649](https://github.com/2AMLogic/klayout-tools/issues/9649)).
@@ -5619,7 +5667,7 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version`; `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
