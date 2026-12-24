@@ -147,9 +147,9 @@ _KIND_CASES = [
         1,
     ),
     (
-        "(REMOVAL (negedge RN) (posedge CLK) (0.5))",
-        "#3.4 RN = 0;",
-        "#5 RN = 0;",
+        "(REMOVAL (posedge RN) (posedge CLK) (0.5))",
+        "#7 RN = 0; #6.4 RN = 1;",
+        "#7 RN = 0; #7 RN = 1;",
         "removal",
         1,
     ),
@@ -162,8 +162,8 @@ _KIND_CASES = [
     ),
     (
         "(RECREM (posedge RN) (posedge CLK) (0.5) (0.5))",
-        "#3.4 RN = 0;",
-        "#5 RN = 0;",
+        "#7 RN = 0; #6.4 RN = 1;",
+        "#7 RN = 0; #7 RN = 1;",
         "removal",
         1,
     ),
@@ -431,9 +431,14 @@ def test_prepare_appends_the_monitor_root_and_stashes_the_plan(tmp_path: Path) -
     assert "500000" in text and str(tmp_path / "out" / TIMING_CHECKS_LOG) in text
 
 
-def test_a_recrem_entry_writes_a_monitor_per_edge(tmp_path: Path) -> None:
+def test_a_recrem_entry_bounds_the_declared_edge_from_both_sides(
+    tmp_path: Path,
+) -> None:
+    """Recovery and removal limit one transition, the release the entry
+    names, before and after the clock edge; the opposite edge is not watched."""
     sources, _ = _plan(tmp_path, "(RECREM (posedge RN) (posedge CLK) (0.1) (0.2))")
     text = Path(sources[-1]).read_text(encoding="utf-8")
-    assert "always @(posedge tb.dut.RN) begin" in text
-    assert "always @(negedge tb.dut.RN) begin" in text
-    assert "viol(1, 0," in text and "viol(1, 1," in text
+    assert text.count("always @(posedge tb.dut.RN) begin") == 1
+    assert "negedge" not in text
+    assert "if (c1 - d1 < 100000) viol(1, 0, c1 - d1);" in text
+    assert "if (d1 - c1 < 200000) viol(1, 1, d1 - c1);" in text

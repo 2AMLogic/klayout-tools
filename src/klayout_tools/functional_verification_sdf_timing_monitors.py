@@ -101,8 +101,6 @@ class _Declared:
     pins: tuple[_Pin, ...] = ()
     limits_fs: tuple[int, ...] = ()
     refs: tuple[str, ...] = ()
-    #: Sub-check indices a ``RECREM`` half reports under (internal).
-    subs: tuple[int, ...] = ()
 
 
 def _items(text: str, syntax: str, start: int, end: int) -> list[tuple]:

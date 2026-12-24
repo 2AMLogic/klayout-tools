@@ -113,6 +113,21 @@ def test_each_check_kind_has_a_violating_and_a_clean_case(
 
 
 @SKIP_NO_ICARUS
+def test_asserting_the_async_pin_is_not_a_removal_violation(tmp_path: Path) -> None:
+    """Removal constrains the release only: reset asserted 0.4 ns after a
+    clock edge, inside the removal limit, leaves the run clean."""
+    request = _stage(
+        tmp_path,
+        checks="(RECREM (posedge RN) (posedge CLK) (0.5) (0.5))",
+        stimulus="#3.4 RN = 0;",
+    )
+    report = _run(request, timing_checks=True)
+    block = _timing(report)
+    assert report["status"] == "pass"
+    assert (block["evaluated"], block["violation_count"]) == (1, 0)
+
+
+@SKIP_NO_ICARUS
 def test_events_never_seen_is_not_a_clean_run(tmp_path: Path) -> None:
     """Zero violations with zero evaluated reads differently from a clean run."""
     report = _run(_stage(tmp_path, path_delay="0.4", stimulus=""), timing_checks=True)

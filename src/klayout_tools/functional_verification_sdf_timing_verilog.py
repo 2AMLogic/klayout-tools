@@ -12,7 +12,6 @@ opens the log. A leaf: it imports only its sibling and ``_Declared``'s needs.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 
 from .functional_verification_sdf_timing_monitors import (
     _EVALUATED_KINDS,
@@ -75,26 +74,6 @@ def _monitor_text(checks: Sequence[_Declared], log_path: str) -> str:
             continue
         if check.kind == "WIDTH":
             lines += _width_monitor(check)
-        elif check.kind == "RECREM":
-            # Recovery measures the event as written (a reset released);
-            # removal its opposite edge (the reset asserted).
-            released, clock = check.pins
-            lines += _pair_monitor(
-                replace(
-                    check, kind="RECOVERY", limits_fs=check.limits_fs[:1], subs=(0, 0)
-                )
-            )
-            asserted = replace(released, edge=_OPPOSITE_EDGE.get(released.edge, ""))
-            lines += _pair_monitor(
-                replace(
-                    check,
-                    kind="REMOVAL",
-                    limits_fs=check.limits_fs[1:],
-                    pins=(asserted, clock),
-                    subs=(1, 1),
-                ),
-                shared=False,
-            )
         else:
             lines += _pair_monitor(check)
     return "\n".join([*lines, "endmodule", ""])
@@ -108,25 +87,24 @@ def _first(i: int, statement: str) -> list[str]:
     ]
 
 
-def _pair_monitor(check: _Declared, *, shared: bool = True) -> list[str]:
+def _pair_monitor(check: _Declared) -> list[str]:
     """A setup/hold-family monitor: block ``d`` on the data pin's events and
     block ``c`` on the clock's, each comparing against the other's last
     event and against an event of the other pin at its own time. A violation
-    is reported under the index of its limit (``check.subs`` overrides the
-    pair, for the halves of a ``RECREM`` entry); ``shared`` selects the
-    variable names, so the second half keeps the first's once-only flag."""
+    is reported under the index of its limit.
+
+    Both limits of a ``SETUPHOLD`` or ``RECREM`` entry bound the one declared
+    data edge, from either side of the clock edge (IEEE 1364 ``$setuphold``
+    and ``$recrem``): for ``RECREM`` that edge is normally the asynchronous
+    pin's release, with recovery before the clock and removal after it."""
     i, (data, clock) = check.ident, check.refs
     names = _EVALUATED_KINDS[check.kind]
     limits = dict(zip(names, check.limits_fs, strict=True))
     before = limits.get("setup", limits.get("recovery"))
     after = limits.get("hold", limits.get("removal"))
-    single = names.index("setup" if "setup" in names else names[0])
-    subs = check.subs or (
-        single,
-        names.index("hold" if "hold" in names else names[0]),
-    )
-    tag = "" if shared else "b"
-    d, c, pd, pc = (f"{name}{i}{tag}" for name in ("d", "c", "pd", "pc"))
+    # One limit reports as 0 on either side; a pair is (before, after).
+    subs = (0, len(names) - 1)
+    d, c, pd, pc = (f"{name}{i}" for name in ("d", "c", "pd", "pc"))
     zero = "64'd0"
     compares = {
         ("d", "before"): f"if ({zero} < {before}) viol({i}, {subs[0]}, {zero})"
@@ -152,7 +130,7 @@ def _pair_monitor(check: _Declared, *, shared: bool = True) -> list[str]:
     def _block(pin: str, edge: str, ref: str) -> list[str]:
         text = [
             f"  always @({edge}{ref}) begin",
-            f"    {pin}{i}{tag} = $time; p{pin}{i}{tag} = 1;",
+            f"    {pin}{i} = $time; p{pin}{i} = 1;",
         ]
         for which in ("before", "after"):
             if compares[(pin, which)]:
@@ -166,8 +144,7 @@ def _pair_monitor(check: _Declared, *, shared: bool = True) -> list[str]:
     return [
         f"  // {i}: {check.kind} {check.instance} "
         + " ".join(pin.sdf for pin in check.pins),
-        f"  reg [63:0] d{i}{tag}, c{i}{tag}; reg pd{i}{tag}, pc{i}{tag};"
-        + (f" reg n{i} = 0;" if shared else ""),
+        f"  reg [63:0] {d}, {c}; reg {pd}, {pc}; reg n{i} = 0;",
         *_block("d", f"{check.pins[0].edge} " if check.pins[0].edge else "", data),
         *_block("c", f"{check.pins[1].edge} " if check.pins[1].edge else "", clock),
     ]

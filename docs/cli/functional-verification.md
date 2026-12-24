@@ -1233,6 +1233,11 @@ reports what they saw:
   test passed**: `tests` gains one failed `sdf_timing_checks` entry with the
   count and the first violations, and the counts follow. The bench's own
   entries are unchanged.
+- Recovery and removal are measured on the edge the entry's first port
+  names, normally the asynchronous pin's **release**: recovery bounds a
+  release before the clock edge, removal a release after it. A `RECREM`
+  bounds that one edge from both sides, so asserting the pin is not
+  constrained. A port with no edge keyword is measured on both edges.
 - Limits are taken at the selected corner and converted from the SDF's
   `TIMESCALE`, so a `1ps` file over `ns` models reads correctly. The
   monitors compare in femtoseconds against the annotated pins — they see the
