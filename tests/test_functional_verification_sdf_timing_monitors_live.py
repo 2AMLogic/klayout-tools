@@ -1,0 +1,207 @@
+"""Issue #10915: the ``options.sdf.timing_checks`` monitors under a live Icarus.
+
+The fixtures and helpers are ``test_functional_verification_sdf_timing_monitors``'s;
+every test here runs ``iverilog`` for real (cocotb too, when installed).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
+from klayout_tools.functional_verification_sdf_timing_monitors import (
+    EVENTS_NEVER_SEEN,
+    TIMING_CHECKS_LOG,
+    TIMING_CHECKS_MODULE,
+    UNRESOLVED,
+    UNSUPPORTED_CHECK,
+)
+from klayout_tools.functional_verification_sdf_timing_report import TIMING_CHECKS_TEST
+from test_functional_verification_sdf_timing_monitors import (
+    _CLEAN_ENTRY,
+    _KIND_CASES,
+    _run,
+    _stage,
+    _timing,
+)
+
+
+@SKIP_NO_ICARUS
+def test_invented_example_reports_one_hold_violation_and_fails(tmp_path: Path) -> None:
+    """Data reaching the second flop 0.4 ns after the clock edge, against a
+    0.5 ns hold limit: one violation, and a passing bench does not pass."""
+    report = _run(_stage(tmp_path, path_delay="0.4"), timing_checks=True)
+    block = _timing(report)
+    assert (report["status"], report["failed_count"], report["passed_count"]) == (
+        "fail",
+        1,
+        1,
+    )
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        1,
+        1,
+        1,
+    )
+    (violation,) = block["violations"]
+    assert violation == {
+        "check": "HOLD",
+        "instance": "u2",
+        "pins": ["posedge D", "posedge CLK"],
+        "violation": "hold",
+        "limit_ns": 0.5,
+        "observed_ns": 0.4,
+        "time_ns": 15.4,
+        "seed": None,
+        "test": "tb",
+    }
+    assert report["tests"][-1]["name"] == TIMING_CHECKS_TEST
+    assert (tmp_path / "out" / TIMING_CHECKS_LOG).read_text().splitlines() == [
+        "RUN -1",
+        "E 1 15400000",
+        "V 1 0 400000 15400000",
+    ]
+    # What Icarus itself dropped is still counted as before.
+    assert report["environment"]["sdf"]["dropped"]["timingcheck"]["count"] == 1
+
+
+@SKIP_NO_ICARUS
+def test_invented_example_is_clean_when_the_data_lands_outside_the_window(
+    tmp_path: Path,
+) -> None:
+    report = _run(_stage(tmp_path, path_delay="0.6"), timing_checks=True)
+    assert report["status"] == "pass"
+    block = _timing(report)
+    assert (block["evaluated"], block["violation_count"], block["unevaluated"]) == (
+        1,
+        0,
+        {},
+    )
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    ("entry", "stimulus", "clean_stimulus", "name", "count"), _KIND_CASES
+)
+def test_each_check_kind_has_a_violating_and_a_clean_case(
+    tmp_path: Path,
+    entry: str,
+    stimulus: str,
+    clean_stimulus: str,
+    name: str,
+    count: int,
+) -> None:
+    bad = _timing(
+        _run(_stage(tmp_path, checks=entry, stimulus=stimulus), timing_checks=True)
+    )
+    assert [v["violation"] for v in bad["violations"]] == [name] * count
+    assert (bad["evaluated"], bad["violation_count"]) == (1, count)
+    assert bad["violations"][0]["limit_ns"] == (6.0 if name == "width" else 0.5)
+    clean = entry.replace("(6)", _CLEAN_ENTRY["(6)"])
+    good = _timing(
+        _run(
+            _stage(tmp_path / "clean", checks=clean, stimulus=clean_stimulus),
+            timing_checks=True,
+        )
+    )
+    assert (good["evaluated"], good["violation_count"], good["unevaluated"]) == (
+        1,
+        0,
+        {},
+    )
+
+
+@SKIP_NO_ICARUS
+def test_events_never_seen_is_not_a_clean_run(tmp_path: Path) -> None:
+    """Zero violations with zero evaluated reads differently from a clean run."""
+    report = _run(_stage(tmp_path, path_delay="0.4", stimulus=""), timing_checks=True)
+    block = _timing(report)
+    assert report["status"] == "pass"
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        1,
+        0,
+        0,
+    )
+    assert block["unevaluated"][EVENTS_NEVER_SEEN]["count"] == 1
+
+
+@SKIP_NO_ICARUS
+def test_an_unresolvable_pin_is_listed_and_the_build_still_runs(tmp_path: Path) -> None:
+    request = _stage(
+        tmp_path, checks="(HOLD (posedge NOPE) (posedge CLK) (0.5)) (PERIOD CLK (10))"
+    )
+    report = _run(request, timing_checks=True)
+    block = _timing(report)
+    assert report["status"] == "pass"
+    assert (block["declared"], block["evaluated"]) == (2, 0)
+    assert block["unevaluated"][UNRESOLVED]["count"] == 1
+    assert block["unevaluated"][UNSUPPORTED_CHECK]["count"] == 1
+    assert "always" not in (tmp_path / "out" / f"{TIMING_CHECKS_MODULE}.v").read_text()
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    ("corner", "violations", "limit_ns"),
+    [("min", 0, None), ("typ", 0, None), ("max", 1, 0.6)],
+)
+def test_limits_use_the_corner_and_the_ps_timescale(
+    tmp_path: Path, corner: str, violations: int, limit_ns
+) -> None:
+    """A ``1ps`` file over ``ns`` models: data 0.5 ns after the edge meets
+    the min and typ limits (0.4 and 0.5 ns) and violates the max one."""
+    request = _stage(
+        tmp_path,
+        checks="(HOLD (posedge D) (posedge CLK) (400:500:600))",
+        timescale="1ps",
+        stimulus="#3.5 D = 1;",
+    )
+    report = _run(request, timing_checks=True, corner=corner)
+    block = _timing(report)
+    assert (block["evaluated"], block["violation_count"]) == (1, violations)
+    assert report["status"] == ("fail" if violations else "pass")
+    if violations:
+        assert block["violations"][0]["limit_ns"] == limit_ns
+
+
+@SKIP_NO_ICARUS
+def test_option_off_writes_no_monitor_and_no_block(tmp_path: Path) -> None:
+    report = _run(_stage(tmp_path, path_delay="0.4"))
+    assert report["status"] == "pass"
+    assert "timing_checks" not in report["environment"]["sdf"]
+    assert not (tmp_path / "out" / f"{TIMING_CHECKS_MODULE}.v").exists()
+    assert not (tmp_path / "out" / TIMING_CHECKS_LOG).exists()
+
+
+# --------------------------------------------------------------------------- #
+# cocotb bench, live.
+# --------------------------------------------------------------------------- #
+
+
+@SKIP_NO_ICARUS
+@SKIP_NO_COCOTB
+def test_cocotb_bench_reports_the_violation_with_its_test(tmp_path: Path) -> None:
+    report = _run(
+        _stage(tmp_path, bench="cocotb", path_delay="0.4"), timing_checks=True
+    )
+    block = _timing(report)
+    assert report["status"] == "fail"
+    assert block["violation_count"] >= 1
+    (first, *_) = block["violations"]
+    assert (first["check"], first["instance"], first["observed_ns"]) == (
+        "HOLD",
+        "u2",
+        0.4,
+    )
+    assert (first["test"], first["seed"]) == ("holds", None)
+    assert [test["name"] for test in report["tests"]] == ["holds", TIMING_CHECKS_TEST]
+
+
+@SKIP_NO_ICARUS
+@SKIP_NO_COCOTB
+def test_cocotb_bench_is_clean_outside_the_window(tmp_path: Path) -> None:
+    report = _run(
+        _stage(tmp_path, bench="cocotb", path_delay="0.6"), timing_checks=True
+    )
+    assert report["status"] == "pass"
+    assert (_timing(report)["violation_count"], _timing(report)["evaluated"]) == (0, 1)

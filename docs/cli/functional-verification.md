@@ -591,6 +591,7 @@ envelope — see [`docs/json-contract.md`](../json-contract.md)).
 | `klt_sdf_dut_wrapper.v` | The generated transparent pass-through wrapper the DUT is nested under, on `options.sdf` runs only — works around Icarus's inability to resolve a bare top-level-port `INTERCONNECT` entry against a module elaborated as its own `-s` root (issue #1056). Kept alongside `klt_sdf_annotate.v` for the same reason. |
 | `klt_sdf_safe.sdf` / `klt_sdf_deferred_bus_ports.sdf` | Written only when the input SDF contains an `INTERCONNECT` entry touching a bit-selected top-level *vector* port (e.g. `y[0]`) — works around a second Icarus `INTERCONNECT`-resolution failure where such an entry can poison a same-net sibling entry annotated in the same `$sdf_annotate` call (issue #1619). `klt_sdf_safe.sdf` is the input SDF with every such entry removed (annotated first); `klt_sdf_deferred_bus_ports.sdf` holds only the removed entries (annotated second, via a later `$sdf_annotate` call in `klt_sdf_annotate.v`). Absent when the input SDF has no vector-port-touching `INTERCONNECT` entry, which is unchanged from before this issue. |
 | `klt_sdf_renamed.sdf` / `klt_sdf_renamed_sources/<n>/<file>` | Written only when the input SDF names an instance whose escaped identifier contains a hierarchy divider (a flattened `generate` array's `\g[0].sub.u1`; issue #2897). The SDF copy and a copy of each request source declaring such an instance, with each one renamed to a plain identifier; `environment.sdf.renamed` lists the renames. The caller's own files are untouched. |
+| `klt_sdf_timing_checks.v` / `klt_sdf_timing_checks.log` | Written only with `options.sdf.timing_checks: true`: the generated elaboration root holding one monitor per SDF `TIMINGCHECK` entry (issue #10915), and what the monitors logged during the runs — one `E` line per check at its first comparison, one `V` line per violation, a `RUN` line per `vvp` run — which `environment.sdf.timing_checks` is built from. |
 | `klt_sdf_output_concat_sources/<n>/<file>` | Written only when the SDF carries a nonzero `INTERCONNECT` onto a bit of a top-level output port the netlist drives through separate per-bit assigns (issue #7534). A copy of each request source declaring such a port, with those assigns replaced by the equivalent whole-vector `assign y = {bN,…,b0};`; an escaped-identifier right-hand side — the `\sub.block_any` spelling a flattening P&R writer emits for every hierarchical net name — qualifies as the same scalar (issue #7693), its concat element keeping the terminating space (`assign y = {\sub.b1 ,\sub.b0 };`). `environment.sdf.output_assign_rewritten` lists `{port, bits, file}` per rewritten port. The caller's own files are untouched, and shapes the rewrite cannot prove equivalent are never copied (the #6937 refusal fires instead). |
 | `sim_build_icarus/<hdl_toplevel>.fst` (Icarus) or `dump.vcd` (Verilator) | The waveform trace, on `options.trace: true` runs only (Epic #1585 Phase 3, issue #1845) — location and format are cocotb's own per-engine convention, not a request choice: Icarus writes into `sim_build_icarus/`, Verilator writes directly into `.klt/functional-verification/`. Echoed by path/format/size in the response's `trace` field. Copy its `path` and `format` into a [wave-build request](wave.md) to query it. |
 
@@ -1158,13 +1159,97 @@ number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads (see the
 class table below); the transcript's own warning count only raises it, and
 no `stdbuf` workaround is needed.
 
-**Known limitation, inherited from Icarus**: no setup/hold violation
-*reporting* on this path — it models delays only, so `$setuphold`-driven `X`
-propagation on a violated flop does not happen and this path is *less*
-pessimistic than a commercial gate-level sim. Slack numbers remain OpenSTA's
-job ([`klt place-and-route`](place-and-route.md)'s `spef_sta`). A genuine
-timing failure still surfaces here as a *functional* failure the testbench
-catches, which is the signal this feature is scoped around.
+**Known limitation, inherited from Icarus**: no `$setuphold`-driven `X`
+propagation on a violated flop — it models delays only, so this path is
+*less* pessimistic than a commercial gate-level sim. Set
+`options.sdf.timing_checks: true` (next paragraph) to *report* setup, hold,
+recovery, removal and width violations instead of only seeing one as a
+*functional* failure the testbench catches. Slack numbers remain OpenSTA's
+job ([`klt place-and-route`](place-and-route.md)'s `spef_sta`).
+
+**Timing checks: `options.sdf.timing_checks` (issue #10915).** Icarus drops
+every `TIMINGCHECK` section (the `timingcheck` class above) and answers a
+cell model's own `$setup`/`$hold` with `Timing checks are not supported.`,
+so by default an annotated run says nothing about the SDF's timing checks.
+With the opt-in on, the verb reads the same `TIMINGCHECK` entries from the
+files `$sdf_annotate` reads, writes one Verilog monitor per check into a
+further elaboration root (`klt_sdf_timing_checks.v`, compiled beside the
+bench on both the cocotb and the Verilog-bench path), and after the run
+reports what they saw:
+
+```json
+"options": { "sdf": { "file": "gcd_route.sdf", "timing_checks": true } }
+```
+
+```json
+"sdf": {
+  "file": {"path": "gcd_route.sdf", "scope": "repo", "sha256": "sha256:…"},
+  "corner": "typ",
+  "entries": "all",
+  "annotated": true,
+  "partial": true,
+  "dropped": { "timingcheck": { "count": 708, "reason": "…" } },
+  "timescale": "1ns",
+  "time_unit": "1ns",
+  "timing_checks": {
+    "declared": 708,
+    "evaluated": 640,
+    "violation_count": 1,
+    "violations": [
+      { "check": "HOLD", "instance": "u2", "pins": ["posedge D", "posedge CLK"],
+        "violation": "hold", "limit_ns": 0.5, "observed_ns": 0.4,
+        "time_ns": 15.4, "seed": null, "test": "tb_gcd" }
+    ],
+    "violations_truncated": false,
+    "unevaluated": {
+      "events_never_seen": { "count": 68, "checks": [ { "check": "HOLD", "instance": "u3", "pins": ["posedge D", "posedge CLK"] } ], "truncated": true }
+    },
+    "log": {"path": ".klt/functional-verification/klt_sdf_timing_checks.log", "scope": "repo", "sha256": "sha256:…"}
+  }
+}
+```
+
+- `declared` is the number of `TIMINGCHECK` entries in the annotated files
+  (a `SETUPHOLD` is one entry); `evaluated` the number whose events actually
+  met during the run, so `violation_count: 0` with `evaluated: 0` never reads
+  as a clean run. Every declared check is either evaluated or listed under
+  `unevaluated`, grouped by reason: `unsupported_check` (`PERIOD`, `SKEW`,
+  `BIDIRECTSKEW`, `NOCHANGE`, an unknown kind), `unsupported_form` (a
+  `COND` condition, an `edge [01 0x]` list, a negative limit at the selected
+  corner, a `min max` width pair, an empty limit member — each entry's
+  `detail` says which), `unresolved` (an instance path or pin the netlist
+  does not declare; Icarus would fail the whole build on the reference), and
+  `events_never_seen`. Each group carries `count`, up to 50 `checks`, and
+  `truncated`.
+- A violation names the entry (`check`, `instance`, `pins` as the SDF spells
+  them), the sub-check that failed (`violation`: `setup`, `hold`,
+  `recovery`, `removal` or `width`), the `options.sdf.corner` limit and the
+  observed separation in ns, the simulation `time_ns`, the `seed` of the
+  run (`null` unless `options.initial_state` ran several) and the `test` it
+  fell in — the bench on the Verilog-bench path; on cocotb, the test whose
+  recorded end time first follows the violation. `violations` lists the
+  first 50 (`violations_truncated`); `violation_count` is the total.
+- **Any violation fails the run (`status: "fail"`, exit 3) even when every
+  test passed**: `tests` gains one failed `sdf_timing_checks` entry with the
+  count and the first violations, and the counts follow. The bench's own
+  entries are unchanged.
+- Limits are taken at the selected corner and converted from the SDF's
+  `TIMESCALE`, so a `1ps` file over `ns` models reads correctly. The
+  monitors compare in femtoseconds against the annotated pins — they see the
+  interconnect-delayed signal a flop really samples — and treat an event at
+  the clock edge as a zero separation.
+- `dropped.timingcheck` still counts what Icarus itself dropped, and the
+  annotation is unchanged. With the option off no monitor is written and
+  the report is byte-identical to before.
+
+This is **simulation monitoring of the paths a bench exercised**: a check
+whose pins never toggle is unevaluated, not met, and a violation found here
+is real where one *not* found is no evidence of timing closure — that
+remains static timing analysis ([`klt sta`](sta.md), [`klt
+place-and-route`](place-and-route.md)'s `spef_sta`). The monitors add one
+`always` block pair per check to the build, so a large post-route SDF
+compiles for longer; the log is kept beside the other artifacts for detail
+beyond the listed entries.
 
 **An escaped instance name containing a hierarchy divider is renamed before
 annotation, and reported** (issue #2897, following #1890). The moment RTL
@@ -1699,6 +1784,9 @@ and the HDL unit Icarus uses for the retained delays, which the
 check found to be the same length of time. `time_unit` is `null` when the
 SDF carries no delay entry. See "SDF back-annotation" for the refusal and
 for how a module's unit is read.
+
+With `options.sdf.timing_checks: true` the same object also carries a
+`timing_checks` block (issue #10915, see "Timing checks" above).
 
 Ten `dropped` classes exist today. The first five (`timingcheck` and the
 four zero-delay `INTERCONNECT` classes) cannot change a simulated delay.
@@ -2287,6 +2375,7 @@ absolute path enters the report; `[]` when absent. Works with `--mutations`. Def
 | `options.includes` | array\<string\> | Optional. `-I` include directories, resolved relative to the request (same convention as `sources`, `~` and `$VAR` are expanded). Forwarded to `Runner.build(includes=...)`. Defaults to `[]`. |
 | `options.sdf.file` | string | Optional. Path to an IEEE-1497 SDF file, resolved relative to the request like every other path field (`~` and `$VAR` expanded), and back-annotated onto the design through Icarus's `$sdf_annotate` (see "SDF back-annotation"). Requires `engine: "icarus"` at version 13.0 or newer — `options.sdf` with `engine: "verilator"`, against a pre-13.0 `iverilog` (no `-ginterconnect`), or alongside a `FUNCTIONAL` entry in `options.defines`, is exit 1, never a silent no-op, as is a `TIMESCALE` that differs from the HDL unit Icarus uses for a retained delay (issue #7983). A missing/unreadable file is exit 1 (issue #1002). |
 | `options.sdf.corner` | string | Optional, one of `"min"`/`"typ"`/`"max"`, default `"typ"`. Selects one member of each SDF `min:typ:max` triplet, via the compile-time `iverilog -T` flag. It is the only place an annotated request selects the corner: a `-T` in `options.build_args` alongside `options.sdf` is exit 1 (issue #10476), because it would replace this one while `environment.sdf.corner` still echoed it. Only valid inside an `options.sdf` block; an unknown key inside that block is exit 1 rather than silently ignored. |
+| `options.sdf.timing_checks` | boolean | Optional, default `false` (issue #10915). Generates Verilog monitors for the SDF's `TIMINGCHECK` entries, which Icarus drops, so setup, hold, recovery, removal and width limits are evaluated against the simulated pins; `environment.sdf.timing_checks` reports the declared, evaluated and violated counts, each violation, and every unevaluated check by reason, and any violation fails the run. `PERIOD`, `SKEW`, `NOCHANGE` and condition or edge-list forms are listed as unevaluated, never silently dropped. Any value other than `true`/`false` is exit 1. See "Timing checks" under "SDF back-annotation". |
 | `options.sdf.entries` | string | Optional, one of `"all"`/`"interconnect"`, default `"all"` (issue #2364). `"all"` annotates every delay entry the SDF carries. `"interconnect"` drops every non-`INTERCONNECT` delay entry (on a real `write_sdf` output, the `IOPATH` population) before annotation and reports the count as the `iopath_interconnect_only` `environment.sdf.dropped` class — the supported net-delay back-annotation configuration for a design whose post-route STA closes (see "SDF back-annotation"). Echoed as `environment.sdf.entries`. An unknown value is exit 1 rather than silently ignored. |
 | `options.from_synthesize` | object | Optional (issue #5684). `{"report": <path>, "netlist": <path>\|null}` — re-simulate the netlist a `klt synthesize` run produced. `report` (required, relative to the request) is that run's `--format json` report; the netlist is its `netlist_path`, resolved from the report's own location (`scope: "repo"`) and prepended to `sources`. `netlist`, when given, wins over the recorded path (relative to the request) and is **required** when the report records `scope: "external"` (a synthesize run outside any git repo). **The hash gate is a requirement, not a courtesy:** before any build the netlist is re-hashed and must equal the report's `netlist_sha256`, and the report's `hdl_toplevel` must equal the request's. A mismatch, a report with no `netlist_sha256`, an unresolvable netlist, or a bare-string/unknown-key value is exit 1 (never exit 3 — a netlist that failed the gate never ran) and names the expected and actual digests. The response gains a top-level `from_synthesize` block `{report, netlist, netlist_sha256, hash_check}` (paths as `{path, scope}` envelopes; additive, absent when unused). Cell-model prepending via the `pdk` block lands beside this key rather than inside it (issue #5782) — a synthesize report carries no PDK install identity to resolve models from, so the request pins the install itself; see "Gate-level cell models: `request.pdk`". |
 | `pdk.cell_library` | string | Required when a `pdk` block is present (issue #5782). The standard-cell library whose behavioural Verilog models (`libs.ref/<cell_library>/verilog/`) are prepended to `sources` in dependency order — see "Gate-level cell models: `request.pdk`". |
