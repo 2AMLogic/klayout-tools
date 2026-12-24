@@ -510,6 +510,18 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   when the net has only two owned gate faces and no extra landing. The emitted
   resistors reproduce the effective resistances between the retained terminals
   with those ties applied.
+  Card terminals exactly 0 ohm apart in the solved graph, such as the drain
+  of one parallel MOS finger and the source of the next on a shared diffusion
+  stripe, are written on **one shared node** (issue #10576). So is a card
+  terminal 0 ohm from the pin, which then stays on the net itself. A net
+  that is a single node throughout has `network.resistor_count` `0`.
+  A `device@` face that is alone on its conductor is left out when its card
+  terminal has another face on the conductor holding all the other ports,
+  for example gate poly past the channel. The connected face then represents
+  the card terminal. `pair_resistance_ohm` keeps the `null` pairs and
+  `diagnostics` keeps `terminals_disconnected`. Any other disconnected
+  group, including a lone `via@` contact, keeps the legacy star with
+  `pair_resistance_unavailable`.
   Capacitance to ground splits equally among the emitted nodes.
   A MiM capacitor plate attaches where its own geometry meets a modelled
   conductor, as a `plate@x,y` terminal its card owns (issue #10577): over
