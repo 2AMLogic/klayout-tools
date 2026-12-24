@@ -161,6 +161,7 @@ def test_text_renders_a_stalled_measurement_and_its_reason(capsys):
             "status": "no_movable_declarations",
             "reason": "only one ordering exists",
             "movable_declarations": 1,
+            "modules_not_permuted": ["inc", "leaf.x"],
             "as_written": {"instance_count": 335, "area_um2": 2951.5808},
             "variants": [],
             "failed": 0,
@@ -173,6 +174,7 @@ def test_text_renders_a_stalled_measurement_and_its_reason(capsys):
     out = capsys.readouterr().out
     assert "status=no_movable_declarations movable_declarations=1" in out
     assert "  reason: only one ordering exists" in out
+    assert "  modules_not_permuted: inc, leaf.x" in out
     assert "instance_count: as_written=335 band=none" in out
     assert "area_um2: as_written=2951.5808 band=none" in out
     assert "variants failed" not in out

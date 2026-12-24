@@ -10,17 +10,22 @@ Only a Python interpreter is ever started. The ``#!`` line is read as bytes
 and must name a Python executable (``PYTHON_NAME``), by absolute path or
 through ``/usr/bin/env`` (``_env_command`` lists the two forms read); that
 executable must then import ``klayout.db`` in a probe before the script is
-handed to it. A compiled or unreadable ``klt``, a shell wrapper, an ``env``
-line with options, a missing interpreter and a Python without ``klayout`` each
-end in a one-line ``SystemExit``, and the target of any other ``#!`` line is
-not run at all, not even for the probe. Interpreter options on the ``#!`` line
-are dropped: ``-E`` or ``-I`` would discard the ``PYTHONPATH`` this module sets.
+handed to it. ``uv`` and ``pip`` write a ``/bin/sh`` trampoline instead of a
+``#!`` line when the interpreter's path is too long or holds a space; its
+second line, ``'''exec' PYTHON "$0" "$@"``, names the executable the same way
+(``_trampoline_python`` reads that one form) and the shell is never started.
+A compiled or unreadable ``klt``, any other shell wrapper, an ``env`` line
+with options, a missing interpreter and a Python without ``klayout`` each end
+in a one-line ``SystemExit``, and the target of any other ``#!`` line is not
+run at all, not even for the probe. Interpreter options on the ``#!`` line are
+dropped: ``-E`` or ``-I`` would discard the ``PYTHONPATH`` this module sets.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,8 +46,15 @@ REEXEC_FLAG = "KLT_BENCH_REEXEC"
 PROBE = "import klayout.db; print('klayout.db' + ' imported')"
 PROBE_ANSWER = "klayout.db imported"
 PROBE_TIMEOUT_S = 60
-#: Longest ``#!`` line read. Linux itself stops at 255 bytes.
+#: Longest header read: the ``#!`` line, or the two lines of a ``/bin/sh``
+#: trampoline. Linux itself stops a ``#!`` line at 255 bytes.
 SHEBANG_BYTES = 1024
+#: The first line of the launcher ``uv`` and ``pip`` write for an interpreter
+#: path that does not fit a ``#!`` line or holds a space (#10440): a ``/bin/sh``
+#: script whose second line the shell runs as ``exec PYTHON "$0" "$@"`` and
+#: Python reads as a string.
+TRAMPOLINE_FIRST_LINE = b"#!/bin/sh\n"
+TRAMPOLINE_SECOND_LINE = b"'''exec' "
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 
@@ -77,14 +89,38 @@ def _env_command(klt: str, words: list[str]) -> str:
     return arguments[0]
 
 
-def klt_python(klt: str) -> str:
-    """The Python interpreter on the ``#!`` line of the ``klt`` launcher.
+def _trampoline_python(second: bytes) -> str | None:
+    """The interpreter the second line of a ``/bin/sh`` trampoline execs, or
+    ``None`` when the line is not ``'''exec' PYTHON "$0" "$@"`` with ``PYTHON``
+    one word. Requiring the last two words refuses a line cut off at
+    ``SHEBANG_BYTES``, which unquoted still splits into ``exec`` and a shorter
+    path; a ``$(...)`` path (``uv venv --relocatable``) splits into other
+    words. The shell is never given the line."""
+    if not second.startswith(TRAMPOLINE_SECOND_LINE):
+        return None
+    try:
+        words = shlex.split(os.fsdecode(second))
+    except ValueError:
+        return None
+    if len(words) != 4 or words[0] != "exec" or words[2:] != ["$0", "$@"]:
+        return None
+    return words[1]
 
-    ``#!/path/python3`` names it directly and ``#!/usr/bin/env python3`` names
-    one to find on ``PATH``. Nothing is started here."""
+
+def klt_python(klt: str) -> str:
+    """The Python interpreter behind the ``klt`` launcher.
+
+    ``#!/path/python3`` names it directly, ``#!/usr/bin/env python3`` names
+    one to find on ``PATH``, and the ``/bin/sh`` trampoline of ``uv`` and
+    ``pip`` names it on its second line. Nothing is started here."""
     try:
         with open(klt, "rb") as handle:
             line = handle.readline(SHEBANG_BYTES)
+            trampoline = (
+                _trampoline_python(handle.readline(max(SHEBANG_BYTES - len(line), 0)))
+                if line == TRAMPOLINE_FIRST_LINE
+                else None
+            )
     except OSError as error:
         raise _refusal(klt, f"it cannot be read ({error.strerror})") from None
     if not line.startswith(b"#!"):
@@ -94,6 +130,8 @@ def klt_python(klt: str) -> str:
         raise _refusal(klt, "its '#!' line names no interpreter")
     through_env = words[0] in ENV_LAUNCHERS
     command = _env_command(klt, words) if through_env else words[0]
+    if trampoline is not None:
+        command, through_env = trampoline, False
     if not PYTHON_NAME.fullmatch(os.path.basename(command)):
         raise _refusal(klt, f"its '#!' line runs {command!r}, not a Python interpreter")
     # Only env looks a bare name up on PATH; any other relative path depends

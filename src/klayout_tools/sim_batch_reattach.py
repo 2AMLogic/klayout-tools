@@ -20,6 +20,7 @@ from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
     BATCH_LAUNCH_CREDENTIALS_CODE,
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
 
@@ -42,6 +43,17 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``reconcile`` latency; an explicit ``batch.interrupted_grace_s`` (including
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
+
+#: Failures of a re-attach that say nothing against the recorded job itself,
+#: so they propagate instead of submitting a replacement (issue #10485 added
+#: the unconfirmed reservation: its launch requested no instance).
+_KEEP_JOB_CODES = frozenset(
+    {
+        BATCH_LAUNCH_CREDENTIALS_CODE,
+        BATCH_COLLECT_CREDENTIALS_CODE,
+        BATCH_RESERVATION_UNCONFIRMED_CODE,
+    }
+)
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -216,7 +228,8 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate.
+    past its grace. Client interrupts and credential failures propagate, as does
+    an unconfirmed launch reservation: that job is intact and merely unlaunched.
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -228,7 +241,7 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code in {BATCH_LAUNCH_CREDENTIALS_CODE, BATCH_COLLECT_CREDENTIALS_CODE}:
+        if exc.code in _KEEP_JOB_CODES:
             raise
         print(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
@@ -272,6 +285,41 @@ def _try_reattach_shard(
     return _try_reattach_job(attach, job_id=job_id, resubmit_what="that shard")
 
 
+def _refuse_beside_unfinished_job(
+    config: BatchConfig, job: sim_batch_receipt.ResumableJob
+) -> None:
+    """Refuse ``--resume`` while a recorded job it cannot attach to may still
+    be running (issue #10652). The worker reads one of the deck's includes
+    from its own PDK, so the job's result cannot be matched to this deck, and
+    a new job would be billed beside it. Only a terminal status lets the
+    caller submit afresh; an unreadable one is no evidence that the job ended.
+    The receipt is left alone, so repeating the command refuses again."""
+    from .sim_batch import (
+        BATCH_SHARD_MANIFEST_CODE,
+        BATCH_TERMINAL_STATES,
+        _read_status,
+        _run_subprocess,
+        report_job_uri,
+    )
+
+    status = _read_status(config, job.job_id, _run_subprocess)
+    state = None if status is None else status.get("state")
+    if state in BATCH_TERMINAL_STATES:
+        return
+    seen = "its status could not be read" if status is None else f"state {state!r}"
+    raise SimError(
+        f"--resume: batch job {job.job_id} may still be running ({seen}), so no "
+        "new job was submitted. Its result cannot be reused for this deck, because "
+        "the worker reads an include from its own PDK and this host cannot verify "
+        f"it: {'; '.join(job.unverifiable)}. To get that job's files, wait until "
+        f"`klt sim <request> --job-status {job.job_id}` reports it finished, then "
+        f"run `aws s3 cp --recursive {report_job_uri(config, job.job_id)}/outputs/ "
+        "<dir>` with the request's bucket and AWS profile. To submit a new job "
+        "now, drop --resume",
+        code=BATCH_SHARD_MANIFEST_CODE,
+    )
+
+
 def _resume_or_submit_one_job(
     *,
     config: BatchConfig,
@@ -301,10 +349,14 @@ def _resume_or_submit_one_job(
 
     A ``batch_poll_timeout`` result is returned as is: that job may still be
     running on the fleet, so resubmitting it would bill the same work twice.
+    For the same reason a recorded job that cannot be attached to because the
+    worker reads one of its includes is refused until it has finished.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
-    if resume_job is not None:
+    if resume_job is not None and resume_job.unverifiable:
+        _refuse_beside_unfinished_job(config, resume_job)
+    elif resume_job is not None:
         result = _try_reattach_job(
             lambda: _run_batch_job(
                 config=_resume_attach_config(config, resume_grace_s),

@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any
 
 from ._provenance import sha256_file
-from .extract import ExtractError, run_extract
-from .extract_netlist_target import resolve_netlist_target
+from .extract import run_extract
+from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
 from .pex_merged_pins import bind_declared_ports, replace_port_header
@@ -297,7 +297,9 @@ def _staged_netlist(target: str) -> Iterator[Path]:
             yield staged
             os.replace(staged, target)
     except OSError as exc:
-        raise ExtractError(f"cannot write merged netlist '{target}': {exc}") from exc
+        raise OutputPathError(
+            f"cannot write merged netlist '{target}': {exc}", target
+        ) from exc
 
 
 def merged_runset_extract(

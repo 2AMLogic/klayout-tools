@@ -252,10 +252,11 @@ def run_mom(
       (issue #10058): ``{"z0_um", "z1_um", "permittivity",
       "conductivity_S_per_m" | "resistivity_ohm_cm", "ground_plane"}`` --
       see docs/cli/mom.md's "Dielectric and substrate layers". The layers
-      reach the native request as ``dielectric_stack`` and are echoed back
-      under the same name; this release still solves the capacitance in the
-      homogeneous ``background_permittivity`` medium (a ``warnings`` entry
-      says so), because the substrate-aware solve is #10059's.
+      reach the native request as ``dielectric_stack`` and drive the layered
+      capacitance solve.
+      A lossy stack requires positive frequencies. Set ``shunt_only: true``
+      to use the panel mesh without invoking the full-wave bar solve.
+
     - ``stackup_from_pdk`` (optional object, consulted only when ``stackup``
       is absent/empty): ``{"pdk": "<variant>", "layers": ["<conductor
       name>", ...], "corner": "<optional, default 'nom'>"}`` -- resolves the
@@ -270,9 +271,8 @@ def run_mom(
       :class:`MomError`. The resolved request is echoed back under
       ``stackup_from_pdk`` in the output for reproducibility (see below).
     - ``background_permittivity`` (required unless derivable from
-      ``stackup_from_pdk``, float): relative permittivity of the uniform
-      dielectric surrounding every conductor -- the MVP solves a single
-      homogeneous medium (see docs/cli/mom.md's "Scope and limitations").
+      ``stackup_from_pdk``, float): relative permittivity above the stack
+      (everywhere for a conductor-only spec).
       When omitted and ``stackup_from_pdk`` was used, it is derived from the
       dielectric slab every named conductor's z-extent sits inside;
       conductors spanning slabs with differing (non-null) permittivity
@@ -341,6 +341,7 @@ def run_mom(
         "compute_inductance": compute_inductance,
         "filament_size_um": filament_size_um,
         "frequencies_hz": frequencies_hz,
+        **({"shunt_only": spec["shunt_only"]} if "shunt_only" in spec else {}),
         "segment_size_um": segment_size_um,
         "ports": ports,
         "conductors": [
@@ -387,6 +388,8 @@ def run_mom(
         # Only present when the spec described a stack (issue #10058): the
         # exact ``dielectric_stack`` the native request carried.
         result["dielectric_stack"] = {"layers": dielectric_layers}
+        result["shunt_only"] = request.get("shunt_only", False)
+        result["shunt_sweep"] = response["shunt_sweep"]
     if stackup_from_pdk_echo is not None:
         # Only present when 'stackup_from_pdk' actually drove the resolved
         # stackup (an explicit 'stackup[]' array wins and this stays absent)
@@ -403,7 +406,7 @@ def run_mom(
         result["inductance_matrix_nh"] = response["inductance_matrix_nh"]
         result["resistance_ohm"] = response["resistance_ohm"]
         result["filament_count"] = response["filament_count"]
-    if frequencies_hz:
+    if frequencies_hz and not spec.get("shunt_only"):
         # Only present when requested -- same None-omitted convention as
         # compute_inductance above (issue #893).
         result["segment_size_um"] = segment_size_um

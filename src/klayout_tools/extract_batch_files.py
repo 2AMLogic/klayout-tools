@@ -18,6 +18,7 @@ from typing import Any
 
 from . import _batch_common, env_provenance, env_provenance_repo
 from ._paths import resolve_relative
+from .extract_netlist_target import OutputPathError
 from .extract_spef import ExtractError
 
 #: Runner-side output names (relative to the extracted tree).
@@ -116,6 +117,6 @@ def write_collected(
             with open(source, "rb") as src, open(destination, "wb") as dst:
                 dst.write(src.read())
         except OSError as exc:
-            raise ExtractError(
-                f"could not write {what} '{destination}': {exc}"
+            raise OutputPathError(
+                f"could not write {what} '{destination}': {exc}", destination
             ) from exc

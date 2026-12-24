@@ -1,11 +1,11 @@
 """``klt signoff --attest``: ``{"glob": ...}`` inventory members (issue
 #5614).
 
-A ``sources`` (item 1) or ``hygiene`` (item 10) entry may be a
-``{"glob": "<pattern>"}`` object, expanded at attest time to the git-tracked
-files matching it. The core property under test is the one that was silent
-before: a file **added** to a covered directory after the envelope was
-committed is drift, not a clean pass. In its own file so
+A ``sources`` (item 1), ``testbenches`` (item 9, issue #10712) or ``hygiene``
+(item 10) entry may be a ``{"glob": "<pattern>"}`` object, expanded at attest
+time to the git-tracked files matching it. The core property under test is
+the one that was silent before: a file **added** to a covered directory after
+the envelope was committed is drift, not a clean pass. In its own file so
 ``tests/test_signoff.py`` stays under its line ratchet (it follows
 ``test_signoff_attest_item9_sources``'s precedent).
 """
@@ -373,3 +373,125 @@ def test_a_glob_matching_a_presence_entry_is_the_ordinary_duplicate(tmp_path):
 
     with pytest.raises(AttestationError, match="more than once"):
         build_attestation(10, inventory)
+
+
+# --------------------------------------------------------------------------- #
+# Item 9: a globbed bench runs under the top-level cold start (issue #10712)
+# --------------------------------------------------------------------------- #
+
+_COLD_START = {"argv": _OK}
+_GLOB = {"glob": "records/*.md"}
+_PINS = {"pdk": {"none": True, "reason": "no PDK"}, "tools": {"python": "3"}}
+
+
+def _bench_inv(repo: Path, testbenches: list, **fields) -> str:
+    return _inv(repo, item=9, testbenches=testbenches, pins=_PINS, **fields)
+
+
+def test_an_item_9_glob_records_every_matched_bench(tmp_path):
+    """Each match is an ordinary bench: hashed once, with its own
+    ``dependency_binding`` row, all under the one top-level cold start."""
+    repo = _tracked_repo(tmp_path)
+    inventory = _bench_inv(repo, [_GLOB], cold_start=_COLD_START)
+
+    envelope = build_attestation(9, inventory)
+
+    assert envelope["status"] == "pass"
+    present = [(c["role"], c["path"], c["content_hash"]) for c in _present(envelope)]
+    assert present == [
+        ("testbench", "records/a.md", _hash_of(repo / "records/a.md")),
+        ("testbench", "records/b.md", _hash_of(repo / "records/b.md")),
+    ]
+    checks = envelope["attestation"]["checks"]
+    assert [c["testbench"] for c in checks if c["check"] == "dependency_binding"] == [
+        "records/a.md",
+        "records/b.md",
+    ]
+    assert len([c for c in checks if c.get("role") == "cold_start"]) == 1
+
+
+def test_an_added_bench_matching_an_item_9_glob_is_drift(tmp_path):
+    """The silent failure of issue #10712: a bench nobody inventoried. It is
+    drift once tracked, and not before (expansion reads the git index)."""
+    repo = _tracked_repo(tmp_path)
+    inventory = _bench_inv(repo, [_GLOB], cold_start=_COLD_START)
+    committed = repo / "evidence" / "item9.json"
+    committed.write_text(render_envelope(build_attestation(9, inventory)))
+    argv = ["signoff", "--attest", "9", "--inventory", inventory]
+    argv += ["--check", str(committed), "--format", "json"]
+
+    (repo / "records" / "late.md").write_text("# added after the attest\n")
+    assert main(argv) == 0
+
+    _git("add", "records/late.md", cwd=repo)
+    result = check_attestation(9, inventory, str(committed))
+    assert result["status"] == "drifted"
+    assert "records/late.md" in json.dumps(result["drift"])
+    assert main(argv) == 3
+
+
+def test_an_item_9_glob_without_a_top_level_cold_start_is_refused(tmp_path):
+    """A listed bench's own cold start does not cover the globbed ones: the
+    refusal names the matches that have none, and only those."""
+    repo = _tracked_repo(tmp_path)
+    (repo / "bench.py").write_text("pass\n")
+    inventory = _bench_inv(
+        repo,
+        [
+            {"path": "bench.py", "cold_start": _COLD_START},
+            _GLOB,
+        ],
+    )
+
+    with pytest.raises(
+        AttestationError,
+        match=r"must declare 'cold_start'.*for: records/a\.md, records/b\.md\)",
+    ):
+        build_attestation(9, inventory)
+
+
+def test_an_item_9_glob_mixes_with_path_entries_outside_its_pattern(tmp_path):
+    """A bench with its own cold start or sources is listed by path, outside
+    the glob; both forms attest together."""
+    repo = _tracked_repo(tmp_path)
+    (repo / "bench.py").write_text("pass\n")
+    (repo / "helper.py").write_text("pass\n")
+    entry = {"path": "bench.py", "cold_start": _COLD_START, "sources": ["helper.py"]}
+    inventory = _bench_inv(repo, [entry, _GLOB], cold_start=_COLD_START)
+
+    envelope = build_attestation(9, inventory)
+
+    assert envelope["status"] == "pass"
+    assert [(c["role"], c["path"]) for c in _present(envelope)] == [
+        ("testbench", "bench.py"),
+        ("testbench", "records/a.md"),
+        ("testbench", "records/b.md"),
+        ("source", "helper.py"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("testbenches", "schema_version", "message"),
+    [
+        ([{"path": "records/a.md"}, _GLOB], 2, "records/a.md.*more than once"),
+        (
+            [{"path": "attest/item9.json", "sources": ["records/a.md"]}, _GLOB],
+            2,
+            "both as a testbench and as a source",
+        ),
+        ([{**_GLOB, "cold_start": _COLD_START}], 2, "exactly a 'glob' key"),
+        ([_GLOB], 1, "schema_version 2"),
+        ([{"glob": "records/*.none"}], 2, "matched no git-tracked file"),
+    ],
+    ids=["listed-bench", "bench-source", "extra-key", "schema-1", "zero-match"],
+)
+def test_an_item_9_glob_keeps_the_shared_refusals(
+    tmp_path, testbenches, schema_version, message
+):
+    repo = _tracked_repo(tmp_path)
+    inventory = _bench_inv(
+        repo, testbenches, schema_version=schema_version, cold_start=_COLD_START
+    )
+
+    with pytest.raises(AttestationError, match=message):
+        build_attestation(9, inventory)

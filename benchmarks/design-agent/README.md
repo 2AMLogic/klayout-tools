@@ -853,3 +853,141 @@ Methodology after Ding, Zou, Sun, Cong, *Can Agents Design Better Chips with a
 Higher Level Abstraction?* (ICCAD'26; artifact
 [github.com/ZijD/AHRR](https://github.com/ZijD/AHRR), MIT). Methodology only:
 no AHRR implementation code is copied.
+
+## Layout tooling protocol (2.0.0): with and without `klt`
+
+`layout-protocol-v2.json` asks the question protocol 1.0.0 could not: does an
+agent do better layout work **with** `klt` than without it? Every 1.0.0 arm
+went through `klt`. 2.0.0 has two arms that differ only in that:
+
+| Arm | Has | Lacks |
+|---|---|---|
+| `klt` | a shell, Python with `klayout` (pya), Magic, Netgen, ngspice, the PDK, and the **whole** `klt` command line (`klt <verb> --help` is the only documentation) | `klt` skills, docs and MCP server |
+| `bare` | the same shell, Python, Magic, Netgen, ngspice and PDK | `klt`, `klt` skills, the `klt` MCP server |
+
+Both arms get the same frozen tasks (the 1.0.0 corpus), model, 1800 s and 80
+tool calls. A run passes DRC or LVS only when `klt`'s own check **and** the
+PDK's independent checker agree; the artifact is whatever the agent leaves at
+`layout.gds`. Results are only comparable within a `protocol_version`;
+1.0.0 keeps its own file, schema and rules.
+
+**Review this protocol before any paid run.** It is frozen: a change to any
+decision in the document is a new version.
+
+### Isolation
+
+The difference between the arms is enforced by the kernel, not the prompt.
+Each live session runs under a Landlock file allow-list
+(`design_agent_benchmark_isolation.py`) with an environment built from an
+allow-list of variables:
+
+- `PATH` is a harness-built toolchain: coreutils, a shell, `magic`, `netgen`,
+  `ngspice` and a Python whose only package is `klayout`. There is no package
+  manager, `curl`, `wget` or `git`, and no `klt` unless the arm's own
+  `bin/klt` shim is put in the sandbox (the bare arm never gets one).
+- `HOME` and `CLAUDE_CONFIG_DIR` are fresh per run, so the user's agent
+  config (skills, hooks, plugins, MCP servers) is never loaded;
+  `--strict-mcp-config` admits none.
+- Unreadable in every arm: the repository's `benchmarks/` tree (reference
+  layouts, recipes, negative controls), the user's `~/.claude`, and the host
+  `klt` even by absolute path. Unreadable in the bare arm only:
+  `klayout_tools` and the venv that can import it.
+- Shell tools are linked from the system directories only, and a wrapper
+  script never opens `/` or the home directory.
+- **Residual channel (klt arm).** The `klt` shim needs `klayout_tools` and
+  the benchmark's Python environment readable, so a session there could
+  import the toolkit, or call that environment's own `klt` entry by path
+  instead of the shim; the shim's tool log is writable inside the session,
+  as it was in 1.0.0.
+- Network is not restricted (the agent CLI needs its API), and programs under
+  `/usr` run by absolute path. Not installing `klt` and not downloading
+  reference layouts are **not** enforced by the kernel.
+- **Audit.** In both arms the executor reads the session's shell commands and
+  the sandbox's text files, and records the run as `invalid_tool_surface` on
+  an import of `klayout_tools` or a download or install (`curl`, `wget`,
+  `git clone`/`fetch`/`pull`, `pip`, `uv`, a Python HTTP call); in the klt
+  arm also on a `klt` called by path that is not the arm's shim. Mentioning
+  `klt` (`which klt`, `grep klt`) is not a call. The audit reads text, so an
+  obfuscated command can pass it. It uses the harness's own copy of the
+  transcript, kept beside the sandbox where the session cannot write.
+- The deliverable must be a regular file: a link is not followed.
+
+Before the agent runs, a probe runs inside the same restriction and
+environment and is recorded under `diagnostics.isolation`. A probe that
+reaches a forbidden path records the run as `invalid_tool_surface` and **no
+session is started**. On a kernel without Landlock a live run refuses to start; a
+stub or `reference` run records that nothing was confined.
+
+### Model
+
+`--model` is passed to the agent CLI. Each run records what was requested
+(`agent.model`) and what the CLI's `init` event reported for the session
+(`agent.observed_model`), so a two-model comparison cannot run one model
+twice unnoticed.
+
+### Independent checks
+
+`scripts/design_agent_benchmark_external.py` runs Magic's `drc(full)` and
+Netgen LVS on the harness's private copy of the artifact. On this host
+Netgen reads no GDS, so Magic extracts a flattened SPICE netlist first;
+two fixed rewrites are applied to it (PDK device subcircuit -> the abstract
+`nfet`/`pfet` the frozen netlists use, with `U` units; top circuit named
+after the top cell). The reference netlist is never rewritten.
+
+Four Magic rules are **waived**, for every task and both arms, because the
+repo's own reference layouts violate them: `LU.2`, `LU.3` and `nwell.4`
+(latch-up and tap rules that belong to the enclosing design) and
+`diff/tap.8` (n-well overlap of P-diffusion, which `klt gen` does not draw).
+The waiver of `diff/tap.8` is a weaker check than Magic's full deck; dropping
+it needs a corpus revision, not a protocol edit. Everything else is enforced.
+Both prompts name the waived rules. A Magic log that does not confirm the
+`drc(full)` style and a DRC result is an error, never `clean`.
+
+Check the corpus under the independent checkers (references must pass,
+negative controls must fail their own check):
+
+```bash
+uv run python scripts/design_agent_benchmark.py validate-layout \
+  --protocol benchmarks/design-agent/layout-protocol-v2.json --corpus
+```
+
+### Running it
+
+```bash
+# one task, both arms, one model (a smoke trial)
+python scripts/design_agent_benchmark.py run-layout \
+  --protocol benchmarks/design-agent/layout-protocol-v2.json \
+  --provider interactive-agent --agent-id claude --model <model> \
+  --task nfet-unit --out-dir runs/tooling-smoke
+python scripts/design_agent_benchmark.py report-layout \
+  --protocol benchmarks/design-agent/layout-protocol-v2.json \
+  --out-dir runs/tooling-smoke --format markdown
+
+# credential-free plumbing: the klt arm replays the frozen recipe
+python scripts/design_agent_benchmark.py run-layout \
+  --protocol benchmarks/design-agent/layout-protocol-v2.json \
+  --provider reference --task nfet-unit --arm klt --out-dir /tmp/tooling-ref
+```
+
+A live 2.0.0 run needs `--model`, and anything above one task, two arms and
+one replicate is refused without `--approve-full-run`, which records that the
+operator approved it.
+
+A session's layout and usage are saved before scoring. If Magic or Netgen
+fails, re-running with the same `--out-dir` scores the saved session again
+without starting a new one; while it still fails the run is listed under
+`pending_rescore` and the command exits non-zero. A session that times out or
+exhausts its budget keeps the token counts its transcript streamed (a lower
+bound). Unknown counts are reported as `null`, not `0`, beside the number of
+runs without them, and the report lists the cache counters too.
+
+`--arm` takes the protocol's own arms; `--provider reference` has no bare
+solution and records `agent_error` for that arm. The report lists every run
+with its status, pass rate, input/output tokens, wall time and the `klt`
+verbs each arm used (refused attempts included), and compares `klt` against
+`bare` as the geometric-mean area ratio over comparable pairs.
+
+**Budget.** The minimum matrix is 2 arms x 3 tasks x 2 models x 3 repeats =
+36 runs, at most 30 minutes and 80 tool calls each: an 18-hour wall-clock
+ceiling. Post the expected quota use on the issue and wait for the
+operator's go-ahead (then pass `--approve-full-run`) before running it; a single smoke trial is fine.
