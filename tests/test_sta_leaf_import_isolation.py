@@ -44,7 +44,12 @@ CASES = {
         "validate_name_list",
         [{"report_ports": False}, "report_ports"],
     ),
+    "_sta_reference_pin": (
+        "check_request",
+        [{"d0": {"min_ns": 0.5, "reference_pin": "ff1/CLK"}}, None, "clk", False, None],
+    ),
     "_sta_sdc_multicycle": None,
+    "_sta_sdc_reader": None,
     "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),

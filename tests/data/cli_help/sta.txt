@@ -28,14 +28,16 @@ asynchronous clock groups (issue #4241). With `pdk.corners`, a
 equal `pdk.corners` exactly (issue #5240). A per-port
 `constraints.input_delays`/`.output_delays` entry may name the declared clock
 it is relative to via an optional `clock` key (issue #7399) -- e.g. a data pin
-against a secondary strobe clock -- defaulting to the primary clock. An
-optional `spef` path feeds a caller-supplied SPEF (e.g. from `klt extract
---parasitics`) in via `read_spef`, with the same net-name-correlation sanity
-check `klt place-and-route`'s own `post_route_spef` pass runs. See
-docs/cli/sta.md for the full request/response contract. Runs `openroad` as a
-subprocess -- requires an `openroad` binary on `$PATH`. Takes a request-
-document path (like `klt place-and-route`/`klt synthesize`), not positional
-file args.
+against a secondary strobe clock -- defaulting to the primary clock. With
+`constraints.propagated_clock: true`, an entry may also name `reference_pin`,
+a clock-tree pin or the clock source port whose propagated clock arrival is
+added to its delay (issue #11037). An optional `spef` path feeds a caller-
+supplied SPEF (e.g. from `klt extract --parasitics`) in via `read_spef`, with
+the same net-name-correlation sanity check `klt place-and-route`'s own
+`post_route_spef` pass runs. See docs/cli/sta.md for the full request/response
+contract. Runs `openroad` as a subprocess -- requires an `openroad` binary on
+`$PATH`. Takes a request-document path (like `klt place-and-route`/`klt
+synthesize`), not positional file args.
 
 positional arguments:
   request path to a klt sta request JSON file

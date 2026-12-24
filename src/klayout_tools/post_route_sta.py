@@ -270,6 +270,7 @@ from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
+from . import _sta_reference_pin as _reference_pin
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
@@ -328,7 +329,7 @@ from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
 from ._sta_io_delay_clock import (
-    validate_port_delay_maps as _validate_delay_maps,
+    validate_port_delay_maps as _validate_port_delay_maps,
 )
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
 from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
@@ -690,6 +691,9 @@ def run_sta(
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
     propagated_clock = _validate_propagated_clock(request["constraints"], has_def)
+    _reference_pin.check_request(
+        input_delays, output_delays, clock_port, propagated_clock, clock_extras
+    )
     power_activity = _validate_power_activity(request["constraints"])
     clock_uncertainty = _validate_clock_uncertainty(request["constraints"])
     multicycle = _validate_multicycle_paths(request["constraints"])
@@ -1185,6 +1189,7 @@ def _dispatch_sta(
         if field in corner_fields:
             response[field] = corner_fields[field]
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run.constraints, run.clock_port))
     if run.multicycle:  # additive (issue #6921): only when entries named
         for field in ("multicycle_paths", "multicycle_engine_sessions"):
             response[field] = corner_fields[field]
@@ -1366,6 +1371,7 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
+        _reference_pin.check_errors(completed.stdout or "")  # issue #11037
         _selected.check_selected_path_errors(completed.stdout or "")
         _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
@@ -1644,6 +1650,7 @@ def _run_multi_corner(
         "corners": corner_entries,
     }
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run.constraints, run.clock_port))
     return response
 
 
@@ -2148,20 +2155,6 @@ def _validate_port_number_map(
             )
         parsed[port] = number
     return parsed or None
-
-
-def _validate_port_delay_maps(
-    constraints: dict[str, Any],
-    clock_port: str,
-    declared_clocks: set[str] | None = None,
-) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740):
-    optional per-port, per-bound I/O delay maps -- validated by
-    :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, and issue #7399's optional per-entry ``clock`` naming a declared
-    clock; the primary clock when omitted, so a ``clock``-free request
-    parses identically)."""
-    return _validate_delay_maps(constraints, clock_port, declared_clocks)
 
 
 def _validate_report_ports(
