@@ -11,7 +11,10 @@ contract):
   killed at the deadline; the caller reports ``status: "inconclusive"``
   (never ``match``/``mismatch``).
 * a heartbeat line on stderr every :data:`HEARTBEAT_INTERVAL_S` while the
-  compare phase runs.
+  compare phase runs. It is the one periodic line for that stretch: the
+  ``compare`` stage a ``klt lvs`` run has open around it
+  (:mod:`klayout_tools.lvs_progress`, issue #10074) keeps its own heartbeat
+  quiet meanwhile.
 
 The budget is one per compare pass and covers the pass's
 ``options.derive_net_anchors`` refinement too: that runs in-process before
@@ -40,6 +43,7 @@ from multiprocessing.connection import wait as wait_any
 from typing import Any
 
 from ._jsonnum import is_finite_number
+from .extract_progress import heartbeat_paused
 from .lvs_base import LvsError
 
 #: Seconds between stderr heartbeat lines.
@@ -174,6 +178,8 @@ class heartbeat:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._started = time.monotonic()
+        # Issue #10074: the open stage's heartbeat, paused for the block.
+        self._stage_heartbeat = contextlib.ExitStack()
 
     def _run(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL_S):
@@ -181,11 +187,13 @@ class heartbeat:
 
     def __enter__(self) -> heartbeat:
         self._thread.start()
+        self._stage_heartbeat.enter_context(heartbeat_paused())
         return self
 
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
         self._thread.join(timeout=_HEARTBEAT_JOIN_TIMEOUT_S)
+        self._stage_heartbeat.close()
 
 
 def _send_result(conn: Any, run: Callable[[], bool]) -> None:
@@ -246,6 +254,17 @@ def run_with_deadline(
             "a netlist compare with a time limit needs a child process, which "
             "a daemonic multiprocessing worker may not start"
         )
+    # Issue #10074: the wait writes the compare's heartbeat itself, so the
+    # open stage's own is stopped until the child is reaped (and its thread
+    # is not running when the child is forked).
+    with heartbeat_paused():
+        _wait_for_child(mp, run, timeout_s, context)
+
+
+def _wait_for_child(
+    mp: Any, run: Callable[[], bool], timeout_s: float, context: Mapping[str, Any]
+) -> None:
+    """The forked child and the parent's wait of :func:`run_with_deadline`."""
     parent_conn, child_conn = mp.Pipe()
     proc = mp.Process(target=_child, args=(child_conn, parent_conn, os.getpid(), run))
     started = time.monotonic()

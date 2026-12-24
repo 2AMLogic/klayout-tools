@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -285,16 +285,13 @@ def _build_metrics(
 ) -> dict[str, int | float]:
     """Assemble the additive ``metrics`` block (issue #1848)."""
     metrics: dict[str, int | float] = {
-        field_metric_name: result[field_name]
-        for field_name, field_metric_name in _METRIC_NAME_BY_FIELD.items()
+        metric: result[field] for field, metric in _METRIC_NAME_BY_FIELD.items()
     }
     if parasitics_report is not None:
         metrics.update(
             {
-                field_metric_name: parasitics_report[field_name]
-                for field_name, field_metric_name in (
-                    _PARASITICS_METRIC_NAME_BY_FIELD.items()
-                )
+                metric: parasitics_report[field]
+                for field, metric in _PARASITICS_METRIC_NAME_BY_FIELD.items()
             }
         )
     return metrics
@@ -461,6 +458,8 @@ class ExtractError(Exception):
     ``--backend batch`` path (:mod:`klayout_tools.extract_batch`), exactly as
     :class:`klayout_tools.netlist.NetlistError` carries them: ``code`` becomes
     the error envelope's ``error.code``, ``details`` is merged into it.
+    ``carried`` names the caller-supplied strings the message interpolates,
+    for the ``--format text`` error line to show as escapes (issue #10766).
     """
 
     def __init__(
@@ -469,11 +468,13 @@ class ExtractError(Exception):
         code: str | None = None,
         job_id: str | None = None,
         details: dict[str, Any] | None = None,
+        carried: Sequence[str] = (),
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.job_id = job_id
         self.details = details
+        self.carried = tuple(carried)
 
 
 def instantiated_device_counts(circuit: Any) -> dict[str, int]:

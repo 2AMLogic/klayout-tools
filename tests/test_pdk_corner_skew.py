@@ -129,6 +129,29 @@ def test_unconsumed_differing_param_stays_typical(tmp_path):
     assert _devices(report, "ss") == {"06v0": "typical"}
 
 
+@pytest.mark.parametrize(
+    ("deck", "ss", "fs"),
+    [
+        (_DECK_CONSUMED_PARAM, "mos=03v3:skewed,06v0:param", "mos=03v3:skewed,06v0:-"),
+        # The sole flavour stays typical at ss, but the family reports param.
+        (_DECK_UNCONSUMED_PARAM, "mos=param", "mos=-"),
+    ],
+)
+def test_cli_corners_text_shows_mixed_flavour_skews(tmp_path, capsys, deck, ss, fs):
+    root = _install(tmp_path, deck)
+    assert main(["pdk", "corners", "--pdk-root", str(root)]) == 0
+    rows = [
+        line.split() for line in capsys.readouterr().out.splitlines() if " mos=" in line
+    ]
+    assert {row[0]: row[2] for row in rows} == {
+        "typical": "mos=typical",
+        "ff": "mos=-",
+        "ss": ss,
+        "fs": fs,
+        "sf": "mos=-",
+    }
+
+
 # Attribution is by consumption, not by name prefix: `rsh_nplus_u_m` shares
 # no flavour prefix with `nfet_06v0_t` (its prefix spelling maps to the
 # phantom flavour `nplus_u`), yet the sub-library that consumes it is
