@@ -314,11 +314,11 @@ def _derive_net_anchors_replay_options(echoed: Mapping[str, Any]) -> dict[str, A
     Only the opt-in is replayed, never the pairs: the ``derived_net_anchors``
     block names nets of the extraction that produced them (an unnamed layout
     net by its ``$<cluster id>`` expanded name), so the rerun derives its own
-    from the circuits it compares.
+    from the circuits it compares. ``strict_reference_parameters`` (issue
+    #10538), the other opt-in echoed only when on, is replayed the same way.
     """
-    return (
-        {"derive_net_anchors": True} if echoed.get("derive_net_anchors") is True else {}
-    )
+    keys = ("derive_net_anchors", "strict_reference_parameters")
+    return {key: True for key in keys if echoed.get(key) is True}
 
 
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:

@@ -57,11 +57,11 @@ reports it alongside the actually-resolved ``klayout_version``, and
 :func:`require_supported_klayout` (issue #10822) asks the other question of
 the same version: not whether the engine matches the tested one, but whether
 the imported module is at least the ``klayout>=0.30`` floor
-``pyproject.toml`` declares. ``run_extract`` and ``run_lvs`` call it before
-any engine runs, each with its own error type, so a module held back with
-``--no-deps`` is refused by name instead of crashing on 0.30-only API. The
-comparison lives in :mod:`klayout_tools._klayout_version_floor`, which keeps
-this module under the size ratchet's hard limit.
+``pyproject.toml`` declares. The verbs built on netlist connectivity call it
+before any engine runs, each with its own error type, so a module held back
+with ``--no-deps`` is refused by name instead of crashing on 0.30-only API.
+The comparison lives in :mod:`klayout_tools._klayout_version_floor`, which
+keeps this module under the size ratchet's hard limit.
 
 Finally, :func:`grading_ruleset_id` (issue #2216) answers a question none of
 the above can: *which grading rules* does ``klt signoff``'s tier-verdict mode
@@ -265,9 +265,9 @@ def klayout_version() -> str | None:
 
 def require_supported_klayout(error_cls: type[Exception]) -> None:
     """:func:`klayout_tools._klayout_version_floor.require_supported_klayout`
-    on the ``klayout`` module this process imported (issue #10822): what
-    ``run_extract`` and ``run_lvs`` run before any engine, each with its own
-    error type. Reads :func:`klayout_version`, so a module that cannot be
+    on the ``klayout`` module this process imported (issue #10822): what the
+    verbs built on netlist connectivity run before any engine, each with its
+    own error type. Reads :func:`klayout_version`, so a module that cannot be
     imported never blocks."""
     _klayout_version_floor.require_supported_klayout(klayout_version(), error_cls)
 

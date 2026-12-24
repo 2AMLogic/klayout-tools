@@ -452,12 +452,18 @@ def add_extract_parser(
     add_extract_args_part2(extract_parser)
     add_extract_args_part3(extract_parser)
     _add_format_arg(extract_parser)
-    # Where the run executes is not request content: these flags may
-    # accompany a request document.
+    # Backend controls and the cheap-check netlist override are CLI-only.
     _record_request_argv_flags(
         extract_parser,
         exclude=_REQUEST_ARGV_FLAG_EXCLUDE
-        + ("backend", "timeout_s", "batch_root", "batch_include", "batch_exclude"),
+        + (
+            "backend",
+            "timeout_s",
+            "batch_root",
+            "batch_include",
+            "batch_exclude",
+            "netlist",
+        ),
     )
     extract_parser.set_defaults(
         func=extract_cmd.run,

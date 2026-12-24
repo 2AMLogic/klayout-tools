@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
@@ -118,7 +119,7 @@ def _scan(
     deferred: list[_Deferred],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.local_path)
+    stager.search.visit(item.search_origin)
     text, decodable, raw_bytes = _read_source(item.local_path)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
@@ -209,6 +210,9 @@ def _expand_libraries(
             frame, index = entry
             child = frame.rewrite(stager, index)
             if child is not None:
+                child = replace(
+                    child, library_origin=os.path.realpath(child.local_path)
+                )
                 nested = _scan_tree(
                     stager, child, f"model {child.staged_name}", frames, includes
                 )
@@ -248,8 +252,16 @@ def _expand_libraries(
             )
 
 
-def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
+def read_files(
+    stager: _Stager,
+    item: _Pending,
+    *,
+    label: str,
+    after_includes: Callable[[], None] | None = None,
+) -> StagedFile:
     """Read the initial file, all its inline includes, then its libraries.
+    ``after_includes`` runs between the two, where the deck reads the files
+    that follow this one.
 
     Library expansion itself reads a library's includes before processing its
     nested library directives. The explicit iterator stack also supports deep
@@ -268,6 +280,8 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     frames: list[_FileRead] = []
     includes: dict[str, list[_Deferred]] = {}
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    if after_includes is not None:
+        after_includes()
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]
