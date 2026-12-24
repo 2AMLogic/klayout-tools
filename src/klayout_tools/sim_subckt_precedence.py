@@ -104,7 +104,7 @@ def _directives(lines: list[str], selected: str | None) -> Iterator[tuple[int, s
     in the whole file when none is selected."""
     section: str | None = None
     for index, line in enumerate(lines):
-        word = line.lstrip().lower()
+        word = line.removeprefix("\ufeff").lstrip().lower()  # a BOM hides nothing
         directive = next((d for d in _DIRECTIVES if word.startswith(d)), None)
         if directive is None:
             continue
@@ -185,7 +185,8 @@ class _Reader:
     def _open(
         self, path: str, lines: list[str], index: int, section: str | None
     ) -> None:
-        words = spice_directive_text(lines[index]).split()[1:]
+        card = lines[index].removeprefix("\ufeff")
+        words = spice_directive_text(card).split()[1:]
         words = words or (_continuation(lines, index + 1) or "").split()
         name = words[0].lower() if words else ""
         found = Definition(name, path, index + 1, section, self.scope)

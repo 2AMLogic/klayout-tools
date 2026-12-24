@@ -37,6 +37,9 @@ FILES = {
     "after_endl.lib": f"* lib\n.lib tt\n.param q=1\n.endl\n{LIBRARY_DUT}",
     "nested_unselected.lib": "* lib\n.lib tt\n.lib m.lib 'ss'\n.endl tt\n",
     "repl.cir": REPLACEMENT,
+    "bom_header.lib": f"\ufeff.lib tt\n{LIBRARY_DUT}.endl\n",
+    "bom_card.inc": "\ufeff.lib m.lib tt\n",
+    "bom_dut.inc": f"\ufeff{LIBRARY_DUT}",
 }
 _NESTED = f".subckt outer a b\n{NETLIST_DUT}X1 a b dut\n.ends\nV1 d 0 1\nXR d 0 outer\n"
 
@@ -60,6 +63,18 @@ LAYOUTS = {
     ),
     "netlist's own is local": (f".lib m.lib tt\n{_NESTED}", False),
     "enclosing cell in a library": (f".lib outer.lib tt\n{_NESTED}", True),
+    "BOM before a section header": (
+        f".lib bom_header.lib tt\n{NETLIST_DUT}{BENCH}",
+        True,
+    ),
+    "BOM before an included .lib": (
+        f".include bom_card.inc\n{NETLIST_DUT}{BENCH}",
+        True,
+    ),
+    "BOM before an included .subckt": (
+        f".include bom_dut.inc\n{NETLIST_DUT}{BENCH}",
+        True,
+    ),
     **{
         f"spelled {card}": (f"{card}\n{NETLIST_DUT}{BENCH}", shadowed)
         for card, shadowed in {
