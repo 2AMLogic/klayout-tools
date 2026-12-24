@@ -996,9 +996,50 @@ complex LU factorization for all conductor drives at a frequency.
 gap, 0.5 µm panels, all layers and the background at εr = 3.9, open
 bottom) gives the legacy matrix entry for entry, within `rel 1e-8`.
 The production grounded solve differs from the polar-integrated
-image-charge reference above by at most 0.00146% for a single grounded
-layer and 0.00768% for the split layer, within the 0.01% test tolerance.
+image-charge reference above by at most 0.00145% for a single grounded
+layer and 0.00770% for the split layer, within the 0.01% test tolerance.
 The reference and production rules integrate the self-image differently.
+
+**Thin layer under the conductor ([#10662](https://github.com/2AMLogic/klayout-tools/issues/10662)).**
+On a layer far thinner than a panel the ground plane, or a conducting
+substrate, is seen through that layer: its image sits in the numerically
+integrated remainder of the kernel and is only as wide as the layer. The
+horizontal self term integrates the remainder in polar coordinates over
+the equivalent square, bisecting each of the arc's two analytic pieces
+(order-8 Gauss–Legendre) until the halves agree with the whole to `1e-10`
+of the singular self term, within a budget of 256 bisections; a 1 µm
+panel on the 0.02 µm oxide takes 17. The order-4 tensor rule it replaces
+stepped over that image. The references are closed-form image series of
+each stack — the grounded slab seen from above and from inside, the single
+complex image over a lossy half-space — with the self term as an exact
+radial average and the mutual terms in the production discretisation
+(`solver/tests/thin_layer.rs`). Femtofarads; the lossy rows are Re C*
+at 1 GHz:
+
+| Fixture | Order-4 self term | Production = image series | Series, exact mutual integrals |
+| --- | ---: | ---: | ---: |
+| One 1 µm panel on a 0.05 µm εr 6 layer over a PEC plane, air above | 0.645 | 1.078973 | 1.078973 |
+| 8 × 8 µm pad, 1 µm panels, on that layer, air above | 41.02 | 68.302818 | 68.301818 |
+| Same pad, εr 5.99 above | 54.93 | 69.840346 | 69.835465 |
+| Same pad inside a 1 µm εr 6 layer, 0.05 µm above the plane | 69.31 | 69.312656 | 69.308033 |
+| Pad on a 0.2 µm oxide (εr 3.9, also above) over silicon (εr 11.9, 1000 S/m) | 12.30 | 12.309844 | 12.307884 |
+| Oxide 0.1 µm | 22.57 | 23.323838 | 23.321046 |
+| Oxide 0.05 µm | 35.71 | 45.385083 | 45.381902 |
+| Oxide 0.02 µm | 45.36 | 111.481915 | 111.478561 |
+| Oxide 0.02 µm, silicon 10 S/m | 13.27 | 8.993415 | 8.988959 |
+
+The worst relative error against the series on the production mesh is
+`3e-9` (tests allow `1e-6`; the issue's acceptance band is 1%). Exact
+mutual integrals in place of the production near/far rule move the
+references by at most `5e-4` relative, so the mutual terms do not
+contribute to the defect. The vertical-face self term keeps its order-4
+rule: for boxes resting on and inside these layers with 1 µm panels it
+moves by at most `3e-5` relative between that rule and a 32 × 32
+composite, because such a sidewall panel's centre is half a panel from the
+layer and the remainder's feature is that wide. A face crossing a thin
+layer is not covered by this measurement. Reproduce the analytic column
+with
+`uv run --script examples/em/layered_capacitance/thin_layer_reference.py`.
 
 **Lossy parallel-plate limit.** A 200 × 100 µm pad sits 1 µm above a
 PEC plane inside material of εr = 6 and σ = 0.12 S/m. The upper surface

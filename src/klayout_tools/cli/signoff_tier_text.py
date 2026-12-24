@@ -10,6 +10,8 @@ sub-blocks that supply their evidence.
 
 from __future__ import annotations
 
+import json
+
 from ..signoff_composition import STATUS_MET_BY_COMPOSITION
 from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
@@ -19,7 +21,7 @@ from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_text_line import print_report_line
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
-from ._stdout_encoding import escaped
+from ._stdout_encoding import encodable_on_stdout, escaped
 from .color import Palette
 
 
@@ -235,6 +237,48 @@ def print_layout_stream_mismatch(item: dict) -> None:
             f"({citation}) hashed {conflict['content_hash']}, "
             "which item 2 did not attest"
         )
+
+
+def _sta_corner_label(entry: dict) -> str:
+    """The corner an ``sta_timing_failed`` entry names, fitted to one line.
+
+    The name is copied from the cited `klt sta` report, so a string goes
+    through :func:`escaped`: an ESC or a line break in it prints as ``\\x1b``
+    or ``\\n`` instead of driving the terminal or starting a row. A name that
+    is not a string prints as its JSON, like the values beside it. Only a
+    missing or empty name reads as unnamed."""
+    corner = entry["corner"]
+    if corner is None or corner == "":
+        return "(single corner)" if entry.get("single_corner") else "(unnamed corner)"
+    return escaped(corner) if isinstance(corner, str) else json.dumps(corner)
+
+
+def _print_sta_timing_failed(item: dict) -> None:
+    """Issue #10448: one line per `klt sta` corner that failed the slack or
+    ``timing_status`` rule, with the values compared, so a ``check_failed``
+    row says which corner and which side. Prints nothing for every other
+    item.
+
+    The corner name and the citation label are the report's and the
+    manifest's own text, so both are escaped; the values are JSON, which
+    escapes a control character itself."""
+    for entry in (item.get("detail") or {}).get("sta_timing_failed") or []:
+        values = ", ".join(
+            f"{key}={json.dumps(entry[key])}"
+            for key in ("worst_slack_ns", "worst_hold_slack_ns", "timing_status")
+        )
+        source = f" [{escaped(entry['citation'])}]" if "citation" in entry else ""
+        line = (
+            f"        timing failed: {_sta_corner_label(entry)} "
+            f"({', '.join(entry['failed'])}): {values}{source}"
+        )
+        print_report_line(encodable_on_stdout(line))
+
+
+def print_unmet_listings(item: dict) -> None:
+    """The per-offender lines under an unmet item's ``reason:`` line."""
+    _print_sta_timing_failed(item)
+    print_layout_stream_mismatch(item)
 
 
 def print_binding_members(members: list[dict] | None) -> None:
