@@ -247,12 +247,25 @@ class FunctionalVerificationError(Exception):
 
     ``code`` is an optional stable machine-readable classification the CLI
     passes through as ``error.code`` (``None`` for every error without one).
+    ``carried`` names the strings a message interpolates verbatim that were
+    read from the request -- an engine, a testbench module, an RTL source --
+    for the ``--format text`` error line to show each of their control
+    characters as an escape (issue #10824). The JSON envelope is handed the
+    message as composed.
     """
 
     code: str | None = None
     details: dict[str, Any] | None = None
+    carried: tuple[str, ...] = ()
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        carried: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
+        self.carried = tuple(carried)
