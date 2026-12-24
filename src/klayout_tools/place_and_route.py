@@ -147,6 +147,7 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
+from .place_and_route_macro_halo import macro_blockage_regions
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
@@ -1385,25 +1386,20 @@ def _run_single_corner(
     # *actually placed*, as opposed to the fields above, which report what
     # the run was *configured* with. A `request.power`-less run completes,
     # exits 0 and writes a plausible-looking layout with zero tapcells,
-    # zero PDN and zero fillers -- and, before this block existed, said so
-    # nowhere. `power.placed` measures those counts from the DEF, and
-    # `warnings` below turns an absent/partial power delivery into a loud,
-    # machine-readable statement in the artifact itself rather than leaving
-    # it visible only in the absence of a complaint. See
-    # :mod:`klayout_tools.place_and_route_power_audit`.
+    # zero PDN and zero fillers; `warnings` below turns an absent or partial
+    # power delivery into a loud, machine-readable statement (see
+    # :mod:`klayout_tools.place_and_route_power_audit`).
     #
-    # The masters handed to the audit are the *library's* (not
-    # `power_info`'s, which are `None`/`[]` exactly when `request.power`
-    # was omitted -- the case that most needs measuring). The DEF graded is
-    # whichever one this response points a caller at: the routed
-    # `def_path` at `"route"`, the pre-route `unrouted_def_path` at
-    # `"place"`/`"cts"`, and none at all at `"floorplan"` (no DEF is
-    # written there, reported as `evidence: "unavailable"` rather than a
-    # fabricated zero). The `.get` default covers both "no verified entry"
-    # and `_NO_TAPCELL_LIBRARIES` (issue #2441); a `None` master tells the
-    # audit there is no such instance to look for, so it *skips* the
-    # tapcell/endcap checks rather than grading their absence as a hole --
-    # which is exactly right for a library that has no tap cells to place.
+    # The masters are the *library's*, not `power_info`'s (which are
+    # `None`/`[]` exactly when `request.power` was omitted -- the case that
+    # most needs measuring); `_NO_TAPCELL_LIBRARIES` (issue #2441) or no
+    # verified entry gives `None`: no such instance to look for, so the
+    # tapcell/endcap checks are *skipped* rather than graded as a hole. The
+    # DEF graded is the one this response points a caller at: `def_path` at
+    # `"route"`, `unrouted_def_path` at `"place"`/`"cts"`, none at
+    # `"floorplan"` (no DEF is written there: `evidence: "unavailable"`,
+    # never a fabricated zero). The blockage rectangles (issue #10925) are
+    # the ones the floorplan Tcl drew from the same `macros[]`.
     audit_tap_master, audit_endcap_master = _audit_tapcell_masters(
         cell_library, library
     )
@@ -1428,6 +1424,8 @@ def _run_single_corner(
         # `"cts"` DEF legitimately has no fillers, and grading it for them
         # would be a false alarm.
         expect_fillers=target_stage == "route",
+        blockages=macro_blockage_regions(macros),
+        cell_lef=cell_lef,
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
     last_stage = stages[-1]

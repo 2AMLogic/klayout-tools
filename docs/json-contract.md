@@ -177,6 +177,20 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+`klt place-and-route`'s per-port I/O delays are a fifth case (issue
+#10678): the additive request fields `constraints.input_delays` and
+`constraints.output_delays`, which are `klt sta`'s per-port maps (`{port:
+{min_ns, max_ns, clock}}`, issues #2740 and #7399) validated by `klt sta`'s
+own validator, again with no `schema_version` bump. Every request without
+the keys generates byte-identical Tcl and an unchanged response; on the
+response side `input_delays` and `output_delays` appear only when the
+request gave them, echoing the applied map in the request's shape, which is
+how a caller confirms the maps reached the run and compares the request with
+the `klt sta` request it is signed off under. Unlike `klt sta`, `klt
+place-and-route` rejects unknown `constraints` keys, so an older build
+refuses the request with its usual unknown-field error (exit 1) rather than
+ignoring the maps. See `docs/cli/place-and-route.md`'s "Per-port delays".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error

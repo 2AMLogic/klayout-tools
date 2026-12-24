@@ -1,0 +1,283 @@
+"""``klt netlist`` against real xschem, for a drawing or text record that is
+short of its number fields (issue #10586).
+
+The live half of ``test_netlist_short_records.py``: the issue's fixture and
+command, its ``--check`` case, its control, a subcircuit's sheet, and every
+row of that module's ``CASES`` table run through xschem itself. Each case
+skips where xschem or its stock ``devices/`` library is not installed.
+"""
+
+# ruff: noqa: F811  (fixtures imported from the sibling test modules)
+
+from __future__ import annotations
+
+import json
+import platform
+import re
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import netlist as netlist_module
+from klayout_tools.cli import main
+from klayout_tools.netlist import NetlistError, run_netlist
+from klayout_tools.netlist_diagnostics import EMPTY_SYMBOL_REFERENCE_CODE
+from klayout_tools.netlist_dropped_wires import INCOMPLETE_WIRE_RECORD_CODE
+from test_netlist_short_records import (
+    CASES,
+    CONTROL,
+    CONTROL_CARDS,
+    HEADER,
+    LINE,
+    R1,
+    R2,
+    _schematic,
+    _then_resistors,
+)
+from test_netlist_stock_library import stock_library  # noqa: F401  (a fixture)
+
+_CHILD_SYMBOL = (
+    "v {xschem version=3.4.7 file_version=1.2}\nG {}\n"
+    'K {type=subcircuit\nformat="@name @pinlist @symname"\ntemplate="name=x1"}\n'
+    "V {}\nS {}\nE {}\nB 5 -2.5 -2.5 2.5 2.5 {name=A dir=inout}\n"
+)
+
+
+#: ``CASES`` rows that another gate of ``klt netlist`` refuses, because the
+#: record is that gate's: its name in ``netlist`` and its ``error.code``.
+_OTHER_GATES = {
+    "short-wire": ("check_no_dropped_wire", INCOMPLETE_WIRE_RECORD_CODE),
+    "empty-symbol-reference": (
+        "check_no_empty_symbol_reference",
+        EMPTY_SYMBOL_REFERENCE_CODE,
+    ),
+    "short-instance": ("check_no_dropped_instance", "incomplete_instance_record"),
+    "complete-without-braces": (
+        "check_no_record_without_braces",
+        "record_without_braces",
+    ),
+}
+#: ``CASES`` rows that rest on glibc's ``fscanf`` keeping the start of ``inf``
+#: or ``nan``. macOS's C library does not, so xschem keeps the next line there.
+_GLIBC_ONLY = {
+    "inf-start-on-the-record's-line",
+    "nan-start-line",
+    "nan-start-and-a-letter",
+}
+
+
+@pytest.fixture
+def rcfile(tmp_path, stock_library) -> str:
+    """The issue's rc file -- xschem's stock library on the search path --
+    with the test's own directory too, for a subcircuit's symbol. Skips where
+    xschem, its stock devices or the probe that finds them are missing."""
+    if not (stock_library / "devices" / "res.sym").is_file():
+        pytest.skip("this xschem install lacks devices/res.sym")
+    path = tmp_path / "rc"
+    path.write_text(
+        f"set XSCHEM_LIBRARY_PATH {{{tmp_path}:{stock_library}}}\n", encoding="utf-8"
+    )
+    return str(path)
+
+
+def _argv(schematic: str, output: Path, rcfile: str, *extra: str) -> list[str]:
+    """The issue's command."""
+    argv = ["netlist", schematic, "--rcfile", rcfile, "--backend", "local"]
+    return [*argv, "--block", "-o", str(output), "--format", "json", *extra]
+
+
+def _cards(deck: Path) -> list[str]:
+    return [
+        line
+        for line in deck.read_text(encoding="utf-8").splitlines()
+        if line[:1] == "R"
+    ]
+
+
+def _without_the_gate(monkeypatch) -> None:
+    monkeypatch.setattr(netlist_module, "check_no_short_record", lambda *args: None)
+
+
+def test_each_short_record_fails_the_run_and_names_itself(tmp_path, rcfile, capsys):
+    """The first acceptance criterion, for each of the issue's five records."""
+    for record in (
+        "L 4 0 0 10",
+        "B 5 0 0 10",
+        "A 4 0 0 5 0",
+        "P 4 2 0 0 10",
+        "T {note} 0 0 0 0 0.4",
+    ):
+        schematic = _schematic(tmp_path, HEADER + _then_resistors(record))
+        output = tmp_path / "block.spice"
+
+        assert main(_argv(schematic, output, rcfile)) == 1
+
+        error = json.loads(capsys.readouterr().err)["error"]
+        assert error["code"] == "short_drawing_record"
+        assert error["short_drawing_records"] == [
+            {
+                "schematic": schematic,
+                "line": 7,
+                "record": record,
+                "discarded_line": 8,
+                "discarded": R1,
+            }
+        ]
+        assert not output.exists()
+
+
+def test_check_fails_on_the_deck_that_lacks_the_instance(
+    tmp_path, rcfile, capsys, monkeypatch
+):
+    """The second acceptance criterion. The committed deck is what xschem
+    writes for the same schematic, so without the gate ``--check`` says
+    ``match``; with it the run fails and the file keeps its bytes."""
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(LINE))
+    committed = tmp_path / "block.spice"
+    with monkeypatch.context() as patch:
+        _without_the_gate(patch)
+        assert main(_argv(schematic, committed, rcfile)) == 0
+        assert _cards(committed) == ["R2 net1 net2 2k m=1"]
+        capsys.readouterr()
+        assert main(_argv(schematic, committed, rcfile, "--check")) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "match"
+    before = committed.read_bytes()
+
+    assert main(_argv(schematic, committed, rcfile, "--check")) == 1
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "short_drawing_record"
+    assert committed.read_bytes() == before
+
+
+def test_the_control_still_generates_both_resistors(tmp_path, rcfile, capsys):
+    """The third acceptance criterion: the same warning, but no line lost."""
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(CONTROL))
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 0
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["status"] == "generated"
+    assert (
+        "missing fields for TEXT object, ignoring" in document["diagnostics"]["stderr"]
+    )
+    assert _cards(output) == CONTROL_CARDS.splitlines()
+
+
+@pytest.mark.parametrize(
+    ("record", "report"),
+    [
+        ("L 9999 0 0", "Wrong or missing layer number for LINE object"),
+        ("P 9999 2 0 0 10", "wrong layer number for POLYGON object"),
+    ],
+    ids=["line", "polygon"],
+)
+def test_a_layer_xschem_rejects_stops_it_at_the_layer(
+    tmp_path, rcfile, capsys, record, report
+):
+    """The scan reads past the layer, but xschem stopped there and printed
+    its layer report. That report is not the one a missing number prints, so
+    the record is not named and the instance after it is netlisted."""
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(record))
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 0
+
+    document = json.loads(capsys.readouterr().out)
+    assert report in document["diagnostics"]["stderr"]
+    assert _cards(output) == CONTROL_CARDS.splitlines()
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_xschem_agrees_with_the_table(tmp_path, rcfile, monkeypatch, name):
+    """``CASES`` states what xschem discards, so xschem has to agree: with the
+    gate off, the deck lacks exactly ``lost``; with it on, the run fails on
+    exactly ``reported``, and otherwise succeeds. A row in ``_OTHER_GATES``
+    needs that gate off too for its deck, and fails with that gate's code."""
+    if name in _GLIBC_ONLY and platform.libc_ver()[0] != "glibc":
+        pytest.skip("this row states what xschem does on glibc")
+    case = CASES[name]
+    other_gate, other_code = _OTHER_GATES.get(name, (None, None))
+    schematic = _schematic(tmp_path, HEADER + case.text)
+    with monkeypatch.context() as patch:
+        _without_the_gate(patch)
+        if other_gate:
+            patch.setattr(netlist_module, other_gate, lambda *args: None)
+        run_netlist(schematic, str(tmp_path / "deck.spice"), rcfile=rcfile)
+    assert (
+        set(re.findall(r"name=(R\d)", case.text))
+        - {card.split()[0] for card in _cards(tmp_path / "deck.spice")}
+        == case.lost
+    )
+    output = tmp_path / "block.spice"
+
+    if other_code:
+        with pytest.raises(NetlistError) as excinfo:
+            run_netlist(schematic, str(output), rcfile=rcfile)
+        assert excinfo.value.code == other_code
+        assert not output.exists()
+        return
+    if not case.reported:
+        assert (
+            run_netlist(schematic, str(output), rcfile=rcfile)["status"] == "generated"
+        )
+        return
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(schematic, str(output), rcfile=rcfile)
+
+    details = excinfo.value.details
+    assert excinfo.value.code == "short_drawing_record"
+    assert [
+        (found["line"], found["discarded_line"])
+        for found in details["short_drawing_records"]
+    ] == case.reported
+    assert details["xschem_warning_count"] >= 1
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("header", [HEADER, ""], ids=["version-record", "headerless"])
+def test_a_short_record_in_a_subcircuit_sheet_fails_the_run(
+    tmp_path, rcfile, monkeypatch, header
+):
+    _schematic(tmp_path, _CHILD_SYMBOL, "child.sym")
+    child = _schematic(tmp_path, header + _then_resistors(LINE), "child.sch")
+    top = _schematic(tmp_path, HEADER + "C {child.sym} 0 0 0 0 {name=x1}\n")
+    output = tmp_path / "block.spice"
+    with monkeypatch.context() as patch:
+        _without_the_gate(patch)
+        run_netlist(top, str(tmp_path / "lost.spice"), rcfile=rcfile)
+    assert [card[:2] for card in _cards(tmp_path / "lost.spice")] == ["R2"]
+
+    with pytest.raises(NetlistError) as excinfo:
+        run_netlist(top, str(output), rcfile=rcfile)
+
+    (found,) = excinfo.value.details["short_drawing_records"]
+    assert Path(found["schematic"]).samefile(child)
+    assert (found["line"], found["record"], found["discarded"]) == (
+        7 if header else 1,
+        LINE,
+        R1,
+    )
+    assert not output.exists()
+
+
+def test_a_generated_subcircuit_is_not_read_and_still_netlists(tmp_path, rcfile):
+    """The deck names the program. Read as a sheet, its output would fail."""
+    _schematic(tmp_path, _CHILD_SYMBOL, "child.sym")
+    program = (
+        "#!/bin/sh\n"
+        "cat <<'END'\n"
+        "v {xschem version=3.4.7 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n"
+        "C {devices/iopin.sym} 0 -30 0 0 {name=p1 lab=A}\n"
+        f"{LINE}\n{R1}\n{R2}\n"
+        "END\n"
+    )
+    Path(_schematic(tmp_path, program, "gen.sh")).chmod(0o755)
+    instance = "C {child.sym} 0 0 0 0 {name=x1 schematic=gen.sh(1)}\n"
+    output = tmp_path / "block.spice"
+
+    run_netlist(_schematic(tmp_path, HEADER + instance), str(output), rcfile=rcfile)
+
+    assert "gen.sh\n" in output.read_text(encoding="utf-8")
+    assert [card[:2] for card in _cards(output)] == ["R2"]

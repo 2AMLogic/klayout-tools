@@ -77,8 +77,9 @@ The module is the orchestrator; the pieces live in sibling modules, each
 re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
 (issue #8678): the xschem subprocess (:mod:`klayout_tools.netlist_xschem`),
 input validation and output (:mod:`klayout_tools.netlist_export`), the
-``--check`` comparison (:mod:`klayout_tools.netlist_diff`) and the SPICE
-content gates (:mod:`klayout_tools.netlist_diagnostics`).
+``--check`` comparison (:mod:`klayout_tools.netlist_diff`), the SPICE
+content gates (:mod:`klayout_tools.netlist_diagnostics`) and the gates on a
+symbol that loaded empty (:mod:`klayout_tools.netlist_symbol_content`).
 """
 
 from __future__ import annotations
@@ -144,7 +145,14 @@ from .netlist_pdk import (
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_record_braces import check_no_record_without_braces
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
+from .netlist_short_records import check_no_short_record
+from .netlist_symbol_content import (
+    check_no_missing_schematic,
+    check_symbol_content,
+)
+from .netlist_unopened_include import _unopened_include_warnings
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -264,6 +272,7 @@ def run_netlist(
     relative_paths: bool = False,
     canonical_wrap: bool = False,
     provenance_header: bool = True,
+    subckt: str | None = None,
 ) -> dict[str, Any]:
     """Export ``schematic`` to a SPICE netlist at ``output`` via xschem.
 
@@ -279,6 +288,11 @@ def run_netlist(
     #2680 edge 1, #5439): see :func:`apply_block_mode`. The transform runs
     before ``check``'s comparison/diff and before the normal write, so both
     modes operate on the block-shaped netlist, not xschem's raw export.
+
+    ``subckt`` (issue #10851; ``check=True`` with ``block=True`` only) narrows
+    the comparison to the top-level ``.subckt subckt`` definition on each
+    side, for a committed deck that concatenates several exported cells; the
+    payload's ``drift.selection`` says what was compared.
 
     ``allow_unevaluated_expr=True`` downgrades the unevaluated-``expr()`` gate
     (issue #4305) to a ``warnings`` entry in the payload, for callers that
@@ -299,15 +313,22 @@ def run_netlist(
     compares, so two hosts whose ``--check`` says ``match`` write identical
     files (combine with ``--relative-paths`` and ``--no-provenance-header``).
 
+    An include xschem could not open is a ``warnings`` entry in every mode
+    (issue #10785); the status and the exit code are unchanged.
+
     Returns the documented payload (see ``docs/cli/netlist.md``). Raises
     :class:`NetlistError` for every failure mode: unreadable schematic,
     missing/unlaunchable xschem, the timeout (after SIGTERM->SIGKILL
-    escalation), disk-undo failure, no fresh output file, or an unwritable ``output``.
+    escalation), disk-undo failure, no fresh output file, a content gate
+    (:mod:`klayout_tools.netlist_diagnostics`: a deck that names the temporary
+    netlist directory among them), or an unwritable ``output``.
     """
     output = export_destination(
         output, output_dir, check, block, relative_paths, canonical_wrap
     )
-    _validate_run_inputs(schematic, check, ignore_comments, timeout_s, rcfile)
+    _validate_run_inputs(
+        schematic, check, ignore_comments, timeout_s, rcfile, block=block, subckt=subckt
+    )
     resolved_symbol_path = _resolve_symbol_path(symbol_path)
     pdk_block = _pdk_consistency(rcfile, pdk, pdk_root)
 
@@ -345,8 +366,10 @@ def run_netlist(
         )
         check_no_dropped_wire(stderr, schematic, work_dir, fresh)
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
+        check_no_short_record(stderr, schematic, work_dir, fresh)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
+        check_no_record_without_braces(schematic, work_dir, fresh)
 
         top = os.path.basename(produced)
         siblings = [
@@ -376,10 +399,14 @@ def run_netlist(
             exported_pdk_env,
             stderr,
             search_path,
+            stdout=stdout,
+            work_dir=work_dir,
         )
         warnings = check_content(fresh_data)
         if output_dir is None:
             check_run()  # A split export runs it after its sibling decks.
+        check_symbol_content(work_dir)
+        check_no_missing_schematic(stdout, stderr, work_dir, [top, *siblings])
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 
@@ -440,6 +467,7 @@ def run_netlist(
                     xschem_version=version,
                     inputs=inputs,
                     sibling_symbol=_sibling_symbol(schematic) if block else None,
+                    subckt=subckt,
                 )
                 nb = _netlist_block(None, written_data)
                 payload.update(status=status, netlist=nb, drift=drift)
@@ -450,6 +478,7 @@ def run_netlist(
                 )
                 payload["canonical_wrap"] = canonical_wrap
                 payload["netlist"] = _netlist_block(output, written_data)
+        warnings.extend(_unopened_include_warnings(stdout))
         if warnings:
             payload["warnings"] = warnings
         return payload
