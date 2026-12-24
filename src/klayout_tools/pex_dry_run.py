@@ -103,7 +103,10 @@ def _extraction_preflight(
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
     so a dry run's message is the real run's message -- the RC table's
-    ``parasitic_corner`` refusal included (issue #10859).
+    ``parasitic_corner`` refusal included (issue #10859). The deck error names
+    the deck and ``--deck-option`` entries it cites, for the ``--format text``
+    error line to show their control characters as escapes (issues #10778,
+    #10859).
     """
     device_options = device_deck_options(options.deck_options)
     try:

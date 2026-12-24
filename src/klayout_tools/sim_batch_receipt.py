@@ -6,18 +6,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import sim_staging
+from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_contract_worker import _bounded_str
+from .sim_batch_netlist import resume_blockers, unverifiable_closure_details
 from .sim_errors import SimError
+from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 if TYPE_CHECKING:
@@ -60,7 +61,10 @@ def runner_netlist_closure(
     #8400): the collected report's ``environment.netlist_closure``, bounded
     (the report is untrusted input) and with the worker's ``path``/``scope``
     dropped -- those name the *staged* files on the worker and carry no
-    comparable identity; the digests do. ``None`` when the runner reported
+    comparable identity; the digests do. A directive the runner resolved keeps
+    ``sha256: None`` and carries the runner's own digest of that file as
+    ``runner_sha256`` (issue #10544, :func:`sim_include_digest.lifted_target`).
+    ``None`` when the runner reported
     none (a runner predating #2799, an error envelope, ``netlist_closure_error``,
     a malformed value), so "unreported" stays distinguishable from a value."""
     env = report.get("environment") if isinstance(report, dict) else None
@@ -72,13 +76,7 @@ def runner_netlist_closure(
         if not isinstance(entry, dict):
             continue
         if "target" in entry:
-            lifted.append(
-                {
-                    "target": _bounded_str(entry.get("target")),
-                    "sha256": None,
-                    "unhashed_reason": _bounded_str(entry.get("unhashed_reason"), 40),
-                }
-            )
+            lifted.append(lifted_target(entry))
         else:
             lifted.append({"sha256": normalize_sha256(entry.get("sha256"))})
     return lifted
@@ -172,6 +170,14 @@ def _legacy_digests(request: dict[str, Any]) -> set[str]:
     accepted = {request_sha256(request), sim_batch_shards.request_sha256(request)}
     if "batch" not in request:
         accepted.add(sim_batch_shards.request_sha256({**request, "batch": {}}))
+    return accepted
+
+
+def _accepted_digests(receipt: dict[str, Any], request: dict[str, Any]) -> set[str]:
+    """The ``request_sha256`` values that identify ``request`` in ``receipt``."""
+    accepted = {receipt_request_sha256(request)}
+    if "netlist_sha256" not in receipt:
+        accepted.update(_legacy_digests(request))
     return accepted
 
 
@@ -298,25 +304,6 @@ def _records_closure(
     return netlist_closure is not None and recorded == list(netlist_closure)
 
 
-def _unverifiable_closure_details(recorded: Any) -> list[str]:
-    """The unverifiable entries of a receipt's recorded ``netlist_closure``
-    (issue #8697): the directives left to the executing host and the
-    unresolvable closures ``sim_checkpoint.netlist_closure_key`` keys under a
-    fresh nonce, so they match no later run -- not even an unchanged deck.
-    A malformed value has none to name."""
-    if not isinstance(recorded, list):
-        return []
-    details: list[str] = []
-    for entry in recorded:
-        if not isinstance(entry, dict):
-            continue
-        if "host_resolved" in entry:
-            details.append(f"{entry['host_resolved']!r} ({entry.get('reason')})")
-        elif "unresolved" in entry:
-            details.append(f"unresolved: {entry['unresolved']}")
-    return details
-
-
 def check_attach_receipt(
     artifacts_dir: str,
     job_id: str,
@@ -341,10 +328,9 @@ def check_attach_receipt(
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
-    accepted = {supplied}
-    if "netlist_sha256" not in receipt:
-        accepted.update(_legacy_digests(request))
-    if isinstance(recorded, str) and recorded not in accepted:
+    if isinstance(recorded, str) and recorded not in _accepted_digests(
+        receipt, request
+    ):
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
             f"the request this job was submitted from (receipt {path} records "
@@ -360,7 +346,7 @@ def check_attach_receipt(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
-        unverifiable = _unverifiable_closure_details(receipt["netlist_closure"])
+        unverifiable = unverifiable_closure_details(receipt["netlist_closure"])
         if unverifiable:
             raise SimError(
                 f"--attach {job_id}: cannot verify the submitted include closure "
@@ -423,6 +409,9 @@ def new_receipt(
 class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
+    #: Entries neither run can verify, when they alone keep the closures from
+    #: matching (issue #10652). Such a job is not attached to.
+    unverifiable: tuple[str, ...] = ()
 
 
 def resumable_job(
@@ -442,7 +431,9 @@ def resumable_job(
     run's. No receipt, an unreadable or older one (no ``unit_count``), or any
     mismatch -> ``None`` (submit afresh; never attach stale results). A
     recorded ``netlist_closure`` (issue #8400) that differs from the supplied
-    key is such a mismatch; a receipt without the field is an older one."""
+    key is such a mismatch; a receipt without the field is an older one. When
+    only includes the worker reads keep the keys apart, the job is returned
+    with those entries named: it may still be running (issue #10652)."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
 
     if not resume or capacity_retry_report() is not None:
@@ -462,16 +453,15 @@ def resumable_job(
     legacy_units = None if require_units_digest else units_sha256
     if receipt.get("units_sha256", legacy_units) != units_sha256:
         return None
-    if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
+    unverifiable = resume_blockers(receipt, netlist_closure)
+    if unverifiable is None:
         return None
-    accepted = {receipt_request_sha256(request)}
-    if "netlist_sha256" not in receipt:
-        accepted.update(_legacy_digests(request))
-    if receipt.get("request_sha256") not in accepted:
+    if receipt.get("request_sha256") not in _accepted_digests(receipt, request):
         return None
-    sys.stderr.write(
-        f"klt sim: --resume re-attaching to batch job {job_id} instead of "
-        "resubmitting\n"
+    if unverifiable:
+        return ResumableJob(job_id, False, unverifiable)
+    print_diagnostic(
+        f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
     return ResumableJob(job_id, _records_closure(receipt, netlist_closure))
 
@@ -488,7 +478,7 @@ def resumable_job_id(
     job = resumable_job(
         artifacts_dir, request, unit_count, resume, netlist_sha256, **criteria
     )
-    return job.job_id if job else None
+    return job.job_id if job and not job.unverifiable else None
 
 
 def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:

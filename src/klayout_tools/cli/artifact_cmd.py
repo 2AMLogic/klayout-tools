@@ -1,6 +1,7 @@
 """``klt artifact put|get|verify|delete``: the fleet artifact-store client (issue
 #4063). The logic lives in :mod:`klayout_tools.artifact_objects` (put/get/
 delete), :mod:`klayout_tools.artifact_put` (the upload step of put),
+:mod:`klayout_tools.artifact_manifest_write` (its manifest write),
 :mod:`klayout_tools.artifact_verify` (the verify closure),
 :mod:`klayout_tools.artifact_verify_local` (``verify --local``) and
 :mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
@@ -19,9 +20,11 @@ Exit codes:
         ``message`` are in the error envelope), an unreachable broker, a
         malformed manifest, an unreadable input, or -- for get -- fetched
         bytes that did not re-hash to the manifest's digest and the key's
-        (nothing is written) -- ``output.ERROR_EXIT_CODE``. verify --local
-        adds: no entry resolved to a file (``nothing_verified``) and an
-        entry name that escapes the verify root (``name_escapes_root``).
+        (nothing is written) -- ``output.ERROR_EXIT_CODE``. put adds: a
+        ``--manifest`` that cannot be written (``write_failed``; the files
+        are stored already). verify --local adds: no entry resolved to a
+        file (``nothing_verified``) and an entry name that escapes the
+        verify root (``name_escapes_root``).
         get --all adds: nothing to restore (``entry_not_found``), an entry
         name that escapes the output directory (``name_escapes_root``), two
         entries with different digests claiming one file (``duplicate_name``)
