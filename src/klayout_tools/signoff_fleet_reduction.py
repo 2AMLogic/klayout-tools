@@ -18,6 +18,7 @@ module-level back-reference would be a circular import.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -60,6 +61,20 @@ def _drc_coverage_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def drc_coverage_row_has_gap(row: Mapping[str, Any]) -> bool:
+    """Whether one :func:`_drc_coverage_rows` row reports a rule-free layer
+    or a skipped rule -- the two gaps the text roll-up prints a line for.
+    A redacting manifest's row (issue #11001) carries each field as
+    ``{"count", "sha256"}`` rather than a list, so its count is read; a
+    plain row's list is counted as before."""
+    for field in ("layers_in_stream_without_rules", "rules_skipped"):
+        value = row.get(field)
+        size = value.get("count") if isinstance(value, Mapping) else len(value or [])
+        if size:
+            return True
+    return False
 
 
 def _blocking_t1_item(items: list[dict[str, Any]]) -> dict[str, Any] | None:

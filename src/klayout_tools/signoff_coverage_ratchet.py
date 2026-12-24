@@ -52,10 +52,27 @@ never form a cycle.
     reported values off the citation -- so a tier report shows beside the
     claim exactly what was compared, and every committed report from a
     manifest that has not opted in still re-checks ``match``.
+
+``redact_coverage_names`` (issue #11001)
+    The ratchets above grade a claim that *enumerates* its gaps by name, and
+    a project whose deck is confidential may not commit those names. The
+    top-level boolean ``"redact_coverage_names": true`` turns the disclosure
+    into a form that states no name. It **implies**
+    ``require_coverage_disclosure`` (a declaration that cannot be compared
+    must never pass), and under it every compared field of
+    ``coverage_disclosed`` is ``{"count": N, "sha256": "<64 hex>"}``: the
+    number of entries, and a **salted** SHA-256 of their sorted, unique
+    comparison keys (operator ruling, 2026-12-24). The salt comes from the
+    environment variable :data:`COVERAGE_SALT_ENV` and is never committed or
+    printed. :mod:`.signoff_coverage_redaction` computes the digests, grades
+    the declaration and replaces every name the report would otherwise
+    carry; ``require_full_coverage_disclosure`` widens the redacted
+    comparison to all five fields exactly as it widens the plain one.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
@@ -103,11 +120,18 @@ class CoverageRatchet(NamedTuple):
     or ``None``. One object rather than three flags so the wiring in
     :mod:`.signoff` stays a single argument at every call site sitting at
     its complexity ceiling.
+
+    ``redact`` (issue #11001) is whether names leave the report as salted
+    digests; ``salt`` is the private salt grading needs, ``None`` when none
+    was supplied. Both default off, so the ratchet of a manifest naming no
+    redaction key is the same three-field object it always was.
     """
 
     on: bool
     fields: tuple[str, ...]
     problem: str | None
+    redact: bool = False
+    salt: str | None = None
 
     def problem_for(self, item_id: int) -> str | None:
         """``problem`` when it is *this* item's ``invalid_evidence``: the
@@ -147,31 +171,72 @@ def read_require_coverage_disclosure(manifest: dict[str, Any]) -> tuple[bool, bo
     return _read_bool_key(manifest, "require_coverage_disclosure")
 
 
-def read_coverage_ratchet(manifest: dict[str, Any]) -> CoverageRatchet:
-    """The :class:`CoverageRatchet` of a block manifest's two optional
-    top-level keys, ``require_coverage_disclosure`` (issue #5789) and
-    ``require_full_coverage_disclosure`` (issue #10182).
+#: The manifest keys :func:`read_coverage_ratchet` reads, in the order a
+#: malformed one is named: the base ratchet, the full ratchet, redaction.
+REQUIRE_COVERAGE_KEY = "require_coverage_disclosure"
+REQUIRE_FULL_COVERAGE_KEY = "require_full_coverage_disclosure"
+REDACT_COVERAGE_NAMES_KEY = "redact_coverage_names"
+_RATCHET_KEYS = (
+    REQUIRE_COVERAGE_KEY,
+    REQUIRE_FULL_COVERAGE_KEY,
+    REDACT_COVERAGE_NAMES_KEY,
+)
 
-    Either key ``true`` turns the ratchet on. The full key implies the
-    three-field one and widens the comparison to :data:`FULL_COVERAGE_FIELDS`:
-    a manifest that sets only it is ratcheted on all five, and one that sets
+#: The environment variable carrying the private salt of a redacting
+#: manifest (issue #11001). It is read from the environment -- never from
+#: the manifest, which is committed -- and never printed.
+COVERAGE_SALT_ENV = "KLT_SIGNOFF_COVERAGE_SALT"
+
+#: The shortest salt grading accepts. A one-character salt is brute-forced
+#: as easily as an unsalted digest of a short list is guessed -- the attack
+#: salting exists to rule out.
+COVERAGE_SALT_MIN_CHARS = 16
+
+
+def coverage_salt(environ: Mapping[str, str] | None = None) -> str | None:
+    """The private salt of a redacting manifest, or ``None`` when no usable
+    one was supplied (issue #11001): the value of :data:`COVERAGE_SALT_ENV`
+    in ``environ`` (``os.environ`` by default), stripped, when it is at
+    least :data:`COVERAGE_SALT_MIN_CHARS` characters long."""
+    raw = (os.environ if environ is None else environ).get(COVERAGE_SALT_ENV)
+    salt = raw.strip() if isinstance(raw, str) else ""
+    return salt if len(salt) >= COVERAGE_SALT_MIN_CHARS else None
+
+
+def read_coverage_ratchet(manifest: dict[str, Any]) -> CoverageRatchet:
+    """The :class:`CoverageRatchet` of a block manifest's three optional
+    top-level keys, ``require_coverage_disclosure`` (issue #5789),
+    ``require_full_coverage_disclosure`` (issue #10182) and
+    ``redact_coverage_names`` (issue #11001).
+
+    Any of the three ``true`` turns the ratchet on -- redaction implies the
+    comparison, since a declaration that cannot be read is not a disclosure.
+    The full key widens the comparison to :data:`FULL_COVERAGE_FIELDS`: a
+    manifest that sets only it is ratcheted on all five, and one that sets
     only ``require_coverage_disclosure`` grades exactly as it always has. A
-    non-boolean under either key is item 3's ``invalid_evidence`` -- never
-    raised, so one bad key cannot fail the whole report -- and the ratchet
-    then reads off: an opt-in requirement must never fail open, nor
-    half-apply beside a key that could not be read.
+    non-boolean under any key is item 3's ``invalid_evidence`` -- never
+    raised, so one bad key cannot fail the whole report -- naming the first
+    malformed key, and the ratchet then reads off: an opt-in requirement must
+    never fail open, nor half-apply beside a key that could not be read.
+    Redaction is the one thing a malformed key does not turn off: a mistyped
+    ``redact_coverage_names`` must still keep names out of the report.
     """
-    require, require_invalid = _read_bool_key(manifest, "require_coverage_disclosure")
-    full, full_invalid = _read_bool_key(manifest, "require_full_coverage_disclosure")
-    if require_invalid or full_invalid:
-        key = (
-            "require_coverage_disclosure"
-            if require_invalid
-            else "require_full_coverage_disclosure"
+    read = {key: _read_bool_key(manifest, key) for key in _RATCHET_KEYS}
+    malformed = next((key for key in _RATCHET_KEYS if read[key][1]), None)
+    if malformed is not None:
+        return CoverageRatchet(
+            False,
+            COVERAGE_FIELDS,
+            f"'{malformed}' must be a boolean",
+            redact=read[REDACT_COVERAGE_NAMES_KEY][0],
         )
-        return CoverageRatchet(False, COVERAGE_FIELDS, f"'{key}' must be a boolean")
+    require, full, redact = (read[key][0] for key in _RATCHET_KEYS)
     return CoverageRatchet(
-        require or full, FULL_COVERAGE_FIELDS if full else COVERAGE_FIELDS, None
+        require or full or redact,
+        FULL_COVERAGE_FIELDS if full else COVERAGE_FIELDS,
+        None,
+        redact=redact,
+        salt=coverage_salt() if redact else None,
     )
 
 

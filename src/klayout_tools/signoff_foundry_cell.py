@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 from ._provenance import cell_geometry_digest, sha256_file
@@ -187,3 +188,13 @@ def evaluate(
         {k: exc[k] for k in ("cell", "cell_hash", "rules", "bare_cell_report")}
         for exc in exceptions
     ], []
+
+
+def disclosed_rules_text(exception: Mapping[str, Any]) -> str:
+    """The rules of one applied exception as ``--format text`` lists them:
+    each rule id with its count -- or, on a redacting manifest's citation
+    (issue #11001), only how many rules it names."""
+    rules = exception.get("rules")
+    if rules is None:
+        return f"{exception['rule_count']} rules (redacted)"
+    return ", ".join(f"{rule}={count}" for rule, count in rules.items())

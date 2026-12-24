@@ -132,9 +132,6 @@ from .signoff_coverage_disclosure import (
     drc_coverage_disclosure as _drc_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
-    drc_waiver_disclosure,
-)
-from .signoff_coverage_disclosure import (
     item3_coverage_verdict as _item3_coverage_verdict,
 )
 from .signoff_coverage_ratchet import (
@@ -142,6 +139,7 @@ from .signoff_coverage_ratchet import (
     CoverageRatchet,
     read_coverage_ratchet,
 )
+from .signoff_coverage_redaction import redact_item_disclosures
 from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
@@ -174,6 +172,7 @@ from .signoff_disclosed_evidence import (
 # rewriting the cross-check shape into the single-engine `drc` envelope the
 # existing grading rules read, at the ingestion boundary.
 from .signoff_drc_crosscheck import crosscheck_disclosure, crosscheck_project
+from .signoff_drc_waiver import drc_waiver_disclosure
 
 # The typed evidence-envelope union from #2313; the shapes and lookup tables
 # it is validated against are read by `signoff_classify` since issue #8165.
@@ -5359,6 +5358,7 @@ def _build_tier_item(
             status, reason, citation, failure_detail = grade_spec(spec)
 
     failure_detail.update(sta_item_exception_detail(item_id, extra))
+    redact_item_disclosures(citation, failure_detail, extra, coverage_ratchet)  # #11001
     return {
         "tier": tier,
         "id": item_id,
