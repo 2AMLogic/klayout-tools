@@ -81,7 +81,8 @@ def convert_diode_card(
     A=.. P=..`` card, which KLayout's reader reads as ``DeviceClassDiode``
     (terminals ``A``, ``C``; parameters ``A`` um^2, ``P`` um) -- the class the
     layout-side ``DeviceExtractorDiode`` emits. ``perim`` may be spelled
-    ``pj``. An omitted parameter is left off the card (class default).
+    ``pj``; a card that states both is read by ``perim``. An omitted
+    parameter is left off the card (class default).
     ``mult``/``m`` > 1 is rejected, as for resistors/capacitors.
 
     **Geometry-parameterized diode subcircuits** (issue #5491): a binding
@@ -135,7 +136,9 @@ def convert_diode_card(
             geometry_style=geometry_style,
         )
         extra += f" A={format_um2(area_um2)}"
-    perim = params.get("perim", params.get("pj"))
+    # `pj` is read only when `perim` is absent: beside `perim` it has no effect
+    # on the card, and reading it would record it as carried (issue #10538).
+    perim = params["perim"] if "perim" in params else params.get("pj")
     if perim is not None:
         perim_um = _parse_um(
             perim, device=instance, param="perim", geometry_style=geometry_style
