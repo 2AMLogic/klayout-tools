@@ -1,12 +1,16 @@
 """Tests for the supported ``klayout`` module floor (issue #10822): the one
-version comparison ``run_extract`` and ``run_lvs`` share, in
+version comparison the connectivity verbs share, in
 ``klayout_tools._klayout_version_floor``, behind the ``build_identity`` entry
-point both verbs call.
+point each calls. This file holds the comparison itself and the ``klt
+extract``/``klt lvs``/``klt pex`` callers; ``klt components``, ``klt erc``,
+``klt power``, ``klt tap-distance`` and layout-input ``klt em`` (issue
+#10842) are covered by the sibling ``tests/test_klayout_version_floor_verbs.py``,
+so that both files stay under the size limit.
 
 ``pyproject.toml`` declares ``klayout>=0.30`` as a floor, but an install made
 with ``--no-deps`` beside an older module bypasses it. On the
 ``klayout==0.28.17.post1`` distribution -- whose module reports
-``0.28.17-1`` -- both verbs then died mid-run on
+``0.28.17-1`` -- ``klt extract`` and ``klt lvs`` then died mid-run on
 ``Netlist.top_circuits()``, which that module does not have.
 
 The CLI cases live here rather than beside the other ``klt extract``/``klt
@@ -81,6 +85,8 @@ def _error_message(stderr: str, fmt: str, command: str) -> str:
         ("0.30.14", (0, 30, 14)),
         (BELOW_FLOOR, (0, 28, 17)),
         ("0.28.17.post1", (0, 28, 17)),
+        ("0.31.0rc2", (0, 31, 0)),
+        ("0.30.14.dev1+local", (0, 30, 14)),
         (" 1.0rc1", (1, 0)),
         ("", None),
         ("dev", None),
@@ -137,6 +143,35 @@ def test_a_below_floor_version_raises_the_callers_error(version):
 )
 def test_anything_else_never_raises(version):
     floor.require_supported_klayout(version, ValueError)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "0.30.dev1",
+        "0.30rc1",
+        "0.30.0.dev3",
+        "0.30.14.post2",
+        "0.30.14+local",
+        "0.31.0rc2",
+        "1.0.0.dev0",
+    ],
+)
+def test_a_prerelease_or_local_build_of_the_floor_or_later_never_raises(version):
+    """A development, release-candidate or local build of the floor or of a
+    later release is at or above the floor: only the leading dotted decimals
+    are compared."""
+    floor.require_supported_klayout(version, ValueError)
+
+
+@pytest.mark.parametrize(
+    "version", ["0.29.99rc1", "0.29.99.post1", "0.29.14+local", "0.29.99.dev2"]
+)
+def test_a_prerelease_or_local_build_below_the_floor_raises(version):
+    with pytest.raises(ValueError) as exc_info:
+        floor.require_supported_klayout(version, ValueError)
+
+    _assert_names_the_floor(str(exc_info.value), version)
 
 
 @pytest.mark.parametrize("error_cls", [ExtractError, LvsError])
