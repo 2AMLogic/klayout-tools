@@ -127,6 +127,7 @@ from ci_wall_clock_attempt import (
 )
 from ci_wall_clock_attempt import as_json as attempt_as_json
 from ci_wall_clock_guidance import breach_guidance
+from ci_wall_clock_samples import clean_jobs
 from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
@@ -215,9 +216,9 @@ class HistoryRun:
     head_sha: str | None
     roles: frozenset[str]
     jobs: dict[str, int]
-    # Jobs that were still running when the history was captured: their
-    # seconds are a *lower bound*, usable as evidence that the pool was slow
-    # but never as evidence that it was fast.
+    # Jobs still running when the history was captured, or that failed
+    # (#10454): their seconds are a *lower bound*, usable as evidence that the
+    # pool was slow but never as evidence that it was fast.
     partial_jobs: frozenset[str] = frozenset()
 
 
@@ -457,9 +458,11 @@ def load_history(path: str | None) -> list[HistoryRun]:
         if not isinstance(roles, list):
             raise CannotRun(f"history file {path} has a non-list 'roles' in an entry")
         partial = entry.get("partial_jobs", [])
-        if not isinstance(partial, list):
+        failed = entry.get("failed_jobs", [])
+        if not isinstance(partial, list) or not isinstance(failed, list):
             raise CannotRun(
-                f"history file {path} has a non-list 'partial_jobs' in an entry"
+                f"history file {path} has a non-list 'partial_jobs' or "
+                "'failed_jobs' in an entry"
             )
         runs.append(
             HistoryRun(
@@ -467,7 +470,7 @@ def load_history(path: str | None) -> list[HistoryRun]:
                 head_sha=entry.get("head_sha"),
                 roles=frozenset(str(r) for r in roles),
                 jobs=cleaned,
-                partial_jobs=frozenset(str(p) for p in partial),
+                partial_jobs=frozenset(str(p) for p in [*partial, *failed]),
             )
         )
     return runs
@@ -494,21 +497,22 @@ def build_baselines(
     drag the baseline up with it. Both survive a minority of arbitrarily bad
     samples, which is exactly the shape of the data (#2615 measured a 253 s
     median across 274 runs whose max was 1247 s).
+
+    Only a complete measurement is a sample: a job that failed in a run (or
+    was still running) contributes none, and that run contributes no total
+    either (#10454; `ci_wall_clock_samples` has the rule and the incident).
     """
     baseline_runs = [r for r in runs if "baseline" in r.roles]
     per_job: dict[str, list[float]] = {}
     totals: list[float] = []
     for run in baseline_runs:
-        measured = {
-            name: seconds
-            for name, seconds in run.jobs.items()
-            if name not in exclude and name not in run.partial_jobs
-        }
+        measured, whole = clean_jobs(run, exclude)
         if not measured:
             continue
         for name, seconds in measured.items():
             per_job.setdefault(name, []).append(float(seconds))
-        totals.append(float(sum(measured.values())))
+        if whole:
+            totals.append(float(sum(measured.values())))
 
     min_samples = int(cfg["min_samples"])
     baselines: dict[str, Baseline] = {}
@@ -642,12 +646,8 @@ def _same_tree_total_clean(
 ) -> tuple[HistoryRun, int] | None:
     """A run of this same commit whose total compute was inside `threshold`."""
     for run in model.same_tree_runs:
-        measured = {
-            name: seconds
-            for name, seconds in run.jobs.items()
-            if name not in exclude and name not in run.partial_jobs
-        }
-        if not measured:
+        measured, whole = clean_jobs(run, exclude)
+        if not measured or not whole:
             continue
         total = sum(measured.values())
         if total <= threshold:

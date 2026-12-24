@@ -97,8 +97,8 @@ def test_absolute_include_is_rewritten_to_a_job_relative_name(tmp_path):
 
 def test_include_closure_recurses(tmp_path):
     """The issue's wording is "recursively" -- an included file's own
-    includes must be staged too, resolved relative to *that* file's
-    directory (ngspice's own rule), not the top netlist's."""
+    includes must be staged too, by ngspice's search order (the only
+    candidate here sits beside *that* file), not the top netlist's."""
     _write(tmp_path / "sub", "leaf.spice", ".subckt leaf a b\n.ends\n")
     _write(
         tmp_path / "sub",
@@ -885,18 +885,15 @@ def test_netlist_closure_missing_include_raises(tmp_path):
         st.netlist_closure({}, str(tmp_path / "top.spice"))
 
 
-def test_tilde_and_quoted_env_targets_still_host_resolved_off_host(tmp_path):
-    """Issue #2926: expansion happens on the executing host only; the
-    off-host stager leaves `$VAR` includes (quoted or `.inc`) verbatim."""
-    netlist = _write(
-        tmp_path, "tb.spice", ".inc ${INCDIR}/a.sp\n.include '$INCDIR/b.sp'\n"
-    )
-
-    staged = _stage(netlist)
-
-    assert staged.includes == ()
-    assert staged.netlist.local_path == str(netlist)
-    assert set(staged.host_resolved) == {"${INCDIR}/a.sp", "$INCDIR/b.sp"}
+def test_unset_body_environment_include_is_refused_before_staging(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("INCDIR", raising=False)
+    netlist = _write(tmp_path, "tb.spice", ".inc '${INCDIR}/a.sp'\n")
+    with pytest.raises(
+        st.IncludeStagingError, match="line 1: cannot resolve environment include"
+    ):
+        _stage(netlist)
 
 
 def test_netlist_lib_under_client_pdk_root_is_rewritten(tmp_path, monkeypatch):

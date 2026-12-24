@@ -12,6 +12,7 @@ skips where xschem or its stock ``devices/`` library is not installed.
 from __future__ import annotations
 
 import json
+import platform
 import re
 from pathlib import Path
 
@@ -20,6 +21,8 @@ import pytest
 from klayout_tools import netlist as netlist_module
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
+from klayout_tools.netlist_diagnostics import EMPTY_SYMBOL_REFERENCE_CODE
+from klayout_tools.netlist_dropped_wires import INCOMPLETE_WIRE_RECORD_CODE
 from test_netlist_short_records import (
     CASES,
     CONTROL,
@@ -38,6 +41,24 @@ _CHILD_SYMBOL = (
     'K {type=subcircuit\nformat="@name @pinlist @symname"\ntemplate="name=x1"}\n'
     "V {}\nS {}\nE {}\nB 5 -2.5 -2.5 2.5 2.5 {name=A dir=inout}\n"
 )
+
+
+#: ``CASES`` rows that another gate of ``klt netlist`` refuses, because the
+#: record is that gate's: its name in ``netlist`` and its ``error.code``.
+_OTHER_GATES = {
+    "short-wire": ("check_no_dropped_wire", INCOMPLETE_WIRE_RECORD_CODE),
+    "empty-symbol-reference": (
+        "check_no_empty_symbol_reference",
+        EMPTY_SYMBOL_REFERENCE_CODE,
+    ),
+}
+#: ``CASES`` rows that rest on glibc's ``fscanf`` keeping the start of ``inf``
+#: or ``nan``. macOS's C library does not, so xschem keeps the next line there.
+_GLIBC_ONLY = {
+    "inf-start-on-the-record's-line",
+    "nan-start-line",
+    "nan-start-and-a-letter",
+}
 
 
 @pytest.fixture
@@ -163,14 +184,21 @@ def test_a_layer_xschem_rejects_stops_it_at_the_layer(
     assert _cards(output) == CONTROL_CARDS.splitlines()
 
 
-@pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
-def test_xschem_agrees_with_the_table(tmp_path, rcfile, monkeypatch, case):
+@pytest.mark.parametrize("name", CASES)
+def test_xschem_agrees_with_the_table(tmp_path, rcfile, monkeypatch, name):
     """``CASES`` states what xschem discards, so xschem has to agree: with the
     gate off, the deck lacks exactly ``lost``; with it on, the run fails on
-    exactly ``reported``, and otherwise succeeds."""
+    exactly ``reported``, and otherwise succeeds. A row in ``_OTHER_GATES``
+    needs that gate off too for its deck, and fails with that gate's code."""
+    if name in _GLIBC_ONLY and platform.libc_ver()[0] != "glibc":
+        pytest.skip("this row states what xschem does on glibc")
+    case = CASES[name]
+    other_gate, other_code = _OTHER_GATES.get(name, (None, None))
     schematic = _schematic(tmp_path, HEADER + case.text)
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
+        if other_gate:
+            patch.setattr(netlist_module, other_gate, lambda *args: None)
         run_netlist(schematic, str(tmp_path / "deck.spice"), rcfile=rcfile)
     assert (
         set(re.findall(r"name=(R\d)", case.text))
@@ -179,6 +207,12 @@ def test_xschem_agrees_with_the_table(tmp_path, rcfile, monkeypatch, case):
     )
     output = tmp_path / "block.spice"
 
+    if other_code:
+        with pytest.raises(NetlistError) as excinfo:
+            run_netlist(schematic, str(output), rcfile=rcfile)
+        assert excinfo.value.code == other_code
+        assert not output.exists()
+        return
     if not case.reported:
         assert (
             run_netlist(schematic, str(output), rcfile=rcfile)["status"] == "generated"

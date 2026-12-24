@@ -155,6 +155,7 @@ from ..signoff_grouped_citations import print_group_coverage as _print_group_cov
 from ..signoff_grouped_citations import print_power_delivery as _print_power_delivery
 from ..signoff_output import write_output_or_message
 from ..signoff_spec_row_table import print_spec_row_table
+from ..signoff_text_line import print_report_line
 from .color import Palette, resolve_palette
 from .output import emit_error, emit_success, render_rerun_drift
 from .signoff_attest_cmd import maybe_run_attest, usage_error
@@ -175,6 +176,7 @@ from .signoff_tier_text import (
     _print_manifest_notes,
     _print_not_applicable,
     _print_structural_rows,
+    _print_t1_scope_shortfall,
     input_verified_statement,
     print_citation_disclosures,
     print_layout_stream_mismatch,
@@ -423,13 +425,15 @@ def _print_describe_grader_text(result: dict) -> None:
 
 
 def _print_text(result: dict) -> None:
-    print(f"status: {result['status']}")
-    print(f"checks: {result['passed_count']}/{result['check_count']} passed")
+    print_report_line(f"status: {result['status']}")
+    print_report_line(
+        f"checks: {result['passed_count']}/{result['check_count']} passed"
+    )
 
     consistency = result["provenance_consistency"]
     if not consistency["ok"]:
-        print()
-        print("provenance mismatches (refusing to aggregate):")
+        print_report_line()
+        print_report_line("provenance mismatches (refusing to aggregate):")
         for mismatch in consistency["mismatches"]:
             # Issue #2027: `input.content_hash` is compared per
             # `provenance.input.role`, so a bundle can carry more than one
@@ -439,11 +443,11 @@ def _print_text(result: dict) -> None:
             # renderer) carries no `role` and prints exactly as before.
             role = mismatch.get("role")
             qualifier = f" (role: {role})" if role else ""
-            print(f"  {mismatch['field']}{qualifier}:")
+            print_report_line(f"  {mismatch['field']}{qualifier}:")
             for entry in mismatch["values"]:
-                print(f"    {entry['source']}: {entry['value']}")
+                print_report_line(f"    {entry['source']}: {entry['value']}")
 
-    print()
+    print_report_line()
     for check in result["checks"]:
         marker = "PASS" if check["passed"] else "FAIL"
         line = f"[{marker}] {check['kind']:<8} {check['source']}"
@@ -469,7 +473,7 @@ def _print_text(result: dict) -> None:
         if reasons is not None:
             joined = ", ".join(reasons) if reasons else "unspecified"
             line += f" (nothing checked: {joined})"
-        print(line)
+        print_report_line(line)
 
 
 def _print_input_verified(citation: dict) -> None:
@@ -477,14 +481,18 @@ def _print_input_verified(citation: dict) -> None:
     statement = input_verified_statement(citation)
     if statement is None:
         return
-    print(f"        input: {statement}")
+    print_report_line(f"        input: {statement}")
     note = citation.get("input_verified_note")
     if note is not None:
         gloss = INPUT_VERIFIED_NOTE_GLOSSES.get(note)
-        print(f"        input note: {note}" + (f" -- {gloss}" if gloss else ""))
+        print_report_line(
+            f"        input note: {note}" + (f" -- {gloss}" if gloss else "")
+        )
     for pex_input in citation.get("pex_inputs") or []:
         # Issue #2875: per-role schematic-side verification of a `pex` run.
-        print(f"        pex input {pex_input['role']}: {pex_input['status']}")
+        print_report_line(
+            f"        pex input {pex_input['role']}: {pex_input['status']}"
+        )
 
 
 def _print_artifact_binding(item: dict, citation: dict) -> None:
@@ -508,7 +516,7 @@ def _print_artifact_binding(item: dict, citation: dict) -> None:
             path = path.get("path")
         if members:
             path = f"{len(members)} members"
-        print(
+        print_report_line(
             f"        bound: T1 item #{binding.get('t1_item')} -> {path} "
             f"(content_hash={binding.get('content_hash')})"
         )
@@ -516,7 +524,7 @@ def _print_artifact_binding(item: dict, citation: dict) -> None:
         if item.get("id") in _ITEMS_ACCEPTING_REGENERATION_CLAIMS:
             _print_regeneration(binding.get("regeneration"))
         return
-    print(
+    print_report_line(
         f"        topic: not bound -- a passing {citation.get('kind')} envelope "
         "satisfies this item, but klt signoff cannot judge its relevance "
         "(cite an artifact-anchored generic envelope to bind it)"
@@ -530,11 +538,11 @@ def _print_regeneration(regeneration: Any) -> None:
     neither its correctness nor the artifact's topical relevance is judged).
     """
     if not regeneration:
-        print("        regeneration: not claimed")
+        print_report_line("        regeneration: not claimed")
         return
     if regeneration.get("executed_by_klt"):
         execution = regeneration.get("execution") or {}
-        print(
+        print_report_line(
             f"        regeneration: klt ran approved recipe "
             f"`{execution.get('recipe')}` on the batch runner "
             f"(job {(execution.get('remote') or {}).get('job_id')}); output "
@@ -543,38 +551,11 @@ def _print_regeneration(regeneration: Any) -> None:
             "not checked)"
         )
         return
-    print(
+    print_report_line(
         f"        regeneration: {regeneration.get('regenerated_hash')} matches "
         f"the bound artifact; generator `{regeneration.get('generator')}` was "
         "attested, not run by klt (generator correctness and topical relevance "
         "not checked)"
-    )
-
-
-def _print_t1_scope_shortfall(row: dict, source_doc: str, palette: Palette) -> None:
-    """Print the one-line disclosure for a checklist shorter than what this
-    build grades (issue #2202), or nothing when there is none to make.
-
-    ``row`` is a tier report or one ``--fleet`` ``blocks[]`` entry -- both
-    carry the ``t1_item_count``/``build_t1_item_count`` pair, and the
-    shortfall is a property of that pair, not of the mode. Both callers
-    therefore delegate the *whole* decision here (rather than testing a
-    returned line themselves) so neither grows a branch for it.
-
-    Printed only for a genuine shortfall (this build grades *more* than the
-    parsed doc lists). The opposite skew -- a doc listing items this build
-    has no rules for -- is already loud per row (``graded_by_build: false``),
-    and ``None`` (this build cannot read its own doc) claims nothing at all,
-    matching the JSON field's own rule.
-    """
-    build_count = row.get("build_t1_item_count")
-    doc_count = row["t1_item_count"]
-    if build_count is None or build_count <= doc_count:
-        return
-    print(
-        f"        {palette.red}scope: {build_count - doc_count} more T1 item(s) "
-        f"this build grades are not in {source_doc}{palette.reset} "
-        f"(this build's own doc lists {build_count})"
     )
 
 
@@ -583,20 +564,19 @@ def _print_foundry_cell_exceptions(citation: dict) -> None:
         rules = ", ".join(
             f"{rule}={count}" for rule, count in exception["rules"].items()
         )
-        print(
+        print_report_line(
             f"        foundry-cell exception: {exception['cell']} "
             f"({exception['cell_hash']}): {rules}"
         )
 
 
 def _print_cite_line(citation: dict) -> None:
-    """The ``cite:`` line naming what an item's evidence was: the executed
-    command (issue #825) or the evidence file (issue #722), as before; a
-    ``content_hash_basis`` (issue #6861) renders bare beside the hash."""
+    """Print the evidence file or executed command on one citation line.
+    Include the hash basis when the citation carries one (issue #6861)."""
     source = citation["file"] if citation["file"] is not None else citation["command"]
     basis = citation.get("content_hash_basis")
     basis = f", content_hash_basis={basis}" if basis is not None else ""
-    print(
+    print_report_line(
         f"        cite: {source} (kind={citation['kind']}, "
         f"status={citation['check_status']}, content_hash={citation['content_hash']}"
         f"{basis}, exit_status={citation['exit_status']})"
@@ -618,17 +598,17 @@ def _print_coverage_undisclosed(item: dict) -> None:
     if cited:
         _print_cite_line(cited)
         for line in drc_citation_lines(cited):
-            print(f"        {line}")
-    print(f"        coverage undisclosed: {format_undisclosed(refusal)}")
+            print_report_line(f"        {line}")
+    print_report_line(f"        coverage undisclosed: {format_undisclosed(refusal)}")
 
 
 def _print_tier_report_text(result: dict, palette: Palette) -> None:
     block = result["block"] or "(unnamed block)"
-    print(f"block: {block}  kind: {result['kind']}")
+    print_report_line(f"block: {block}  kind: {result['kind']}")
     print_upstream_source(result, "upstream source")
     _print_manifest_notes(result)
-    print(f"tier: {result['tier'] or 'none'}")
-    print(
+    print_report_line(f"tier: {result['tier'] or 'none'}")
+    print_report_line(
         f"T1: {result['t1_met_count']}/{result['t1_item_count']} items met"
         f"{_not_applicable_suffix(result)}{_justified_gap_suffix(result)}"
         f"{_composed_suffix(result)}"
@@ -641,7 +621,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
     # Absent (as before) whenever the two counts agree, and when this build
     # cannot read its own doc to compare against.
     _print_t1_scope_shortfall(result, result["source_doc"], palette)
-    print()
+    print_report_line()
 
     for item in result["items"]:
         # Issue #2865: a recorded "not applicable" is its own marker, never
@@ -649,17 +629,24 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
         marker, color = _status_marker(item["status"], palette)
         item_id = str(item["id"]) if item["id"] is not None else "-"
         partition = f" [{item['partition']}]" if item["partition"] else ""
-        print(
-            f"[{color}{marker}{palette.reset}] {item['tier']} #{item_id}{partition} "
-            f"{item['title']}"
+        print_report_line(
+            marker,
+            style=(color, palette.reset),
+            before="[",
+            after=f"] {item['tier']} #{item_id}{partition} {item['title']}",
         )
         # Issue #2176: mark rows introduced by a different tiers doc whose
         # grading rules this build does not implement.
         if item.get("graded_by_build") is False:
-            print(
-                f"        {palette.red}not graded by this build{palette.reset} "
-                f"(no rules for item #{item_id} in klt {result['build']['version']}"
-                f"; it is in {result['source_doc']}, not this build's own doc)"
+            print_report_line(
+                "not graded by this build",
+                style=(palette.red, palette.reset),
+                before="        ",
+                after=(
+                    f" (no rules for item #{item_id} in klt "
+                    f"{result['build']['version']}; it is in {result['source_doc']}, "
+                    "not this build's own doc)"
+                ),
             )
         _print_not_applicable(item)
         _print_composed_from(item)
@@ -696,7 +683,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             # in the artifact they read. Issue #6559: and, for a runset leg,
             # that it carries no parasitics. Absent for older evidence.
             for line in _pex_citation_lines(citation):
-                print(f"        {line}")
+                print_report_line(f"        {line}")
             # Issue #2025: T1 item 11's citation is compound -- the `cite:`
             # line above names its leading (`erc`) part, so every other
             # cited artifact gets its own line rather than being reachable
@@ -707,7 +694,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
                 part_source = (
                     part["file"] if part["file"] is not None else part["command"]
                 )
-                print(
+                print_report_line(
                     f"        also: {part_source} "
                     f"(kind={part['kind']}, status={part['check_status']})"
                 )
@@ -717,14 +704,18 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             # runnable check exists" (e.g. no_evidence) reads distinctly
             # from "a check ran and did not pass" (e.g. check_failed) even
             # in the terminal-first text rendering, not just the JSON.
-            print(f"        {palette.red}reason: {item['reason']}{palette.reset}")
+            print_report_line(
+                f"reason: {item['reason']}",
+                style=(palette.red, palette.reset),
+                before="        ",
+            )
             # Issue #5789: an item 3 refused under the coverage ratchet
             # names exactly which entries it left undisclosed.
             _print_coverage_undisclosed(item)
             # Issue #2865: a refused `not_applicable` names the offending row.
             row = (item.get("detail") or {}).get("row")
             if row:
-                print(f"        row: {row}")
+                print_report_line(f"        row: {row}")
             _print_binding_members(
                 (item.get("detail") or {}).get("artifact_binding", {}).get("members")
             )
@@ -736,33 +727,37 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
     # top-level `spec_rows` map (silent otherwise, like every disclosure).
     print_spec_row_table(result.get("spec_rows"), palette, result["items"])
 
-    print()
-    print(
+    print_report_line()
+    print_report_line(
         f"source: {result['source_doc']} "
         f"(content_hash={result['source_doc_content_hash']})"
     )
     # Issue #2176: which build rendered this. A committed tier report is
     # read later by someone who was not at the terminal, and "what could
     # this verdict actually check" is not reconstructable without it.
-    print(f"build: klt {result['build']['version']}")
+    print_report_line(f"build: klt {result['build']['version']}")
 
 
 def _print_fleet_report_text(result: dict, palette: Palette) -> None:
-    print(
+    print_report_line(
         f"fleet: {result['t1_count']}/{result['block_count']} blocks at T1 "
         f"({result['not_t1_count']} not yet)"
     )
-    print()
+    print_report_line()
 
     for block in result["blocks"]:
         marker = "T1   " if block["tier"] == "T1" else "not-T1"
         color = palette.green if block["tier"] == "T1" else palette.red
-        print(
-            f"[{color}{marker}{palette.reset}] {block['block']} "
-            f"({block['kind']})  "
-            f"T1: {block['t1_met_count']}/{block['t1_item_count']} items met"
-            f"{_not_applicable_suffix(block)}{_justified_gap_suffix(block)}"
-            f"{_composed_suffix(block)}"
+        print_report_line(
+            marker,
+            style=(color, palette.reset),
+            before="[",
+            after=(
+                f"] {block['block']} ({block['kind']})  "
+                f"T1: {block['t1_met_count']}/{block['t1_item_count']} items met"
+                f"{_not_applicable_suffix(block)}{_justified_gap_suffix(block)}"
+                f"{_composed_suffix(block)}"
+            ),
         )
         print_upstream_source(block, "        upstream")
         # Issue #2202: same disclosure as tier-report mode, for the same
@@ -775,10 +770,11 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
             partition = (
                 f" [{blocking_item['partition']}]" if blocking_item["partition"] else ""
             )
-            print(
-                f"        {palette.red}blocking: #{blocking_item['id']}{partition} "
-                f"{blocking_item['title']} (reason: {blocking_item['reason']})"
-                f"{palette.reset}"
+            print_report_line(
+                f"blocking: #{blocking_item['id']}{partition} "
+                f"{blocking_item['title']} (reason: {blocking_item['reason']})",
+                style=(palette.red, palette.reset),
+                before="        ",
             )
         # Issue #2178: the unmet T1 items with no `klt` verb behind them
         # (1, 2, 9, 10) -- the rows `blocking_item` deliberately steps over
@@ -800,7 +796,7 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
                 + (f" [{item['partition']}]" if item["partition"] else "")
                 for item in ungraded_items
             )
-            print(f"        ungraded (no klt verb, uncited): {ids}")
+            print_report_line(f"        ungraded (no klt verb, uncited): {ids}")
         # Issue #2002: what each block's DRC evidence said it did *not*
         # check, beside its tier. Printed only for a row that actually
         # reported a gap -- the roll-up's job is "what is worth looking at",
@@ -811,14 +807,14 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
             if not row["layers_in_stream_without_rules"] and not row["rules_skipped"]:
                 continue
             row_partition = f" [{row['partition']}]" if row["partition"] else ""
-            print(
+            print_report_line(
                 f"        coverage: #{row['item']}{row_partition} "
                 f"{_format_coverage(row)}"
             )
 
-    print()
-    print(
+    print_report_line()
+    print_report_line(
         f"source: {result['source_doc']} "
         f"(content_hash={result['source_doc_content_hash']})"
     )
-    print(f"build: klt {result['build']['version']}")
+    print_report_line(f"build: klt {result['build']['version']}")
