@@ -114,6 +114,7 @@ from .netlist_diff import (
 from .netlist_diff import (
     STATUS_MATCH as STATUS_MATCH,
 )
+from .netlist_dropped_instances import check_no_dropped_instance
 from .netlist_dropped_wires import check_no_dropped_wire
 from .netlist_export import (
     FRESHNESS_TOLERANCE_S as FRESHNESS_TOLERANCE_S,
@@ -343,6 +344,7 @@ def run_netlist(
             fresh=fresh,
         )
         check_no_dropped_wire(stderr, schematic, work_dir, fresh)
+        check_no_dropped_instance(stderr, schematic, work_dir, fresh)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
 

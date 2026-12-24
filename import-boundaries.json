@@ -333,6 +333,7 @@
         "klayout_tools.erc_antenna_supply",
         "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
+        "klayout_tools.erc_errors",
         "klayout_tools.erc_findings",
         "klayout_tools.erc_gate_population",
         "klayout_tools.erc_keepouts",
@@ -920,6 +921,7 @@
         "klayout_tools.netlist_class_registry",
         "klayout_tools.netlist_digest",
         "klayout_tools.netlist_diagnostics",
+        "klayout_tools.netlist_dropped_instances",
         "klayout_tools.netlist_dropped_wires",
         "klayout_tools.netlist_export",
         "klayout_tools.netlist_inductor_recovery",
@@ -1699,6 +1701,7 @@
         "klayout_tools.sim_stimulus",
         "klayout_tools.sim_stress",
         "klayout_tools.sim_subckt_override",
+        "klayout_tools.sim_subckt_precedence",
         "klayout_tools.sim_supply_relative",
         "klayout_tools.sim_supply_targets",
         "klayout_tools.sim_supply_waveform",
@@ -1835,6 +1838,7 @@
         "klayout_tools.synthesize_preplacement_netlist",
         "klayout_tools.synthesize_preplacement_verify",
         "klayout_tools.synthesize_script",
+        "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
         "klayout_tools.synthesize_x_scan"
       ]

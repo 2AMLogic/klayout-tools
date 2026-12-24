@@ -135,6 +135,20 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   repeated `--attach` runs every leg again, and a leg whose map is gone cannot
   be collected. Re-run the same `--attach` to collect what has finished in the
   meantime; a shard whose job no longer exists or has failed stays that way.
+  Under `options.require_pdk_match`
+  ([`sim.md`](sim.md#requiring-a-pdk-revision-match)) the maps are kept the
+  same way when the check withholds a leg's collected results: every corner
+  is an `error` carrying `pdk_stamp_mismatch` or `pdk_stamp_not_comparable`,
+  though its shard jobs ran
+  ([#10812](https://github.com/2AMLogic/klayout-tools/issues/10812)). Such a
+  leg shows as `error` `delta[]` rows too and `unfinished[]` does not list it,
+  and a repeated `--attach` collects every leg once it reads a matching stamp.
+  A stamp corrected on the attaching host is not enough on its own: the shard
+  map's fingerprint includes the run's PDK requirement (the `models.pdk_expect`
+  pin, else the submitting host's own stamp), so the repeated `--attach` then
+  refuses the map (`resume_fingerprint_mismatch`) and each shard is collected
+  instead with `klt sim --attach <job id>` on the leg's request; the kept maps
+  are what record those job ids.
   For a run that must not block its
   caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
   cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with

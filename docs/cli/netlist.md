@@ -392,6 +392,63 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 `error.code: "erc_findings"` and `error.findings: ["Error: Net shorted: A - B"]`
 (fixture `tests/data/netlist/shorted_pins.sch`, #4962).
 
+## An instance record with missing placement fields is a failure, not a netlist
+
+An instance record is `C {symbol} x y rotation flip {attributes}`. xschem
+reads the four placement fields after the symbol reference. When fewer than
+four convert, it prints
+`WARNING: missing fields for INSTANCE object, ignoring.` on stderr and drops
+the record. The instance is never created, so its device is absent from the
+netlist, and the netlist carries no trace of it. A record such as
+`C {devices/code_shown.sym} 0 0 {name=CODE value=".param gain=7"}` used to
+report `status: "generated"` with no `.param gain=7` line, and `--check` then
+reported `match` against that incomplete netlist (#10552).
+
+That warning is now an error (exit `1`) with
+`error.code: "incomplete_instance_record"`, and nothing is written. It
+applies to `--check` too, which fails with this cause and leaves the committed
+file as it was, and to `--output-dir`, which publishes no file. It is on by
+default; there is no flag. The error carries:
+
+| Field | Description |
+| --- | --- |
+| `error.incomplete_instance_records` | The first 20 records klt located. Each has `schematic` (the file), `line` (of the record's `C` tag) and `record` (the record on one line, cut to 200 characters). |
+| `error.incomplete_instance_record_count` | How many records klt located. |
+| `error.xschem_warning_count` | How many times xschem printed the warning. |
+
+The warning decides the failure, and it does not say which record xschem
+dropped. So klt then reads the schematic, and each subcircuit schematic that
+the exported netlist names in a `** sch_path:` comment, and reports the
+instance records there that lack their fields. If a subcircuit comes from a
+generator such as `schematic=gen.py(1)`, xschem names the program in the deck.
+The generated schematic has no source line on disk. If warnings remain after
+scanning the sheets, the message lists the generators whose output to inspect,
+and says that a record there is fixed in the generator.
+The warning still fails the run when klt cannot locate a record.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- xschem prints one warning for each dropped record, on the top sheet and in
+  a subcircuit's schematic. A subcircuit used twice warns once.
+- xschem does not start a new line for the warning. Text that an rc file or
+  a generator left on stderr without a newline comes first on the same line:
+  `generating...WARNING: missing fields for INSTANCE object, ignoring.`
+  klt looks for the warning at the end of a line, so that run fails too.
+- The fields can continue on the next line: `C {sym} 0 0`, then
+  `0 0 {...}`, is a complete record.
+- A coordinate with an incomplete exponent, such as `1e` or `1e+`, depends on
+  the C library linked to xschem. glibc accepts it and macOS rejects it. klt
+  follows xschem's warning in either case. The line lookup assumes that klt
+  and xschem use the same C library. Write `1` or `1e0` for portable input.
+- Rotation and flip are integers: `C {sym} 0 0 0.5 0 {...}` is dropped.
+- The run fails whether or not the dropped instance would have reached the
+  netlist. A `devices/title.sym` record and one with `spice_ignore=true` are
+  dropped with the same warning, and both fail the run.
+- xschem's other `missing fields` reports do not fail this check: the ones for
+  a text or a graphic object, and the `COMPONENT` and `INST` ones it prints
+  while loading a symbol. The wire report has
+  [its own check](#a-wire-record-with-missing-coordinates-is-a-failure-not-a-netlist).
+
 ## A wire record with missing coordinates is a failure, not a netlist
 
 A wire record is `N x1 y1 x2 y2 {attributes}`. When fewer than four

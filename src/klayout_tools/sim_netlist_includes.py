@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 
-from ._spice_text import SPICE_WS, spice_lib_tokens
+from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
 from .sim_errors import SimError
 from .sim_include_search import IncludeSearchPath, UnsearchedLibrary
 
@@ -247,12 +247,12 @@ class _ClosureWalk:
                             row,
                             index,
                             target.span(),
-                            tokens[1][1].group().lower(),
+                            spice_lib_section(tokens[1][1].group()),
                             section,
                         )
                     )
                 elif library and len(tokens) == 1:
-                    section = tokens[0][1].group().lower()
+                    section = spice_lib_section(tokens[0][1].group())
             elif library and re.match(r"^\s*\.endl\b", line, re.IGNORECASE):
                 section = None
 
