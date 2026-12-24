@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 #: Two device-to-graph-terminal distances closer than this (micrometres) are
 #: a tie. Graph terminal names round positions to 1e-4 um
 #: (``extract_parasitics``), so no finer difference is observable.
 _POSITION_TIE_TOL_UM = 1e-4
+
+#: Relative tolerance on a pair resistance: the written network against the
+#: solved matrix, and the rows of two ports 0 ohm apart against each other.
+PAIR_RESISTANCE_REL_TOL = 1e-6
 
 # Extracted device ID, terminal ID, and geometry port name.
 PortOwner = tuple[int, int, str]
@@ -75,15 +79,105 @@ def _with_selected_resistance(
 
 @dataclass(frozen=True)
 class TerminalMapping:
-    """Graph ports held at each device terminal, and the independent pin if present."""
+    """Graph ports held at each device terminal, and the independent pin if present.
+
+    ``isolated_faces`` are the ports :func:`leave_out_isolated_faces` found on
+    a conductor of their own; they stay in their ``device_groups`` entry."""
 
     device_groups: tuple[tuple[int, ...], ...]
     pin_index: int | None
+    isolated_faces: tuple[int, ...] = ()
+
+    @property
+    def connected_groups(self) -> tuple[tuple[int, ...], ...]:
+        """``device_groups`` without the isolated faces."""
+        return tuple(
+            tuple(port for port in group if port not in self.isolated_faces)
+            for group in self.device_groups
+        )
 
     @property
     def graph_indices(self) -> tuple[int, ...]:
         """Representative graph index for each device leg, in emission order."""
-        return tuple(group[0] for group in self.device_groups)
+        return tuple(group[0] for group in self.connected_groups)
+
+
+def leave_out_isolated_faces(
+    mapping: TerminalMapping,
+    graph_terminals: Sequence[str],
+    pair_resistance_ohm: Sequence[Sequence[float | None]],
+) -> TerminalMapping:
+    """Mark each device face that is alone on its conductor while its card
+    terminal has another face on the conductor holding every other port
+    (issue #10576: a gate's poly past the channel). No other port reaches such
+    a face, so it carries no current between the net's terminals.
+
+    Any other disconnected group leaves ``mapping`` as it is, and its null
+    pairs refuse the reduction. That includes a one-sided contact (``via@``):
+    its card may be what joins two drawn conductors.
+    """
+    reached = [
+        {j for j, value in enumerate(row) if value is not None}
+        for row in pair_resistance_ohm
+    ]
+    isolated = tuple(i for i, ports in enumerate(reached) if ports <= {i})
+    connected = set(range(len(reached))).difference(isolated)
+    if any(reached[i] != connected for i in connected):
+        return mapping
+    for face in isolated:
+        group = next((g for g in mapping.device_groups if face in g), ())
+        if not graph_terminals[face].startswith("device@") or connected.isdisjoint(
+            group
+        ):
+            return mapping
+    return replace(mapping, isolated_faces=isolated)
+
+
+def electrical_nodes(
+    pairs: Sequence[Sequence[float | None]], terminals: Sequence[tuple[int, ...]]
+) -> list[list[tuple[int, ...]]] | None:
+    """Group ``terminals`` (each the ports one card terminal or pin holds) into
+    electrical nodes: two of them with ports 0 ohm apart are one node.
+
+    ``None`` when ports 0 ohm apart disagree about their resistance to a third
+    port, which no resistor network can produce."""
+    ports = [port for terminal in terminals for port in terminal]
+    for position, a in enumerate(ports):
+        for b in ports[position + 1 :]:
+            if pairs[a][b] == 0 and not all(
+                math.isclose(
+                    pairs[a][port] or 0.0,
+                    pairs[b][port] or 0.0,
+                    rel_tol=PAIR_RESISTANCE_REL_TOL,
+                )
+                for port in ports
+            ):
+                return None
+    nodes: list[list[tuple[int, ...]]] = []
+    for terminal in terminals:
+        joined: list[list[tuple[int, ...]]] = []
+        apart: list[list[tuple[int, ...]]] = []
+        for node in nodes:
+            touches = any(
+                pairs[a][b] == 0 for held in node for a in held for b in terminal
+            )
+            (joined if touches else apart).append(node)
+        merged = [held for node in joined for held in node]
+        nodes = [*apart, [*merged, terminal]]
+    return nodes
+
+
+def distinct_ports(
+    pairs: Sequence[Sequence[float | None]], node: Sequence[tuple[int, ...]]
+) -> list[int]:
+    """One port of ``node`` per point of the conductor, so that every short
+    applied between them has a nonzero resistance to remove."""
+    distinct: list[int] = []
+    for terminal in node:
+        for port in terminal:
+            if all(pairs[port][other] != 0 for other in distinct):
+                distinct.append(port)
+    return distinct
 
 
 def parse_graph_terminal_position(name: str) -> tuple[float, float] | None:

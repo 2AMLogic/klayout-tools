@@ -31,10 +31,19 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 Fill goes into the top cell (`--top` if several).
 
 `-o` must not be `<file>` or resolve to it: the same path, another spelling
-(`./in.gds`) or a symlink to it are all refused, before `<file>` is read.
-`klt fill` writes a new layout and never modifies the input, so such a request
-exits `1` with `--output must differ from the input: klt fill writes a new
-layout, it never modifies the input` and the input keeps its bytes.
+(`./in.gds`), a symlink to it, a hard link to it, a name that differs only in
+letter case on a file system that ignores case (the macOS default), a `~/`
+path, and a `file:` URL such as `file:in.gds` are all refused. `klt fill`
+writes a new layout and never modifies the input, so such a request exits `1`
+with `--output must differ from the input: klt fill writes a new layout, it
+never modifies the input` and the input keeps its bytes.
+
+A hard link is refused as well, although replacing it would have left the
+input untouched: both names are the same file, and `klt rescale` refuses it
+too. The link itself is left alone, so it still names the unchanged input.
+
+A separate output works as before under each of these spellings, including a
+new file whose directory is spelled in other letter case.
 
 `<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
 is refused, as it is in every verb.
