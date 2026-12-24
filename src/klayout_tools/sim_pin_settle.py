@@ -32,7 +32,9 @@ is called from the same two yield sites.
 A deck list's ``engine_version`` pin has its own settle,
 :func:`settle_deck_engine_version_pin`: the deck dispatcher's dry-run plan and
 submit receipt carry no report to compare, so it defers those two to the
-collection and compares only a collected report (issue #9181).
+collection and compares only a collected report (issue #9181). A collected
+report it refuses is kept rather than thrown away with the error
+(:func:`refused_report_error`, issue #10833).
 
 ``sim`` keeps the backend vocabulary (``OFFHOST_BACKENDS``), the shared
 version comparison and the local engine probe, so those are reached through
@@ -43,10 +45,21 @@ patchable, which is how it is tested.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .pdk import PdkNotFoundError, find_pdk
 from .sim_errors import SimError
+
+#: Where a collected deck report its ``engine_version`` pin refused is kept
+#: (issue #10833): under the client's output directory, beside the unit trees
+#: the collection installed. Never ``report.json`` -- that is the report of a
+#: run klt vouches for, and this one the pin refused.
+UNVOUCHED_REPORT_FILENAME = "report.unvouched.json"
+
+#: ``SimError.details`` key naming that file: the error envelope's
+#: ``error.collected_report``.
+COLLECTED_REPORT_FIELD = "collected_report"
 
 
 def check_local_engine_version_pin(
@@ -102,6 +115,7 @@ def settle_deck_engine_version_pin(
     report: dict[str, Any],
     dry_run: bool,
     submit_only: bool,
+    request_dir: str | None = None,
 ) -> None:
     """Settle a deck-list request's off-host ``engine_version`` pin against
     the document its dispatcher got back (issue #9181): compare a collected
@@ -123,6 +137,14 @@ def settle_deck_engine_version_pin(
     refuse before any launch -- a malformed pin, a local probe, the pre-submit
     manifest check (:func:`_enforce_published_engine_version_pin`) -- has
     already run by the time the dispatcher calls this.
+
+    A collected report the comparison refuses is kept rather than discarded
+    with the error (issue #10833): by then the job is collected and its unit
+    trees installed, so :func:`refused_report_error` writes the report beside
+    them and the refusal raised names the file. ``request_dir`` is the
+    request file's directory -- what the dispatcher resolves a returned
+    report's paths against -- and given it, the kept copy is resolved the
+    same way; without it the pin's own error propagates as it is.
     """
     from . import sim
 
@@ -144,12 +166,63 @@ def settle_deck_engine_version_pin(
                 "mismatch or a missing version"
             )
         return
-    check_offhost_engine_version_pin(
-        pin,
-        backend,
-        "ngspice",
-        (report.get("environment") or {}).get("engine_version"),
-    )
+    try:
+        check_offhost_engine_version_pin(
+            pin,
+            backend,
+            "ngspice",
+            (report.get("environment") or {}).get("engine_version"),
+        )
+    except SimError as exc:
+        raise refused_report_error(exc, report, request_dir) from exc
+
+
+def refused_report_error(
+    refusal: SimError, report: dict[str, Any], request_dir: str | None
+) -> SimError:
+    """The pin's ``refusal`` of the collected ``report``, keeping that report.
+
+    Issue #10833: a blocking run or ``--attach`` has collected the job and
+    installed its unit trees by the time the pin is compared. Discarding the
+    report with the error left the caller with an exit code and no document
+    to read the units against, bound to the runner's ``unit.json`` record
+    instead. ``report["outdir"]`` is where that collection put them -- the
+    client's output directory, absolute, as the collector wrote it, before
+    the dispatcher retypes the field for the caller -- so the report is kept
+    there: a copy whose ``outdir`` is retyped exactly as the returned
+    report's would have been (against ``request_dir``) is written to
+    ``<outdir>/<UNVOUCHED_REPORT_FILENAME>``, under its own name because the
+    pin refused it and it may say ``status: "pass"``. The error returned
+    keeps the refusal's ``code``, says in its message where the report is,
+    and carries that path under ``details`` (the error envelope's
+    ``error.collected_report``). A copy that cannot be written costs only
+    the copy: the message says so and no path is carried. Without
+    ``request_dir``, or for a report that names no ``outdir``, nothing is
+    written and ``refusal`` is returned as it is."""
+    message = str(refusal)
+    details: dict[str, Any] = {}
+    outdir = report.get("outdir")
+    if request_dir is not None and isinstance(outdir, str):
+        from .cli.output import write_json_file
+        from .sim_list_report import scope_list_outdir
+
+        path = os.path.join(outdir, UNVOUCHED_REPORT_FILENAME)
+        try:
+            os.makedirs(outdir, exist_ok=True)
+            kept = scope_list_outdir(dict(report), outdir, request_dir)
+            write_json_file(kept, path)
+        except OSError as exc:
+            message += (
+                "; the report collected before the refusal could not be kept "
+                f"at {path} ({exc.strerror or exc})"
+            )
+        else:
+            message += (
+                "; the report collected before the refusal was kept at "
+                f"{path} -- the pin does not vouch for it"
+            )
+            details[COLLECTED_REPORT_FIELD] = path
+    return SimError(message, code=refusal.code, details=details or None)
 
 
 def _enforce_published_engine_version_pin(

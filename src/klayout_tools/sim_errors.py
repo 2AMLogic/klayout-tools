@@ -34,14 +34,24 @@ class SimError(Exception):
     characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
     and the JSON envelope's ``error.message`` are the message as composed.
     Empty for an error that names none.
+
+    ``details`` (issue #10833) is an optional mapping of further fields the
+    CLI emits under ``error`` beside ``code`` -- today the path of the deck
+    report an ``engine_version`` pin refused and klt kept. ``None``, like an
+    empty mapping, emits nothing.
     """
 
     def __init__(
-        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+        self,
+        *args: object,
+        code: str | None = None,
+        carried: Sequence[str] = (),
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.carried = tuple(carried)
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):
