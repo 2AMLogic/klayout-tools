@@ -315,6 +315,7 @@
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
+        "klayout_tools.equiv_transition_budget",
         "klayout_tools.equiv_transition_map",
         "klayout_tools.equiv_transition_miter",
         "klayout_tools.equiv_verdict",
