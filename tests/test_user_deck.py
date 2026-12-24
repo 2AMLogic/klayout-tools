@@ -2,13 +2,11 @@
 <deck.py>`` and ``klt lvs --deck-file <deck.py>`` under ``engine: klayout``.
 
 A deck module is a Python file defining ``EXTRACTION_DECK`` in the built-in
-decks' own form, run on the pip engine under its file stem -- so a private or
-unlisted process gets the built-in engine's report, ``M`` cards with device
-parameters and the whole ``klt lvs`` option set, without the standalone
-``klayout`` binary. The fixtures are
+decks' own form, run on the pip engine under its file stem, so a private or
+unlisted process gets the built-in engine's report and the whole ``klt lvs``
+option set without the standalone ``klayout`` binary. Fixtures:
 :mod:`tests.helpers.user_deck_fixtures` (an invented FinFET process, no PDK)
-and a copy of gf180mcu's own deck under another name. Every output goes to
-``tmp_path``.
+and a copy of gf180mcu's own deck under another name.
 """
 
 from __future__ import annotations
@@ -59,7 +57,7 @@ def _static_build_identity(monkeypatch):
 
 
 def _checkout(tmp_path: Path) -> None:
-    """``tmp_path`` as a checkout, so report paths record as ``repo`` scope."""
+    """Make ``tmp_path`` a checkout, so report paths record as ``repo`` scope."""
     (tmp_path / ".git").mkdir()
 
 
@@ -384,9 +382,12 @@ def test_rerun_names_a_deck_module_it_cannot_locate(tmp_path, capsys):
 
 
 def test_lvs_with_a_deck_module_anchors_pins_and_accepts_every_hint(tmp_path):
+    hints = {"equivalent_pins": {"INV": [["A", "Y"]]}}
     report = _lvs_finfet(
-        tmp_path, request_extra={"options": {"anchor_top_level_pins": True}}
+        tmp_path,
+        request_extra={"options": {"anchor_top_level_pins": True}, "hints": hints},
     )
+    assert report["hints_applied"] == {"INV": [["A", "Y"]]}
     assert report["status"] == "match" and report["engine"] == "klayout"
     assert report["top_level_pin_anchoring"]["enabled"] is True
     assert report["provenance"]["deck"] == {
