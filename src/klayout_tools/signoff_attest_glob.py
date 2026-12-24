@@ -4,10 +4,10 @@
 Split out of :mod:`klayout_tools.signoff_attest` (file-size ratchet), whose
 :func:`~klayout_tools.signoff_attest._path_list` hands every raw member to
 :func:`expand_entry`. One path-list entry (``sources`` for item 1,
-``hygiene`` for item 10) is either a literal repo-relative path string -- the
-only form before #5614 -- or, from inventory ``schema_version`` 2 on, a
-``{"glob": "<pattern>"}`` object expanded at attest time to the
-**git-tracked** files matching it.
+``testbenches`` for item 9 since #10712, ``hygiene`` for item 10) is either a
+literal repo-relative path string -- the only form before #5614 -- or, from
+inventory ``schema_version`` 2 on, a ``{"glob": "<pattern>"}`` object expanded
+at attest time to the **git-tracked** files matching it.
 
 Git-tracked-only is load-bearing, not a preference: a filesystem glob would
 sweep up a developer's untracked local files, so a local ``--attest`` and
@@ -75,11 +75,12 @@ def _claim(path: str, field: str, seen: dict[str, str]) -> str:
 def is_glob_entry(entry: Any) -> bool:
     """Whether a raw path-list member is a ``{"glob": ...}`` object.
 
-    The entry-form classification this module's :func:`expand_entry` and
-    :func:`signoff_attest_presence.split_entries` both dispatch on -- one
-    predicate, so the two dispatch sites cannot drift (a glob member is never
-    a presence candidate; a mapping without ``glob`` is a malformed path-form
-    entry each site refuses in its own validator)."""
+    The entry-form classification this module's :func:`expand_entry`,
+    :func:`signoff_attest_presence.split_entries` and
+    :func:`signoff_attest_item9.split_testbenches` all dispatch on -- one
+    predicate, so the dispatch sites cannot drift (a glob member is never a
+    presence candidate nor an object-form bench; a mapping without ``glob`` is
+    a malformed path-form entry each site refuses in its own validator)."""
     return isinstance(entry, Mapping) and "glob" in entry
 
 

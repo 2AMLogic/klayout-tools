@@ -30,6 +30,12 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 
 Fill goes into the top cell (`--top` if several).
 
+`-o` must not be `<file>` or resolve to it: the same path, another spelling
+(`./in.gds`) or a symlink to it, including a `.gds` link to a Magic input, are
+all refused. `klt fill` writes a new layout and never modifies the input, so
+such a request exits `1` with `--output must differ from the input: klt fill
+writes a new layout, it never modifies the input` and the input keeps its bytes.
+
 ## JSON
 
 Shared envelope (`docs/json-contract.md`). Per layer: `layer`, `fill_layer`,

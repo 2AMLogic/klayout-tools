@@ -37,7 +37,11 @@ def _worker_report(
 
     warnings = _warn.arm() if defer_warnings else []
     report = _run_loaded_lvs(
-        request, request_dir, progress, omit_mismatches, stages.send
+        request,
+        request_dir,
+        progress=progress,
+        omit_mismatches=omit_mismatches,
+        on_stage=stages.send,
     )
     return report, warnings
 

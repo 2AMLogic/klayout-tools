@@ -55,6 +55,7 @@ from ..lvs_net_merge_split import write_net_mismatch_markers
 from ..lvs_pin_order_check import parse_pin_order_file_overrides
 from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
 from ._parsing import parse_deck_options
+from ._stdout_encoding import escaped
 from .output import (
     emit_error,
     emit_success,
@@ -306,10 +307,21 @@ def _run_check(args: argparse.Namespace) -> int:
     )
 
 
+def _say(line: str) -> None:
+    """Print one line of the text report, each control character in it as a
+    visible escape (issue #10580).
+
+    Netlist, layout and request strings reach these lines, so a raw ESC in a
+    device class name would drive the terminal and a newline would forge a
+    report line. Every caller passes a single line with no break of its own,
+    so the whole line is fitted and a later field needs no call of its own."""
+    print(escaped(line))
+
+
 def _print_report_notices(report: dict) -> None:
     """Show optional mismatch-compaction and extraction notices."""
     if report.get("mismatches_omitted"):
-        print("mismatches_omitted: True (--omit-mismatches)")
+        _say("mismatches_omitted: True (--omit-mismatches)")
     if report.get("ignore_devices_in_cells") is not None:
         cells = report.get("ignored_device_cells") or []
         if cells:
@@ -317,28 +329,28 @@ def _print_report_notices(report: dict) -> None:
                 f"{c['cell']}={c['devices_dropped']} ({c['instance_count']} inst)"
                 for c in cells
             )
-            print(f"ignored_device_cells: {summary}")
+            _say(f"ignored_device_cells: {summary}")
         else:
-            print("ignored_device_cells: none matched")
+            _say("ignored_device_cells: none matched")
     for warning in report.get("warnings", []):
-        print(f"warning: {warning}")
+        _say(f"warning: {warning}")
 
 
 def _print_excluded_pins(power: dict) -> None:
     """Issue #4363: name each well-layer LEF pin the power check skipped."""
     for excluded in power.get("excluded_pins") or []:
-        print(
+        _say(
             f"  excluded_pin: {excluded['pin']} "
             f"({excluded['instance_count']} instance(s)) -- {excluded['reason']}"
         )
     # Issue #8319: which method answered the n-well body pins it checked.
     method = power.get("well_pin_method")
     if method:
-        print(f"  well_pin_method: {method['method']} ({', '.join(method['pins'])})")
+        _say(f"  well_pin_method: {method['method']} ({', '.join(method['pins'])})")
     # Issue #8325: and the substrate-layer body pins.
     method = power.get("substrate_pin_method")
     if method:
-        print(
+        _say(
             f"  substrate_pin_method: {method['method']} ({', '.join(method['pins'])})"
         )
 
@@ -346,7 +358,7 @@ def _print_excluded_pins(power: dict) -> None:
 def _print_unmatched_domains(power: dict) -> None:
     """Issue #8996: name each declared power domain the check never exercised."""
     for entry in power.get("unmatched_domains") or []:
-        print(
+        _say(
             f"  unmatched_domains: domains[{entry['index']}] "
             f"{json.dumps(entry['domain'])} (matched no layout-side "
             "instance; nothing was checked for it)"
@@ -361,23 +373,23 @@ def _print_text(report: dict) -> None:
     # printed even in text mode. `reference` is still the runset request's
     # own verbatim echo (a plain string); `render_path_field` passes such a
     # string through verbatim (issue #5666), so no per-field guard remains.
-    print(f"layout: {render_path_field(report['layout'])}")
-    print(f"reference: {render_path_field(report['reference'])}")
-    print(f"top: {report['top']}")
+    _say(f"layout: {render_path_field(report['layout'])}")
+    _say(f"reference: {render_path_field(report['reference'])}")
+    _say(f"top: {report['top']}")
     # Issue #1205: only printed when the two sides resolved to different top
     # circuits -- the ordinary compare's output is unchanged, but a negative
     # control (a `<cell>_shorted` layout compared against the intact
     # `<cell>`'s reference netlist) says which cell each side actually used.
     if report.get("reference_top") not in (None, report["top"]):
-        print(f"reference top: {report['reference_top']}")
-    print(f"engine: {report['engine']}")
+        _say(f"reference top: {report['reference_top']}")
+    _say(f"engine: {report['engine']}")
     # Issue #589: only printed when opted in, so the default human output is
     # unchanged -- but a verdict reached under a caller-supplied design
     # tolerance always says so, right next to `status`.
     if report.get("parameter_tolerance") is not None:
-        print(f"parameter_tolerance: {report['parameter_tolerance']}")
-    print(f"status: {report['status']}")
-    print(f"mismatches: {report['mismatch_count']}")
+        _say(f"parameter_tolerance: {report['parameter_tolerance']}")
+    _say(f"status: {report['status']}")
+    _say(f"mismatches: {report['mismatch_count']}")
     # Issue #5610: the `--omit-mismatches` note, printed only when the flag
     # was used -- without it, a compacted report's per-entry section is
     # empty and would be indistinguishable from a clean report's tail (the
@@ -386,12 +398,12 @@ def _print_text(report: dict) -> None:
     # Issue #1132: printed unconditionally (like `mismatches` above), even
     # when 0, so a caller skimming text output can tell "0 mismatches" and
     # "N mismatches, 0 of them errors" apart from "no report at all".
-    print(f"errors: {report['error_count']}")
+    _say(f"errors: {report['error_count']}")
 
     counts = report["counts"]
     for kind in ("nets", "devices", "pins"):
         c = counts[kind]
-        print(
+        _say(
             f"  {kind}: layout={c['layout']}  reference={c['reference']}  "
             f"matched={c['matched']}"
         )
@@ -404,16 +416,16 @@ def _print_text(report: dict) -> None:
     # that reason: silence would read as "nothing to report".
     power = report.get("power_connectivity")
     if isinstance(power, dict):
-        print(f"power_connectivity: {power['status']}")
+        _say(f"power_connectivity: {power['status']}")
         if power.get("reason"):
-            print(f"  ({power['reason']})")
+            _say(f"  ({power['reason']})")
         # Issue #1978: `expected_nets` naming a pin nothing was observed on
         # matches zero findings and would otherwise print identically to "no
         # such pin exists to worry about" -- name it explicitly so a text
         # reader can tell the two cases apart.
         unchecked_expected = power.get("unchecked_expected_pins") or []
         if unchecked_expected:
-            print(
+            _say(
                 "  unchecked_expected_pins: "
                 f"{', '.join(unchecked_expected)} (named in "
                 "options.power_connectivity.expected_nets but never "
@@ -422,16 +434,16 @@ def _print_text(report: dict) -> None:
         _print_unmatched_domains(power)
         _print_excluded_pins(power)
         for finding in power["findings"]:
-            print(
+            _say(
                 f"  [{finding['severity']}] {finding['rule']}  {finding['description']}"
             )
 
     category_counts = report["category_counts"]
     if category_counts:
         print()
-        print("category_counts:")
+        _say("category_counts:")
         for category in sorted(category_counts):
-            print(f"  {category}: {category_counts[category]}")
+            _say(f"  {category}: {category_counts[category]}")
 
     mismatches = report["mismatches"]
     if not mismatches:
@@ -439,7 +451,7 @@ def _print_text(report: dict) -> None:
 
     print()
     for entry in mismatches:
-        print(
+        _say(
             f"[{entry['severity']}] {entry['category']}  ({entry['side']})  "
             f"{entry['description']}"
         )

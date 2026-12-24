@@ -34,6 +34,25 @@ _WAITS_FOR_A_CLOSED_READER_AND_FAILS = (
     "    sys.exit(4)\n" + _MEASURE_HARNESS
 )
 
+#: Stands in for a relay that a loaded machine is slow to start: it outlasts
+#: klt's default grace period before running the real one.
+_SLOW_RELAY = (
+    "import runpy, time\n"
+    f"time.sleep({2 * pex_progress_pipe._GRACE})\n"
+    f"runpy.run_path({pex_progress_pipe.__file__!r}, run_name='__main__')\n"
+)
+
+#: ``python -m klayout_tools.cli`` with the relay script named by the first
+#: argument, and a grace period long enough that only a stuck relay meets it.
+_CLI_WITH_PATIENT_RELAY = (
+    "import sys\n"
+    "from klayout_tools import pex_progress_pipe\n"
+    "from klayout_tools.cli import main\n"
+    "pex_progress_pipe.__file__ = sys.argv.pop(1)\n"
+    "pex_progress_pipe._GRACE = 20\n"
+    "sys.exit(main())\n"
+)
+
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 @pytest.mark.parametrize("scenario", ["success", "timeout", "timeout_mid_line"])
@@ -131,9 +150,14 @@ def test_cli_progress_and_error_share_encoding(
         "sys.stdout.reconfigure(encoding='utf-8')\n" + _MEASURE_HARNESS
     )
     command = shlex.join(_write_harness(tmp_path, body))
+    # Nothing stalls this reader, so no progress may be dropped however long
+    # the relay takes to start.
+    relay = tmp_path / "slow_relay.py"
+    relay.write_text(_SLOW_RELAY, encoding="utf-8")
     proc = subprocess.run(
         [
-            *(sys.executable, "-m", "klayout_tools.cli", "pex", resistor_layout),
+            *(sys.executable, "-c", _CLI_WITH_PATIENT_RELAY, str(relay)),
+            *("pex", resistor_layout),
             *("--deck", "sky130", "-o", str(tmp_path / "res.spice")),
             *("--outdir", str(tmp_path / "art"), "--measure-command", command),
             *("--reference-netlist", str(_write_schematic_dut(tmp_path / "dut.spice"))),

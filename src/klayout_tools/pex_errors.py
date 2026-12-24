@@ -1,5 +1,9 @@
 """Shared exception for parasitic extraction and simulation."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+
 
 class PexError(Exception):
     """Raised when a `klt pex` run cannot be completed: a bad testbench
@@ -15,8 +19,16 @@ class PexError(Exception):
     ``code`` is an optional machine-readable classification emitted as the
     error envelope's ``error.code`` (``docs/json-contract.md``); ``None``
     (every pre-#2889 error) keeps the envelope byte-identical.
+
+    ``carried`` names the caller-supplied strings the message interpolates,
+    for the ``--format text`` error line to show their control characters as
+    escapes (issue #10481): the ``-o`` path a multi-top run could not write
+    its combined netlist to. A wrapped extraction failure names its own.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, code: str | None = None, carried: Sequence[str] = ()
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.carried = tuple(carried)
