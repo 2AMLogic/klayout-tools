@@ -5694,26 +5694,40 @@ disk), so an interrupted run leaves either no record or a whole one. With
   declared `outputs[]`, `timeout_s`, and `engine_version` (probed from the
   local `ngspice --version`; **not compared on `batch`**, where the fleet's
   engine cannot be probed before submit — a unit produced by a different
-  engine build is still skipped there). Files listed in the unit's
-  `host_resolved` are not part of the key: `batch` names them in the report
-  ([below](#resume-deck-worker-files)), while `local` and `local-parallel` do
-  not notice a change to one
-  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656));
+  engine build is still skipped there);
+- on `local` and `local-parallel`, the key's `host_resolved` digests match:
+  one per target the deck leaves to the host — an `.include`, `.lib` or
+  `pre_osdi` file under `models.pdk_root` or spelled through `$VAR`, listed in
+  the unit's `host_resolved` and read in place rather than staged — over the
+  file as it is on this host now (`null` while the target names none, or
+  names a file that is missing or cannot be read). An edited PDK library
+  therefore re-runs the units that load it
+  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656)). A file
+  that cannot be read does not stop the run: the engine reports it on the unit
+  that loads it. Its contents are not watched while the digest is `null`, and
+  a unit recorded that way re-runs once when the file can be read again. Only
+  the file the deck names is hashed, not what that file itself loads. On
+  `batch` these files are not part of the key: the report names them instead
+  ([below](#resume-deck-worker-files));
 - it recorded `status: "pass"` with no `missing_outputs`;
 - every declared output still exists with its recorded SHA-256, and
   `stdout.bin`/`stderr.bin` exist and match any stream digests in the record.
 
 Anything else — no record, a truncated or unparseable one, a changed deck,
-include, `timeout_s` or engine version, a non-`pass` status, a deleted or
-edited output — means "not complete": that unit re-runs and its directory is
-replaced, and **nothing else is touched or aborted** (units not in the
-request, and units that verify, are left alone; stale records are never
-deleted on their own). Skipped units appear in `units[]` with `resumed: true`
-and the earlier run's recorded streams/outputs paths, and
+include, PDK file, `timeout_s` or engine version, a non-`pass` status, a
+deleted or edited output — means "not complete": that unit re-runs and its
+directory is replaced, and **nothing else is touched or aborted** (units not
+in the request, and units that verify, are left alone; stale records are
+never deleted on their own). Skipped units appear in `units[]` with
+`resumed: true` and the earlier run's recorded streams/outputs paths, and
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
 job) have no record and re-run.
+
+A record written before #10656 carries no `host_resolved` digests, so a unit
+whose deck names such a file re-runs once after the upgrade on `local` and
+`local-parallel`; a unit that names none keeps its record.
 
 <a id="resume-deck-worker-files"></a>
 **Files only the worker can read are not checked on `batch`**
