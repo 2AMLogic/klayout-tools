@@ -4290,6 +4290,14 @@ is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
 quoted switching card is provably static is now `digital_not_in_place`. See
 [`cli/signoff.md`](cli/signoff.md).
 
+Issue #10445 adds, removes and renames no field. A declared `klt pex` run
+now refuses a testbench whose request states no readable transient stop time
+(another analysis kind, `analysis_steps`, `commands` / `decks`, or a stop
+time that is not a plain positive number), so every
+`stimulus.cards[].tran_stop_s` it writes is a number. `null` stays readable
+on a report saved before then and grades in `klt signoff` as it did. **No
+`schema_version` bump**.
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,
