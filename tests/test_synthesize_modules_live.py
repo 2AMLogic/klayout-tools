@@ -1,9 +1,10 @@
-"""The issue's reproduction on a real Yosys (issue #10755).
+"""The issues' reproductions on a real Yosys (issues #10755, #10945).
 
-`klt synthesize` on the design the issue filed: `top` wraps `leaf`, whose
-inferred memory was lowered to flip-flops and multiplexers. Optional: it
-skips unless `yosys` and the gf180mcu 9t5v0 `tt_025C_3v30` liberty are
-installed.
+`klt synthesize` on the designs the issues filed: `top` wraps `leaf`, whose
+inferred memory was lowered to flip-flops and multiplexers (#10755); and a
+top over two leaves with a third named source it never instantiates
+(#10945). Optional: each skips unless `yosys` and the gf180mcu 9t5v0
+`tt_025C_3v30` liberty are installed.
 """
 
 from __future__ import annotations
@@ -15,7 +16,12 @@ import shutil
 import pytest
 
 from klayout_tools import pdk as pdk_module
-from klayout_tools.synthesize import run_synthesize
+from klayout_tools._digest import ordered_content_hash
+from klayout_tools.synthesize import (
+    check_synthesize_report,
+    rerun_synthesize_report,
+    run_synthesize,
+)
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
@@ -31,6 +37,21 @@ _REPRO_RTL = (
     "endmodule\n"
     "module top (input clk, input [3:0] a, output [7:0] q);\n"
     "    leaf u_leaf (.clk(clk), .a(a), .q(q));\n"
+    "endmodule\n"
+)
+
+_HIERARCHICAL_SOURCES = ("top2.v", "leaf.v", "leaf_b.v", "unused.v")
+_LEAF_RTL, _ = _REPRO_RTL.split("module top", 1)
+_LEAF_B_RTL = _LEAF_RTL.replace("r2 <= r2 ^ a", "r2 <= r2 + a").replace(
+    "module leaf ", "module leaf_b "
+)
+_UNUSED_RTL = _LEAF_RTL.replace("module leaf ", "module unused ")
+_TOP2_RTL = (
+    "module top (input clk, input [3:0] a, output [7:0] q);\n"
+    "    wire [7:0] qa, qb;\n"
+    "    leaf u_a (.clk(clk), .a(a), .q(qa));\n"
+    "    leaf_b u_b (.clk(clk), .a(a), .q(qb));\n"
+    "    assign q = qa + qb;\n"
     "endmodule\n"
 )
 
@@ -103,3 +124,70 @@ def test_live_reproduction_leaf_row_is_the_whole_design(tmp_path, monkeypatch):
         report["area_um2"],
         report["instance_count"],
     )
+
+
+@pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
+@pytest.mark.skipif(
+    _REAL_GF180_VARIANT is None,
+    reason="no real gf180mcu_fd_sc_mcu9t5v0 liberty resolves via list_pdks() here",
+)
+def test_live_named_source_the_top_does_not_use_is_reported(tmp_path, monkeypatch):
+    """The issue #10945 design on real Yosys. The request names `unused.v`,
+    nothing instantiates it, and the report says so under its request-relative
+    name. The same files in another order then move the ordered pin alone --
+    the committed netlist is still the one on disk -- in cheap mode and in a
+    rerun, and a request without the unused source has nothing to report."""
+    root, variant = _REAL_GF180_VARIANT
+    monkeypatch.setenv("PDK_ROOT", root)
+    monkeypatch.setenv("PDK", variant)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "top2.v").write_text(_TOP2_RTL, encoding="utf-8")
+    (tmp_path / "leaf.v").write_text(_LEAF_RTL, encoding="utf-8")
+    (tmp_path / "leaf_b.v").write_text(_LEAF_B_RTL, encoding="utf-8")
+    (tmp_path / "unused.v").write_text(_UNUSED_RTL, encoding="utf-8")
+    request_path = tmp_path / "request.json"
+    report_path = tmp_path / "top.synth.json"
+
+    def request(sources) -> str:
+        request_path.write_text(
+            json.dumps(
+                {
+                    "schema": "klt.synthesize.request/1",
+                    "engine": "yosys",
+                    "sources": list(sources),
+                    "hdl_toplevel": "top",
+                    "pdk": {"cell_library": _CELL_LIBRARY, "corner": _CORNER},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return str(request_path)
+
+    report = run_synthesize(request(_HIERARCHICAL_SOURCES))
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+
+    assert report["status"] == "ok"
+    assert report["sources_unused"] == [{"path": "unused.v", "scope": "request"}]
+    assert [row["module"] for row in report["modules"]] == ["leaf", "leaf_b", "top"]
+    assert report["provenance"]["input"]["ordered_content_hash"] == (
+        ordered_content_hash([str(tmp_path / name) for name in _HIERARCHICAL_SOURCES])
+    )
+
+    checked = check_synthesize_report(str(report_path), request(_HIERARCHICAL_SOURCES))
+    assert (checked["status"], checked.get("skipped")) == ("match", None)
+    assert len(checked["checks"]) == 7
+
+    reordered = request(reversed(_HIERARCHICAL_SOURCES))
+    checked = check_synthesize_report(str(report_path), reordered)
+    assert checked["status"] == "drifted"
+    assert [c["field"] for c in checked["checks"] if not c["match"]] == [
+        "provenance.input.ordered_content_hash"
+    ]
+
+    rerun = rerun_synthesize_report(str(report_path), reordered)
+    assert rerun["status"] == "drifted"
+    assert "provenance.input.ordered_content_hash" in {
+        entry["field"] for entry in rerun["drift"]
+    }
+
+    assert run_synthesize(request(_HIERARCHICAL_SOURCES[:3]))["sources_unused"] == []

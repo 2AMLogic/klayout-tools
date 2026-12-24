@@ -1996,6 +1996,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `cell_exclusions` | object | **Always present** (issue #2382) — the standard-cell exclusion this run actually applied, and how it was arrived at: `{mode, requested, library_defaults, effective, validated, engine_supports_dont_use}`. `mode` is the resolved `constraints.dont_use_mode` (`"additive"` by default); `requested` is the request's own `constraints.dont_use`, normalized and deduplicated; `library_defaults` is the built-in per-library table's entry for the resolved `pdk.cell_library` (always reported, even when `mode` suppressed it, so a report says what was *not* excluded too); **`effective` is exactly the `-dont_use` glob list handed to ABC**, deduplicated and order-preserved. `validated` is `true` when every `requested` pattern was matched against the resolved liberty's cell names, or `null` when there was nothing to check or that cell list could not be established. `engine_supports_dont_use` is the `yosys -p 'help abc'` probe result, or `null` when there was nothing to exclude and no probe was made — `false` with a non-empty `requested` and an empty `effective` is the "older Yosys build dropped it" case, also surfaced as a `dont_use_unsupported` warning. Additive field, no `schema_version` bump. See "Request-level cell exclusion" above. |
 | `abc_constr` | object | **Always present** (issue #4662) — where the `abc -constr` inputs came from: `{source, driving_cell, load_ff}`. `source` is `"request"` (`constraints.abc_constr`), `"builtin"` (the per-library table), or `null` (no `-constr` passed; `driving_cell`/`load_ff` are then `null` and the `unsupported_cell_library` warning names the skipped capability). Additive field, no `schema_version` bump. |
 | `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
+| `sources_unused` | array\<object\> | **Always present** (issue #10945) — the `sources` entries none of whose modules survived the requested top's elaboration, in request order. `[]` when the top uses every named source and whenever the run's log establishes nothing. Each entry is a `{path, scope}` envelope: a source the request spelled relatively is `{"path": "<as declared>", "scope": "request"}`, resolved from the request file's directory; one spelled absolutely is the usual `repo`/`external` envelope, so no host path is recorded. Read from the run's own Yosys log — no second engine invocation. See "Named sources the top does not use" below for what it can and cannot establish. Additive field, no `schema_version` bump. |
 | `memory_mapping` | object | **Always present** (issue #2745) — bounded evidence of what happened to inferred memories: `{status, reason, modules, script_path}`. `status` is one of `"none_detected"`, `"lowered_to_logic"`, `"optimized_away"`, `"surviving"`, `"mixed"`, `"indeterminate"`; `reason` is a free-text explanation, non-`null` only when something is `"indeterminate"`. `modules` is one row per module definition with at least one memory at any stage, sorted by name: `{module, status, elaborated_memories, elaborated_memory_bits, pre_lowering_memories, final_memories}`. `script_path` is the side evidence script, the same `{path, scope}` shape as `script_path`. See "`memory_mapping`" below for the stages, the classification rules, overhead, and limitations. Additive field, no `schema_version` bump. |
 | `blackbox_modules` | array\<string\> \| null | **Always present** (issue #2745) — sorted names of modules declared `(* blackbox *)`/`(* whitebox *)` that still have at least one instance in the final mapped design. **Their area is not included in `area_um2`** (Yosys's `stat -liberty` has no area for them) and they are never counted as memories. `[]` when there are none; `null` when the evidence invocation failed and the list could not be established. Additive field, no `schema_version` bump. |
 | `netlist_path` | object | The mapped gate-level netlist (`write_verilog -noattr`'s output), normalized to the `{path, scope}` shape `env_provenance.repo_relative_path()` defines (issue #1844, matching the precedent `klt pex`/`klt sim` set in issue #1261): `path` is repo-relative and `scope` is `"repo"` when the netlist resolves inside the invocation's repo, else `{"path": null, "scope": "external"}` — the absolute path is never echoed, so a committed evidence record never leaks it. `external` has three causes — no repository above the request, a path outside it, or a request file's directory the repository ignores (an ignored `.klt/` under a tracked request directory is still `repo`); see ["When paths are reported as `scope: "external"`"](#when-paths-are-reported-as-scope-external). Never re-derive `instance_count`/`area_um2` by parsing this file. |
@@ -2003,7 +2004,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist); mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given — the digest `klt functional-verification`, `klt formal` and `klt equiv` record for HDL too, which `klt signoff` compares per role), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist). For several sources `input` also carries `ordered_content_hash` (issue #10945): the same per-file digests in **request order**, hashed under their own label — equal across equivalent checkouts, different for the same files in another order. Mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
 | `arithmetic` | object \| null | `null` unless `request.arithmetic` was given (issue #1722) — the arithmetic-architecture substitution and, in `"auto"` mode, the per-candidate delay/area table it selected from: `{mode, requested, min_width, status, reason, adder_widths, target_period_ns, selected_architecture, candidates, selected_measured}`. See "Arithmetic architecture" above for the full field-by-field description; each `candidates[].measured.netlist_path`/`script_path` is the same `{path, scope}` shape as the top-level fields (issue #1844). |
@@ -2500,6 +2501,75 @@ which has no mapped figures, does not carry the field. `--rerun` against a
 report committed before this field lists `modules` as drift, as it does any
 field a report grows.
 
+## Named sources the top does not use
+
+`hierarchy -check -top` removes every module the requested top cannot reach.
+A named source whose modules all go that way is in neither the netlist nor
+`modules`, and before issue #10945 nothing in the report said so. That
+matters because the mapping of the modules that *stay* depends on which
+sources are named and on their order: appending a source the top never
+instantiates, or naming the same files in another order, can move
+`instance_count`, `area_um2` and `netlist_sha256` (reproduced on one
+hierarchical design with one cell library and corner). `--order-sensitivity`
+does not see it — that permutes declarations inside modules and leaves the
+source list as written.
+
+`sources_unused` names such sources. It costs no second engine invocation:
+the evidence is in the run's own Yosys log, in the lines each `read_verilog`
+front-end section prints for the modules it defined and the lines the
+`hierarchy` pass prints for the modules it removed.
+
+**Entry shape.** One entry per unused source, in request order, each a
+`{path, scope}` envelope. A source the request spelled relatively is
+`{"path": "<as declared>", "scope": "request"}`: join it to the request
+file's directory, exactly as the request's own entry is resolved. A source
+spelled absolutely is the envelope every other path field uses — `repo` with
+the checkout-relative path, or `external` with no path — so a committed
+report never gains a host path. In `--format text` the list is one line,
+`sources_unused: <name>, <name>`, absent when nothing is unused.
+
+**What it establishes.** A source is listed when it defined at least one
+module in its own read and every one of them was removed, and none was
+derived:
+
+- A source with a retained module is never listed, whether its other modules
+  were removed or not.
+- A module that `hierarchy` derived for a parameterised instance counts as
+  retained. It removes the unspecialised definition by name once the
+  `$paramod` specialisations exist, so the removal line alone would read as
+  unused.
+- Sources read with `-defer` (a module-qualified `parameters` entry) are read
+  the same way: there the front end stores an AST per module and `hierarchy`
+  removes the stored definitions, the derived ones included.
+- The front-end section is matched to a source by the path text the script
+  wrote, absolute or repo-relative.
+
+**What it does not claim.** The diagnostic fails silent. It lists nothing
+when the log carries no front-end sections or no `hierarchy` pass, and
+nothing in these cases, each of which removal lines cannot settle:
+
+- A source whose only modules are blackboxes. An empty module is one, and
+  `hierarchy` keeps an unused blackbox without logging a removal.
+- A source that defined no module in its own read — a header of macros, or a
+  file whose modules sit under a false `` `ifdef ``.
+- A source that any other named source reads through `` `include ``, directly
+  or through the headers it names. Its modules can all be removed while its
+  macros still reach the elaboration through the preprocessor. The include
+  graph is followed through literal file names, looked up beside the
+  including file; an include that resolves nowhere is under a false branch
+  (a reached one that is missing fails the run). When an `` `include ``
+  names its target through a macro the graph cannot be read, and nothing is
+  listed for that run.
+- A run with `sv_frontend: "sv2v"`. Yosys reads one converted file, so no
+  module can be attributed to a named source: the list is `[]`.
+- A request with one source: the top comes from it, so the list is `[]`.
+
+Naming fewer sources or reordering them can still change the mapped netlist;
+this field makes the unused ones visible and
+`provenance.input.ordered_content_hash` records the order a report was
+produced from. Making the mapping itself independent of the source list is
+not done here.
+
 ## `warnings`: engine diagnostics and missing library capabilities
 
 A bounded, deterministic summary of every `Warning: ` line in the captured
@@ -2880,6 +2950,27 @@ the same relative path sort order reproduce it. The embedded `fresh` report
 carries the current digest. An edited, added or removed source still reports
 drift, as does a change in any other verdict-bearing field.
 
+A seventh row, for several sources, `provenance.input.ordered_content_hash`
+(issue #10945), compares the request-order pin a multi-source report records
+beside the shared digest. The same files in another order are `drifted` on
+this row alone: the shared digest does not depend on order and the committed
+netlist still re-hashes. So cheap mode no longer reads `match` for a
+reordered request. A report recorded before the pin has no order to compare;
+the row is then absent from `checks[]` and named in `skipped[]` with a reason
+saying that the source bytes were verified and their order was not:
+
+```json
+"skipped": [{"field": "provenance.input.ordered_content_hash",
+             "reason": "report records no provenance.input.ordered_content_hash: source bytes were verified, their order was not (predates issue #10945); rerun klt synthesize and commit the new report to pin the order"}]
+```
+
+Such a report — whichever of the order-independent digests it carries — is
+`match` for any order of the request, and only `--rerun` can see a reorder.
+To get an ordered pin, run `klt synthesize` again and commit the new report
+in place of the old one. Neither older-digest tolerance reaches the pin: it is
+hashed under its own label and never equals either of them, so a report that
+carries a pin still drifts on a reorder whatever its `content_hash` says.
+
 The `synthesis` check compares the fast flag, reduced passes and custom script
 SHA-256. A legacy report with no block uses default mapping. A malformed block
 or a change in mapping effort or script content reports `drifted`. Full
@@ -2955,6 +3046,15 @@ Run-scoped bookkeeping is dropped from **both** sides before the diff:
 its own `.klt/synthesize/<run_id>/`), so leaving them in would make `--rerun`
 report `"drifted"` unconditionally. The embedded `fresh` report in the
 response is never canonicalized — read the real paths off it.
+
+The request-order pin (issue #10945) is compared whenever the committed report
+carries it: a reordered request is `drifted` on
+`provenance.input.ordered_content_hash` even when the mapped netlist comes out
+identical. On a report recorded before the pin, that field and
+`sources_unused` are dropped from the fresh side of the diff instead of
+drifting, so an older report is still compared on every result it records. A
+list of unused sources that appears, disappears or changes is drift on
+`sources_unused`.
 
 The opt-in `sensitivity` block (issue #10226) is dropped from both sides
 too: `--rerun` does not replay `--order-sensitivity` — comparing band

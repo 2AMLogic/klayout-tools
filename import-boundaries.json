@@ -1814,8 +1814,10 @@
         "klayout_tools.synthesize_preplacement_library",
         "klayout_tools.synthesize_preplacement_netlist",
         "klayout_tools.synthesize_preplacement_verify",
+        "klayout_tools.synthesize_report_check",
         "klayout_tools.synthesize_script",
         "klayout_tools.synthesize_timeout",
+        "klayout_tools.synthesize_unused_sources",
         "klayout_tools.synthesize_x_scan"
       ]
     },

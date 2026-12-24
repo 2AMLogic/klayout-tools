@@ -34,3 +34,11 @@ def test_render_path_field_renders_a_bare_string_verbatim():
     assert ep.render_path_field("ref.sp") == "ref.sp"
     assert ep.render_path_field("/tmp/elsewhere/ref.sp") == "/tmp/elsewhere/ref.sp"
     assert ep.render_path_field("") == ""
+
+
+def test_render_path_field_renders_a_request_relative_path():
+    """Issue #10945: a `klt synthesize` source the request spelled relatively
+    is a `{"path", "scope": "request"}` envelope, rendered as that spelling."""
+    assert ep.render_path_field({"path": "rtl/unused.v", "scope": "request"}) == (
+        "rtl/unused.v"
+    )
