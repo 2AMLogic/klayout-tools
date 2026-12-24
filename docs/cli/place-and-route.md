@@ -1458,7 +1458,9 @@ exists once it has a location):
    (its LEF `SIZE`, swapped for a rotated `orientation`) expanded by the
    halo on each side, keeping standard cells (and the detailed placer's own
    legalization) out of the margin so the macro's pins stay reachable and
-   its edges are not abutted by logic.
+   its edges are not abutted by logic. It is dropped for the `"route"`
+   stage's `filler_placement` call only, so physical-only fillers do fill
+   under it (issue #10894; see "Macro keep-outs" below).
 2. **Power delivery** — only when `request.power` is also given: a
    `define_pdn_grid -macro -halo ... -grid_over_boundary` /
    `add_pdn_connect` pair per halo'd macro, connecting the macro's own
@@ -1525,6 +1527,33 @@ setting, `library.tapcell.row_cut_halo`, controls where those cut rows and
 their end caps end up; see ["Row cut around a hard
 macro"](#row-cut-around-a-hard-macro-librarytapcellrow_cut_halo-issue-10203)
 below.
+
+**The blockage and the filler pass (issue #10894).** A placement blockage
+keeps *logic* off the margin; it does not keep off the physical-only cells
+`tapcell` and `filler_placement` insert — but only the second of those
+honors it. `tapcell` cuts each row that meets the macro and puts an end cap
+at the cut end and a tap cell inside the piece without looking at the
+blockage, so a piece wider than the blockage can carry both with one site
+between them, and `filler_placement` then leaves that site — and every other
+site under the blockage — empty. Two gf180mcu cells one site (0.56 µm) apart
+leave 0.16 µm between their implants: `klt drc --deck gf180mcu` reports
+`nplus.space.1`/`pplus.space.1` while the route reads `status: "ok"` with
+`route_drc_violation_count: 0`. The `"route"` stage therefore destroys the
+blockages it wrote immediately before its `filler_placement` call and
+re-creates them, unchanged, immediately after it: by that point nothing
+movable is placed any more, the DEF and the checkpoint keep the blockage,
+and every site of every cut row piece gets a filler. The generated
+`pnr_<top>_route.tcl` shows the `odb::dbBlockage_destroy` loop, then
+`filler_placement`/`global_connect`, then the floorplan stage's own
+`create_blockage` line again. Only a blockage this flow wrote is touched —
+one whose rectangle is a `macros[].halo`/`keepout` blockage and that is
+hard, instance-less and without a density cap, exactly what
+`create_blockage -region` creates — so a blockage a DEF floorplan brought in
+keeps its attributes and its effect on the fill, and a request whose macros
+declare neither field keeps byte-identical route Tcl. Live on a 4-bit
+register beside a 22.4 x 25.2 µm macro with `keepout: 10` and the default
+row cut (`tests/test_place_and_route_blockage_fill_live.py`): 4
+`nplus.space.1`, 4 `pplus.space.1` and 1 `nwell.space.1` before, 0 after.
 
 ## Timing-driven/repair-iteration routing flags (`route_critical_nets_percentage`, `max_antenna_repair_iterations`)
 
@@ -5478,6 +5507,9 @@ ceils the right one, so a row never ends closer to the macro than the
 requested halo, and in practice ends up to one site further out (2.24 µm on
 a 0.56 µm site). `macros[].halo` and `macros[].keepout` do not reach this
 cut (see "Macro keep-outs" above), and before #10203 no request field did.
+The pieces the cut leaves beside the macro are filled to their last site by
+the `"route"` stage's filler pass, wherever the blockage sits
+(issue #10894, "The blockage and the filler pass" under "Macro keep-outs").
 
 **Why 2 µm is not enough on gf180mcu 9-track.** `gf180mcu_fd_sc_mcu9t5v0__
 endcap` draws its N-well (21/0) from x = -2.93 to 1.55 µm in its own frame —
