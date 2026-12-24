@@ -1,0 +1,355 @@
+"""Macro pin figures against the routing tracks that cross them (issue #10922).
+
+The detailed router gives a terminal an access point only where a routing
+track crosses one of its pin figures. A terminal with none ends in
+
+    [WARNING DRT-0418] Term <instance>/<pin> has no pins on routing grid
+
+and its net stays open however long routing runs. OpenROAD prints that when
+the route stage starts, after floorplan, placement, CTS and global routing
+have been paid for, and only in its own log. The condition depends on the
+pin figures, the track patterns and the macro origin alone, so this module
+evaluates it in the floorplan stage, as soon as ``make_tracks`` has run:
+
+- :func:`pin_track_probe_lines` appends a read-only probe to the floorplan
+  script. It asks OpenDB for every track pattern, and for which terminals of
+  the requested macros the router checks.
+- :func:`parse_pin_track_report` joins that with the pin figures read from
+  the macro LEF, applies the rule of
+  :mod:`klayout_tools.place_and_route_pin_tracks`, and searches for the
+  nearest origin at which every checked pin is on a track.
+- :func:`pin_track_fields` puts the block into the floorplan stage entry's
+  ``macro_pin_tracks`` field, warns about each macro affected, and, where
+  ``macros[].require_pins_on_track`` is set, fails the stage.
+
+Limit: which terminals are checked is read at the floorplan stage, not again
+at the route stage.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from . import _warn
+from ._tcl import tcl_literal
+from .place_and_route_base import PlaceAndRouteError, format_warning_line
+from .place_and_route_pin_tracks import (
+    TrackLayer,
+    Tracks,
+    macro_pin_figures,
+    nearest_on_track_offset,
+    off_track_pins,
+)
+
+_PREFIX = "KLT_PIN_TRACKS"
+
+#: How far from the requested origin, in each axis, the nearest origin with
+#: every pin on a track is searched.
+RADIUS_UM = 5.0
+
+#: Pins a warning or an error names before counting the rest.
+_NAMED = 8
+
+_WARNING = "macro pins off routing tracks (issue #10922): "
+
+#: The error code of a floorplan stage failed by ``require_pins_on_track``.
+OFF_TRACK_CODE = "macro_pins_off_track"
+
+
+def pin_track_probe_lines(macros: list[dict[str, Any]]) -> list[str]:
+    """Tcl appended to the floorplan script after ``write_db``: the track
+    patterns, and the terminals the router checks, for ``macros``.
+
+    Read-only, so it must precede the macro pin gap probe, which empties the
+    design. It runs inside ``catch``: a failure costs the report, never the
+    stage. ``[]`` without macros.
+    """
+    if not macros:
+        return []
+    helpers = Path(__file__).with_suffix(".tcl").read_text(encoding="utf-8")
+    names = " ".join(tcl_literal(macro["instance"]) for macro in macros)
+    return [
+        *helpers.splitlines(),
+        "if {[catch {",
+        "  klt_pin_track_grid",
+        f"  klt_pin_track_terms [list {names}]",
+        "} klt_pin_track_error]} {",
+        f'  puts "{_PREFIX} FAILED $klt_pin_track_error"',
+        "}",
+    ]
+
+
+def _ints(fields: Sequence[str]) -> list[int] | None:
+    try:
+        return [int(field) for field in fields]
+    except ValueError:
+        return None
+
+
+def _facts(
+    stdout: str,
+) -> tuple[Tracks, tuple[int, int] | None, dict[str, dict[str, Any]], str | None]:
+    """The track patterns, ``(dbu, manufacturing grid)``, per-instance facts
+    and the probe's failure reason, from a floorplan stage's stdout."""
+    tracks: Tracks = {}
+    units: tuple[int, int] | None = None
+    instances: dict[str, dict[str, Any]] = {}
+    failed: str | None = None
+    for raw in stdout.splitlines():
+        marker, _, rest = raw.partition(" ")
+        if marker != _PREFIX:
+            continue
+        kind, _, rest = rest.partition(" ")
+        fields = rest.split()
+        if kind == "FAILED":
+            failed = rest.strip() or failed
+        elif kind == "UNITS" and len(fields) == 2 and (numbers := _ints(fields)):
+            units = (numbers[0], numbers[1])
+        elif kind == "LAYER" and len(fields) == 2:
+            tracks[fields[0]] = TrackLayer(fields[1])
+        elif (
+            kind == "PATTERN"
+            and len(fields) == 5
+            and fields[0] in tracks
+            and fields[1].lower() in ("x", "y")
+            and (numbers := _ints(fields[2:]))
+        ):
+            axis = fields[1].lower()
+            layer = tracks[fields[0]]
+            tracks[fields[0]] = replace(
+                layer, **{axis: (*getattr(layer, axis), tuple(numbers))}
+            )
+        elif kind == "MISSING" and len(fields) == 1:
+            instances[fields[0]] = {"found": False}
+        elif kind == "INSTANCE" and len(fields) == 3:
+            instances[fields[0]] = {
+                "found": True,
+                "master": fields[1],
+                "type": fields[2],
+                "checked": set(),
+            }
+        elif kind == "TERM" and len(fields) == 3 and fields[0] in instances:
+            if fields[2] == "1":
+                instances[fields[0]]["checked"].add(fields[1])
+    return tracks, units, instances, failed
+
+
+def _um(value: int, dbu: int) -> float:
+    return round(value / dbu, 6)
+
+
+def _macro_record(
+    macro: dict[str, Any],
+    tracks: Tracks,
+    units: tuple[int, int] | None,
+    info: dict[str, Any] | None,
+    failed: str | None,
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "instance": macro["instance"],
+        "cell": None,
+        "status": "unmeasured",
+        "reason": failed,
+        "checked_pin_count": None,
+        "off_track_pin_count": None,
+        "off_track_pins": None,
+        "on_track_offset_um": None,
+        "on_track_origin_um": None,
+    }
+    if failed is not None:
+        return record
+    if units is None:
+        record["reason"] = "the engine reported no track patterns"
+        return record
+    dbu, grid = units
+    if info is None:
+        record["reason"] = "the engine reported nothing for the instance"
+        return record
+    if not info["found"]:
+        record["reason"] = "the instance is not in the design"
+        return record
+    record["cell"] = info["master"]
+    if info["type"] != "BLOCK":
+        record["status"] = "not_checked"
+        record["reason"] = (
+            f"master type {info['type']} is not BLOCK; the detailed router "
+            "does not check its pins"
+        )
+        return record
+    figures = macro_pin_figures(macro, dbu)
+    if figures is None:
+        record["reason"] = (
+            f"the LEF pins of master '{macro['lef_master']}' cannot be read"
+        )
+        return record
+    pins = {pin: figures.get(pin, []) for pin in sorted(info["checked"])}
+    off = off_track_pins(pins, tracks)
+    offset = nearest_on_track_offset(
+        pins, tracks, radius=round(RADIUS_UM * dbu), grid=grid or 1
+    )
+    shift = [_um(value, dbu) for value in offset] if offset is not None else None
+    record.update(
+        status="measured",
+        reason=None,
+        checked_pin_count=len(pins),
+        off_track_pin_count=len(off),
+        off_track_pins=off,
+        on_track_offset_um=shift,
+        on_track_origin_um=(
+            [
+                round(macro["x_um"] + shift[0], 6),
+                round(macro["y_um"] + shift[1], 6),
+            ]
+            if shift is not None
+            else None
+        ),
+    )
+    return record
+
+
+def parse_pin_track_report(stdout: str, macros: list[dict[str, Any]]) -> dict[str, Any]:
+    """The ``macro_pin_tracks`` block from a floorplan stage's stdout.
+
+    ``status`` is ``"measured"`` unless a macro could not be evaluated, then
+    ``"unmeasured"`` with a ``reason`` and ``null`` totals. A macro whose
+    master the router does not check is ``"not_checked"`` with the reason,
+    never counted as having zero off-track pins.
+    """
+    tracks, units, instances, failed = _facts(stdout)
+    records = [
+        _macro_record(macro, tracks, units, instances.get(macro["instance"]), failed)
+        for macro in macros
+    ]
+    unmeasured = [record for record in records if record["status"] == "unmeasured"]
+    measured = [record for record in records if record["status"] == "measured"]
+    return {
+        "status": "unmeasured" if unmeasured else "measured",
+        "reason": "; ".join(
+            f"{record['instance']}: {record['reason']}" for record in unmeasured
+        )
+        or None,
+        "off_track_pin_count": (
+            sum(record["off_track_pin_count"] for record in measured)
+            if not unmeasured
+            else None
+        ),
+        "off_track_macro_count": (
+            sum(1 for record in measured if record["off_track_pin_count"])
+            if not unmeasured
+            else None
+        ),
+        "offset_search_radius_um": RADIUS_UM,
+        "macros": records,
+    }
+
+
+def _names(pins: Sequence[str]) -> str:
+    named = ", ".join(pins[:_NAMED])
+    return named if len(pins) <= _NAMED else f"{named} and {len(pins) - _NAMED} more"
+
+
+def _signed(value: float) -> str:
+    return f"{value:+g}" if value else "0"
+
+
+def _offset_text(record: dict[str, Any]) -> str:
+    offset = record["on_track_offset_um"]
+    if offset is None:
+        return (
+            f"no origin within {RADIUS_UM:g} um of the requested one puts "
+            "every pin on a track"
+        )
+    return (
+        "the nearest origin with every pin on a track is offset by "
+        f"({_signed(offset[0])}, {_signed(offset[1])}) um"
+    )
+
+
+def _macro_warning(record: dict[str, Any]) -> str:
+    pins = record["off_track_pins"]
+    return (
+        f"{_WARNING}{record['instance']} has {len(pins)} of "
+        f"{record['checked_pin_count']} checked pins that no routing track "
+        f"crosses ({_names(pins)}); {_offset_text(record)}. The detailed "
+        "router gives such a pin no access point and leaves its net open "
+        "(DRT-0418); move the macro, or set macros[].require_pins_on_track "
+        "to fail here (stages[0].macro_pin_tracks)"
+    )
+
+
+def _block_warnings(block: dict[str, Any] | None) -> list[str]:
+    if block is None:
+        return []
+    warnings = [
+        _macro_warning(record)
+        for record in block["macros"]
+        if record["off_track_pin_count"]
+    ]
+    if block["status"] == "unmeasured":
+        warnings.append(
+            f"{_WARNING}the check could not run: {block['reason']}. "
+            "stages[0].macro_pin_tracks still lists each macro"
+        )
+    return warnings
+
+
+def refuse_off_track(
+    block: dict[str, Any] | None, macros: list[dict[str, Any]]
+) -> None:
+    """Fail the floorplan stage when a macro with ``require_pins_on_track``
+    has a checked pin no track crosses, naming the macro and the pins
+    (issue #10922). An unmeasured macro fails nothing: it is not evidence.
+    """
+    strict = [
+        macro["instance"] for macro in macros if macro.get("require_pins_on_track")
+    ]
+    flagged = [
+        record
+        for record in (block or {}).get("macros", [])
+        if record["instance"] in strict and record["off_track_pin_count"]
+    ]
+    if not flagged:
+        return
+    clauses = [
+        f"macro {record['instance']} has {len(record['off_track_pins'])} checked "
+        f"pin(s) that no routing track crosses (DRT-0418): "
+        f"{_names(record['off_track_pins'])}. {_offset_text(record).capitalize()}"
+        for record in flagged
+    ]
+    raise PlaceAndRouteError(
+        "openroad 'floorplan' stage failed: "
+        + "; ".join(clauses)
+        + " (macros[].require_pins_on_track)",
+        code=OFF_TRACK_CODE,
+        details={"macro_pin_tracks": block},
+    )
+
+
+def pin_track_fields(
+    stage: str, completed: Any, macros: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The floorplan stage entry's ``macro_pin_tracks`` field, from that
+    stage's stdout; ``{}`` for every other stage and ``null`` without macros.
+
+    Each warning is written to stderr here, before placement starts, so a
+    run that fails later still shows it. With
+    ``macros[].require_pins_on_track``, a macro with off-track pins fails the
+    stage with the block in the error's ``details``. ``completed`` is
+    duck-typed on ``stdout``.
+    """
+    if stage != "floorplan":
+        return {}
+    block = parse_pin_track_report(completed.stdout or "", macros) if macros else None
+    for warning in _block_warnings(block):
+        _warn.warn(format_warning_line(warning))
+    refuse_off_track(block, macros)
+    return {"macro_pin_tracks": block}
+
+
+def pin_track_warnings(stages: list[dict[str, Any]]) -> list[str]:
+    """The response ``warnings`` slice, from the floorplan stage entry a
+    resumed run replays from its record."""
+    return _block_warnings(stages[0].get("macro_pin_tracks") if stages else None)

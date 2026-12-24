@@ -1269,6 +1269,8 @@ def _run_single_corner(
         )
         stages[-1]["threads"] = actual_threads
         stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
+        # Issue #10922: fails the stage here when `require_pins_on_track` is set.
+        stages[-1].update(_route_overflow.pin_track_fields(stage, completed, macros))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1449,7 +1451,13 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend([*pin_access, *_route_overflow.gap_warnings(stages)])
+    warnings.extend(
+        [
+            *pin_access,
+            *_route_overflow.gap_warnings(stages),
+            *_route_overflow.pin_track_warnings(stages),
+        ]
+    )
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
