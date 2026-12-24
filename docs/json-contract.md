@@ -3800,7 +3800,9 @@ no `schema_version` bump, and the classic envelope is unchanged:
   `passed_count` or per-file `present` check; `summary` states no count.
   Every remaining `attestation.checks[]` entry carries an `id` (its kind,
   role and identity keys, e.g. `command:audit:ci-run`) and the list is
-  sorted by `id`.
+  sorted by `id`. `attestation.covered` lists the attested members -- paths
+  only, no digests, so it moves only with the inventory; the grader refuses
+  (`unverifiable_provenance`) a records file that does not match it exactly.
 - `provenance.input` is `{"path": {"path", "scope": "repo"},
   "content_hash", "records": {"path", "scope": "repo"}}` for every item:
   `content_hash` is the inventory's own SHA-256 -- what a manifest pins --

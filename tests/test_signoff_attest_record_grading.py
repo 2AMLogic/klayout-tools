@@ -373,3 +373,39 @@ def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys):
     assert [m["reason"] for m in graded["detail"]["artifact_binding"]["members"]] == [
         "records_unreadable"
     ]
+
+
+# --- the envelope states its coverage; the records file must match it ------- #
+
+
+@pytest.mark.parametrize("damage", ["dropped", "added"])
+def test_records_that_do_not_match_the_attested_coverage_are_refused(
+    tmp_path, capsys, damage
+):
+    """A records file that drops an attested member, or vouches for one the
+    attestation never covered, is unverifiable -- never ``met``."""
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(repo, 1, _item1_inventory())
+    code, envelope = _attest(repo, 1, inventory, capsys)
+    assert code == 0
+    records = _records_path(repo, 1)
+    lines = records.read_text().splitlines(keepends=True)
+    if damage == "dropped":
+        records.write_text("".join(line for line in lines if "ota.sch" not in line))
+        name = "design/ota.sch"
+    else:
+        stray = {"path": "zz/extra.txt", "role": "source", "sha256": "0" * 64}
+        records.write_text(records.read_text() + rec.render_records([stray]))
+        name = "zz/extra.txt"
+
+    graded = _graded(repo, envelope, 1)
+
+    assert _verdict(graded) == ("unmet", "unverifiable_provenance")
+    assert graded["detail"]["artifact_binding"]["members"] == [
+        {
+            "path": name,
+            "content_hash": None,
+            "status": "unverifiable",
+            "reason": "records_incomplete",
+        }
+    ]

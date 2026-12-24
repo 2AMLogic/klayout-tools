@@ -2927,7 +2927,9 @@ klt signoff --attest 1 --inventory attest/item1.json \
   per-file `present` checks. Every remaining check -- commands, pins, metric
   and citation checks -- carries an `id` (its kind, role and identity keys,
   e.g. `command:audit:ci-run`) and the list is sorted by `id`, so a check
-  one PR adds is its own hunk. `attestation.record_format` is `2`.
+  one PR adds is its own hunk. `attestation.record_format` is `2`, and
+  `attestation.covered` lists the members attested -- paths only, so it
+  changes only with the inventory, never with a file's content.
 
 A content entry is `{"path", "role", "sha256"}`. The line carries its own
 hashing rule, so the grader recomputes the same digest:
@@ -2971,7 +2973,10 @@ edit to a covered file changes neither the envelope nor the manifest's
   context cannot read is `unverifiable_provenance`, naming the member under
   `detail.artifact_binding.members`. The records file is graded like any
   other bound artifact -- the git index, not the working tree, is the basis
-  (issue #5857) -- so commit it with the envelope.
+  (issue #5857) -- so commit it with the envelope. Because the envelope
+  states what it covered, a records file that lacks an attested member, or
+  vouches for one the attestation never covered, is `unverifiable_provenance`
+  naming it: dropping a line is not a way around the pin.
 - A PR that edits a covered file re-attests to renew that file's line. Two
   PRs that renew the *same* line still conflict: that conflict is the gate
   working, not a defect of the format.

@@ -19,7 +19,7 @@ from .env_provenance import find_repo_root
 from .signoff_artifact import resolve_input_artifact_value
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
-from .signoff_git_source import GitPath, git_scoped
+from .signoff_git_source import GitPath, git_scoped, member_label
 from .signoff_records import parse_records
 
 
@@ -280,6 +280,30 @@ def _folded(input_verified: bool | None, results: list[Any]) -> bool | None:
     return True if input_verified is True and statuses == {"verified"} else None
 
 
+def _uncovered(envelope: Mapping[str, Any], lines: list[Any]) -> list[dict[str, Any]]:
+    """The record format's coverage floor (issue #5945): one unverifiable
+    member per name the envelope's ``attestation.covered`` list and its
+    records lines disagree on -- an attested member with no line, or a line
+    for a member the attestation never covered. ``[]`` when they agree, or
+    when the envelope states no coverage (only ``--check`` can then tell)."""
+    attestation = envelope.get("attestation")
+    covered = attestation.get("covered") if isinstance(attestation, Mapping) else None
+    if not isinstance(covered, list) or not all(isinstance(n, str) for n in covered):
+        return []
+    listed = {member_label(line["path"]) for line in lines}
+    return [
+        _unverifiable(name, None, "records_incomplete")
+        for name in sorted(set(covered) ^ listed)
+    ]
+
+
+def _unverified(input_verified: bool | None) -> bool | None:
+    """``input_verified`` after a records file that could not be graded: an
+    inventory already known stale stays ``False``, a verified one becomes
+    unverifiable (``None``)."""
+    return False if input_verified is False else None
+
+
 def fold_records(
     envelope: Mapping[str, Any],
     spec: Mapping[str, Any],
@@ -294,13 +318,14 @@ def fold_records(
 
     Every pinned line goes through the one member verification the classic
     envelope's own pins go through -- raw bytes and pinned Git blobs through
-    :func:`verify_generic_input_set`, ``attest: "yaml"`` lines through the
+    :func:`verify_generic_input_set``, ``attest: "yaml"`` lines through the
     canonical-parse re-hash of :mod:`.signoff_attest_canonical_yaml` -- so
     ``verified`` / ``stale`` / ``unverifiable`` mean exactly what they mean
     for a ``paths`` set. A records file that is unreadable, malformed or
     empty is ``unverifiable``, never a pass; a stale line is ``False``. The
-    grader holds no inventory semantics: whether the file set is *complete*
-    is ``klt signoff --attest --check``'s to decide."""
+    envelope states its own coverage: a records file that does not cover
+    exactly ``attestation.covered`` is unverifiable, each disagreement named
+    (:func:`_uncovered`)."""
     ref = records_binding(envelope)
     if ref is None:
         return None, input_verified
@@ -310,9 +335,12 @@ def fold_records(
     lines = _read_records(ref, spec, evidence_dir, repo_root)
     if lines is None:
         named = ref.get("path") if isinstance(ref, Mapping) else None
-        return [_unverifiable(named, None, "records_unreadable")], (
-            False if input_verified is False else None
+        return [_unverifiable(named, None, "records_unreadable")], _unverified(
+            input_verified
         )
+    gap = _uncovered(envelope, lines)
+    if gap:
+        return gap, _unverified(input_verified)
     raw, yaml_members, refused = _record_members(lines, envelope.get("t1_item"))
     results: list[dict[str, Any]] = [
         *verify_generic_input_set(raw, spec, evidence_file, repo_root),

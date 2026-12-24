@@ -19,21 +19,21 @@ committed evidence in two:
   aggregates removed and every per-file ``present`` check moved to the
   records file. What remains (commands, pins, metric and citation checks) is
   keyed by a stable ``id`` and sorted by it, so entries two PRs each add
-  occupy their own hunks. ``provenance.input.content_hash`` -- what a
-  manifest pins -- is the hash of the *inventory*, the append-only judgment
-  record; ``provenance.input.records`` names the records file.
+  occupy their own hunks. ``attestation.covered`` lists the members attested
+  (paths only, so it moves only with the inventory), the manifest pin
+  ``provenance.input.content_hash`` is the inventory's own hash, and
+  ``provenance.input.records`` names the records file.
 
-Counts and the summary are recomputed by every ``--attest``/``--check`` run
-and shown in its live output, never committed. The gate is unchanged: a
-covered file whose line was not renewed fails ``--check`` (a changed, missing
-or extra line is drift) and, in the manifest grader, makes the citation
-stale (:func:`klayout_tools.signoff_input_set.fold_records` re-hashes each
-line exactly as the classic envelope's checks are re-hashed).
-
-The classic envelope is untouched: ``--check`` reads either format, from the
-committed envelope's own ``attestation.record_format``. This module reads
-and writes the format and locates its file; it imports no producer and no
-grader.
+Counts and the summary are recomputed by every ``--attest``/``--check`` run,
+never committed. The gate is unchanged: a covered file whose line was not
+renewed fails ``--check`` (a changed, missing or extra line is drift) and, in
+the manifest grader, makes the citation stale
+(:func:`klayout_tools.signoff_input_set.fold_records` re-hashes each line as
+the classic envelope's checks are re-hashed, and refuses a records file that
+does not cover exactly ``attestation.covered``). The classic envelope is
+untouched: ``--check`` reads the format off the committed envelope's own
+``attestation.record_format``. This module reads and writes the format and
+locates its file; it imports no producer and no grader.
 """
 
 from __future__ import annotations
@@ -345,15 +345,14 @@ def _judgment_block(attestation: Mapping[str, Any]) -> dict[str, Any]:
     block: dict[str, Any] = {}
     for key, value in attestation.items():
         if key == "checks":
-            value = sorted(
-                (
-                    check
-                    for check in attestation["checks"]
-                    if check.get("check") != "present"
-                ),
+            block["checks"] = sorted(
+                (check for check in value if check.get("check") != "present"),
                 key=_check_order,
             )
-        if key not in ("check_count", "passed_count", "description"):
+            block["covered"] = [
+                member_label(line["path"]) for line in lines_from_checks(value)
+            ]
+        elif key not in ("check_count", "passed_count", "description"):
             block[key] = value
     if "description" in attestation:
         block["description"] = attestation["description"]

@@ -154,7 +154,13 @@ def test_committed_envelope_carries_no_aggregate_or_count(item1):
         "records": {"path": RECORDS.format(item=1), "scope": "repo"},
     }
     assert doc["status"] == "pass"
-    assert _records_path(repo, 1).name not in json.dumps(doc["attestation"])
+    # What was covered is the envelope's to state -- paths only, never a digest.
+    assert doc["attestation"]["covered"] == [
+        "design/bias.sch",
+        "design/ota.sch",
+        "netlist/ota.spice",
+    ]
+    assert not any("sha256" in check for check in doc["attestation"]["checks"])
 
 
 def test_judgment_checks_are_keyed_by_a_stable_id_and_sorted(tmp_path):
