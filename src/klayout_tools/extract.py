@@ -174,15 +174,13 @@ from ._report_verify import load_committed_report as _load_committed_report
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
-    InvalidDeckOptionError,
     MosCapacitorDevice,
     ParasiticsDeck,
-    UnknownExtractionDeckError,
     deck_content_hash,
     get_extraction_deck,
-    get_parasitics_deck,
 )
-from .decks.parasitics import device_deck_options, resolve_parasitic_corner
+from .decks import get_parasitics_deck as get_parasitics_deck
+from .decks.parasitics import device_deck_options
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -370,7 +368,11 @@ from .extract_pin_source import (
     duplicate_pin_warnings,
     note_selected_label,
 )
-from .extract_preflight import preflight_layout, require_declared_set_for_rename
+from .extract_preflight import (
+    preflight_layout,
+    require_declared_set_for_rename,
+    resolve_parasitics_deck,
+)
 
 # `--probe` evaluation (issues #2986, #10207) lives in its own module: the
 # rows now resolve `probe:` net selectors as well as filling `probes[]`.
@@ -2184,12 +2186,7 @@ def run_extract(
     # Resolve the RC table once, before any geometry is evaluated.
     parasitics_deck: ParasiticsDeck | None = None
     if parasitics:
-        try:
-            parasitics_deck = resolve_parasitic_corner(
-                deck_name, get_parasitics_deck(deck_name), requested_deck_options
-            )
-        except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(str(exc)) from exc
+        parasitics_deck = resolve_parasitics_deck(deck_name, requested_deck_options)
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (

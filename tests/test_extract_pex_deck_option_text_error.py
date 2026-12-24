@@ -1,0 +1,312 @@
+"""``klt extract`` / ``klt pex``: a ``--deck-option`` key or value holding
+control characters, as the ``--format text`` error line shows it (issue
+#10859).
+
+The same defect ``test_extract_pex_input_text_error`` covers for the names
+beside it (issue #10766), on the entry a deck refuses: the deck registry
+composes the message with the key or the value as given, and each site that
+re-raised it carried the deck name alone. So an ESC in a key or a value drove
+the terminal and a newline in it split the line into one that read like a
+``klt extract: ...`` line of klt's own. Each error now carries every key and
+value of the options it resolved; the text line shows each control character
+as an escape, and the JSON envelope keeps the message as composed.
+
+Four sites refuse an entry, each behind a row: the preflight's deck lookup
+(``klt extract`` without ``--pdk``, and a ``klt pex --dry-run``); the
+model-binding lookup a ``--pdk`` resolves ahead of it; the RC table's
+``parasitic_corner``, on ``klt extract --parasitics`` and on the dry run.
+
+The layout is ``test_extract``'s synthetic sky130 inverter; a ``--pdk`` row
+resolves a PDK install holding only the directory ``find_pdk`` probes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+from klayout_tools.decks import (
+    InvalidDeckOptionError,
+    get_extraction_deck,
+    get_parasitics_deck,
+)
+from klayout_tools.decks.parasitics import resolve_parasitic_corner
+from klayout_tools.extract import ExtractError, run_extract
+from klayout_tools.extract_pdk_resolve import resolve_pdk_and_model_bindings
+from klayout_tools.extract_preflight import (
+    carried_deck_options,
+    preflight_layout,
+)
+from klayout_tools.pex import PexError
+from klayout_tools.pex_dry_run import run_pex_dry_run
+from test_extract_pex_input_text_error import (
+    _HOSTILE,
+    _SHOWN,
+    _json_error,
+    _no_control_characters,
+    _Row,
+    _stderr,
+)
+from test_extract_pex_input_text_error import gds as gds
+from test_pex import _write_request, _write_schematic_dut, _write_testbench
+
+
+def _pdk_root(tmp_path: Path, variant: str) -> str:
+    """A PDK install holding only the directory ``find_pdk`` probes, so
+    ``--pdk`` resolves and the deck lookup that follows it runs."""
+    (tmp_path / "pdk_install" / variant / "libs.tech").mkdir(parents=True)
+    return str(tmp_path / "pdk_install")
+
+
+def _refused(deck: str, options: dict[str, str]) -> str:
+    """The message of the lookup that refuses ``options``: the RC table's for
+    ``parasitic_corner``, which only it reads; the device deck's for the rest."""
+    if "parasitic_corner" in options:
+        with pytest.raises(InvalidDeckOptionError) as raised:
+            resolve_parasitic_corner(deck, get_parasitics_deck(deck), options)
+        return str(raised.value)
+    with pytest.raises(InvalidDeckOptionError) as raised:
+        get_extraction_deck(deck, options)
+    return str(raised.value)
+
+
+def _unknown_key(name: str) -> dict[str, str]:
+    """A ``--deck-option`` key no device declares, holding ``name``."""
+    return {name: "1"}
+
+
+def _refused_value(option: str) -> Callable[[str], dict[str, str]]:
+    """A declared ``--deck-option`` key whose value, ``name``, is refused."""
+
+    def options(name: str) -> dict[str, str]:
+        return {option: name}
+
+    return options
+
+
+def _deck_option_args(options: dict[str, str]) -> list[str]:
+    return [
+        part
+        for key, value in options.items()
+        for part in ("--deck-option", f"{key}={value}")
+    ]
+
+
+def _extract_deck_option(
+    tmp_path: Path,
+    gds: str,
+    name: str,
+    *,
+    deck: str,
+    options: Callable[[str], dict[str, str]],
+    pdk: str | None = None,
+    parasitics: bool = False,
+) -> _Row:
+    """``klt extract`` refuses a ``--deck-option`` entry before it reads the
+    layout: the preflight's deck lookup, or with ``pdk`` the model-binding
+    lookup that runs ahead of it. ``parasitics`` adds the RC table, the only
+    reader of ``parasitic_corner``."""
+    argv = ["extract", gds, "--deck", deck, *_deck_option_args(options(name))]
+    if parasitics:
+        argv.append("--parasitics")
+    if pdk is not None:
+        argv += ["--pdk", pdk, "--pdk-root", _pdk_root(tmp_path, pdk)]
+    return _Row(
+        [*argv, "-o", str(tmp_path / "out.spice")],
+        _refused(deck, options(name)),
+    )
+
+
+def _pex_dry_run_deck_option(
+    tmp_path: Path,
+    gds: str,
+    name: str,
+    *,
+    deck: str,
+    options: Callable[[str], dict[str, str]],
+) -> _Row:
+    """``klt pex --dry-run`` runs the same lookups, and re-raises the
+    extraction failure as a ``PexError`` the renderer reads through."""
+    testbench = _write_testbench(
+        tmp_path / "tb.spice", _write_schematic_dut(tmp_path / "dut.spice")
+    )
+    request = str(_write_request(tmp_path / "req.json", testbench))
+    argv = ["pex", gds, request, "--dry-run", "--deck", deck]
+    return _Row(
+        [*argv, *_deck_option_args(options(name))],
+        f"extraction failed: {_refused(deck, options(name))}",
+    )
+
+
+#: Every failing command, by the ``--deck-option`` entry it prints.
+_ROWS: dict[str, Callable[[Path, str, str], _Row]] = {
+    "extract-deck-option-key": partial(
+        _extract_deck_option, deck="sky130", options=_unknown_key
+    ),
+    "extract-deck-option-key-pdk": partial(
+        _extract_deck_option, deck="sky130", options=_unknown_key, pdk="sky130A"
+    ),
+    "extract-deck-option-value": partial(
+        _extract_deck_option, deck="gf180mcu", options=_refused_value("poly_res")
+    ),
+    "extract-deck-option-value-pdk": partial(
+        _extract_deck_option,
+        deck="gf180mcu",
+        options=_refused_value("poly_res"),
+        pdk="gf180mcuD",
+    ),
+    "extract-mim-option": partial(
+        _extract_deck_option, deck="gf180mcu", options=_refused_value("mim_option")
+    ),
+    "extract-mim-option-pdk": partial(
+        _extract_deck_option,
+        deck="gf180mcu",
+        options=_refused_value("mim_option"),
+        pdk="gf180mcuD",
+    ),
+    "extract-parasitic-corner": partial(
+        _extract_deck_option,
+        deck="gf180mcu",
+        options=_refused_value("parasitic_corner"),
+        parasitics=True,
+    ),
+    "extract-parasitic-corner-pdk": partial(
+        _extract_deck_option,
+        deck="gf180mcu",
+        options=_refused_value("parasitic_corner"),
+        pdk="gf180mcuD",
+        parasitics=True,
+    ),
+    "pex-dry-run-deck-option-key": partial(
+        _pex_dry_run_deck_option, deck="sky130", options=_unknown_key
+    ),
+    "pex-dry-run-parasitic-corner": partial(
+        _pex_dry_run_deck_option,
+        deck="gf180mcu",
+        options=_refused_value("parasitic_corner"),
+    ),
+}
+
+
+@pytest.mark.parametrize("row", sorted(_ROWS))
+def test_text_shows_the_entry_escaped_on_one_line(row, gds, tmp_path, capsys):
+    """The issue's reproducer. Before the fix the line carried the raw ESC
+    and CR, and the raw newline started a second line reading ``klt extract:
+    ok forged``."""
+    case = _ROWS[row](tmp_path, gds, _HOSTILE)
+
+    err = _stderr(case.argv, capsys)
+
+    assert err == f"klt {case.argv[0]}: {case.message.replace(_HOSTILE, _SHOWN)}\n"
+    assert _no_control_characters(err)
+
+
+@pytest.mark.parametrize("row", sorted(_ROWS))
+def test_json_keeps_the_message_verbatim(row, gds, tmp_path, capsys):
+    """The envelope carries the message as composed, control characters and all."""
+    case = _ROWS[row](tmp_path, gds, _HOSTILE)
+
+    assert _json_error(case.argv, capsys) == {
+        "command": case.argv[0],
+        "message": case.message,
+    }
+
+
+@pytest.mark.parametrize("row", sorted(_ROWS))
+def test_text_keeps_a_printable_entry_as_spelled(row, gds, tmp_path, capsys):
+    """An entry with nothing to escape renders exactly the message the JSON
+    envelope carries -- the pre-fix spelling."""
+    case = _ROWS[row](tmp_path, gds, "plain")
+
+    assert _stderr(case.argv, capsys) == f"klt {case.argv[0]}: {case.message}\n"
+    assert _json_error(case.argv, capsys)["message"] == case.message
+
+
+def test_carried_deck_options_names_each_key_and_value():
+    """The deck name comes first at each site; this is what follows it. An
+    empty key or value has nothing to show, and is left out."""
+    assert carried_deck_options(None) == ()
+    assert carried_deck_options({}) == ()
+    assert carried_deck_options({"poly_res": "1k"}) == ("poly_res", "1k")
+    assert carried_deck_options({"a": "1", "b": "2"}) == ("a", "1", "b", "2")
+    assert carried_deck_options({"a": "", "": "2"}) == ("a", "2")
+
+
+def test_the_errors_name_the_deck_and_the_entry_they_cite(gds, tmp_path):
+    """The library's errors name what their messages interpolate, at each of
+    the four sites; ``str`` of each -- what a library caller and the JSON
+    envelope read -- is as before."""
+    with pytest.raises(ExtractError) as raised:
+        preflight_layout(gds, "sky130", deck_options={_HOSTILE: "1"})
+    assert raised.value.carried == ("sky130", _HOSTILE, "1")
+    assert str(raised.value) == _refused("sky130", {_HOSTILE: "1"})
+
+    with pytest.raises(ExtractError) as raised:
+        preflight_layout(gds, "gf180mcu", deck_options={"poly_res": _HOSTILE})
+    assert raised.value.carried == ("gf180mcu", "poly_res", _HOSTILE)
+    assert str(raised.value) == _refused("gf180mcu", {"poly_res": _HOSTILE})
+
+    with pytest.raises(ExtractError) as raised:
+        resolve_pdk_and_model_bindings(
+            deck_name="sky130",
+            deck_options={_HOSTILE: "1"},
+            pdk_variant="sky130A",
+            pdk_root=_pdk_root(tmp_path, "sky130A"),
+            device_models=None,
+        )
+    assert raised.value.carried == ("sky130", _HOSTILE, "1")
+    assert str(raised.value) == _refused("sky130", {_HOSTILE: "1"})
+
+    with pytest.raises(ExtractError) as raised:
+        run_extract(
+            gds,
+            "gf180mcu",
+            output=str(tmp_path / "out.spice"),
+            parasitics=True,
+            deck_options={"parasitic_corner": _HOSTILE},
+        )
+    assert raised.value.carried == ("gf180mcu", "parasitic_corner", _HOSTILE)
+    assert str(raised.value) == _refused("gf180mcu", {"parasitic_corner": _HOSTILE})
+
+
+def test_the_pex_dry_run_error_names_the_entry_it_cites(gds, tmp_path):
+    """A dry run wraps the extraction failure in a ``PexError`` of its own
+    prose; the strings it cites are read off the error that one chains."""
+    testbench = _write_testbench(
+        tmp_path / "tb.spice", _write_schematic_dut(tmp_path / "dut.spice")
+    )
+    request = str(_write_request(tmp_path / "req.json", testbench))
+    with pytest.raises(PexError) as raised:
+        run_pex_dry_run(
+            gds, [request], "gf180mcu", deck_options={"parasitic_corner": _HOSTILE}
+        )
+    assert str(raised.value) == (
+        f"extraction failed: {_refused('gf180mcu', {'parasitic_corner': _HOSTILE})}"
+    )
+
+    cause = raised.value.__cause__
+    assert isinstance(cause, ExtractError)
+    assert cause.carried == ("gf180mcu", "parasitic_corner", _HOSTILE)
+
+
+def test_the_rc_table_is_read_through_extract(monkeypatch):
+    """``resolve_parasitics_deck`` reads the table off ``extract``'s own
+    ``get_parasitics_deck`` -- the seam the tests that swap in a reduced table
+    depend on, for the dry run as for the real run."""
+    from klayout_tools import extract
+    from klayout_tools.extract_preflight import resolve_parasitics_deck
+
+    table = object()
+    names: list[str] = []
+
+    def get_parasitics_deck(name: str) -> object:
+        names.append(name)
+        return table
+
+    monkeypatch.setattr(extract, "get_parasitics_deck", get_parasitics_deck)
+
+    assert resolve_parasitics_deck("gf180mcu", None) is table
+    assert names == ["gf180mcu"]

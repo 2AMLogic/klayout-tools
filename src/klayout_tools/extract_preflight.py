@@ -3,16 +3,19 @@
 checks the real extraction runs without ever starting the extraction engine.
 
 Everything here is cheap and side-effect-free: file existence, deck
-resolution, the layout read, top-cell resolution, the FinFET option refusal
-and the declared-pin-set requirement. Nothing writes, and no device or
-connectivity extraction happens -- reading the stream to resolve ``--top`` is
-a file read, not an extraction.
+resolution, the RC table's ``parasitic_corner``, the layout read, top-cell
+resolution, the FinFET option refusal and the declared-pin-set requirement.
+Nothing writes, and no device or connectivity extraction happens -- reading
+the stream to resolve ``--top`` is a file read, not an extraction.
 
 One helper, two callers: :func:`klayout_tools.extract.extract_netlist_from_layout`
 (which then goes on to extract) and
 :func:`klayout_tools.pex_dry_run.run_pex_dry_run` (which stops here). The
 split exists so the two can never drift -- a dry run that re-implemented
 these checks would report the same errors only by coincidence.
+:func:`resolve_parasitics_deck` is the same arrangement for the RC table,
+which :func:`klayout_tools.extract.run_extract` resolves before any geometry
+is evaluated.
 """
 
 from __future__ import annotations
@@ -28,13 +31,14 @@ from .decks import (
     InvalidLabelLayerError,
     UnknownExtractionDeckError,
 )
+from .decks.parasitics import resolve_parasitic_corner
 from .extract_progress import stage
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover -- typing only
     import klayout.db as kdb
 
-    from .decks import ExtractionDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
 
 
 class LayoutPreflight(NamedTuple):
@@ -81,6 +85,56 @@ def require_declared_set_for_rename(
         )
 
 
+def carried_deck_options(deck_options: Mapping[str, str] | None) -> tuple[str, ...]:
+    """Every key and every value of a ``--deck-option`` mapping, for an
+    error whose message interpolates one of them to carry (issue #10859).
+
+    The deck registry composes the message for the entry it refuses, with
+    the key or the value as given. The sites that re-raise it as an
+    :class:`ExtractError` build theirs from ``str(exc)`` and cannot tell
+    which entry that was, so they carry them all: one with nothing to escape
+    is shown as it is spelled, so an entry the message does not name changes
+    nothing. An empty string is dropped -- there is nothing in it to show.
+    """
+    return tuple(
+        part
+        for key, value in (deck_options or {}).items()
+        for part in (key, value)
+        if part
+    )
+
+
+def resolve_parasitics_deck(
+    deck_name: str, deck_options: Mapping[str, str] | None
+) -> ParasiticsDeck:
+    """The RC table of ``deck_name`` at the ``parasitic_corner`` its
+    ``deck_options`` name: one lookup for ``run_extract`` and the ``klt pex``
+    dry run, raised as the same :class:`ExtractError`.
+
+    The table is read off :mod:`klayout_tools.extract`'s own module
+    attribute ``get_parasitics_deck``, as :func:`preflight_layout` reads the
+    deck factory, so a caller that substitutes a parasitics deck there sees
+    it here too; the module is imported inside the function because `extract`
+    imports this one at load time.
+
+    The registry's message interpolates the deck name and the corner as
+    given, so a corner holding control characters reached the ``--format
+    text`` error line raw, and a newline in it split the line (issue
+    #10859). The error carries the corner, with the deck name and every
+    other ``--deck-option`` key and value.
+    """
+    from . import extract as _extract
+
+    try:
+        return resolve_parasitic_corner(
+            deck_name, _extract.get_parasitics_deck(deck_name), deck_options
+        )
+    except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
+        raise ExtractError(
+            str(exc), carried=(deck_name, *carried_deck_options(deck_options))
+        ) from exc
+
+
 def preflight_layout(
     path: str,
     deck_name: str,
@@ -102,9 +156,10 @@ def preflight_layout(
 
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
-    missing/ambiguous top cell. All but the option and label-layer entries
-    carry the ``path``, ``deck_name`` or ``top`` their message cites, for
-    the ``--format text`` error line to show as escapes (issue #10766).
+    missing/ambiguous top cell. All but the label-layer entries carry the
+    ``path``, ``deck_name``, ``top`` or ``deck_options`` key and value their
+    message cites, for the ``--format text`` error line to show as escapes
+    (issues #10766, #10859).
     """
     if not os.path.exists(path):
         raise ExtractError(f"file not found: {path}", carried=(path,))
@@ -126,7 +181,9 @@ def preflight_layout(
         InvalidDeckOptionError,
         InvalidLabelLayerError,
     ) as exc:
-        raise ExtractError(str(exc), carried=(deck_name,)) from exc
+        raise ExtractError(
+            str(exc), carried=(deck_name, *carried_deck_options(deck_options))
+        ) from exc
 
     # Imported lazily (after the cheap checks above) so `klt --version` and
     # argument parsing never pay the cost of loading the KLayout database

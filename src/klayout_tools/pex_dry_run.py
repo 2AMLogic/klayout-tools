@@ -20,15 +20,14 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo, pex_async
 from . import pex_digital_in_place as _dip
-from .decks import UnknownExtractionDeckError, get_parasitics_deck
-from .decks.parasitics import (
-    InvalidDeckOptionError,
-    device_deck_options,
-    resolve_parasitic_corner,
-)
+from .decks.parasitics import device_deck_options
 from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
-from .extract_preflight import preflight_layout, require_declared_set_for_rename
+from .extract_preflight import (
+    preflight_layout,
+    require_declared_set_for_rename,
+    resolve_parasitics_deck,
+)
 from .extract_validate import validate_run_extract_args
 from .pex import (
     SCHEMA_VERSION,
@@ -103,7 +102,8 @@ def _extraction_preflight(
     :class:`~klayout_tools.extract.ExtractError` is re-raised as the same
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
-    so a dry run's message is the real run's message.
+    so a dry run's message is the real run's message -- the RC table's
+    ``parasitic_corner`` refusal included (issue #10859).
     """
     device_options = device_deck_options(options.deck_options)
     try:
@@ -114,12 +114,7 @@ def _extraction_preflight(
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
-        try:
-            resolve_parasitic_corner(
-                deck_name, get_parasitics_deck(deck_name), options.deck_options
-            )
-        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
-            raise ExtractError(str(exc)) from exc
+        resolve_parasitics_deck(deck_name, options.deck_options)
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(
