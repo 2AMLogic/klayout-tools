@@ -24,13 +24,19 @@ Semantics, per named drawing layer:
 - Without a target density every candidate is used. With one, candidates are
   added window by window (deterministic lower-left order) until the window
   reaches the target or runs out of candidates.
+
+The layout is written as one GDSII or OASIS file. An output name that
+selects KLayout's Magic writer is refused (issue #10748): a Magic layout is
+one file per cell, each written beside the output path under the cell's own
+name, so beside a Magic input the result is the input's own cell files
+rewritten.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from ._c_stdout import require_distinct_output
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number, is_number
 from ._layout import bbox_um_dict, clip_box, load_layout, resolve_top_cell, write_layout
 
@@ -89,8 +95,8 @@ _EXCLUDE_MARKERS: dict[str, list[tuple[int, int]]] = {
 
 class FillError(Exception):
     """Raised when fill cannot be attempted (bad request, unreadable layout,
-    unmapped layer, an output path that is the input, ...). The CLI turns
-    this into exit code 1."""
+    unmapped layer, an output name that selects Magic output, an output path
+    that is the input, ...). The CLI turns this into exit code 1."""
 
 
 def _finite_positive(value: Any, name: str, allow_zero: bool = False) -> float:
@@ -357,6 +363,13 @@ def run_fill(
             ],
         }
 
+    ``output_path`` is written in the stream format its name selects, GDSII
+    or OASIS. A name that selects KLayout's Magic writer (``.mag``, ``.MAG``,
+    ``.mag.gz``) raises :class:`FillError` before the input is read (issue
+    #10748): KLayout would write one file per cell beside ``output_path``
+    under each cell's own name, so beside a Magic input that is the input's
+    own cell files rewritten.
+
     ``spacing_um`` is required: no PDK fill-to-drawing spacing is encoded in
     this repo with a citable source.
 
@@ -369,6 +382,9 @@ def run_fill(
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
     )
+    problem = magic_output_problem(output_path)
+    if problem:
+        raise FillError(problem)
     require_distinct_output(
         layout_path,
         output_path,
