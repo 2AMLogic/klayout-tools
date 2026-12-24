@@ -10,13 +10,19 @@ these names back):
   ``erc.floating_gate`` finding, but is *disclosed, not passed* -- its
   per-gate id moves from ``checked`` to ``inapplicable`` with reason
   :data:`REASON_FLOATING_GATE_DISCLOSED`, and the measured effect of every
-  box is echoed under ``provenance.floating_gate_allowed``.
+  box is echoed under ``provenance.floating_gate_allowed``. An entry may pin
+  itself to the layout its ``reason`` was derived on with
+  ``input_content_hash`` (issue #10829); a pin that differs from the run's
+  ``provenance.input.content_hash`` is kept out of the matching and echoed
+  with ``status: "layout_mismatch"``.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from ._digest import content_hash
 from ._paths import reject_unknown_keys
 from .coverage import work_id
 from .erc_spec import (
@@ -29,7 +35,10 @@ from .erc_spec import (
 
 REASON_FLOATING_GATE_DISCLOSED = "floating_gate_disclosed"
 FLOATING_GATE_ALLOWED_KEY = "floating_gate_allowed"
-_FLOATING_GATE_ALLOWED_KEYS = ("box", "reason")
+FLOATING_GATE_INPUT_HASH_KEY = "input_content_hash"
+STATUS_LAYOUT_MISMATCH = "layout_mismatch"
+_FLOATING_GATE_ALLOWED_KEYS = ("box", "reason", FLOATING_GATE_INPUT_HASH_KEY)
+_CONTENT_HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _ties_disclosure_reason(ties_disclosure: dict[str, Any] | None) -> str:
@@ -60,15 +69,36 @@ def _disclosed_undeclared_classes(
     return list(ties_disclosure.get("undeclared_classes") or [])
 
 
+def _input_content_hash_pin(
+    item: dict[str, Any], spec_path: str, where: str
+) -> str | None:
+    """``floating_gate_allowed[i].input_content_hash`` (issue #10829): the
+    layout-file digest an entry is pinned to, in the form
+    ``provenance.input.content_hash`` reports; ``None`` for an unpinned
+    entry. Strictly validated -- ``null``, a non-string, an empty or
+    malformed digest is a spec error naming the entry."""
+    if FLOATING_GATE_INPUT_HASH_KEY not in item:
+        return None
+    value = item[FLOATING_GATE_INPUT_HASH_KEY]
+    if not isinstance(value, str) or not _CONTENT_HASH_RE.fullmatch(value):
+        raise ErcError(
+            f"spec '{spec_path}': {where}.{FLOATING_GATE_INPUT_HASH_KEY} must be a "
+            '"sha256:<64 hex>" content hash of the layout file, as '
+            "`provenance.input.content_hash` reports it"
+        )
+    return value
+
+
 def validate_floating_gate_allowed(
     spec: dict[str, Any], spec_path: str
 ) -> list[dict[str, Any]]:
     """The optional top-level ``floating_gate_allowed`` spec key:
     ``[{"box": [left, bottom, right, top], "reason": "<text>"}]`` (micrometre
-    boxes, the shape ``nets[].unlabelled_allowed_boxes`` takes). Strictly
-    validated: a malformed/inverted box, an empty reason or an unknown key is
-    a spec error. Omitted/``null``/``[]`` -> ``[]`` (report byte-identical to
-    a spec without the key)."""
+    boxes, the shape ``nets[].unlabelled_allowed_boxes`` takes), each entry
+    optionally pinned with ``input_content_hash`` (issue #10829). Strictly
+    validated: a malformed/inverted box, an empty reason, a malformed pin or
+    an unknown key is a spec error. Omitted/``null``/``[]`` -> ``[]`` (report
+    byte-identical to a spec without the key)."""
     raw = spec.get(FLOATING_GATE_ALLOWED_KEY)
     if raw is None:
         return []
@@ -101,8 +131,54 @@ def validate_floating_gate_allowed(
             i,
             section=FLOATING_GATE_ALLOWED_KEY,
         )
-        entries.append({"box": box, "reason": reason.strip()})
+        entry: dict[str, Any] = {"box": box, "reason": reason.strip()}
+        pin = _input_content_hash_pin(item, spec_path, where)
+        if pin is not None:
+            entry[FLOATING_GATE_INPUT_HASH_KEY] = pin
+        entries.append(entry)
     return entries
+
+
+def floating_gate_input_hash(
+    allowed: list[dict[str, Any]], layout_file: str
+) -> str | None:
+    """The layout file's ``provenance.input.content_hash`` for
+    :func:`excuse_floating_gates`: the same :func:`content_hash` of the same
+    bytes the report's ``provenance.input`` carries, so a pin is compared
+    with what the report shows. ``None`` when no entry is pinned -- a spec
+    that declares none does not hash the file for the matcher."""
+    if any(FLOATING_GATE_INPUT_HASH_KEY in decl for decl in allowed):
+        return content_hash(layout_file)
+    return None
+
+
+def _floating_gate_echo(
+    allowed: list[dict[str, Any]], input_content_hash: str | None
+) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """``(echo, matching)`` for :func:`excuse_floating_gates`: the
+    ``provenance.floating_gate_allowed`` entry for every declaration, and
+    the ``(declaration, entry)`` pairs still allowed to match. An entry
+    pinned to a digest other than ``input_content_hash`` (``None`` = the run
+    has none) is left out of ``matching`` and marked
+    :data:`STATUS_LAYOUT_MISMATCH`: its ``reason`` describes a layout this
+    run did not read."""
+    echo: list[dict[str, Any]] = []
+    matching: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for decl in allowed:
+        out: dict[str, Any] = {
+            "box": list(decl["box"]),
+            "reason": decl["reason"],
+            "gates": [],
+        }
+        pin = decl.get(FLOATING_GATE_INPUT_HASH_KEY)
+        if pin is not None:
+            out[FLOATING_GATE_INPUT_HASH_KEY] = pin
+        if pin is None or pin == input_content_hash:
+            matching.append((decl, out))
+        else:
+            out["status"] = STATUS_LAYOUT_MISMATCH
+        echo.append(out)
+    return echo, matching
 
 
 def excuse_floating_gates(
@@ -110,23 +186,29 @@ def excuse_floating_gates(
     allowed: list[dict[str, Any]],
     dbu: float,
     bbox_dict: Any,
+    layout_file: str,
 ) -> tuple[set[str], list[dict[str, Any]]]:
     """Match would-be ``erc.floating_gate`` gates against ``allowed``.
 
     A floating gate is excused when its whole merged gate-role bbox lies
-    inside one declared box (first declared box wins). Returns
-    ``({gate_id, ...}, provenance_entries)``; every entry carries its
-    ``matched_gates`` count, 0 included, so a stale box is visible. Only
-    floating gates are matched, so full and ``findings_only`` runs agree."""
-    entries = [
-        {"box": list(a["box"]), "reason": a["reason"], "gates": []} for a in allowed
-    ]
+    inside one declared box (first declared box wins). An entry pinned with
+    ``input_content_hash`` takes part only when the pin equals the run's
+    ``provenance.input.content_hash`` of ``layout_file`` (issue #10829; see
+    :func:`floating_gate_input_hash`): a stale pin excuses nothing, so the
+    gate stays an ordinary finding and a later entry whose box contains it
+    may still match it. Returns ``({gate_id, ...}, provenance_entries)``;
+    every entry carries its ``matched_gates`` count, 0 included, so a stale
+    box is visible. Only floating gates are matched, so full and
+    ``findings_only`` runs agree."""
+    entries, matching = _floating_gate_echo(
+        allowed, floating_gate_input_hash(allowed, layout_file)
+    )
     excused: set[str] = set()
     for gate_entry, gate_region, is_floating in floating_gates:
         if not is_floating:
             continue
         bbox = gate_region.bbox()
-        for decl, out in zip(allowed, entries, strict=True):
+        for decl, out in matching:
             left, bottom, right, top = (round(v / dbu) for v in decl["box"])
             if (
                 bbox.left >= left
