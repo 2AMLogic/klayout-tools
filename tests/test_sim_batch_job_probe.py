@@ -17,12 +17,16 @@ from test_sim_batch import (
     _attach,
     _config,
     _FakeRunner,
+    _launches,
     _poll_with_clock,
     _receipt_job_kwargs,
+    _shard_resume_fixture,
     _split_runner,
     _status,
 )
 from test_sim_batch_async import _launch_dies_on, _submit_shards
+from test_sim_batch_resume_harvest_run import _harvest_run_fixture
+from test_sim_batch_resume_interrupted import _one_job_resume_fixture
 
 _ACCESS_DENIED = (
     "An error occurred (AccessDenied) when calling the HeadObject operation: "
@@ -55,7 +59,7 @@ def test_attach_reports_a_non_404_probe_failure_as_a_transport_error(tmp_path, s
 
     assert stderr in str(excinfo.value)
     assert "never submitted" not in str(excinfo.value)
-    assert excinfo.value.code != sb.BATCH_UNKNOWN_JOB_CODE
+    assert excinfo.value.code == sim_batch_reattach.BATCH_JOB_LOOKUP_FAILED_CODE
     assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
 
@@ -257,3 +261,177 @@ def test_shard_resume_does_not_resubmit_a_pending_shard_on_a_throttled_probe(
     after = json.loads(path.read_text())["shards"]
     assert after[2] == before[2]
     assert after[2]["state"] == "pending"
+
+
+# --------------------------------------------------------------------------- #
+# --resume: a job that cannot be looked up is not a missing one (issue #10605)
+# --------------------------------------------------------------------------- #
+
+_LOOKUP_FAILED = sim_batch_reattach.BATCH_JOB_LOOKUP_FAILED_CODE
+_MISSING = "An error occurred (404) when calling the HeadObject operation: Not Found"
+
+
+@pytest.fixture(
+    params=[
+        (_THROTTLED, _LOOKUP_FAILED),
+        (_ACCESS_DENIED, _LOOKUP_FAILED),
+        (None, _LOOKUP_FAILED),
+        (_EXPIRED, sb.BATCH_LAUNCH_CREDENTIALS_CODE),
+    ],
+    ids=["throttled", "denied", "timeout", "credentials"],
+)
+def failed_lookup(request):
+    """A failed ``job.json`` lookup and the ``error.code`` it is reported with."""
+    stderr, code = request.param
+    if stderr is None:
+        return subprocess.TimeoutExpired(cmd="aws", timeout=60.0), code
+    return fake_completed(returncode=254, stderr=stderr), code
+
+
+def _shards(path):
+    return json.loads(path.read_text())["shards"]
+
+
+def test_single_job_resume_stops_when_the_lookup_fails(
+    tmp_path, monkeypatch, failed_lookup
+):
+    failure, code = failed_lookup
+    runner, run, receipt = _one_job_resume_fixture(tmp_path, monkeypatch)
+    run()
+    recorded = receipt.read_text()
+    job_id = json.loads(recorded)["job_id"]
+    runner.queue(f"{job_id}/job.json", failure)
+
+    with pytest.raises(sim.SimError) as error:
+        run(resume=True)
+
+    assert error.value.code == code
+    assert job_id in str(error.value) and "--resume" in str(error.value)
+    assert len(_launches(runner)) == 1
+    assert receipt.read_text() == recorded
+
+    _, _, environment = run(resume=True)
+    assert environment["job_id"] == job_id
+    assert len(_launches(runner)) == 1
+
+
+def test_single_job_resume_submits_a_confirmed_missing_job_once(tmp_path, monkeypatch):
+    runner, run, receipt = _one_job_resume_fixture(tmp_path, monkeypatch)
+    run()
+    gone = json.loads(receipt.read_text())["job_id"]
+    runner.queue(f"{gone}/job.json", fake_completed(returncode=254, stderr=_MISSING))
+
+    _, _, environment = run(resume=True)
+
+    assert len(_launches(runner)) == 2
+    assert environment["job_id"] != gone
+    assert json.loads(receipt.read_text())["job_id"] == environment["job_id"]
+
+
+def test_shard_reattach_reports_the_shard_lost_when_the_lookup_fails(
+    tmp_path, monkeypatch, failed_lookup
+):
+    failure, _ = failed_lookup
+    runner, fleet, path = _shard_resume_fixture(tmp_path, monkeypatch)
+    fleet()
+    before = _shards(path)
+    job_id = before[1]["job_id"]
+    runner.queue(f"{job_id}/job.json", failure)
+
+    corners, _, environment = fleet(resume=True)
+
+    assert len(_launches(runner)) == 2
+    assert [c["status"] for c in corners] == ["pass", "pass", "error", "error"]
+    assert all(job_id in c["diagnostics"][0]["message"] for c in corners[2:])
+    assert environment["fleet"][1] is None
+    assert _shards(path) == before
+
+    corners, _, environment = fleet(resume=True)
+    assert [c["status"] for c in corners] == ["pass"] * 4
+    assert environment["fleet"][1]["job_id"] == job_id
+    assert len(_launches(runner)) == 2
+
+
+def _launched_run(tmp_path, monkeypatch, *, hosts, units):
+    """A ``run_sim`` sweep whose client gave up polling: every shard is
+    launched and none is collected. Its jobs are ``done`` from then on."""
+    supplies = tuple(1.0 + step / 10 for step in range(units))
+    runner, run, _, artifacts = _harvest_run_fixture(
+        tmp_path, monkeypatch, fail_second_shard=False, supplies=supplies, hosts=hosts
+    )
+    request = tmp_path / "request.json"
+    document = json.loads(request.read_text())
+    document["batch"]["poll_timeout_s"] = 0.01
+    request.write_text(json.dumps(document))
+    runner.default = fake_completed(_status("running"))
+    run()
+    runner.default = fake_completed(_status("done"))
+    path = artifacts / sb.BATCH_SHARDS_FILENAME
+    assert [e["state"] for e in _shards(path)] == ["launched"] * hosts
+    return runner, run, path
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+@pytest.mark.parametrize("units", [4, 2], ids=["resplit", "one-unit-left"])
+def test_run_sim_resume_launches_nothing_for_a_finished_shard_it_cannot_look_up(
+    tmp_path, monkeypatch, failed_lookup, units
+):
+    """The harvest reads the map before dispatch. Its other shard is reused, so
+    a dispatch would split the remaining units anew and not find their job."""
+    failure, _ = failed_lookup
+    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=units)
+    before = _shards(path)
+    job_id = before[1]["job_id"]
+    runner.queue(f"{job_id}/job.json", failure)
+
+    report = run(resume=True)
+
+    assert len(_launches(runner)) == 2
+    half = units // 2
+    statuses = [c["status"] for c in report["corners"]]
+    assert statuses == ["pass"] * half + ["error"] * half
+    for corner in report["corners"][half:]:
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "lost_shard"
+        assert job_id in diagnostic["message"]
+    assert report["environment"]["remote"]["resumable"] is True
+    assert report["environment"]["resume"]["resumed_corners"] == half
+    after = _shards(path)
+    assert after[0]["state"] == "collected" and after[1] == before[1]
+
+    report = run(resume=True)
+    assert [c["status"] for c in report["corners"]] == ["pass"] * units
+    assert len(_launches(runner)) == 2
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_run_sim_resume_keeps_a_running_shard_when_a_finished_one_is_unreadable(
+    tmp_path, monkeypatch
+):
+    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=3, units=3)
+    done, running, unreadable = _shards(path)
+    runner.queue(f"{running['job_id']}/status.json", fake_completed(_status("running")))
+    runner.queue(
+        f"{unreadable['job_id']}/job.json",
+        fake_completed(returncode=254, stderr=_THROTTLED),
+    )
+
+    report = run(resume=True)
+
+    assert len(_launches(runner)) == 3
+    assert [c["status"] for c in report["corners"]] == ["pass", "error", "error"]
+    after = _shards(path)
+    assert after[0]["job_id"] == done["job_id"]
+    assert after[1:] == [running, unreadable]
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_run_sim_resume_submits_a_confirmed_missing_shard_once(tmp_path, monkeypatch):
+    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=2)
+    gone = _shards(path)[1]["job_id"]
+    runner.queue(f"{gone}/job.json", fake_completed(returncode=254, stderr=_MISSING))
+
+    report = run(resume=True)
+
+    assert [c["status"] for c in report["corners"]] == ["pass", "pass"]
+    assert len(_launches(runner)) == 3
