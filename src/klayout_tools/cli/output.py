@@ -38,6 +38,9 @@ Design notes (additive envelope, not a wrapping one):
   supervisor that stopped reading) is undeliverable, and does not take the
   exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
   which points stderr at the null device, and ``exit_code`` still comes back.
+- A report whose stdout reader has gone (``klt drc --check ... | head -1``)
+  is undeliverable the same way (issue #10424): :func:`emit_success` points
+  stdout at the null device, and the caller's verdict code still comes back.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from .._broken_pipe import ignore_closed_stdout
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -103,18 +107,25 @@ def emit_success(
     which is responsible for printing whatever human-readable rendering the
     command defines; ``text_renderer`` is not part of the JSON contract. A
     character stdout cannot encode prints as a ``\\uXXXX`` escape rather than
-    aborting the render (:func:`_printable_stdout`).
+    aborting the render (:func:`_printable_stdout`). If stdout is absent or
+    its reader has gone, skip delivery and preserve the caller's verdict
+    code (issue #10424).
     """
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
     _warn.flush()
-    if format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
-    else:
-        with _printable_stdout():
-            text_renderer(payload)
+    if sys.stdout is None:
+        return
+    with ignore_closed_stdout():
+        if format == "json":
+            json.dump(payload, sys.stdout, indent=2)
+            print()
+        else:
+            with _printable_stdout():
+                text_renderer(payload)
+        # Block-buffered on a pipe: a reader that left is only heard from here.
+        sys.stdout.flush()
 
 
 @contextlib.contextmanager
@@ -435,6 +446,7 @@ def emit_error(
     exit_code: int = ERROR_EXIT_CODE,
     code: str | None = None,
     details: dict[str, Any] | None = None,
+    carried: Sequence[str] = (),
 ) -> int:
     """Emit an error envelope and return the exit code to use.
 
@@ -451,20 +463,14 @@ def emit_error(
     than hand-rolling a plain-text ``print`` that would bypass the envelope
     under ``--format json`` (issue #2029).
 
-    ``code`` is an optional machine-readable classification (issue #2721),
-    emitted as ``error.code`` **only when set** -- the envelope of every
-    error without one is byte-for-byte unchanged. It does not appear in the
-    ``--format text`` line, which stays the plain message.
-
-    ``details`` is an optional mapping of extra structured fields merged into
-    ``error`` (after the standard keys, which it cannot override); like
-    ``code`` it appears only in the JSON envelope and only when set.
-
-    A stderr whose reader has gone makes the envelope undeliverable, nothing
-    more: ``exit_code`` is returned as for any other error (issue #10317, see
-    :mod:`._error_envelope`).
+    ``code`` (issue #2721), ``details`` and ``carried`` (issue #10481) change
+    only what is written, each only when set: ``error.code``, further
+    ``error`` fields, and how the text line shows the caller's strings that
+    ``message`` interpolates. :func:`._error_envelope.write_error` does the
+    write and documents each, and the stderr whose reader has gone (issue
+    #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details)
+    write_error(command, message, format, code, details, carried)
     return exit_code
 
 

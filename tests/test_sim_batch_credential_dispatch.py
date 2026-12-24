@@ -349,7 +349,7 @@ def test_metadata_operation_failures_keep_the_imds_diagnostic(stderr):
 def test_resource_names_do_not_make_access_denied_a_credential_failure(uri):
     stderr = f"An error occurred (AccessDenied) when calling PutObject on {uri}"
     assert sim_batch_transport._classify_credential_reason(stderr) is None
-    assert sim_batch_transport._classify_launch_failure(stderr, 1) is None
+    assert sb._classify_launch_failure(stderr, 1) is None
 
 
 @pytest.mark.parametrize(
@@ -382,7 +382,7 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
     )
     assert sim_batch_transport._classify_credential_reason(stderr) == expected
     code = "batch_launch_credentials" if expected else None
-    assert sim_batch_transport._classify_launch_failure(stderr, 1) == code
+    assert sb._classify_launch_failure(stderr, 1) == code
 
 
 @pytest.mark.parametrize(
