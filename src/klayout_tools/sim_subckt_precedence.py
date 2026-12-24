@@ -6,6 +6,11 @@ library ahead of a definition therefore wins over it, with nothing in klt's
 report to show for it. :func:`read_definitions` lists the definitions in that
 order and :func:`shadowing` finds the one that wins.
 
+The deck ``klt sim`` writes reads the corner's own cards -- the parameter
+file, then each selected library section -- ahead of the netlist (#10631), so
+a definition there is ahead of every one in the netlist. ``leading`` carries
+them.
+
 Measured on ngspice-47: only the selected section counts, nested ``.lib`` cards
 and a library's own ``.include`` count where they stand, quotes around a section
 name and words after it are ignored, a name may follow on a ``+`` line, and a
@@ -17,10 +22,13 @@ resolve but ngspice may load is an :class:`Unread`, never skipped.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import tempfile
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from ._spice_text import spice_directive_text, spice_lib_section, spice_lib_tokens
+from .sim_mismatch_declarations import library_sections
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
     _ClosureWalk,
@@ -52,21 +60,57 @@ class Unread:
 
 
 Card = Definition | Unread
-_Step = tuple[str, str | None]  # (real path, selected section)
+_Step = tuple[str, str | None]  # (real path, selected section; None: an include)
+
+#: The deck the ``leading`` cards stand in is never written. As with a real
+#: deck, its directory is the first searched for a relative include; this one
+#: holds nothing.
+_DECK = os.path.join(tempfile.gettempdir(), "klt-sim-deck", "corner.cir")
 
 
-def read_definitions(netlist_path: str, pdk_root: str | None = None) -> list[Card]:
+def read_definitions(
+    netlist_path: str, pdk_root: str | None = None, *, leading: Sequence[_Step] = ()
+) -> tuple[list[Card], list[Card]]:
     """Every definition and unread reference of ``netlist_path``, in the order
-    ngspice meets them. ``pdk_root`` replaces ``$PDK_ROOT`` in the netlist's
-    own includes, as it does when a corner runs."""
+    ngspice meets them, and those of them the ``leading`` cards hold: the
+    ``(file, section)`` a generated deck reads ahead of the netlist --
+    ``models.param_file`` as ``(file, None)``, then each corner's ``.lib``
+    section (#10631) -- which come first, as they do for ngspice.
+    ``pdk_root`` replaces ``$PDK_ROOT`` in the netlist's own includes, as it
+    does when a corner runs."""
     netlist_path = os.path.abspath(netlist_path)
     text = "\n".join(
         _expand_include_line(line, number, netlist_path, pdk_root)[0] or line
         for number, line in enumerate(_read(netlist_path).split("\n"), 1)
     )
     walk = _ClosureWalk(netlist_path)
-    walk.resolve_libs(walk.read(netlist_path, text, strict=False), strict=False)
-    return _Reader(walk).read(os.path.realpath(netlist_path))
+    deck = walk.read(_DECK, _deck_text(leading), strict=False) if leading else []
+    walk.resolve_libs(deck + walk.read(netlist_path, text, strict=False), strict=False)
+    steps = [(os.path.realpath(path), section) for path, section in leading]
+    return _Reader(walk).read(os.path.realpath(netlist_path), steps)
+
+
+def _deck_text(leading: Sequence[_Step]) -> str:
+    """The deck's own cards: a library by its section, a parameter file whole."""
+    return "\n".join(
+        f'.lib "{path}" {section}' if section is not None else f'.include "{path}"'
+        for path, section in leading
+    )
+
+
+def deck_cards(models: dict[str, Any], library_context: tuple[Any, ...]) -> list[_Step]:
+    """The ``(file, section)`` cards every generated deck reads ahead of the
+    netlist (#10631), in ``corner_lib_lines``' order: the parameter file,
+    then each distinct library section a corner selects. ``library_context``
+    is :func:`~klayout_tools.sim_mismatch_declarations.gate_context`'s
+    ``(points, models.lib ref, resolve)``, so each resolves by ``sim``'s own
+    rule, as the deck resolves it; one that resolves to nothing is left to
+    the model resolution to refuse."""
+    points, models_lib_ref, resolve = library_context
+    param_file = resolve(models.get("param_file"))
+    leading: list[_Step] = [(param_file, None)] if param_file else []
+    leading.extend(library_sections(points, resolve(models_lib_ref), resolve))
+    return leading
 
 
 def shadowing(cards: list[Card], used: Definition) -> Definition | None:
@@ -129,11 +173,22 @@ class _Reader:
         self.cards: list[Card] = []
         self.scope: tuple[Definition, ...] = ()
 
-    def read(self, top: str) -> list[Card]:
-        """Expand depth-first with an explicit stack, each file once per scope."""
-        first: _Step = (top, None)
-        stack = [(first, self._scan(*first))]
+    def read(
+        self, top: str, leading: Sequence[_Step] = ()
+    ) -> tuple[list[Card], list[Card]]:
+        """Expand depth-first with an explicit stack, each file once per
+        scope. The ``leading`` files are read first, and their cards are
+        returned apart."""
         seen: set[tuple[_Step, tuple[Definition, ...]]] = set()
+        self._expand(leading, seen)
+        deck = list(self.cards)
+        self._expand(((top, None),), seen)
+        return self.cards, deck
+
+    def _expand(
+        self, roots: Sequence[_Step], seen: set[tuple[_Step, tuple[Definition, ...]]]
+    ) -> None:
+        stack = [(step, self._scan(*step)) for step in reversed(roots)]
         while stack:
             step = next(stack[-1][1], None)
             if step is None:
@@ -143,11 +198,13 @@ class _Reader:
             ):
                 seen.add((step, self.scope))
                 stack.append((step, self._scan(*step)))
-        return self.cards
 
     def _scan(self, key: str, selected: str | None) -> Iterator[_Step]:
         """Record one file's definitions and yield the files it reads. Only
         the ``selected`` section of a library counts; an include counts whole."""
+        if key not in self.sources:
+            self._unread(key, "unreadable")
+            return
         source = self.sources[key]
         for index, directive in _directives(source.lines, selected):
             if directive == ".lib":
