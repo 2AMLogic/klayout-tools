@@ -1657,15 +1657,12 @@ def _lef_pin_is_substrate(
 def _substrate_pin_names(
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
     cell_name: str,
-    lef_merged: set[str],
-    global_net_ports: int,
+    lef_pin_names: Iterable[str],
 ) -> set[str]:
-    """LEF-merged pins that stand for the cell's untapped substrate body."""
-    if not global_net_ports:
-        return set()
+    """The LEF pins among ``lef_pin_names`` on a substrate layer (#3749, #10972)."""
     return {
         name
-        for name in lef_merged
+        for name in lef_pin_names
         if _lef_pin_is_substrate(lef_macros, cell_name, name)
     }
 
@@ -1762,11 +1759,12 @@ def _wire_abstract_cells(
     that resolves *only* through the deck's synthesized ``substrate_net``
     global (an untapped device body with no drawn substrate tie), which
     neither pin source can name -- so it is dropped from the black box's
-    ``.SUBCKT`` pin list, with one ``warnings[]`` entry per affected cell
-    type naming the cell, the unresolved port count and the resolved pin
-    count. ``None`` (the default) or a zero entry warns about nothing; the
-    dropped port's *effect* on net naming elsewhere is fixed separately, in
-    :func:`_abstract_cell_body_identity_cover`.
+    ``.SUBCKT`` pin list unless a substrate-layer LEF pin carries it (bound
+    unprobed on any cell, issues #3749/#10972), with one ``warnings[]`` entry
+    per affected cell type naming the cell, the unresolved port count and the
+    resolved pin count. ``None`` (the default) or a zero entry warns about
+    nothing; the dropped port's *effect* on net naming elsewhere is fixed
+    separately, in :func:`_abstract_cell_body_identity_cover`.
 
     ``lef_layer_roles`` (issue #2658) is :func:`lef_layer_probe_roles`'s
     result for the active PDK, passed straight through to
@@ -1789,7 +1787,7 @@ def _wire_abstract_cells(
     unresolved: list[kdb.Net] = []
     joins = AbstractPinJoins(l2n)
     wired: list[tuple[kdb.SubCircuit, dict[str, int]]] = []
-    # Count LEF-merged substrate-role pins even when a verbose report is disabled.
+    # Count bound substrate-layer LEF pins even when a verbose report is disabled.
     substrate_pins_by_cell: dict[str, set[str]] = {}
 
     for cell_index, transforms in grouped.items():
@@ -1820,11 +1818,11 @@ def _wire_abstract_cells(
         # back one lower than the macro's true port count, and only a caller
         # who independently knew that count could tell.
         global_net_ports = (global_net_ports_by_cell or {}).get(cell_index, 0)
-        # Issue #3749: a LEF pin merged into the label-derived list on a
-        # substrate layer *is* that terminal, so it is carried, not dropped.
-        substrate_pins = _substrate_pin_names(
-            lef_macros, cell.name, lef_merged, global_net_ports
-        )
+        # A LEF pin on a substrate layer is the cell's body whatever its body
+        # score, so it is bound rather than probed (#3749, #4571, #10972): the
+        # merged pins on the label path, every resolved pin on a LEF-only cell.
+        lef_pin_names = lef_merged if source != "lef_abstract" else set(dict(pins))
+        substrate_pins = _substrate_pin_names(lef_macros, cell.name, lef_pin_names)
         substrate_pins_by_cell[cell.name] = substrate_pins
         if global_net_ports > len(substrate_pins):
             warnings.append(
@@ -1862,10 +1860,9 @@ def _wire_abstract_cells(
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             for pin_name, points in pins:
                 global_points = [(trans * point, role) for point, role in points]
-                # A LEF-merged substrate pin is the cell's body, not a point
-                # on a routed conductor: bind it to the substrate net without
-                # probing, so a signal drawn over the LEF box centre cannot
-                # capture it on some instances only (issue #4571).
+                # A substrate-layer LEF pin is the cell's body, not a point on
+                # a routed conductor: it is bound without probing, so a signal
+                # over the LEF box centre cannot capture it (#4571, #10972).
                 pin_net, declared = (
                     (_substrate_net(top_circuit, deck), False)
                     if pin_name in substrate_pins
