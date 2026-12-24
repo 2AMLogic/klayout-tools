@@ -157,7 +157,12 @@ def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
 #: The per-root clock inventory a faked OpenROAD stage dump must carry.
 #: `ClockPlan.inventory` raises without it for every declared root: hex of the
 #: UTF-8 root name (here `clk`) keys the period and clocked-register count.
-CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
+#: `clock__propagated` is the `cts` stage's own clock mode (issue #10681).
+CLOCK_METRICS = {
+    "clock__period_ns__636c6b": 1.1,
+    "clock__registers__636c6b": 2,
+    "clock__propagated": 0,
+}
 
 
 _STUB_VERSION_BANNER = "ngspice-99 : stub banner\n"

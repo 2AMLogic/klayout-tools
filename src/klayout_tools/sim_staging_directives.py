@@ -337,14 +337,17 @@ class _DirectiveRewriter:
         """Refuse a split file reference in a staged model closure.
 
         ngspice also accepts continuations on section definitions. Preserve
-        those unless the first argument is an absolute path or resolves to
-        a file relative to the carrying model.
+        those unless the first argument is an absolute path or resolves to a
+        file beside the carrying model, or beside its real file, which a
+        ``.lib`` card opens.
         """
         if _continuation(lines, index) is None:
             return
         expanded = os.path.expanduser(os.path.expandvars(target))
-        if not os.path.isabs(expanded) and not os.path.isfile(
-            os.path.join(os.path.dirname(item.local_path), expanded)
+        carriers = (item.local_path, os.path.realpath(item.local_path))
+        if not os.path.isabs(expanded) and not any(
+            os.path.isfile(os.path.join(os.path.dirname(carrier), expanded))
+            for carrier in carriers
         ):
             return
         raise ModelStagingError(

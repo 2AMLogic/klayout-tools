@@ -212,6 +212,7 @@ class StagedNetlist:
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
+    targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -378,6 +379,7 @@ def _stage_netlist_with(
         netlist=netlist,
         includes=tuple(includes),
         search_dirs=tuple(stager.inline_dirs),
+        targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -592,8 +594,7 @@ def _collect_model_roots(request: dict[str, Any], request_dir: str) -> list[_Mod
 def _declared_lib_refs(request: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
     """``(field, label, ref)`` for every model-library reference the request
     declares, in :func:`_collect_model_roots`'s order."""
-    models = request.get("models") or {}
-    yield from declared_model_refs(models)  # + param_file (#4759)
+    yield from declared_model_refs(request.get("models") or {})  # + param_file (#4759)
     corners = request.get("corners") or {}
     declared = [
         ("process", index, entry)
@@ -661,7 +662,6 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
-    from .sim_errors import SimError
     from .sim_osdi_pin import resolve_request_osdi
 
     options = request.get("options") or {}
@@ -702,8 +702,7 @@ def _rewrite_worker_request(
     ``osdi_names`` is the complete preload list in declared order, runner-
     resolved entries (issue #3819) verbatim among the staged names."""
     worker = copy.deepcopy(request)
-    models = worker.get("models")
-    rewrite_model_refs(models, lib_names)
+    rewrite_model_refs(worker.get("models"), lib_names)
     worker_corners = worker.get("corners") or {}
     process_entries = list(worker_corners.get("process") or []) + [
         unit.get("process")
