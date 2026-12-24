@@ -188,6 +188,7 @@ def test_stage_fingerprint_follows_declarations(tmp_path):
             port_map=None,
             effective_timeout_s=1,
             engine="yosys-sequential",
+            engine_version="0.67",
             induction_depth=1,
             sim_backend="iverilog",
         )
