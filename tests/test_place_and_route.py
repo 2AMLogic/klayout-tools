@@ -2961,6 +2961,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "connects": [],
         "global_connections": [],
         "unconnected_supplies": None,
+        "crossed_supplies": None,
         "split_cuts_drc": None,
         "row_rail": {
             "emitted": True,
@@ -3209,6 +3210,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
         "split_cuts_drc": None,
         "global_connections": [],
         "unconnected_supplies": None,
+        "crossed_supplies": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own

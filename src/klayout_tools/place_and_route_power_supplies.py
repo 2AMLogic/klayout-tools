@@ -1,5 +1,5 @@
 """Supply-pin connection rules for hard macros, and the count of instance
-supply pins left without a net (issue #10923).
+supply pins left without a net or tied to the opposite rail (issue #10923).
 
 The per-library ``add_global_connection`` table names the platform's own
 pin names (``^VDD$``, ``VPWR``, ...), and ``library.power_pins`` can only
@@ -13,15 +13,18 @@ the response still reported the preset as applied.
   and :func:`global_connection_lines` emits every rule -- the table's, then
   the caller's, additive only (no ``-power``/``-ground``) -- before
   ``global_connect``.
-- :func:`supply_probe_lines` appends a probe behind ``pdngen`` that counts
-  the instance terminals of signal type POWER or GROUND belonging to no net
-  -- the population ``PDN-0189`` names.
+- :func:`supply_probe_lines` appends a probe behind ``pdngen`` over the
+  instance terminals of signal type POWER or GROUND. It counts those
+  belonging to no net -- the population ``PDN-0189`` names -- and,
+  separately, those on the opposite rail: a POWER terminal on the ground
+  net or a GROUND terminal on the power net. A rule pattern broader than
+  meant does the latter, and only the engine knows what a pattern bound.
 - :func:`finish_stage` reads the probe into the floorplan stage entry's
-  ``unconnected_supplies`` block, which a resumed run replays from its
-  record, announces it to stderr and, under
+  ``unconnected_supplies`` and ``crossed_supplies`` blocks, which a resumed
+  run replays from its record, announces them to stderr and, under
   ``request.power.require_connected_supplies``, fails the stage.
-  :func:`response_block` restates the block in the response's ``power``
-  member and :func:`supply_warnings` in its ``warnings``.
+  :func:`response_block` restates a block in the response's ``power``
+  member and :func:`supply_warnings` both in its ``warnings``.
 
 Nothing here straps a macro. A rule only ties a pin to a net; the pin still
 needs metal to reach the grid (``macros[].halo`` and a strap above the pin's
@@ -31,7 +34,8 @@ Measured on OpenROAD 26Q3-1510-g6cb3f2b704 (2026-12-24): ``getSigType``
 answers ``POWER``/``GROUND`` as strings, a net-less ``getNet`` answers
 ``NULL``, a rule without a primary flag and with ``-inst_pattern`` binds
 only its matching instances, and ``pdngen`` warns ``PDN-0189`` for exactly
-the pins the probe counts.
+the pins the probe counts as open. Rules that swap a macro's two roles bind
+its pins to the opposite nets, silently but for the probe's second count.
 """
 
 from __future__ import annotations
@@ -44,38 +48,77 @@ from .place_and_route_power_pins import applied_power_pins
 
 _BEGIN = "===KLT_UNCONNECTED_SUPPLIES_BEGIN==="
 _END = "===KLT_UNCONNECTED_SUPPLIES_END==="
-_COUNT = "KLT_UNCONNECTED_SUPPLY_COUNT"
-_PIN = "KLT_UNCONNECTED_SUPPLY"
 _FAILED = "KLT_UNCONNECTED_SUPPLIES_FAILED"
 
+_UNCONNECTED = "unconnected_supplies"
+_CROSSED = "crossed_supplies"
+#: Per stage-entry and response field: the probe's (count, pin) line markers.
+_MARKERS = {
+    _UNCONNECTED: ("KLT_UNCONNECTED_SUPPLY_COUNT", "KLT_UNCONNECTED_SUPPLY"),
+    _CROSSED: ("KLT_CROSSED_SUPPLY_COUNT", "KLT_CROSSED_SUPPLY"),
+}
+
 _SAMPLE_LIMIT = 20
-_WARNING = "unconnected supply pins (issue #10923): "
+_WARNING = {
+    _UNCONNECTED: "unconnected supply pins (issue #10923): ",
+    _CROSSED: "crossed supply pins (issue #10923): ",
+}
 _FIELD = "request.power.global_connections"
 _GATE = "request.power.require_connected_supplies"
 _RULE_KEYS = frozenset({"net_role", "pin_pattern", "inst_pattern"})
 _NET_ROLES = ("power", "ground")
-_ADVICE = (
-    "no request.power.global_connections rule or library pin table matches "
-    "them; add a rule naming the macro's supply pins. A rule ties a pin to a "
-    "net -- it does not strap the macro: macros[].halo and a strap above the "
-    "pin's own layer are still needed"
-)
+_ADVICE = {
+    _UNCONNECTED: (
+        "no request.power.global_connections rule or library pin table matches "
+        "them; add a rule naming the macro's supply pins. A rule ties a pin to "
+        "a net -- it does not strap the macro: macros[].halo and a strap above "
+        "the pin's own layer are still needed"
+    ),
+    _CROSSED: (
+        "check the net_role and pin_pattern of every "
+        "request.power.global_connections rule and library pin table entry that "
+        "matches them, and any netlist connection to them"
+    ),
+}
+
+
+def _report_lines(found: str, field: str) -> tuple[str, ...]:
+    """The probe's Tcl printing one field's count and bounded sample from the
+    list variable ``found``."""
+    count, pin = _MARKERS[field]
+    return (
+        f'  puts "{count} [llength ${found}]"',
+        f"  foreach klt_term [lrange ${found} 0 [expr {{$klt_limit - 1}}]] {{",
+        f'    puts "{pin} $klt_term"',
+        "  }",
+    )
+
 
 _PROC = (
-    "proc klt_unconnected_supplies {klt_limit} {",
+    "proc klt_unconnected_supplies {klt_limit klt_power klt_ground} {",
     "  set klt_open {}",
+    "  set klt_crossed {}",
     "  foreach klt_inst [[ord::get_db_block] getInsts] {",
     "    foreach klt_iterm [$klt_inst getITerms] {",
     "      set klt_sig [$klt_iterm getSigType]",
     '      if {$klt_sig ne "POWER" && $klt_sig ne "GROUND"} continue',
-    '      if {[$klt_iterm getNet] ne "NULL"} continue',
-    '      lappend klt_open "[$klt_inst getName]/[[$klt_iterm getMTerm] getName]"',
+    "      set klt_net [$klt_iterm getNet]",
+    '      if {$klt_net eq "NULL"} {',
+    "        set klt_list klt_open",
+    "      } else {",
+    '        if {$klt_sig eq "POWER"} {',
+    "          set klt_rail $klt_ground",
+    "        } else {",
+    "          set klt_rail $klt_power",
+    "        }",
+    "        if {[$klt_net getName] ne $klt_rail} continue",
+    "        set klt_list klt_crossed",
+    "      }",
+    '      lappend $klt_list "[$klt_inst getName]/[[$klt_iterm getMTerm] getName]"',
     "    }",
     "  }",
-    f'  puts "{_COUNT} [llength $klt_open]"',
-    "  foreach klt_term [lrange $klt_open 0 [expr {$klt_limit - 1}]] {",
-    f'    puts "{_PIN} $klt_term"',
-    "  }",
+    *_report_lines("klt_open", _UNCONNECTED),
+    *_report_lines("klt_crossed", _CROSSED),
     "}",
 )
 
@@ -195,17 +238,20 @@ def global_connection_lines(
     return lines
 
 
-def supply_probe_lines(sample_limit: int = _SAMPLE_LIMIT) -> list[str]:
+def supply_probe_lines(
+    power: dict[str, Any], sample_limit: int = _SAMPLE_LIMIT
+) -> list[str]:
     """The probe: Tcl appended after ``pdngen`` that prints the count of
     instance supply pins with no net, then up to ``sample_limit`` of their
-    ``<instance>/<pin>`` names. It runs inside ``catch`` -- a failure costs
-    the count (reported unmeasured, with the engine's reason), never the
+    ``<instance>/<pin>`` names, then the same for the pins on the opposite
+    rail of ``power``'s two nets. It runs inside ``catch`` -- a failure costs
+    the counts (reported unmeasured, with the engine's reason), never the
     stage."""
-    guarded = (
-        "if {[catch {klt_unconnected_supplies "
-        + str(sample_limit)
-        + "} klt_supply_error]} {"
+    call = (
+        f"klt_unconnected_supplies {sample_limit} "
+        f"{{{power['power_net']}}} {{{power['ground_net']}}}"
     )
+    guarded = "if {[catch {" + call + "} klt_supply_error]} {"
     return [
         f'puts "{_BEGIN}"',
         *_PROC,
@@ -216,11 +262,14 @@ def supply_probe_lines(sample_limit: int = _SAMPLE_LIMIT) -> list[str]:
     ]
 
 
-def parse_supply_report(stdout: str) -> dict[str, Any] | None:
-    """The ``unconnected_supplies`` block from a floorplan stage's stdout:
-    ``count``, a bounded ``sample`` of ``<instance>/<pin>`` names, and the
-    ``reason`` the count could not be measured. ``None`` when the script
-    carried no probe (``request.power`` omitted).
+def parse_supply_report(
+    stdout: str, field: str = _UNCONNECTED
+) -> dict[str, Any] | None:
+    """One ``field`` block (``unconnected_supplies`` or ``crossed_supplies``)
+    from a floorplan stage's stdout: ``count``, a bounded ``sample`` of
+    ``<instance>/<pin>`` names, and the ``reason`` the count could not be
+    measured. ``None`` when the script carried no probe (``request.power``
+    omitted).
 
     A count is never assumed: a probe that failed, or printed none, reports
     ``count: None`` with the reason -- not ``0``. Only the first block is
@@ -232,17 +281,18 @@ def parse_supply_report(stdout: str) -> dict[str, Any] | None:
         return None
     end = stdout.find(_END, begin)
     body = stdout[begin + len(_BEGIN) : end if end >= 0 else len(stdout)]
+    count_marker, pin_marker = _MARKERS[field]
     count: int | None = None
     sample: list[str] = []
     reason: str | None = None
     for line in body.splitlines():
         marker, _, rest = line.partition(" ")
-        if marker == _COUNT:
+        if marker == count_marker:
             try:
                 count = int(rest)
             except ValueError:
                 pass
-        elif marker == _PIN:
+        elif marker == pin_marker:
             sample.append(rest)
         elif marker == _FAILED:
             reason = rest.strip() or "the engine reported no cause"
@@ -251,62 +301,71 @@ def parse_supply_report(stdout: str) -> dict[str, Any] | None:
     return {"count": count, "sample": sample[:_SAMPLE_LIMIT], "reason": reason}
 
 
-def response_block(stages: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The response's ``power.unconnected_supplies``: the floorplan stage's
-    measurement, or ``None`` when there is none to restate."""
-    return stages[0].get("unconnected_supplies") if stages else None
+def response_block(
+    stages: list[dict[str, Any]], field: str = _UNCONNECTED
+) -> dict[str, Any] | None:
+    """The response's ``power.<field>``: the floorplan stage's measurement,
+    or ``None`` when there is none to restate."""
+    return stages[0].get(field) if stages else None
 
 
-def _findings(block: dict[str, Any]) -> str:
+def _findings(field: str, block: dict[str, Any]) -> str:
     """What was measured, in the words the warning and the refusal share."""
     names = ", ".join(block["sample"])
     unlisted = block["count"] - len(block["sample"])
     if unlisted > 0:
         names += f", and {unlisted} more"
-    pin = "pin" if block["count"] == 1 else "pins"
-    verb = "has" if block["count"] == 1 else "have"
+    one = block["count"] == 1
+    pins = f"{block['count']} instance supply {'pin' if one else 'pins'}"
+    after = "after global_connect and pdngen"
+    if field == _UNCONNECTED:
+        return f"{pins} {'has' if one else 'have'} no net {after}: {names}"
     return (
-        f"{block['count']} instance supply {pin} {verb} no net after "
-        f"global_connect and pdngen: {names}"
+        f"{pins} {'sits' if one else 'sit'} on the opposite rail {after} (a POWER "
+        f"pin on the ground net, or a GROUND pin on the power net): {names}"
     )
 
 
-def _block_warnings(block: dict[str, Any] | None) -> list[str]:
-    """The ``warnings`` entries for one ``unconnected_supplies`` block:
-    nothing when every supply pin has a net or nothing was probed, otherwise
-    the count with its sample, or that it went unmeasured."""
+def _block_warnings(field: str, block: dict[str, Any] | None) -> list[str]:
+    """The ``warnings`` entries for one ``field`` block: nothing when no pin
+    was found or nothing was probed, otherwise the count with its sample, or
+    that it went unmeasured."""
     if block is None:
         return []
     if block["count"] is None:
-        return [
-            f"{_WARNING}not measured: {block['reason']} (power.unconnected_supplies)"
-        ]
+        return [f"{_WARNING[field]}not measured: {block['reason']} (power.{field})"]
     if block["count"] == 0:
         return []
-    return [f"{_WARNING}{_findings(block)}. {_ADVICE} (power.unconnected_supplies)"]
+    return [
+        f"{_WARNING[field]}{_findings(field, block)}. {_ADVICE[field]} (power.{field})"
+    ]
 
 
 def supply_warnings(stages: list[dict[str, Any]]) -> list[str]:
     """The response ``warnings`` slice, read off the floorplan stage entry --
     which a resumed run replays from its record."""
-    return _block_warnings(response_block(stages))
+    return [
+        warning
+        for field in _MARKERS
+        for warning in _block_warnings(field, response_block(stages, field))
+    ]
 
 
-def _refusal(block: dict[str, Any] | None) -> str | None:
-    """The error ``require_connected_supplies`` raises, or ``None`` when
-    every supply pin has a net. An unmeasured count fails too: the gate
+def _refusal(field: str, block: dict[str, Any] | None) -> str | None:
+    """Why ``require_connected_supplies`` fails on one ``field`` block, or
+    ``None`` when it found no pin. An unmeasured count fails too: the gate
     cannot vouch for what it could not measure."""
     if block is None or block["count"] is None:
         reason = (
             "the stage script carried no probe" if block is None else block["reason"]
         )
         return (
-            f"{_GATE}: the unconnected supply pin count was not measured "
-            f"({reason}), so the supplies cannot be confirmed connected"
+            f"the supply pin counts were not measured ({reason}), so the supplies "
+            "cannot be confirmed connected"
         )
     if block["count"] == 0:
         return None
-    return f"{_GATE}: {_findings(block)}. {_ADVICE}"
+    return f"{_findings(field, block)}. {_ADVICE[field]}"
 
 
 def finish_stage(
@@ -314,22 +373,29 @@ def finish_stage(
 ) -> dict[str, Any]:
     """Called as each stage ends, for that stage entry's own fields.
 
-    The floorplan stage returns ``{"unconnected_supplies": block}`` read from
-    its stdout (``None`` when the script carried no probe). For a
-    ``request.power`` run it also announces a nonzero or unmeasured count to
-    stderr -- a route that fails later never assembles a response to carry
-    it -- and, under ``require_connected_supplies``, raises
-    :class:`PlaceAndRouteError` naming the pins while the count is nonzero or
-    unmeasured. Every other stage returns ``{}``. ``completed`` is
-    duck-typed on ``stdout``.
+    The floorplan stage returns ``{"unconnected_supplies": block,
+    "crossed_supplies": block}`` read from its stdout (``None`` when the
+    script carried no probe). For a ``request.power`` run it also announces a
+    nonzero or unmeasured count to stderr -- a route that fails later never
+    assembles a response to carry it -- and, under
+    ``require_connected_supplies``, raises :class:`PlaceAndRouteError` naming
+    the pins while either count is nonzero or unmeasured. Every other stage
+    returns ``{}``. ``completed`` is duck-typed on ``stdout``.
     """
     if stage != "floorplan":
         return {}
-    block = parse_supply_report(completed.stdout or "")
-    for warning in _block_warnings(block):
-        _warn.warn(format_warning_line(warning))
+    blocks = {
+        field: parse_supply_report(completed.stdout or "", field) for field in _MARKERS
+    }
+    for field, block in blocks.items():
+        for warning in _block_warnings(field, block):
+            _warn.warn(format_warning_line(warning))
     if power is not None and power.get("require_connected_supplies", False):
-        message = _refusal(block)
-        if message is not None:
-            raise PlaceAndRouteError(message)
-    return {"unconnected_supplies": block}
+        # An unmeasured probe reads the same for both fields: say it once.
+        refusals = dict.fromkeys(
+            _refusal(field, block) for field, block in blocks.items()
+        )
+        message = "; ".join(refusal for refusal in refusals if refusal is not None)
+        if message:
+            raise PlaceAndRouteError(f"{_GATE}: {message}")
+    return blocks

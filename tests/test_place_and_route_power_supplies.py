@@ -1,17 +1,22 @@
-"""The unconnected-supply count of ``klt place-and-route`` (issue #10923).
+"""The supply-pin counts of ``klt place-and-route`` (issue #10923).
 
 A probe behind ``pdngen`` counts the instance supply pins that
 ``global_connect`` left without a net -- the population OpenROAD's own
-``[WARNING PDN-0189]`` names. This module pins the probe's Tcl, the count
-and its bounded sample in the response, the warning a nonzero or unmeasured
-count earns, and the opt-in that fails the floorplan stage, all against the
-stubbed engine. The rules that connect those pins are
+``[WARNING PDN-0189]`` names -- and, separately, those on the opposite rail.
+This module pins the probe's Tcl, the counts and their bounded samples in
+the response, the warning a nonzero or unmeasured count earns, and the
+opt-in that fails the floorplan stage, against the stubbed engine; the
+probe's own logic also runs in ``tclsh`` over a stand-in database. The rules
+that connect those pins are
 ``tests/test_place_and_route_power_connections.py``; the real-engine
 counterpart of both is
 ``tests/test_place_and_route_power_connections_live.py``.
 """
 
 from __future__ import annotations
+
+import shutil
+import subprocess
 
 import pytest
 
@@ -61,20 +66,25 @@ def test_probe_counts_supply_pins_without_a_net_after_pdngen():
     assert probe.startswith(f'puts "{_BEGIN}"\n')
     assert probe.endswith(f'puts "{_END}"')
     assert 'if {$klt_sig ne "POWER" && $klt_sig ne "GROUND"} continue' in probe
-    assert 'if {[$klt_iterm getNet] ne "NULL"} continue' in probe
+    assert 'if {$klt_net eq "NULL"} {' in probe
+    assert "if {[$klt_net getName] ne $klt_rail} continue" in probe
     assert 'puts "KLT_UNCONNECTED_SUPPLY_COUNT [llength $klt_open]"' in probe
-    assert "if {[catch {klt_unconnected_supplies 20} klt_supply_error]} {" in probe
+    assert 'puts "KLT_CROSSED_SUPPLY_COUNT [llength $klt_crossed]"' in probe
+    assert (
+        "if {[catch {klt_unconnected_supplies 20 {VDD} {VSS}} klt_supply_error]} {"
+        in probe
+    )
 
 
 def test_probe_braces_balance_without_the_engine():
     """A stubbed engine never parses Tcl: an unbalanced brace reached the
     real one as ``[ERROR STA-0341] incomplete command at end of file``. The
     same counter that admits caller patterns must find the probe sound."""
-    probe = " ".join(supply_probe_lines())
+    probe = " ".join(supply_probe_lines(_validated()))
 
     assert _brace_unsafe_reason(probe) is None
-    assert "klt_unconnected_supplies 3} klt_supply_error" in " ".join(
-        supply_probe_lines(3)
+    assert "klt_unconnected_supplies 3 {VDD} {VSS}} klt_supply_error" in " ".join(
+        supply_probe_lines(_validated(), 3)
     )
     assert "KLT_UNCONNECTED_SUPPLIES_FAILED $klt_supply_error" in probe
 
@@ -311,3 +321,156 @@ def test_a_rule_that_may_rerail_a_label_withdraws_its_evidence(rule, labels):
     assert rail_label_evidence(power, "sky130_fd_sc_hd", None) == {
         "library_rail_labels": labels
     }
+
+
+_FAKE_ODB = """\
+namespace eval ord {}
+proc ord::get_db_block {} { return block }
+proc block {method} { return {u0} }
+proc u0 {method} {
+  if {$method eq "getName"} { return u0 }
+  return [dict keys $::pins]
+}
+foreach pin [dict keys $pins] {
+  proc $pin {method} [string map [list PIN $pin] {
+    lassign [dict get $::pins PIN] sig net
+    switch $method {
+      getSigType { return $sig }
+      getNet { return $net }
+      getMTerm { return mterm_PIN }
+    }
+  }]
+  proc mterm_$pin {method} [list return $pin]
+}
+foreach net {VDD_A VSS_A other} {
+  proc $net {method} [list return $net]
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("tclsh") is None, reason="requires a Tcl interpreter")
+@pytest.mark.parametrize(
+    "pins, unconnected, crossed",
+    [
+        ({"VDDMAC": ("POWER", "VDD_A"), "VSSMAC": ("GROUND", "VSS_A")}, [], []),
+        (
+            {"VDDMAC": ("POWER", "NULL"), "VSSMAC": ("GROUND", "NULL")},
+            ["u0/VDDMAC", "u0/VSSMAC"],
+            [],
+        ),
+        (
+            {"VDDMAC": ("POWER", "VSS_A"), "VSSMAC": ("GROUND", "VDD_A")},
+            [],
+            ["u0/VDDMAC", "u0/VSSMAC"],
+        ),
+        (
+            {"VDDMAC": ("POWER", "VSS_A"), "VSSMAC": ("GROUND", "VSS_A")},
+            [],
+            ["u0/VDDMAC"],
+        ),
+        ({"VDDIO": ("POWER", "other"), "A": ("SIGNAL", "VSS_A")}, [], []),
+    ],
+)
+def test_probe_tells_an_open_pin_from_one_on_the_opposite_rail(
+    pins, unconnected, crossed
+):
+    """The emitted probe, run in ``tclsh`` over a stand-in database: which
+    net a supply pin has matters, not only whether it has one."""
+    power = _validate_power(
+        {"power_net": "VDD_A", "ground_net": "VSS_A", "straps": _BASE_STRAPS}
+    )
+    table = " ".join(f"{pin} {{{sig} {net}}}" for pin, (sig, net) in pins.items())
+    script = [f"set pins {{{table}}}", _FAKE_ODB, *supply_probe_lines(power)]
+
+    result = subprocess.run(
+        ["tclsh"],
+        input="\n".join(script) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=5,
+    )
+
+    for field, expected in (
+        ("unconnected_supplies", unconnected),
+        ("crossed_supplies", crossed),
+    ):
+        assert parse_supply_report(result.stdout, field) == {
+            "count": len(expected),
+            "sample": expected,
+            "reason": None,
+        }
+
+
+def test_crossed_supply_pins_are_reported_apart_from_open_ones(
+    tmp_path, monkeypatch, capsys
+):
+    crossed = ["u_sram/VDDMAC", "u_sram/VSSMAC"]
+    _request, report = _floorplan(
+        tmp_path, monkeypatch, _probe_stdout(0, crossed=crossed)
+    )
+    measured = {"count": 2, "sample": crossed, "reason": None}
+
+    assert report["status"] == "ok"
+    assert report["power"]["unconnected_supplies"]["count"] == 0
+    assert report["power"]["crossed_supplies"] == measured
+    assert report["stages"][0]["crossed_supplies"] == measured
+    assert _supply_warnings(report) == []
+    (warning,) = [w for w in report["warnings"] if w.startswith("crossed supply")]
+    assert "2 instance supply pins sit on the opposite rail" in warning
+    assert "u_sram/VDDMAC, u_sram/VSSMAC" in warning
+    assert "net_role and pin_pattern" in warning
+    assert "power.crossed_supplies" in warning
+    assert warning in capsys.readouterr().err
+
+
+def test_a_pin_claimed_by_both_roles_fails_the_gate_once_crossed(tmp_path, monkeypatch):
+    """Request validation cannot tell which of two engine patterns binds a
+    pin, so it accepts both; the engine's answer is what the gate reads."""
+    rules = [
+        {"net_role": "ground", "pin_pattern": "^V(DD|SS)MAC$"},
+        {"net_role": "power", "pin_pattern": "^V(DD|SS)MAC$"},
+    ]
+
+    with pytest.raises(PlaceAndRouteError) as exc:
+        _floorplan(
+            tmp_path,
+            monkeypatch,
+            _probe_stdout(0, crossed=["u_sram/VDDMAC"]),
+            global_connections=rules,
+            require_connected_supplies=True,
+        )
+
+    message = str(exc.value)
+    assert message.startswith("request.power.require_connected_supplies")
+    assert "1 instance supply pin sits on the opposite rail" in message
+    assert "u_sram/VDDMAC" in message
+    assert "have no net" not in message
+
+
+def test_the_gate_names_open_and_crossed_pins_together(tmp_path, monkeypatch):
+    with pytest.raises(PlaceAndRouteError) as exc:
+        _floorplan(
+            tmp_path,
+            monkeypatch,
+            _probe_stdout(1, ["u0/VPP"], crossed=["u0/VDDMAC"]),
+            require_connected_supplies=True,
+        )
+
+    message = str(exc.value)
+    assert "1 instance supply pin has no net" in message
+    assert "u0/VPP" in message
+    assert "1 instance supply pin sits on the opposite rail" in message
+    assert "u0/VDDMAC" in message
+
+
+def test_an_unmeasured_probe_leaves_both_counts_null(tmp_path, monkeypatch):
+    """No comparison was made, so ``crossed_supplies`` is no ``0`` either."""
+    _request, report = _floorplan(tmp_path, monkeypatch, _probe_stdout(failed="boom"))
+
+    unmeasured = {"count": None, "sample": [], "reason": "boom"}
+    assert report["power"]["crossed_supplies"] == unmeasured
+    assert any(
+        w.startswith("crossed supply pins") and "not measured: boom" in w
+        for w in report["warnings"]
+    )

@@ -402,7 +402,8 @@ def _power_delivery_lines(
 
     The ``add_global_connection`` rules are the pin table's, then the
     caller's ``power.global_connections[]`` (issue #10923); behind ``pdngen``
-    a probe counts the supply pins still without a net. Both are
+    a probe counts the supply pins still without a net, and those on the
+    opposite rail. Both are
     :mod:`klayout_tools.place_and_route_power_supplies`'s.
 
     See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
@@ -438,7 +439,7 @@ def _power_delivery_lines(
     # module's docstring has carried since issue #1091.
     lines += _macro_pdn_grid_lines(macros or [], power)
     lines.append("pdngen")
-    lines += supply_probe_lines()
+    lines += supply_probe_lines(power)
     return lines
 
 

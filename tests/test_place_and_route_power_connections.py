@@ -69,12 +69,16 @@ def _validated(**extra):
     return _validate_power({"preset": "sky130hd", **extra}, "sky130_fd_sc_hd", None)
 
 
-def _probe_stdout(count=None, sample=(), failed=None) -> str:
-    """The probe's stdout block as the engine prints it."""
+def _probe_stdout(count=None, sample=(), failed=None, crossed=()) -> str:
+    """The probe's stdout block as the engine prints it: a run that counts
+    the open pins also counts the ``crossed`` ones."""
     lines = [_BEGIN]
     if count is not None:
         lines.append(f"KLT_UNCONNECTED_SUPPLY_COUNT {count}")
     lines += [f"KLT_UNCONNECTED_SUPPLY {pin}" for pin in sample]
+    if count is not None:
+        lines.append(f"KLT_CROSSED_SUPPLY_COUNT {len(crossed)}")
+    lines += [f"KLT_CROSSED_SUPPLY {pin}" for pin in crossed]
     if failed is not None:
         lines.append(f"KLT_UNCONNECTED_SUPPLIES_FAILED {failed}")
     lines.append(_END)
@@ -301,7 +305,7 @@ def test_omitted_fields_keep_todays_rules_and_straps_apart_from_the_probe():
     """No new field: the connection rules are the table's, byte for byte,
     and the only addition after ``pdngen`` is the probe."""
     lines = _power_delivery_lines(_validated(), "sky130_fd_sc_hd", None)
-    probe = supply_probe_lines()
+    probe = supply_probe_lines(_validated())
 
     assert [line for line in lines if line.startswith("add_global_connection")] == (
         _LIBRARY_RULES
@@ -337,6 +341,7 @@ def test_response_echoes_no_rules_when_none_were_given():
 
     assert power_info["global_connections"] == []
     assert power_info["unconnected_supplies"] is None
+    assert power_info["crossed_supplies"] is None
 
 
 def test_response_without_power_echoes_no_rules():

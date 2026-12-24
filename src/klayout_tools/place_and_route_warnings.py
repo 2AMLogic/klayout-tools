@@ -15,7 +15,7 @@ Producers:
   :func:`klayout_tools.place_and_route_power_audit.power_delivery_warnings`)
   and the row-rail fallback caveat (issue #1985), composed by
   :func:`_response_warnings` together with the supply pins the floorplan
-  stage left without a net (issue #10923, text from
+  stage left without a net or on the opposite rail (issue #10923, text from
   :mod:`klayout_tools.place_and_route_power_supplies`);
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
 - what the declared clocks do not cover (:func:`clock_warnings`): an
@@ -199,8 +199,9 @@ def _response_warnings(
       states the structural fact (horizontal rails only, no vertical straps,
       no tapcells, no multi-layer PDN vias) that makes the grid incomplete
       even when every measured count came back nonzero;
-    - the unconnected supply pins of the floorplan stage (issue #10923,
-      :func:`supply_warnings`), read off that stage's entry in ``stages``.
+    - the unconnected and crossed supply pins of the floorplan stage (issue
+      #10923, :func:`supply_warnings`), read off that stage's entry in
+      ``stages``.
 
     Nothing is passed twice: ``pdn`` is ``True`` exactly when
     ``request.power`` was given, and ``row_rail.emitted`` is ``True`` only
@@ -208,7 +209,7 @@ def _response_warnings(
     stage reached, a :data:`klayout_tools.place_and_route._ROW_RAIL_STRAP`
     library) -- never alongside a real PDN -- so a full-PDN run's
     ``warnings`` is exactly what the audit produces, plus any supply pin
-    left without a net.
+    left without a net or on the opposite rail.
     """
     row_rail = power["row_rail"]
     warnings = power_delivery_warnings(power["placed"], power_requested=power["pdn"])

@@ -319,3 +319,4 @@ def test_global_connections_echo_empty_without_rules_or_request_power():
 
         assert power_info["global_connections"] == []
         assert power_info["unconnected_supplies"] is None
+        assert power_info["crossed_supplies"] is None

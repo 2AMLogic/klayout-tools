@@ -81,9 +81,9 @@ def power_response_block(
     ``global_connections`` (issue #10923) echoes the caller's own
     ``add_global_connection`` rules, normalized, in request order -- ``[]``
     when none were given or ``request.power`` was omitted.
-    ``unconnected_supplies`` restates the floorplan stage's own measurement
-    from ``stages`` (``None`` without one); like ``placed``, which the
-    caller attaches, it is measured, not configured.
+    ``unconnected_supplies`` and ``crossed_supplies`` restate the floorplan
+    stage's own measurements from ``stages`` (``None`` without one); like
+    ``placed``, which the caller attaches, they are measured, not configured.
     """
     # Additive field (issue #1091): reports what `request.power` actually drove, so a
     # caller can tell a signal-only "route" result from a power-complete one without
@@ -141,6 +141,7 @@ def power_response_block(
             "connects": [],
             "global_connections": [],
             "unconnected_supplies": _supply_measurement(stages or []),
+            "crossed_supplies": _supply_measurement(stages or [], "crossed_supplies"),
             "row_rail": row_rail_info,
         }
     else:
@@ -171,6 +172,7 @@ def power_response_block(
                 dict(rule) for rule in power.get("global_connections", ())
             ],
             "unconnected_supplies": _supply_measurement(stages or []),
+            "crossed_supplies": _supply_measurement(stages or [], "crossed_supplies"),
             "row_rail": row_rail_info,
         }
 

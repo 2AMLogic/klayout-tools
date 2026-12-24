@@ -8,7 +8,9 @@ pin u0/VDDMAC is not connected to any net.`` -- while the run reports the
 preset as applied. The floorplan stage's probe counts exactly those pins;
 ``request.power.global_connections`` wires them, with regex metacharacters
 reaching the engine unchanged inside Tcl braces; and
-``require_connected_supplies`` fails the stage naming them.
+``require_connected_supplies`` fails the stage naming them. A rule that ties
+a pin to the opposite rail leaves no pin open, so the probe compares each
+pin's signal type with the net the engine gave it.
 
 Gated by ``_LIVE_ONLY`` (``post-route-sta-live`` CI lane,
 ``-m live_openroad``) and measured on OpenROAD 26Q3-1510-g6cb3f2b704 with
@@ -174,4 +176,47 @@ def test_live_rule_with_regex_metacharacters_wires_the_macro_pins(
         "sample": [],
         "reason": None,
     }
-    assert not any("unconnected supply pins" in w for w in report["warnings"])
+    assert report["power"]["crossed_supplies"] == {
+        "count": 0,
+        "sample": [],
+        "reason": None,
+    }
+    assert not any("supply pins (issue #10923)" in w for w in report["warnings"])
+
+
+@_LIVE_ONLY
+def test_live_rules_on_the_opposite_rail_are_reported_and_gated(tmp_path, monkeypatch):
+    """Rules that swap the macro's two roles leave no pin without a net: only
+    comparing each pin's signal type with its net finds them."""
+    monkeypatch.setenv("PDK", "sky130A")
+    (tmp_path / "open").mkdir()
+    (tmp_path / "gated").mkdir()
+    rules = [
+        {"net_role": "ground", "pin_pattern": "^VDDMAC$"},
+        {"net_role": "power", "pin_pattern": "^VSSMAC$"},
+    ]
+
+    report = run_place_and_route(
+        _request(tmp_path / "open", global_connections=rules), pdk_variant="sky130A"
+    )
+
+    assert report["status"] == "ok"
+    assert report["power"]["unconnected_supplies"]["count"] == 0
+    block = report["power"]["crossed_supplies"]
+    assert block["count"] == 2
+    assert sorted(block["sample"]) == _PINS
+    assert block["reason"] is None
+
+    with pytest.raises(PlaceAndRouteError) as exc:
+        run_place_and_route(
+            _request(
+                tmp_path / "gated",
+                global_connections=rules,
+                require_connected_supplies=True,
+            ),
+            pdk_variant="sky130A",
+        )
+
+    message = str(exc.value)
+    assert "2 instance supply pins sit on the opposite rail" in message
+    assert all(pin in message for pin in _PINS)

@@ -9,7 +9,9 @@
   them as `power.global_connections`. A probe behind `pdngen` reports the
   instance supply pins with no net as `power.unconnected_supplies` (`count`,
   a bounded `sample`, `reason`; `null` when unmeasured, never a fabricated
-  `0`) and a nonzero count adds a `warnings[]` entry.
-  `power.require_connected_supplies: true` makes that count fail the
-  floorplan stage naming the pins. A rule ties a pin to a net; it does not
-  strap the macro.
+  `0`) and a nonzero count adds a `warnings[]` entry. The same probe reports
+  POWER pins on the ground net and GROUND pins on the power net as
+  `power.crossed_supplies`, so a rule that wires a supply to the wrong rail
+  does not read as connected. `power.require_connected_supplies: true` makes
+  either count fail the floorplan stage naming the pins. A rule ties a pin to
+  a net; it does not strap the macro.
