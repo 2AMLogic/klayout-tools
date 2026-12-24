@@ -18,6 +18,10 @@ The copies fail for real: a collected file this identity cannot read stops
 ``shutil.copytree`` after it has copied the rest. Only the filesystem
 boundary is simulated, by failing renames into ``--outdir`` with ``EXDEV``
 as the kernel does across filesystems.
+
+An interrupt where that copy fails is handled the same way, for the
+directory (issue #10566); what happens to the tree is
+``tests/test_sim_commands_interrupt.py``'s.
 """
 
 from __future__ import annotations
@@ -247,6 +251,24 @@ class TestCollectedTreeOutlivesAFailedCopy:
         )
         assert message.endswith("; the incomplete directory was removed")
         assert not unit_dir.exists()
+
+    def test_without_a_tree_to_keep_an_interrupt_is_only_re_raised(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """No job's collected outputs are behind this directory -- a local
+        unit's, or a failed batch unit's report -- so an interrupt there
+        removes nothing it would not have removed, and says nothing
+        (issue #10566)."""
+
+        def interrupt(*_args, **_kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(shutil, "rmtree", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            ensure_fresh_dir(str(tmp_path / "out" / "u1"))
+
+        captured = capsys.readouterr()
+        assert captured.out == captured.err == ""
 
     @pytest.mark.parametrize("fmt", ["json", "text"])
     def test_the_cli_exits_1_with_the_envelope_and_the_outputs_kept(
