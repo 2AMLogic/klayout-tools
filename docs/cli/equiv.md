@@ -695,8 +695,9 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     host — is still resumable), tops, liberty (each side's effective file,
     whichever way the request named it — issue #10194), `port_map`, `engine`,
     `induction_depth`, `sim_backend`, `timeout_s`, and -- only when given -- the
-    per-side `parameters` and declared-module files (issues #3466, #9652) and the
-    `opaque_cut` selection (issue #10869).
+    per-side `parameters` and `defines` (issues #3466, #10879: they change what
+    elaborates, as the sources do), the declared-module files (issue #9652) and
+    the `opaque_cut` selection (issue #10869).
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
