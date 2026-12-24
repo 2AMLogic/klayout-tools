@@ -35,13 +35,13 @@ import contextlib
 import multiprocessing
 import os
 import signal
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from multiprocessing.connection import wait as wait_any
 from typing import Any
 
+from ._broken_pipe import print_diagnostic
 from ._jsonnum import is_finite_number
 from .extract_progress import heartbeat_paused
 from .lvs_base import LvsError
@@ -159,11 +159,9 @@ def _describe(context: Mapping[str, Any]) -> str:
 
 
 def _beat(started: float, context: Mapping[str, Any]) -> None:
-    print(
+    print_diagnostic(
         f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
-        f"({_describe(context)})",
-        file=sys.stderr,
-        flush=True,
+        f"({_describe(context)})"
     )
 
 
