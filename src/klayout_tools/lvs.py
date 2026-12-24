@@ -243,6 +243,7 @@ from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
+from .lvs_device_identity import stamp_extracted_devices, stamp_read_devices
 from .lvs_finfet import (
     bulk_disclosures,
     finfet_bulk_replay_options,
@@ -377,25 +378,18 @@ from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
 from .lvs_source_cards import SourceCard, prepare_reference_text
+from .lvs_spice_reader import deck_spice_reader
 from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
     CompareTimeout,
     _compare_netlists,
 )
-from .netlist_capacitor_recovery import (
-    custom_device_classes_for_deck,
-    make_capacitor_class_recovery_reader,
-    parse_capacitor_class_comments,
-    resistor_classes_for_deck,
-)
-from .netlist_inductor_recovery import inductor_classes_for_deck
+from .netlist_card_log import CardLog
 from .netlist_normalize_scan import (
     read_spice_text,
     read_subckt_headers,
-    recovery_subckt_names,
 )
-from .netlist_plain_r_cards import deck_resistor_model_classes
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
 from .verilog_netlist import (
     VerilogNetlistError as VerilogNetlistError,
@@ -1596,6 +1590,7 @@ def _run_loaded_lvs(
         counts=comparison.counts,
         device_classes=device_classes,
         net_correspondence=comparison.net_correspondence,
+        device_correspondence=comparison.device_correspondence,
         portable_paths=portable_paths,
         request_dir=request_dir,
         opts=opts,
@@ -2154,6 +2149,7 @@ def rerun_lvs_report(
             "mismatches_omitted",
             "sg13g2_passive_pairing",
             "reference_parameter_coverage",  # Issue #10538
+            "device_correspondence",  # Issue #10568
         )
         if field not in committed
     )
@@ -2555,6 +2551,7 @@ def _resolve_layout(
             raise LvsError(str(exc)) from exc
         finally:
             progress_scope.close()
+        stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
 
         extracted_netlist_path: str | None = None
         if keep_extracted:
@@ -2588,25 +2585,25 @@ def _resolve_layout(
         )
 
     layout_netlist_path = _require_path(layout_spec, "netlist", "layout", request_dir)
-    # Issue #1876: recover a capacitor's real device-class name across the
-    # bare-`C`-card round trip issue #1558 introduced -- see
-    # `netlist_capacitor_recovery.py`'s module docstring. Falls back to
-    # KLayout's own generic capacitor class exactly as before whenever the
-    # recovery comment is missing or malformed.
     try:
         layout_netlist_text = read_spice_text(layout_netlist_path)
     except OSError as exc:
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
+    cards: CardLog = []
+    # Issue #10568: which source card each converted one is; unused unconverted.
+    card_sources: dict[tuple[str, str], str | None] = {}
     # Issue #8352: the converted temp netlist (``layout.form == "subckt-call"``)
     # is removed when this block exits, whichever check or read below raises.
     with _prepared_layout_netlist(
-        layout_form, layout_netlist_path, layout_netlist_text, layout_spec, deck_options
+        layout_form,
+        layout_netlist_path,
+        layout_netlist_text,
+        layout_spec,
+        deck_options,
+        card_sources,
     ) as (layout_netlist_text, read_layout_path, layout_placeholder_classes):
-        recovered_capacitor_classes = parse_capacitor_class_comments(
-            layout_netlist_text
-        )
         _reject_bare_deck_x_cards(
             layout_netlist_text,
             layout_netlist_path,
@@ -2621,33 +2618,13 @@ def _resolve_layout(
                 )
             )
         # run_lvs validates layout.deck and its options after X-card recovery.
-        custom_device_classes: dict[str, str] = {}
-        resistor_classes: dict[str, str] = {}
-        inductor_classes = inductor_classes_for_deck(None)
-        deck_name = layout_spec.get("deck")
-        if deck_name:
-            try:
-                layout_deck = get_extraction_deck(deck_name, deck_options)
-            except (UnknownExtractionDeckError, InvalidDeckOptionError):
-                layout_deck = None
-            if layout_deck is not None:
-                custom_device_classes = custom_device_classes_for_deck(layout_deck)
-                resistor_classes = resistor_classes_for_deck(layout_deck)
-                inductor_classes = inductor_classes_for_deck(layout_deck)
         netlist = kdb.Netlist()
-        reader = make_capacitor_class_recovery_reader(
-            recovered_capacitor_classes,
-            custom_device_classes=custom_device_classes,
-            resistor_classes=resistor_classes,
-            resistor_model_classes=deck_resistor_model_classes(deck_name),
-            inductor_classes=inductor_classes,
-            defined_subckt_names=recovery_subckt_names(
-                layout_netlist_text,
-                layout_netlist_path,
-                custom_device_classes.keys()
-                | resistor_classes.keys()
-                | inductor_classes.keys(),
-            ),
+        reader = deck_spice_reader(
+            layout_netlist_text,
+            layout_netlist_path,
+            layout_spec.get("deck"),
+            deck_options,
+            cards,
         )
         try:
             read_netlist(netlist, read_layout_path, reader)
@@ -2655,6 +2632,8 @@ def _resolve_layout(
             raise LvsError(
                 f"could not parse layout netlist '{layout_netlist_path}': {exc}"
             ) from exc
+    converted = layout_form == "subckt-call"
+    stamp_read_devices(netlist, cards, card_sources if converted else None)
 
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report
@@ -2803,7 +2782,10 @@ def read_reference_netlist(
 
     converted: str | None = None
     scratch_dir: str | None = None
+    cards: CardLog = []
+    card_sources: dict[tuple[str, str], str | None] | None = None  # issue #10568
     if form == "subckt-call":
+        card_sources = {}
         try:
             closure = convert_subckt_call_closure(
                 text,
@@ -2814,6 +2796,7 @@ def read_reference_netlist(
                 deck_options=deck_options,
                 mos_flavour_classes=mos_flavour_classes,
                 placeholder_value_classes=placeholder_value_classes,
+                card_sources=card_sources,
             )
         except NormalizeError as exc:
             raise LvsError(
@@ -2863,21 +2846,6 @@ def read_reference_netlist(
         read_text = converted
 
     netlist = kdb.Netlist()
-    recovered_capacitor_classes = parse_capacitor_class_comments(read_text)
-    # Recover bare extract X cards using reference.deck (#1942, #1157, #6726).
-    # The subckt-call conversion above reports bad deck names.
-    custom_device_classes: dict[str, str] = {}
-    resistor_classes: dict[str, str] = {}
-    inductor_classes = inductor_classes_for_deck(None)
-    if deck:
-        try:
-            reference_deck = get_extraction_deck(deck)
-        except (UnknownExtractionDeckError, InvalidDeckOptionError):
-            reference_deck = None
-        if reference_deck is not None:
-            custom_device_classes = custom_device_classes_for_deck(reference_deck)
-            resistor_classes = resistor_classes_for_deck(reference_deck)
-            inductor_classes = inductor_classes_for_deck(reference_deck)
     # Issue #2813: a FinFET layout deck reads `M` cards through the
     # nfin-preserving reader (the planar reader would drop `nfin`).
     read_path, read_text, tmp_path = sliced_reference_file(
@@ -2885,20 +2853,9 @@ def read_reference_netlist(
     )
     reader = reference_reader(
         finfet,
-        lambda: make_capacitor_class_recovery_reader(
-            recovered_capacitor_classes,
-            custom_device_classes=custom_device_classes,
-            resistor_classes=resistor_classes,
-            resistor_model_classes=deck_resistor_model_classes(deck),
-            inductor_classes=inductor_classes,
-            defined_subckt_names=recovery_subckt_names(
-                read_text,
-                read_path,
-                custom_device_classes.keys()
-                | resistor_classes.keys()
-                | inductor_classes.keys(),
-            ),
-        ),
+        # The subckt-call conversion above reports bad deck names.
+        lambda: deck_spice_reader(read_text, read_path, deck, None, cards),
+        cards,
     )
     try:
         read_netlist(netlist, read_path, reader)
@@ -2914,6 +2871,7 @@ def read_reference_netlist(
         )
         raise _ReferenceNetlistParseError(message) from exc
     else:
+        stamp_read_devices(netlist, cards, card_sources)
         if subckt_headers is not None:
             subckt_headers.extend(read_subckt_headers(read_path))
     finally:
