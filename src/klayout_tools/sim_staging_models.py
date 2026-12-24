@@ -37,6 +37,7 @@ from .sim_staging_directives import (
     ModelStagingError,
 )
 from .sim_staging_read import _FileRead
+from .sim_staging_shadow import refuse_shadowed_libraries
 
 
 def stage_model_closure(
@@ -45,10 +46,9 @@ def stage_model_closure(
     request: dict[str, Any],
     request_dir: str,
 ) -> StagedSimJob:
-    """Stage the request's declared model inputs and their closure, each
-    dependency resolved in the corner that reads it, and return the job:
-    the staged files, their provenance and the worker request with every
-    reference rewritten to a staged name."""
+    """Stage the declared model inputs and their closure, each dependency
+    resolved in the corner that reads it, and return the job: the staged files,
+    their provenance and the worker request rewritten to the staged names."""
     roots = _collect_model_roots(request, request_dir)
     lib_names: dict[str, str] = {}
     staged_osdi: list[str] = []
@@ -70,6 +70,7 @@ def stage_model_closure(
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
     for item in stager.drain():  # the binaries, after the text closure
         stager.process(item, label=f"model {item.staged_name}")
+    refuse_shadowed_libraries(netlist, request, roots, stager.roots)
 
     model_files: list[StagedFile] = []
     assets: list[StagedModelAsset] = []
@@ -480,9 +481,8 @@ class _ModelClosure:
 
     def _rest(self, libraries: dict[str, str]) -> None:
         """Read what no corner selects, so the whole closure still ships.
-        Nothing here can move a corner's resolution: every directive a deck
-        meets was resolved in its own corner, and a line already rewritten
-        is left alone."""
+        Nothing here can move a corner's resolution: every directive a deck meets
+        was resolved in its own corner, and a rewritten line is left alone."""
         self._begin(self.met)
         self.checking = False
         seen: set[str] = set()

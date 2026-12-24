@@ -7,6 +7,7 @@ import pytest
 from helpers.sim_include_search_fixtures import (
     _currents,
     _deck,
+    _materialize,
     _model_job,
     _op_current,
     _staged_deck,
@@ -22,6 +23,42 @@ LOAD = "Vd d 0 1\nXR1 d 0 load\n.subckt load a b\nR1 a b {RVAL}\n.ends\n"
 
 def _key(body):
     return sim_checkpoint.netlist_closure_key({}, str(body), local=True)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("nested", [False, True], ids=["top", "include"])
+def test_relative_library_under_forwarded_pdk_root(
+    tmp_path, monkeypatch, backend, nested
+):
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    source = tmp_path / "source"
+    root = source / "installed pdks"
+    library = _write(root, "sky130A/x.lib", ".lib tt\n.param RVAL=1k\n.endl tt\n")
+    card = '.lib "installed pdks/sky130A/x.lib" tt ; corner\n'
+    if nested:
+        _write(source, "sub/mid.inc", card)
+    body = _write(
+        source, "body.cir", (".include sub/mid.inc\n" if nested else card) + LOAD
+    )
+    assert _op_current(body.name, source, 1) == pytest.approx(-1e-3)
+
+    job = st.stage_sim_job(
+        {"models": {"pdk": "sky130A", "pdk_root": str(root)}},
+        str(body),
+        request_dir=str(source),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    _materialize(job.files, job_dir)
+    assert {item.staged_name for item in job.files} == (
+        {"netlist.cir", "mid.inc"} if nested else {"netlist.cir"}
+    )
+    assert _op_current("netlist.cir", job_dir, 1) == pytest.approx(-1e-3)
+    carrier = job_dir / ("mid.inc" if nested else "netlist.cir")
+    assert f'.lib "{library}" tt ; corner' in carrier.read_text().splitlines()
 
 
 def test_host_resolved_include_keeps_the_netlist_search_context(tmp_path, monkeypatch):

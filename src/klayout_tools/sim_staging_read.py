@@ -66,7 +66,12 @@ class _Library:
     section: str
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
-        stager._require_decodable(self.frame.item, self.index + 1, self.frame.decodable)
+        stager._require_decodable(
+            self.frame.item,
+            self.index + 1,
+            self.frame.decodable,
+            f".lib {self.target.group()}",
+        )
         pos = self.target_index
         line = self.frame.lines[pos]
         self.frame.lines[pos] = (
@@ -91,7 +96,7 @@ def _netlist_lib_tokens(
     if stager.local_libraries:
         return spice_lib_tokens(frame.lines, index)
     tokens = spice_lib_tokens([frame.lines[index]], 0)
-    if len(tokens) < 2:
+    if len(tokens) < 2 and not stager.design_only:
         stager._refuse_split_lib(
             [_unquote(token.group()) for _, token in tokens],
             item=frame.item,
