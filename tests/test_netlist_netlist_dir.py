@@ -22,7 +22,7 @@ import tempfile
 import pytest
 
 from helpers.netlist_batch_fakes import _make_fake, _make_repo
-from klayout_tools import netlist_diagnostics
+from klayout_tools import netlist_dir_leak
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from test_netlist import _STUB_PREAMBLE, _write_schematic, _write_stub
@@ -397,24 +397,24 @@ def test_gates_read_the_deck_and_the_report(tmp_path):
     clean = b".include /models/amp.txt\n.end\n"
     other_report = "has_included_subcircuit: error opening file /models/amp.txt: x"
 
-    assert netlist_diagnostics._netlist_dir_leak(clean, work_dir) is None
-    netlist_diagnostics._check_no_netlist_dir_lookup(other_report, work_dir)
+    assert netlist_dir_leak._netlist_dir_leak(clean, work_dir) is None
+    netlist_dir_leak._check_no_netlist_dir_lookup(other_report, work_dir)
 
     for longer in (b"x", b"_1", b"-old"):
         beside = b".include " + work_dir.encode() + longer + b"/amp.txt\n"
-        assert netlist_diagnostics._netlist_dir_leak(beside, work_dir) is None
-        netlist_diagnostics._check_no_netlist_dir_lookup(
+        assert netlist_dir_leak._netlist_dir_leak(beside, work_dir) is None
+        netlist_dir_leak._check_no_netlist_dir_lookup(
             "has_included_subcircuit: error opening file "
             f"{work_dir}{longer.decode()}/amp.txt: x",
             work_dir,
         )
     leaking = b"* header\n.include %s/amp.txt\n.end\n" % work_dir.encode()
-    assert netlist_diagnostics._netlist_dir_leak(leaking, work_dir) == (
+    assert netlist_dir_leak._netlist_dir_leak(leaking, work_dir) == (
         2,
         f".include {work_dir}/amp.txt",
     )
     with pytest.raises(NetlistError) as err:
-        netlist_diagnostics._check_no_netlist_dir_lookup(
+        netlist_dir_leak._check_no_netlist_dir_lookup(
             f"has_included_subcircuit: error opening file {work_dir}/amp.txt: x",
             work_dir,
         )
