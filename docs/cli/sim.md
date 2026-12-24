@@ -1869,6 +1869,25 @@ Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
 campaign-wide attempts, runtime and cost separately.
 
+If the client times out waiting for a paid launch, it reads the job's
+`status.json` and the fleet inventory once each. A readable status or an
+instance listed for that job confirms the launch. A blocking run then polls
+and collects the same job, and `--submit-only` returns its usual receipt.
+
+If neither read confirms the launch, the job may still start. The client
+does not repeat the launch, even with `--wait-for-capacity`. A single-job
+request exits 1 with `error.code` set to `batch_launch_unknown` and the
+original ID in `error.job_id`. Use the commands in the message to check
+the job with `--job-status`, collect it with `--attach`, or stop it with
+`--cancel`. Without a matching receipt, `--resume` can submit a new job
+and pay twice. Use the original job ID with `--attach` to collect it.
+
+An unconfirmed shard stays `launching` in `batch-shards.json`. A split
+deck-list `--submit-only` can also report `batch_launch_unknown` when it
+reopens a map left in that state. When several shard launches are unknown,
+`error.job_id` names the first in shard order. The message lists the
+affected jobs and gives the attach command for the map.
+
 ### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
 
 Every `klt sim` batch job is Spot by default, and a Spot instance can be

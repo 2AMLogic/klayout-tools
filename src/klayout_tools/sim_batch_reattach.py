@@ -19,6 +19,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
@@ -63,8 +64,12 @@ JOB_UNKNOWN_CODES = frozenset(
 
 #: Failures of a re-attach that say nothing against the recorded job itself,
 #: so they propagate instead of submitting a replacement (issue #10485 added
-#: the unconfirmed reservation: its launch requested no instance).
-_KEEP_JOB_CODES = JOB_UNKNOWN_CODES | {BATCH_RESERVATION_UNCONFIRMED_CODE}
+#: the unconfirmed reservation: its launch requested no instance; issue #10665
+#: the unknown launch: its job may still start).
+_KEEP_JOB_CODES = JOB_UNKNOWN_CODES | {
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
+    LAUNCH_UNKNOWN,
+}
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -294,9 +299,9 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and :data:`JOB_UNKNOWN_CODES` propagate,
-    as does an unconfirmed launch reservation: that job is intact and merely
-    unlaunched.
+    past its grace. Client interrupts, :data:`JOB_UNKNOWN_CODES` and unknown
+    launch outcomes propagate so the caller keeps the recorded job ID, as does an
+    unconfirmed launch reservation: that job is intact and merely unlaunched.
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
