@@ -21137,10 +21137,8 @@ def test_rerun_extract_report_never_modifies_committed_netlist(tmp_path, monkeyp
     """Issue #3061: `--rerun` leaves the committed netlist bytes alone, even
     when it reports drift (here a tampered netlist -> `netlist_sha256`
     drift), leaves no stray temp netlist, and reports the committed path.
-
-    The scratch root is private to this test (issue #11031), so the leftover
-    check cannot see a `klt-extract-rerun-*` directory another process makes
-    in the shared temp dir while this call runs."""
+    The temp root is private to this test (#11031), so another process's
+    `klt-extract-rerun-*` directory cannot fail the leftover check."""
     path = _write_gds(_make_inverter_layout(), tmp_path / "keep.gds")
     report_path = tmp_path / "keep.extract.json"
     netlist_path = tmp_path / "keep.spice"
@@ -21156,9 +21154,7 @@ def test_rerun_extract_report_never_modifies_committed_netlist(tmp_path, monkeyp
 
     assert netlist_path.read_bytes() == tampered
     assert result["fresh"]["netlist_path"] == str(netlist_path)
-    assert not [
-        n for n in os.listdir(scratch_root) if n.startswith("klt-extract-rerun-")
-    ]
+    assert not list(scratch_root.glob("klt-extract-rerun-*"))
     # The hash compared is the freshly regenerated netlist's, not the file on
     # disk's, so the tampered file is neither read as truth nor overwritten.
     assert result["status"] == "match"
