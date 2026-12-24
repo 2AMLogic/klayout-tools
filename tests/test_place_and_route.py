@@ -77,6 +77,7 @@ from helpers.place_and_route_merge import (
     _skipped_power_stack_repair,
     _skipped_via_pad_trim,
 )
+from helpers.subprocess_fakes import CLOCK_METRICS as _CLOCK_METRICS
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import _paths, place_and_route, place_and_route_warnings
 from klayout_tools import extract as extract_module
@@ -2411,8 +2412,6 @@ def _stage_from_script_path(script_path: str) -> str:
             return stage
     raise AssertionError(f"could not determine stage from {script_path}")
 
-
-_CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
 
 #: Real per-stage `-metrics` shapes, trimmed from issue #425's own live
 #: worked example (a real `openroad/orfs` Docker run against a real
