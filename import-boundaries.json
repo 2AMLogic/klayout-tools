@@ -1880,6 +1880,7 @@
         "klayout_tools.synthesize_library_hint",
         "klayout_tools.synthesize_memory",
         "klayout_tools.synthesize_modules",
+        "klayout_tools.synthesize_netlist_check",
         "klayout_tools.synthesize_netlist_normalize",
         "klayout_tools.synthesize_order_sensitivity",
         "klayout_tools.synthesize_preplacement",
