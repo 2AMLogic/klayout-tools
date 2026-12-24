@@ -2,7 +2,8 @@
 ``nets[]`` spec entries (split out of ``erc_spec.py`` to keep that file
 under its size ceiling, issues #5343, #9067 and #9357), and
 :func:`grid_box`, the one place ERC turns a validated box into grid
-coordinates (issue #9829).
+coordinates (issue #9829), and :func:`_expected_conductor_region`, a role's
+expected footprint as one grid region.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from ._jsonnum import is_finite_number
 
 
 def _parse_um_box(
-    value: Any, field: str, spec_path: str
+    value: Any, field: str, spec_path: str, *carried: str
 ) -> tuple[float, float, float, float]:
     """One ``[left, bottom, right, top]`` micrometre box at ``field`` -- the
     validation every literal-geometry key shares: :func:`_parse_um_boxes`
@@ -28,6 +29,10 @@ def _parse_um_box(
     or an integer too large for a ``float``, issue #9086), or an
     inverted/degenerate extent is a spec error, since a silently-dropped box
     would weaken an assertion the caller believes they made.
+
+    ``carried`` is what ``field`` holds that the spec wrote -- a
+    ``stackup`` name under ``expected_conductor_boxes`` (issue #10818) --
+    for the error to hand up to the text error line.
     """
     from .erc_spec import ErcError  # deferred: erc_spec imports this module
 
@@ -38,12 +43,14 @@ def _parse_um_box(
     ):
         raise ErcError(
             f"spec '{spec_path}': {field} must be a 4-number "
-            "[left, bottom, right, top] array of finite numbers"
+            "[left, bottom, right, top] array of finite numbers",
+            *carried,
         )
     left, bottom, right, top = (float(v) for v in value)
     if left >= right or bottom >= top:
         raise ErcError(
-            f"spec '{spec_path}': {field} must have left < right and bottom < top"
+            f"spec '{spec_path}': {field} must have left < right and bottom < top",
+            *carried,
         )
     return left, bottom, right, top
 
@@ -90,7 +97,12 @@ def _parse_um_boxes(
 def _parse_expected_conductor_boxes(
     entry: dict[str, Any], spec_path: str, index: int, stackup_names: list[str]
 ) -> dict[str, list[tuple[float, float, float, float]]]:
-    """Validate each role's expected footprint in selected-top coordinates."""
+    """Validate each role's expected footprint in selected-top coordinates.
+
+    An error whose message shows a ``stackup`` name as the spec wrote it
+    carries the name, for the text error line to escape (issue #10818). The
+    unknown-role error shows it through ``repr()``, which escapes itself.
+    """
     from .erc_spec import ErcError
 
     key = "expected_conductor_boxes"
@@ -115,10 +127,12 @@ def _parse_expected_conductor_boxes(
             )
         if not isinstance(boxes, list) or not boxes:
             raise ErcError(
-                f"spec '{spec_path}': {field}.{role} must be a non-empty array of boxes"
+                f"spec '{spec_path}': {field}.{role} must be a non-empty "
+                "array of boxes",
+                role,
             )
         result[role] = [
-            _parse_um_box(box, f"{field}.{role}[{i}]", spec_path)
+            _parse_um_box(box, f"{field}.{role}[{i}]", spec_path, role)
             for i, box in enumerate(boxes)
         ]
     return result
@@ -303,6 +317,7 @@ def grid_box(
     box_um: tuple[float, float, float, float],
     dbu: float,
     field: str | None = None,
+    *carried: str,
 ) -> Any:
     """The integer-dbu ``kdb.Box`` for a validated micrometre box -- every ERC
     box key converts through here (issue #9829).
@@ -316,7 +331,9 @@ def grid_box(
     ``round`` once ``coordinate / dbu`` is itself infinite. All three become
     an :class:`ErcError`, so ``klt erc`` ends in the error envelope instead of
     a traceback with an empty stdout. ``field`` names the spec key when the
-    caller knows it; the box is always echoed.
+    caller knows it; the box is always echoed. ``carried`` is what ``field``
+    holds that the spec wrote -- a ``stackup`` name under
+    ``expected_conductor_boxes`` (issue #10818) -- handed up the same way.
 
     :func:`~klayout_tools._layout.clip_box` stays as it is: other verbs share
     it and report their own failures.
@@ -330,5 +347,33 @@ def grid_box(
         where = f"{field}: " if field else ""
         raise ErcError(
             f"{where}box {list(box_um)} um exceeds the layout grid range "
-            f"(dbu {dbu:g} um); shrink it to coordinates the layout can hold"
+            f"(dbu {dbu:g} um); shrink it to coordinates the layout can hold",
+            *carried,
         ) from exc
+
+
+def _expected_conductor_region(
+    kdb: Any,
+    boxes: list[tuple[float, float, float, float]],
+    dbu: float,
+    field: str,
+    *carried: str,
+) -> Any:
+    """The merged grid region of one role's expected footprint
+    (``nets[].expected_conductor_boxes``, issue #9823): each box through
+    :func:`grid_box`, and a box that rounds to no area on the layout grid is
+    a spec error, never a silently missing one. Lives here rather than in
+    :mod:`klayout_tools.erc`, which is at its size ceiling (issue #10818).
+
+    ``field`` names the boxes in both messages; ``carried`` is the
+    ``stackup`` name it holds, handed up with each error (issue #10818).
+    """
+    from .erc_spec import ErcError  # deferred: erc_spec imports this module
+
+    region = kdb.Region()
+    for index, box_um in enumerate(boxes):
+        box = grid_box(kdb, box_um, dbu, f"{field}[{index}]", *carried)
+        if box.left == box.right or box.bottom == box.top:
+            raise ErcError(f"{field}[{index}] collapses on the layout grid", *carried)
+        region.insert(box)
+    return region.merged()
