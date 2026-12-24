@@ -924,6 +924,30 @@ Every other request's report is byte-identical to before;
 `docs/schemas/lvs-response.schema.json` describes both fields. See
 `docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
 
+`klt lvs` with `reference.form: "subckt-call"` gains one response field, one
+`mismatches[].category` value and one optional request field (issue #10538),
+all additive with no `schema_version` bump. `reference_parameter_coverage`
+lists, per converted device class, the instance parameters of the reference
+cards that the conversion read, ignored by a stated rule, or dropped. It is
+present for that reference form only, so every other report keeps the keys
+it had. Each class with a dropped parameter adds one
+`reference.parameter_dropped` entry: `severity: "warning"` by default, and
+`"error"` with a forced `status: "mismatch"` under
+`options.strict_reference_parameters: true`, which is echoed only when on.
+One upgrade-visible behaviour change rides along for an *existing* request
+shape. A `subckt-call` reference whose cards state a parameter the
+conversion neither uses nor ignores (`par=2` on a gf180mcu MIM capacitor,
+`pblow=0` on an `efuse`, `m=0.5` on a resistor) now carries that warning, so
+its `mismatch_count` and `category_counts` grow by one entry per such device class; `status`,
+`error_count` and the exit code are unchanged. `klt lvs --check --rerun` of a
+report committed before the change therefore reports `drifted` on
+`mismatch_count`, `mismatches` and
+`category_counts.reference.parameter_dropped` for such a reference, and
+replays unchanged for a reference that drops nothing: the new block itself
+is not compared against a report that lacks it.
+`docs/schemas/lvs-response.schema.json` describes the field. See
+`docs/cli/lvs.md`'s "`reference.parameter_dropped`".
+
 `klt lvs`'s `abstracted_cells[].resolution_source` value set grows by two
 (issue #9929), an additive widening with no `schema_version` bump. A cell
 whose pins `layout.abstract_cell_pins` declared (issue #9145) used to
@@ -3837,6 +3861,12 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+Progress written to stderr while a command runs is dropped the same way once
+its reader has gone, and the command finishes with the exit code a connected
+reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
+slow-rule and checkpoint lines, the batch backends' job lines and notices,
+`klt signoff --attest` item 9 progress, `klt artifact verify` progress and
+forwarded native KLayout diagnostics (issue #10414).
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
