@@ -12,7 +12,7 @@ the antenna + ERC signoff epic
 ```
 klt erc <file> <spec> [--top <cell>] [--pdk <name>] [--deck <name>]
                       [--findings-only] [--omit-antenna-tables]
-                      [--format text|json] [-o PATH]
+                      [--progress|--no-progress] [--format text|json] [-o PATH]
 klt erc --check <report> [--rerun] [--format text|json]
 klt erc --validate-spec <spec> [--format text|json]
 klt erc --pnr-response <run.json> [--format json]
@@ -74,6 +74,18 @@ klt erc --pnr-response <run.json> [--format json]
   [#2965](https://github.com/2AMLogic/klayout-tools/issues/2965)). Requires
   `--findings-only` (exit 1 otherwise). See "Compact findings-only
   reports" below.
+- `--progress` / `--no-progress` — stderr liveness for long runs (issue
+  [#10717](https://github.com/2AMLogic/klayout-tools/issues/10717)), the same
+  flag `klt extract` and `klt lvs` take. `--progress` writes a
+  `klt erc: <stage> started|finished …` line per stage and a
+  `<stage> still running (…)` heartbeat every 30 s; the per-gate loop's
+  heartbeat and `finished` lines carry `-- n/total nets`. `--no-progress`
+  writes nothing. Unset (the default) is heartbeat-only and only when stderr
+  is not a TTY, so a short run leaves stderr empty (the error envelope lives
+  there) while an agent or CI log still shows life on a long one. stdout is
+  never touched and the JSON report is the same under every setting — no
+  `timing` object is added, unlike `klt extract`. See "Progress output"
+  below. `--check` accepts the flag and ignores it.
 - `--check <report>` / `--rerun` (issue
   [#3060](https://github.com/2AMLogic/klayout-tools/issues/3060)) — verify a
   previously committed `--format json` report still reproduces, instead of
@@ -3702,15 +3714,51 @@ through local interconnect cannot be expressed as connected, so
 
 ```json
 "floating_gate_allowed": [
-  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut"}
+  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut"},
+  {"box": [left, bottom, right, top], "reason": "LIG-only gates, no V0 cut",
+   "input_content_hash": "sha256:<64 hex of the layout file>"}
 ]
 ```
 
 - `box` is a micrometre box (same shape as `nets[].unlabelled_allowed_boxes`);
   `reason` is required and non-empty; unknown keys, inverted boxes and empty
   reasons are spec errors. `null` / `[]` / omitted leave the report byte-identical.
+- **`input_content_hash` pins an entry to the layout its `reason` was derived
+  on** (issue #10829). A box is otherwise bound to coordinates only: on a later
+  layout where a *different* floating gate lands inside an old box, the entry
+  reads `matched_gates: 1` and excuses that gate with the old reason. The key
+  is an optional per-entry string in the `sha256:<64 hex>` form of
+  `provenance.input.content_hash`; copy it from a report made on the intended
+  layout. Any other value — `null`, a non-string, an empty or malformed
+  digest — is a spec error naming the entry. When the pin differs from the
+  run's `provenance.input.content_hash`, the entry excuses nothing and the run
+  is not refused: a floating gate in its box raises `erc.floating_gate` and
+  stays in `erc_coverage.checked`, and a later entry whose box also contains
+  the gate may still excuse it. The pin is over the layout **file bytes**, so
+  a rewritten layout file goes stale even when its geometry is unchanged —
+  a GDS that differs only in its timestamp records included.
 - A floating gate whose whole gate-role region lies **inside** one box raises no
   `erc.floating_gate` finding; a gate only partly inside, or outside, still does.
+- **On a stream of abutting rows a reported gate is a column.** The gate model
+  reads the gate layer as drawn and a spec cannot subtract the gate cut (see
+  "`gate_count` counts extracted nets" above): the drawn gate polygons of
+  successive rows touch, so one `gates[]` entry -- one `bbox` -- is every
+  row's finger at one x. A box has to contain that whole bbox, so it excuses
+  the whole column. Two consequences:
+  - a column that mixes a dummy finger with a real floating gate cannot be
+    disclosed: the box covers both or neither;
+  - a floating finger in a column that is contacted in another row is joined
+    to that contact and is not reported at all, so there is no finding to
+    excuse.
+  Before declaring a box, classify the fingers of each reported column with a
+  probe on the deck's own connectivity, where the gate cut separates the
+  fingers: `klt extract --deck asap7 --probe` (issue #10828; see
+  [`extract.md`](extract.md), "Reading a probed gate"). Flatten a stream that
+  places child cells first: telling a wired gate from a floating one compares
+  `devices[].nets` by name. `found: false` is
+  **not** grounds for a box: an unlabelled, unwired dummy reads that way, and
+  so do empty space and a mistyped coordinate. Settle a dummy by its geometry
+  (no `Active` under the finger).
 - The excusal is a **disclosure, not a pass**: the gate's
   `erc.floating_gate:["gateN"]` id moves from `erc_coverage.checked` to
   `erc_coverage.inapplicable` with reason `floating_gate_disclosed`, and
@@ -3719,7 +3767,11 @@ through local interconnect cannot be expressed as connected, so
   really evaluated.
 - `provenance.floating_gate_allowed` (present only when the key is declared)
   echoes every box with its `reason`, `matched_gates` (0 = stale box) and the
-  excused `gates[]` (`gate_id`, `bbox`, `reason`). Raw `gates[].levels[]` stay raw.
+  excused `gates[]` (`gate_id`, `bbox`, `reason`). A pinned entry also echoes
+  `input_content_hash`; one whose pin is not the run's layout carries
+  `status: "layout_mismatch"` with `matched_gates: 0` and `gates: []`, which
+  tells it from an empty box on the right layout. Raw `gates[].levels[]` stay
+  raw.
 - `--findings-only` and full runs give identical findings and exclusions.
 
 ## Antenna-violation fix guidance (Phase 3, issue #908)
@@ -4706,8 +4758,8 @@ field-path error a normal run gives.
 `--validate-spec` is mutually exclusive with the positional `<file>` and with
 `--check` (argparse usage error, exit 2). The layout-only flags `--output`,
 `--top`, `--pdk`, `--deck`, `--findings-only`, `--omit-antenna-tables`,
-`--compact` and `--rerun` are rejected with a clean exit-1 error rather than
-ignored.
+`--compact`, `--rerun` and `--progress` are rejected with a clean exit-1
+error rather than ignored.
 
 ```json
 {
@@ -4722,6 +4774,63 @@ ignored.
 `status` is always `"valid"` on success (a spec that fails to validate exits
 `1` with the error envelope instead). **Exit codes:** `0` valid; `1` invalid
 or unreadable spec, or a conflicting flag; `2` usage error.
+
+## Progress output (`--progress`, issue #10717)
+
+A dense routed layout can keep `klt erc` busy for many minutes with nothing
+on stderr, which a caller cannot tell from a hang. Under `--progress` each
+phase is announced on entry and on exit, all on stderr:
+
+```
+klt erc: run started (0s total)
+klt erc: connectivity_extraction started (0s total)
+klt erc: l2n_extract_netlist started (2s total) -- no further output until it returns
+klt erc: l2n_extract_netlist finished in 5.1s (7s total)
+klt erc: connectivity_extraction finished in 9.6s (10s total)
+klt erc: gate_loop started (10s total)
+klt erc: gate_loop still running (30s in stage, 40s total) -- 12034/20053 nets
+klt erc: gate_loop finished in 45.3s (55s total) -- 20053/20053 nets
+klt erc: net_findings started (55s total)
+klt erc: net_findings finished in 0.6s (56s total)
+klt erc: tie_extraction started (56s total)
+klt erc: l2n_extract_netlist started (58s total) -- no further output until it returns
+klt erc: l2n_extract_netlist finished in 4.9s (63s total)
+klt erc: tie_extraction finished in 7.2s (63s total)
+klt erc: substrate_pass started (64s total)
+klt erc: substrate_pass finished in 0.4s (64s total)
+klt erc: run finished in 64.9s (65s total)
+```
+
+- `run` encloses the whole run, so the heartbeat also covers the work no
+  other stage names: reading the layout and assembling the report.
+- `connectivity_extraction` builds the net graph. `l2n_extract_netlist`
+  inside it is KLayout's own `LayoutToNetlist.extract_netlist()` call, which
+  holds the interpreter lock for most or all of its run, so the heartbeat
+  may print nothing meanwhile. Its `started` line says so: no output is
+  expected until the matching `finished` line, and that silence is not a
+  hang signal — a `finished` line that never arrives is (as for `klt
+  extract`, issue #8469).
+- `gate_loop` is the per-gate loop, and its count is of **extracted nets**,
+  not gates: the total is every net the loop visits, including one it skips
+  for having no gate-role area, so `finished` reads `total/total nets` even
+  when `gate_count` is smaller. The count is printed on the heartbeat and on
+  the `finished` line only, never once per net.
+- `net_findings` is the `nets[]`-driven connectivity rules.
+- `tie_extraction` (the separate tie graph, with its own
+  `l2n_extract_netlist` call) and `substrate_pass` appear only when the spec
+  declares `ties`.
+
+In the default heartbeat-only mode the `started`/`finished` lines are
+omitted and only the heartbeat prints, naming whichever stage is open, count
+included; a run that ends before the first 30 s heartbeat prints nothing.
+`--no-progress` prints nothing. stdout is the pure report under every
+setting, and the report itself, JSON schema included, does not change.
+
+Progress never changes how a run ends. If whatever reads stderr has gone, or
+has stopped reading and the pipe is full, the lines it cannot take are
+dropped: the run neither fails nor waits, and stdout and the exit code are
+those of a run whose stderr is read. Lines resume once there is room again.
+`klt extract` and `klt lvs` stage lines share this behaviour (issue #10747).
 
 ## Exit codes
 

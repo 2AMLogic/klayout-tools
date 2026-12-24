@@ -390,6 +390,15 @@ def _print_pcell_check_text(report: dict) -> None:
             print(f"    {item['reason']}")
 
 
+def _format_corner_skew(section: dict) -> str:
+    devices = section.get("devices", [])
+    if len({device["skew"] for device in devices}) > 1:
+        return ",".join(
+            f"{device['flavour']}:{device['skew'] or '-'}" for device in devices
+        )
+    return section["skew"] or "-"
+
+
 def _print_corners_text(report: dict) -> None:
     corners = report["corners"]
 
@@ -410,7 +419,7 @@ def _print_corners_text(report: dict) -> None:
     rows = []
     for corner in corners:
         families = " ".join(
-            f"{section['family']}={section['skew'] or '-'}"
+            f"{section['family']}={_format_corner_skew(section)}"
             for section in corner["sections"]
         )
         complete = "yes" if corner["complete"] else "no"

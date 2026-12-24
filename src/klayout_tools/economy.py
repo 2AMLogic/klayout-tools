@@ -74,6 +74,7 @@ from .economy_device_classes import (
     attach_device_classes,
     check_device_class_args,
 )
+from .economy_footprint_utilization import FootprintRequest, attach_footprint_union
 from .economy_gaps import gap_rows, top_level_pieces
 from .economy_leases import attach_leases, load_leases
 from .economy_leaves import collect_leaf_placements
@@ -266,6 +267,7 @@ def economy_report(
     device_class_map: str | None = None,
     *,
     content_layers: Sequence[Sequence[int]] | None = None,
+    footprint: FootprintRequest | None = None,
 ) -> dict[str, Any]:
     """Compute the layout-economy report for one top cell of a GDSII/OASIS
     stream.
@@ -330,6 +332,10 @@ def economy_report(
     registered extraction deck name, or ``device_class_map``, a JSON map --
     and a source named without ``device_classes`` is an error. See
     :mod:`klayout_tools.economy_device_classes`.
+
+    ``footprint`` (issue #10496) adds a ``footprint_utilization`` block: the
+    merged bounding boxes of the selected placements, clipped to a declared
+    boundary. See :mod:`klayout_tools.economy_footprint_utilization`.
     """
     check_pnr_args(pnr_report, attribute)
     check_device_class_args(deck, device_class_map, device_classes)
@@ -484,6 +490,7 @@ def economy_report(
         deck,
         device_class_map,
     )
+    attach_footprint_union(report, kdb, top_cell, dbu, footprint, EconomyError)
 
     report["provenance"] = build_provenance(input_path=path)
 

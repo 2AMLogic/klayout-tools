@@ -1,0 +1,416 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klayout-tools.org/benchmarks/design-agent/schema/layout-protocol-v2.schema.json",
+  "title": "Layout tooling benchmark protocol, version 2 (klt.design_agent_benchmark.layout_protocol/1)",
+  "description": "Shape of protocol 2.x documents (layout-protocol-v2.json): two unseeded arms, klt and bare, with the isolation model, the model record and the independent checkers. Cross-field rules are enforced by design_agent_benchmark_layout.validate_protocol. The 1.0.0 shape stays in layout-protocol.schema.json, unchanged, so 1.0.0 results remain readable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol_version",
+    "title",
+    "description",
+    "tool_classes",
+    "tool_recording",
+    "arms",
+    "design_decisions",
+    "isolation",
+    "model",
+    "task_eligibility",
+    "validity",
+    "score",
+    "failure_semantics",
+    "seed_identity",
+    "repeatability",
+    "budget"
+  ],
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9]+([-+][a-z0-9]+)*$" },
+    "text": { "type": "string", "minLength": 1 },
+    "ruleName": { "type": "string", "pattern": "^[A-Za-z0-9_./-]+$" },
+    "classList": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/slug" },
+      "uniqueItems": true
+    }
+  },
+  "properties": {
+    "schema": { "const": "klt.design_agent_benchmark.layout_protocol/1" },
+    "protocol_version": {
+      "type": "string",
+      "pattern": "^2\\.[0-9]+\\.[0-9]+$",
+      "description": "Semver, major 2. A change to any decision in this document is a version bump; results are only comparable within one version."
+    },
+    "title": { "$ref": "#/$defs/text" },
+    "description": { "$ref": "#/$defs/text" },
+    "tool_classes": {
+      "type": "object",
+      "description": "Class name -> klt verbs. Together the classes are the klt arm's whole surface; a verb in no class is refused.",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/slug" },
+      "additionalProperties": {
+        "type": "array",
+        "items": { "$ref": "#/$defs/slug" },
+        "minItems": 1,
+        "uniqueItems": true
+      }
+    },
+    "tool_recording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mechanism", "description", "record_fields", "violation_status", "environment_refusal_exit_code"],
+      "properties": {
+        "mechanism": { "const": "klt-shim" },
+        "description": { "$ref": "#/$defs/text" },
+        "record_fields": {
+          "type": "array",
+          "items": { "enum": ["seq", "phase", "verb", "class", "exit_code"] },
+          "minItems": 5,
+          "uniqueItems": true
+        },
+        "violation_status": { "const": "invalid_tool_surface" },
+        "environment_refusal_exit_code": {
+          "const": 127,
+          "description": "The exit code a bare-arm shell records for a klt call the environment refused (command not found)."
+        }
+      }
+    },
+    "arms": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "analog", "description", "seed", "phases"],
+        "properties": {
+          "id": { "enum": ["klt", "bare"] },
+          "analog": { "$ref": "#/$defs/text" },
+          "description": { "$ref": "#/$defs/text" },
+          "seed": { "type": "null" },
+          "phases": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "allowed_classes"],
+              "properties": {
+                "id": { "const": "build" },
+                "allowed_classes": { "$ref": "#/$defs/classList" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "design_decisions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["klt_arm_surface", "general_tools_in_both_arms", "artifact_origin", "artifact_origin_rationale"],
+      "properties": {
+        "klt_arm_surface": { "$ref": "#/$defs/text" },
+        "general_tools_in_both_arms": { "$ref": "#/$defs/text" },
+        "artifact_origin": { "const": "sandbox_deliverable" },
+        "artifact_origin_rationale": { "$ref": "#/$defs/text" }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mechanism", "description", "filesystem", "agent_environment", "agent_cli_flags", "residual_channel", "network", "probe"],
+      "properties": {
+        "mechanism": { "enum": ["landlock", "none"] },
+        "description": { "$ref": "#/$defs/text" },
+        "filesystem": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read_write", "read_only_in_every_arm", "read_only_in_klt_arm", "unreadable_in_every_arm", "unreadable_in_bare_arm"],
+          "properties": {
+            "read_write": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 },
+            "read_only_in_every_arm": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 },
+            "read_only_in_klt_arm": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+            "unreadable_in_every_arm": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 },
+            "unreadable_in_bare_arm": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 }
+          }
+        },
+        "agent_environment": { "$ref": "#/$defs/text" },
+        "agent_cli_flags": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+        "residual_channel": { "$ref": "#/$defs/text" },
+        "network": { "$ref": "#/$defs/text" },
+        "probe": { "$ref": "#/$defs/text" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed_to_agent", "description"],
+      "properties": {
+        "passed_to_agent": { "const": true },
+        "description": { "$ref": "#/$defs/text" }
+      }
+    },
+    "task_eligibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "rules"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "description"],
+            "properties": {
+              "id": {
+                "enum": ["frozen_netlist", "reference_layout_valid", "generator_reachable", "negative_controls", "open_pdk"]
+              },
+              "description": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "validity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "required_checks", "derivation", "drc", "lvs", "provenance", "independent", "note"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "required_checks": {
+          "type": "array",
+          "items": { "enum": ["drc", "lvs", "provenance"] },
+          "minItems": 3,
+          "uniqueItems": true
+        },
+        "derivation": { "const": "repo_frozen" },
+        "drc": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verb", "pass_status"],
+          "properties": { "verb": { "const": "drc" }, "pass_status": { "const": "clean" } }
+        },
+        "lvs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verb", "pass_status", "reference"],
+          "properties": {
+            "verb": { "const": "lvs" },
+            "pass_status": { "const": "match" },
+            "reference": { "const": "task.frozen_netlist" }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rule", "scorer_rederives"],
+          "properties": { "rule": { "$ref": "#/$defs/text" }, "scorer_rederives": { "const": true } }
+        },
+        "independent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["description", "drc", "lvs", "waived_rules", "waiver_scope"],
+          "properties": {
+            "description": { "$ref": "#/$defs/text" },
+            "drc": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tool", "style", "pass_status", "rule"],
+              "properties": {
+                "tool": { "const": "magic" },
+                "style": { "$ref": "#/$defs/text" },
+                "pass_status": { "const": "clean" },
+                "rule": { "$ref": "#/$defs/text" }
+              }
+            },
+            "lvs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tool", "pass_status", "via", "translation"],
+              "properties": {
+                "tool": { "const": "netgen" },
+                "pass_status": { "const": "match" },
+                "via": { "$ref": "#/$defs/text" },
+                "translation": { "$ref": "#/$defs/text" }
+              }
+            },
+            "waived_rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rule", "reason"],
+                "properties": {
+                  "rule": { "$ref": "#/$defs/ruleName" },
+                  "reason": { "$ref": "#/$defs/text" }
+                }
+              },
+              "uniqueItems": true
+            },
+            "waiver_scope": { "$ref": "#/$defs/text" }
+          }
+        },
+        "note": { "$ref": "#/$defs/text" }
+      }
+    },
+    "score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["direction", "primary", "fields", "relative_to", "aggregate", "comparable_pair"],
+      "properties": {
+        "direction": { "const": "lower_is_better" },
+        "primary": { "const": "area_um2" },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "source", "required"],
+            "properties": {
+              "id": { "enum": ["area_um2", "utilization", "sim_margin"] },
+              "source": { "$ref": "#/$defs/text" },
+              "required": { "type": "boolean" },
+              "deferred": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "relative_to": { "const": "bare" },
+        "aggregate": { "$ref": "#/$defs/text" },
+        "comparable_pair": { "$ref": "#/$defs/text" },
+        "also_reported": { "type": "array", "items": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "failure_semantics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "statuses"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "statuses": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "scored", "counts_in_denominator"],
+            "properties": {
+              "id": {
+                "enum": [
+                  "valid",
+                  "invalid_drc",
+                  "invalid_lvs",
+                  "invalid_provenance",
+                  "invalid_tool_surface",
+                  "timeout",
+                  "budget_exhausted",
+                  "agent_error",
+                  "not_run_no_seed",
+                  "interrupted"
+                ]
+              },
+              "scored": { "type": "boolean" },
+              "counts_in_denominator": { "type": "boolean" },
+              "resumable": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "seed_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "hash", "canonicalization", "fields", "seeded_arm_extra_fields"],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "hash": { "const": "sha256" },
+        "canonicalization": { "$ref": "#/$defs/text" },
+        "fields": {
+          "type": "array",
+          "items": { "enum": ["protocol_version", "task_id", "task_sha256", "arm", "agent_id", "replicate"] },
+          "minItems": 6,
+          "uniqueItems": true
+        },
+        "seeded_arm_extra_fields": {
+          "type": "array",
+          "items": { "const": "seed_artifact_sha256" },
+          "minItems": 1,
+          "maxItems": 1
+        }
+      }
+    },
+    "repeatability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replicates_min", "deterministic_scope", "rescore_must_match", "fingerprint_fields"],
+      "properties": {
+        "replicates_min": { "type": "integer", "minimum": 1 },
+        "deterministic_scope": { "$ref": "#/$defs/text" },
+        "rescore_must_match": {
+          "type": "array",
+          "items": { "enum": ["status", "validity", "score.area_um2"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "fingerprint_fields": {
+          "type": "array",
+          "items": { "enum": ["protocol_sha256", "task_sha256"] },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "description",
+        "credentialed_steps",
+        "credential_free_steps",
+        "per_run",
+        "ci",
+        "accounting",
+        "exhaustion_status"
+      ],
+      "properties": {
+        "description": { "$ref": "#/$defs/text" },
+        "credentialed_steps": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 },
+        "credential_free_steps": { "type": "array", "items": { "$ref": "#/$defs/text" }, "minItems": 1 },
+        "per_run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent_timeout_s", "tool_call_budget"],
+          "properties": {
+            "agent_timeout_s": { "type": "number", "exclusiveMinimum": 0 },
+            "tool_call_budget": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["live_default", "live_smoke", "skip_when_credentials_missing", "never_fail_workflow_on_live_result"],
+          "properties": {
+            "live_default": { "const": "off" },
+            "live_smoke": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tasks", "arms", "replicates"],
+              "properties": {
+                "tasks": { "type": "integer", "minimum": 1 },
+                "arms": { "const": 2 },
+                "replicates": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "skip_when_credentials_missing": { "const": true },
+            "never_fail_workflow_on_live_result": { "const": true }
+          }
+        },
+        "accounting": { "$ref": "#/$defs/text" },
+        "exhaustion_status": { "const": "budget_exhausted" }
+      }
+    }
+  }
+}

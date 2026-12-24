@@ -163,6 +163,7 @@ from .signoff_details import (
     synthesis_disclosure,
 )
 from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
+from .signoff_digital_inputs import REQUEST_OPTION, input_drift_refusal, with_fv_inputs
 from .signoff_disclosed_evidence import _lookup_evidence as _lookup_evidence
 from .signoff_disclosed_evidence import (
     apply_disclosed_evidence,
@@ -189,7 +190,6 @@ from .signoff_evidence_pin import (
     declared_hash_unbound_disclosure,
     generic_artifact_binding,
     generic_binding_check,
-    layout_stream_refusal,
     pin_disclosure,
     provenance_input_block,
     rehash_evidence_file,
@@ -277,17 +277,18 @@ from .signoff_na import (
     na_rows_refusal,
 )
 
-# The cited `klt pex` envelope's extraction disclosures (issues #1983/#6559)
-# and its item-7 parasitics gate (#6606), split out for the size-ratchet ceiling.
+# PEX extraction disclosures and item-7 parasitics, model-set and digital-cell checks.
 from .signoff_pex_disclosure import (
+    HINT_MODEL_SET_MISMATCH,
     REASON_DIGITAL_NOT_IN_PLACE,
+    REASON_MODEL_SET_MISMATCH,
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
     _pex_schematic_inputs,
     digital_in_place_refusal,
+    pex_leg_refusal,
 )
-from .signoff_pex_disclosure import parasitic_free_refusal as _parasitic_free
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
 # #9559) -- and the report-list route it leaves.
@@ -2262,7 +2263,8 @@ def _kind_gated_check(
     Checks on accepted kinds (:func:`_kind_is_accepted`) run in this order:
 
     - :data:`_REASON_NOTHING_CHECKED` for vacuous coverage (issue #1996).
-    - Item 7 refuses a pex leg that carried no parasitics.
+    - Item 7 refuses a pex leg with no parasitics, then one whose own
+      ``model_mismatch`` names a ``model_set`` (issue #10462).
     - Item 7 refuses, under the ``require_digital_in_place`` opt-in, a pex
       leg that makes no digital-in-place statement (issue #10244).
     - :func:`check_runset` -- the pinned-runset check for LVS evidence.
@@ -2282,14 +2284,10 @@ def _kind_gated_check(
     refusal = _coverage_refusal(check_kind, envelope)
     if refusal is not None:
         return refusal, False
-    if item_id == 7 and check_kind == "pex" and (refusal := _parasitic_free(envelope)):
-        return refusal, False
-    if (
-        item_id == 7
-        and check_kind == "pex"
-        and (refusal := digital_in_place_refusal(spec, envelope)) is not None
-    ):
-        return refusal, False
+    if item_id == 7 and check_kind == "pex":
+        refusal = pex_leg_refusal(envelope) or digital_in_place_refusal(spec, envelope)
+        if refusal is not None:
+            return refusal, False
     rehash_unverifiable = False
     if check_kind == "lvs":
         refusal, rehash_unverifiable = check_runset(envelope)
@@ -3276,7 +3274,7 @@ def build_tier_report(
     whether that input hash was itself checked against the artifact the
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
-    only ever compared to another claim; graded only by :func:`layout_stream_refusal`
+    only ever compared to another claim; graded only by ``input_drift_refusal``
     -- see :func:`_verify_input_artifact`), and ``exit_status``: for a file-backed entry
     this is *inferred* as ``0`` (a readable, classifiable, non-error
     envelope implies the producing command exited zero -- every ``klt``
@@ -3661,8 +3659,8 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
     ratchet is on. ``artifact_manifest``/``artifact_member`` (issue #5963)
-    name the committed store manifest and optional member for a yield samples
-    pin. Both must be strings when present, and the manifest path must be non-empty.
+    name a yield samples pin's store manifest and optional member, ``request``
+    (#10460) a functional run's request: strings, manifest and request non-empty.
     """
     keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION)
     flags = {key: raw.get(key, False) for key in keys}
@@ -3673,18 +3671,17 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     )
     if cell_exceptions is None or (coupled := digital_in_place_options(raw)) is None:
         return None
-    if raw.get("artifact_manifest") == "":
+    paths = ("artifact_manifest", "artifact_member", REQUEST_OPTION)
+    if "" in (raw.get("artifact_manifest"), raw.get(REQUEST_OPTION)):
         return None
-    for key in ("artifact_manifest", "artifact_member"):
-        if key in raw and not isinstance(raw[key], str):
-            return None
+    if any(key in raw and not isinstance(raw[key], str) for key in paths):
+        return None
     return {
         **flags,
         **coupled,
         "foundry_cell_exceptions": cell_exceptions,
         "coverage_disclosed": raw.get("coverage_disclosed"),
-        "artifact_manifest": raw.get("artifact_manifest"),
-        "artifact_member": raw.get("artifact_member"),
+        **{key: raw.get(key) for key in paths},
     }
 
 
@@ -4322,12 +4319,14 @@ def _kind_gated_failure_detail(
     Malformed coverage also names the cited artifact and the validator's error (#5643).
 
     Issue #9512: the ``check_failed`` of the ``require_sdf_delay_complete`` opt-in
-    carries :mod:`.signoff_sdf_delay`'s own detail. Issues #10244/#10301: the
-    ``digital_not_in_place`` refusal carries its remedy, and a cell mismatch.
+    carries :mod:`.signoff_sdf_delay`'s own detail. Item 7 gives a remedy for a
+    model-set or digital-in-place refusal and names both cells for a cell mismatch.
     """
     if kind_gated == _REASON_CHECK_FAILED:
         refusal = sdf_delay_refusal(check_kind, spec, envelope)
         return refusal[3] if refusal is not None else {}
+    if kind_gated == REASON_MODEL_SET_MISMATCH:
+        return {"hint": HINT_MODEL_SET_MISMATCH}
     if kind_gated == REASON_DIGITAL_NOT_IN_PLACE:
         return digital_in_place_detail(spec, envelope)
     if kind_gated == _REASON_NOTHING_CHECKED:
@@ -4359,7 +4358,7 @@ def _bind_anchored_citation(
     kind_accepted: bool = True,
 ) -> str | None:
     """Refuse a stale ``lvs`` reference or, on an item that accepts the
-    report's kind, a stale layout stream.
+    report's kind, a stale layout stream or digital-flow input (#10460).
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
@@ -4369,14 +4368,14 @@ def _bind_anchored_citation(
     ``kind_accepted`` (:func:`~.signoff_kind_gate.item_accepts_kind`) keeps the
     layout-stream refusal behind the ``wrong_kind`` gate (issue #10212).
     """
-    stale_layout = layout_stream_refusal(resolution, accepted=kind_accepted)
+    stale = input_drift_refusal(resolution, citation, execution_detail, kind_accepted)
     if check_kind == "lvs":
         reference_refusal = reference_drift.refusal(resolution, execution_detail)
-        return reference_refusal or stale_layout
+        return reference_refusal or stale
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return stale_layout
+        return stale
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
@@ -5033,6 +5032,7 @@ def _resolve_evidence(
     }
     resolution = with_sim_closure(resolution, local_file, repo_root)  # issue #7860
     resolution = reference_drift.with_entry(resolution, repo_root)  # issue #9684
+    resolution = with_fv_inputs(resolution, repo_root)  # issue #10460
     return layout_stream.recorded(resolution), None  # issue #9884
 
 
