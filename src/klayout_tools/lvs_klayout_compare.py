@@ -343,6 +343,7 @@ def _run_klayout_compare(
         combine_lineage=combine_lineage,
         equivalent_classes=equivalent_classes,
         layout_net_locations=layout_net_locations,
+        flattened=bool(opts.flatten_layout) or bool(opts.flatten_reference),
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.

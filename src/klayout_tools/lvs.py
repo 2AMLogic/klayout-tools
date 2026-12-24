@@ -57,14 +57,14 @@ it only reports individual net/device mismatch events. This module
 distinguishes them heuristically from the *pattern* of co-occurring events
 (see ``_classify_net_mismatches``): a leftover, one-sided net on the
 **layout** side (no reference counterpart) co-occurring with a
-differently-named both-sided pairing is classified ``net.split`` (one
-reference net's role divided across more layout nets than expected); the
-mirror case on the **reference** side is ``net.merged``. A one-sided leftover
-net with no co-occurring renamed pairing is the unambiguous ``net.unmatched``
-case. This heuristic is verified against synthetic merge/split fixtures in
-``tests/test_lvs.py`` but is not a formal proof for arbitrary multi-defect
-inputs -- documented here as a known limitation, the same way ``extract.py``
-documents its own curated-deck connectivity-fidelity limits.
+differently-named both-sided pairing is classified ``net.split``; the mirror
+case on the **reference** side is ``net.merged`` -- labels on an unmatched
+object, not proof of a split or a merge (issue #10817). Deduplication uses
+compare scope, raw name and circuit-local terminal and pin identifiers. A
+one-sided leftover without a renamed pairing is ``net.unmatched``. The
+synthetic merge/split fixtures in ``tests/test_lvs.py`` verify the heuristic.
+Its known limits for arbitrary multi-defect inputs parallel the curated-deck
+connectivity-fidelity limits documented in ``extract.py``.
 
 "Co-occurring" is scoped to one **weakly-connected component** of the
 compared netlists, not to the whole compare run (issue #1533, see
