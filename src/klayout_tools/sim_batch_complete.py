@@ -53,6 +53,7 @@ from . import (
     sim_batch_resume,
     sim_batch_reuse,
     sim_batch_shards,
+    sim_batch_worker_library,
     sim_closure_paths,
 )
 from ._broken_pipe import print_diagnostic
@@ -340,6 +341,7 @@ def reuse_or_harvest(
     corner_points: list[Any],
     pre_completed: dict[str, dict[str, Any]],
     netlist_sha: str | None,
+    batch_netlist: Any = None,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
     """``_run_sim_corners``'s resume step: ``(engine version, harvested
@@ -349,10 +351,11 @@ def reuse_or_harvest(
     run keeps the shard jobs its units came from, and its stored history is
     for :func:`sim_batch_history.begin` (issue #9356). Otherwise
     :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as before and
-    the history is ``None``. A batch run that is not resuming discards a
-    stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
-    the record alone. A finished job the harvest could not read holds back
-    every outstanding unit."""
+    the history is ``None``. A record or shard map of a deck whose
+    ``batch_netlist`` loads a library only the worker reads is refused first
+    (issue #10632). A batch run that is not resuming discards a stale record
+    before it dispatches. ``--attach`` and ``--dry-run`` leave the record alone.
+    A finished job the harvest could not read holds back every outstanding unit."""
     if resume and backend == "batch":
         # A fully cached resume launches nothing, so nothing later would
         # refuse a bad selection (issue #10198).
@@ -384,6 +387,13 @@ def reuse_or_harvest(
             return version, harvested, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
+            sim_batch_worker_library.refuse_retained_results(
+                batch_netlist,
+                path,
+                artifacts_dir,
+                checkpoint.fingerprint,
+                harvest_kwargs["request"],
+            )
             loaded = load(
                 path,
                 checkpoint.fingerprint,

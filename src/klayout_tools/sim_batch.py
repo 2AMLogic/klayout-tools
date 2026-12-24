@@ -2894,10 +2894,9 @@ def _run_batch(
     ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
     enforced or reported as configured (issue #2833).
 
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
-    a split reroute that has no checkpoint (a run without ``--resume``): it
-    makes the split write its shard map anyway, so a stopped client leaves
-    a record of which jobs were submitted and which launched.
+    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
+    split reroute without a checkpoint (no ``--resume``): the split still writes its
+    shard map, so a stopped client leaves a record of which jobs were launched.
 
     ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
     instead of submitting a new one: no job-ceiling assessment, no upload, no
@@ -3415,7 +3414,7 @@ class _BatchFleetRun:
         self.abort.set()
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
-            "marking the rest lost (re-run with --resume to finish them; "
+            "marking the rest lost (verifiable inputs can resume in the same outdir; "
             "launched jobs keep running -- the fleet has no cancel)"
         )
         return "interrupted by client before this shard finished"

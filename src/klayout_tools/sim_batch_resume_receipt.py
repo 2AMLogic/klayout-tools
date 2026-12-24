@@ -42,6 +42,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BatchError
+from .sim_batch_worker_library import may_reattach
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -119,12 +120,13 @@ def recorded_job(
 ) -> sim_batch_receipt.ResumableJob | None:
     """The receipt's job a ``--resume`` of ``corner_points`` re-attaches to:
     the one selection the one-job path and the shard path both make, so a
-    receipt either path must not reuse is refused by both."""
+    receipt either path must not reuse is refused by both. So is one of a deck
+    whose ``.lib`` only the worker reads (issue #10632)."""
     return sim_batch_receipt.resumable_job(
         artifacts_dir,
         request,
         len(corner_points),
-        resume,
+        may_reattach(resume, netlist, artifacts_dir),
         netlist.sha256,
         units_sha256=sim_batch_receipt.units_digest(corner_points),
         require_units_digest=require_units_digest,
