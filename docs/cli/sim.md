@@ -2130,7 +2130,10 @@ give it a distinct `-o`, or finish or attach the first request first.
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners; use the shard-map attach for the merged report.
+and reports just its corners. It leaves that map in place and writes no
+completion record, so the other shards stay collectible
+([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
+shard-map attach for the merged report.
 
 A **deck-list request** (`decks`, [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958))
 is one job with one job id, so it supports the same flow: `--submit-only`
@@ -3966,7 +3969,9 @@ A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`.
 Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
-by a completion record (below); a sharded `--attach` keeps its map (a multi-leg caller such as `klt pex --attach`
+by a completion record (below); a sharded `--attach` keeps its map (by its
+path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
+a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
 A refusal names the fingerprint (shown as hash prefixes; it is one hash of
 units, seed, netlist and settings, so which of those changed is not
