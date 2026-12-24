@@ -2404,7 +2404,7 @@ or item-2 attestation that makes a regeneration claim:
 | The manifest entry pins the same `content_hash` | manifest | not pinned: `unanchored_evidence`; pinned but different: `stale_evidence` |
 | The named artifact re-hashes to that value from the grading context (`input_verified: true`) | filesystem | changed since the envelope was written: `stale_evidence`; not found or not readable here: `unverifiable_provenance` — including a `scope: "repo"` path over a `.git`-less copy of the tree, which [`--repo-root`](#grading-outside-a-git-checkout---repo-root) exists to name a root for. That refusal's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why it was dropped (`untracked`, `not_found`, `unreadable`, `unresolvable_scope` or `no_recorded_hash` — see `unverifiable_provenance` under "`reason` values" below), beside a `detail.hint` with the remedy; text output lists `member <path>: unverifiable (<reason>)` (issue #9471) |
 | **Items 1 and 2, only when claimed** (issue #2887): `provenance.regeneration.regenerated_hash` equals the hash the artifact re-hashed to | envelope | differs: `stale_artifact`; malformed block: `unanchored_evidence`. See "Items 1 and 2: attesting that the artifact was regenerated" below |
-| **Item 1, attested envelopes only** (issue #5640): the envelope binds the set its own `attestation.checks[]` enumerates — `provenance.input.paths` is present whenever a `present` check names a file | envelope | binds its inventory alone (the pre-0.9.0 shape, no `paths` key): `provenance_narrower_than_attested`, with `detail` naming `attested_members` and `bound_paths` |
+| **Item 1, attested envelopes only** (issue #5640): the envelope binds the set its own `attestation.checks[]` enumerates — `provenance.input.paths` (or, in record format, `provenance.input.records`, issue #5945) is present whenever a `present` check names a file | envelope | binds its inventory alone (the pre-0.9.0 shape: no `paths` key, no `records` reference): `provenance_narrower_than_attested`, with `detail` naming `attested_members` and `bound_paths` |
 
 **Which condition failed** (issue #5124). An `unanchored_evidence` binding
 refusal carries `detail.missing`, a list drawn from the fixed vocabulary
@@ -2436,7 +2436,8 @@ producer bound the inventory file alone — and the gap is invisible in a
 `met` row, because the inventory is still pinned and its hash still matches.
 The grader therefore reads the breadth off the envelope itself: an item-1
 envelope whose `attestation.checks[]` enumerates at least one `present`
-file while `provenance.input` declares no `paths` key grades
+file while `provenance.input` declares neither a `paths` key nor a
+`records` reference (the record format, issue #5945) grades
 `unmet`/`provenance_narrower_than_attested`. The envelope proves, in its
 own bytes, that it knew about members it pinned nothing for. `detail`
 carries `missing: ["provenance.input.paths"]`, `attested_members` (how many
@@ -2898,6 +2899,107 @@ below describes).
 > envelope, pin klt to its recorded `provenance.klt_version`. To migrate,
 > regenerate it with the checking version and update the citing manifest's
 > `content_hash` to the regenerated envelope's `provenance.input.content_hash`.
+
+#### Record format: evidence that git can merge (`--records`, issue #5945)
+
+The envelope above is one file that every re-attest rewrites in full: the
+counts in `summary`, `check_count` and `passed_count`, item 1's combined
+`provenance.input.content_hash`, and the positional `checks[]` array that
+carries each covered file's hash. Two PRs that each re-attest the same item
+after editing *different* covered files both change lines of that one
+envelope, so the second always conflicts, and a hand-resolved conflict can
+silently discard a pin.
+
+`--records FILE` splits the committed evidence in two and moves every
+per-file pin into a file git merges line by line:
+
+```bash
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json
+```
+
+- **The records file** is NDJSON: one line per covered member, sorted by
+  UTF-8 path bytes (pinned Git sources follow the local lines), each line a
+  compact JSON object with sorted keys. A PR that edits a covered file
+  rewrites exactly that file's line.
+- **The envelope** records what was audited and against which claim: the
+  same `generic` envelope without the counts, the combined digest and the
+  per-file `present` checks. Every remaining check -- commands, pins, metric
+  and citation checks -- carries an `id` (its kind, role and identity keys,
+  e.g. `command:audit:ci-run`) and the list is sorted by `id`, so a check
+  one PR adds is its own hunk. `attestation.record_format` is `2`.
+
+A content entry is `{"path", "role", "sha256"}`. The line carries its own
+hashing rule, so the grader recomputes the same digest:
+
+```json
+{"path":"design/ota.sch","role":"source","sha256":"4f6b1ec7…"}
+{"path":"netlist/ota.spice","role":"derived","sha256":"453b503b…"}
+{"attest":"yaml","path":".github/workflows/ci.yml","role":"hygiene","select":"jobs.signoff","sha256":"…"}
+{"attest":"presence","path":"LICENSE","role":"hygiene"}
+```
+
+An `attest: "yaml"` line records the `sha256-canonical-yaml-v1` digest of
+the selected subtree (issue #5862) and no `raw_content_hash`; an `attest:
+"presence"` line (issue #5615) records no digest, because a presence-only
+entry pins nothing. A pinned Git source is `{"path": {"scope": "git",
+"repo", "commit", "path"}, "role": "source", "sha256"}`.
+
+**The manifest pin is the inventory's own hash, for every item.**
+`provenance.input` is `{"path": {"path": "<inventory>", "scope": "repo"},
+"content_hash": <its sha256>, "records": {"path": "<records file>",
+"scope": "repo"}}` -- the binding items 8, 9 and 10 always had, plus the
+records reference. Nothing recomputable from the tree is committed: the
+combined input-set digest item 1 used to carry is not written at all, so an
+edit to a covered file changes neither the envelope nor the manifest's
+`content_hash`. The manifest entry keeps its shape,
+`{"file": "evidence/item1.json", "content_hash": <inventory hash>}`, and
+`--format text` prints it as `manifest entry:` as before.
+
+**The gate is unchanged.**
+
+- `klt signoff --attest N --inventory ... --check evidence/itemN.json`
+  re-attests and compares both artifacts: the judgment envelope, and the
+  records file line by line. A changed, missing or extra line is a `drift[]`
+  entry whose `field` is `records.<path>.<field>` and whose `check` names the
+  member; an absent, empty or malformed records file, or one not written
+  canonically, is one entry naming the file. Each exits 3.
+- `klt signoff --manifest` re-hashes every pinned line with its own rule --
+  raw bytes, the pinned Git blob or the canonical YAML parse -- through the
+  verification the classic envelope's pins already go through. An unrenewed
+  edit is `unmet` / `stale_evidence`; a file, or a records file, the grading
+  context cannot read is `unverifiable_provenance`, naming the member under
+  `detail.artifact_binding.members`. The records file is graded like any
+  other bound artifact -- the git index, not the working tree, is the basis
+  (issue #5857) -- so commit it with the envelope.
+- A PR that edits a covered file re-attests to renew that file's line. Two
+  PRs that renew the *same* line still conflict: that conflict is the gate
+  working, not a defect of the format.
+
+`--check` reads the format off the committed envelope
+(`attestation.record_format`), so CI needs no new flag and a classic
+envelope is checked exactly as before. `--records` requires `--output`, is
+refused with `--check`, `--update-tool-pin`, `--record-run` and item 2, and
+must name a different file than the inventory and the envelope.
+`--skip-local-only` and a `takes_candidate` command work as for a classic
+envelope; the candidate such a command is handed is the envelope that gets
+committed.
+
+**`recorded` freshness is refused under `--records`** (exit 1, naming the
+entry). An item-1 `derived[]` entry's `recorded` map is itself a per-file
+hash list inside the inventory: kept there, every regeneration would change
+the inventory, its hash and the manifest pin; moved out, a re-attest could
+no longer tell a regenerated artifact from a stale one and would renew its
+line. Declare `check` instead -- a command that fails while the artifact is
+stale, which may be `local_only`.
+
+**Two limits worth knowing.** `provenance.klt_version` and
+`klayout_version` are recorded as before, so attest with the block's pinned
+`klt` and KLayout or two PRs minted on different builds conflict on those
+lines; `--check` excludes them, so re-attest on the merged tree to settle
+it. And the informational "raw bytes differ; canonical yaml hash unchanged"
+note is not produced for a records-format check, because the raw hash is
+not committed.
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 
