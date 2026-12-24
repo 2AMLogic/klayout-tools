@@ -664,8 +664,12 @@ carry `foundry_cell_exceptions` (issue #4530, operator ruling 2026-10-28; see
  "rules": {"met4.2": 120, "met5.1": 366},
  "bare_cell_layout": "pdk/analog_noesd_pad.gds",
  "bare_cell_report": "verification/bare-pad-drc.json",
- "layout": "block.gds"}
+ "layout": "block.gds",
+ "instances": 1}
 ```
+
+`rules` are the counts of the cell checked **alone** — the `rule_counts` of
+`bare_cell_report` — whatever the block places.
 
 To obtain `cell_hash`, run `klt cell-hash --cell PAD bare-pad.gds` and copy
 the printed digest into the exception. Running the command on the containing
@@ -678,8 +682,9 @@ beneath it. A `violations` report is graded `met` only if, for every
 exception, the cell hashes to `cell_hash` in the block layout **and** in
 `bare_cell_layout`; `bare_cell_report` is a `klt drc` report of
 `bare_cell_layout` whose input hash is current and whose `rule_counts` equal
-`rules`; and the block's own `rule_counts` equal the sum of all exceptions'
-`rules`. Any other violation, a count that moves, or a changed hash leaves
+`rules`; and the block's own `rule_counts` equal the sum over all exceptions
+of `rules` × `instances` (× 1 for a record without `instances`). Any other
+violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
 A report capped by `--max-violations` (`violations_truncated: true`;
@@ -695,6 +700,24 @@ instead of being graded.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
+**A cell placed more than once.** A block that places the cell N times carries
+N × the cell-alone counts, so one record's `rules` covers one placement. List
+the cell once with `"instances": N` (issue #11091): a positive integer that
+must equal the number of placements of `cell` the block layout holds, with an
+array counted element by element and a placement counted once per instance of
+every cell above it. Placements are counted under the report's `top` when it
+has one — a `klt drc --top` run checked that cell and its descendants — and
+under every top cell otherwise. Each record that declares `instances` is
+compared with the layout **on its own**, never summed with another record of
+the same cell: two records of `"instances": 1` for a cell placed twice lapse,
+because neither states the layout's count, and a record that declares it
+beside one that does not lapses the same way. A declared count that disagrees
+with the layout — including a `top` the layout does not hold — lapses as
+`instance_count_mismatch`, and a malformed `instances` (zero, negative,
+non-integer, boolean or `null`) makes the item `invalid_evidence`. The same
+cell may still be listed as N identical records without the field; that form
+grades as before.
+
 **Attribution.** Violations that carry a `source_cell` -- the curated
 engine, and (since the `klayout` engine's per-instance attribution) RDB
 markers that fall inside a placed instance (`drc.md`) -- must be an excepted
@@ -703,8 +726,10 @@ Markers with `source_cell: null` (e.g. top-level geometry) are graded by
 per-rule counts alone. A clean report grades as before and ignores the list.
 
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
-(JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`) and as
-`foundry-cell exception:` lines under `cite:` in `--format text`. The key is
+(JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`, and
+`instances` when the record declared it) and as `foundry-cell exception:`
+lines under `cite:` in `--format text` (`CELL xN` for a declared placement
+count; the rule counts shown are cell-alone). The key is
 additive and present only when an exception was applied, so no
 `schema_version` bump.
 

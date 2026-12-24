@@ -564,8 +564,10 @@ def _print_foundry_cell_exceptions(citation: dict) -> None:
         rules = ", ".join(
             f"{rule}={count}" for rule, count in exception["rules"].items()
         )
+        placed = exception.get("instances")
         print_report_line(
-            f"        foundry-cell exception: {exception['cell']} "
+            f"        foundry-cell exception: {exception['cell']}"
+            f"{' x' + str(placed) if placed is not None else ''} "
             f"({exception['cell_hash']}): {rules}"
         )
 

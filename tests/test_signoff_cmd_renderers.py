@@ -312,6 +312,28 @@ def test_foundry_cell_exceptions_render_each_rule_count(capsys):
     ]
 
 
+def test_foundry_cell_exceptions_render_instances_beside_the_cell(capsys):
+    """Issue #11091: a record's ``instances`` is the block's placement count;
+    the rule counts shown stay cell-alone."""
+    _print_foundry_cell_exceptions(
+        {
+            "foundry_cell_exceptions": [
+                {
+                    "cell": "sky130_fd_sc_hd__inv_1",
+                    "cell_hash": HASH,
+                    "rules": {"m1.2": 3, "li.1": 1},
+                    "instances": 12,
+                }
+            ]
+        }
+    )
+
+    assert _out(capsys) == [
+        "        foundry-cell exception: sky130_fd_sc_hd__inv_1 x12 "
+        f"({HASH}): m1.2=3, li.1=1"
+    ]
+
+
 def test_foundry_cell_exceptions_absent_prints_nothing(capsys):
     _print_foundry_cell_exceptions({})
 
