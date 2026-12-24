@@ -12,7 +12,7 @@ import tempfile
 from functools import cache
 from typing import Any
 
-from ._c_stdout import native_stdout_to_stderr
+from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
@@ -55,10 +55,11 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     it via a temp file keeps both sides in one coordinate system: the
     DBU-adoption above then only ever applies to the scratch layout's own
     (already-rescaled) content, never to ``main_layout``'s existing geometry.
+
+    A Magic view is refused (issue #10749) through the shared guarded reader.
     """
     scratch = kdb.Layout()
-    with native_stdout_to_stderr():
-        scratch.read(gds_path)
+    read_layout(scratch, gds_path)
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
