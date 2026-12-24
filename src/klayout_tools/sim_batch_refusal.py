@@ -135,3 +135,8 @@ def sim_launch_error(
                 return str(exc), cause.refusal
             cause = cause.__cause__
     return str(exc), {}
+
+
+def refusal_fields(exc: BaseException) -> dict[str, Any]:
+    """The launch evidence alone, for a caller that prints no recovery commands."""
+    return sim_launch_error(exc, "")[1]

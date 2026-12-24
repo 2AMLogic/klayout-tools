@@ -35,7 +35,6 @@ from . import (
 )
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_decks_batch import ClientTimestamps
-from .sim_decks_shard_map import DeckShardManifest
 from .sim_errors import SimError
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
@@ -155,7 +154,7 @@ def attach_single_job(
 
 def partial_state(
     config: sim_batch.BatchConfig,
-    manifest: DeckShardManifest,
+    manifest: sim_batch._ShardManifest,
     entry: dict[str, Any],
     timestamps: ClientTimestamps,
 ) -> tuple[str, dict[str, Any] | None]:
