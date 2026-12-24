@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .lvs_derived_anchors import derived_net_anchors_block
+from .lvs_extraction_deck import extraction_deck_provenance
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_options_echo import options_echo
@@ -45,6 +46,7 @@ def assemble_lvs_report(
     engine_version: Any,
     netgen_binary: Any,
     layout_deck_name: Any,
+    extraction_deck: Any = None,
     layout_hash_source: Any,
     layout_coverage: dict[str, Any],
     layout_input_role: Any,
@@ -187,6 +189,7 @@ def assemble_lvs_report(
         [layout_hash_source, reference_netlist_path],
         find_repo_root=env_provenance.find_checkout_root,
     )
+    provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:
         # Issue #2693: *which* pin-order sources this compare's cell pin

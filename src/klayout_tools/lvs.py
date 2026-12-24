@@ -133,7 +133,6 @@ from ._provenance import content_hash, explicit_deck_options, version_drift_advi
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
     get_path,
-    hash_check,
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
@@ -142,7 +141,6 @@ from .build_identity import require_supported_klayout
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
-    deck_content_hash,
     get_extraction_deck,
 )
 from .evidence_canonicalize import rerun_result_for
@@ -243,6 +241,7 @@ from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
+from .lvs_extraction_deck import deck_hash_checks, extraction_deck_replay
 from .lvs_finfet import (
     bulk_disclosures,
     finfet_bulk_replay_options,
@@ -1093,7 +1092,10 @@ def run_lvs(
     :func:`klayout_tools._provenance.build_provenance`); its ``deck`` is the
     layout-side extraction deck (``null`` only when no ``layout.deck`` was
     given, matching ``device_classes``), and ``pdk`` is ``null`` (LVS is
-    topological and resolves no PDK).
+    topological and resolves no PDK). ``layout.extract_report`` (#11045)
+    adds ``provenance.extraction_deck``, the deck that extracted a
+    pre-extracted ``layout.netlist`` -- see
+    :mod:`klayout_tools.lvs_extraction_deck`.
 
     ``layout.deck_options`` (issue #600) is the JSON-request-document
     counterpart of ``klt extract --deck-option``: a ``{key: value}`` object
@@ -1397,6 +1399,7 @@ def run_lvs(
         layout_ignored_device_cells,
         layout_ignore_devices_warnings,
         layout_deck_missing_warnings,
+        extraction_deck,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1578,6 +1581,7 @@ def run_lvs(
         engine_version=comparison.engine_version,
         netgen_binary=comparison.netgen_binary,
         layout_deck_name=layout_deck_name,
+        extraction_deck=extraction_deck,
         layout_hash_source=layout_hash_source,
         layout_input_role=layout_input_role,
         layout_circuit=layout_circuit,
@@ -1658,8 +1662,9 @@ def check_lvs_report(
     the compare engine (``klt lvs --check``, issue #1106).
 
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
-    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
-    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
+    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``,
+    ``provenance.extraction_deck`` (#11045) or ``provenance.runset``, and
+    ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
     override or waive recorded inputs. Raises :class:`LvsError` for a missing or
     unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
@@ -1688,21 +1693,11 @@ def check_lvs_report(
         ),
         *pin_checks,
     ]
-    deck = get_path(committed, ("provenance", "deck"))
-    if (
-        committed.get("engine") != RUNSET_ENGINE
-        and isinstance(deck, dict)
-        and deck.get("name") is not None
-    ):
-        checks.append(
-            hash_check(
-                "provenance.deck.content_hash",
-                deck.get("content_hash"),
-                deck_content_hash(deck["name"]),
-            )
-        )
+    runset = committed.get("engine") == RUNSET_ENGINE
+    checks.extend(deck_hash_checks(committed, ("provenance", "deck"), skip=runset))
+    checks.extend(deck_hash_checks(committed, ("provenance", "extraction_deck")))
     runset_hash = get_path(committed, ("provenance", "runset", "content_hash"))
-    if committed.get("engine") == RUNSET_ENGINE:
+    if runset:
         # Issues #2849/#6840: the runset is an input with no --check override.
         checks.append(
             input_hash_check(
@@ -1867,6 +1862,7 @@ def _reconstruct_lvs_request(
     else:
         layout_spec["netlist"] = layout
     layout_spec = _layout_conversion_replay(committed, layout_spec, layout)  # #8306
+    layout_spec.update(extraction_deck_replay(committed, report_path))
 
     reference_spec: dict[str, Any] = {
         "netlist": resolve_committed_path(

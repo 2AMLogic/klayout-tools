@@ -2224,7 +2224,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
   32-byte SHA-256 digest, sorted by basename. A single source or an external
   deck file uses the SHA-256 of its raw bytes. An unreadable required source
   yields `content_hash: null`. The whole block is `null` when no deck was
-  involved (e.g. LVS against a pre-extracted netlist).
+  involved (e.g. LVS against a pre-extracted netlist given no `layout.deck`;
+  the deck that extracted such a netlist is a separate block,
+  `extraction_deck` — see `klt lvs` `provenance.extraction_deck` below).
   - **Pin migration (#6741).** Re-run reports that pin the named `sg13g2` or
     `sky130` deck and update expected pins when adopting the new identity.
     The `asap7`, `gf180mcu`, `sg13cmos5l` and external-file pins retain their
@@ -4380,6 +4382,26 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
+### `klt lvs` `provenance.extraction_deck` (issue #11045)
+
+A `klt lvs` request on the pre-extracted `layout.netlist` shape may name the
+`klt extract` report that wrote the netlist with `layout.extract_report`.
+Once that report's `netlist_sha256` is shown to be the layout netlist's
+digest (`environment.layout_sha256`), the deck it records is inherited under
+`provenance.extraction_deck`: `{name, content_hash, report}`, with `name` and
+`content_hash` copied from the extract report's `provenance.deck` and
+`report` the extract report's own location in the `{path, scope}` envelope
+form `layout` uses. `provenance.deck` is unchanged: `null` unless
+`layout.deck` is given, where it keeps meaning the LVS-time deck. A request
+without the key writes the report it always did.
+
+`klt lvs --check` compares the inherited hash against the installed deck it
+names under `provenance.extraction_deck.content_hash`, the row `klt signoff`'s
+`citation.deck_drift` agrees with, and `--check --rerun` re-reads `report` as
+`layout.extract_report`. `--expect-deck-hash` reads `provenance.deck` only.
+This is an **additive** change: no `schema_version` changes and the key is
+absent on every other report. See [`cli/lvs.md`](cli/lvs.md).
+
 ### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 
 Every `drc`, `lvs`, and `erc` citation in a tier report (`--manifest`)
@@ -4392,6 +4414,18 @@ running klt derives for that deck. `"current"` means both hashes match.
 `"unverifiable"` means the comparison lacks a hash or a resolvable deck.
 LVS runset citations also report `"unverifiable"`. Their `--check` compares
 the runset under `provenance.runset.content_hash`.
+
+An `lvs` citation whose report records `provenance.extraction_deck`
+(issue #11045: a pre-extracted `layout.netlist` request that named its
+`klt extract` report) compares that deck too, against the installed deck it
+names. `state`, `cited_deck_content_hash` and `running_deck_content_hash`
+are those of the deck that decides — the extraction deck alone when the
+report records no `layout.deck`, otherwise the worse of the two states
+(`stale` > `unverifiable` > `current`) — and the entry also carries `decks`,
+`{"lvs": <four-field entry> | null, "extraction": <four-field entry>}`, so
+"no LVS-time deck" stays tellable from "a deck this klt cannot hash". A
+`stale` extraction deck matches the `klt lvs --check`
+`provenance.extraction_deck.content_hash` row reporting `DRIFTED`.
 
 A DRC cross-check (`--engine both`) citation adds one such entry per side
 under `engines`. Per-cell lists carry the field on each member in
