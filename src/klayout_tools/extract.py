@@ -2984,7 +2984,11 @@ def check_extract_report(
 
 
 def rerun_extract_report(
-    report_path: str, *, input_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt extract --check <report> --rerun`` (full mode, issue #1149):
     verify a previously committed ``klt extract --format json`` report at
@@ -3006,27 +3010,28 @@ def rerun_extract_report(
     by an earlier build of this unreleased feature or hand-edited, replays
     its ``declared`` union as ``--pins`` alone) -- when the committed report
     carries a ``pin_renames`` block, plus ``--omit-dead-metal`` (issue #5545,
-    from its own ``dead_metal_omitted`` echo) -- writing the fresh netlist
-    to a private temp directory deleted afterward
+    from its own ``dead_metal_omitted`` echo), and so is the PDK selection
+    (issue #10892): ``pdk_variant``/``pdk_root`` when this call passes them,
+    else the variant recorded in ``provenance.pdk.name`` (a report recording
+    none reruns with none, ``$PDK`` notwithstanding), plus the
+    ``device_models`` echo (``--device-model`` binds only under a PDK). The
+    fresh netlist is written to a private temp directory deleted afterward
     (issue #3061: the committed ``netlist_path`` file is never modified;
     ``netlist_sha256`` is still computed, and ``fresh.netlist_path`` reports
     the committed path so that field is not an incidental path difference).
     The top-level ``declared_pins``/``def_pins`` echoes (issue #3061) replay
     ``--pins``/``--def-pins`` independent of ``--rename-declared-pins``, and
     win over the ``pin_renames`` echoes, which stay the fallback for an older
-    report. **Known limitation**, mirroring ``klt lvs
-    --check``'s ``rerun_lvs_report()`` (``lvs.py``): every *other* optional
-    ``klt extract`` flag (``--parasitics``, ``--mom-net``, ``--spef``,
-    ``--critical-net``, ``--distributed-rc``, ``--def-net-names``,
-    ``--def-net-connections``, ``--net-names-from-lvs``, ``--mom-rlc-*``,
-    ``--top-cell-pins``,
-    ``--defer-resistor-fixed-offset``, ``--abstract-cells``,
-    ``--abstract-cell-lef``, ``--matched-group``, ``--subcircuit``/
-    ``--subcircuit-output``, ``--pdk``/``--pdk-root``)
-    is never echoed anywhere in the response, so none of them can be
-    reconstructed here -- a committed report produced with any of those will
-    legitimately (and unhelpfully) show drift in the corresponding
-    fields/blocks under ``--rerun``. Use ``--check`` (cheap mode) instead
+    report. **Known limitation**, mirroring ``klt lvs --check``'s
+    ``rerun_lvs_report()`` (``lvs.py``): every *other* optional ``klt extract``
+    flag (``--parasitics``, ``--mom-net``, ``--spef``, ``--critical-net``,
+    ``--distributed-rc``, ``--def-net-names``, ``--def-net-connections``,
+    ``--net-names-from-lvs``, ``--mom-rlc-*``, ``--top-cell-pins``,
+    ``--defer-resistor-fixed-offset``, ``--abstract-cells``, ``--abstract-cell-lef``,
+    ``--matched-group``, ``--subcircuit``/``--subcircuit-output``) is never echoed
+    in the response, so none of them can be reconstructed here -- a committed report
+    with any of those will legitimately (and unhelpfully) show drift in the
+    corresponding fields/blocks under ``--rerun``. Use ``--check`` (cheap mode) instead
     when any of these apply.
 
     Diffs the fresh report against the committed one via
@@ -3098,23 +3103,10 @@ def rerun_extract_report(
     # -- the drift this mode exists to surface.
     label_layers = _label_layers_from_report(committed)
 
-    # Issue #2854: replay the declared-pin rename, and the declared sets it
-    # resolved against. `--pins`/`--def-pins` themselves are not echoed
-    # anywhere -- but the `pin_renames` block (always emitted when the flag
-    # was on) is: it echoes each original argument separately
-    # (`declared_pins`/`def_pins`, `null` for "flag not given" versus a
-    # list -- `[]` included -- for "flag given"), so the rerun reconstructs
-    # both demotion passes exactly. The two sets are *not* interchangeable:
-    # the original run applies `declared_pins`'s filter and then
-    # `def_pins`'s own, which can only further restrict the survivors (and
-    # alone runs the `def_pin_promotion` report), so replaying their union
-    # as `--pins` alone would re-promote nets the original demoted and skip
-    # the DEF report (PR #3224 review). The union itself stays in the block
-    # as `declared` -- the rename pass's own matching set, and the fallback
-    # a block without the separate echoes replays. A report without the
-    # block -- or one whose echoes lost their shape -- replays without the
-    # flag and legitimately drifts on the pin fields, the same documented
-    # limitation every other unechoed flag has.
+    # Issue #2854: replay `--rename-declared-pins` with the separate `--pins`/
+    # `--def-pins` sets its `pin_renames` echoes record -- never their union as
+    # `--pins` alone, which would re-promote nets `--def-pins` demoted and skip
+    # the DEF report (PR #3224 review; the docstring above has the rest).
     rename_declared_pins, rerun_declared_pins, rerun_def_pins = (
         extract_rerun_replay._replay_pin_renames_echo(committed)
     )
@@ -3126,6 +3118,11 @@ def rerun_extract_report(
     top_echo = extract_rerun_replay._replay_top_level_pin_echo(committed)
     if top_echo is not None:
         rerun_declared_pins, rerun_def_pins = top_echo
+
+    # Issue #10892: explicit `--pdk`/`--pdk-root` first, else the recorded variant.
+    pdk_variant, pdk_root = extract_rerun_replay._rerun_pdk_selection(
+        committed, pdk_variant, pdk_root
+    )
 
     # Issue #3061: the rerun never writes over the committed netlist. A report
     # recorded by `--no-netlist` (issue #2850) has a null path: replay it as
@@ -3160,6 +3157,9 @@ def rerun_extract_report(
             omit_dead_metal=bool(committed.get("dead_metal_omitted")),
             safe_spice_names=extract_rerun_replay._replay_safe_spice_names(committed),
             label_scope=committed.get("label_scope"),  # issue #9298
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            device_models=extract_rerun_replay._replay_device_models(committed),
         )
     finally:
         if scratch_dir is not None:

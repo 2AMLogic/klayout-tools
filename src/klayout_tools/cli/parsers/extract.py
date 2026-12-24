@@ -185,7 +185,9 @@ def add_extract_parser(
             "when given, an unresolvable PDK is an application error. "
             "Omitted, MOS devices are written as bare M cards that are not "
             "mismatch-capable under Monte Carlo; pass --pdk for the "
-            "subckt-wrapper X call."
+            "subckt-wrapper X call. With --check --rerun, selects the PDK "
+            "of the fresh run ahead of the variant REPORT records "
+            "(issue #10892)."
         ),
     )
     extract_parser.add_argument(
