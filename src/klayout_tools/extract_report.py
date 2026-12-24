@@ -96,6 +96,17 @@ _KEYED_PARAM_NAMES = (
 )
 
 
+def _add_class_params(
+    params: dict[str, float], device: kdb.Device, device_class: kdb.DeviceClass
+) -> None:
+    """Add to ``params`` each parameter with no report key of its own."""
+    for param in device_class.parameter_definitions():
+        if param.name not in _KEYED_PARAM_NAMES:
+            # `setdefault`: an added name never overwrites a key,
+            # nor an earlier added one of the same spelling.
+            params.setdefault(param.name.lower(), device.parameter(param.id()))
+
+
 def _describe_devices(
     circuit: kdb.Circuit,
     device_instance_paths: Mapping[int, list[dict[str, Any]]] | None = None,
@@ -212,11 +223,7 @@ def _describe_devices(
                 )
 
         if carry_class_params:
-            for param in device_class.parameter_definitions():
-                if param.name not in _KEYED_PARAM_NAMES:
-                    # `setdefault`: an added name never overwrites a key,
-                    # nor an earlier added one of the same spelling.
-                    params.setdefault(param.name.lower(), device.parameter(param.id()))
+            _add_class_params(params, device, device_class)
 
         feed_field = {"feed": feed_token} if feed_token is not None else {}
         devices.append(
