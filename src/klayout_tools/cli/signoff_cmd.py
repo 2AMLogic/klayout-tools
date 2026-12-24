@@ -560,15 +560,11 @@ def _print_regeneration(regeneration: Any) -> None:
 
 
 def _print_foundry_cell_exceptions(citation: dict) -> None:
-    for exception in citation.get("foundry_cell_exceptions") or []:
-        rules = ", ".join(
-            f"{rule}={count}" for rule, count in exception["rules"].items()
-        )
-        placed = exception.get("instances")
+    for exc in citation.get("foundry_cell_exceptions") or []:
+        rules = ", ".join(f"{rule}={count}" for rule, count in exc["rules"].items())
+        cell = exc["cell"] + (f" x{exc['instances']}" if "instances" in exc else "")
         print_report_line(
-            f"        foundry-cell exception: {exception['cell']}"
-            f"{' x' + str(placed) if placed is not None else ''} "
-            f"({exception['cell_hash']}): {rules}"
+            f"        foundry-cell exception: {cell} ({exc['cell_hash']}): {rules}"
         )
 
 
