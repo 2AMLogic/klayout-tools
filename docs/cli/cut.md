@@ -40,6 +40,8 @@ klt cut design.gds -o no_m4.gds --remove-layer 71/20      # the top cell's own 7
   `--remove-cell` it is only checked to exist.
 - `-o`/`--output` — **required**. Output path for the copy. It must differ
   from `<file>`: this verb writes a copy and never edits a stream in place.
+  The name is followed to the file it denotes, under every spelling listed in
+  [the input is never the output](#the-input-is-never-the-output).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## What is removed
@@ -77,6 +79,24 @@ the cell — the whole `(layer, datatype)` of one cell.
   the box in that cell's frame.
 - **Anything in a cell no rule named.** Cells, their names, instances, layer
   numbers and the database unit are those of the input.
+
+## The input is never the output
+
+`-o` is followed to the file it names, and a request whose output is the
+input file is refused before the input is read. That covers the input's own
+path, another spelling of it (`./in.gds`), a symbolic link to it, a hard link
+to it, a name that differs only in letter case on a file system that ignores
+case (the macOS default), a `~/` path, and a `file:` URL such as
+`file:in.gds`. Each exits `1` with `--output must differ from the input: klt
+cut writes a copy, it never edits a stream in place`, and the input keeps its
+bytes.
+
+A hard link is refused as well, although replacing it would have left the
+input untouched: both names are the same file, and `klt rescale` refuses it
+too. The link itself is left alone, so it still names the unchanged input.
+
+A separate output works as before under each of these spellings, including a
+new file whose directory is spelled in other letter case.
 
 ## Which cell is edited, and in what frame
 
@@ -286,5 +306,5 @@ The text after `klt cut: ` on stderr, by cause:
 | Several top cells, neither flag | `'multi.gds' has 2 top cells (TOP1, TOP2); pass --top to select one` — `klt clip`'s wording |
 | Layer absent from the stream | `layer 99/99 not found in 'rail.gds'` |
 | Rules removed nothing | `nothing removed from cell 'TOP': no shape on layer(s) 71/20 inside --remove-box [50.0, 50.0, 60.0, 60.0] -- no output written` — `error.code` `nothing_removed` |
-| `--output` is the input | `--output must differ from the input: klt cut writes a copy, it never edits a stream in place` |
+| `--output` names the input file | `--output must differ from the input: klt cut writes a copy, it never edits a stream in place` |
 | Unwritable output | `could not write output '<path>': ...` |

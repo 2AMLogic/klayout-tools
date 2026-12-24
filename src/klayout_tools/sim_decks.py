@@ -1574,22 +1574,22 @@ def _deck_dry_run_report(
     backend: str,
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
-    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
+    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040)."""
     from . import sim_decks_batch
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
-    prelaunch_fields: dict[str, Any] = {}
+    batch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, _worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, _ceiling = sim_decks_batch.assess_deck_list(
+                config, job_ceiling = sim_decks_batch.assess_deck_list(
                     request, units, check_runner=True, for_launch=False
                 )
-                prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            batch_fields = sim_decks_batch.dry_run_fields(request, config, job_ceiling)
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "mode": DECK_MODE,
@@ -1611,7 +1611,7 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
-    return report | prelaunch_fields
+    return report | batch_fields
 
 
 def _run_decks_batch_pending(
