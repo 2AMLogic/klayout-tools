@@ -207,10 +207,9 @@ def run_socket_check(
 
     Raises :class:`SocketCheckError` if the layout file is missing/
     unreadable, the descriptor file is missing/unreadable/not valid JSON,
-    ``top`` names a cell absent from the layout, the descriptor fails the
-    documented shape validation (see :func:`load_socket_descriptor`), or one
-    of its coordinates is too large for the layout's database unit (see
-    :func:`validate_socket_descriptor_range`).
+    ``top`` names a cell absent from the layout, or the descriptor fails the
+    shape validation (:func:`load_socket_descriptor`) or the coordinate range
+    for the layout's database unit (:func:`validate_socket_descriptor_range`).
     """
     layout = load_layout(layout_path, SocketCheckError)
     top_cells = _select_top_cells(layout, top, SocketCheckError)
