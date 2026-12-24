@@ -1,18 +1,34 @@
 """`klt pex --submit-only/--attach --hosts N` (issue #5292): every leg is
-sharded on submit and every leg's shard map is collected on attach."""
+sharded on submit and every leg's shard map is collected on attach. A leg
+that fails, loses shards or leaves units unrun keeps every map for the next
+attach (#10804)."""
 
 # ruff: noqa: F401, F811
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from klayout_tools import pex as pex_module
+from klayout_tools import sim_batch as sb
 from klayout_tools.pex import run_pex
 from test_pex import (
     _async_inputs,
     _fake_async_sim,
+    _measurement,
+    _two_corner_schematic_report,
     resistor_layout,
+)
+from test_sim_batch import (
+    FAKE_BUCKET,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _provision_script,
+    _sim_report,
+    _status,
 )
 
 
@@ -101,3 +117,257 @@ def test_run_pex_attach_ignores_wait_for_capacity(
             capacity_wait_s=-1,
         )
     assert calls == []
+
+
+def _lost_shard_report(shard_map):
+    """A collected leg with one shard gone, as ``klt sim --attach`` reports
+    it (issue #5282): the corner the lost shard ran is an error carrying a
+    ``lost_shard`` diagnostic, and ``environment.remote`` names the map."""
+    report = _two_corner_schematic_report()
+    report["corners"][1] = {
+        "corner_id": "ss/1.620V/-40C",
+        "measurements": [{**_measurement(None), "status": "error"}],
+        "diagnostics": [
+            {"severity": "error", "code": "lost_shard", "message": "lost_shard"}
+        ],
+    }
+    report["environment"] = {
+        "remote": {
+            "resumable": True,
+            "shard_map": shard_map,
+            "unfinished_shards": [{"index": 1, "job_id": "job-1", "state": "gone"}],
+        }
+    }
+    return report
+
+
+def _sharded_sim(monkeypatch, tmp_path, calls, fail):
+    """A sharded ``run_sim`` for every leg, told apart by the side its
+    ``artifacts_dir`` names. A submit writes a real ``batch-shards.json``
+    under ``<tmp>/shards/<side>/`` (as the fleet run leaves it) and records
+    its path; an attach collects through it. While ``fail["side"]`` names a
+    side, that leg's attach raises a ``SimError`` or returns a report
+    with a lost shard (``fail["outcome"]``). The map paths, by side."""
+    import klayout_tools.pex as pex_module
+    from klayout_tools.sim import SimError
+
+    maps = {}
+
+    def _fake_run_sim(request_path, **kwargs):
+        side = os.path.basename(kwargs["artifacts_dir"])
+        calls.append((side, kwargs))
+        if kwargs.get("submit_only"):
+            maps[side] = tmp_path / "shards" / side / "batch-shards.json"
+            maps[side].parent.mkdir(parents=True)
+            maps[side].write_text("{}")
+            return {
+                "status": "submitted",
+                "sharded": True,
+                "manifest_path": str(maps[side]),
+                "unit_count": 2,
+            }
+        if side == fail.get("side"):
+            if fail["outcome"] == "raises":
+                raise SimError(f"{side} leg failed", code="batch_failed")
+            return _lost_shard_report(str(maps[side]))
+        return _two_corner_schematic_report()
+
+    monkeypatch.setattr(pex_module, "run_sim", _fake_run_sim)
+    return maps
+
+
+@pytest.mark.parametrize(
+    ("device_only_leg", "side", "outcome"),
+    [
+        (False, "extracted", "raises"),
+        (False, "extracted", "lost_shard"),
+        (True, "device-only", "raises"),
+        (True, "device-only", "lost_shard"),
+        (True, "extracted", "raises"),
+    ],
+    ids=[
+        "extracted-raises",
+        "extracted-lost-shard",
+        "device-only-raises",
+        "device-only-lost-shard",
+        "device-only-skipped",
+    ],
+)
+def test_attach_keeps_every_shard_map_until_every_leg_collects_clean(
+    tmp_path, resistor_layout, monkeypatch, device_only_leg, side, outcome
+):
+    """Issue #10804: an attach in which a leg raises, loses shards or is
+    skipped (the device-only leg behind an extracted leg that raised) keeps
+    *every* leg's ``batch-shards.json`` -- all or nothing, because a repeated
+    ``--attach`` runs every leg again and cannot read a missing map -- though
+    the report still records the failure (``backend_failure``) or names the
+    failing leg's map as the way to continue (``unfinished[].shard_map``).
+    With the failure gone, the next attach collects every leg and removes the
+    maps."""
+    calls: list = []
+    fail = {"side": side, "outcome": outcome}
+    maps = _sharded_sim(monkeypatch, tmp_path, calls, fail)
+    request = _async_inputs(tmp_path)
+    common = dict(
+        artifacts_dir=str(tmp_path / "art"),
+        backend="batch",
+        hosts=3,
+        device_only_leg=device_only_leg,
+    )
+    submitted = run_pex(
+        resistor_layout, [request], "sky130", submit_only=True, **common
+    )
+    common["attach"] = submitted["manifest_path"]
+    legs = list(maps)
+
+    calls.clear()
+    report = run_pex(resistor_layout, [request], "sky130", **common)
+
+    assert [called for called, _ in calls] == legs[: legs.index(side) + 1]
+    if side == "extracted":
+        if outcome == "raises":
+            assert (
+                report["backend_failure"]["side"],
+                report["backend_failure"]["code"],
+            ) == ("extracted", "batch_failed")
+        else:
+            (leg,) = [entry for entry in report["unfinished"] if entry["side"] == side]
+            assert (leg["resumable"], leg["shard_map"]) == (True, str(maps[side]))
+    assert all(path.exists() for path in maps.values())
+
+    fail["side"] = None
+    calls.clear()
+    report = run_pex(resistor_layout, [request], "sky130", **common)
+    assert [called for called, _ in calls] == legs
+    assert [kwargs["attach_job_id"] for _, kwargs in calls] == [
+        str(maps[called]) for called in legs
+    ]
+    assert "delta" in report
+    assert not any(path.exists() for path in maps.values())
+
+
+def _fleet_request(tmp_path, **batch):
+    """``_async_inputs`` as a two-unit ``batch`` request on the fake fleet of
+    ``test_sim_batch``, so the real ``run_sim`` shards each leg in two."""
+    path = _async_inputs(tmp_path)
+    with open(path, encoding="utf-8") as handle:
+        document = json.load(handle)
+    document["corners"] = {"temperature_c": [0, 1]}
+    document["models"] = {"pdk": "sky130A"}
+    document["batch"] = {
+        "bucket": FAKE_BUCKET,
+        "region": "us-east-1",
+        "provision_script_path": str(_provision_script(tmp_path)),
+        "poll_interval_s": 0.0,
+        **batch,
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(document, handle)
+    return path
+
+
+def _fake_fleet(monkeypatch, state_of):
+    """The fake transport under the real ``run_sim``: each job's report covers
+    its own shard's units, and ``status.json`` reports ``state_of[job id]``
+    (``done`` for a job not named). The runner and the job ids, in the order
+    they were uploaded."""
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    job_ids: list[str] = []
+
+    def _run(argv, timeout_s):
+        captured = uploaded_request_of(argv)
+        if captured is not None:
+            document, job_id = captured
+            job_ids.append(job_id)
+            report = json.loads(
+                _sim_report(
+                    corner_ids=tuple(
+                        f"default/novdd/{int(point['temperature_c'])}C"
+                        for point in document["_explicit_points"]
+                    )
+                )
+            )
+            for corner in report["corners"]:
+                corner["measurements"] = [_measurement(1.4)]
+            runner.outputs_by_job[job_id] = {"report.json": json.dumps(report)}
+        for job_id, state in state_of.items():
+            if any(argv_part.endswith(f"/{job_id}/status.json") for argv_part in argv):
+                return fake_completed(_status(state))
+        return runner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", _run)
+    return runner, job_ids
+
+
+@pytest.mark.parametrize(
+    ("device_only_leg", "unfinished_job", "state", "batch", "code"),
+    [
+        (False, 2, "running", {"poll_timeout_s": 0.0}, "batch_poll_timeout"),
+        (
+            False,
+            2,
+            "interrupted",
+            {"interrupted_grace_s": 1e-9},
+            "batch_job_interrupted",
+        ),
+        (True, 4, "running", {"poll_timeout_s": 0.0}, "batch_poll_timeout"),
+    ],
+    ids=["extracted-poll-timeout", "extracted-interrupted", "device-only-poll-timeout"],
+)
+def test_attach_keeps_shard_maps_when_a_shard_is_still_unfinished(
+    tmp_path,
+    resistor_layout,
+    monkeypatch,
+    device_only_leg,
+    unfinished_job,
+    state,
+    batch,
+    code,
+):
+    """Issue #10804: a sharded leg whose shard is still running at the poll
+    timeout, or stuck after a Spot interruption, does not raise and reports no
+    lost shard -- the real ``run_sim`` returns error corners for it. Every map
+    is kept, and the next attach collects without submitting again."""
+    state_of: dict[str, str] = {}
+    runner, job_ids = _fake_fleet(monkeypatch, state_of)
+    codes: list[str] = []
+    real_run_sim = pex_module.run_sim
+
+    def _spy(*args, **kwargs):
+        report = real_run_sim(*args, **kwargs)
+        for corner in report.get("corners", []):
+            codes.extend(item["code"] for item in corner["diagnostics"])
+        return report
+
+    monkeypatch.setattr(pex_module, "run_sim", _spy)
+    request = _fleet_request(tmp_path, **batch)
+    common = dict(
+        artifacts_dir=str(tmp_path / "art"),
+        backend="batch",
+        hosts=2,
+        device_only_leg=device_only_leg,
+    )
+    submitted = run_pex(
+        resistor_layout, [request], "sky130", submit_only=True, **common
+    )
+    common["attach"] = submitted["manifest_path"]
+    maps = [leg["attach"] for leg in submitted["legs"]]
+    launches = len(runner.argvs_matching("launch", "--apply"))
+    assert launches == len(job_ids) == 2 * len(maps)
+
+    state_of[job_ids[unfinished_job]] = state
+    report = run_pex(resistor_layout, [request], "sky130", **common)
+
+    assert codes == [code]
+    assert report["unfinished"] == []
+    assert report["backend_failure"] is None
+    assert all(os.path.exists(path) for path in maps)
+
+    state_of.clear()
+    report = run_pex(resistor_layout, [request], "sky130", **common)
+
+    assert all(row["status"] != "error" for row in report["delta"])
+    assert len(runner.argvs_matching("launch", "--apply")) == launches
+    assert not any(os.path.exists(path) for path in maps)
