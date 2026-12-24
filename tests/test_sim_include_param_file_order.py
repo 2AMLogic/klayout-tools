@@ -10,6 +10,7 @@ from klayout_tools import sim
 from klayout_tools import sim_staging as st
 from klayout_tools.sim_batch_contract import BATCH_NETLIST_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
+from klayout_tools.sim_param_file import refuse_shadowed_targets
 
 # Issue #10637: the corner deck includes `models.param_file` before the netlist,
 # so the parameter file's directories are searched before the netlist's.
@@ -321,3 +322,10 @@ def test_engine_loads_the_param_file_copy_of_a_netlist_include(tmp_path):
     request, _ = _param_job(body, captured=False)
     raw = _param_deck(tmp_path, "raw", request, body.parent, body)
     assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(-2.001e-3)
+
+
+def test_param_file_directory_ngspice_cannot_search_is_a_named_error():
+    """Its sourcepath words are unknown, so whether it shadows a target is too."""
+    refuse_shadowed_targets((), ['/pf"x'])  # nothing to look for there
+    with pytest.raises(st.ModelStagingError, match=r'models\.param_file: .*pf"x'):
+        refuse_shadowed_targets((("i.cir", "/src/i.cir"),), ['/pf"x'])
