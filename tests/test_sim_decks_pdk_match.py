@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import assert_reattached_shards
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
@@ -327,9 +328,9 @@ class TestDeckPdkMatchSplit:
             "error",
         ]
         assert _codes(attached["units"][3]) == ["pdk_stamp_mismatch"]
-        assert (
-            attached["environment"]["remote"]["shards"]
-            == blocking["environment"]["remote"]["shards"]
+        assert_reattached_shards(
+            blocking["environment"]["remote"]["shards"],
+            attached["environment"]["remote"]["shards"],
         )
 
     def test_partial_attach_leaves_the_unfinished_shard_unstamped(
