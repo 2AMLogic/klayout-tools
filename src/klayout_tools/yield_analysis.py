@@ -48,11 +48,13 @@ yield`` uses -- so the draw-screening rules are never duplicated.
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 from typing import Any
 
-from ._jsongz import READ_ERRORS, open_text
+from ._digest import content_hash_bytes
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from ._jsonnum import (  # noqa: F401 -- re-exports for existing Python callers
     is_finite_number,
     is_int,
@@ -145,16 +147,26 @@ def _load_native() -> Any:
     )
 
 
-def _load_json(path: str, what: str) -> Any:
+def _load_json_with_digest(path: str, what: str) -> tuple[Any, str]:
+    """``(document, digest)``: an input read **once**, so its ``sha256:``
+    digest is over the exact bytes parsed -- the file as stored, a gzip input
+    hashed compressed, the bytes ``klt yield --check`` re-hashes (issue
+    #10807)."""
     if not os.path.exists(path):
         raise YieldError(f"{what} file not found: {path}")
     if os.path.isdir(path):
         raise YieldError(f"not a file: {path}")
     try:
-        with open_text(path) as f:
-            return json.load(f)
+        with open(path, "rb") as f:
+            raw = f.read()
+        text = gzip.decompress(raw) if raw[:2] == GZIP_MAGIC else raw
+        return json.loads(text.decode("utf-8")), content_hash_bytes(raw)
     except READ_ERRORS + (json.JSONDecodeError,) as exc:
         raise YieldError(f"could not read {what} '{path}': {exc}") from exc
+
+
+def _load_json(path: str, what: str) -> Any:
+    return _load_json_with_digest(path, what)[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -189,7 +201,14 @@ def _source_netlist(raw: Any) -> str | None:
 
 def _read_samples(path: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Return ``(kind, measurements, source_info)`` for the input document."""
-    doc = _load_json(path, "samples")
+    return _samples_from_doc(_load_json(path, "samples"), path)
+
+
+def _samples_from_doc(
+    doc: Any, path: str
+) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    """The same, over an already-parsed ``doc``: what :func:`run_yield`
+    calls, so the document parsed is the one it hashed."""
     if not isinstance(doc, dict):
         raise YieldError(f"samples '{path}' must be a JSON object")
 
@@ -228,7 +247,14 @@ def _read_spec(
     path: str,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], dict[str, str]]:
     """Read a spec-limits file into ``(limits, run_defaults, spec_rows)``."""
-    doc = _load_json(path, "limits")
+    return _spec_from_doc(_load_json(path, "limits"), path)
+
+
+def _spec_from_doc(
+    doc: Any, path: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any], dict[str, str]]:
+    """:func:`_read_spec` over an already-parsed ``doc``, as
+    :func:`_samples_from_doc` is to :func:`_read_samples`."""
     if not isinstance(doc, dict):
         raise YieldError(f"limits '{path}' must be a JSON object")
 
@@ -359,16 +385,21 @@ def run_yield(
     criterion carries its own threshold, so ``limits_path`` never applies to
     one; ``measurements`` selects it by name like any other entry.
 
-    Returns this command's JSON payload (see ``docs/cli/yield.md``); raises
+    Returns this command's JSON payload (see ``docs/cli/yield.md``) -- with
+    the ``samples_sha256``/``limits_sha256`` digests ``klt yield --check``
+    re-hashes (issue #10807); raises
     :class:`YieldError` for anything that makes the analysis unrunnable.
     """
-    kind, entries, source = _read_samples(samples_path)
+    samples_doc, samples_sha256 = _load_json_with_digest(samples_path, "samples")
+    kind, entries, source = _samples_from_doc(samples_doc, samples_path)
 
     spec_limits: dict[str, dict[str, Any]] = {}
     spec_defaults: dict[str, Any] = {}
     spec_rows: dict[str, str] = {}
+    limits_sha256: str | None = None
     if limits_path is not None:
-        spec_limits, spec_defaults, spec_rows = _read_spec(limits_path)
+        limits_doc, limits_sha256 = _load_json_with_digest(limits_path, "limits")
+        spec_limits, spec_defaults, spec_rows = _spec_from_doc(limits_doc, limits_path)
 
     by_name = {e["name"]: e for e in entries}
     if measurements is not None:
@@ -431,6 +462,8 @@ def run_yield(
     payload: dict[str, Any] = {
         "samples": samples_path,
         "limits": limits_path,
+        "samples_sha256": samples_sha256,
+        "limits_sha256": limits_sha256,
         "source": {
             **source,
             "kind": kind,

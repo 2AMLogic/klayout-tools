@@ -122,7 +122,7 @@ from .remote_launcher import (
 )
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
-from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -150,6 +150,11 @@ from .sim_batch_hints import (
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
+from .sim_batch_launch import (
+    RefusalWait,
+    _classify_launch_failure,
+    _verify_launch_limit,
+)
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
@@ -169,6 +174,7 @@ from .sim_batch_reattach import (
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_runner_version import (
     FleetVersionRefusal,
     ShardHeldBack,
@@ -176,14 +182,11 @@ from .sim_batch_runner_version import (
     held_back_corners,
 )
 from .sim_batch_transport import (
-    _RETRYABLE_LAUNCH_CODES,
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _classify_launch_failure,
     _read_status,
     _run_checked,
-    _verify_launch_limit,
 )
 from .sim_batch_unstarted import (
     _check_never_started,
@@ -1240,10 +1243,12 @@ def launch_job(
     Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
     capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
     ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). Other failures raise immediately, including credential
-    failures. Sharded dispatch applies scoped AWS metadata timeout/attempt defaults.
+    ``history`` (#9729). So does an unconfirmed reservation, up to its own retry
+    limit (#10485, :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All
+    other failures (including :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise
+    immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
-    on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
+    on such a refusal, and ``allocated`` when the fleet confirms an instance.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1256,12 +1261,12 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    started = monotonic()
+    wait = RefusalWait(config, monotonic, on_phase)
     attempts = 0
     while True:
         attempts += 1
         try:
-            with sim_batch_transport.apply_sharded_metadata_env():
+            with sim_batch_transport.apply_launch_metadata_env():
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
@@ -1280,18 +1285,7 @@ def launch_job(
                 on_phase("allocated")
             return tally.observed(allocated)
         except BatchError as exc:
-            if exc.code not in _RETRYABLE_LAUNCH_CODES:
-                raise
-            on_phase("launch_refused")
-            if config.capacity_wait_s <= 0:
-                raise
-            remaining = config.capacity_wait_s - (monotonic() - started)
-            if remaining <= 0:
-                raise BatchError(
-                    f"{exc} (capacity wait budget of {config.capacity_wait_s:g}s "
-                    f"exhausted after {attempts} launch attempt(s))",
-                    code=exc.code,
-                ) from exc
+            remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             before = monotonic()
@@ -2638,17 +2632,12 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
+    observed = launch_single_job(
         config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
     )
     timestamps["client_launched_at"] = now()
     notify("launched")
-    # Emit the job id before polling so an interrupted client can attach.
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
-    )
-    sys.stderr.flush()
+    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2659,6 +2648,11 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
+    sys.stderr.write(
+        f"klt sim: batch job {job_id} launched; "
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
+    )
+    sys.stderr.flush()
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
@@ -2798,9 +2792,9 @@ def _poll_and_collect(
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        environment.update(collected_report_env(status, report))
-        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         corners = report.get("corners") or []
+        environment.update(collected_report_env(status, report, corners))
+        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))

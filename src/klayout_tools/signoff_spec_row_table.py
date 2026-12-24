@@ -47,6 +47,7 @@ from .signoff_joint_rows import (
     joint_table_detail,
 )
 from .signoff_row_extent import print_partial_rows
+from .signoff_text_line import print_report_line
 
 __all__ = ["build_spec_row_records", "print_spec_row_table"]
 
@@ -480,14 +481,20 @@ def print_spec_row_table(
     """Print the spec row measurements and any partial sweep coverage."""
     if not records:
         return
-    print()
-    print(f"spec rows ({len(records)}):")
+    print_report_line()
+    print_report_line(f"spec rows ({len(records)}):")
     for record in records:
         marker, colour, detail = _state_marker_and_detail(record, palette)
-        reset = palette.reset if colour else ""
-        print(f"[{colour}{marker}{reset}] {record['id']}: {detail}")
+        print_report_line(
+            marker,
+            style=(colour, palette.reset if colour else ""),
+            before="[",
+            after=f"] {record['id']}: {detail}",
+        )
         for line in joint_member_lines(record):
-            print(f"        {line}")
+            print_report_line(f"        {line}")
         for source in record["sources"]:
-            print(f"        from: {source['file']} ({source['measurement']})")
+            print_report_line(
+                f"        from: {source['file']} ({source['measurement']})"
+            )
     print_partial_rows(items)
