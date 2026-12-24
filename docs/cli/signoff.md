@@ -2514,7 +2514,8 @@ The `detail.artifact_binding.members` list names each drifted path; an
 untouched tree grades `met` with an unchanged report. A `--check` re-run also
 reports that as drift. An inventory's `{"glob": ...}` members are re-expanded
 too (issue #10732): a git-tracked file that now matches one and has no
-`present` check is `stale_evidence`, named in the same list with
+`present` check (in record format, no line of that role in the records file)
+is `stale_evidence`, named in the same list with
 `reason: "unattested_glob_match"` — see "Glob members" below for what
 `--manifest` and `--check` each detect.
 
