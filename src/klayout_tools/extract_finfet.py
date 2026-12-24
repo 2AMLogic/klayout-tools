@@ -12,10 +12,9 @@ Nothing in the planar path changes.
 Device contract
 ---------------
 
-Each device class is a ``kdb.DeviceClassMOS4Transistor`` named after the
-compact model the PDK's own reference netlist uses (ASAP7: ``nmos_rvt``,
-``pmos_lvt``, ...; chosen by the deck's VT marker layers), with two added
-parameters:
+Each device class is a ``kdb.DeviceClassMOS4Transistor`` named after the compact
+model the PDK's own reference netlist uses (ASAP7: ``nmos_rvt``, ``pmos_lvt``, ...;
+chosen by the deck's VT marker layers), with two added parameters:
 
 - ``NFIN`` -- fins crossing the channel, **counted from drawn fin
   geometry**: the connected pieces of ``fin & channel``, where *channel* is
@@ -28,12 +27,11 @@ planar MOS4 measurement); ``W`` is the drawn active width under the gate.
 ``AS``/``AD``/``PS``/``PD`` are not measured and stay ``0``; they are
 neither reported in JSON nor written to SPICE (see :func:`finfet_card`).
 
-After extraction, fingers that are exactly parallel -- the same gate, bulk
-and (unordered) source/drain nets and the same ``L`` -- are merged into one
-device with ``NFIN``, ``W`` and ``FINGERS`` summed. That is the reference
-CDL's own convention (ASAP7's ``INVx2`` is two 3-fin fingers written as one
-``nfin=6`` device), and it is the only combination performed: series stacks
-are left exactly as drawn.
+After extraction, exactly parallel fingers -- the same gate, bulk and
+(unordered) source/drain nets and the same ``L`` -- merge into one device
+with ``NFIN``, ``W`` and ``FINGERS`` summed: the reference CDL's own
+convention (ASAP7's ``INVx2`` is two 3-fin fingers written as one ``nfin=6``
+device) and the only combination performed. Series stacks stay as drawn.
 
 Geometry that cannot be extracted faithfully is **refused**, never
 approximated as a planar device: a finger with no crossing fin, a fin
@@ -49,18 +47,18 @@ from the deck's. Each raises :class:`FinFETGeometryError` (``error.code``
 Scope
 -----
 
-Flat extraction over the top cell, like the planar path. ``--parasitics``
-runs the shared ``_compute_parasitics`` pass over the deck's metal stack
-(issue #4558); ``--def-net-names`` and ``--pins`` reuse the planar
-reconciliation so a routed ASAP7 GDS names its nets from the DEF (issue
-#4559). Options that depend on planar-only machinery (abstract
+A child cell extracts as its own circuit, unlike the flat planar path.
+``--parasitics`` runs the shared ``_compute_parasitics`` pass over the deck's metal
+stack (issue #4558); ``--def-net-names`` and ``--pins`` reuse the planar
+reconciliation so a routed ASAP7 GDS names its nets from the DEF (issue #4559);
+``--probe`` (issue #10828) reads this connectivity. Planar-only options (abstract
 cells, DEF pin promotion, ``--subcircuit``, ...) are rejected up front by
 :func:`reject_unsupported_options` rather than half-applied.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .decks.finfet import FinFETExtractionDeck
@@ -71,6 +69,7 @@ from .extract_abstract import (
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
 from .extract_net_locations import extracted_netlist
+from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -93,10 +92,9 @@ _MAX_REPORTED = 20
 class FinFETGeometryError(ExtractError):
     """A FinFET layout the extractor refuses rather than approximates.
 
-    ``code`` is surfaced as the JSON error envelope's optional
-    ``error.code``; ``findings`` is the full list of
-    ``{"problem": str, "bbox_um": [l, b, r, t]}`` entries the message
-    summarises.
+    ``code`` is surfaced as the JSON error envelope's optional ``error.code``;
+    ``findings`` the full list of ``{"problem": str, "bbox_um": [l, b, r, t]}``
+    entries the message summarises.
     """
 
     def __init__(
@@ -470,9 +468,8 @@ class _Layers:
     def _build_passives(self, deck: FinFETExtractionDeck) -> None:
         """Resistor bodies are cut out of their metal's connectivity (the
         terminals are the metal beyond the marker); capacitor markers leave
-        the metal intact. ``self.resistors`` / ``self.capacitors`` hold
-        ``(entry, marker, metal_index, ...)`` tuples used by the findings and
-        the device extractors."""
+        the metal intact. ``self.resistors`` / ``self.capacitors`` hold the
+        ``(entry, marker, metal_index, ...)`` tuples the findings and extractors use."""
         self.raw_metals = list(self.metals)
         self.resistors: list[tuple[Any, kdb.Region, kdb.Region, int]] = []
         self.capacitors: list[tuple[Any, kdb.Region, int]] = []
@@ -760,17 +757,16 @@ def extract_finfet_netlist(
     deck: FinFETExtractionDeck,
     deck_name: str = "asap7",
 ) -> tuple[kdb.Netlist, list[str]]:
-    """Extract ``top_cell`` (flattened) with ``deck``; return
-    ``(netlist, warnings)``. Raises :class:`FinFETGeometryError` for refused
-    geometry (see module docstring)."""
+    """Extract ``top_cell`` with ``deck``; return ``(netlist, warnings)``.
+    Raises :class:`FinFETGeometryError` for refused geometry (module docstring)."""
     netlist, warnings, _parasitic_nets = _extract_with_parasitics(
         layout, top_cell, deck, deck_name, None
     )
     return netlist, warnings
 
 
-#: ``(ground_nets, coupled_pairs)`` as ``_compute_parasitics`` returns them.
-_ParasiticNets = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+#: What ``_compute_parasitics`` returns: ground nets, coupled pairs, overlap fields.
+_ParasiticNets = tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]
 
 
 def _parasitics_for(
@@ -847,6 +843,8 @@ def _extract_with_parasitics(
     join_same_named_nets: bool = False,
     ignore_devices: tuple[tuple[str, ...], list[dict[str, Any]] | None] = ((), None),
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    probes: Sequence[Mapping[str, Any]] = (),
+    probe_results: list[dict[str, Any]] | None = None,
     **parasitics_options: Any,
 ) -> tuple[kdb.Netlist, list[str], _ParasiticNets | None]:
     """:func:`extract_finfet_netlist` plus parasitics when given."""
@@ -894,6 +892,7 @@ def _extract_with_parasitics(
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
     _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
+    _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 
     has_devices = any(
         True for circuit in netlist.each_circuit() for _ in circuit.each_device()
@@ -990,11 +989,11 @@ def extract_netlist_tuple(
             options.get("ignored_device_cells_out"),
         ),
         extractor_out=options.get("extractor_out"),
+        **_finfet_probes(_extract_with_parasitics, layout, top_cell, deck, options),
         **parasitics_options,
     )
-    head = (netlist, warnings, parasitic_nets)
     tail: tuple[Any, ...] = ([], 0, [], [], [], None, {}, {}, None, None, None)
-    return head + tail
+    return (netlist, warnings, parasitic_nets) + tail
 
 
 # --------------------------------------------------------------------------- #

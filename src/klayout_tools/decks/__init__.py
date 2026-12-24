@@ -208,16 +208,14 @@ def _layer_name_registry() -> dict[str, dict[tuple[int, int], str]]:
     }
 
 
-def get_deck(name: str) -> list[DrcRule]:
-    """Return the rule list for a registered deck name.
-
-    Raises :class:`UnknownDeckError` (which the caller in ``drc.py`` turns
-    into a :class:`~klayout_tools.drc.DrcError`) if ``name`` is not a
-    registered deck.
+def get_deck(name: str, pdk_variant: str | None = None) -> list[DrcRule]:
+    """Return deck ``name``'s rules, rebound to PDK variant ``pdk_variant`` where the
+    deck defines ``deck_for_variant`` (issue #10758; ``None``: the static deck).
+    Raises :class:`UnknownDeckError` (``drc.py`` maps it to a DrcError) if unknown.
     """
     decks = _registry()
     try:
-        return decks[name]
+        deck = decks[name]
     except KeyError:
         available = ", ".join(sorted(decks))
         if name in _extraction_registry():
@@ -229,6 +227,8 @@ def get_deck(name: str) -> list[DrcRule]:
         raise UnknownDeckError(
             f"unknown deck '{name}' (available: {available})"
         ) from None
+    hook = getattr(import_module(f"{__package__}.{name}"), "deck_for_variant", None)
+    return deck if pdk_variant is None or hook is None else hook(deck, pdk_variant)
 
 
 def get_layer_names(name: str) -> dict[tuple[int, int], str]:

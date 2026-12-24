@@ -33,11 +33,9 @@ from .extract_resistance_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     import klayout.db as kdb
 
-    from .decks import MOSFlavour, ParasiticsDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
     from .extract_graph_mos import GraphRole
 
 FLAG = "--resistance-port"
@@ -205,7 +203,7 @@ def _check_names(ports: Sequence[ResistancePort]) -> None:
 
 def require_measured_nets(
     ports: Sequence[ResistancePort],
-    parasitic_nets: tuple[list[dict[str, Any]], Any] | None,
+    parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
 ) -> None:
     """Refuse a port on a net the parasitics pass did not report: there is no
     ``parasitics.nets[]`` entry that could carry the port's diagnostic."""
@@ -360,7 +358,8 @@ def declared_port_report(
 class DeclaredPortCollector(ResistanceGraphCollector):
     """:class:`ResistanceGraphCollector` that measures between the declared
     ports on the nets that have them. ``drawn`` is the drawn geometry of each
-    conductor role; its metal levels span the cell the edge ports refer to."""
+    conductor role; the metal levels ``deck`` has a sheet resistance for span
+    the cell the edge ports refer to."""
 
     def __init__(
         self,
@@ -369,7 +368,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         r_cut_ohm: float | None,
         deck: ParasiticsDeck,
         *,
-        mos_flavours: Iterable[MOSFlavour] = (),
+        extraction_deck: ExtractionDeck,
         caps: Mapping[str, int] | None = None,
         ports: Sequence[ResistancePort] = (),
         drawn: Mapping[str, kdb.Region] | None = None,
@@ -377,14 +376,20 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         import klayout.db as kdb
 
         super().__init__(
-            l2n, enabled, r_cut_ohm, deck, mos_flavours=mos_flavours, caps=caps
+            l2n,
+            enabled,
+            r_cut_ohm,
+            deck,
+            extraction_deck=extraction_deck,
+            caps=caps,
         )
         self._ports: dict[str, list[ResistancePort]] = {}
         for port in ports:
             self._ports.setdefault(port.net, []).append(port)
         self._cell_box = kdb.Box()
+        priced = set(_modelled_roles(deck))
         for role, region in (drawn or {}).items():
-            if role.startswith("metal"):
+            if role.startswith("metal") and role in priced:
                 self._cell_box += region.bbox()
 
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:

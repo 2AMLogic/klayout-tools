@@ -653,6 +653,12 @@ on the terminal-cap diagnostic when an extracted card terminal claims at least
 one contact or face. `fallback_reason` and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
+Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
+`resistance_graph.diagnostics` and to its `klt pex` copy. It appears on a net
+whose `status` is `ok` when the mesh around small contacts was coarsened or not
+graded to stay within a limit, so its resistances may read high. Its `detail` is
+`{coarsened_polygons, ungraded_polygons, scale, limits, max_added_cells}`. It is
+never a `fallback_reason`. No `schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -802,6 +808,13 @@ not change — the waiver was hiding markers under a cell that did not draw
 them. `bbox`, `polygon`, `violation_count` and `rule_counts` are unchanged,
 and `--engine klayout` keeps the former containment-only attribution. See
 `docs/cli/drc.md`, "Per-instance attribution".
+
+Curated DRC adds `edge_orientation` as a `violations[].check` value (#10389).
+Its `polygon` is the two endpoints of the failing boundary edge in database
+units. The corresponding `klt deck rules` entry reports the allowed step in
+`limits.orientation_step_deg` (45 or 90). Sky130 uses the existing
+`coverage.approximated_rules` array to disclose where it checked only the
+corner angle, including on clean runs.
 
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
@@ -1308,6 +1321,27 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**Which `models.lib` a resumed corner ran under (issue #10653).** A corner
+request's `models.lib` can be a file the `batch` worker reads from its own
+PDK, which the submitting host cannot see. A job block that carries
+`runner_models_lib_sha256` -- `environment.remote`, or a `fleet[]` member --
+also carries `corner_ids`, the `corner_id` of each corner report the job
+returned, in order. A `batch` `--resume` report with a corner that ran and
+loads `models.lib` adds `environment.resume.models_lib_reuse`: `status`
+`match` (one library) / `mismatch` (two or more, with `warning`) /
+`not_comparable` (a corner's library is unidentified, with `reason` and
+`warning`), and `libraries[]`, one `{runner_models_lib_sha256, corner_ids,
+reused}` per library. A block that is not `match` adds one
+`severity: "warning"` entry to top-level `diagnostics[]`, code
+`resume_models_lib_mixed` or `resume_models_lib_unverified`. Neither changes
+a status, an exit code or what is reused; the reason set is open. The
+checkpoint file and the completion record `batch-complete.json` gain the
+optional `worker_models_lib_sha256` key (`{corner_id: hash}`), so resuming a
+finished run repeats its `status` and `libraries[]` hashes. Additive
+fields and two new diagnostic codes; no `schema_version` bump. Field-level
+record: [`docs/cli/sim.md`](cli/sim.md) "Wall-clock budget, orphan safety, and
+resume".
+
 **Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
 corner-mode `batch` job that the reporting client launched,
 `environment.remote` (and each `fleet[]` member of a sharded run) gains the
@@ -1318,7 +1352,8 @@ shard's share of a run-wide deadline. `source` is `flag`, `request` or
 `default`, which keeps an explicit `0` (a flag or a request field) distinct
 from a setting that was never given. `waited_s` is the client's elapsed
 backoff sleep after retryable capacity refusals (`batch_no_capacity` /
-`batch_concurrency_cap`), rounded to a millisecond, and `attempts` the
+`batch_concurrency_cap`) and unconfirmed reservations
+(`batch_reservation_unconfirmed`), rounded to a millisecond, and `attempts` the
 re-launches that followed those sleeps; both are zero when the first launch
 succeeded, and upload, the provisioner's own run and polling never count.
 Each launched job carries its own observed values; a shard that a
@@ -1339,6 +1374,38 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 > `$KLT_BATCH_CAPACITY_WAIT_S` > unset, and `source` says `flag`, `request`,
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
+
+**Worker pool width and recovered corners in `klt sim` batch reports (issues
+#10376, #10420).** For a corner-mode `batch` job that the client saw reach a
+terminal state, `environment.remote` (or the job's `fleet[]` member in a
+sharded run) carries two additive fields. `requested_max_workers` is the
+submitted `options.max_workers`, or `null` when the request sets none.
+`worker_max_workers` is the pool width the worker observed: the
+`environment.max_workers` of its collected report, or the width stated by a
+verified completion record of a job that timed out. It is `null` when
+neither supplies a positive integer, as for an older runner or a failed job
+with no recovered corner. The effective width is then unknown, and the
+requested value is never substituted. Both keys are absent from a block
+built before the job was terminal, which is the case for a client-side
+`batch_poll_timeout` or `batch_job_interrupted`.
+
+A job that ended `state: "timeout"` and had at least one unit recovered from
+a verified completion record gains `recovered_corners` on its own block
+(`environment.remote`, or its `fleet[]` member). The value is the positive
+count of that job's recovered units; the key is absent, never `0`, when
+none was recovered. `runner_engine_version` (string) sits beside it only
+when a recovered record states the worker's engine version. A single-job
+report's `environment.engine_version` is then that value instead of `null`.
+
+**A recovered job still fails the report.** When any job with
+`state: "timeout"` carries `recovered_corners`, the report's `status` is
+`"error"` (exit 4) whatever the per-corner verdicts are. A report can
+therefore have every corner graded (`passed + failed == corner_count`,
+`errored: 0`) and still be `"error"`. Read `status` or the exit code; do not
+derive the outcome from the counts. Additive fields only; no `schema_version`
+bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
+the diagnostic you get", for the recovery rules and what the record check
+covers.
 
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
@@ -2922,7 +2989,7 @@ its handle in an ordinary checkout.
 | Command | Field(s) | `SCHEMA_VERSION` | Originating issue |
 |---|---|---|---|
 | `synthesize` | `partial.netlist_path`, `partial.stats_path`, `netlist_path`, `script_path`, `run_script_path`, `restructuring.restructured_netlist_path`, `arithmetic.candidates[].measured.{netlist_path,script_path}` | 2 | #1844 |
-| `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed) | 2 | #10226 |
+| `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed). Additive `sensitivity.variants[].source_paths` (one `{path, scope}` per rewritten source, in `sources` order; `source_path` is its first entry) and `sensitivity.modules_not_permuted` (names of used modules left out of the measurement) since #10756 | 2 | #10226 (#10756) |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
 | `size` | `models_lib` | 2 | #1274 |
@@ -3764,8 +3831,10 @@ and exits `4` if its stderr summary cannot be delivered (issue #10317).
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
-For stdout, klt uses Python's default handling of `SIGPIPE`. If the stdout
-reader closes and CPython cannot flush a report at shutdown, it can exit `120`.
+
+If the stdout reader closes before a report is delivered, or the command
+starts with stdout closed (`klt drc --check report.json >&-`), the command
+keeps its verdict exit code in both text and JSON formats (issue #10424).
 
 A `klt` started with file descriptor 2 already closed (`klt ... 2>&-`) behaves
 as if its stderr were the null device: what it would write there is dropped,
@@ -3880,6 +3949,7 @@ attest`'s stream checks.
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
   | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
+  | `sim` | `batch_reservation_unconfirmed` | `--backend batch`: 2am's fleet launcher refused the job because it could not confirm the reservation record it writes before requesting an instance (an S3 error, a denied write, throttling, or a credential lookup that timed out on the submitting host; the launcher does not say which). No instance was requested and the submitted job is intact. Used only for the launcher's own refusal (exit status `1` and its `error: cannot confirm this launch's ... refusing to launch` line): the same text as a warning, inside another error, or beside a signal or another exit status never gets this code and is never launched again. Returned after the client re-launched the same job id up to 3 times within any configured `batch.capacity_wait_s` budget; never treated as a capacity refusal. See [docs/cli/sim.md](cli/sim.md) "Capacity refusal and `batch_no_capacity`". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
@@ -4402,7 +4472,13 @@ curated-deck-only option under that engine — never a silent drop. See
 `--resistance-graph` — additively gain `terminals` and `pair_resistance_ohm`,
 copied verbatim from `klt extract`'s per-net `resistance_graph`.
 `terminals` lists the sorted geometry-derived names available when the
-calculation stopped. A skipped net with one terminal retains that name.
+calculation stopped. The names are `via@x,y` (a cut where current leaves the
+modelled conductor), `device@x,y` (a device card terminal's port),
+`pin:<name>@x,y` (a promoted pin) and, additively, `plate@x,y` (issue #10577:
+a MiM capacitor plate's attachment to a modelled conductor, owned by its
+card terminal; no existing name changes and the `schema_version` stays the
+same).
+A skipped net with one terminal retains that name.
 An unsupported solve can retain both terminal names, while a graph that
 failed before terminal discovery has an empty list.
 Each entry also carries `diagnostics` (issue #10135), the extract report's
@@ -4450,7 +4526,8 @@ internal to the reduction. The flag adds the following fields.
   two-terminal graph net kept issue #4037's `selected_resistance_ohm`) or
   `legacy`. `fallback_reason` reuses issue #5747's vocabulary
   (`resistance_source_reason`, first `unsupported` diagnostic `code`) and
-  uses `terminal_mismatch` when ownership, pin location or the remaining
+  uses `terminal_mismatch` when ownership, pin location, an unidentified
+  capacitor plate attachment (issue #10577) or the remaining
   placement match prevents reduction. It also reports `mom_rlc_override` (a
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
   `--parasitic-variant` drop kept the star) for emission-time overrides. A
@@ -4461,6 +4538,15 @@ internal to the reduction. The flag adds the following fields.
   capacitance splits equally across its terminal nodes (the documented
   first-increment rule; per-node capacitance from the graph itself is the
   roadmap's open question).
+- `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
+  into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
+  the whole-net series sum (`legacy_resistance_ohm`) with the largest graph
+  resistance between distinct terminals (`max_pair_resistance_ohm`).
+  `terminal_pair` names those two terminals in matrix order. Ties use the
+  first pair in the upper triangle, read row by row. Both values are in ohms.
+  The field is `null` when `network.written` is `reduced` or `scalar`.
+  For a `legacy` network, `null` means the comparison is unavailable because
+  the graph was skipped, was unsupported, or lacks a complete set of solved pairs.
 - `extraction.resistance_graph.resistance_network`: `true` when the request
   enables the reduced network. The field is absent otherwise.
 - `parasitics.model.resistance_network` (echoed in

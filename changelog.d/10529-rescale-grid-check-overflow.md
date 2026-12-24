@@ -1,0 +1,1 @@
+- `klt rescale` and `klt gen-compose` report an error when checking shape vertices would require a grid spacing above 2³¹ − 1 database units. The error identifies the factor, cell and layer (#10529).

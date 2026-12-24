@@ -223,16 +223,20 @@ def runner_osdi_preload(report: dict[str, Any] | None) -> list[dict[str, Any]] |
     return [_lifted_osdi_entry(entry) for entry in entries]
 
 
-def collected_report_env(status: Any, report: dict[str, Any]) -> dict[str, Any]:
+def collected_report_env(
+    status: Any, report: dict[str, Any], corners: Any = ()
+) -> dict[str, Any]:
     """Environment keys derived from the collected inner report: the exit
     reason plus ``runner_models_lib_sha256`` (#5321),
     ``runner_corner_section_libs`` (#5457) and ``runner_osdi_preload``
-    (#5562) -- each ``None`` when unreported, so "unknown" is visible."""
+    (#5562) -- each ``None`` when unreported, so "unknown" is visible -- and
+    for the ``corners`` the job returned, their ``corner_ids`` (#10653)."""
     return {
         **exit_reason_env(status, report),
         "runner_models_lib_sha256": runner_models_lib_sha256(report),
         "runner_corner_section_libs": runner_corner_section_libs(report),
         "runner_osdi_preload": runner_osdi_preload(report),
+        "corner_ids": [corner["corner_id"] for corner in corners],
     }
 
 

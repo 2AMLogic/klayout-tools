@@ -7,7 +7,7 @@ These were private helpers of :mod:`klayout_tools.power` (issues #2171,
 (:mod:`klayout_tools.extract_resistance_graph`, issue #2980, Stage 3.D of
 ``docs/design/extract-fidelity-roadmap.md``) can reuse them without importing
 ``klt power``. The moved functions are unchanged except that
-:func:`_decomposition_grid` / :func:`decompose_manhattan_polygon` take
+:func:`decomposition_grid` / :func:`decompose_manhattan_polygon` take
 optional extra cut coordinates, defaulting to none, which reproduces the
 original vertex grid exactly.
 """
@@ -37,7 +37,7 @@ def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]
     return sorted(xs), sorted(ys)
 
 
-def _decomposition_grid(
+def decomposition_grid(
     polygon: kdb.Polygon,
     max_cells: int,
     extra_x: Iterable[int] = (),
@@ -89,12 +89,12 @@ def decompose_manhattan_polygon(
 
     ``extra_x`` / ``extra_y`` (dbu, default none) add cut lines at port
     positions -- a landing or terminal edge -- so a port always lies on a
-    cell boundary (see :func:`_decomposition_grid`). With none the result is
+    cell boundary (see :func:`decomposition_grid`). With none the result is
     the plain vertex grid ``klt power`` consumes.
     """
     import klayout.db as kdb
 
-    xs, ys, reason = _decomposition_grid(polygon, max_cells, extra_x, extra_y)
+    xs, ys, reason = decomposition_grid(polygon, max_cells, extra_x, extra_y)
     if xs is None or ys is None:
         return None, reason
     columns = {x: index for index, x in enumerate(xs)}
@@ -154,34 +154,3 @@ def rails_under_via(
         if not rail["region"].interacting(via_region).is_empty():
             hits.append(rail)
     return hits
-
-
-def contact_factor(piece: kdb.Box, patch: kdb.Box) -> float | None:
-    """How ``patch`` reaches ``piece``: ``None`` for no contact, ``0.0`` for
-    a positive-area overlap (the patch contracts the piece), else the
-    half-piece factor ``d / (2 w)`` for a patch that only abuts a side (``d``
-    the piece extent normal to that side, ``w`` the contact length)."""
-    dx = min(piece.right, patch.right) - max(piece.left, patch.left)
-    dy = min(piece.top, patch.top) - max(piece.bottom, patch.bottom)
-    if dx < 0 or dy < 0:
-        return None
-    if dx > 0 and dy > 0:
-        return 0.0
-    if dx == 0 and dy > 0:
-        return piece.width() / (2.0 * dy)
-    if dy == 0 and dx > 0:
-        return piece.height() / (2.0 * dx)
-    return None
-
-
-def scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
-    """The shape a landing/patch box presents to ``rails_under_via``: a
-    region when it has area, an edge when it is a zero-width/height line, and
-    ``None`` for a point."""
-    import klayout.db as kdb
-
-    if box.width() > 0 and box.height() > 0:
-        return kdb.Region(box)
-    if box.width() == 0 and box.height() == 0:
-        return None
-    return kdb.Edges(kdb.Edge(box.p1, box.p2))

@@ -11,12 +11,14 @@ import json
 import re
 import shlex
 from pathlib import Path
+from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError, run_extract
+from klayout_tools.extract_declared_ports import DeclaredPortCollector
 from klayout_tools.extract_resistance_graph import (
     LandingInput,
     PortInput,
@@ -152,15 +154,23 @@ def test_another_net_in_or_against_the_box_stays_separate(tmp_path):
     assert graphs["VSS"] == _graphs(path, None)["VSS"]
 
 
+#: Squares a 0.26 µm wire of ten contributes between its far end and a via
+#: that extraction passes as a line along the last square's lower side. A fine
+#: uniform mesh converges to about 9.49; the graded mesh (#10682) reads 9.691.
+_SQUARES_TO_VIA = 9.690897
+
+
 @pytest.mark.parametrize(
-    ("corner", "ohm"),
-    [("nominal", 20 * 0.09 + 4.5), ("lrhc", 20 * 0.076), ("hrhc", 20 * 0.104 + 15)],
+    ("corner", "sheet", "cut"),
+    [("nominal", 0.09, 4.5), ("lrhc", 0.076, 0.0), ("hrhc", 0.104, 15.0)],
 )
 @pytest.mark.parametrize("stacked_box", [False, True])
-def test_two_layer_path_adds_the_cut_to_both_sheets(tmp_path, corner, ohm, stacked_box):
-    """Ten squares of Metal1, one Via1 cut and ten squares of Metal2, all
-    0.26 µm wide. A box over the via's Metal1 landing leaves the cut and
-    Metal2 in the path."""
+def test_two_layer_path_adds_the_cut_to_both_sheets(
+    tmp_path, corner, sheet, cut, stacked_box
+):
+    """A ten-square Metal1 run and a ten-square Metal2 run, both 0.26 µm wide,
+    overlap in one square that holds a Via1 cut. A box over the via's Metal1
+    landing leaves the cut and Metal2 in the path."""
     w = 0.26
     path = _write(
         tmp_path / "stack.gds",
@@ -177,12 +187,12 @@ def test_two_layer_path_adds_the_cut_to_both_sheets(tmp_path, corner, ohm, stack
     pairs = _pairs(
         _graphs(path, ports, deck_options={"parasitic_corner": corner})["VDD"]
     )
-    sheet = {"nominal": 0.09, "lrhc": 0.076, "hrhc": 0.104}[corner]
+    run = _SQUARES_TO_VIA * sheet
     if not stacked_box:
-        assert pairs == {("west", "east"): pytest.approx(ohm)}
+        assert pairs == {("west", "east"): pytest.approx(2 * run + cut)}
         return
     assert pairs[("west", "via")] == pytest.approx(9 * sheet)
-    assert pairs[("east", "via")] == pytest.approx(ohm - 10 * sheet)
+    assert pairs[("east", "via")] == pytest.approx(run + cut)
 
 
 @pytest.mark.parametrize(
@@ -453,3 +463,21 @@ def test_documented_example_runs(tmp_path, monkeypatch, capsys):
         graph["pair_resistance_ohm"], shown["pair_resistance_ohm"], strict=True
     ):
         assert row == pytest.approx(documented)
+
+
+def test_cell_edge_ignores_metal_without_a_sheet_resistance():
+    """The caller reads every drawn metal level (#10570); only those the deck
+    can price move the cell edge an edge port refers to."""
+    deck = SimpleNamespace(diffusion=None, poly=None, metals=(object(), None))
+    collector = DeclaredPortCollector(
+        None,
+        False,
+        None,
+        deck,
+        extraction_deck=None,
+        drawn={
+            "metal0": kdb.Region(kdb.Box(0, 0, 100, 10)),
+            "metal1": kdb.Region(kdb.Box(-50, 0, 200, 10)),
+        },
+    )
+    assert collector._cell_box == kdb.Box(0, 0, 100, 10)
