@@ -1,5 +1,5 @@
 """sg13g2 `coverage.unmodeled_rules` regression pins (issues #3854, #9209,
-#9224, #9998, #10705).
+#9224, #9998, #10705, #10737).
 
 The curated deck discloses the foundry rule ids it does not transcribe, so a
 `clean` verdict states its own limits: the pad and latch-up rules (#3854), the
@@ -10,8 +10,8 @@ detail by `test_drc_sg13g2_cont_endcap.py`), and the DRM rule families issue
 #9998 named -- Passiv, seal ring, metal slits, antenna, ThickGateOxide, the
 3.3 V gate lengths, net-aware well spacing, top-metal density and the
 Activ/GatPoly/TopMetal fillers (streams that break one of them live in
-`test_drc_sg13g2_unmodeled_families.py`), and the transistor rules of issue
-#10705 (streams in `test_drc_ihp_device_unmodeled.py`). Every issue #9998 id
+`test_drc_sg13g2_unmodeled_families.py`), and the transistor rules of issues
+#10705 and #10737 (streams in `test_drc_ihp_device_unmodeled.py`). Every issue #9998 id
 is spelled independently in `helpers/sg13g2_unmodeled_ids.py` from the pinned
 IHP-Open-PDK v0.3.0 runsets. The coverage regression moved here from
 `test_drc.py` when the BEOL ids joined the list, that file being at its
@@ -52,7 +52,19 @@ SG13G2_PAD_LATCHUP_UNMODELED_IDS = frozenset(
 
 SG13G2_CONT_ENDCAP_UNMODELED_IDS = frozenset(("M1.c1",))
 
-SG13G2_DEVICE_UNMODELED_IDS = frozenset(("Act.c", "Cnt.f", "pSD.i", "pSD.j"))
+SG13G2_DEVICE_UNMODELED_IDS = frozenset(
+    (
+        "Act.c",
+        "Cnt.f",
+        "Cnt.j",
+        "Gat.c",
+        "Gat.f",
+        "pSD.i",
+        "pSD.i1",
+        "pSD.j",
+        "pSD.j1",
+    )
+)
 
 #: Spelled out from the IHP-Open-PDK v0.3.0 runsets rather than generated, so
 #: a typo in the registry cannot be mirrored here.
@@ -144,7 +156,7 @@ def _layout(rects: list[tuple[int, int, float, float, float, float]]) -> kdb.Lay
 def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
     """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*`/`LU.*`
     (issue #3854), BEOL (issue #9209), `M1.c1` (issue #9224) and transistor
-    (issue #10705) runset rules and every DRM family issue #9998 named: the
+    (issues #10705, #10737) runset rules and every DRM family issue #9998 named: the
     exact set, sorted, duplicate-free, deck-static on a stream with no BEOL
     shape, the same list `klt deck info` and `klt deck rules` publish, and
     never an enforced rule; other decks unaffected."""
@@ -159,7 +171,7 @@ def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path)
     assert len(SG13G2_DRM_FAMILY_UNMODELED_IDS) == 184
     assert unmodeled == sorted(set(unmodeled))
     assert set(unmodeled) == SG13G2_UNMODELED_IDS
-    assert len(unmodeled) == 234
+    assert len(unmodeled) == 239
     assert {
         "Pad.a1",
         "Pad.d",
