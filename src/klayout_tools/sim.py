@@ -197,9 +197,7 @@ from ._provenance import sha256_file as sha256_file
 from ._spice_number import parse_plain as _parse_plain_number
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
-from .ngspice_build import (
-    probe_engine_build as _probe_engine_build,
-)
+from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
@@ -403,9 +401,7 @@ from .sim_analysis_overrides import (  # isort: skip
 from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
 from .sim_errors import SimError as SimError
 from .sim_measurement_grading import _ABSENT_STATUS as _ABSENT_STATUS
-from .sim_measurement_grading import (
-    _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS,
-)
+from .sim_measurement_grading import _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS
 from .sim_measurement_grading import (
     _RECOGNISED_LIMIT_KEYS as _RECOGNISED_LIMIT_KEYS,
 )
@@ -845,6 +841,10 @@ _PREREQUISITE_MESSAGES: dict[str, str] = {
 #: engine does not satisfy (issue #3041): the *tool* is unavailable at the
 #: pinned build. Distinct from :data:`UNSUPPORTED_ANALYSIS_CODE`.
 ENGINE_VERSION_UNMET_CODE = "engine_version_unmet"
+
+#: The off-host report carried no engine version for that pin (issue #11029):
+#: the pin could not be checked, which fails closed and is not a mismatch.
+ENGINE_VERSION_UNREPORTED_CODE = "engine_version_unreported"
 
 #: ``SimError.code`` for a request whose ``models.pdk_version`` pin the
 #: installed PDK does not satisfy (issue #4046): the *PDK* drifted from the
@@ -3260,7 +3260,7 @@ def _run_sim_corners(
         else loaded_engine_version
     )
     check_offhost_engine_version_pin(
-        engine_version_pin, backend, engine, engine_version
+        engine_version_pin, backend, engine, engine_version, corners
     )
 
     budget_exceeded = any(

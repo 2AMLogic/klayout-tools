@@ -124,6 +124,13 @@ def test_a_launch_refusal_keeps_its_retry_against_a_provisioner_without_the_verb
         f"withdrawing {stuck}; cancel a job that stays queued with "
         "klt sim --cancel <job id>"
     ) in err
+    # Issue #11029: the job the retry left behind is named as still live,
+    # one stderr line per job id, with the command that clears it.
+    assert (
+        f"klt sim: notice: {path}: batch job {stuck} is still queued (pending) "
+        f"and may still hold a launch reservation -- clear it with "
+        f"klt sim --cancel {stuck}"
+    ) in err
     assert "cancelled" not in err
 
 
@@ -186,7 +193,17 @@ def test_every_retry_pass_without_the_verb_re_submits_and_ignores_the_queued_job
         "job-fresh": "done",
     }
     assert cancel.calls[0] == (paths[0], "job-one")
-    assert "cancelled" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "cancelled" not in err
+    # One line per job left behind, in the order they were left.
+    assert [
+        line for line in err.splitlines() if "is still queued (pending)" in line
+    ] == [
+        f"klt sim: notice: {paths[0]}: batch job {job} is still queued (pending) "
+        f"and may still hold a launch reservation -- clear it with "
+        f"klt sim --cancel {job}"
+        for job in ("job-one", "job-two")
+    ]
 
 
 class _Reported:
@@ -250,6 +267,11 @@ def test_a_returned_report_is_kept_and_its_job_left_queued_without_the_verb(
     err = capsys.readouterr().err
     assert "does not support cancel-queued" in err
     assert "not re-submitting job-queued" in err
+    assert (
+        f"klt sim: notice: {paths[0]}: batch job job-queued is still queued "
+        "(pending) and may still hold a launch reservation -- clear it with "
+        "klt sim --cancel job-queued"
+    ) in err
 
 
 def test_the_recovery_message_qualifies_the_automatic_retry():

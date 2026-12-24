@@ -1,4 +1,5 @@
-"""Batch-set shard failures whose status file cannot be read (#9649)."""
+"""Batch-set shard failures whose status file cannot be read (#9649), and the
+error a pinned member reports when its job was refused (#11029)."""
 
 import json
 import subprocess
@@ -134,8 +135,16 @@ def test_batch_set_surfaces_failed_shards_without_status(
     )
 
     (entry,) = envelope["requests"]
-    assert entry["error"]["code"] == "engine_version_unmet"
+    # Issue #11029: a recovered runner envelope naming the pin keeps
+    # `engine_version_unmet`. A job known failed from its receipt alone
+    # recovered no envelope, so nothing says the pin was refused: that is
+    # `engine_version_unreported`, with the job's failure carried.
+    expected = (
+        "engine_version_unreported" if evidence == "receipt" else "engine_version_unmet"
+    )
+    assert entry["error"]["code"] == expected
     assert "requires ngspice 47" in entry["error"]["message"]
+    assert "finished 'failed'" in entry["error"]["message"]
     assert len(entry["shards"]) == 2
     assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
     if evidence == "receipt":
@@ -155,6 +164,47 @@ def test_batch_set_surfaces_failed_shards_without_status(
             for shard in entry["shards"]
         )
         assert all(_CAUSE in line for line in sim_set.shard_text_lines(entry))
+
+
+def test_a_pinned_member_whose_job_exited_87_reports_the_version_as_unreported(
+    tmp_path, monkeypatch
+):
+    """Issue #11029: every shard is refused by the runner preflight (exit 87)
+    and no envelope comes back, so no version does. The member's error used
+    to be ``engine_version_unmet`` as if the engine had failed the pin; it
+    now says the version went unreported and carries the runner's exit code.
+    The control is the test above, where the runner's own pin refusal is
+    recovered and the member keeps ``engine_version_unmet``."""
+    out = tmp_path / "out"
+    runner = _FakeRunner()
+    runner.default = fake_completed(
+        _status("failed", exit_code="87", detail="job command exited 87")
+    )
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, engine_version="47")
+    request["corners"] = {"temperature_c": [25, 27]}
+    request["batch"].update(poll_interval_s=0.02, poll_timeout_s=3.0)
+    path = _write_request(tmp_path, request)
+
+    envelope = sim_set.run_sim_set(
+        [str(path)], outdir=str(out), max_units_per_job=1, capacity_wait_s=1.0
+    )
+
+    (entry,) = envelope["requests"]
+    assert entry["status"] == "error" and entry["error"]["code"] == (
+        "engine_version_unreported"
+    )
+    message = entry["error"]["message"]
+    assert message.startswith(
+        "pinned simulator unverified: request requires ngspice 47; the batch "
+        "runner's report reported no ngspice version; batch job "
+    )
+    assert "finished 'failed' without a usable report: job command exited 87" in message
+    assert "[exit 87 is the runner preflight reject" in message
+    assert "runner_code" not in message
+    assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
 
 
 def test_absent_status_and_outputs_keep_scheduler_and_worker_timeouts(

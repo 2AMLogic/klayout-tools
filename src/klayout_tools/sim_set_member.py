@@ -398,7 +398,9 @@ def _without_withdrawal(
     scan then ignores the left job, which no later launch of this member
     waits on. A returned report (a reported refusal or a poll timeout) was
     never retried before the stall retry existed, so it ends the pass and
-    keeps the outstanding job IDs."""
+    keeps the outstanding job IDs. Either way each job left is named again
+    on stderr as still pending and possibly holding a launch reservation
+    (issue #11029): a re-submit adds a job, it does not replace one."""
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
@@ -408,6 +410,13 @@ def _without_withdrawal(
         f"{', '.join(left)}; cancel a job that stays queued with "
         "klt sim --cancel <job id>"
     )
+    for job_id in left:
+        job_id = _escaped(job_id)
+        print_diagnostic(
+            f"klt sim: notice: {_escaped(path)}: batch job {job_id} is still "
+            f"queued (pending) and may still hold a launch reservation -- clear "
+            f"it with klt sim --cancel {job_id}"
+        )
     if not refused:
         tracker.hold_pending(left)
         return left, None

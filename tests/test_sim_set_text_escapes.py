@@ -292,7 +292,8 @@ def test_the_capacity_retry_notice_stays_one_line(tmp_path, monkeypatch, capsys)
 
 def test_the_withdrawal_notice_stays_one_line(tmp_path, monkeypatch, capsys):
     """A provisioner without the queued-only withdrawal: the notice names the
-    member, then the re-submit is announced as above."""
+    member, the job it left behind gets a line of its own (#11029), then the
+    re-submit is announced as above."""
     (named,) = _members(tmp_path, f"{_PAYLOAD}.json")
 
     def cancel(path: str, job_id: str) -> None:
@@ -316,6 +317,9 @@ def test_the_withdrawal_notice_stays_one_line(tmp_path, monkeypatch, capsys):
         "cancel-queued (2AMLogic/klayout-tools#10053); re-submitting without "
         "withdrawing job-one; cancel a job that stays queued with "
         "klt sim --cancel <job id>",
+        f"klt sim: notice: {shown}: batch job job-one is still queued (pending) "
+        "and may still hold a launch reservation -- clear it with "
+        "klt sim --cancel job-one",
         f"klt sim: {shown}: launch refused (batch_no_capacity); "
         "re-submitting the member (retry 1 of 1) in 5s",
     )
