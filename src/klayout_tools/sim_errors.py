@@ -7,8 +7,55 @@ import errno
 import os
 import shutil
 import tempfile
-from collections.abc import Sequence
-from typing import NoReturn
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, NoReturn
+
+#: The strings of the requests read since :func:`keeping_request_strings`
+#: began, or ``None`` when nothing asks for them.
+_REQUEST_STRINGS: ContextVar[set[str] | None] = ContextVar(
+    "_REQUEST_STRINGS", default=None
+)
+
+
+@contextmanager
+def keeping_request_strings() -> Iterator[None]:
+    """Keep the strings of every request read meanwhile, for the error line
+    (issue #10770): see :func:`note_request`. Also usable as a decorator."""
+    token = _REQUEST_STRINGS.set(set())
+    try:
+        yield
+    finally:
+        _REQUEST_STRINGS.reset(token)
+
+
+def kept_request_strings() -> frozenset[str]:
+    """Every key and string value :func:`note_request` has kept."""
+    return frozenset(_REQUEST_STRINGS.get() or ())
+
+
+def note_request(document: Any) -> Any:
+    """Return ``document``, a request just read, keeping its strings.
+
+    They are taken here, from the one read, because the path cannot be read
+    twice: a pipe is empty the second time, a FIFO blocks, and a file may
+    have changed. Walked with a stack, so a deeply nested document that
+    decoded does not exhaust the interpreter's recursion here."""
+    kept = _REQUEST_STRINGS.get()
+    if kept is None:
+        return document
+    pending = [document]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, str):
+            kept.add(node)
+        elif isinstance(node, dict):
+            pending.extend(node)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return document
 
 
 class SimError(Exception):
@@ -32,7 +79,7 @@ class SimError(Exception):
     characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
     and the JSON envelope's ``error.message`` are the message as composed.
     Empty for an error that names none; the text line also fits whatever the
-    message holds of the request file itself (:mod:`klayout_tools.cli.sim_error`).
+    message holds of the request itself (:mod:`klayout_tools.cli.sim_error`).
     """
 
     def __init__(

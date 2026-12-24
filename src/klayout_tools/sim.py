@@ -1043,7 +1043,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     validated in :func:`run_sim`, only for a ``corners.process`` axis (see
     ``resolve_models_lib``). No ``schema`` field is required.
     """
-    request = load_request_json(request_path, SimError)
+    request = sim_errors.note_request(load_request_json(request_path, SimError))
     if not isinstance(request, dict):  # #7720: guard before membership tests
         raise SimError("request file must contain a JSON object")
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:

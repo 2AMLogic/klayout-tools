@@ -106,6 +106,33 @@ def test_json_keeps_a_members_request_values_as_composed(
     assert err == json.dumps(envelope, indent=2) + "\n"
 
 
+def test_another_members_overlapping_string_leaves_the_value_fitted(tmp_path, capsys):
+    """A ``description`` in the second member begins before the first one's
+    engine and ends inside it: the engine stays fitted on its row."""
+    _write_body(tmp_path)
+    value, shown = "x\x1b\nstatus: pass", "x\\x1b\\nstatus: pass"
+    refused, passing = tmp_path / "a.json", tmp_path / "b.json"
+    refused.write_text(json.dumps({**_batch_request(tmp_path), "engine": value}))
+    passing.write_text(
+        json.dumps(
+            {**_batch_request(tmp_path), "description": "unsupported engine 'x\x1b"}
+        )
+    )
+
+    code, _, err = _klt_sim(
+        capsys, "--batch-set", str(refused), str(passing), "--dry-run"
+    )
+
+    message = _CASES["engine"].message.format(value=shown)
+    assert (code, err) == (
+        1,
+        _lines(
+            f"{_REFUSED}1 of 2 request(s) failed validation:",
+            f"  {refused}: {message}",
+        ),
+    )
+
+
 def test_a_whitespace_only_string_of_a_request_leaves_the_refusal_rows(
     tmp_path, capsys
 ):

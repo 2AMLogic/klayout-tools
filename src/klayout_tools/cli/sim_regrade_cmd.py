@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 
 from ..output_lock import OutputLockError
-from ..sim_errors import SimError
+from ..sim_errors import SimError, keeping_request_strings
 from ..sim_regrade_run import run_regrade
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_error import emit_sim_error
@@ -117,6 +117,7 @@ def _print_regrade_text(record: dict) -> None:
         print(f"  warning: {warning}")
 
 
+@keeping_request_strings()
 def run(args: argparse.Namespace) -> int:
     if (failure := _usage_error(args)) is not None:
         return failure

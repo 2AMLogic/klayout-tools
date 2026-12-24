@@ -7,15 +7,19 @@ measurement's name, a model-library ref, ``models.pdk``. A request file is
 not the tool's own: printed raw, an escape code in a value drove the terminal
 and a line break in it added a stderr line. The text line now shows each
 control character of such a value as an escape -- the ones the error carries
-itself and the ones ``klt sim`` reads back from the request file it names --
-and treats a value the invocation passes directly the same way: the
-request's own path, ``--report-out``. The JSON envelope keeps the message as
+itself and the ones kept from the request as the loader read it -- and treats
+a value the invocation passes directly the same way: the request's own path,
+``--report-out``. The JSON envelope keeps the message as
 composed.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,9 +27,14 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import sim, sim_batch
-from klayout_tools.cli import main, sim_error
+from klayout_tools.cli import main
 from klayout_tools.cli.sim_error import _carried
-from klayout_tools.sim_errors import SimError
+from klayout_tools.sim_errors import (
+    SimError,
+    keeping_request_strings,
+    kept_request_strings,
+    note_request,
+)
 from test_sim_batch import _batch_request, _write_body
 
 #: What a value can hold that a terminal acts on, each as the text line
@@ -299,37 +308,114 @@ def test_a_value_inside_a_longer_one_is_shown_once(tmp_path, capsys):
     )
 
 
-def test_a_key_of_the_request_is_read_like_a_value(tmp_path):
+def test_a_string_overlapping_the_named_value_keeps_it_fitted(tmp_path, capsys):
+    """A second string of the request begins before the named value and ends
+    inside it. Rewriting it first would break the value's match and print the
+    value's line break raw."""
+    value, shown = "x\x1b\nstatus: pass", "x\\x1b\\nstatus: pass"
+    request = _request(tmp_path, engine=value, description="unsupported engine 'x\x1b")
+
+    code = main(["sim", request, "--backend", "local"])
+
+    captured = capsys.readouterr()
+    message = _CASES["engine"].message.format(value=shown)
+    assert (code, captured.out, captured.err) == (1, "", f"klt sim: {message}\n")
+
+
+def _measurement_document(tmp_path: Path, value: str) -> str:
+    """A request whose refused measurement is named ``value`` -- a name the
+    error does not carry itself -- its netlist absolute so that it does not
+    matter which directory the request is read from."""
+    netlist = str(_write_body(tmp_path))
+    measurements = [{"name": value, "search": {}}]
+    return json.dumps(
+        {**_batch_request(tmp_path), "netlist": netlist, "measurements": measurements}
+    )
+
+
+def _klt_in_child(request: str, **kwargs) -> subprocess.CompletedProcess[str]:
+    """``klt sim`` on ``request`` in a child, so that a second open of a FIFO
+    fails this one test on the timeout instead of hanging the suite."""
+    return subprocess.run(
+        [sys.executable, "-m", "klayout_tools.cli", "sim", request,
+         "--backend", "local"],
+        capture_output=True, text=True, timeout=60, check=False, **kwargs,
+    )  # fmt: skip
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_request_read_from_a_fifo_is_opened_once(tmp_path):
+    value, shown = _HOSTILE["line break"]
+    document = _measurement_document(tmp_path, value)
+    fifo = tmp_path / "request.fifo"
+    os.mkfifo(fifo)
+    writer = threading.Thread(target=fifo.write_text, args=(document,), daemon=True)
+    writer.start()
+
+    result = _klt_in_child(str(fifo))
+
+    message = _CASES["measurement name"].message.format(value=shown)
+    assert (result.returncode, result.stderr) == (1, f"klt sim: {message}\n")
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/stdin"), reason="needs /dev/stdin")
+def test_a_piped_request_is_fitted_from_its_one_read(tmp_path):
+    value, shown = _HOSTILE["line break"]
+
+    document = _measurement_document(tmp_path, value)
+
+    result = _klt_in_child("/dev/stdin", input=document)
+
+    message = _CASES["measurement name"].message.format(value=shown)
+    assert (result.returncode, result.stderr) == (1, f"klt sim: {message}\n")
+
+
+def test_every_key_and_string_of_a_request_is_kept():
     """A message names a key of the request as it names a value -- an axis, an
-    option -- so a key is fitted as a value is."""
-    request = tmp_path / "request.json"
-    request.write_text(json.dumps({"x\nstatus: pass": 1, "netlist": "body.spice"}))
-    error = SimError("corners.x\nstatus: pass names no axis of this request")
+    option -- so a key is kept as a value is, at every depth."""
+    document = {"x\ny": 1, "corners": [{"name": "a\nb"}, None, 2.0]}
 
-    assert _carried(error, "text", [str(request)]) == ("x\nstatus: pass",)
+    with keeping_request_strings():
+        assert note_request(document) is document
+        assert kept_request_strings() == {"x\ny", "corners", "name", "a\nb"}
+
+    assert kept_request_strings() == frozenset()
 
 
-def test_a_whitespace_only_string_is_left_out(tmp_path):
+def test_a_deeply_nested_request_is_walked_without_recursion():
+    document: object = "a\nb"
+    for _ in range(100_000):
+        document = [document]
+
+    with keeping_request_strings():
+        note_request(document)
+        assert kept_request_strings() == {"a\nb"}
+
+
+def test_nothing_is_kept_outside_a_run_that_asks_for_it():
+    note_request({"name": "x\ny"})
+
+    with keeping_request_strings():
+        assert kept_request_strings() == frozenset()
+
+
+def test_a_whitespace_only_string_is_left_out():
     """Whitespace alone cannot spell a forged row, and it is also what a
     multi-row message holds between its own rows: it is not carried, so
     those line breaks stay the ones ``klt`` wrote."""
-    request = tmp_path / "request.json"
-    request.write_text(json.dumps({"label": "\n  ", "name": "x\ny"}))
+    with keeping_request_strings():
+        note_request(["\n  ", "x\ny"])
 
-    assert _carried(SimError("m"), "text", [str(request)]) == ("x\ny",)
+        assert _carried(SimError("m"), "text", []) == ("x\ny",)
 
 
-def test_the_request_file_is_not_read_back_for_json(tmp_path, monkeypatch):
+def test_json_is_handed_only_what_the_error_carries():
     """The JSON envelope keeps the message as composed, so under ``--format
-    json`` no request file is read at all; a text line reads it back."""
-    request = tmp_path / "request.json"
-    request.write_text(json.dumps({"name": "x\ny"}))
+    json`` neither a kept string nor a path is added."""
     error = SimError("m", carried=("carried",))
 
-    def forbid(*args: object, **kwargs: object) -> None:
-        raise AssertionError("the request is not read back for JSON")
+    with keeping_request_strings():
+        note_request("x\ny")
 
-    monkeypatch.setattr(sim_error, "_request_strings", forbid)
-    assert _carried(error, "json", [str(request)]) == ("carried",)
-    monkeypatch.undo()
-    assert _carried(error, "text", [str(request)]) == ("carried", "x\ny")
+        assert _carried(error, "json", ["a\nb"]) == ("carried",)
+        assert _carried(error, "text", ["a\nb"]) == ("carried", "a\nb", "x\ny")
