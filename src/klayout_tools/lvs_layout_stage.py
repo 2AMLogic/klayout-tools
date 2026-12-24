@@ -334,7 +334,12 @@ def _resolve_layout_stage(
     if opts.flatten_layout and not opts.normalize_stacks:
         if "netlist" in layout_spec:
             root_selected_circuit(layout_netlist, layout_spec.get("top"))
-        flatten_layout_netlist(layout_netlist, opts.finfet_layout, flatten_warnings)
+        flatten_layout_netlist(
+            layout_netlist,
+            opts.finfet_layout,
+            flatten_warnings,
+            layout_spec.get("top"),
+        )
     return _LayoutStage(
         layout_netlist,
         layout_hash_source,
@@ -415,7 +420,9 @@ def _stack_normalise(
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
-        flatten_layout_netlist(layout_netlist, opts.finfet_layout, flatten_warnings)
+        flatten_layout_netlist(
+            layout_netlist, opts.finfet_layout, flatten_warnings, layout_top
+        )
     if opts.flatten_reference:
         root_selected_circuit(reference_netlist, reference_spec.get("top"))
         warning = _flatten_netlist_safely(
@@ -428,6 +435,7 @@ def _stack_normalise(
                 layout_netlist,
                 reference_spec.get("form") == "gate-level-verilog",
             ),
+            top=reference_top,
         )
         if warning is not None:
             flatten_warnings.append(warning)

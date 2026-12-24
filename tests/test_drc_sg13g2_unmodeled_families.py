@@ -163,7 +163,7 @@ def test_sg13g2_drm_families_partition_the_ids_they_add():
         seen |= ids
     assert seen == SG13G2_DRM_FAMILY_UNMODELED_IDS
     assert len(seen) == 184
-    assert len(SG13G2_UNMODELED_IDS) == 230
+    assert len(SG13G2_UNMODELED_IDS) == 234
     assert seen <= SG13G2_UNMODELED_IDS
 
 

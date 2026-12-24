@@ -94,6 +94,7 @@ from . import (
     sim_decks_pool_width,
     sim_decks_record,
     sim_decks_staging,
+    sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
     sim_xspice_bridge,
@@ -288,19 +289,14 @@ def plan_deck_units(
     # way and by name in the check every backend funnels through.
     _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
-    seen_ids: set[str] = set()
+    seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
     for index, entry in enumerate(decks):
         where = f"request.{DECKS_FIELD}[{index}]"
         if not isinstance(entry, dict):
             raise _deck_error(f"{where} must be a JSON object")
         unit_id = _validate_unit_id(entry.get("id"), where)
-        if unit_id in seen_ids:
-            raise _deck_error(
-                f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
-                "unit ids must be unique"
-            )
-        seen_ids.add(unit_id)
+        seen_ids.claim(unit_id, where)
         units.append(
             _plan_one_unit(
                 entry,
@@ -559,32 +555,26 @@ def _scan_deck_closure(
     occupied: dict[str, str],
     where: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Resolve the deck's ``.include``/``.inc`` and file-bearing
-    ``.lib <file> <section>`` closure *without modifying the deck*: every
-    stageable target ships at its declared relative path inside the unit
-    directory, so the directive resolves there verbatim.
-
-    Per target: ``$VAR`` targets and paths under the executing host's roots
-    (``models.pdk_root``/``$PDK_ROOT``) are left to the executing host
-    (returned as ``host_resolved``); any other absolute target, and any
-    ``..``-climbing relative, cannot be recreated under the unit directory
-    without rewriting the deck, so it is rejected by name; everything else
-    must resolve to a readable file here and is staged at its declared
-    destination. Included files are followed recursively, resolving their
-    own targets relative to the *including file's* directory, exactly as
-    ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
-    file/byte caps.
+    """Resolve local references relative to their parent and leave host paths
+    in ``host_resolved``. Stage and count each source/destination pair once.
+    A file reached through both ``.include`` and ``.lib`` must parse both ways.
+    Both modes yield the same outgoing references for a valid file, so only
+    its first visit needs to follow those references.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str]] = [(deck_path, deck_name)]
-    file_count = 0
+    staged_files: set[tuple[str, str]] = set()
+    scheduled = {(deck_name, False)}
+    queue = [(deck_path, deck_name, False)]
+    scanned_files: set[str] = set()
     total_bytes = 0
     while queue:
-        path, dest = queue.pop(0)
+        path, dest, library = queue.pop(0)
         raw = _read_closure_file(path, where=where)
-        total_bytes += len(raw)
+        validate_only = dest in scanned_files
+        if not validate_only:
+            total_bytes += len(raw)
+            scanned_files.add(dest)
         if total_bytes > sim_staging.MAX_STAGED_BYTES:
             raise SimError(
                 f"{where}: include closure exceeds "
@@ -596,9 +586,9 @@ def _scan_deck_closure(
         text = raw.decode("utf-8", errors="replace")
         for index, line in enumerate(text.splitlines(), start=1):
             directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}"
+                line, where=f"{where} line {index}", library=library
             )
-            if directive_target is None:
+            if directive_target is None or validate_only:
                 continue
             directive, target = directive_target
             staged, host_target = _classify_include_target(
@@ -615,23 +605,23 @@ def _scan_deck_closure(
             assert staged is not None  # _classify_include_target contract
             resolved, rel_dest = staged
             key = (os.path.realpath(resolved), rel_dest)
-            if key in seen:
-                continue
-            seen.add(key)
-            file_count += 1
-            if file_count > sim_staging.MAX_STAGED_INCLUDES:
-                raise SimError(
-                    f"{where}: include closure exceeds "
-                    f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
-                    "as the byte cap: keep host-resident libraries under the "
-                    "PDK root or behind an environment variable"
+            if key not in staged_files:
+                _claim_destination(
+                    occupied, rel_dest, resolved, where=f"{where} line {index}"
                 )
-            _claim_destination(
-                occupied, rel_dest, resolved, where=f"{where} line {index}"
-            )
-            includes.append({"staged": resolved, "name": rel_dest})
-            if directive != "`pre_osdi`":  # a binary library holds no directives
-                queue.append((resolved, rel_dest))
+                staged_files.add(key)
+                includes.append({"staged": resolved, "name": rel_dest})
+                if len(includes) > sim_staging.MAX_STAGED_INCLUDES:
+                    raise SimError(
+                        f"{where}: include closure exceeds "
+                        f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
+                        "as the byte cap: keep host-resident libraries under the "
+                        "PDK root or behind an environment variable"
+                    )
+            as_library = directive == "`.lib`"
+            if directive != "`pre_osdi`" and (rel_dest, as_library) not in scheduled:
+                scheduled.add((rel_dest, as_library))
+                queue.append((resolved, rel_dest, as_library))
     return includes, host_resolved
 
 
@@ -1571,11 +1561,11 @@ def _deck_dry_run_report(
     staged: list[sim_staging.StagedFile] = []
     prelaunch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
-        staged, worker_request = stage_deck_job(request, request_dir=request_dir)
+        staged, _worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, *_rest = sim_decks_batch._prepare_decks_batch(
-                    request, staged, worker_request, dry_run=True
+                config, _ceiling = sim_decks_batch.assess_deck_list(
+                    request, units, check_runner=True, for_launch=False
                 )
                 prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:

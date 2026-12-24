@@ -27,6 +27,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Sequence
 
+#: The characters ngspice splits a line's tokens on: C ``isspace`` in the "C"
+#: locale (verified on ngspice 47), a narrower set than Python's ``\s``.
+SPICE_WS = " \t\n\v\f\r"
+
 #: The package's shared inline-comment rule, as one pattern for every
 #: netlist reader (issue #5417). Two markers:
 #:
@@ -123,17 +127,32 @@ def fold_spice_continuations(
     themselves; callers that want it kept as a literal line (``pex.py``,
     ``netlist_normalize.py``) use the return value as-is.
     """
-    folded: list[str] = []
-    for line in lines:
+    return [
+        card
+        for _, card in numbered_spice_cards(
+            lines, strip_continued_comment=strip_continued_comment
+        )
+    ]
+
+
+def numbered_spice_cards(
+    lines: Iterable[str], *, strip_continued_comment: bool = False
+) -> Iterator[tuple[int, str]]:
+    """Yield each folded card with its first physical line number (one-based)."""
+    start = 0
+    card = ""
+    for number, line in enumerate(lines, 1):
         stripped = line.lstrip()
-        if stripped.startswith("+") and folded:
-            previous = folded[-1]
+        if start and stripped.startswith("+"):
             if strip_continued_comment:
-                previous = strip_spice_inline_comment(previous)
-            folded[-1] = f"{previous} {stripped[1:].strip()}"
+                card = strip_spice_inline_comment(card)
+            card = f"{card} {stripped[1:].strip()}"
         else:
-            folded.append(line)
-    return folded
+            if start:
+                yield start, card
+            start, card = number, line
+    if start:
+        yield start, card
 
 
 def logical_lines(text: str) -> list[str]:
@@ -210,12 +229,16 @@ def spice_directive_text(body: str) -> str:
 def spice_lib_tokens(
     lines: Sequence[str], index: int
 ) -> list[tuple[int, re.Match[str]]]:
-    """Token spans on a library card, including continuation lines."""
+    """Token spans on a library card, including continuation lines.
+
+    One UTF-8 BOM may open the card, as in the readers' directive
+    patterns."""
     tokens: list[tuple[int, re.Match[str]]] = []
     row = index
     while row < len(lines):
         line = spice_directive_text(lines[row].rstrip("\r\n"))
-        start = len(line) - len(line.lstrip())
+        text = line.removeprefix("\ufeff") if row == index else line
+        start = len(line) - len(text.lstrip())
         if row != index and not line[start:].startswith("+"):
             break
         start += 4 if row == index else 1

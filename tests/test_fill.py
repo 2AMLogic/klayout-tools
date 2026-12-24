@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import klayout.db as kdb
 import pytest
@@ -17,6 +18,8 @@ _MET1_FILL = (36, 28)
 _M1_GF = (34, 0)
 _M1_GF_FILL = (34, 4)
 _NDMY = (111, 5)
+_MAG = "magic\ntech sky130A\n<< met1drawing >>\nrect 0 0 2000 2000\n<< end >>\n"
+_ALIAS_KINDS = ["same", "dot", "symlink", "magic"]
 
 
 def _um(v):
@@ -61,6 +64,21 @@ def _fill(tmp_path, shapes, **kw):
     pdk = kw.pop("pdk", "sky130")
     layers = kw.pop("layers", [_MET1])
     return run_fill(str(src), pdk, layers, str(out), **kw), src, out
+
+
+def _aliased_output(tmp_path, kind):
+    src = tmp_path / "in.mag" if kind == "magic" else tmp_path / "in.gds"
+    if kind == "magic":
+        src.write_text(_MAG)
+    else:
+        _write(src, [(_MET1, (0, 0, 1, 1))])
+    if kind in ("symlink", "magic"):
+        link = tmp_path / "linked.gds"
+        link.symlink_to(src)
+        return src, str(link)
+    if kind == "dot":
+        return src, os.path.join(str(tmp_path), ".", src.name)
+    return src, str(src)
 
 
 def test_sky130_fill_only_named_layer_inside_boundary_and_spacing(tmp_path):
@@ -161,6 +179,60 @@ def test_input_unchanged_and_no_new_drc_violations(tmp_path):
     base = run_drc(str(src), "sky130")
     after = run_drc(str(out), "sky130")
     assert after["violation_count"] <= base["violation_count"]
+
+
+@pytest.mark.parametrize("kind", _ALIAS_KINDS)
+def test_output_resolving_to_the_input_is_refused(tmp_path, kind):
+    src, out = _aliased_output(tmp_path, kind)
+    before = src.read_bytes()
+
+    with pytest.raises(FillError, match="must differ from the input"):
+        run_fill(
+            str(src),
+            "sky130",
+            [_MET1],
+            out,
+            extent_um=(0, 0, 40, 40),
+            spacing_um=1.0,
+            window_um=20.0,
+        )
+
+    assert src.read_bytes() == before
+    assert (tmp_path / "linked.gds").is_symlink() == (kind in ("symlink", "magic"))
+
+
+@pytest.mark.parametrize("kind", _ALIAS_KINDS)
+def test_cli_output_resolving_to_the_input_errors(tmp_path, capsys, kind):
+    src, out = _aliased_output(tmp_path, kind)
+    before = src.read_bytes()
+
+    rc = main(
+        [
+            "fill",
+            str(src),
+            "--pdk",
+            "sky130",
+            "--layers",
+            "[[68,20]]",
+            "--extent",
+            "0,0,20,20",
+            "--spacing",
+            "1",
+            "-o",
+            out,
+            "--format",
+            "json",
+        ]
+    )
+
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert envelope["schema_version"] == 1
+    assert envelope["error"]["command"] == "fill"
+    assert "must differ from the input" in envelope["error"]["message"]
+    assert src.read_bytes() == before
 
 
 def test_cli_json_and_error(tmp_path, capsys):
