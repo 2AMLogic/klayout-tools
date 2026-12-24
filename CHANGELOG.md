@@ -25,6 +25,13 @@ not `klt --version`, if you need to detect this kind of drift. See
   whenever a `delta[]` row that should carry a device-only value has
   `device_only_status: "error"`, even though the row's own `status` and the
   report's `status` are unchanged; such runs used to exit `0`.
+- `klt extract --check --rerun` replays the PDK a committed report records
+  (#10892). A report produced with `--pdk` used to verify as `drifted` (exit
+  3) even when nothing had changed: the rerun resolved no PDK, so `pdk`,
+  `provenance.pdk` and `missing_flavour_markers` read empty on the fresh
+  side, and a `--pdk`/`--pdk-root` given beside `--check` was dropped. The
+  rerun now honours those flags first, then the recorded variant, and replays
+  `--device-model` with it.
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
   (#10170). The cross-check records native stability and the retained file
   manifest under `reports.native`. Native run 1 supplies the comparison and
