@@ -98,23 +98,28 @@ def test_relocation_keeps_quoting_trailing_comments_and_crlf(tmp_path):
     (sub / "frag.cir").write_bytes(b"* frag\r\n.include inner.cir ; keep\r\n")
     _write(tmp_path, "sub dir/inner.cir", "* beside the carrier\n")
     _write(tmp_path, "other dir/sib.cir", "* sibling\n")
-    _write(tmp_path, "other dir/inner.cir", "* read first\n")
+    _write(tmp_path, "other dir/inner.cir", "* split directory\n")
+    # This later search directory makes relocation pin the carrier's own file.
+    _write(tmp_path, "later/sib.cir", "* sibling\n")
+    _write(tmp_path, "later/inner.cir", "* later\n")
     dest = tmp_path / "scratch"
     dest.mkdir()
 
     top = ni.absolutize_closure(
         str(body),
-        ".inc 'other dir/sib.cir'\r\n.INC './sub dir/frag.cir' $ tail\r\nR1 a b 1k\r\n",
+        ".inc 'other dir/sib.cir'\r\n.INC './sub dir/frag.cir' $ tail\r\n"
+        ".inc later/sib.cir\r\nR1 a b 1k\r\n",
         str(dest),
         top_name="g",
     )
 
     assert open(top, "rb").read() == (
         f".inc '{other / 'sib.cir'}'\r\n"
-        f".INC '{dest / 'g.1_frag.cir'}' $ tail\r\nR1 a b 1k\r\n".encode()
+        f".INC '{dest / 'g.1_frag.cir'}' $ tail\r\n"
+        f".inc {tmp_path / 'later' / 'sib.cir'}\r\nR1 a b 1k\r\n".encode()
     )
     assert open(dest / "g.1_frag.cir", "rb").read() == (
-        f'* frag\r\n.include "{other / "inner.cir"}" ; keep\r\n'.encode()
+        f'* frag\r\n.include "{sub / "inner.cir"}" ; keep\r\n'.encode()
     )
 
 

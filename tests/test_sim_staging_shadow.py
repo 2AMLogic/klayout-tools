@@ -425,3 +425,35 @@ def test_vanished_captured_source_is_not_a_shadow(tmp_path):
         "l.lib",
         "i.cir",
     ]
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_model_folder_klt_cannot_split_is_a_klt_error(tmp_path, captured):
+    """klt cannot tell what ngspice searches for a folder named ``it's m``, so
+    the copy check refuses the job instead of ending in a traceback."""
+    body = _tree(tmp_path, {"x/i.cir": R("1k"), "it's m/top.lib": NO_MODELS})
+    with pytest.raises(sim.SimError) as excinfo:
+        _stage(body, captured=captured, models={"lib": "it's m/top.lib"})()
+    message = str(excinfo.value)
+    assert message.startswith("backend 'batch': models: cannot reproduce ")
+    assert str(body.parent / "it's m") in message
+
+
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("card", [".include x/i.cir\n", ".lib x/l.lib tt\n"])
+def test_param_file_folder_klt_cannot_split_still_stages(tmp_path, card, captured):
+    """ngspice stops searching the parameter file's folder once it has read the
+    next file, so it changes nothing the netlist or the models read."""
+    files = {
+        "body.cir": DIVIDER + card,
+        "x/i.cir": R("1k"),
+        "it's m/p.inc": ".param a=1\n",
+        "models/top.lib": section(".include keep.cir\n"),
+        "models/keep.cir": "* keep\n",
+    }
+    body = _tree(tmp_path, files)
+    models = {"lib": "models/top.lib", "param_file": "it's m/p.inc"}
+    job = _stage(body, captured=captured, models=models)()
+    staged = (*job.netlist.includes, *job.model_files)
+    shipped = {Path(item.source_path) for item in staged}
+    assert {body.parent / "x/i.cir", body.parent / "models/keep.cir"} <= shipped

@@ -8,22 +8,16 @@ reads a staged parameter file with :func:`read_param_file`.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._provenance import sha256_file
 from .sim_errors import SimError
 from .sim_model_paths import resolve_lib_ref
-from .sim_netlist_includes import IncludeSearchPath
 from .sim_staging_directives import ModelStagingError
 
 if TYPE_CHECKING:
     from .sim_staging import StagedNetlist, _Stager
-
-#: ngspice splits or rewrites a directory spelled with one of these, and stops
-#: searching it once it has read the next file (issue #10634).
-_SPLIT_DIRECTORY_RE = re.compile(r"[\t\n\r\x16\x1b &',;<>\\{]")
 
 
 def resolve_param_file(
@@ -107,40 +101,6 @@ def rewrite_model_refs(models: Any, lib_names: dict[Any, str]) -> None:
             models[key] = lib_names[models[key]]
 
 
-class _ParamFileSearch(IncludeSearchPath):
-    """The search list, noting each directory :data:`_SPLIT_DIRECTORY_RE` names.
-
-    ngspice keeps a ``..`` as written, so ``p,f/../common`` is one of them, and
-    so is any directory reached from there by a relative path."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.split: set[str] = set()
-
-    def visit(self, path: str) -> None:
-        directory = os.path.dirname(os.path.abspath(path))
-        if _SPLIT_DIRECTORY_RE.search(directory):
-            self.split.add(directory)
-        super().visit(path)
-
-    def resolve(self, target: str, origin: str) -> str:
-        resolved = super().resolve(target, origin)
-        found = os.path.dirname(resolved)
-        expanded = os.path.expanduser(target)
-        own = os.path.dirname(os.path.abspath(origin))
-        carriers = ("",) if os.path.isabs(expanded) else (*self.dirs, own)
-        spellings = [(entry, os.path.join(entry, expanded)) for entry in carriers]
-        carrier, spelled = next(
-            pair for pair in spellings if os.path.abspath(pair[1]) == resolved
-        )
-        if found not in self.dirs and (
-            carrier in self.split
-            or _SPLIT_DIRECTORY_RE.search(os.path.dirname(spelled))
-        ):
-            self.split.add(found)
-        return resolved
-
-
 def read_param_file(
     stager: _Stager,
     netlist: StagedNetlist,
@@ -155,8 +115,9 @@ def read_param_file(
     against their own directories only, the netlist's directories follow, and
     then come the libraries, starting with the parameter file's own.
 
-    ngspice stops searching a directory it splits (issue #10634), so one that
-    only the parameter file brought must not precede what is read next.
+    ngspice searches the words of a directory it splits (issue #10634), which
+    :class:`.IncludeSearchPath` follows. Where klt cannot tell the words, a
+    directory only the parameter file brought is not searched afterwards.
     """
     ref = (request.get("models") or {}).get("param_file")
     if ref is None:
@@ -166,18 +127,18 @@ def read_param_file(
     name = staged_names[ref]
     item = next(entry for entry in stager.pending if entry.staged_name == name)
     stager.pending.remove(item)
-    search = stager.search = _ParamFileSearch()
-    dirs = search.dirs
+    search = stager.search
+    search.dirs, search.last_include = [], None
 
     def read_netlist() -> None:
-        dirs[:] = [entry for entry in dirs if entry not in search.split]
-        _refuse_shadowed_targets(netlist.targets, dirs)
-        dirs.extend(entry for entry in netlist.search_dirs if entry not in dirs)
+        search.drop_unsplittable()
+        _refuse_shadowed_targets(netlist.targets, list(search.words()))
+        search.dirs += [d for d in netlist.search_dirs if d not in search.dirs]
+        search.last_include = netlist.last_include_dir
 
     label = f"model {item.staged_name}"
     read_files(stager, item, label=label, after_includes=read_netlist)
-    dropped = search.split.difference(netlist.search_dirs)
-    dirs[:] = [entry for entry in dirs if entry not in dropped]
+    search.drop_unsplittable(keep=netlist.search_dirs)
 
 
 def _refuse_shadowed_targets(

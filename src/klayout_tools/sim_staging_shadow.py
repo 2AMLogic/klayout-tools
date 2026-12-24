@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ._spice_text import spice_directive_text, spice_lib_tokens
+from .sim_include_search import _UnsupportedDirectory
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
     IncludeSearchPath,
@@ -145,7 +146,14 @@ class _Deck:
 
         key = (origin, target)
         if key not in self.found:
-            path = self.search.resolve(os.path.expandvars(target), origin)
+            try:
+                path = self.search.resolve(os.path.expandvars(target), origin)
+            except _UnsupportedDirectory as exc:
+                raise ModelStagingError(
+                    "models: cannot reproduce ngspice's sourcepath search through "
+                    f"directory {str(exc)!r}, so klt cannot tell which file the "
+                    f"deck loads for {target!r} in '{origin}'. Rename the directory"
+                ) from exc
             missing = not os.path.isfile(path)
             owned = any(_is_under(path, root) for root in self.owned)
             self.found[key] = None if missing or owned else path
@@ -333,6 +341,7 @@ def refuse_shadowed_libraries(
         fields: dict[str, str] = {}
         if param_file is not None:
             deck.read(param_file[1])
+            deck.search.drop_unsplittable()
             fields = dict.fromkeys(deck.search.dirs, param_file[0])
         # The body's own includes are staged as the body finds them.
         deck.found.update(body_found)
@@ -343,6 +352,8 @@ def refuse_shadowed_libraries(
             deck.expand_models(path, section or None)
             for directory in deck.search.dirs:
                 fields.setdefault(directory, name)
+            if param_file is not None and path == param_file[1]:
+                deck.search.drop_unsplittable(keep=body_dirs)
         difference = _first_difference(
             deck.expand(_Visit(body)), job.expand(_Visit(body))
         )
