@@ -499,6 +499,21 @@ breaking regardless of the key's name and type staying put. Recorded in
 `CHANGELOG.md` and documented in `docs/cli/extract.md`'s "MoM capacitor
 devices" section, as every additive change is.
 
+**A runset report's `devices[].params` carries every parameter its class
+defines** (issue #11061). Under `--engine klayout-runset` a device class is
+the PDK runset's own, and it may define a parameter no curated deck names — a
+FinFET deck's finger count `NF`, beside the `NFIN` the built-in tables know.
+`devices[].params` reports every such parameter under its lowercased KLayout
+name, the value unscaled and unrounded, and never lets an added name overwrite
+an existing key; a junction parameter on a class that defines `NFIN` is kept
+when measured and omitted at zero. Additive by the reasoning above: a new key
+on an existing class, measured rather than redefined, and present only under
+that engine, so a curated-deck report is byte-identical to before. **No
+`schema_version` bump.** `netlist_normalized_sha256` covers `devices[].params`,
+so a runset report that gains keys has a new digest and a pin on the old one
+must be re-made. Recorded in `CHANGELOG.md` and documented in
+`docs/cli/extract.md`'s "Engine" section.
+
 **A new optional *top-level* device member is additive too.** Issue #2445
 added `devices[].feed` (`"none"`/`"same"`/`"double"`) to `cap_cmomi` devices
 whose PCell feed variant was measured. It is a string, and `params` is an

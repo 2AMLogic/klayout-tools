@@ -313,7 +313,14 @@ def run_extract_klayout_runset(
             uncarried=uncarried,
         )
 
-        devices, device_counts = _staged("describe_devices", _describe_devices, circuit)
+        devices, device_counts = _staged(
+            "describe_devices",
+            _describe_devices,
+            circuit,
+            # A runset's class may define a parameter no curated table knows
+            # (issue #11061); the curated engine keeps the tables alone.
+            carry_class_params=True,
+        )
         instantiated = instantiated_device_counts(circuit)
         nets = _staged(
             "describe_nets",

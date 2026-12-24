@@ -29,7 +29,9 @@ the basis for this engine, so the ``X`` call is written parameter-free and the
 subcircuit's own declared defaults apply. This is **disclosed, never silent**:
 every dropped parameter is named per class in ``warnings[]`` (issue #695's
 rule), and ``devices[].params`` in the JSON report still carries every
-measured value the report has a field for.
+measured value -- the built-in decks' names under their own keys, and (issue
+#11061) any other parameter the runset's class defines under its lowercased
+name.
 
 **``--device-param`` carries them when the caller says how** (issue #5513):
 ``CLASS:PARAM=NAME[:SUFFIX]`` appends ``NAME=<value><SUFFIX>`` to every call of

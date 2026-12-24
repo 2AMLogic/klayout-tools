@@ -82,10 +82,25 @@ _BEND_PARAM_JSON_KEYS = {
     RUN_LENGTH_PARAM: "run_l_um",
 }
 
+#: Every KLayout parameter name :func:`_describe_devices` has a report key of
+#: its own for, in a table or as the ``feed`` field. A runset's device class
+#: may define others (issue #11061: a finger count ``NF`` beside MOS4's own
+#: parameters); those are reported under their lowercased name, and only
+#: under ``--engine klayout-runset``.
+_KEYED_PARAM_NAMES = (
+    frozenset(_SCALAR_PARAM_SPECS)
+    | frozenset(_MOS_JUNCTION_PARAM_JSON_KEYS)
+    | _INT_PARAM_NAMES
+    | frozenset(_BEND_PARAM_JSON_KEYS)
+    | {"FEED"}
+)
+
 
 def _describe_devices(
     circuit: kdb.Circuit,
     device_instance_paths: Mapping[int, list[dict[str, Any]]] | None = None,
+    *,
+    carry_class_params: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Build the response's ``devices[]`` array and ``device_counts`` map.
 
@@ -108,6 +123,16 @@ def _describe_devices(
     no path (see that function's docstring) or when ``device_instance_paths``
     itself is ``None`` (a caller with none to offer, matching
     ``net_label_positions``'s own default-empty convention below).
+
+    ``carry_class_params`` (issue #11061) is the runset engine's: its device
+    classes are the PDK runset's own and may define any parameter, while a
+    curated deck's report is a documented shape that stays as it is. With it
+    set, every parameter with no report key of its own is added under its
+    lowercased KLayout name, the value exactly as KLayout holds it -- no unit
+    is inferred, so none is rescaled and none is rounded, and an added name
+    never overwrites an existing key. A FinFET class's junction keys are then
+    kept when measured rather than always omitted. Unset, the tables alone
+    are read and the report is byte-identical to before the flag existed.
     """
     devices: list[dict[str, Any]] = []
     device_counts: dict[str, int] = {}
@@ -148,10 +173,15 @@ def _describe_devices(
             elif param.name in _SCALAR_PARAM_SPECS:
                 key, precision = _SCALAR_PARAM_SPECS[param.name]
                 params[key] = round(device.parameter(param.id()), precision)
-            elif param.name in _MOS_JUNCTION_PARAM_JSON_KEYS and not (
+            elif param.name in _MOS_JUNCTION_PARAM_JSON_KEYS and (
                 # FinFET classes (issue #2761) do not measure junction
                 # geometry; omit the keys rather than report fake zeros.
-                device_class.has_parameter("NFIN")
+                # A runset's class may define `NFIN` and still measure them
+                # (issue #11061): there a zero is the unmeasured value and
+                # stays omitted, while a measured one is kept under the key
+                # it has on a planar class.
+                not device_class.has_parameter("NFIN")
+                or (carry_class_params and device.parameter(param.id()) != 0)
             ):
                 # MOS source/drain junction geometry (issue #695), all four
                 # rounded to the same micrometre-domain precision, so one
@@ -180,6 +210,13 @@ def _describe_devices(
                     if param.name == BENDS_PARAM
                     else round(value, _PARAM_PRECISION_UM)
                 )
+
+        if carry_class_params:
+            for param in device_class.parameter_definitions():
+                if param.name not in _KEYED_PARAM_NAMES:
+                    # `setdefault`: an added name never overwrites a key,
+                    # nor an earlier added one of the same spelling.
+                    params.setdefault(param.name.lower(), device.parameter(param.id()))
 
         feed_field = {"feed": feed_token} if feed_token is not None else {}
         devices.append(

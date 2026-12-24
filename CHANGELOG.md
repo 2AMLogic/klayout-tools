@@ -15,6 +15,16 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- `klt extract --engine klayout-runset` reports every parameter a runset's
+  device class defines (#11061). `devices[].params` used to skip any name its
+  built-in tables did not know, so a FinFET deck's finger count (`NF`) was in
+  the `.lvsdb` but not in the report. Such a parameter is now added under its
+  lowercased KLayout name, unscaled and unrounded, and never overwrites an
+  existing key; a junction parameter on a class that defines `NFIN` is kept
+  when measured and omitted at zero. Curated-deck reports are unchanged.
+  `netlist_normalized_sha256` covers `devices[].params`, so a runset report
+  that gains keys has a new digest.
+
 ## 0.10.11 (2026-12-24)
 
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
