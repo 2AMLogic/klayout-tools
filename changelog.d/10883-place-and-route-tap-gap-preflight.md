@@ -1,7 +1,7 @@
 - **`klt place-and-route` warns before any stage when standard-cell
   masters are wider than the tap-cell gap** (#10883). A `request.power`
   run fixes its tap cells in every row before placement, so a master wider
-  than the gap between two neighbours can never be legalized, yet
+  than the gap between two neighbours does not fit between them, yet
   `repair_design`, `repair_timing` and `clock_tree_synthesis` can still
   select it. On both 5 V gf180mcu libraries the built-in
   `tapcell -distance 15` leaves a 28 um gap. `gf180mcu_fd_sc_mcu9t5v0` has

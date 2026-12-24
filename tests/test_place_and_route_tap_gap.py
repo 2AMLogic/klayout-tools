@@ -2,7 +2,7 @@
 
 A ``request.power`` run fixes its tap cells in every row before placement.
 A standard-cell master wider than the gap between two neighbouring tap cells
-then has no legal position, yet ``repair_design``, ``repair_timing`` and
+then does not fit between them, yet ``repair_design``, ``repair_timing`` and
 ``clock_tree_synthesis`` can still select it, and the ``place`` stage's
 legalizer ends in ``DPL-0701``. The pre-flight derives the gap with
 OpenROAD's own arithmetic (``place_and_route_tap_gap`` records the live
@@ -264,6 +264,11 @@ def test_supplied_tapcell_master_and_pitch_apply(tmp_path, cell_library):
     assert _names(risk) == ("buf_16",)
     assert risk.distance_source == "request.library.tapcell.distance_um"
 
+    # A power override outranks the library pitch, and is named as the source.
+    override = _power(cell_library, tapcell={"distance_um": 13.5})
+    both = tap_gap_risk(cell_library, library, override, cell_lef, tech_lef)
+    assert both.distance_source == "request.power.tapcell.distance_um"
+
 
 @pytest.mark.parametrize("cell_library", GF180MCU_MV_LIBRARIES)
 def test_already_excluded_master_is_not_named(tmp_path, cell_library):
@@ -420,7 +425,7 @@ def test_warning_names_each_master_the_gap_and_the_fix(tmp_path, cell_library):
         "(distance_um 15, the built-in per-library pitch)",
         "leaves a 28 um gap between tap cells",
         f"4 standard-cell masters of '{cell_library}'",
-        "can never be legalized once the tap cells are fixed: "
+        "are wider than that gap, so they do not fit between two tap cells: "
         + ", ".join(f"{cell_library}__{name}" for name in _OVER_WIDE_ORDERED)
         + f" (widest {cell_library}__invz_16, 36.96 um).",
         f'request.library.dont_use, e.g. ["{cell_library}__buf_20", ...]',

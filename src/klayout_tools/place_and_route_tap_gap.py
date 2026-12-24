@@ -4,8 +4,8 @@ A ``request.power`` run inserts its tap cells at the end of the ``floorplan``
 stage, before anything is placed, and from then on they are fixed in every
 row. The repair passes that follow -- ``repair_design``, ``repair_timing``
 and ``clock_tree_synthesis`` -- may still select any master of the library,
-but a master wider than the gap between two neighbouring tap cells has no
-legal position left. The legalizer then ends with ``[WARNING DPL-0701]
+but a master wider than the gap between two neighbouring tap cells no longer
+fits between them. The legalizer can then end with ``[WARNING DPL-0701]
 NegotiationLegalizer did not fully converge`` and ``check_placement`` shows
 the cell overlapping a ``TAPCELL_`` instance; since #9782 that fails the run
 at the ``place`` stage.
@@ -48,7 +48,14 @@ sky130hd     0.46   0.46   14      27.6                 13.8
 sky130hd     0.46   0.46   13.5    26.68                13.34
 ===========  =====  =====  ======  ===================  ==============
 
-Every row of that table equals the formula above. On the real LEFs of the
+Every row of that table equals the formula above. Interior rows are
+staggered by half the pitch and every other row is flipped, so read positions
+back by instance bounding box: grouping by instance origin merges a flipped
+row with the row above it and reads half the pitch.
+``tests/test_place_and_route_tap_gap_live.py`` repeats the measurement. With
+an end-cap master (both gf180mcu libraries) no row has a free span wider than
+the gap. Without one (sky130hd) a staggered row starts with a span as wide as
+the pitch. On the real LEFs of the
 same open_pdks install (``f6eeac7dad08``) the pre-flight names exactly the
 eight and nine masters above and, for sky130hd, none (no ``sky130_fd_sc_hd``
 master is wider than its 27.14 um gap), so an unaffected request's
@@ -204,6 +211,8 @@ def tap_gap_risk(
     )
     if not masters:
         return None
+    # Names the branch _tapcell_masters / _effective_tapcell_distance took;
+    # keep the order in step with theirs.
     if power.get("tapcell_distance_um") is not None:
         source = "request.power.tapcell.distance_um"
     elif library is not None and "tapcell" in library:
@@ -235,8 +244,8 @@ def tap_gap_warning(risk: TapGapRisk) -> str:
         f"{_um(risk.gap_um)} um gap between tap cells; "
         f"{len(risk.masters)} standard-cell masters of '{risk.cell_library}' "
         "that repair_design, repair_timing and clock_tree_synthesis may still "
-        "select are wider than that gap and can never be legalized once the "
-        "tap cells are fixed: "
+        "select are wider than that gap, so they do not fit between two tap "
+        "cells: "
         + ", ".join(name for name, _width_um in risk.masters)
         + f" (widest {widest_name}, {_um(widest_um)} um). Add them to "
         "request.library.dont_use, e.g. "

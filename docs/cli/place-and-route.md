@@ -5364,8 +5364,8 @@ the DRM limit at every point.
 `tapcell` fixes its cells in every row before anything is placed, and
 `repair_design`, `repair_timing` and `clock_tree_synthesis` may still select
 any master of the library. A master wider than the gap between two
-neighbouring tap cells then has no legal position. The legalizer ends with
-`[WARNING DPL-0701] NegotiationLegalizer did not fully converge`, and
+neighbouring tap cells then does not fit between them. The legalizer can end
+with `[WARNING DPL-0701] NegotiationLegalizer did not fully converge`, and
 `check_placement` shows the cell overlapping a `TAPCELL_` instance. Since
 #9782 that fails the run at the `place` stage.
 
@@ -5381,8 +5381,9 @@ resolved cell and tech LEFs of a request that places tap cells. It derives
 the gap with OpenROAD's own arithmetic (`Tapcell::placeTapcells`). In every
 row that is not on the core's top or bottom edge, tap cells repeat every
 `tap width × floor(2 × distance / tap width)`, counted in database units.
-The clear gap is that pitch less the tap width. Rows on those edges use half
-the pitch, so the interior pitch is the widest gap any row has. For
+The clear gap is that pitch less the tap width. Rows on those edges use a
+narrower pitch, `tap width × floor(distance / tap width)`, so the interior
+pitch leaves the widest gap between two tap cells. For
 `-distance 15` on a 1.12 µm `filltie` that is a 29.12 µm pitch and a 28 µm
 gap. The pitch, the tap master and the exclusions are the ones the generated
 Tcl uses: `power.tapcell.distance_um`, then `library.tapcell.distance_um`,
@@ -5402,8 +5403,8 @@ request.power fixes tapcell master gf180mcu_fd_sc_mcu9t5v0__filltie in every
 row every 29.12 um (distance_um 15, the built-in per-library pitch), which
 leaves a 28 um gap between tap cells; 8 standard-cell masters of
 'gf180mcu_fd_sc_mcu9t5v0' that repair_design, repair_timing and
-clock_tree_synthesis may still select are wider than that gap and can never
-be legalized once the tap cells are fixed: gf180mcu_fd_sc_mcu9t5v0__buf_20,
+clock_tree_synthesis may still select are wider than that gap, so they do
+not fit between two tap cells: gf180mcu_fd_sc_mcu9t5v0__buf_20,
 gf180mcu_fd_sc_mcu9t5v0__bufz_16, gf180mcu_fd_sc_mcu9t5v0__clkbuf_20,
 gf180mcu_fd_sc_mcu9t5v0__invz_12, gf180mcu_fd_sc_mcu9t5v0__invz_16,
 gf180mcu_fd_sc_mcu9t5v0__oai222_4, gf180mcu_fd_sc_mcu9t5v0__oai33_4,
@@ -5442,7 +5443,11 @@ positions back (2026-12-24):
 | sky130hd | 0.46 µm | 14 µm | 27.6 µm | 13.8 µm |
 | sky130hd | 0.46 µm | 13.5 µm | 26.68 µm | 13.34 µm |
 
-Each row equals the formula above. Raising the pitch is the other lever, and
+Each row equals the formula above. Interior rows are staggered by half the
+pitch, so compare positions within one row. With an end-cap master (both
+gf180mcu libraries) no row has a free span wider than the gap; sky130hd has
+none, and every other row there starts with a span as wide as the pitch,
+which can still take a master that much over the gap. Raising the pitch is the other lever, and
 on the gf180mcu libraries it trades against the deck's 15 µm tap reach: a
 pitch above 15 µm adds the `gf180mcu deck warning (issue #7311)` entry.
 `library.dont_use` is the fix that keeps both.
