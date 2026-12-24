@@ -138,6 +138,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from .build_identity import require_supported_klayout
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -148,7 +149,7 @@ from .evidence_canonicalize import rerun_result_for
 from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
 from .extract_netlist_write import write_spice_netlist
-from .extract_progress import StageTimer, active_timer, stage
+from .extract_progress import stage
 from .lvs_abstract_cells import (
     _declared_pins,
     _layout_abstraction_replay,
@@ -313,10 +314,7 @@ from .lvs_net_merge_split import (
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
-from .lvs_netgen_sources import (
-    pin_order_rerun_excludes,
-    source_route_replay_options,
-)
+from .lvs_netgen_sources import pin_order_rerun_excludes, source_route_replay_options
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,  # noqa: F401
     _retry_with_neutral_family_names,  # noqa: F401
@@ -345,6 +343,7 @@ from .lvs_power import (
 )
 from .lvs_power import _with_stub_power_connectivity_reason
 from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
+from .lvs_progress import NETLIST_PREPARATION, extract_layout_progress, narrated
 from .lvs_reference_parse_hint import (
     reference_parse_message as _reference_parse_message,
 )
@@ -994,6 +993,7 @@ def _aggregate_lvs_findings(
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
+@narrated
 def run_lvs(
     request: str,
     *,
@@ -1005,10 +1005,10 @@ def run_lvs(
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
 
-    ``progress`` (issue #4347) is ``klt extract``'s own ``progress`` knob for
-    the inline-extraction phase: ``True`` narrates stage starts/finishes plus
-    a heartbeat on stderr, ``"heartbeat"`` the heartbeat alone, ``False``
-    nothing. stdout (the response) is never affected.
+    ``progress`` (issues #4347, #10074) narrates the run's stages on stderr
+    (:mod:`klayout_tools.lvs_progress`): ``True`` writes stage starts/finishes
+    plus a heartbeat, ``"heartbeat"`` the heartbeat alone, ``False`` nothing.
+    stdout (the response) is never affected.
 
     ``deck_file``/``deck_vars`` (issue #3206) carry the ``klt lvs
     --deck-file``/``--deck-var`` CLI values for ``engine: klayout-runset``;
@@ -1168,8 +1168,8 @@ def run_lvs(
     after it is read, before circuit selection) / on the layout netlist
     (right after it is resolved -- meaningful for the pre-extracted
     ``layout.netlist`` shape, which can itself be hierarchical; a no-op for
-    inline ``layout.file`` extraction, which is already flat). Both default
-    ``false``, so omitting them leaves every verdict and every
+    inline ``layout.file`` extraction, uncalled circuits aside, issue #10816).
+    Both default ``false``, so omitting them leaves every verdict and every
     ``mismatches[]`` entry exactly as before. Each side actually flattened
     (its circuit count changes) yields its own ``severity: "warning"``
     ``topology.flattened`` entry, so a ``"match"`` reached after flattening
@@ -1331,6 +1331,7 @@ def run_lvs(
     if not isinstance(reference_spec, dict):
         raise LvsError("request.reference must be a JSON object")
 
+    require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
         return _run_runset_response(
             request, request_dir, portable_paths, omit_mismatches
@@ -1411,32 +1412,32 @@ def run_lvs(
     reference_device_bulk = ref_stage.reference_device_bulk
     reference_placeholder_classes = ref_stage.reference_placeholder_classes
     reference_netlist = ref_stage.reference_netlist
-    # Issue #8191: `options.normalize_stacks` reduces every circuit pair the two
-    # netlists share, then runs the flattens both stages deferred to it.
-    stack_records = _stack_normalise(
-        (layout_netlist, reference_netlist), request, opts, flatten_warnings
-    )
-
-    (
-        layout_circuit,
-        reference_circuit,
-        power_connectivity,
-        layout_deck_name,
-        layout_deck,
-        family_findings,
-        combine_warnings,
-        combine_incomplete,
-        combine_lineage,
-    ) = _select_resolve_and_combine(
-        layout_netlist,
-        reference_netlist,
-        layout_spec,
-        reference_spec,
-        opts,
-        flatten_warnings,
-        power_connectivity,
-        ref_stage.reference_form,
-    )
+    with stage(NETLIST_PREPARATION):
+        # Issue #8191: `options.normalize_stacks` reduces every circuit pair the
+        # two netlists share, then runs the flattens both stages deferred to it.
+        stack_records = _stack_normalise(
+            (layout_netlist, reference_netlist), request, opts, flatten_warnings
+        )
+        (
+            layout_circuit,
+            reference_circuit,
+            power_connectivity,
+            layout_deck_name,
+            layout_deck,
+            family_findings,
+            combine_warnings,
+            combine_incomplete,
+            combine_lineage,
+        ) = _select_resolve_and_combine(
+            layout_netlist,
+            reference_netlist,
+            layout_spec,
+            reference_spec,
+            opts,
+            flatten_warnings,
+            power_connectivity,
+            ref_stage.reference_form,
+        )
 
     if engine == "klayout":
         comparison = _run_klayout_compare(
@@ -2475,10 +2476,8 @@ def _resolve_layout(
 
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
-        # minutes-long) inline extraction, `klt extract`'s own mechanism.
-        progress_scope = contextlib.ExitStack()
-        progress_scope.enter_context(active_timer(StageTimer(progress=progress)))
-        progress_scope.enter_context(stage("extract_layout"))
+        # minutes-long) inline extraction, on `klt extract`'s own timer.
+        progress_scope = extract_layout_progress(progress)
         try:
             # Borrow the extracted netlist for the duration of the LVS comparison
             # when the caller supplies its extractor lifetime.

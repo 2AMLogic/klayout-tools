@@ -1217,7 +1217,10 @@ def _correct_combine_parameters(
 
 
 def _flatten_netlist_safely(
-    netlist: kdb.Netlist, side: str, keep: list[str] | None = None
+    netlist: kdb.Netlist,
+    side: str,
+    keep: list[str] | None = None,
+    top: str | None = None,
 ) -> dict[str, Any] | None:
     """Call ``netlist.flatten()``, in-process, on ``side``'s netlist (issue
     #1085's ``options.flatten_reference``/``options.flatten_layout``).
@@ -1238,7 +1241,10 @@ def _flatten_netlist_safely(
     top circuits will remain"): every subcircuit-call instance is
     substituted in-place. Called here, before :func:`select_circuit`, so a
     caller-declared ``top`` still resolves if it named a genuine top
-    circuit. ``keep`` (#5322) globs spare matching circuits (lvs_flatten).
+    circuit. ``keep`` (#5322) globs spare matching circuits; ``top`` (issue
+    #10816) names the circuit the compare will select, so the uncalled
+    circuits the flatten leaves beside it are named as pruned before the
+    compare instead of counted as further top-level circuits (lvs_flatten).
 
     Symmetric and opt-in on **both** sides (``options.flatten_reference``
     for the reference netlist, ``options.flatten_layout`` for the layout
@@ -1257,19 +1263,9 @@ def _flatten_netlist_safely(
     layout side), in which case there is nothing to disclose.
     """
 
-    from .lvs_flatten import flatten_keeping
+    from .lvs_flatten import flatten_and_describe
 
-    circuits_before, circuits_after, kept_note = flatten_keeping(netlist, keep)
-    if circuits_before == circuits_after:
+    description = flatten_and_describe(netlist, side, keep, top)
+    if description is None:
         return None
-    return _mismatch(
-        CATEGORY_TOPOLOGY_FLATTENED,
-        "warning",
-        f"options.flatten_{side} flattened the {side} netlist before "
-        f"comparing: {circuits_before} circuit(s) were collapsed into "
-        f"{circuits_after} top-level circuit(s), substituting every "
-        "subcircuit-call instance in place -- this compare verified "
-        "topology only after removing the original hierarchy boundaries on "
-        f'this side{kept_note} (see docs/cli/lvs.md, "topology.flattened")',
-        side,
-    )
+    return _mismatch(CATEGORY_TOPOLOGY_FLATTENED, "warning", description, side)
