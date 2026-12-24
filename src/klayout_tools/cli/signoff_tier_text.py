@@ -18,6 +18,7 @@ from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_git_source import member_label
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
+from ..signoff_text_line import print_report_line
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 from ._stdout_encoding import encodable_on_stdout, escaped
@@ -31,7 +32,9 @@ def input_verified_statement(citation: dict) -> str | None:
         return None
     closure = citation.get("sim_closure") or {}
     if closure.get("status") == "stale":
-        paths = ", ".join(row.get("path") or "(unnamed)" for row in closure["stale"])
+        paths = ", ".join(
+            escaped(row.get("path") or "(unnamed)") for row in closure["stale"]
+        )
         return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
     basis = citation.get("content_hash_basis")
     if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
@@ -81,6 +84,35 @@ def _composed_suffix(report: dict) -> str:
     return f", {count} composed (parent boundary uncovered)" if count else ""
 
 
+def _print_t1_scope_shortfall(row: dict, source_doc: str, palette: Palette) -> None:
+    """Print the one-line disclosure for a checklist shorter than what this
+    build grades (issue #2202), or nothing when there is none to make.
+
+    ``row`` is a tier report or one ``--fleet`` ``blocks[]`` entry -- both
+    carry the ``t1_item_count``/``build_t1_item_count`` pair, and the
+    shortfall is a property of that pair, not of the mode. Both callers
+    therefore delegate the *whole* decision here (rather than testing a
+    returned line themselves) so neither grows a branch for it.
+
+    Printed only for a genuine shortfall (this build grades *more* than the
+    parsed doc lists). The opposite skew -- a doc listing items this build
+    has no rules for -- is already loud per row (``graded_by_build: false``),
+    and ``None`` (this build cannot read its own doc) claims nothing at all,
+    matching the JSON field's own rule.
+    """
+    build_count = row.get("build_t1_item_count")
+    doc_count = row["t1_item_count"]
+    if build_count is None or build_count <= doc_count:
+        return
+    print_report_line(
+        f"scope: {build_count - doc_count} more T1 item(s) "
+        f"this build grades are not in {source_doc}",
+        style=(palette.red, palette.reset),
+        before="        ",
+        after=f" (this build's own doc lists {build_count})",
+    )
+
+
 def status_marker(status: str, palette: Palette) -> tuple[str, str]:
     """The ``(marker, color)`` for an item ``status`` in the text report.
 
@@ -117,7 +149,7 @@ def _print_composed_from(item: dict) -> None:
             if entry.get("content_hash")
             else ""
         )
-        print(
+        print_report_line(
             f"        {label}: {entry['block']} "
             f"(source={source}, status={entry['status']}{note})"
         )
@@ -132,17 +164,17 @@ def _print_not_applicable(item: dict) -> None:
         return
     spec = block["spec"]
     statement = block["statement"]
-    print(
+    print_report_line(
         f"        not applicable: spec {spec['file']} "
         f"(status={spec['status']}, rows={spec['row_count']}, "
         f"content_hash={spec['content_hash']})"
     )
-    print(
+    print_report_line(
         f"        statement: {statement['file']} "
         f"(content_hash={statement['content_hash']})"
     )
     for row in statement["rows"]:
-        print(f"          {row['id']} [{row['class']}]: {row['reason']}")
+        print_report_line(f"          {row['id']} [{row['class']}]: {row['reason']}")
 
 
 def _print_justified_gaps(item: dict) -> None:
@@ -151,15 +183,15 @@ def _print_justified_gaps(item: dict) -> None:
     would close it -- with the missing-link finding inline when no issue is
     recorded (operator ruling on #5858, 2026-11-17)."""
     for gap in (item.get("detail") or {}).get("justified_gaps") or []:
-        print(f"        justified gap: {gap['id']} [{gap['reason']}]")
-        print(
+        print_report_line(f"        justified gap: {gap['id']} [{gap['reason']}]")
+        print_report_line(
             f"          rationale: {gap['rationale']['file']} "
             f"(content_hash={gap['rationale']['content_hash']})"
         )
         if gap["issue"]:
-            print(f"          issue: {gap['issue']}")
+            print_report_line(f"          issue: {gap['issue']}")
         else:
-            print(
+            print_report_line(
                 f"          finding: {FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK} "
                 "-- no issue names what would close this gap"
             )
@@ -176,7 +208,7 @@ def _print_unmatched_evidence_keys(result: dict) -> None:
     verdict below it is unchanged by the key."""
     for finding in result.get("findings") or []:
         if finding.get("finding") == FINDING_UNMATCHED_EVIDENCE_KEY:
-            print(
+            print_report_line(
                 f"finding: {FINDING_UNMATCHED_EVIDENCE_KEY} "
                 f"-- evidence key {finding['key']!r} matches no graded row; "
                 "it was not graded and cannot change the verdict"
@@ -191,14 +223,16 @@ def print_layout_stream_mismatch(item: dict) -> None:
     block = (item.get("detail") or {}).get(_REASON_LAYOUT_STREAM_MISMATCH)
     if not block:
         return
-    print(f"        layout stream: item 2 attests {', '.join(block['attested'])}")
+    print_report_line(
+        f"        layout stream: item 2 attests {', '.join(block['attested'])}"
+    )
     for conflict in block["conflicts"]:
         citation = conflict["citation"]
         if "pointer" in conflict:
             citation += f"#{conflict['pointer']}"
         if "cwd" in conflict:
             citation += f" [cwd={conflict['cwd']}]"
-        print(
+        print_report_line(
             f"        layout stream: item {conflict['item']} {conflict['kind']} "
             f"({citation}) hashed {conflict['content_hash']}, "
             "which item 2 did not attest"
@@ -238,7 +272,7 @@ def _print_sta_timing_failed(item: dict) -> None:
             f"        timing failed: {_sta_corner_label(entry)} "
             f"({', '.join(entry['failed'])}): {values}{source}"
         )
-        print(encodable_on_stdout(line))
+        print_report_line(encodable_on_stdout(line))
 
 
 def print_unmet_listings(item: dict) -> None:
@@ -252,9 +286,9 @@ def print_binding_members(members: list[dict] | None) -> None:
     (#9471). Moved unchanged from :mod:`.signoff_cmd`, which imports it back
     by name, for that module's file-size ratchet."""
     for member in members or []:
-        path = member_label(member.get("path"))
+        path = escaped(member_label(member.get("path")))
         suffix = f" ({member['reason']})" if member.get("reason") else ""
-        print(f"        member {path}: {member.get('status')}{suffix}")
+        print_report_line(f"        member {path}: {member.get('status')}{suffix}")
 
 
 def _print_partition_boundary(result: dict) -> None:
@@ -276,9 +310,9 @@ def _print_partition_boundary(result: dict) -> None:
     boundary = result.get("partition_boundary") or {}
     if not boundary:
         return
-    print("partition boundary:")
+    print_report_line("partition boundary:")
     for partition, text in boundary.items():
-        print(f"  {partition}: {text}")
+        print_report_line(f"  {partition}: {text}")
 
 
 def _print_manifest_notes(result: dict) -> None:
@@ -294,7 +328,7 @@ def print_upstream_source(result: dict, label: str) -> None:
     """Print the manifest's upstream repository and commit when declared."""
     upstream = result.get("upstream_source")
     if upstream:
-        print(f"{label}: {upstream['repository']} @ {upstream['commit']}")
+        print_report_line(f"{label}: {upstream['repository']} @ {upstream['commit']}")
 
 
 def _print_structural_rows(item: dict) -> None:
@@ -304,11 +338,18 @@ def _print_structural_rows(item: dict) -> None:
     -- ``klt`` records and freshness-pins it, it does not execute any
     check."""
     for row in (item.get("detail") or {}).get("structural_rows") or []:
-        print(f"        structural: {row['id']} [{row['claim']}]")
-        print(
+        print_report_line(f"        structural: {row['id']} [{row['claim']}]")
+        print_report_line(
             f"          artifact: {row['artifact']['file']} "
             f"(content_hash={row['artifact']['content_hash']})"
         )
+
+
+#: How a ``detail.fv_inputs[]`` entry that did not verify reads, by status.
+_FV_INPUT_STATEMENTS = {
+    "stale": ("CHANGED", "recorded hash no longer matches"),
+    "unverifiable": ("NOT COMPARED", "no readable, tracked file or no recorded hash"),
+}
 
 
 def print_unverified_graded_citations(item: dict) -> None:
@@ -321,13 +362,27 @@ def print_unverified_graded_citations(item: dict) -> None:
     the count does not depend on manifest order. ``True`` and ``None``
     members print nothing, and an item without the list prints nothing.
     Disclosure only: no grade reads this.
+
+    A refused ``functional-verification`` citation (issue #10460) also names
+    each input that did not verify, from ``detail.fv_inputs``: the changed
+    source or request, and any that could not be compared. A source's
+    ``path`` is the cited report's own text and a request's the manifest's,
+    so both go through :func:`escaped`: an ESC or a line break in one prints
+    as ``\\x1b`` or ``\\n`` instead of driving the terminal or starting a row.
     """
     graded = item.get("citations_graded") or []
     for position, entry in enumerate(graded, start=1):
         if entry.get("input_verified") is False:
-            print(
+            print_report_line(
                 f"        input CHANGED (member {position} of {len(graded)}): "
-                f"{entry.get('citation')} -- recorded hash no longer matches"
+                f"{escaped(entry.get('citation'))} -- recorded hash no longer matches"
+            )
+    for entry in (item.get("detail") or {}).get("fv_inputs") or []:
+        said = _FV_INPUT_STATEMENTS.get(entry.get("status"))
+        if said is not None:
+            print_report_line(
+                f"        input {said[0]} ({escaped(entry.get('role'))}): "
+                f"{escaped(entry.get('path'))} -- {said[1]}"
             )
 
 
@@ -337,7 +392,7 @@ def _print_stale_deck_drift(drift: dict, member: str = "") -> None:
     for a list member (``" (member 2 of 3: b.json)"``)."""
     if drift.get("state") != "stale":
         return
-    print(
+    print_report_line(
         f"        deck_drift: stale{member} -- the cited report ran against a deck "
         "this klt does not ship "
         f"(cited_deck_content_hash={drift.get('cited_deck_content_hash')}, "
@@ -351,7 +406,7 @@ def _print_citation_deck_drift(
 ) -> None:
     parts = citation.get("parts") or []
     if not parts:
-        where = f"{member}: {label}" if label else member
+        where = f"{member}: {escaped(label)}" if label else member
         _print_stale_deck_drift(
             citation.get("deck_drift") or {}, f" ({where})" if where else ""
         )
@@ -359,7 +414,7 @@ def _print_citation_deck_drift(
     # The lead part is also copied into the compound citation. Print each
     # part once and identify its evidence, including within grouped item 11.
     for part in parts:
-        source = part.get("file") or part.get("command")
+        source = escaped(part.get("file") or part.get("command"))
         where = member or part["kind"]
         _print_stale_deck_drift(part.get("deck_drift") or {}, f" ({where}: {source})")
 
@@ -391,4 +446,4 @@ def print_citation_disclosures(citation: dict, item: dict | None = None) -> None
             label = graded[position - 1].get("citation") if aligned else None
             _print_citation_deck_drift(member, where, label)
     for line in drc_citation_lines(citation):
-        print(f"        {line}")
+        print_report_line(f"        {line}")

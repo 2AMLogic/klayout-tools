@@ -370,13 +370,15 @@ def resume_environment(
     checkpoint_path: str | None,
     checkpoint_retained: bool,
     repo_root: str | None,
+    models_lib_reuse: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``environment.resume``: what a resumed sweep reused, and where from.
 
     Additive/optional: only present when ``options.resume``/``--resume`` was
     requested -- see :func:`~klayout_tools.sim.run_sim`'s docstring.
     ``checkpoint_path`` is normalised like every other path this report
-    echoes.
+    echoes. ``models_lib_reuse`` (issue #10653) rides along only when a
+    ``batch`` resume has a worker-read ``models.lib`` to speak of.
     """
     if not resume:
         return {}
@@ -387,6 +389,7 @@ def resume_environment(
                 checkpoint_path, repo_root=env_provenance_repo.output_root(repo_root)
             ),
             "checkpoint_retained": checkpoint_retained,
+            **({"models_lib_reuse": models_lib_reuse} if models_lib_reuse else {}),
         }
     }
 
@@ -458,6 +461,7 @@ def _multiplier_sources(
     try:
         staged = sim_staging.stage_netlist(
             netlist_path,
+            design_only=True,
             netlist_staged_name=root_name,
             roots=sim_staging.host_resolved_roots(request or {}),
         )

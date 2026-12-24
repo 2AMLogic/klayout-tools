@@ -19,9 +19,16 @@ ngspice stop at load with ``unknown parameter (res_generic_mN)`` on every
 baked into the written deck.
 
 :func:`primitive_resistor_bindings` names the real model instead. The card
-keeps its primitive ``R`` shape -- value, nodes and ``L=``/``W=`` unchanged
--- and only that token changes, so the deck loads under the PDK's own
-corner sections. It is deliberately **not** a ``_RESISTOR_MODEL_TABLE``
+keeps its primitive ``R`` shape, value and nodes, so the deck loads under
+the PDK's own corner sections. Its ``L=``/``W=`` follow the family's
+geometry style (issue #10429): that library sets ``.option scale=1.0u``
+(``all.spice``, included by every MOS corner file), so a unit-suffixed
+``L=6U`` reached the model as 6 pm -- measured on ngspice 47 as ``@r[l] =
+6e-12`` -- where the same family's poly ``X`` calls already wrote ``l=6``.
+The card now writes bare micrometres too. The explicit value still sets the
+resistance (the model contributes its temperature coefficients only), so
+this changes no simulated figure; it makes the geometry mean one thing to
+both cards. It is deliberately **not** a ``_RESISTOR_MODEL_TABLE``
 entry: that table drives the ``X`` subcircuit call, and a ``.model`` is not
 a subcircuit (the #1621 carve-out stands, and ``klt lvs``'s ingestion map
 :func:`~klayout_tools.pdk_models.build_device_binding_map` is unchanged).
@@ -35,7 +42,11 @@ turns it back into the class name on read.
 from __future__ import annotations
 
 from .pdk_families import pdk_variant_family
-from .pdk_models import DeviceBinding
+from .pdk_models import (
+    GEOMETRY_STYLE_BARE_UM,
+    DeviceBinding,
+    geometry_style_for_family,
+)
 
 #: The ``DeviceBinding.kind`` of a primitive-``R``-card binding: ``subckt``
 #: is the ``.model`` name, and the writer keeps the unbound ``R`` card under
@@ -77,13 +88,32 @@ def primitive_resistor_bindings(
     :func:`primitive_resistor_models` names. Each binding's :attr:`kind` is
     :data:`RESISTOR_MODEL_BINDING` and its ``subckt`` the ``.model`` name;
     the terminals are the class's own two, which the ``R`` card keeps in the
-    deck's extraction order. ``{}`` without a curated entry."""
+    deck's extraction order, and ``geometry_style`` is the family's (issue
+    #10429), the one its ``X`` calls are written in. ``{}`` without a curated
+    entry."""
+    style = geometry_style_for_family(pdk_variant_family(pdk_variant))
     return {
-        device_class: DeviceBinding(RESISTOR_MODEL_BINDING, model, ("A", "B"))
+        device_class: DeviceBinding(
+            RESISTOR_MODEL_BINDING, model, ("A", "B"), geometry_style=style
+        )
         for device_class, model in primitive_resistor_models(
             deck_name, pdk_variant
         ).items()
     }
+
+
+def bare_um_primitive_resistor_models() -> frozenset[str]:
+    """The UPPER-CASED ``.model`` names of every family whose geometry style
+    is bare micrometres -- the read-side mirror of the ``geometry_style``
+    :func:`primitive_resistor_bindings` stamps (issue #10429), so ``klt lvs``
+    reads a bare ``L=``/``W=`` under exactly the models the writer writes one
+    for. Upper-cased as ``kdb.NetlistSpiceReader`` hands a model token over."""
+    return frozenset(
+        model.upper()
+        for (_deck, family), models in _PRIMITIVE_RESISTOR_MODEL_TABLE.items()
+        if geometry_style_for_family(family) == GEOMETRY_STYLE_BARE_UM
+        for model in models.values()
+    )
 
 
 def deck_primitive_resistor_models(deck_name: str | None) -> dict[str, str]:

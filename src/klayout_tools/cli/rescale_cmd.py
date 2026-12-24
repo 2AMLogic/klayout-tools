@@ -6,7 +6,9 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/rescale.md`` for the full table):
     0 - the rescaled stream was written
-    1 - failed to run (bad file, a --dbu that is not a positive number, a
+    1 - failed to run (bad file, a --dbu that is not a positive number or
+        that the output format cannot carry, an --output whose name selects
+        Magic output, a
         target unit the stream's own does not divide a whole number of
         times, a stored value the factor does not divide, an --output that
         is the input, or an unwritable output path) -- returned by

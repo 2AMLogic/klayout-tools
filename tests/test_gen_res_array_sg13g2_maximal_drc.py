@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from klayout_tools.gen_res_head import (
 )
 from klayout_tools.gen_res_sab import _res_sab_head_len_um
 from test_gen import _SG13G2_VARIANT, sg13g2_pdk_root  # noqa: F401
+from test_gen_res_head import _assert_mask_grid
 
 _GATPOLY = (5, 0)
 _CONT = (6, 0)
@@ -61,6 +63,8 @@ _MASKS_BY_FLAVOR = {
     "rhigh": (_EXTBLOCK, _PSD, _NSD, _SALBLOCK),
 }
 _SALICIDE_BLOCKED = ("rppd", "rhigh")
+# A column gap of an odd number of dbu and of grid steps (issue #10431).
+_ODD_GAP = {"num": 4, "length_um": 5, "width_um": 0.5, "spacing_um": 0.405}
 
 
 def _gen(
@@ -187,6 +191,26 @@ def test_array_masks_merge_and_each_unit_keeps_its_own_salblock(
     assert _region(path, _SALBLOCK).count() == 3
 
 
+@pytest.mark.parametrize("flavor", sorted(_MASKS_BY_FLAVOR))
+def test_masks_on_grid_and_merged_across_an_odd_column_gap(
+    tmp_path,
+    sg13g2_pdk_root,  # noqa: F811
+    flavor,
+):
+    """Issue #10431: the curated deck declares no ``ongrid`` rule for pSD, nSD
+    or EXTBlock, so facing edges used to be rounded to the dbu one by one and
+    left a 1 nm gap at x = 6.322 / 6.323 um."""
+    path, _ = _gen(tmp_path, sg13g2_pdk_root, flavor, **_ODD_GAP)
+    for layer in _MASKS_BY_FLAVOR[flavor]:
+        if layer != _SALBLOCK:
+            _assert_mask_grid(path, layer, merged_count=1)
+    # The mask grew, not the unit pitch: the resistors keep their spacing.
+    units = (_region(path, _GATPOLY) + _region(path, _POLYRES)).merged()
+    spans = sorted((u.bbox().left, u.bbox().right) for u in units.each())
+    assert len(spans) == 4
+    assert {left - right for (_, right), (left, _) in pairwise(spans)} == {405}
+
+
 @pytest.mark.parametrize("flavor", _SALICIDE_BLOCKED)
 def test_a_short_length_is_not_lengthened_to_a_mask_width_floor(
     tmp_path,
@@ -279,8 +303,9 @@ def _maximal_drc(capsys, deck: Path, path: Path, cell: str) -> dict[str, Any]:
         {},
         {"length_um": 2.0, "width_um": 0.5},
         {"num": 4, "rows": 2, "dummy": 1},
+        _ODD_GAP,
     ],
-    ids=["4x1", "2x0.5", "folded-4+dummies"],
+    ids=["4x1", "2x0.5", "folded-4+dummies", "odd-gap"],
 )
 def test_generated_stripe_is_clean_on_the_maximal_deck(
     tmp_path,
