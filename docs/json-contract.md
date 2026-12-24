@@ -2947,6 +2947,14 @@ force-added beneath an ignored directory is a `repo` path.
   or hung, and no git ancestry at all keep the previous output byte for byte.
   The closure is asked about in one batched `git check-ignore -z --stdin`
   per report, not one subprocess per entry.
+- When the request's directory itself is excluded, so that the run's *output*
+  handles are withheld, `klt` prints one `klt: warning:` line on stderr
+  naming that directory (issue #10993): the redaction is otherwise silent,
+  and the files are still written (under `<request dir>/.klt/<verb>/<run_id>/`,
+  or the named `outputs.dir`). One line per directory per process; stdout
+  JSON, exit codes and every `{path, scope}` value are unchanged. Under
+  `--format json` it is flushed ahead of the report and dropped ahead of the
+  error envelope, like every `klt: warning:` line (issue #6935).
 
 **The request-anchored verbs ask the same question of the request (issue
 #9510).** `klt synthesize`/`op-sanity`/`size`/`place-and-route`/`sta`/`em`/
