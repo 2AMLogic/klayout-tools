@@ -394,7 +394,7 @@ def _run_combinational(
 
     status, counterexample, diagnostics = "inconclusive", None, list(stop.diagnostics)
     if run is None:
-        script_path, log_path = stop.script_path, stop.log_path
+        script_path, netlist_path, log_path = stop.script_path, "", stop.log_path
     elif run.timed_out:
         diagnostics = [
             {

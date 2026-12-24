@@ -291,13 +291,15 @@ def _cells(definition: Any) -> list[tuple[str, str]]:
 
 
 def _is_blackbox(module: Any) -> bool:
-    """Whether a design-JSON module carries a set ``blackbox`` attribute --
-    the flag ``(* blackbox *)``, ``read_verilog -lib`` and
-    ``read_liberty -lib`` all set -- as ``write_json`` renders it: a bit
-    string, whose value is read the way Yosys reads a flag."""
+    """Whether a design-JSON module carries any blackbox-like attribute:
+    ``blackbox``, ``whitebox`` or ``lib_whitebox``. ``flatten`` keeps an
+    instance of a ``whitebox`` module in place just as it does a
+    ``blackbox`` one, and ``read_verilog -lib`` leaves such a stub without
+    ``blackbox``. The attribute's value is not read -- ``(* blackbox=0 *)``
+    in a declared file is still read empty -- so presence fails safe."""
     attributes = module.get("attributes") if isinstance(module, dict) else None
-    value = attributes.get("blackbox") if isinstance(attributes, dict) else None
-    return isinstance(value, str) and any(bit in "1xz" for bit in value)
+    names = ("blackbox", "whitebox", "lib_whitebox")
+    return isinstance(attributes, dict) and any(name in attributes for name in names)
 
 
 def add_check_elapsed(report: dict[str, Any], elapsed_s: float) -> dict[str, Any]:
@@ -334,6 +336,7 @@ def opaque_stop_report(
         report_ctx,
         stage1_script_path=stop.script_path,
         stage1_log_path=stop.log_path,
+        netlist_path="",  # not an earlier run's netlist left in the directory
     )
     report = stopped.build(
         status="inconclusive",

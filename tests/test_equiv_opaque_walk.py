@@ -1,0 +1,233 @@
+"""The pieces of the pre-proof opaque-instance check, without Yosys
+(issue #10887).
+
+The design-JSON walk, the check's own script and its failures. The live-Yosys
+regressions are in ``tests/test_equiv_opaque_instances.py``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools._verilog_params import chparam_lines
+from klayout_tools.equiv_errors import EquivError
+from klayout_tools.equiv_opaque import _opaque_instance, opaque_check
+from klayout_tools.equiv_yosys import (
+    _side_prep_lines,
+    _side_read_lines,
+    _YosysRunResult,
+)
+
+
+def _design(**modules: dict) -> dict:
+    return {"modules": modules}
+
+
+def _module(**cells: str) -> dict:
+    """A module instantiating ``cells`` (instance name -> module)."""
+    return {"cells": {name: {"type": kind} for name, kind in cells.items()}}
+
+
+_BLACKBOX_MODULE = {"attributes": {"blackbox": "0" * 31 + "1"}}
+
+
+def test_walk_names_a_nested_instance_and_ignores_an_uninstantiated_module():
+    design = _design(
+        t=_module(u_sub="sub"),
+        sub=_module(u_m="mac"),
+        dead=_module(u_m="mac"),
+        mac=_BLACKBOX_MODULE,
+    )
+
+    assert _opaque_instance(design, "t") == ("u_sub.u_m", "mac")
+
+
+def test_walk_reports_the_shallowest_instance_in_sorted_order():
+    design = _design(
+        t=_module(b="sub", c="mac", a="sub"),
+        sub=_module(u_m="mac"),
+        mac=_BLACKBOX_MODULE,
+    )
+
+    assert _opaque_instance(design, "t") == ("c", "mac")
+
+
+def test_walk_enters_a_shared_submodule_once():
+    design = _design(
+        t=_module(u_b="sub", u_a="sub"),
+        sub=_module(u_m="mac"),
+        mac=_BLACKBOX_MODULE,
+    )
+
+    assert _opaque_instance(design, "t") == ("u_a.u_m", "mac")
+
+
+def test_walk_reports_a_parameterised_module_by_its_declared_name():
+    derived = "mac$paramod\\6067ab\\MODE=0"
+    design = _design(t=_module(u_m=derived), **{derived: _BLACKBOX_MODULE})
+
+    assert _opaque_instance(design, "t") == ("u_m", "mac")
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"blackbox": "0" * 32},
+        {"blackbox": "true"},
+        {"whitebox": "0" * 31 + "1"},
+        {"lib_whitebox": "0" * 31 + "1"},
+    ],
+    ids=["blackbox-zero", "blackbox-string", "whitebox", "lib-whitebox"],
+)
+def test_walk_reads_the_presence_of_a_blackbox_attribute_not_its_value(attributes):
+    design = _design(t=_module(u="mac"), mac={"attributes": attributes})
+
+    assert _opaque_instance(design, "t") == ("u", "mac")
+
+
+@pytest.mark.parametrize(
+    "design",
+    [_design(t=_module(u="mac"), mac={}), _design(), {}],
+    ids=["no-attribute", "no-top", "no-modules"],
+)
+def test_walk_finds_nothing_without_a_blackbox_attribute(design):
+    assert _opaque_instance(design, "t") is None
+
+
+def test_walk_ends_on_a_recursive_or_malformed_design():
+    cycle = _design(t=_module(t="t"), mac=_BLACKBOX_MODULE)
+    malformed = _design(t={"cells": {"u": 7, "v": None, "w": {}}})
+
+    assert _opaque_instance(cycle, "t") is None
+    assert _opaque_instance(malformed, "t") is None
+
+
+# --- the check's own script and failures -------------------------------
+
+
+def _declared(top: str, source: str) -> dict:
+    return {
+        "top": top,
+        "sources": [source],
+        "liberty": None,
+        "blackbox_verilog": ["/bb.v"],
+    }
+
+
+def test_check_never_launches_yosys_without_a_declaration(tmp_path):
+    def unexpected(*args, **kwargs):
+        pytest.fail("yosys ran for a request that declares no blackbox")
+
+    side = {"top": "t", "sources": ["/a.v"], "liberty": None}
+
+    stop = opaque_check(side, side, str(tmp_path), 60.0, "yosys", run_yosys=unexpected)
+
+    assert stop.diagnostics == []
+    assert stop.elapsed_s == 0.0
+
+
+def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
+    """The dump must precede ``opt_clean``, which drops an instance nothing
+    reads: that is the removal this issue reports."""
+    scripts: list[list[str]] = []
+
+    def fake_run(script_path, timeout_s, yosys_binary):
+        lines = Path(script_path).read_text(encoding="utf-8").splitlines()
+        scripts.append(lines)
+        for label, design in (
+            ("gold", _design(t=_module(u_m="mac"))),
+            ("gate", _design(t=_module())),
+        ):
+            Path(f"{tmp_path}/equiv_opaque_{label}.json").write_text(
+                json.dumps(design), encoding="utf-8"
+            )
+        return _YosysRunResult(False, 0, "", "", 0.25)
+
+    stop = opaque_check(
+        _declared("t", "/gold.v"),
+        _declared("t", "/gate.v"),
+        str(tmp_path),
+        30.0,
+        "/yosys",
+        run_yosys=fake_run,
+    )
+
+    [script] = scripts
+    assert script[:6] == [
+        "read_verilog /gold.v",
+        "read_verilog -lib /bb.v",
+        "hierarchy -check -top t",
+        "proc",
+        f"write_json {tmp_path}/equiv_opaque_gold.json",
+        "design -reset",
+    ]
+    assert script[6:10] == [
+        "read_verilog /gate.v",
+        "read_verilog -lib /bb.v",
+        "hierarchy -check -top t",
+        "proc",
+    ]
+    assert not [line for line in script if line.startswith("opt")]
+    assert stop.elapsed_s == 0.25
+    assert stop.script_path == f"{tmp_path}/equiv_opaque.ys"
+    assert Path(stop.log_path).is_file()
+
+
+def test_check_reports_its_own_timeout_and_raises_a_yosys_error(tmp_path):
+    side = _declared("t", "/a.v")
+    timed_out = opaque_check(
+        side,
+        side,
+        str(tmp_path),
+        5.0,
+        "yosys",
+        run_yosys=lambda *args: _YosysRunResult(True, None, "", "", 5.0),
+    )
+
+    assert [d["code"] for d in timed_out.diagnostics] == ["process_timeout"]
+    assert "5.0s" in timed_out.diagnostics[0]["message"]
+
+    with pytest.raises(EquivError, match="is not part of the design"):
+        opaque_check(
+            side,
+            side,
+            str(tmp_path),
+            5.0,
+            "yosys",
+            run_yosys=lambda *args: _YosysRunResult(
+                False,
+                1,
+                "",
+                "ERROR: Module `\\u_m' of type `\\mac' is not part of the design",
+                0.1,
+            ),
+        )
+
+
+def test_read_lines_are_what_precedes_hierarchy_in_the_side_preparation():
+    side = {
+        "top": "t",
+        "sources": ["/a.v"],
+        "liberty": "/cells.lib",
+        "liberty_fallback": "/fb.lib",
+        "blackbox_verilog": ["/bb.v"],
+        "blackbox_liberty": ["/m.lib"],
+        "parameters": {"W": 4},
+    }
+
+    read = _side_read_lines(side)
+
+    assert read == [
+        "read_liberty -ignore_miss_func /cells.lib",
+        "read_verilog /a.v",
+        "read_liberty -ignore_miss_func -ignore_redef /fb.lib",
+        "read_verilog -lib /bb.v",
+        "read_liberty -lib /m.lib",
+        *chparam_lines({"W": 4}, "t"),
+    ]
+    prep = _side_prep_lines("gold", side, {}, extra_opt=True)
+    assert prep[: len(read)] == read
+    assert prep[len(read)] == "hierarchy -check -top t"

@@ -923,6 +923,10 @@ such instance, on either side, ends the run `status: "inconclusive"` (exit
   walked from the top module, so an instance nested in a submodule is found
   like a top-level one and reported by its path (`gold.u_sub.u_sram`).
   `blackbox_verilog` and `blackbox_liberty` declarations are both covered.
+  A module counts as opaque when it carries a `blackbox`, `whitebox` or
+  `lib_whitebox` attribute, whatever the value: `flatten` leaves a `whitebox`
+  instance in place too, and a `(* blackbox=0 *)` stub in a declared file is
+  still read empty.
 - **What is named.** One diagnostic per side that has an instance, gold
   first, each naming that side's first such instance (the shallowest, in
   sorted name order) and the module it instantiates. When the other side has
