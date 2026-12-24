@@ -303,12 +303,6 @@ markers = [
 source = ["klayout_tools"]
 branch = true
 omit = ["*/klayout_tools/_vendor/*"]
-# `klt lvs` prepares the layout and compares in a forked worker process
-# (lvs_supervisor.py, issue #10590), which leaves through `os._exit`. Save its
-# data there; without this, code reached only through the CLI reads as
-# uncovered. Not `concurrency = multiprocessing`: that exports COVERAGE_RCFILE
-# to every subprocess, including cocotb's user coverage of a testbench.
-patch = ["_exit"]
 
 [tool.coverage.report]
 show_missing = false
