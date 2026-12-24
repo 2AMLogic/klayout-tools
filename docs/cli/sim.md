@@ -11959,6 +11959,17 @@ them with the job
   cannot supply a section that is already defined above it, or one that neither
   file defines directly or through its own includes. Otherwise staging reports
   the library, section, line and both paths before upload. ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324))
+- **`models.param_file` is searched first.** The corner deck includes it before
+  the netlist, so ngspice searches its directory, and those of its own
+  includes, ahead of the netlist's. Staged model dependencies resolve in that
+  order. If one of those directories also holds a file that the netlist names
+  by a relative `.include` or `.lib` path, the deck would load that copy, so
+  the submit is refused with an error naming the target and both files. Rename
+  one of them, or `.include` the intended file by absolute path
+  ([#10637](https://github.com/2AMLogic/klayout-tools/issues/10637)).
+  A directory of the parameter file whose name ngspice splits counts as the
+  entries it is split into. The directory itself is then not searched for the
+  netlist or the model libraries, and does not cause a refusal.
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under

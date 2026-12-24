@@ -1,18 +1,22 @@
 """``models.param_file`` (issue #4759): a SPICE parameter file (e.g. gf180mcu's
 ``libs.tech/ngspice/design.ngspice``) ``.include``d ahead of the ``.lib``
 cards. Split out of ``sim.py`` / ``sim_staging.py`` to keep the file-size
-ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`.
+ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`, and
+``sim_staging_models`` checks a staged netlist with
+:func:`refuse_shadowed_targets`.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from ._provenance import sha256_file
 from .sim_errors import SimError
+from .sim_include_search import _sourcepath_words, _UnsupportedDirectory
 from .sim_model_paths import resolve_lib_ref
+from .sim_staging_directives import ModelStagingError
 
 
 def resolve_param_file(
@@ -94,3 +98,33 @@ def rewrite_model_refs(models: Any, lib_names: dict[Any, str]) -> None:
     for key in ("lib", "param_file") if isinstance(models, dict) else ():
         if models.get(key) in lib_names:
             models[key] = lib_names[models[key]]
+
+
+def refuse_shadowed_targets(
+    targets: Sequence[tuple[str, str]], param_dirs: Sequence[str]
+) -> None:
+    """The netlist was staged on its own, possibly by an earlier capture.
+    Refuse a relative target of it that the deck would find in a directory
+    the parameter file put on the search list first."""
+    if not targets:
+        return
+    try:
+        words = [word for entry in param_dirs for word in _sourcepath_words(entry)]
+    except _UnsupportedDirectory as exc:
+        raise ModelStagingError(
+            "models.param_file: cannot reproduce ngspice's search through "
+            f"directory {str(exc)!r} for the netlist's relative targets"
+        ) from exc
+    for target, staged in targets:
+        for directory in words:
+            loaded = os.path.abspath(os.path.join(directory, target))
+            if not os.path.isfile(loaded):
+                continue
+            if os.path.samefile(loaded, staged):
+                break
+            raise ModelStagingError(
+                f"models.param_file: the netlist's relative target {target!r} is "
+                f"ambiguous. ngspice reads the parameter file before the netlist, "
+                f"so it would load '{loaded}' instead of '{staged}'. Rename one of "
+                "the two files, or `.include` the intended one by absolute path"
+            )

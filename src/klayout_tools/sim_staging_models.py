@@ -9,12 +9,14 @@ copy only when that copy preserves each selected circuit.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 from ._provenance import sha256_file_required
+from .sim_model_selections import model_selections
 from .sim_netlist_includes import _split_include_target
+from .sim_param_file import refuse_shadowed_targets
 from .sim_staging import (
     _LIB_RE,
     StagedFile,
@@ -64,7 +66,8 @@ def stage_model_closure(
         else:
             lib_names[root.ref] = name
     frames: list[_ModelFile] = []
-    _ModelClosure(stager, frames).read(lib_names, model_selections(request))
+    closure = _ModelClosure(stager, frames, netlist.targets)
+    closure.read(lib_names, model_selections(request))
     for frame in frames:
         staged = frame.staged(stager.capture_bytes)
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
@@ -176,79 +179,21 @@ def _scan_model(
     return frame
 
 
-def _process_cards(entry: Any, default: str | None) -> list[tuple[str | None, str]]:
-    """``(library ref, section)`` per ``.lib`` card a process entry's deck
-    carries, in declaration order: a bare string is one section of
-    ``models.lib``; a bundle names each section, optionally against its own
-    library (issue #2522). A fleet shard's wire entry (``_explicit_points[]``)
-    carries those libraries in ``process_section_libs``."""
-    if isinstance(entry, str):
-        return [(None, entry)]
-    if not isinstance(entry, dict):
-        return []
-    sections = entry.get("sections")
-    libs: Any = []
-    if sections is None:
-        sections = entry.get("process_sections")
-        if sections is None:
-            return _process_cards(entry.get("process"), default)
-        libs = entry.get("process_section_libs") or []
-    cards = []
-    for index, section in enumerate(sections if isinstance(sections, list) else []):
-        lib = None
-        if isinstance(section, dict):
-            lib, section = section.get("lib"), section.get("section")
-        elif index < len(libs):
-            lib = libs[index]
-        if isinstance(section, str) and section:
-            cards.append((lib if isinstance(lib, str) and lib else None, section))
-    return cards
-
-
-def model_selections(request: dict[str, Any]) -> list[list[tuple[str, str | None]]]:
-    """For every corner of ``request``, the ``.lib <file> <section>`` cards
-    its deck carries, in deck order, as ``(library as declared, section)``
-    with ``models.param_file`` (the deck's own ``.include``) leading: what
-    the engine expands for that corner. Identical corners appear once, in
-    declaration order; a request without a process axis has none."""
-    models = request.get("models") or {}
-    default = models.get("lib")
-    param_file = models.get("param_file")
-    lead: list[tuple[str, str | None]] = [(param_file, None)] if param_file else []
-    explicit = request.get("_explicit_points")
-    corners = request.get("corners") or {}
-    entries = (
-        explicit
-        if isinstance(explicit, list)
-        else [
-            *(corners.get("process") or []),
-            *(
-                unit.get("process")
-                for unit in corners.get("units") or []
-                if isinstance(unit, dict)
-            ),
-        ]
-    )
-    selections: list[list[tuple[str, str | None]]] = []
-    for entry in entries:
-        cards: list[tuple[str, str | None]] = list(lead)
-        for lib, section in _process_cards(entry, default):
-            ref = lib or default
-            if ref:
-                cards.append((ref, section.lower()))
-        if len(cards) > len(lead) and cards not in selections:
-            selections.append(cards)
-    return selections
-
-
 class _ModelClosure:
     """Resolve selected circuits independently, then stage remaining library cards."""
 
-    def __init__(self, stager: _Stager, frames: list[_ModelFile]) -> None:
+    def __init__(
+        self,
+        stager: _Stager,
+        frames: list[_ModelFile],
+        targets: tuple[tuple[str, str], ...],
+    ) -> None:
         self.stager = stager
         self.frames = frames
+        self.targets = targets  # the netlist's relative ones, and what each found
         self.by_name: dict[str, _ModelFile] = {}
         self.dirs = list(stager.inline_dirs)
+        self.search_dirs: list[str] = []
         self.last_include: str | None = None
         self.met: set[tuple[str, str | None]] = set()
         self.context: set[tuple[str, str | None]] = set()
@@ -263,7 +208,9 @@ class _ModelClosure:
         for cards in selections:
             self._begin(set())
             if cards[0][1] is None:  # the parameter file precedes the netlist
-                self._select(self._file(libraries[cards[0][0]]), None)
+                self.search_dirs = []
+                param_file = self._file(libraries[cards[0][0]])
+                self._select(param_file, None, after_includes=self._read_netlist)
                 cards = cards[1:]
             # At the first library expansion, the deck's netlist include has returned.
             self.last_include = next(iter(self.stager.inline_dirs), None)
@@ -278,6 +225,15 @@ class _ModelClosure:
                 if card.uses:
                     self._bind(frame, index, self._shared_copy(frame, index))
         self._rest(libraries)
+
+    def _read_netlist(self) -> None:
+        """The deck reads the netlist after the parameter file's includes and
+        before any library: its directories follow theirs (issue #10637)."""
+        refuse_shadowed_targets(self.targets, self.search_dirs)
+        for directory in self.stager.inline_dirs:
+            if directory not in self.search_dirs:
+                self.search_dirs.append(directory)
+        self.last_include = next(iter(self.stager.inline_dirs), None)
 
     def _begin(self, done: set[tuple[str, str | None]]) -> None:
         """Start a walk with its own search list: a corner's starts from the
@@ -303,9 +259,15 @@ class _ModelClosure:
             self.by_name[name] = _scan_model(self.stager, item, self.frames)
         return self.by_name[name]
 
-    def _select(self, frame: _ModelFile, section: str | None) -> None:
+    def _select(
+        self,
+        frame: _ModelFile,
+        section: str | None,
+        after_includes: Callable[[], None] | None = None,
+    ) -> None:
         """Expand the deck's ``.lib <frame> <section>`` card: the library,
-        then each nested card it meets, depth-first."""
+        then each nested card it meets, depth-first. ``after_includes`` runs
+        once the frame's own inline includes are read."""
         path = self._visit(frame.item.local_path, section)
         self.selecting = (
             f"'{frame.item.local_path}' is included by the deck"
@@ -314,6 +276,8 @@ class _ModelClosure:
         )
         stack: list[tuple[str, list[tuple[_ModelFile, int]]]] = []
         self._push(stack, frame, path, section)
+        if after_includes is not None:
+            after_includes()
         while stack:
             origin, cards = stack[-1]
             if not cards:
