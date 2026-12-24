@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_reattach import JOB_UNKNOWN_CODES
 from .sim_batch_shards import load_resume_shard_map
@@ -60,6 +60,7 @@ def _record_batch_checkpoint(
     backend: str,
     corners_new: list[dict[str, Any]],
     engine_version: Any,
+    remote_environment: dict[str, Any] | None = None,
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
@@ -75,7 +76,9 @@ def _record_batch_checkpoint(
     (issue #9507): the whole set is in hand, and each per-corner `record`
     would rewrite every record so far, which made a large `--resume`
     campaign quadratic in its unit count.
-    """
+
+    ``remote_environment`` (issue #10653) is the job blocks these corners came
+    from; the model-library hash each reports is kept beside its corners."""
     if checkpoint is None or backend != "batch":
         return
     checkpoint.record_many(
@@ -85,6 +88,7 @@ def _record_batch_checkpoint(
             if not _is_unrun_batch_corner(corner)
         ],
         engine_version,
+        sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
     )
 
 
@@ -153,11 +157,9 @@ def _collect_resume_entry(
     never-launched/known ones announced on stderr. A terminal entry is
     collected through the attach machinery on its probe: never wait or launch."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
-        # Never launched, so there is no status to read (a `pending` shard
-        # has not even uploaded its job, #8441) and no results to harvest;
-        # launching is the dispatch's decision (`launch_if_unlaunched`), never
-        # a harvest's (a shard the map says was submitted is launched, not
-        # re-minted, when the partition is unchanged).
+        # Never launched: nothing to read or harvest (a `pending` shard has not
+        # even uploaded its job, #8441). Launching is the dispatch's decision
+        # (`launch_if_unlaunched`): same partition, same submitted job id.
         return None
     unit_ids = sim_batch_shard_map.recorded_units(entry)
     if unit_ids is None or any(unit not in by_id for unit in unit_ids):
@@ -208,10 +210,9 @@ def _collect_resume_entry(
 def _report_harvest(
     corners_out: list[dict[str, Any]], harvested_indexes: list[int], path: str
 ) -> None:
-    """One stderr line for a non-empty harvest. ``harvested_indexes`` names
-    the same entries whose corners ran, so it can never disagree with the
-    unit count -- a terminally failed shard's unrun corners are neither
-    counted nor named."""
+    """One stderr line for a non-empty harvest. ``harvested_indexes`` names the
+    entries whose corners ran, so it agrees with the unit count: a terminally
+    failed shard's unrun corners are neither counted nor named."""
     if not corners_out:
         return
     ran = sum(1 for corner in corners_out if not _is_unrun_batch_corner(corner))
@@ -274,8 +275,8 @@ def harvest_resume_shards(
     *failed* shard returns unrun corners, which that filter leaves
     outstanding). The environment carries only shards whose corners ran,
     in map order, with ``None`` for a shard without provenance. Returns
-    ``([], None, None)`` when there is no map or nothing new to collect.
-    ``unreadable`` receives the error of each finished job that could not be read.
+    ``([], None, None)`` when there is no map or nothing new to collect;
+    ``unreadable`` receives the error of each finished job it could not read.
 
     A map written for a different request refuses with
     :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
@@ -385,7 +386,7 @@ def harvest_resume_shard_map(
     )
     if not corners:
         return None, None
-    _record_batch_checkpoint(checkpoint, "batch", corners, engine_version)
+    _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {
             corner["corner_id"]: corner
