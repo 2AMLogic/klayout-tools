@@ -1,6 +1,8 @@
 """`sta` envelope-level grading for T1 item 5 (issue #7711): the top-level
-``status`` guard, the opt-in ``require_routed_geometry`` requirement, and the
-opt-in ``require_measured_hold_slack`` requirement (issue #9742).
+``status`` guard, the baseline per-corner timing rule with the listing of the
+corners that fail it (issue #10448), the opt-in ``require_routed_geometry``
+requirement, and the opt-in ``require_measured_hold_slack`` requirement (issue
+#9742).
 
 ``status`` (default behaviour):
 
@@ -149,6 +151,130 @@ def sta_hold_slack_shortfalls(envelope: Mapping[str, Any]) -> list[dict[str, Any
         for scope in _scopes(envelope)
         if not is_number(scope.get("worst_hold_slack_ns"))
     ]
+
+
+def sta_corner_failed_checks(fields: Mapping[str, Any]) -> list[str]:
+    """Which parts of the baseline timing rule one `klt sta` corner fails;
+    ``[]`` when its timing counts as closed (issue #1959).
+
+    Two conditions, in order:
+
+    1. ``timing_status == "constrained"`` -- every slack value in this scope
+       is a real measurement, not OpenSTA's unconstrained-design sentinel
+       (``1e+39``, ``docs/cli/sta.md``: "Require ``timing_status ==
+       'constrained'`` before reading any slack number"). The sentinel is a
+       *positive* number, so skipping this check would report "timing
+       closed" for a design that was never timed at all. A corner that fails
+       it is ``["timing_status"]`` alone: its slacks are not read.
+    2. ``"setup"``: ``worst_slack_ns`` is not a real number ``>= 0`` (a corner
+       with no reported setup slack proves nothing). ``"hold"``:
+       ``worst_hold_slack_ns`` is neither ``None`` (no hold path to measure --
+       e.g. a purely combinational design, per ``docs/cli/sta.md``) nor a real
+       number ``>= 0``. The entry-level opt-in ``require_measured_hold_slack``
+       (#9742) refuses that ``None`` case.
+    """
+    if fields.get("timing_status") != "constrained":
+        return ["timing_status"]
+
+    failed = []
+    setup = fields.get("worst_slack_ns")
+    if not is_number(setup) or setup < 0:
+        failed.append("setup")
+
+    hold = fields.get("worst_hold_slack_ns")
+    if hold is not None and not (is_number(hold) and hold >= 0):
+        failed.append("hold")
+    return failed
+
+
+def sta_timing_failures(envelope: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Corners of a `klt sta` envelope that fail the baseline timing rule, in
+    envelope order, each with the values that rule compares and the parts it
+    failed (:func:`sta_corner_failed_checks`, issue #10448).
+
+    A ``corners[]`` entry that is not an object fails the rule, so it is listed
+    as a corner reporting nothing. A flat envelope's unnamed corner is marked
+    ``single_corner``, as in :func:`sta_hold_slack_shortfalls`.
+    """
+    corners = envelope.get("corners")
+    flat = not isinstance(corners, list)
+    scopes = corners if isinstance(corners, list) else [envelope]
+    failures = []
+    for scope in scopes:
+        fields = scope if isinstance(scope, Mapping) else {}
+        failed = sta_corner_failed_checks(fields)
+        if not failed:
+            continue
+        corner = fields.get("corner")
+        entry = {
+            "corner": corner,
+            "timing_status": fields.get("timing_status"),
+            "worst_slack_ns": fields.get("worst_slack_ns"),
+            "worst_hold_slack_ns": fields.get("worst_hold_slack_ns"),
+            "failed": failed,
+        }
+        if flat and not (isinstance(corner, str) and corner):
+            entry["single_corner"] = True
+        failures.append(entry)
+    return failures
+
+
+def sta_timing_failed_detail(
+    check_kind: str, reason: str, envelope: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``{"sta_timing_failed": [...]}`` for a `sta` citation refused as
+    ``check_failed`` with a corner that fails the baseline rule; ``{}`` for
+    another kind or reason, or when no corner does (a non-``ok`` ``status``
+    over clean corners, an empty ``corners`` list)."""
+    if check_kind != "sta" or reason != _REASON_CHECK_FAILED:
+        return {}
+    failures = sta_timing_failures(envelope)
+    return {"sta_timing_failed": failures} if failures else {}
+
+
+def sta_timing_failed_row_detail(
+    reason: str, labels: list[str], details: list[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The ``sta_timing_failed`` of a list-graded ``check_failed`` row: every
+    failed member's listing, in member order, since the row's ``detail`` is
+    otherwise the first failed member's alone. ``labels`` and ``details``
+    describe the failed members (``detail.failed_citations``); with more than
+    one, each entry names its ``citation``."""
+    if reason != _REASON_CHECK_FAILED:
+        return {}
+    failures = [
+        {**entry, "citation": label} if len(labels) > 1 else entry
+        for label, detail in zip(labels, details, strict=True)
+        for entry in detail.get("sta_timing_failed", [])
+    ]
+    return {"sta_timing_failed": failures} if failures else {}
+
+
+def drop_unrecorded_sta_timing_failed(
+    committed: Mapping[str, Any], fresh: dict[str, Any]
+) -> dict[str, Any]:
+    """``fresh`` without each ``items[].detail.sta_timing_failed`` whose
+    matching ``committed`` row carries none, so a tier report rendered before
+    the key existed still reads ``match`` under ``--check`` (issue #10448). A
+    committed listing is compared like any other field.
+
+    Rows are matched by position, as the diff matches them; a fleet report has
+    no ``items`` and is returned unchanged.
+    """
+    rows, old_rows = fresh.get("items"), committed.get("items")
+    if not isinstance(rows, list) or not isinstance(old_rows, list):
+        return fresh
+    kept = list(rows)
+    for index, (row, old) in enumerate(zip(rows, old_rows, strict=False)):
+        detail = row.get("detail") or {}
+        if "sta_timing_failed" not in detail:
+            continue
+        old_detail = old.get("detail") if isinstance(old, Mapping) else None
+        if isinstance(old_detail, Mapping) and "sta_timing_failed" in old_detail:
+            continue
+        rest = {k: v for k, v in detail.items() if k != "sta_timing_failed"}
+        kept[index] = {**row, "detail": rest}
+    return {**fresh, "items": kept}
 
 
 def sta_hold_slack_detail(
