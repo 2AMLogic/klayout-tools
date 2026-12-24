@@ -352,5 +352,9 @@ def _instantiate_library_classes(
         try:
             value()
         except Exception as exc:  # - reported, never re-raised
-            failure = failure or exc
+            if failure is None:
+                # Keep the diagnostic without retaining the constructor's
+                # frames (and their caller's layout) through a traceback.
+                exc.__context__ = exc.__cause__ = None
+                failure = exc.with_traceback(None)
     return failure

@@ -18,11 +18,13 @@ from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolv
 from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mos import (
     MOS_SD_ROLES,
+    capacitor_plate_ports,
     device_ports_for_role,
     graph_port_name,
     mos_contact_owners,
     mos_graph_inputs,
     mos_sd_layers,
+    plate_attachments,
     shared_net_gates,
 )
 from .extract_network_mapping import (
@@ -34,11 +36,11 @@ from .extract_network_mapping import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     import klayout.db as kdb
 
-    from .decks import MOSFlavour, ParasiticsDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
     from .extract_graph_mos import DevicePort, GraphRole
     from .extract_network_mapping import PortOwner
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
@@ -294,7 +296,7 @@ class ResistanceGraphCollector:
         r_cut_ohm: float | None = None,
         deck: ParasiticsDeck | None = None,
         *,
-        mos_flavours: Iterable[MOSFlavour] = (),
+        extraction_deck: ExtractionDeck,
         caps: Mapping[str, int] | None = None,
     ) -> None:
         self._l2n = l2n
@@ -304,9 +306,12 @@ class ResistanceGraphCollector:
         self._deck = deck
         # Index the source/drain layers once for all terminal footprint queries.
         self._sd_layers = (
-            mos_sd_layers(l2n, mos_flavours)
+            mos_sd_layers(l2n, extraction_deck.mos_flavours)
             if enabled and deck and deck.diffusion_contacts
             else None
+        )
+        self._plates = (
+            plate_attachments(l2n, extraction_deck, deck) if deck and enabled else ()
         )
         self._caps = caps
         self._roles: dict[Any, list[GraphRole]] = {}
@@ -337,6 +342,9 @@ class ResistanceGraphCollector:
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
+            plate_ports, unattached = capacitor_plate_ports(
+                self._l2n, net, self._plates, dbu
+            )
             external_pins = net.pin_count() + net.subcircuit_pin_count()
             graph, port_owners = _resistance_graph_and_owners(
                 mos_roles + self._roles[net],
@@ -348,11 +356,12 @@ class ResistanceGraphCollector:
                 deck=self._deck,
                 pin_site=promoted_pin_site(self._l2n, net, self._label_layers),
                 gates=shared_net_gates(self._l2n, net),
-                mos_ports=mos_ports,
+                mos_ports=[*mos_ports, *plate_ports],
                 device_count=net.terminal_count(),
                 external_pins=external_pins,
                 contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
                 caps=self._caps,
+                unattached_plates=unattached,
             )
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
@@ -386,7 +395,7 @@ def resistance_graph_report(
     An explicit per-cut resistance overrides the deck's nominal value for
     each landing. A landing without either value is unsupported. Explicit
     caps override the corresponding builder defaults (issue #6964)."""
-    report, _ = _resistance_graph_and_owners(
+    return _resistance_graph_and_owners(
         roles,
         contacts,
         vias,
@@ -398,8 +407,7 @@ def resistance_graph_report(
         gates=[(None, gate) for gate in gates],
         mos_ports=[(port, None) for port in mos_ports],
         caps=caps,
-    )
-    return report
+    )[0]
 
 
 def _resistance_graph_and_owners(
@@ -418,6 +426,7 @@ def _resistance_graph_and_owners(
     external_pins: int = 0,
     contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
     caps: Mapping[str, int] | None = None,
+    unattached_plates: int = 0,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
@@ -462,8 +471,10 @@ def _resistance_graph_and_owners(
             grouped_mismatch = _grouped_terminal_mismatch(
                 matrix.terminals, port_owners, device_count, external_pins
             )
-    terminal_mismatch = grouped_mismatch or (
-        len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners)
+    terminal_mismatch = (
+        grouped_mismatch
+        or (unattached_plates > 0 and matrix.status == "ok")
+        or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
     )
     # An unsupported graph's matrix just repeats the graph's diagnostics.
     reported = (
