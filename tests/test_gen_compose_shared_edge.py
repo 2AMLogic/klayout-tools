@@ -254,13 +254,20 @@ def _corner_touch_request(tmp_path, *, pad_gap_um, cross_retry):
     and any positive value a gap with no shared edge. With ``cross_retry`` B
     asks for met1 first and needs the issue #1680 cross-block retry to reach
     met2, the pad staying at its original pin.
+
+    ``a1`` is twice the route width tall, centred on its port. A leg rising
+    off the flat end of a 0.14um strip is itself a ``met1.width.1`` neck
+    (#11063), which climbs net A onto met2 -- where B's pad then lands. This
+    tall, the merged corners clear the rule and A stays on met1, so every
+    case below stays about B's pad. The port keeps reporting 0.14um, so no
+    stub-widen box (#496) widens the leg past (4.07, 0).
     """
     layout = kdb.Layout()
     layout.dbu = 0.001
     library = tmp_path / "library.gds"
     blocks = []
 
-    def strip(name, layer, box, port_xy, direction_deg):
+    def strip(name, layer, box, port_xy, direction_deg, port_width_um=None):
         # A metal strip with its port on one end, escaping away from it.
         layout.create_cell(name).shapes(layout.layer(*layer)).insert(
             kdb.DBox(*box).to_itype(layout.dbu)
@@ -276,7 +283,7 @@ def _corner_touch_request(tmp_path, *, pad_gap_um, cross_retry):
                             "name": "P",
                             "x_um": port_xy[0],
                             "y_um": port_xy[1],
-                            "width_um": box[3] - box[1],
+                            "width_um": port_width_um or box[3] - box[1],
                             "direction_deg": direction_deg,
                             "layer": {"layer": layer[0], "datatype": layer[1]},
                         }
@@ -286,7 +293,7 @@ def _corner_touch_request(tmp_path, *, pad_gap_um, cross_retry):
         )
         return {"block": name, "port": "P"}
 
-    a1 = strip("a1", _MET1, (0, 0, 1.0, 0.14), (1.0, 0.07), 90)
+    a1 = strip("a1", _MET1, (0, 0, 1.0, 0.28), (1.0, 0.14), 90, port_width_um=0.14)
     a2 = strip("a2", _MET1, (0, 0, 0.14, 1.0), (0.07, 0.0), 270)
     c = strip("c", _LI1, (0, 0, 1.0, 0.17), (0.0, 0.085), 0)
     d = strip("d", _LI1, (0, 0, 1.0, 0.17), (0.0, 0.085), 0)
@@ -305,7 +312,7 @@ def _corner_touch_request(tmp_path, *, pad_gap_um, cross_retry):
             "strategy": "explicit",
             "order": ["a1", "a2", "c", "d"],
             "origins_um": {
-                "a1": {"x": 3.0, "y": -0.07},
+                "a1": {"x": 3.0, "y": -0.14},
                 "a2": {"x": 3.93, "y": 4.0},
                 "c": {"x": 4.28 + pad_gap_um, "y": -0.295},
                 "d": {"x": 9.28 + pad_gap_um, "y": -0.295},

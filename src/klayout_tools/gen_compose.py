@@ -253,6 +253,7 @@ from .gen_compose_landing_pads import (
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_net_contact import leg_regions, net_pin_sets
+from .gen_compose_own_block_approach import own_block_approach_conflict
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
@@ -272,7 +273,9 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _leg_block_spacing_violation_um,
+    # re-export only (tests import it here); the check lives in
+    # `gen_compose_own_block_approach`
+    _leg_block_spacing_violation_um,  # noqa: F401
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
@@ -3248,6 +3251,7 @@ def compose(
     ] = []
 
     _min_spacing_um_for_layer = partial(_route_spacing_rule, pdk_info["variant"])
+    _min_width_um_for_layer = partial(min_width_um_for_layer, pdk_info["variant"])
 
     _snap_routed_ports_to_grid(
         connectivity,
@@ -3402,7 +3406,9 @@ def compose(
             )
 
         # This net's earlier legs, for the same-net check (#9156).
-        same_net_ledger = SameNetLegLedger(_min_spacing_um_for_layer, sources.dbu)
+        same_net_ledger = SameNetLegLedger(
+            _min_spacing_um_for_layer, sources.dbu, _min_width_um_for_layer
+        )
 
         def _leg_conflict(
             points_um: list[tuple[float, float]],
@@ -3432,7 +3438,10 @@ def compose(
             bundle net converging on their shared node are never compared
             against each other here. ``SameNetLegLedger`` (#9156) checks a
             candidate against earlier legs already accepted for this net
-            (committed via ``on_leg_accepted``): overlap merges, near misses fail.
+            (committed via ``on_leg_accepted``): overlap merges, near misses
+            fail, and so does a merge that leaves a sub-rule *width* neck
+            (#11063) -- against the net's earlier legs here, and against the
+            block's own metal in the own-block loop below.
 
             ``layer`` (issue #1386) is the *candidate*'s own effective
             drawing layer -- an already-accepted leg on a genuinely different
@@ -3580,82 +3589,39 @@ def compose(
             if contact_reason is not None:
                 return RouteConflict(contact_reason)
 
-            # Own-block approach spacing check (#1904): everything above is
-            # either a route-vs-route comparison or a *pad*-sized one. Nothing
-            # yet held the leg's own backbone to the resolved deck's same-layer
-            # `"space"` rule against the blocks its own pins sit on. The only
-            # own-block model route_two_pin has for that is check 5's bbox
-            # crossing measured against `_port_edge_margin_um` -- a flat
-            # per-block *margin* allowance ("this is how deep inside my own
-            # block my port sits"), not a rule lookup -- so an approach that
-            # threads a gap in the block's own drawn geometry narrower than the
-            # deck's own minimum spacing is modelled as legal and composes
-            # `routed: true` with no warning. #1904's reproduction is exactly
-            # that: `diff_pair`'s `Q1_1_G` gate pad sits sandwiched between the
-            # two interleaved rows' own S/D metal columns, so an external leg
-            # dropping onto it runs down a generator-drawn channel with ~0.01um
-            # of clearance on each side against gf180mcu's own 0.23um
-            # `metal1.space.1` -- two real violations `klt drc` reports against
-            # the `diff_pair` instance, on a block that is DRC-clean standalone.
-            #
-            # This is the same generalisation #1386 made for the route-vs-route
-            # half of this very function (overlap-only -> spacing-rule aware),
-            # applied to the route-vs-own-block case, and it reuses the same
-            # `_min_spacing_um_for_layer` deck lookup rather than a second,
-            # private threshold. Ordinary legs check their endpoint blocks.
-            # Climbs check every block on the candidate plane. Deliberately *not*
-            # restricted to `blocks[].cell` blocks the way #1527's own-block
-            # escape check is: that scoping exists because an *overlap* with a
-            # `generator_report` block's unreported-but-legitimate geometry
-            # (`mos_array`'s dummy matching columns) is not a real short, and
-            # `_leg_block_spacing_violation_um` excludes every overlapped shape
-            # for exactly that reason -- what is left is a near miss, which is a
-            # real `klt drc` finding against dummy metal the same as against any
-            # other drawn shape, since a rule-deck `"space"` check is
-            # net-agnostic.
+            # Own-block approach check (#1904, #11063): nothing above holds the
+            # leg's own backbone to the resolved deck's rules against the
+            # blocks its own pins sit on -- route_two_pin's only own-block
+            # model is check 5's bbox crossing against `_port_edge_margin_um`,
+            # a flat margin allowance, not a rule lookup. `compose()` reuses the
+            # `_min_spacing_um_for_layer` lookup #1386 introduced rather than a
+            # second, private threshold. Rationale and scope -- every placed
+            # block for an automatic climb, endpoint blocks otherwise, and
+            # deliberately never only `blocks[].cell` -- are recorded with the
+            # check itself, in `gen_compose_own_block_approach`.
             own_spacing = (
                 _min_spacing_um_for_layer(layer) if layer is not None else None
             )
             if own_spacing is not None and layer is not None:
-                own_spacing_um, own_rule_id = own_spacing
                 # An automatic climb can approach metal in any placed cell.
                 checked_blocks = (
                     blocks.keys()
                     if automatic
                     else {block for block, _port in _net_pin_set}
                 )
+                own_width = _min_width_um_for_layer(layer)
                 for block_id in sorted(checked_blocks):
-                    own_geometry = _own_block_layer_geometry(
-                        block_id, layer, sources.dbu
+                    conflict = own_block_approach_conflict(
+                        block_id,
+                        _own_block_layer_geometry(block_id, layer, sources.dbu),
+                        layer=layer,
+                        leg=(points_um, candidate_width_um, via_drops, stub_widen),
+                        footprint=layer_regions[layer],
+                        spacing=own_spacing,
+                        width_rule=own_width,
                     )
-                    if own_geometry is None:
-                        continue
-                    violation_um = _leg_block_spacing_violation_um(
-                        points_um,
-                        candidate_width_um,
-                        via_drops,
-                        stub_widen,
-                        layer,
-                        own_geometry,
-                        own_spacing_um,
-                    )
-                    if violation_um is not None:
-                        return RouteConflict(
-                            f"this leg's drawn {candidate_width_um:.4g}um metal "
-                            f"comes within {violation_um:.4g}um of block "
-                            f"'{block_id}''s own drawn geometry on layer "
-                            f"{layer} -- closer than the resolved deck's own "
-                            f"'{own_rule_id}' minimum same-layer spacing rule "
-                            "(no overlap, so no short, but a real `klt drc` "
-                            "violation on the composed layout, issue #1904). "
-                            "The approach threads a gap in that block's own "
-                            "drawn metal too narrow for this route: reach the "
-                            "net at a port that is not recessed between the "
-                            "block's own drawn geometry, route this net on "
-                            "another plane (connectivity[].layer_role, or "
-                            "routing.cross_block_layer_role), or supply "
-                            "waypoints_um that approach from a clear side"
-                        )
+                    if conflict is not None:
+                        return conflict
             cut_conflict = own_via_cut_clearance_reason(
                 via_drops,
                 pdk_info["variant"],
@@ -3664,13 +3630,16 @@ def compose(
             )
             if cut_conflict is not None:
                 return cut_conflict
+            same_net = _same_net_ledger.verdict(layer_regions)
+            if same_net is None:
+                same_net = _same_net_ledger.neck_verdict(layer_regions, points_um)
             return (
                 leg_pad_notch_conflict(
                     layer_regions[layer], layer, own_spacing, sources.dbu
                 )
                 if via_drops
                 else None
-            ) or _same_net_ledger.verdict(layer_regions)
+            ) or same_net
 
         # Bundle (>2-pin) nets route as a spanning tree of two-pin legs
         # (#1073); a 2-pin net is the degenerate one-leg case of exactly the
