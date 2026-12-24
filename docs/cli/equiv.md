@@ -590,6 +590,13 @@ are now recognised, never blacklisted, and reported by their plain
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
 
+It also includes `signed` ports, which Yosys declares as
+`output signed [7:0] o;`. Before issue #10963 the port-list parser did not
+read that word, with the same result: two designs differing on a `signed`
+output could be reported `"equivalent"`. A port named in the module header
+whose declaration the parser cannot read is now an error (exit `1`), never
+silently left out.
+
 #### Register-transition check (issue #8185)
 
 Present on every run that reached the check (see "Engine", the

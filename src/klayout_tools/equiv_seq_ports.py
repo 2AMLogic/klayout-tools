@@ -11,7 +11,9 @@ the split, so ``equiv_sequential``'s own import surface is unchanged.
 
 from __future__ import annotations
 
+import itertools
 import re
+from collections.abc import Iterator
 
 from .equiv_errors import EquivError
 
@@ -24,14 +26,21 @@ from .equiv_errors import EquivError
 #: port is silently invisible to `_parse_module_ports`, and `_run_sequential`'s
 #: cut-point refinement then mistakes a top-level port for an internal wire
 #: and blacklists away the very obligation that defines equivalence.
+#: A signed port is written `output signed [7:0] o;`, and missing the word
+#: hides the port in the same way (issue #10963).
 #: The `[msb:lsb]` range is captured, never required to match a stricter
 #: spelling: `_port_decl_width` reads it, and any range at all must still
 #: leave the port visible.
 _PORT_DECL_RE = re.compile(
-    r"^\s*(input|output|inout)\s+(?:(\[[^\]]+\])\s+)?(\S+?)\s*;\s*$"
+    r"^\s*(input|output|inout)\s+(?:signed\s+)?(?:(\[[^\]]+\])\s+)?(\S+?)\s*;\s*$"
 )
-_MODULE_START_RE = re.compile(r"^\s*module\s+(\S+)\s*\(")
+_MODULE_START_RE = re.compile(r"^\s*module\s+([^\s(]+)\s*\(")
 _MODULE_END_RE = re.compile(r"^\s*endmodule\s*$")
+
+#: One token of a module header's port list: an escaped identifier (which
+#: ends only at whitespace, so it may itself contain `,` or `)`), a simple
+#: identifier, or the `)` that closes the list.
+_HEADER_TOKEN_RE = re.compile(r"\\\S+|[A-Za-z_][A-Za-z0-9_$]*|\)")
 
 #: The first and last line of a `function` or `task` written inside a module.
 #: Its arguments are declared with the same `input`/`output` lines as the
@@ -67,6 +76,19 @@ def _port_decl_width(range_text: str | None) -> int:
     return abs(msb - lsb) + 1
 
 
+def _header_port_names(first: str, lines: Iterator[str]) -> list[str]:
+    """The port names of a module header whose list starts with ``first``,
+    reading on from ``lines`` as far as its closing ``)``: ``write_verilog``
+    wraps a long list."""
+    names: list[str] = []
+    for line in itertools.chain((first,), lines):
+        for token in _HEADER_TOKEN_RE.findall(line):
+            if token == ")":
+                return names
+            names.append(token.lstrip("\\"))
+    return names
+
+
 def _parse_module_port_decls(
     netlist_path: str, module_name: str
 ) -> dict[str, tuple[str, int]]:
@@ -83,6 +105,11 @@ def _parse_module_port_decls(
     complete, correct port list for both sides. ``inout`` ports are recorded
     but treated the same as ``output`` everywhere else in this engine (rare
     at the gate-level netlists it targets; not specially modelled).
+
+    Every name in the module header must end up with a declaration (issue
+    #10963): a port this parser cannot read raises :class:`EquivError`
+    rather than being left out, since a left-out port is taken for an
+    internal wire and its comparison dropped.
 
     Only the module's own declarations count. The argument declarations of
     a ``function`` or ``task`` inside it are skipped (issue #10173): read as
@@ -107,13 +134,14 @@ def _parse_module_port_decls(
         ) from exc
 
     decls: dict[str, tuple[str, int]] = {}
-    in_module = False
+    header: list[str] | None = None
     in_subroutine = False
-    for line in text.splitlines():
-        if not in_module:
+    lines = iter(text.splitlines())
+    for line in lines:
+        if header is None:
             match = _MODULE_START_RE.match(line)
             if match and match.group(1) == module_name:
-                in_module = True
+                header = _header_port_names(line[match.end() :], lines)
             continue
         if _MODULE_END_RE.match(line):
             break
@@ -129,6 +157,12 @@ def _parse_module_port_decls(
             decls.setdefault(
                 name.lstrip("\\"), (direction, _port_decl_width(range_text))
             )
+    unread = [name for name in header or () if name not in decls]
+    if unread:
+        raise EquivError(
+            f"could not read the declaration of port(s) {', '.join(unread)} of "
+            f"module '{module_name}' in generated netlist '{netlist_path}'"
+        )
     return decls
 
 

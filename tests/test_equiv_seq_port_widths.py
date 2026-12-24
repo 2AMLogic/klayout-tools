@@ -136,6 +136,23 @@ def test_sequential_testbench_declares_width_on_escaped_identifiers():
     ]
 
 
+@pytest.mark.parametrize("port_widths", [None, {"clk": 1, "d": 1, "o": 8}])
+def test_sequential_testbench_takes_the_width_a_cycle_records(port_widths):
+    """The width a cycle records for a port stands alone when no declared
+    width is passed, and wins over a different declared one."""
+    testbench = equiv_seq_trace._build_sequential_testbench(
+        _counterexample([_FLIPPED_BIT1_CYCLE]),
+        {"clk": "input", "d": "input", "o": "output"},
+        port_widths,
+    )
+
+    assert testbench.splitlines()[1:4] == [
+        "  reg clk;",
+        "  reg [3:0] d;",
+        "  wire [3:0] gold_o, gate_o;",
+    ]
+
+
 def test_sequential_testbench_keeps_one_bit_nets_when_no_width_is_known():
     """No declared width and no entry to read one from leaves the net one
     bit wide, the shape every 1-bit design already replayed under."""
