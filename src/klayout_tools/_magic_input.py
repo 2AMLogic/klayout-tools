@@ -57,8 +57,7 @@ def magic_input_message(path: str) -> str:
 def is_magic_stream(path: str) -> bool:
     """Whether KLayout reads ``path`` as a Magic layout: its first line is
     ``magic``, after gzip decompression, whatever the file is named."""
-    head = _leading_bytes(path)
-    return head is not None and head.split(b"\n", 1)[0].rstrip(b"\r") == _MAGIC_HEADER
+    return _leading_bytes(path).split(b"\n", 1)[0].rstrip(b"\r") == _MAGIC_HEADER
 
 
 def refuse_magic_input(path: str, error_cls: Callable[[str], Exception]) -> None:
@@ -68,18 +67,26 @@ def refuse_magic_input(path: str, error_cls: Callable[[str], Exception]) -> None
         raise error_cls(magic_input_message(path))
 
 
-def _leading_bytes(path: str) -> bytes | None:
-    """The first bytes of ``path``, decompressed when it is gzip, or ``None``
-    when they cannot be read."""
+def _leading_bytes(path: str) -> bytes:
+    """The first bytes of ``path``, decompressed when it is gzip; empty when
+    there are none to read. A gzip stream cut short keeps what it yields
+    before the cut, because KLayout reads that much."""
+    head = b""
     if not os.path.isfile(path):
-        return None
+        return head
     try:
         with open(path, "rb") as raw:
-            head = raw.read(_HEAD_BYTES)
-            if not head.startswith(_GZIP_MAGIC):
-                return head
+            gzipped = raw.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
             raw.seek(0)
+            if not gzipped:
+                return raw.read(_HEAD_BYTES)
             with gzip.GzipFile(fileobj=raw) as zipped:
-                return zipped.read(_HEAD_BYTES)
+                # ``read1``, not ``read``: ``read`` drops what it already has
+                # when the stream fails before the requested length.
+                while len(head) < _HEAD_BYTES and (
+                    chunk := zipped.read1(_HEAD_BYTES - len(head))
+                ):
+                    head += chunk
     except (OSError, EOFError, zlib.error):
-        return None
+        pass
+    return head

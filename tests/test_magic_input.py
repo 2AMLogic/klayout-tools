@@ -222,15 +222,33 @@ def test_a_plain_magic_layout_named_gz_is_refused(tmp_path):
 
 def test_a_damaged_gzip_is_left_to_klayouts_own_error(tmp_path):
     path = tmp_path / "INV.mag.gz"
-    for data in (
-        b"\x1f\x8b\x08\x00" + b"\x00" * 20,
-        gzip.compress(_magic_bytes())[:24],
-    ):
-        path.write_bytes(data)
+    path.write_bytes(b"\x1f\x8b\x08\x00" + b"\x00" * 20)
 
-        assert not is_magic_stream(path)
-        with pytest.raises(RuntimeError):
-            kdb.Layout().read(str(path))
+    assert not is_magic_stream(path)
+    with pytest.raises(RuntimeError):
+        kdb.Layout().read(str(path))
+
+
+#: Shorter than the detector's read; level 0 stores it as is after 15 bytes.
+_SHORT_MAGIC = b"magic\ntech sky130A\ntimestamp 0\n<< met1 >>\nrect 0 0 600 5\n"
+_STORED = gzip.compress(_SHORT_MAGIC + b"<< end >>\n", compresslevel=0, mtime=0)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _STORED[: 15 + len(b"magic")],
+        _STORED[: 15 + len(_SHORT_MAGIC)],
+        gzip.compress(b"mag") + gzip.compress(_SHORT_MAGIC[3:]),
+    ],
+    ids=["cut-to-header", "cut-after-geometry", "header-split-over-members"],
+)
+def test_a_cut_short_or_split_gzipped_magic_layout_is_refused(tmp_path, data):
+    path = tmp_path / "INV.mag.gz"
+    path.write_bytes(data)
+
+    assert is_magic_stream(path)
+    assert _klayout_reads_as_magic(path)
 
 
 @pytest.mark.parametrize(
