@@ -72,9 +72,9 @@ timing is out of scope for both, see "Out of scope" below.
   as both sides share an identical, 1:1-by-name set of state elements
   (registers). Latches are in scope as well, as long as stage 1 alone
   decides the pair (see "Latches: a clock gate built from a mapped latch"
-  under this engine below). This is the case this repo's own `klt place-and-route`
-  pipeline actually, measurably produces (buffer insertion and
-  drive-strength resizing only — zero register-count change; see
+  under this engine below). This is the case this repo's own
+  `klt place-and-route` pipeline actually, measurably produces (buffer
+  insertion and drive-strength resizing only — zero register-count change; see
   `docs/design/sequential-equivalence-survey.md` §2.2). General sequential
   equivalence (retiming, register cloning, FSM re-encoding, where no 1:1
   register correspondence exists) is out of scope for this engine — see
@@ -373,8 +373,10 @@ Stage 1 decides it: `equiv_make` pairs `en_l`, `gclk` and `q`,
 `equiv_induct -seq 4` proves all three. Stage 2 and the register-transition
 check never run (`transition_check: null`). The same request on an edited
 copy of that netlist gives the statuses below (measured on Yosys
-`0.67+post` and Icarus Verilog 13.0; the matched design and the five edits
-are the `clock_gate_equiv` tests in `tests/test_synthesize_latch_map.py`):
+`0.67+post` and Icarus Verilog 13.0). The first six rows are also the
+`clock_gate_equiv` tests in `tests/test_synthesize_latch_map.py`, which
+require `equivalent` for the matched design and only "not `equivalent`" for
+the five edits; the last row has no test:
 
 | Gate-side change | Status |
 | --- | --- |
@@ -398,8 +400,9 @@ hold phase its other input, so both are proved, along with what the register
 captures on the gated clock's edge. The `latch_map` entry must have the
 polarity the RTL inferred — `negative` for `if (!clk)`, here
 `sky130_fd_sc_hd__dlxtn_1` (liberty `enable : "!GATE_N"`) — and the proof
-checks that phase rather than the cell's name. The unmapped netlist
-(`$_DLATCH_N_`, no `latch_map`) and the same RTL mapped onto `dlxtp_1` with
+checks that phase rather than the cell's name. The unmapped netlist (no
+`latch_map`, so the latch stays a behavioural `always` block, which the proof
+lowers to `$_DLATCH_N_`) and the same RTL mapped onto `dlxtp_1` with
 `invert_enable: true` (an inverter on the enable) both reach `equivalent`,
 whereas `dlxtp_1` wired to `clk` directly is the `counterexample` above:
 transparent while `clk` is high, it passes the live enable to the AND during
@@ -408,6 +411,17 @@ on the gated clock.
 
 **What the recipe relies on.**
 
+- **No `keep_hierarchy` module and no unused-output blackbox, for now.** Two
+  open bugs, neither specific to latches, make this engine report a **false**
+  `equivalent` with no diagnostic. It compares neither the body nor the inputs
+  of a `(* keep_hierarchy *)` module
+  ([#10919](https://github.com/2AMLogic/klayout-tools/issues/10919)), and it
+  drops a declared blackbox instance whose outputs are unused, so a difference
+  in its inputs, or its absence from one side, goes unseen
+  ([#10887](https://github.com/2AMLogic/klayout-tools/issues/10887), which
+  affects `"yosys"` too). A clock gate is often kept as its own module so that
+  synthesis does not dissolve it: while these are open, do not take an
+  `equivalent` as proof for a design with either construct.
 - **Stage 1 alone must decide the pair.** The register-transition check does
   not model latches. When stage 1 leaves a cell unproven, the check stops at
   `unsupported` (`... of type $_DLATCH_N_ is not modelled`) and the run goes
