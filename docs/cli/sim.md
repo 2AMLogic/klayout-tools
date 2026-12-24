@@ -11690,6 +11690,23 @@ them with the job
   unsupported `.lib` form (no arguments, more than two, unbalanced quotes)
   is a named error. Shared dependencies are uploaded once; cycles
   (including a library that `.lib`-references itself) terminate.
+  For each process corner, ngspice reads every `.include` in a model library
+  in textual order, including those above the first section and inside
+  unselected sections. Inline includes use the path as written, even when two
+  paths open the same file. ngspice splits directory names such as `b b` into
+  separate search entries. A later inline include can still use the full
+  directory of its carrier or of the most recently completed include. Staging
+  reports the file and line if it cannot reproduce a directory's spelling.
+  The engine then expands the selected section's nested `.lib` cards, including
+  those in included files. A symlinked library uses its real file's directory.
+  Staging follows this order and ships the remaining libraries afterward.
+  Two corners can find different files at the same directive. They share one
+  staged copy when the choice cannot change either circuit: the files have the
+  same bytes and contain no `.include` or file-bearing `.lib` line, or the
+  include is outside the selected section and cannot supply it. An include
+  cannot supply a section that is already defined above it, or one that neither
+  file defines directly or through its own includes. Otherwise staging reports
+  the library, section, line and both paths before upload. ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324))
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under
