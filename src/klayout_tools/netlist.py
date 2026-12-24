@@ -152,6 +152,7 @@ from .netlist_symbol_content import (
     check_no_missing_schematic,
     check_symbol_content,
 )
+from .netlist_unopened_include import _unopened_include_warnings
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -311,6 +312,9 @@ def run_netlist(
     ``canonical_wrap=True`` (issue #5715) writes the layout ``--check``
     compares, so two hosts whose ``--check`` says ``match`` write identical
     files (combine with ``--relative-paths`` and ``--no-provenance-header``).
+
+    An include xschem could not open is a ``warnings`` entry in every mode
+    (issue #10785); the status and the exit code are unchanged.
 
     Returns the documented payload (see ``docs/cli/netlist.md``). Raises
     :class:`NetlistError` for every failure mode: unreadable schematic,
@@ -474,6 +478,7 @@ def run_netlist(
                 )
                 payload["canonical_wrap"] = canonical_wrap
                 payload["netlist"] = _netlist_block(output, written_data)
+        warnings.extend(_unopened_include_warnings(stdout))
         if warnings:
             payload["warnings"] = warnings
         return payload

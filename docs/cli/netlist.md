@@ -550,6 +550,70 @@ Both errors exit `1`. Under `--check` the committed file stays intact.
 Under `--output-dir` the error occurs before publication. The client of
 `--backend batch` relies on the runner's local export checks.
 
+## An include xschem could not open is a warning, not a failure
+
+A symbol's `spice_sym_def` may `.include` a file whose `.subckt` line gives
+the pin order, so that an instance line follows the file and not the symbol.
+When xschem cannot open the file it keeps the symbol's own pin order and
+reports that on stdout:
+
+```
+has_included_subcircuit: error opening file <name>: couldn't open "<name>": no such file or directory
+```
+
+Nothing in the netlist says which of the two orders was written. `klt netlist`
+reads xschem's whole stdout for that report, whatever path it names, and adds
+a `warnings` entry; `status`, the exit code and the netlist bytes are
+unchanged:
+
+```json
+{"code": "include_not_opened", "file": "<name>", "message": "..."}
+```
+
+It warns instead of failing because some decks name an include that exists
+only where the simulation runs. An include that should exist here gives a
+wrong pin order, so fix its path rather than the warning.
+
+- `file` is the name as xschem printed it. One entry is added per name, in
+  the order reported: measured on xschem 3.4.7, xschem prints the report once
+  per instance, and two instances of the symbol give one entry.
+- The name can span lines. Measured on xschem 3.4.7, a `spice_sym_def` whose
+  `.include /abs/amp2.txt` is followed by a second line, `.param extra=1`,
+  makes xschem take the whole rest of the attribute as the file name, so the
+  report starts `error opening file /abs/amp2.txt` and the name continues on
+  the next line. The file exists in that case and is still not opened.
+- The report describes the xschem run and not one deck, so the entry is added
+  in every mode: with `-o`, with `--output-dir`, and with `--check`, whose
+  `status` is unchanged. With `-o` it is added when the deck that carries the
+  include is a [split sibling](#export-a-split-hierarchy) the delivery omits.
+- The report is read from the whole stdout, so it counts when it has already
+  left the capped `diagnostics.stdout` tail.
+- A `klt netlist: warning:` line carrying the entry's `message` goes to
+  stderr in both output formats.
+- A failing gate still fails the run: `unresolved_symbol` and the other
+  checks above run first, and nothing is written.
+
+Measured on xschem 3.4.7 with a symbol `amp2` whose pins are `A` then `B`, an
+instance on nets `NA` and `NB`, and
+`spice_sym_def="tcleval(.include [pwd]/amp2.txt)"`, where `amp2.txt` beside
+the schematic holds `.subckt amp2 B A`:
+
+| `klt netlist` started in | Instance line | Status | `warnings` | `--check` |
+| --- | --- | --- | --- | --- |
+| the file's directory | `x1 NB NA amp2` | `generated` | none | `match` |
+| any other directory | `x1 NA NB amp2` | `generated` | `include_not_opened` | `match`, with the same entry |
+
+`tcleval(.include [abs_sym_path amp2.txt])` behaves the same when the file's
+directory is not on `XSCHEM_LIBRARY_PATH`: the entry names the directory
+xschem fell back to. `klt netlist` does not change how xschem resolves an
+include, and does not recover an order from the file.
+
+Two cases get no entry. xschem prints `has_included_subcircuit: <symbol>: no
+matching .subckt found in spice_sym_def. Ignore` when the file opens but holds
+no `.subckt` of the symbol's name; it keeps the symbol's pin order there too,
+and that report is not read. Under `--backend batch` the client's payload
+carries no `warnings`, so the entry does not reach the caller.
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
