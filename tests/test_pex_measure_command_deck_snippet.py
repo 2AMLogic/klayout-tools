@@ -8,15 +8,19 @@ the result is then what the code does: the deck names its DUT relative to the
 deck's own directory and carries no client path, the stager the
 ``remote``/``batch`` backends use resolves the DUT beside the deck and
 rewrites only the staged copy, and a report's digests are of the files as
-they lie on disk.
+they lie on disk. The relative form also has to resolve when ``--outdir``
+goes through a symlink, and the documented ``klt sim`` call has to write its
+report under the deck's directory, not the caller's.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -91,6 +95,57 @@ def _snippet(blocks: int = 1) -> dict:
     return namespace
 
 
+@pytest.fixture
+def linked_leg(tmp_path, monkeypatch):
+    """A leg run as ``--outdir link/o5 -o ex5.spice``, where ``link`` points
+    into another directory tree of a different depth."""
+    caller = tmp_path / "caller"
+    real = tmp_path / "scratch" / "deep" / "real"
+    caller.mkdir()
+    real.mkdir(parents=True)
+    (caller / "link").symlink_to(real, target_is_directory=True)
+    netlist = caller / "ex5.spice"
+    netlist.write_text(_DUT)
+    artifacts_dir = caller / "link" / "o5" / "measure" / "schematic"
+    artifacts_dir.mkdir(parents=True)
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv("KLT_PEX_SIDE", "schematic")
+    monkeypatch.setenv("KLT_PEX_NETLIST", str(netlist))
+    monkeypatch.setenv("KLT_PEX_ARTIFACTS_DIR", str(artifacts_dir))
+    return caller, netlist
+
+
+def _include_in_place(namespace: dict) -> Path:
+    """The deck rewritten to include the netlist where it was left."""
+    deck = namespace["deck"]
+    deck.write_text(
+        deck.read_text().replace(
+            '.include "dut.spice"', f'.include "{namespace["target"]}"'
+        )
+    )
+    return deck
+
+
+def _run_request(namespace: dict, monkeypatch, capsys) -> list[str]:
+    """Execute the section's third block, its ``klt`` child run in-process,
+    and return the argv it spawned."""
+    spawned: list[str] = []
+    spawn = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "klt":  # the engine `klt sim` itself starts
+            return spawn(argv, **kwargs)
+        assert kwargs["stdout"] == subprocess.PIPE
+        spawned.extend(argv)
+        capsys.readouterr()
+        code = main([*argv[1:], "--backend", "local"])
+        return subprocess.CompletedProcess(argv, code, capsys.readouterr().out)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    exec(compile(_blocks()[2], str(_GUIDE), "exec"), namespace)  # noqa: S102
+    return spawned
+
+
 def test_deck_snippet_names_the_dut_relative_to_the_deck(leg):
     outdir, netlist = leg
     namespace = _snippet()
@@ -130,10 +185,7 @@ def test_relative_target_is_taken_from_the_decks_own_directory(leg):
 
     target = namespace["target"]
     assert target == "../../../extracted.spice" == _stated_target()
-    deck = namespace["deck"]
-    deck.write_text(
-        deck.read_text().replace('.include "dut.spice"', f'.include "{target}"')
-    )
+    deck = _include_in_place(namespace)
     staged = sim_staging.stage_netlist(str(deck), netlist_staged_name="netlist.cir")
 
     assert [item.staged_name for item in staged.files] == [
@@ -144,28 +196,55 @@ def test_relative_target_is_taken_from_the_decks_own_directory(leg):
     assert '.include "extracted.spice"' in staged.netlist.content
 
 
+def test_relative_target_resolves_through_a_symlinked_outdir(linked_leg):
+    _, netlist = linked_leg
+    namespace = _snippet(blocks=2)
+
+    deck = _include_in_place(namespace)
+    target = namespace["target"]
+    # ngspice's rule: the OS follows `..` through the real directories.
+    assert os.path.isfile(os.path.join(deck.parent, target))
+    # The stager's rule: `..` is removed from the spelled path.
+    staged = sim_staging.stage_netlist(str(deck), netlist_staged_name="netlist.cir")
+    assert staged.includes[0].local_path == os.path.realpath(netlist)
+    entries = sim_staging.netlist_closure({}, str(deck))
+    assert [entry["sha256"] for entry in entries] == [_sha(deck), _sha(netlist)]
+
+
 @pytest.mark.skipif(shutil.which("ngspice") is None, reason="needs ngspice")
-def test_report_digests_pin_the_deck_and_dut_as_they_lie_on_disk(leg, tmp_path, capsys):
+def test_documented_sim_call_writes_beside_the_deck_through_a_symlink(
+    linked_leg, monkeypatch, capsys
+):
+    caller, netlist = linked_leg
+    namespace = _snippet(blocks=2)
+    deck = _include_in_place(namespace)
+    before = sorted(path.name for path in caller.iterdir())
+
+    argv = _run_request(namespace, monkeypatch, capsys)
+
+    output = argv[argv.index("-o") + 1]
+    assert os.path.isabs(output)
+    assert output == str(namespace["run"] / "sim")
+    assert (namespace["run"] / "sim" / "report.json").is_file()
+    assert sorted(path.name for path in caller.iterdir()) == before
+    report = namespace["report"]
+    assert report["status"] == "pass"
+    assert [entry["sha256"] for entry in report["environment"]["netlist_closure"]] == [
+        _sha(deck),
+        _sha(netlist),
+    ]
+
+
+@pytest.mark.skipif(shutil.which("ngspice") is None, reason="needs ngspice")
+def test_report_digests_pin_the_deck_and_dut_as_they_lie_on_disk(
+    leg, tmp_path, monkeypatch, capsys
+):
     namespace = _snippet()
 
     deck = namespace["deck"]
     dut = deck.parent / "dut.spice"
-    assert (
-        main(
-            [
-                "sim",
-                str(namespace["request"]),
-                "--backend",
-                "local",
-                "--format",
-                "json",
-                "-o",
-                str(namespace["run"] / "sim"),
-            ]
-        )
-        == 0
-    )
-    report = json.loads(capsys.readouterr().out)
+    _run_request(namespace, monkeypatch, capsys)
+    report = namespace["report"]
     environment = report["environment"]
     assert report["status"] == "pass"
     assert environment["netlist_sha256"] == _sha(deck)

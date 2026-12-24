@@ -2779,7 +2779,7 @@ and not the per-corner directory the engine runs in ([`sim.md`](sim.md) →
 | The DUT file | Where it goes | Target written in the deck |
 |---|---|---|
 | Self-contained: no `.include` of its own | Copied beside the deck | `.include "dut.spice"` |
-| Any DUT, one that `.include`s files of its own included | Left where it is | `os.path.relpath(netlist, start=deck.parent)` |
+| Any DUT, one that `.include`s files of its own included; both inside the folder you keep (see below) | Left where it is | `os.path.relpath(os.path.realpath(netlist), start=os.path.realpath(deck.parent))` |
 
 A copy keeps the kept directory self-contained, but only the top file
 travels. A DUT with `.include`s of its own should stay where those relative
@@ -2794,7 +2794,7 @@ and an off-host submit is refused with a named error.
     ├── deck.spice                  .include "dut.spice"
     ├── dut.spice                   $KLT_PEX_NETLIST, copied byte for byte
     ├── request.json                "netlist": "deck.spice"
-    └── sim/report.json             the child klt sim report (-o sim)
+    └── sim/report.json             the child klt sim report (-o run / "sim")
 ```
 
 ```python
@@ -2803,7 +2803,7 @@ import os
 import shutil
 from pathlib import Path
 
-run = Path(os.environ["KLT_PEX_ARTIFACTS_DIR"]) / "op-point"  # absolute
+run = Path(os.path.realpath(os.environ["KLT_PEX_ARTIFACTS_DIR"])) / "op-point"
 run.mkdir(parents=True, exist_ok=True)
 
 shutil.copyfile(os.environ["KLT_PEX_NETLIST"], run / "dut.spice")
@@ -2829,7 +2829,9 @@ request.write_text(
 To leave the netlist where it is, write a relative path instead:
 
 ```python
-target = os.path.relpath(os.environ["KLT_PEX_NETLIST"], start=deck.parent)
+target = os.path.relpath(
+    os.path.realpath(os.environ["KLT_PEX_NETLIST"]), start=os.path.realpath(deck.parent)
+)
 ```
 
 That is `../../../extracted.spice` for the deck above and a netlist at the
@@ -2837,9 +2839,42 @@ That is `../../../extracted.spice` for the deck above and a netlist at the
 deck's own directory. The request's `netlist` resolves the same way, against
 the request file's directory.
 
-Run the request with `klt sim` and `-o op-point/sim`, as
+Real paths matter on both ends, and are why `run` above is built from one.
+ngspice follows `..` through the real folders, while `klt sim`, collecting
+the include closure it hashes and stages, removes `..` from the spelled
+path. The two agree only when neither the deck's folder nor the target goes
+through a symlink, as a `--outdir` under a linked folder otherwise would.
+
+**Use the relative form only inside the folder you keep.** The target climbs
+until the deck's folder and the netlist meet, then names every folder down to
+the netlist. So it is free of the client's directory only when both lie, by
+their real paths, inside the one folder you share or commit. When they do not
+(an `--outdir` on a scratch disk, or one linked into another tree), the
+target climbs out and spells the rest of the client's path, as in
+`../../../../home/<name>/<project>/07-reference.spice`. Then copy the netlist
+beside the deck (the first form). For a netlist with `.include`s of its own,
+run `klt pex` again with `--outdir`, `-o` and `--reference-netlist` all inside
+that folder.
+
+Then run the request, building `-o` from `run`:
+
+```python
+import subprocess
+
+done = subprocess.run(
+    ["klt", "sim", str(request), "--format", "json", "-o", str(run / "sim")],
+    stdout=subprocess.PIPE,  # the command's own stdout is the measurement document
+    text=True,
+)
+report = json.loads(done.stdout)
+```
+
+`klt sim` takes a relative `-o` against its working directory, and the command
+runs in the caller's, not in `$KLT_PEX_ARTIFACTS_DIR`. A bare
+`-o op-point/sim` therefore writes under the caller's folder, where the
+extracted leg overwrites the schematic leg's report. For corner grids, see
 [Running a corner grid from the
-command](#running-a-corner-grid-from-the-command) describes.
+command](#running-a-corner-grid-from-the-command).
 
 **What the off-host backends do with it.** Nothing changes for the harness.
 On `batch` (and `remote`) the submitting host's `klt sim` resolves the
@@ -2858,14 +2893,16 @@ rules and limits:
 **What that buys the kept record.** The deck is hashed before any rewrite:
 `environment.netlist_sha256`, `provenance.input.content_hash` and
 `environment.netlist_closure[0].sha256` are digests of the deck as it lies on
-disk, and `[1].sha256` of the DUT — never of the rewritten copy the job ran.
-With no client path in it, the deck can be committed or shared byte for byte
-and still verify: `klt sim --check op-point/sim/report.json` re-hashes the
-closure from the paths the report recorded when the directory sits in its
-checkout, or from files you name with `--netlist-at <index>=<path>` when it
-does not (`--netlist-at 0=.../deck.spice --netlist-at 1=.../dut.spice`); a
-plain `sha256sum deck.spice` against `environment.netlist_closure[0].sha256`
-does it too.
+disk, and `[1].sha256` of the DUT — never of the rewritten copy the job ran. A
+deck with no client path in it (the copied form, or the relative form under
+the condition above) can be committed or shared byte for byte and still
+verify: `klt sim --check <outdir>/measure/<side>/op-point/sim/report.json`
+re-hashes the closure from the paths the report recorded when the directory
+sits in its checkout, or from files you name with
+`--netlist-at <index>=<path>` when it does not
+(`--netlist-at 0=.../deck.spice --netlist-at 1=.../dut.spice`); a plain
+`sha256sum deck.spice` against `environment.netlist_closure[0].sha256` does it
+too.
 
 A byte-for-byte copy carries the digest of the netlist that leg measured —
 the `klt pex` report's `extraction.netlist_sha256` for the extracted leg,
