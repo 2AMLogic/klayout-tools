@@ -1,4 +1,4 @@
-"""``klt signoff`` command: six modes sharing one verb.
+"""``klt signoff`` command: seven modes sharing one verb.
 
 1. **Envelope aggregation** (the original mode, issue #309): combine
    ``klt drc``/``klt lvs``/``klt extract``/``klt sim`` JSON envelope files
@@ -19,7 +19,6 @@
    print which T1 item ids this build has grading rules for, plus the
    content hash identifying the grading code itself -- purely informational,
    reads no manifest and runs no check. See :func:`..signoff.describe_grader`.
-
 5. **Attest T1 items 1, 8, 9, 10** (``--attest ITEM --inventory FILE``, issue
    #2844): run the item-specific checks a versioned inventory declares and
    emit the artifact-anchored generic envelope ``--manifest`` binds (see
@@ -28,7 +27,6 @@
    envelope still reproduces and still passes, ``3`` otherwise. Its CLI
    dispatch and text renderers live in :mod:`.signoff_attest_cmd` (moved
    out of this module for the per-file size ratchet).
-
 6. **Compare two saved reports** (``--diff-reports OLD NEW``, issue #6850):
    diff the checklist surfaces of two previously committed tier reports --
    the source doc + content hash and each row's ``title``/``text``/
@@ -36,10 +34,12 @@
    the two files. Read-only: no manifest, no evidence, no grading, and a
    completed comparison exits ``0`` whether or not anything moved. See
    :mod:`..signoff_report_diff` and :mod:`.signoff_diff_cmd`.
+7. **Which inventories bind a file** (``--bound-by PATH...``): the read-only
+    reverse of the binding ``--attest`` records (#10832). See :mod:`..signoff_bound_by`.
 
 The modes are mutually exclusive: ``--manifest``/``--fleet``/
-``--describe-grader``/``--attest``/``--diff-reports`` each replace the
-positional ``<file>...`` arguments and each other.
+``--describe-grader``/``--attest``/``--diff-reports``/``--bound-by`` each
+replace the positional ``<file>...`` arguments and each other.
 
 ``--check REPORT`` (issue #2249) is a *modifier* on the two doc-parsing
 modes, not a fifth mode: it re-grades the same manifest and, instead of
