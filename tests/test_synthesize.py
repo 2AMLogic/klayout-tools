@@ -52,7 +52,11 @@ from unittest.mock import patch
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
-from helpers.subprocess_fakes import _patch_yosys_run, fake_completed
+from helpers.subprocess_fakes import (
+    _patch_yosys_run,
+    fake_completed,
+    write_yosys_stats,
+)
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
@@ -698,8 +702,13 @@ def _stub_yosys_success(
     netlist_body: str | None = None,
     memory_evidence: tuple[dict, dict] | None = None,
     blackbox_listing: str = "",
+    pre_map_module_stats: dict | None = None,
 ) -> None:
     """Stub `synthesize.subprocess.run` for a successful `run_synthesize`.
+
+    ``pre_map_module_stats`` (issue #10775) is the pre-``dfflibmap``
+    ``stat -json`` module block ``structural.latches`` is read from; ``None``
+    writes the final block there too.
 
     ``memory_evidence`` (issue #2745) is ``(elaborated_modules,
     pre_lowering_modules)`` -- the `stat -json` ``modules`` dicts the side
@@ -773,9 +782,14 @@ def _stub_yosys_success(
             with open(stats_path, "w", encoding="utf-8") as handle:
                 json.dump({"modules": {f"\\{hdl_toplevel}": baseline_stats}}, handle)
             return fake_completed(returncode=0)
-        stats_path, netlist_path = _script_output_paths(script_path, cwd=cwd)
-        with open(stats_path, "w", encoding="utf-8") as handle:
-            json.dump({"modules": {f"\\{hdl_toplevel}": stats}}, handle)
+        _, netlist_path = _script_output_paths(script_path, cwd=cwd)
+        pre_map = pre_map_module_stats or stats
+        write_yosys_stats(
+            script_path,
+            {"modules": {f"\\{hdl_toplevel}": stats}},
+            {"modules": {f"\\{hdl_toplevel}": pre_map}},
+            cwd=cwd,
+        )
         with open(netlist_path, "w", encoding="utf-8") as handle:
             handle.write(netlist_text)
         abc_log_path = _script_abc_log_path(script_path, cwd=cwd)
@@ -2057,11 +2071,12 @@ def test_run_synthesize_stubbed_engine_version_unresolvable(tmp_path, monkeypatc
             script_path = cmd[2]
             if script_path.endswith("_memory_evidence.ys"):
                 return fake_completed(returncode=0)  # Issue #2745 side run.
-            stats_path, netlist_path = _script_output_paths(
-                script_path, cwd=kwargs.get("cwd")
+            _, netlist_path = _script_output_paths(script_path, cwd=kwargs.get("cwd"))
+            write_yosys_stats(
+                script_path,
+                {"modules": {"\\gcd": _GCD_MODULE_STATS}},
+                cwd=kwargs.get("cwd"),
             )
-            with open(stats_path, "w", encoding="utf-8") as handle:
-                json.dump({"modules": {"\\gcd": _GCD_MODULE_STATS}}, handle)
             with open(netlist_path, "w", encoding="utf-8") as handle:
                 handle.write("// fake netlist\n")
             abc_log_path = _script_abc_log_path(script_path, cwd=kwargs.get("cwd"))
@@ -2160,12 +2175,11 @@ def _stub_hierarchical_yosys(
         if script_path.endswith("_memory_evidence.ys"):
             return fake_completed(returncode=0)  # Issue #2745 side run.
         cwd = kwargs.get("cwd")
-        stats_path, netlist_path = _script_output_paths(script_path, cwd=cwd)
+        _, netlist_path = _script_output_paths(script_path, cwd=cwd)
         payload: dict = {"modules": modules}
         if design is not None:
             payload["design"] = design
-        with open(stats_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
+        write_yosys_stats(script_path, payload, cwd=cwd)
         with open(netlist_path, "w", encoding="utf-8") as handle:
             handle.write("// fake mapped netlist\n")
         abc_log_path = _script_abc_log_path(script_path, cwd=cwd)
@@ -4005,12 +4019,13 @@ def test_cli_pdk_flag_pins_variant(tmp_path, monkeypatch, capsys):
 # `structural`/`warnings` (issue #1588): an additive pass/fail verdict over
 # inferred latches, combinational loops, and multiply-driven nets, plus a
 # bounded, deterministic summary of every `Warning: ` line in the captured
-# Yosys run log. `_compute_structural`/`_summarize_warnings` are exercised
-# both directly (against real, live-captured Yosys 0.68 log excerpts -- see
-# `_REAL_LATCH_LOG`/`_REAL_LOOP_LOG`/`_REAL_MULTI_DRIVEN_LOG` below, captured
-# from real `latch`/`comb-loop`/`multi-driven` RTL fixtures synthesized
-# against a real sky130 install) and through `run_synthesize`/the CLI via
-# `_stub_yosys_success`'s `yosys_log` parameter.
+# Yosys run log. `_summarize_warnings` and the end-to-end `structural` path
+# are exercised here (against real, live-captured Yosys 0.68 log excerpts --
+# see `_REAL_LATCH_LOG`/`_REAL_LOOP_LOG`/`_REAL_MULTI_DRIVEN_LOG` below,
+# captured from real `latch`/`comb-loop`/`multi-driven` RTL fixtures
+# synthesized against a real sky130 install) through `run_synthesize`/the
+# CLI via `_stub_yosys_success`'s `yosys_log` parameter;
+# `_compute_structural`'s direct tests are in `test_synthesize_structural.py`.
 # --------------------------------------------------------------------------- #
 
 #: A real Yosys 0.68 run's own `Warning: Latch inferred ...` line (captured
@@ -4059,73 +4074,15 @@ _REAL_MULTI_DRIVEN_LOG = (
     'Warning: Detected 9 multi-output cells (for example, "sky130_fd_sc_hd__fa_1").\n'
 )
 
-#: A real Yosys 0.68 `stat -json` `num_cells_by_type` block for the
-#: `latch_bad` fixture above (`always @(*) if (en) q = d;`), captured live
-#: against a real sky130 install: `dfflibmap` maps only flip-flops, so the
-#: inferred latch survives, unmapped, as the bare gate-level primitive
-#: `$_DLATCH_P_`.
+#: A real `stat -json` `num_cells_by_type` block for the `latch_bad` fixture
+#: above (`always @(*) if (en) q = d;`), captured live against a real sky130
+#: install: taken before `dfflibmap`, where the inferred latch is always the
+#: bare gate-level primitive `$_DLATCH_P_`, whichever Yosys version runs.
 _REAL_LATCH_MODULE_STATS = {
     "num_wires": 3,
     "num_cells": 1,
     "num_cells_by_type": {"$_DLATCH_P_": 1},
 }
-
-
-def test_compute_structural_real_latch_log_and_stats():
-    structural = synthesize._compute_structural(
-        _REAL_LATCH_MODULE_STATS, _REAL_LATCH_LOG, 0
-    )
-    assert structural == {
-        "latches": 1,
-        "expected_latches": 0,
-        "unexpected_latches": 1,
-        "comb_loops": 0,
-        "multi_driven": 0,
-        "has_critical": True,
-    }
-
-
-def test_compute_structural_expected_latches_suppresses_has_critical():
-    """`structural.expected_latches` (`request.structural.expected_latches`)
-    lets a caller declare an intentional latch, so it does not trip
-    `has_critical`."""
-    structural = synthesize._compute_structural(
-        _REAL_LATCH_MODULE_STATS, _REAL_LATCH_LOG, 1
-    )
-    assert structural["latches"] == 1
-    assert structural["unexpected_latches"] == 0
-    assert structural["has_critical"] is False
-
-
-def test_compute_structural_real_comb_loop_log():
-    structural = synthesize._compute_structural({}, _REAL_LOOP_LOG, 0)
-    assert structural["comb_loops"] == 1
-    assert structural["multi_driven"] == 0
-    assert structural["has_critical"] is True
-
-
-def test_compute_structural_real_multi_driven_log_deduplicates_repeats():
-    """`synth`'s own internal `check` sub-stages can reprint an unresolved
-    problem's identical warning text more than once (verified live: 2
-    occurrences for one real conflict) -- `structural.multi_driven` counts
-    *distinct* problems, not raw lines, so this must still be `1`."""
-    structural = synthesize._compute_structural({}, _REAL_MULTI_DRIVEN_LOG, 0)
-    assert structural["multi_driven"] == 1
-    assert structural["comb_loops"] == 0
-    assert structural["has_critical"] is True
-
-
-def test_compute_structural_clean_design_no_critical():
-    structural = synthesize._compute_structural(_GCD_MODULE_STATS, "", 0)
-    assert structural["has_critical"] is False
-    assert structural == {
-        "latches": 0,
-        "expected_latches": 0,
-        "unexpected_latches": 0,
-        "comb_loops": 0,
-        "multi_driven": 0,
-        "has_critical": False,
-    }
 
 
 def test_summarize_warnings_real_multi_driven_log_bounded_and_sorted():
@@ -6732,7 +6689,8 @@ def test_memory_mapping_production_script_has_no_evidence_passes(tmp_path, monke
     production = Path(_abs_path(report["run_script_path"], tmp_path)).read_text()
     assert "-run :fine" not in production
     assert "select -list" not in production
-    assert production.count(" stat ") == 1
+    assert production.count(" stat -json ") == 1
+    assert production.count(" stat -liberty ") == 1
     evidence = Path(_abs_path(report["memory_mapping"]["script_path"], tmp_path))
     evidence_text = evidence.read_text()
     assert "synth -top gcd -run :fine" in evidence_text
