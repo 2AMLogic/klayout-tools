@@ -453,6 +453,22 @@ def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):
     assert saved["engine_version"] is None
 
 
+def test_a_set_aside_corner_keeps_no_library_hash(tmp_path, monkeypatch):
+    """A rerun corner must not inherit the set-aside run's ``models.lib``."""
+    models, _ = _write_deck(tmp_path, monkeypatch, WORKER[0])
+    netlist = BatchNetlist.capture({"models": models}, str(tmp_path / "body.spice"))
+    path = tmp_path / "checkpoint.json"
+    _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
+    checkpoint.record_many([("unit", {"status": "pass"})], "46", {"unit": "a" * 64})
+    _, _, restored = restore_checkpoint(str(path), "fingerprint")
+
+    assert sim_batch_worker_library.set_aside_checkpoint(restored, netlist)
+    assert restored.worker_models_lib == {}
+    restored.record("unit", {"status": "pass"}, None)
+
+    assert "worker_models_lib_sha256" not in json.loads(path.read_text())
+
+
 def test_capacity_retry_preserves_its_checkpoint_and_collected_shard(
     tmp_path, monkeypatch, capsys
 ):

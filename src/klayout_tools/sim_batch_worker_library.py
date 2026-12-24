@@ -63,6 +63,8 @@ def set_aside_checkpoint(checkpoint: Any, netlist: Any) -> bool:
     )
     checkpoint.completed = {}
     checkpoint.engine_version = None
+    # A rerun corner must not inherit the models.lib hash of the run set aside.
+    checkpoint.worker_models_lib = {}
     return True
 
 
