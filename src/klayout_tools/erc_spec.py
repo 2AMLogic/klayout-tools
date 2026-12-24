@@ -4,9 +4,10 @@ The dict-in / validated-dict-or-:class:`ErcError`-out half of
 ``klayout_tools.erc``, split out of it by subsystem (same convention as
 ``lvs_runset.py`` / ``lvs_combine.py``): every ``_validate_*`` /
 ``_parse_*`` reader of the ``--spec`` file, the ``_*_KEYS`` tables that
-reject unrecognised keys, and :class:`ErcError`. No KLayout geometry work
-lives here. ``erc.py`` imports these names back, so
-``from klayout_tools.erc import ErcError`` keeps working.
+reject unrecognised keys, and :class:`ErcError`, which
+:mod:`~klayout_tools.erc_errors` defines since this file reached its size
+ceiling. No KLayout geometry work lives here. ``erc.py`` imports these names
+back, so ``from klayout_tools.erc import ErcError`` keeps working.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
 from ._paths import parse_layer_datatype, reject_unknown_keys, validate_via_entries
+from .erc_errors import ErcError
 from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
     _parse_anchor,
     _parse_expected_conductor_boxes,
@@ -136,22 +138,6 @@ _TIE_KEYS = (
 )
 _TIES_DISCLOSURE_KEYS = ("reason", "kind", "undeclared_classes")
 _ANTENNA_LIMIT_KEYS = ("layer", "max_ratio", "source")
-
-
-class ErcError(Exception):
-    """Raised when ``klt erc`` cannot run: a bad layout/spec file, a
-    malformed stackup/via declaration, an unresolvable top cell, an unknown
-    ``--pdk`` name, or a spec whose gate role matches no geometry at all.
-
-    The CLI turns this into a clean stderr message + exit code 1, never a
-    traceback -- see ``docs/json-contract.md``. ``carried`` (issue #10801)
-    names the strings ``message`` interpolates from a file, which the text
-    error line shows escaped; ``str(exc)`` is the message as composed.
-    """
-
-    def __init__(self, message: str, *carried: str) -> None:
-        super().__init__(message)
-        self.carried = carried
 
 
 def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, Any]]:
@@ -289,7 +275,11 @@ def _validate_antenna_limits(
 
 
 def _validate_antenna_limit_entry(
-    entry: Any, spec_path: str, where: str, stackup_names: list[str], gate_name: str
+    entry: Any,
+    spec_path: str,
+    where: str,
+    stackup_names: list[str],
+    gate_name: str,
 ) -> dict[str, Any]:
     """One ``antenna_limits[]`` entry: object shape, keys, then each field."""
     if not isinstance(entry, dict):
@@ -302,7 +292,8 @@ def _validate_antenna_limit_entry(
     if not isinstance(layer, str) or layer not in stackup_names:
         raise ErcError(
             f"spec '{spec_path}': {where}.layer {layer!r} is not a stackup "
-            f"name (known: {', '.join(stackup_names)})"
+            f"name (known: {', '.join(stackup_names)})",
+            *stackup_names,
         )
     if layer == gate_name:
         raise ErcError(
@@ -867,11 +858,13 @@ def _parse_well_declaration(
     entry: dict[str, Any], spec_path: str, index: int
 ) -> dict[str, Any]:
     """One ``ties[]`` entry's well declaration -- the ``well_layer`` key or a
-    substrate source (issues #2255, #3750 and #10379), plus the four well-side
-    class selectors that ride on the first (:func:`_parse_well_selection`).
+    substrate source (issues #2255, #3750 and #10379), plus
+    the four well-side class selectors that ride on the first
+    (:func:`_parse_well_selection`).
 
-    Two mutually exclusive forms for *where the well is*, because they are different
-    evidence and conflating them would let an assertion hide behind drawn geometry:
+    Two mutually exclusive forms for *where the well is*, because they are
+    different evidence and conflating them would let an assertion hide behind
+    drawn geometry:
 
     - ``"well_layer": "<layer>/<datatype>"`` (every spec before #2255) --
       the drawn well/tub layer, each of whose merged shapes is checked

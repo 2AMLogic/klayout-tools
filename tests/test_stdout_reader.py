@@ -2,7 +2,11 @@
 
 Issue #10424: ``klt drc --check report.json | head -1``, or a supervisor that
 stops reading, exits with the verdict -- never CPython's shutdown-flush
-status ``120``, never a ``BrokenPipeError`` traceback."""
+status ``120``, never a ``BrokenPipeError`` traceback.
+
+Issue #10450: the stdout writes that bypass ``emit_success`` -- a bare
+``klt``'s blurb, ``--version``, argparse's help -- keep their exit ``0`` the
+same way, and with stdout closed at launch (``klt ... >&-``)."""
 
 import errno
 import json
@@ -188,3 +192,74 @@ def test_cli_check_keeps_its_verdict_without_a_stdout_reader(format):
         assert json.loads(report)["status"] == "drifted"
     else:
         assert "status: drifted\n" in report
+
+
+#: Invocations that write to stdout outside ``emit_success``, each exiting
+#: ``0`` with a connected reader: the blurb ``cli.main`` prints for a bare
+#: ``klt``, the ``--version`` action, and argparse's help for the top level
+#: and for a subcommand (issue #10450).
+_OUTSIDE_EMIT_SUCCESS = [
+    [],
+    ["--version"],
+    ["--help"],
+    ["version", "--help"],
+]
+
+
+def _klt_command(args: list[str], unbuffered: bool) -> list[str]:
+    """``klt args`` in a fresh interpreter; ``unbuffered`` is ``python -u``."""
+    return [
+        sys.executable,
+        *(["-u"] if unbuffered else []),
+        "-m",
+        "klayout_tools.cli",
+        *args,
+    ]
+
+
+def _run_klt(cmd: list[str], **run) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd, stderr=subprocess.PIPE, cwd=_REPO_ROOT, timeout=120, **run
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize(
+    "args", _OUTSIDE_EMIT_SUCCESS, ids=["bare", "--version", "--help", "version --help"]
+)
+@pytest.mark.parametrize("unbuffered", [False, True], ids=["buffered", "unbuffered"])
+def test_cli_stdout_writes_outside_emit_success_keep_exit_0_without_a_reader(
+    args, unbuffered
+):
+    """Regression test for #10450: ``klt``, ``klt --version`` and ``klt
+    --help`` exit ``0`` with a connected stdout, with stdout closed at
+    launch (``>&-``), and with a pipe whose reader closed its end before the
+    process started.
+
+    Before the fix, with the reader gone, the blurb and the version line
+    exited ``120`` (buffered) or ``1`` with a ``BrokenPipeError`` traceback
+    (unbuffered), and a subcommand's help -- short enough to stay in the
+    stream's buffer until the shutdown flush -- exited ``120``. The top
+    level's help is the long case, which already came out ``0``: its write
+    fails inside argparse's own ``_print_message``, which swallows the error.
+
+    Closed at launch leaves ``sys.stdout`` ``None``: the ``print`` calls are
+    no-ops then, and argparse writes the help text to stderr instead.
+    """
+    connected = _run_klt(_klt_command(args, unbuffered), stdout=subprocess.PIPE)
+    closed = _run_klt(
+        ["sh", "-c", 'exec "$@" >&-', "sh", *_klt_command(args, unbuffered)],
+        stdout=subprocess.PIPE,
+    )
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        deserted = _run_klt(_klt_command(args, unbuffered), stdout=write_end)
+    finally:
+        os.close(write_end)
+
+    assert connected.stdout
+    assert connected.returncode == closed.returncode == deserted.returncode == 0
+    assert connected.stderr == deserted.stderr == b""
+    assert closed.stdout == b""
+    assert closed.stderr == (connected.stdout if "--help" in args else b"")

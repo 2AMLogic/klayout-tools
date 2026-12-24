@@ -19,12 +19,13 @@ class ErcRerunError(ErcError):
     the committed report recorded (issue #10771).
 
     ``carried`` is those strings -- the layout, the spec, the top cell and
-    the deck -- and whatever the run's own error carried, such as a top cell
-    name read from the layout (issue #10801), for the CLI's ``--format text``
-    error line to show each of their control characters as an escape: a
-    report is a committed file a contributor's PR can shape, and printed raw
-    an ESC in a recorded path drove the terminal and a line break in it split
-    the line. ``str(exc)``, which a library caller and the JSON envelope's
+    the deck, then whatever the run's own error carried, such as stackup
+    names from the spec (issue #10784) or a top cell name read from the
+    layout (issue #10801) -- for the CLI's ``--format text`` error line to
+    show each of their control characters as an escape: a report is a
+    committed file a contributor's PR can shape, and printed raw an ESC in a
+    recorded path drove the terminal and a line break in it split the line.
+    ``str(exc)``, which a library caller and the JSON envelope's
     ``error.message`` read, is the message as composed.
     """
 
