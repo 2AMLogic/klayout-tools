@@ -1,15 +1,18 @@
-"""Pin labels on a bond pad in ``klt pex --resistance-network`` (#10720).
+"""Nets whose pin labels stay joined in ``klt pex --resistance-network`` (#10720).
 
 A label whose metal is exactly as wide as it is tall attaches to the resistance
 graph at a point, which the mesh around it does not resolve. Such a net keeps
-its joined pin.
+its joined pin. So does a net with a capacitor plate the graph cannot place.
 """
+
+from dataclasses import replace
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools import extract as extract_module
-from test_extract_pin_split import METAL1, _draw, _label, _Run
+from test_extract_pin_split import DECK, METAL1, _draw, _label, _Run
+from test_extract_resistance_network_plates import _bottom_plate_bus
 
 
 def _pad_and_wire(pad_height, *labels):
@@ -63,3 +66,21 @@ def test_a_label_on_a_nearly_square_pad_is_a_pin(tmp_path):
     # 4.70 ohm by finite differences (0.25 um cells, a 0.5 um probe at PAD).
     # The mesh in the pad is coarse, so the network reads up to 30 % high.
     assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(4.70, rel=0.3)
+
+
+def test_unattached_capacitor_plate_keeps_the_joined_pin(tmp_path, monkeypatch):
+    """A plate that does not attach (#10577) must not be placed on a landing by
+    distance just because its net's labels could be separate pins."""
+    deck = extract_module.get_parasitics_deck(DECK)
+    # Without a Metal4 sheet resistance the bottom plate gets no graph port.
+    deck = replace(deck, metals=(*deck.metals[:3], None, *deck.metals[4:]))
+    monkeypatch.setattr(extract_module, "get_parasitics_deck", lambda name: deck)
+    layout = _bottom_plate_bus()
+    _label(layout.top_cell(), "AIN", 1000, 1650)
+    run = _Run(tmp_path, layout)
+
+    assert run.ports == ["AIN|G", "vsubs"]
+    assert run.net("AIN|G")["network"]["written"] == "legacy"
+    report = run.labels("AIN|G")
+    assert report["separate_pins"] is False
+    assert report["reason"] == "terminal_mismatch"

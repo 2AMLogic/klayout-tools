@@ -321,7 +321,10 @@ def split_pin_plan(
     if split is None or split.graph is None:
         return None, None
     graph = split.graph
-    if graph["status"] != "ok":
+    # A solved graph can still disown a card terminal (a MiM plate that did not
+    # attach, #10577). The mapping below would place it by distance.
+    reason = graph.get("resistance_source_reason")
+    if graph["status"] != "ok" or reason == "terminal_mismatch":
         split.reason = _legacy_fallback_reason(graph)
         return None, None
     network = None
