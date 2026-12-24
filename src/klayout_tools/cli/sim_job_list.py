@@ -63,6 +63,25 @@ def _reservation_summary(report: dict) -> str:
     )
 
 
+def _reservation_split(fleet: dict) -> list[str]:
+    """Name the waiting launches' share of the reservations that were reported.
+
+    The rest is every other reservation: an admitted launch whose instance is
+    not in the inventory yet, as much as a hold that outlived its job.
+    """
+    if fleet["vcpus_reserved"] is None or fleet["reservation_count"] == 0:
+        return []
+    waiting, count = fleet["vcpus_waiting"], fleet["waiting_launch_count"]
+    if waiting is None:
+        return ["  Waiting launches: not reported by the fleet provisioner"]
+    return [
+        f"  Waiting launches: {count} holding {waiting} vCPU",
+        f"  Other reservations: {fleet['reservation_count'] - count} holding "
+        f"{fleet['vcpus_reserved'] - waiting} vCPU (admitted launches not yet in "
+        "the inventory, or holds that outlived their job)",
+    ]
+
+
 def _print_fleet(report: dict) -> None:
     fleet = report["fleet"]
     print(f"Fleet at {report['observed_at']}")
@@ -82,6 +101,8 @@ def _print_fleet(report: dict) -> None:
         limit = f"of {budget} ({headroom} remaining)"
     print(f"Shared vCPU budget: {used} {limit}")
     print(f"Launch reservations: {_reservation_summary(report)}")
+    for line in _reservation_split(fleet):
+        print(line)
     print(
         "These budgets do not show Spot capacity or whether a job fits "
         "its profile vCPU slice."

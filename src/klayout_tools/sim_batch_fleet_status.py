@@ -14,7 +14,23 @@ from .sim_errors import SimError
 
 _UNREADABLE = "batch_fleet_status_unreadable"
 _INSTANCE_FIELDS = ("id", "type", "az", "state", "lifecycle", "launch_time")
-_RESERVATION_FIELDS = ("vcpus_reserved", "reservation_count", "oldest_reservation_at")
+_RESERVATION_FIELDS = (
+    "vcpus_reserved",
+    "reservation_count",
+    "oldest_reservation_at",
+    "vcpus_waiting",
+    "waiting_launch_count",
+)
+_COUNTED_FIELDS = (
+    "vcpus_reserved",
+    "reservation_count",
+    "vcpus_waiting",
+    "waiting_launch_count",
+)
+_WAITING_PARTS = (
+    ("vcpus_waiting", "vcpus_reserved"),
+    ("waiting_launch_count", "reservation_count"),
+)
 
 
 def _counter(inventory: dict, name: str) -> int:
@@ -37,9 +53,12 @@ def _reservations(inventory: dict) -> dict:
 
     A provisioner that does not report reservations omits the fields, and one
     that could not read them sends null. Neither means that no vCPU is held.
+    `vcpus_waiting` and `waiting_launch_count` are the share of that held by
+    launches still waiting for admission; a provisioner older than the split
+    omits both, so they are null there too.
     """
     held = {name: inventory.get(name) for name in _RESERVATION_FIELDS}
-    for name in ("vcpus_reserved", "reservation_count"):
+    for name in _COUNTED_FIELDS:
         if held[name] is not None:
             _counter(inventory, name)
     oldest = held["oldest_reservation_at"]
@@ -53,6 +72,12 @@ def _reservations(inventory: dict) -> dict:
         held["vcpus_reserved"] or oldest is not None
     ):
         raise ValueError("reservation_count is 0 but a reservation is described")
+    if (held["vcpus_waiting"] is None) != (held["waiting_launch_count"] is None):
+        raise ValueError("only one of vcpus_waiting and waiting_launch_count is given")
+    for part, total in _WAITING_PARTS:
+        value = held[part]
+        if value is not None and value > held[total]:
+            raise ValueError(f"{part} is larger than {total}")
     return held
 
 

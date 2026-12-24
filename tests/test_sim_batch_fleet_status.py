@@ -16,8 +16,20 @@ AT = "2026-11-24T12:00:00Z"
 EARLY = "2026-11-24T11:00:00+00:00"
 LATE = "2026-11-24T11:30:00+00:00"
 LIST = ["sim", "--list-jobs", "--format", "json"]
-UNREPORTED = dict(
-    vcpus_reserved=None, reservation_count=None, oldest_reservation_at=None
+SPLIT_UNREPORTED = dict(vcpus_waiting=None, waiting_launch_count=None)
+UNREPORTED = (
+    dict(vcpus_reserved=None, reservation_count=None, oldest_reservation_at=None)
+    | SPLIT_UNREPORTED
+)
+TAIL = (
+    "These budgets do not show Spot capacity or whether a job fits "
+    "its profile vCPU slice."
+)
+CAP = "Instance cap: 1 of 10 (9 remaining, launch reservations not counted)"
+NOT_REPORTED = "  Waiting launches: not reported by the fleet provisioner"
+OTHER = (
+    "  Other reservations: {count} holding {vcpus} vCPU (admitted launches not "
+    "yet in the inventory, or holds that outlived their job)"
 )
 
 
@@ -46,9 +58,15 @@ def inventory(*rows, budget=96):
 
 
 def reservations(vcpus, count, oldest):
+    """What a provisioner older than the waiting split sends."""
     return dict(
         vcpus_reserved=vcpus, reservation_count=count, oldest_reservation_at=oldest
     )
+
+
+def waiting(held, vcpus, launches):
+    """The same figures with the part held by waiting launches added."""
+    return held | dict(vcpus_waiting=vcpus, waiting_launch_count=launches)
 
 
 @pytest.fixture
@@ -152,6 +170,13 @@ def test_empty_fleet_and_no_budget(runner, capsys):
         (reservations(48, 3, EARLY), None, None),
         # The headroom does not depend on the age, so an undated hold is usable.
         (reservations(48, 3, None), 96, 32),
+        # A waiting launch holds its vCPU like any other reservation: the split
+        # does not change the headroom, and a null split is kept apart.
+        (waiting(reservations(48, 3, EARLY), 32, 2), 96, 32),
+        (waiting(reservations(48, 3, EARLY), 48, 3), 96, 32),
+        (waiting(reservations(48, 3, EARLY), 0, 0), 96, 32),
+        (waiting(reservations(0, 0, None), 0, 0), 96, 80),
+        (waiting(reservations(48, 3, EARLY), None, None), 96, 32),
     ],
 )
 def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroom):
@@ -163,14 +188,23 @@ def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroo
         instance_cap=10,
         instance_headroom=9,
         vcpus_in_use=16,
-        **held,
+        **(SPLIT_UNREPORTED | held),
         vcpu_budget=budget,
         vcpu_headroom=headroom,
     )
 
 
 @pytest.mark.parametrize(
-    "held", [{}, UNREPORTED, reservations(None, 3, EARLY)], ids=str
+    "held",
+    [
+        {},
+        UNREPORTED,
+        reservations(None, 3, EARLY),
+        # A split beside an unknown total describes nothing and is dropped.
+        waiting(UNREPORTED, 256, 8),
+        waiting(reservations(None, 3, EARLY), 0, 0),
+    ],
+    ids=str,
 )
 def test_unreported_reservations_leave_vcpu_headroom_unknown(runner, capsys, held):
     listed = inventory(instance("i-example", "job-a", EARLY)) | held
@@ -200,6 +234,23 @@ def test_unreported_reservations_leave_vcpu_headroom_unknown(runner, capsys, hel
         reservations(48, 0, None),
         reservations(0, 0, EARLY),
         {"vcpus_reserved": 0},
+        # The waiting figures are counters like the others.
+        waiting(reservations(48, 3, EARLY), "32", 2),
+        waiting(reservations(48, 3, EARLY), -1, 2),
+        waiting(reservations(48, 3, EARLY), True, 2),
+        waiting(reservations(48, 3, EARLY), 32, 1.5),
+        waiting(reservations(48, 3, EARLY), 32, "two"),
+        waiting(reservations(48, 3, EARLY), 32, -2),
+        # Waiting launches are reservations, so each figure fits in its total.
+        waiting(reservations(48, 3, EARLY), 64, 2),
+        waiting(reservations(48, 3, EARLY), 32, 4),
+        waiting(reservations(0, 0, None), 1, 0),
+        waiting(reservations(0, 0, None), 0, 1),
+        # The provisioner sends the pair together or not at all.
+        waiting(reservations(48, 3, EARLY), 32, None),
+        reservations(48, 3, EARLY) | dict(waiting_launch_count=2),
+        # An invalid split is refused even when the vCPU held is unknown.
+        UNREPORTED | dict(vcpus_waiting=-1, waiting_launch_count=8),
     ],
     ids=str,
 )
@@ -216,16 +267,22 @@ def test_invalid_reservations_are_a_typed_error(runner, capsys, held):
             reservations(48, 3, "2026-11-24T09:46:00Z"),
             96,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use + 48 reserved of 96 (32 remaining)",
                 "Launch reservations: 3 holding 48 vCPU, oldest 2 h 14 min old",
+                "@NR@",
+                "@TAIL@",
             ],
         ),
         (
             reservations(16, 1, LATE),
             None,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use + 16 reserved (budget unavailable)",
                 "Launch reservations: 1 holding 16 vCPU, oldest 30 min old",
+                "@NR@",
+                "@TAIL@",
             ],
         ),
         # A reservation stamped by a host whose clock runs ahead.
@@ -233,42 +290,115 @@ def test_invalid_reservations_are_a_typed_error(runner, capsys, held):
             reservations(16, 1, "2026-11-24T12:00:30Z"),
             96,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use + 16 reserved of 96 (64 remaining)",
                 "Launch reservations: 1 holding 16 vCPU, oldest 0 min old",
+                "@NR@",
+                "@TAIL@",
             ],
         ),
         (
             reservations(16, 1, None),
             96,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use + 16 reserved of 96 (64 remaining)",
                 "Launch reservations: 1 holding 16 vCPU, oldest age not reported",
+                "@NR@",
+                "@TAIL@",
+            ],
+        ),
+        # The fleet of 2026-12-24: nothing running, most of the budget waiting.
+        (
+            waiting(reservations(448, 14, EARLY), 256, 8),
+            224,
+            [
+                "@CAP@",
+                "Shared vCPU budget: 16 in use + 448 reserved of 224 (-240 remaining)",
+                "Launch reservations: 14 holding 448 vCPU, oldest 1 h 0 min old",
+                "  Waiting launches: 8 holding 256 vCPU",
+                OTHER.format(count=6, vcpus=192),
+                "@TAIL@",
+            ],
+        ),
+        # Every reservation waits, and none does.
+        (
+            waiting(reservations(64, 2, EARLY), 64, 2),
+            96,
+            [
+                "@CAP@",
+                "Shared vCPU budget: 16 in use + 64 reserved of 96 (16 remaining)",
+                "Launch reservations: 2 holding 64 vCPU, oldest 1 h 0 min old",
+                "  Waiting launches: 2 holding 64 vCPU",
+                OTHER.format(count=0, vcpus=0),
+                "@TAIL@",
+            ],
+        ),
+        (
+            waiting(reservations(16, 1, LATE), 0, 0),
+            96,
+            [
+                "@CAP@",
+                "Shared vCPU budget: 16 in use + 16 reserved of 96 (64 remaining)",
+                "Launch reservations: 1 holding 16 vCPU, oldest 30 min old",
+                "  Waiting launches: 0 holding 0 vCPU",
+                OTHER.format(count=1, vcpus=16),
+                "@TAIL@",
+            ],
+        ),
+        # A null split reads like an absent one.
+        (
+            waiting(reservations(48, 3, EARLY), None, None),
+            96,
+            [
+                "@CAP@",
+                "Shared vCPU budget: 16 in use + 48 reserved of 96 (32 remaining)",
+                "Launch reservations: 3 holding 48 vCPU, oldest 1 h 0 min old",
+                "@NR@",
+                "@TAIL@",
             ],
         ),
         (
             reservations(0, 0, None),
             96,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use + 0 reserved of 96 (80 remaining)",
                 "Launch reservations: none",
+                "@TAIL@",
             ],
         ),
         (
-            {},
+            waiting(reservations(0, 0, None), 0, 0),
             96,
             [
-                "Shared vCPU budget: 16 in use of 96 (remaining unknown)",
-                "Launch reservations: not reported by the fleet provisioner, "
-                "so remaining vCPU is unknown",
+                "@CAP@",
+                "Shared vCPU budget: 16 in use + 0 reserved of 96 (80 remaining)",
+                "Launch reservations: none",
+                "@TAIL@",
             ],
         ),
         (
             {},
             None,
             [
+                "@CAP@",
                 "Shared vCPU budget: 16 in use (budget unavailable)",
                 "Launch reservations: not reported by the fleet provisioner, "
                 "so remaining vCPU is unknown",
+                "@TAIL@",
+            ],
+        ),
+        # A split beside an unknown total says nothing.
+        (
+            UNREPORTED | dict(vcpus_waiting=256, waiting_launch_count=8),
+            96,
+            [
+                "@CAP@",
+                "Shared vCPU budget: 16 in use of 96 (remaining unknown)",
+                "Launch reservations: not reported by the fleet provisioner, "
+                "so remaining vCPU is unknown",
+                "@TAIL@",
             ],
         ),
     ],
@@ -278,10 +408,12 @@ def test_text_output_states_reservations(runner, capsys, held, budget, expected)
     runner.default = fake_completed(json.dumps(listed | held))
     assert main(["sim", "--list-jobs", "--format", "text"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1:4] == [
-        "Instance cap: 1 of 10 (9 remaining, launch reservations not counted)",
-        *expected,
+    expected = [
+        line.replace("@CAP@", CAP).replace("@NR@", NOT_REPORTED).replace("@TAIL@", TAIL)
+        for line in expected
     ]
+    assert lines[: 1 + len(expected)] == [f"Fleet at {AT}", *expected]
+    assert lines[-1] == "  i-example  m7i.4xlarge  us-east-1a  running"
 
 
 def test_request_supplies_region_and_profile(tmp_path, monkeypatch, runner, capsys):
