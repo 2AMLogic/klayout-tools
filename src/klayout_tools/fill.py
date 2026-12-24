@@ -34,6 +34,7 @@ rewritten.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._c_stdout import magic_output_problem
@@ -95,8 +96,8 @@ _EXCLUDE_MARKERS: dict[str, list[tuple[int, int]]] = {
 
 class FillError(Exception):
     """Raised when fill cannot be attempted (bad request, unreadable layout,
-    unmapped layer, an output name that selects Magic output, ...). The CLI
-    turns this into exit code 1."""
+    unmapped layer, an output name that selects Magic output, an output path
+    that is the input, ...). The CLI turns this into exit code 1."""
 
 
 def _finite_positive(value: Any, name: str, allow_zero: bool = False) -> float:
@@ -372,6 +373,10 @@ def run_fill(
 
     ``spacing_um`` is required: no PDK fill-to-drawing spacing is encoded in
     this repo with a citable source.
+
+    Raises :class:`FillError` before the input is read when ``output_path``
+    resolves to ``layout_path`` (``os.path.realpath``, so another spelling or
+    a symlink counts): fill writes a new layout, it never modifies the input.
     """
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
@@ -379,6 +384,11 @@ def run_fill(
     problem = magic_output_problem(output_path)
     if problem:
         raise FillError(problem)
+    if os.path.realpath(output_path) == os.path.realpath(layout_path):
+        raise FillError(
+            "--output must differ from the input: klt fill writes a new layout, "
+            "it never modifies the input"
+        )
 
     layout = load_layout(layout_path, FillError)
     import klayout.db as kdb

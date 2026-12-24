@@ -9,7 +9,5 @@
   `e^{jωt}` phasor convention, optional ground plane) lives in
   `native/mom/src/layered/` and is validated against closed-form image
   charges, a dielectric slab's image series, a direct solve of the interface
-  conditions and an independent finite-volume solve. In this release the
-  reported capacitance still assumes one homogeneous
-  `background_permittivity` medium, and a `warnings` entry says so; the
-  substrate-aware capacitance solve is #10059.
+  conditions and an independent finite-volume solve. The substrate-aware
+  capacitance and shunt solve using this kernel is described in #10059.
