@@ -60,6 +60,7 @@ from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
 from ._stdout_encoding import escaped
+from .erc_short_text import print_short_location, print_short_path
 from .output import (
     emit_error,
     emit_success,
@@ -331,53 +332,6 @@ def _print_compact_note(report: dict) -> None:
     )
 
 
-def _where(bbox: dict) -> str:
-    """A raw-database-unit box in the rendering ``klt drc``'s own text
-    violations use."""
-    return f"({bbox['left']},{bbox['bottom']})-({bbox['right']},{bbox['top']})"
-
-
-def _print_short_location(finding: dict) -> None:
-    """Where a metal ``erc.supply_short`` is (issue #10716): the text view
-    of ``labels`` -- the shorted island and the two labels the path runs
-    between. Printed only for a finding that carries the fields, so every
-    other rule, and every stored payload produced before they existed,
-    renders exactly as before."""
-    labels = finding.get("labels")
-    if labels is None:
-        return
-    if finding.get("bbox") is not None:
-        print(
-            f"    shorted island: {_where(finding['bbox'])}  layer={finding['layer']}"
-        )
-    ends = []
-    for name in (finding["net"], finding["other_net"]):
-        label = next((entry for entry in labels if entry["net"] == name), None)
-        if label is None:
-            ends.append(f"{name} (no label reached)")
-        else:
-            ends.append(f"{name} ({label['x']},{label['y']}) on {label['layer']}")
-    print(f"    labels: {' -> '.join(ends)}  ({finding['label_count']} on the island)")
-
-
-def _print_short_path(finding: dict) -> None:
-    """The conductor path of a metal ``erc.supply_short`` (issue #10716):
-    its length, its extent and its listed shapes, one line each."""
-    path = finding.get("path")
-    if path is None:
-        if finding.get("labels") is not None:
-            print("    path: none found between the labels")
-        return
-    count = finding["path_shape_count"]
-    note = f"  (first and last of {count})" if len(path) < count else ""
-    print(
-        f"    path: {count} shape{'s' if count != 1 else ''} over "
-        f"{_where(finding['path_bbox'])}{note}"
-    )
-    for shape in path:
-        print(f"      {shape['layer']} {_where(shape['bbox'])}")
-
-
 def _print_text(report: dict) -> None:
     """The courtesy text view. Every name, path and reason the layout, the
     spec or the caller supplied -- a gate's label, a stackup role, a declared
@@ -504,5 +458,5 @@ def _print_text(report: dict) -> None:
         # A metal `erc.supply_short` (issue #10716) has no islands to list:
         # its two names share one. It says where that island is, which
         # labels the short joins, and the conductor path between them.
-        _print_short_location(finding)
-        _print_short_path(finding)
+        print_short_location(finding)
+        print_short_path(finding)

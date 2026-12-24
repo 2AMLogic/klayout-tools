@@ -3188,7 +3188,10 @@ is registered merged ("Device bodies are not wires" above), so on that role
 the path is made of merged polygons and is coarser than the drawn shapes. When
 no conductor path between the labels can be walked, `path`,
 `path_shape_count` and `path_bbox` are `null` and the island and the labels
-still locate the short. Two runs on the same input report the same location.
+still locate the short. Two shapes meeting at a single point are one case:
+`klt erc` connects them, but the path search can miss the contact, mostly on a
+slanted edge, and then the path is `null` or longer than the shortest one.
+Two runs on the same input report the same location.
 `erc.multiply_driven_net` comes from the same check and is not located: its
 `layer` and `bbox` stay `null`.
 

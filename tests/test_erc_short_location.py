@@ -18,7 +18,9 @@ import pytest
 
 from klayout_tools import erc_short_location
 from klayout_tools.cli import main
+from klayout_tools.cli.erc_short_text import print_short_location
 from klayout_tools.erc import run_erc
+from test_erc_output import _CONTROLS, _text_lines, _with_control
 
 DBU = 0.001
 MET1, MET1_LABEL = (5, 0), (5, 5)
@@ -448,3 +450,49 @@ def test_each_shorted_island_is_located_on_itself(tmp_path):
     assert findings["VDD"]["path_shape_count"] == 3
     assert findings["VBB"]["path"] == [_shape("met1", 0, 20, 10, 21)]
     assert findings["VBB"]["bbox"]["bottom"] == _um(20)
+
+
+@pytest.mark.parametrize(("control", "shown"), _CONTROLS)
+def test_text_shows_the_location_names_escaped(tmp_path, capsys, control, shown):
+    """The location rows print the spec's names -- the island's role, both
+    nets, the label roles and each path shape's role, a via's included -- so a
+    control character in one stays on its row, as in every other row (#10761)."""
+    a, b = f"VDD{control}x", f"VSS{control}x"
+    canvas = _Canvas()
+    canvas.rect(MET1, 0, 0, 50, 2.5)
+    canvas.rect(VIA1, 25, 1, 25.3, 1.3)
+    canvas.rect(MET2, 20, 1, 30, 1.3)
+    canvas.label(MET1_LABEL, a, 5, 1)
+    canvas.label(MET2_LABEL, b, 28, 1.15)
+    gds, spec = tmp_path / "short.gds", tmp_path / "short.erc.json"
+    canvas.layout.write(str(gds))
+    declared = {
+        "stackup": [
+            {"name": "po|ly", "layer": "1/0", "role": "gate"},
+            {"name": "me|t1", "layer": "5/0", "label_layer": "5/5"},
+            {"name": "me|t2", "layer": "7/0", "label_layer": "7/5"},
+        ],
+        "vias": [{"name": "vi|a1", "layer": "6/0", "between": ["me|t1", "me|t2"]}],
+        "nets": [{"name": n, "kind": "supply"} for n in ("VDD|x", "VSS|x")],
+    }
+    spec.write_text(json.dumps(_with_control(declared, control)))
+
+    lines = _text_lines(capsys, ["erc", str(gds), str(spec)], 3)
+
+    for row in (
+        "    shorted island: (0,0)-(50000,2500)  layer=me|t1",
+        "    labels: VDD|x (5000,1000) on me|t1 -> VSS|x (28000,1150) on me|t2"
+        "  (2 on the island)",
+        "      me|t1 (0,0)-(50000,2500)",
+        "      vi|a1 (25000,1000)-(25300,1300)",
+        "      me|t2 (20000,1000)-(30000,1300)",
+    ):
+        assert row.replace("|", shown) in lines
+
+    print_short_location(
+        {"net": a, "other_net": b, "labels": [], "label_count": 0, "bbox": None}
+    )
+    assert capsys.readouterr().out == (
+        "    labels: VDD|x (no label reached) -> VSS|x (no label reached)"
+        "  (0 on the island)\n"
+    ).replace("|", shown)
