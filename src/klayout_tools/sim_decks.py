@@ -1526,11 +1526,11 @@ def _run_decks_batch_pending(
     outdir: str,
     ngspice_binary: str,
     capacity_wait_flag: float | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
-    """Submit only the ``pending`` units as one batch job (an empty report
-    when a resume left nothing to run), or as one job per slice when the
-    split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
-    launch's report (issue #9944)."""
+    """The report of the ``pending`` units' batch jobs
+    (:func:`sim_decks_batch.run_pending`), empty when a resume left nothing to
+    run."""
     if not pending:
         return _build_deck_report(
             units=[],
@@ -1540,32 +1540,15 @@ def _run_decks_batch_pending(
             ngspice_binary=ngspice_binary,
             max_workers=1,
         )
-    pending_ids = {unit["id"] for unit in pending}
-    pending_request = {
-        **request,
-        DECKS_FIELD: [
-            entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
-        ],
-    }
-    from . import sim_decks_batch, sim_decks_resume, sim_decks_split
+    from . import sim_decks_batch
 
-    slices = sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1 or sim_decks_resume.retry_shards():
-        return sim_decks_split.run_split(
-            request,
-            pending_request,
-            slices,
-            request_dir=request_dir,
-            outdir=outdir,
-            capacity_wait_flag=capacity_wait_flag,
-        )
-    files, worker_request = stage_deck_job(pending_request, request_dir=request_dir)
-    return sim_decks_batch._run_decks_batch(
-        pending_request,
-        files,
-        worker_request,
+    return sim_decks_batch.run_pending(
+        request,
+        pending,
+        request_dir=request_dir,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
+        resume=resume,
     )
 
 
@@ -1628,6 +1611,7 @@ def _run_decks_offhost(
             outdir=outdir,
             ngspice_binary=ngspice_binary,
             capacity_wait_flag=capacity_wait_flag,
+            resume=resume,
         )
     # An older worker can return a complete report with paths alone.
     for result in report.get("units", []):
@@ -1673,7 +1657,9 @@ def run_deck_request(
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
     the unit's current key and still verifies on disk, and reports it with
-    ``resumed: true``; the rest run as usual.
+    ``resumed: true``; the rest run as usual. On ``batch`` a unit that a
+    recorded job may still be running is collected from that job instead of
+    submitted again (:mod:`sim_decks_reattach`, issue #10669).
 
     Batch ``submit_only`` returns a receipt for later ``attach_job_id``
     collection (#3958, #9978) and stores ``submit_token`` with an unsplit job

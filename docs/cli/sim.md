@@ -57,9 +57,9 @@ this document (and the code) win.
   stderr warning says so). For a `decks` request the cap produces
   `ceil(len(decks)/N)` balanced contiguous slices, one batch job each, merged
   into one report in request order, with a shard map (`batch-shards.json`,
-  plus `deck_slices[]`) written to the artifacts dir and
-  `environment.remote.{split,shard_count,shard_map,shards[]}` in the report
-  (`shard_map` repo-relative when the map lies inside a git repo, absolute
+  plus `deck_slices[]` and each shard's `deck_inputs`) written to the artifacts
+  dir and `environment.remote.{split,shard_count,shard_map,shards[]}` in the
+  report (`shard_map` repo-relative when the map lies inside a git repo, absolute
   otherwise, like every `shard_map` emission), each `shards[]` entry keeping
   its own worker facts under `remote`
   ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)).
@@ -108,7 +108,9 @@ this document (and the code) win.
   fleet size is capped at the number of outstanding units, so reusing units
   never trips the "hosts exceeds the number of units" refusal (a fresh run
   with `--hosts` above its unit count is still refused). See "Wall-clock
-  budget, orphan safety, and resume" below.
+  budget, orphan safety, and resume" below. For a deck list on `batch`, decks
+  that a job from an earlier run may still return are collected from that job,
+  not submitted again; see "Decks a batch job is still running" below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
@@ -2185,9 +2187,10 @@ the **sharded form** instead ([#9978](https://github.com/2AMLogic/klayout-tools/
 `shards[]` entry per slice (`index`, `job_id`, `job_uri`, and its `unit_start` /
 `unit_count` over the request's deck order) and `manifest_path` — the
 `batch-shards.json` the blocking split run writes (the request digest, the job
-location and `deck_slices[]`), under the deck output directory: `-o`, else
-`.klt/sim` beside the request. `job_ceiling` is the assessment of the slice with
-the greatest time bound, as a sharded corner receipt reports its largest shard.
+location, `deck_slices[]` and each shard's `deck_inputs`), under the deck
+output directory: `-o`, else `.klt/sim` beside the request. `job_ceiling` is
+the assessment of the slice with the greatest time bound, as a sharded corner
+receipt reports its largest shard.
 Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
 state. A fresh client — a new process, holding nothing of the submitting one —
 then runs the original request with `--attach <manifest_path>` and gets the
@@ -2902,6 +2905,21 @@ record in that leg's own artifacts directory. A sharded submit
 does not need one, because `batch-shards.json` names every job before that job is
 uploaded.
 
+A **deck list** that runs as one job writes the receipt too ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669)),
+in the `-o` directory and already when the launch starts, so a client that
+dies during the launch leaves the job id. It has three more fields:
+
+| field | meaning |
+| --- | --- |
+| `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck. The `--submit-only` receipt of a deck list has it too |
+| `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
+| `launch_started_at` | ISO-8601 UTC |
+
+`state` stays `null` until the job's outcome has been collected, by the run
+itself, by `--resume` or by `--attach`. How `--resume` uses this receipt is
+described in ["Decks a batch job is still running"](#decks-a-batch-job-is-still-running-10669);
+the next paragraph is about corner requests.
+
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt
 records when its `request_sha256`, `unit_count`, and (when recorded)
@@ -3302,7 +3320,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   every member is complete" re-bills nothing. A request with no
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
-  for both). A request whose resume is refused -- a shard map written for a
+  for both). A deck-list member first collects the jobs that may still return
+  its unfinished decks and submits only the others (see "Decks a batch job is
+  still running" below). A request whose resume is refused -- a shard map written for a
   different request (`resume_fingerprint_mismatch`; the shard count may differ, since a resume splits only the remaining units, so `--resume` is repeatable), or an
   unreadable one -- becomes an ordinary `error` entry, as it does for a single
   request, and its siblings still run. A job
@@ -5853,7 +5873,8 @@ never deleted on their own). Skipped units appear in `units[]` with
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
-job) have no record and re-run.
+job) have no record. They re-run, unless a job from an earlier run may still
+return them (next section).
 
 A record written before #10656 carries no `host_resolved` digests, so a unit
 whose deck names such a file re-runs once after the upgrade on `local` and
@@ -5905,6 +5926,57 @@ shard map that `--attach <shard map>` collects (issue
 submitted or written (issue [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)):
 a completion record does not say which PDK revision its worker used, so a
 skipped unit could not be graded.
+
+#### Decks a batch job is still running ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669))
+
+**The rule: `--resume` never submits a deck that a recorded job may still
+return.** A client that stops waiting (`batch.poll_timeout_s`, Ctrl-C, a lost
+session) leaves its job running. Each batch run of a deck list therefore
+records its jobs in the `-o` directory: a run with one job in
+`batch-receipt.json`, a split run in `batch-shards.json`. Both hold
+`deck_inputs`, a digest of each deck's inputs. `--resume` looks up those jobs
+for the decks that are not complete, newest job first:
+
+| The recorded job | `--resume` |
+| --- | --- |
+| is queued or running | waits for it, up to `batch.poll_timeout_s`, and collects it |
+| has a status that cannot be read, but its `job.json` exists | the same: an unreadable status is not evidence that the job ended |
+| ended (`done`, `failed`, `timeout`) and was not collected yet | collects it. Decks that failed are reported, and the next `--resume` submits them |
+| ended and was collected | submits the decks that did not pass |
+| was cancelled, was never launched, or its `job.json` is gone | submits its decks |
+| is `interrupted` (Spot reclaimed) | submits its decks once and says so on stderr. Later resumes wait for the replacement |
+| has an unknown launch outcome (`launching`) | waits for it. After 1800 s without a `status.json`, submits its decks |
+| cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |
+
+Several calls in a row therefore pay for one job. If the wait ends first, the
+units carry `batch_poll_timeout` as before, and the same `--resume` command
+waits again. Each job that is collected this way is named on stderr:
+
+```text
+klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-0123456789ab (state: running); collecting that job instead of submitting them again. To give up on a running job, --cancel it
+```
+
+- **Decks without a job** are submitted in the same call. The new shard map
+  then holds both: the earlier jobs first, under their own ids, then the new
+  ones. `--attach <shard map>` collects all of them. The earlier jobs count
+  toward `batch.max_concurrent_jobs`.
+- **An edited deck** has a different digest, so it is submitted. The unchanged
+  decks of the same job are still collected from it.
+- **To give up on a running job**, cancel it with `--cancel <job id>`, then
+  run `--resume`. Without `--resume`, every deck is submitted again.
+- **An unreadable `batch-shards.json`** is refused with
+  `resume_fingerprint_mismatch`, because the jobs it names may be running.
+- **Records from an older klt** have no `deck_inputs`. A shard map or
+  `--submit-only` receipt without them counts when its `request_sha256`
+  matches the request. That hash does not cover the deck files, so `--resume`
+  first downloads the inputs the job was submitted with and computes the
+  missing digests from them. A deck edited since then is submitted, as above.
+  So is every deck of a job whose uploaded inputs are incomplete. A stderr
+  notice names the job in both cases. If the download fails, the resume exits
+  `1` and submits nothing. An older blocking run with one job left no receipt,
+  so that job is not found: collect it with `--attach <job id>`.
+
+With `--batch-set` the rule applies to each member in its own directory.
 
 ### Runner support for `decks[]` on the batch backend (issue #3303)
 
