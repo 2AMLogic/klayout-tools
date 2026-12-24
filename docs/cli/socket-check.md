@@ -128,6 +128,27 @@ A socket descriptor is a JSON document validated against
   GDS layer number -- so a pin declared on a label-purpose datatype finds
   its strap on the drawing datatype with no `metal_layer` at all (issue
   #9154; see [`power_ports`](#power_ports)).
+
+  **`conductor_only`** (issue #10916) -- optional (`null` or `false` =
+  absent): `true` marks an entry that stands for drawn conductor, not a
+  label. A supply on a long rail needs a second `VDD` entry for
+  [`klt lef-abstract`](lef-abstract.md) to write that rail as a second
+  `PORT` of the `PIN`, and nothing is labelled at that landing; graded as a
+  label, the entry failed `pins` although `lef-abstract` drew it. Marked
+  `conductor_only`, the [`pins`](#pins) check instead requires a drawn
+  polygon containing the entry's exact `(x, y)`, looked up on the same
+  layers as a `power_ports` port's conductor: `metal_layer` when declared,
+  else `layer` and then the other datatypes of that GDS layer number. The
+  entry's [`power_ports`](#power_ports-block) fact carries
+  `conductor_only: true` and waives only the label gate. The combination is
+  a descriptor error (exit `1`) unless `label` is absent or `null`,
+  `tolerance_um` is `0` or absent (`lef-abstract` matches the exact point),
+  `metal_layer` -- when given -- is on the same GDS layer number as `layer`
+  (`lef-abstract` never reads `metal_layer` and searches from `layer`, so a
+  conductor it can only reach through `metal_layer` would not be drawn), and
+  another entry of the same `name` is an ordinary labelled one, so every
+  published pin keeps one label check. `klt lef-abstract` does not read the
+  field: its LEF is byte-identical with and without it.
 - `reserved_layers` -- optional (default `[]`). A list of `[layer,
   datatype]` pairs forbidden to this block.
 - `budgets` -- optional (default `[]`). Arbitrary named numeric interface
@@ -172,7 +193,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` per distinct published `name` — a net exposed at two pad positions is two `pins[]` entries sharing a name, emitted as a single `PIN` with one `PORT` per entry that has port geometry. The LEF carries the published `name`; a pin's `label` (issue #8370) is only the layout text `klt socket-check` matches, never written to the LEF. `DIRECTION`/`USE`, `PORT` geometry (drawn, else synthesized — from the descriptor alone under `klt lef-abstract --no-layout`) and the same-name rules: see the [Pins section of the `klt lef-abstract` guide](lef-abstract.md#pins). |
+| `pins[]` | One `PIN <name>` per distinct published `name` — a net exposed at two pad positions is two `pins[]` entries sharing a name, emitted as a single `PIN` with one `PORT` per entry that has port geometry. The LEF carries the published `name`; a pin's `label` (issue #8370) is only the layout text `klt socket-check` matches, never written to the LEF. A `conductor_only` entry (issue #10916) is the same kind of second landing with no label at its position: `lef-abstract` does not read the field and resolves the entry like any other; it only tells `klt socket-check` to grade that entry against the conductor `lef-abstract` draws. `DIRECTION`/`USE`, `PORT` geometry (drawn, else synthesized — from the descriptor alone under `klt lef-abstract --no-layout`) and the same-name rules: see the [Pins section of the `klt lef-abstract` guide](lef-abstract.md#pins). |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |
@@ -205,6 +226,16 @@ checked in this priority order per pin:
    not within `tolerance_um` of the declared position (every matching
    label on the right layer is reported under `actual`).
 
+A **`conductor_only`** entry (issue #10916) is not looked up as text. It
+passes when a drawn polygon on its conductor layers -- `metal_layer` when
+declared, else `layer` and then the other datatypes of that GDS layer
+number, the same search the [`power_ports`](#power_ports) facts make --
+contains its exact `(x, y)`: the polygon itself, edges inclusive, never its
+bounding box alone. That is the test `klt lef-abstract` applies when it
+decides whether the entry's `PORT` is drawn, so the entry passes here
+exactly where that verb draws it. Otherwise it is one violation, reason
+**`no_drawn_geometry`**.
+
 **Skipped when the descriptor declares no `pins`.**
 
 ### `outline`
@@ -232,10 +263,13 @@ declared, else [`klt lef-abstract`](lef-abstract.md)'s own name heuristic
 so this check and the emitted LEF never disagree about which pins are
 supplies. A supply pin's label is looked up by the [`pins`](#pins) check's
 own rule (`label`, else `name`; issue #8370), so a port published under a
-name other than its layout text is still found. For each supply pin the
-port is the merged, connected drawn conductor that touches the declared
-position, looked up on the pin's `metal_layer` when it declares one, else on
-its `layer`.
+name other than its layout text is still found. An entry marked
+`conductor_only` (issue #10916) has no label: its port waives only the label
+gate (`label_found` stays `false` and `label_reason` is `null`), and still
+needs drawn conductor under its position to pass every gate after it. For
+each supply pin the port is the merged, connected drawn conductor that
+touches the declared position, looked up on the pin's `metal_layer` when it
+declares one, else on its `layer`.
 
 **Sibling-datatype fallback** (issue #9154). Without a `metal_layer`, and
 when `layer` carries no conductor at the position, the other datatypes of
@@ -363,9 +397,9 @@ units), `klt socket-check` reports positions/bounding boxes in
 | Field      | Type            | Description                                                                 |
 | ---------- | --------------- | ------------------------------------------------------------------------- |
 | `pin`      | string          | The declared pin's published `name` -- never its `label` (issue #8370).   |
-| `reason`   | string          | `"missing"`, `"wrong_layer"`, or `"misplaced"` -- see [Checks](#checks) above. |
-| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values; plus `"label"` only when the pin declares one (issue #8370): the text that was looked up. |
-| `actual`   | array\<object\> | `[]` for `"missing"`; otherwise every matching label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
+| `reason`   | string          | `"missing"`, `"wrong_layer"`, `"misplaced"`, or `"no_drawn_geometry"` -- the last for a `conductor_only` entry whose point no drawn conductor contains (issue #10916). See [Checks](#checks) above. |
+| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values; plus `"label"` only when the pin declares one (issue #8370): the text that was looked up; plus `"conductor_only": true` only for a `conductor_only` entry (issue #10916), for which no text was looked up. |
+| `actual`   | array\<object\> | `[]` for `"missing"` and `"no_drawn_geometry"`; otherwise every matching label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
 
 #### `outline` violations
 
@@ -398,7 +432,7 @@ units), `klt socket-check` reports positions/bounding boxes in
 | `requested` | boolean | Whether the `power_ports` check ran. |
 | `parameters` | object | `{"edge_band_um", "edges", "allowed_layers" ("layer/datatype" strings or null), "provisional": true}` -- what the check graded with. |
 | `outline_um` | object | The descriptor's outline, echoed so a consumer can map ports into LEF macro-local coordinates. |
-| `ports` | array\<object\> | One entry per **supply** pin, sorted by `(name, x_um, y_um)`: `name`, `use`, `use_source` (`"declared"`/`"heuristic"`), `layer` and `metal_layer` (`"layer/datatype"`; `metal_layer` is the layer the conductor was found on), `metal_layer_source` (`"declared"`: the pin's explicit `metal_layer`; `"label_layer"`: its `layer` -- also reported when no conductor was found; `"sibling_datatype"`: the [sibling-datatype fallback](#power_ports) hit, issue #9154), `x_um`/`y_um` (declared position), `label_found` + `label_reason` (the `pins` check's own reason, or `null`), `geometry_source` (`"drawn"`, or `"none"` when no conductor touches the position), `bbox_um` (port bounding box, or `null`), `edge_distance_um` (`{"left","bottom","right","top"}`, distance from the port to each outline edge, negative when it crosses it; `null` without geometry), `channel_clear` (per edge, whether the approach channel is free of other same-layer conductor; `null` without geometry). Pure facts: no parameter is applied to them. |
+| `ports` | array\<object\> | One entry per **supply** pin, sorted by `(name, x_um, y_um)`: `name`, `use`, `use_source` (`"declared"`/`"heuristic"`), `layer` and `metal_layer` (`"layer/datatype"`; `metal_layer` is the layer the conductor was found on), `metal_layer_source` (`"declared"`: the pin's explicit `metal_layer`; `"label_layer"`: its `layer` -- also reported when no conductor was found; `"sibling_datatype"`: the [sibling-datatype fallback](#power_ports) hit, issue #9154), `x_um`/`y_um` (declared position), `label_found` + `label_reason` (the `pins` check's own reason, or `null`), `conductor_only` (`true`, present only on a `conductor_only` entry's port, issue #10916 -- its `label_found` is `false` and `label_reason` `null` because no label was looked up; a consumer re-grading the facts waives the label gate for such a port and no other), `geometry_source` (`"drawn"`, or `"none"` when no conductor touches the position), `bbox_um` (port bounding box, or `null`), `edge_distance_um` (`{"left","bottom","right","top"}`, distance from the port to each outline edge, negative when it crosses it; `null` without geometry), `channel_clear` (per edge, whether the approach channel is free of other same-layer conductor; `null` without geometry). Pure facts: no parameter is applied to them. |
 
 ### `budgets[]` entries
 

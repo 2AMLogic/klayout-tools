@@ -408,6 +408,7 @@ def test_a_valid_pin_is_normalised_field_for_field():
         "direction": "INPUT",
         "use": "SIGNAL",
         "metal_layer": (68, 20),
+        "conductor_only": False,
     }
     assert isinstance(pin["x"], float) and isinstance(pin["tolerance_um"], float)
 
@@ -418,3 +419,4 @@ def test_an_absent_tolerance_defaults_to_zero_and_size_stays_none():
     assert pin["tolerance_um"] == 0.0
     assert pin["width_um"] is None and pin["height_um"] is None
     assert pin["label"] is None and pin["metal_layer"] is None
+    assert pin["conductor_only"] is False
