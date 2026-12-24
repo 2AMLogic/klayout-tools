@@ -67,7 +67,11 @@ library resolves only through its *parent* on ``XSCHEM_LIBRARY_PATH``, which
 xschem's compile-time default does not name. The forced ``--tcl`` command
 appends the running xschem's own ``$XSCHEM_SHAREDIR/xschem_library`` after
 every rc file, so the stock pins resolve on a moved install or under a PDK
-rc that resets the path, without displacing anything an rc file set.
+rc that resets the path, without displacing anything an rc file set. The
+command also reports the path it leaves
+(:data:`klayout_tools.netlist_xschem.FORCED_XSCHEM_TCL`, issue #10845), so an
+``unresolved_symbol`` error lists the search path in order and labels what
+klt itself added to it.
 
 The module is the orchestrator; the pieces live in sibling modules, each
 re-exported here so the ``klayout_tools.netlist`` import surface is unchanged
@@ -84,6 +88,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from . import pdk as pdk_module
@@ -138,6 +143,7 @@ from .netlist_pdk import (
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
 from .netlist_short_records import check_no_short_record
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
@@ -320,9 +326,13 @@ def run_netlist(
         # Netlist_pdk (size split); snapshot pre-dates the symbol-path merge.
         xschem_env, exported_pdk_env = _pdk_xschem_env(pdk_block, resolved_symbol_path)
         xschem_env = _with_writable_home(xschem_env, work_dir)
+        report_file = Path(work_dir) / REPORT_PATH
+        child_env = dict(os.environ if xschem_env is None else xschem_env)
+        child_env[REPORT_ENV] = str(report_file)
         exit_status, stdout, stderr, duration_s = _launch_xschem(
-            argv, timeout_s, xschem_env
+            argv, timeout_s, child_env
         )
+        search_path = symbol_search_path(report_file, resolved_symbol_path)
         fresh = _fresh_files(work_dir, started_at)
         produced = _resolve_produced_netlist(
             work_dir,
@@ -360,7 +370,12 @@ def run_netlist(
         )
 
         check_content, check_run = content_gates(
-            version, allow_unevaluated_expr, rcfile, exported_pdk_env, stderr
+            version,
+            allow_unevaluated_expr,
+            rcfile,
+            exported_pdk_env,
+            stderr,
+            search_path,
         )
         warnings = check_content(fresh_data)
         if output_dir is None:

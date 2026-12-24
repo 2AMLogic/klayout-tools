@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from .lvs_device_class_pairs import device_class_pairs_option
+from .lvs_reference_parameters import strict_option_echo
 from .lvs_replay import _compare_timeout_replay_options
 from .lvs_resistor_offset import apply_resistor_fixed_offset_option
 
@@ -105,6 +106,8 @@ def options_echo(opts: Any) -> dict[str, Any]:
         "normalize_stacks": opts.normalize_stacks,
         **apply_resistor_fixed_offset_option(opts.apply_resistor_fixed_offset),
         **({"derive_net_anchors": True} if opts.derive_net_anchors else {}),
+        # Issue #10538: present only when the caller turned it on.
+        **strict_option_echo(opts.strict_reference_parameters),
     }
 
 
