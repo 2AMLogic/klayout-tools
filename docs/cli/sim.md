@@ -208,11 +208,10 @@ this document (and the code) win.
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
   preserves the previous file.
-- `--portable-paths` — write the report so it commits without a path from
-  the machine that ran `klt`
-  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)), as
-  `klt drc`/`klt lvs`/`klt place-and-route` do. On `local` and
-  `local-parallel`, for corner and deck-list requests alike,
+- `--portable-paths` — keep the submitting machine's engine path out of the
+  report
+  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
+  `local` and `local-parallel`, for corner and deck-list requests alike,
   `environment.ngspice_binary` becomes the binary's basename instead of the
   absolute path resolved from `options.ngspice_binary` /
   `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
@@ -220,11 +219,24 @@ this document (and the code) win.
   (`engine: "xyce"`) stays `null`. On `batch` and `remote` the engine path
   is already the worker's and is kept. A command-list report names no
   engine and is unchanged. Stdout, the `--report-out` copy and the implicit
-  `<outdir>/report.json` all carry the rewritten report, so a report whose
-  own paths are inside its checkout passes `klt env-provenance scan` with
-  the binary under a home directory. Without the flag the report is
-  unchanged. With `--batch-set` the flag also makes the member report
-  paths relative (see "Submitting a set of requests" below).
+  `<outdir>/report.json` all carry the rewritten report. Without the flag
+  the report is unchanged. With `--batch-set` the flag also makes the member
+  report paths relative (see "Submitting a set of requests" below).
+
+  **The flag does not make every report safe to commit.** On a `local` or
+  `local-parallel` single-request report the engine path is the only field it
+  rewrites. Other fields keep absolute paths, among them:
+  - `corners[].artifacts.*` (log, deck, rawfile, waveform) when artifacts are
+    kept, by `options.keep_artifacts` or by `--plot`, which forces it.
+    `options.portable_artifacts` rewrites paths inside the deck and log
+    files, not these report fields.
+  - `environment.netlist_closure_error` and
+    `environment.netlist_identity_error` when an `.include` does not resolve.
+  - the top-level `netlist` of a `--dry-run` report.
+
+  A passing corner run that keeps no artifacts, with its own paths inside
+  its checkout, passes `klt env-provenance scan` with the binary under a home
+  directory. Run `scan` on a report before committing it.
 - `--plot` — write one self-contained, dependency-free waveform SVG per
   non-sweep signal per corner to this directory, forcing
   `options.waveforms`/`keep_artifacts` on for this run. See "Waveform
@@ -6303,10 +6315,13 @@ stdout, after the sweep has run -- so name a path you can write. A report
 of a `local` or `local-parallel` run needs `--portable-paths` before it is
 committed: without it `environment.ngspice_binary` is the submitting
 machine's absolute path, which `klt env-provenance scan` reports as a
-`home-path` leak; with it the field is the binary's basename
+`home-path` leak; with it the field is the binary's basename. The flag
+covers that engine path only: the paths of kept artifacts
+(`corners[].artifacts.*`) and unresolved-`.include` messages stay absolute
 (`--portable-paths` above,
-[#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). An
-off-host report needs no flag: its engine path is already the worker's.
+[#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)), so run
+`klt env-provenance scan` on the file before committing it. An off-host
+report needs no flag for its engine path, which is already the worker's.
 
 ### The reference submit
 
