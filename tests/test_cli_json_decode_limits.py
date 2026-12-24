@@ -179,6 +179,56 @@ def test_cli_rejected_json_emits_one_error_envelope(
         assert document in message
 
 
+#: A box whose right edge is a 350-digit integer: short enough for ``json`` to
+#: decode as an ``int``, too large for a ``float`` (issue #10721).
+_HUGE_BOX = f"[0, 0, {'9' * 350}, 20]"
+
+#: ``(verb and its other required flags, the region flag, its value)``, one per
+#: ``load_region`` caller.
+_REGION_CASES = [
+    ("clip -o <out>", "--region", _HUGE_BOX),
+    ("cut --remove-layer 1/0 -o <out>", "--remove-box", _HUGE_BOX),
+    ("fill --pdk sky130 --layers [[68,20]] -o <out>", "--extent", _HUGE_BOX),
+    ("fill --pdk sky130 --layers [[68,20]] -o <out>", "--exclude", f"[{_HUGE_BOX}]"),
+    ("inspect", "--window", _HUGE_BOX),
+    ("components --conductors [[1,0]]", "--region", _HUGE_BOX),
+    ("keepout-check --forbidden [[1,0]] --margin 1", "--region", _HUGE_BOX),
+    (
+        "keepout-check --forbidden [[1,0]] --margin 1",
+        "--allow",
+        f'{{"bbox": {_HUGE_BOX}}}',
+    ),
+    ("ring-check --layers [[1,0]]", "--region", _HUGE_BOX),
+    (
+        "tap-distance --subject 1/0 --taps 2/0 --max-distance-um 1",
+        "--region",
+        _HUGE_BOX,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "flag", "value"),
+    _REGION_CASES,
+    ids=[f"{command.split()[0]}{flag}" for command, flag, _ in _REGION_CASES],
+)
+def test_cli_region_edge_too_large_for_a_float_emits_one_error_envelope(
+    command, flag, value, tmp_path, capsys
+):
+    verb, *rest = command.replace("<out>", str(tmp_path / "out.gds")).split()
+    argv = [verb, _empty_gds(tmp_path), *rest, flag, value, "--format", "json"]
+    exit_code = main(argv)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == verb
+    assert flag in error["message"]
+    assert "too large" in error["message"]
+    assert len(error["message"]) < 1_000
+
+
 # --------------------------------------------------------------------------- #
 # library surface: the caller's own error class
 # --------------------------------------------------------------------------- #
@@ -211,6 +261,18 @@ def test_load_region_raises_the_callers_error(rejected):
         load_region(rejected, _LoaderError)
     message = str(excinfo.value)
     assert "--region" in message
+    assert len(message) < 1_000
+
+
+@pytest.mark.parametrize("sign", ["", "-"])
+@pytest.mark.parametrize("digits", [309, 350, 4299])
+def test_load_region_edge_too_large_for_a_float_raises_the_callers_error(digits, sign):
+    """An integer edge ``json`` decodes but ``float`` cannot hold (#10721)."""
+    edge = sign + "9" * digits
+    with pytest.raises(_LoaderError, match="too large") as excinfo:
+        load_region(f"[0, 0, {edge}, 20]", _LoaderError, "--window")
+    message = str(excinfo.value)
+    assert "--window" in message
     assert len(message) < 1_000
 
 
