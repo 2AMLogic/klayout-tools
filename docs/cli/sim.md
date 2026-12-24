@@ -5648,23 +5648,32 @@ cannot be combined with `--resume`.
   `x.inc`, and `.lib $PDK_ROOT/x.lib tt ; corner` records `$PDK_ROOT/x.lib`
   in `host_resolved`. The shipped deck keeps its original bytes.
   A `.lib <section>` … `.endl` definition names no file. Where its opening
-  line sits decides a trailing comment on it
-  ([#10374](https://github.com/2AMLogic/klayout-tools/issues/10374)). Inside
-  a library file, one the deck reaches through a `.lib <file> <section>`
-  reference at any nesting depth, ngspice reads `.lib tt $ c` as the section
-  definition and finds it, so the scan stages the library and looks for no
-  file named `tt`. For example, with `.lib x.lib tt` in the deck and `x.lib`
-  holding `.lib tt ; typical`, `x.lib` is the only staged include and its
-  bytes are unchanged. That context comes from the incoming reference alone:
-  a file reached by `.include`, even from inside a library section, is read
-  like the deck itself. If both directives name the same file, the scan
-  checks both contexts in either order and stages a valid file once.
-  In the deck, or in an included file, a trailing
-  comment on the opening `.lib <section>` line is rejected by name (at the
-  deck's top level ngspice reads `.lib tt $ c` as a reference to a library
-  file named `tt`). Put that comment on a separate `*` line. Other
-  unsupported `.lib` forms (no arguments, more than two, or unbalanced
-  quotes) are also rejected by name.
+  line sits decides which comments it may carry
+  ([#10374](https://github.com/2AMLogic/klayout-tools/issues/10374),
+  [#10528](https://github.com/2AMLogic/klayout-tools/issues/10528)). Inside
+  a library file -- one that a `.lib <file> <section>` reference reaches at
+  any nesting depth, however the deck reached it -- ngspice reads the
+  opening line as the section definition and finds it, so the scan stages
+  the library and looks for no file named after the section. There the
+  line may carry a trailing `; c`, `$ c`, `// c` or `$c` comment, and the
+  section name may follow on `+` lines, with or without a comment on the
+  `.lib` line: `.lib tt ; typical`, `.lib tt // typical`, `.lib tt $typical`,
+  `.lib` then `+ tt`, and `.lib ; typical` then `+ tt` all open section
+  `tt`. For example, with `.lib x.lib tt` in the deck and `x.lib` holding
+  `.lib tt ; typical`, `x.lib` is the only staged include and its bytes are
+  unchanged. A `.lib <file> <section>` reference inside a library takes
+  the same comment forms (`.lib nested.lib ss // c` stages `nested.lib`),
+  and a `.lib` line that already names a file and a section takes nothing
+  from its `+` lines. ngspice 47 does not find a commented header on the
+  first line of a library file; a `*` line above it is enough. In the deck,
+  or in an included file that no `.lib` reference reaches, only the bare
+  `.lib <section>` is a definition: a trailing `;`/`$` comment on it is
+  rejected by name (at the deck's top level ngspice reads `.lib tt $ c` as
+  a reference to a library file named `tt`), `// c` and a split definition
+  are rejected as unsupported forms, and `$c` stays an argument. Put that
+  comment on a separate `*` line. Other unsupported `.lib` forms (no
+  arguments, more than two, or unbalanced quotes) are also rejected by
+  name.
 - **Identical staged files are uploaded once per job.** A grid sweeps
   corners against one model set, so every unit stages the same closure.
   On `remote` and `batch`, files whose bytes are identical (sha256) are
