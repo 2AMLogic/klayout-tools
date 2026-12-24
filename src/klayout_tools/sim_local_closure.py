@@ -31,6 +31,7 @@ class _LocalIdentityStager(_ss._Stager):
     resolve_host = False
     local_libraries = True
     netlist_path = ""
+    pdk_root: str | None = None
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
         if self.resolve_host:
@@ -45,7 +46,7 @@ class _LocalIdentityStager(_ss._Stager):
                 raise _ss.IncludeStagingError(
                     f"nested host-resolved include {target!r} in '{origin}'"
                 )
-            target = _expand_host_target(target)
+            target = _expand_host_target(target, self.pdk_root)
         return self.search.resolve(target, origin)
 
     def stage(
@@ -72,24 +73,36 @@ class _LocalIdentityStager(_ss._Stager):
 
 
 def local_closure(
-    netlist_path: str, *, roots: Sequence[str] = (), resolve_host: bool = False
+    netlist_path: str,
+    *,
+    roots: Sequence[str] = (),
+    resolve_host: bool = False,
+    pdk_root: str | None = None,
 ) -> _ss.StagedNetlist:
     """``netlist_path``'s closure with local semantics (see the module doc).
     Resolve body environment targets inline for a local execution; off-host
-    identities retain the worker-resolved directives for the resume nonce."""
+    identities retain the worker-resolved directives for the resume nonce.
+    ``pdk_root`` is the run's PDK-root pin: the deck writer expands
+    ``$PDK_ROOT`` with it and the engine inherits it as ``$PDK_ROOT``, so a
+    local walk reads the same tree and not whichever one the environment
+    names (issue #10556)."""
     stager = _LocalIdentityStager(reserved_names=("netlist.cir",), roots=tuple(roots))
     stager.netlist_path = netlist_path
     stager.resolve_host = resolve_host
+    stager.pdk_root = pdk_root
     return _ss._stage_netlist_with(stager, netlist_path, "netlist.cir")
 
 
-def _expand_host_target(target: str) -> str:
+def _expand_host_target(target: str, pdk_root: str | None = None) -> str:
     """Path the local runner reads for a host-resolved ``target``:
     the deck writer's own expansion
-    (:func:`sim_netlist_includes._expand_include_line`, no pinned PDK root). Raises
+    (:func:`sim_netlist_includes._expand_include_line`), with ``pdk_root`` as
+    its pinned PDK root (``None`` reads ``$PDK_ROOT`` from the environment).
+    The resume key and the report's ``runner_sha256`` both pass the run's
+    pin, so each names the file the engine is handed. Raises
     :class:`~klayout_tools.sim_staging.IncludeStagingError` when a variable is unset."""
     rewritten, diagnostic = _ni._expand_include_line(
-        f'.include "{target}"', 1, "", None
+        f'.include "{target}"', 1, "", pdk_root
     )
     if diagnostic is not None:
         raise _ss.IncludeStagingError(diagnostic["message"])

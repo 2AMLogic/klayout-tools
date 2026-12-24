@@ -198,6 +198,11 @@
       "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",
       "items": {"$ref": "#/$defs/device_parameter_coverage_entry"}
     },
+    "reference_parameter_coverage": {
+      "type": "array",
+      "description": "Issue #10538. Present only for reference.form 'subckt-call' (klayout and netgen engines): per device class the conversion emitted, the instance parameters of the reference cards it read, the ones it ignored by a stated rule and the ones it dropped. Sorted by class name; [] when no device card was converted. Each class with a non-empty dropped list also has one reference.parameter_dropped mismatches[] entry.",
+      "items": {"$ref": "#/$defs/reference_parameter_coverage_entry"}
+    },
     "mismatch_count": {"type": "integer", "minimum": 0},
     "mismatches_omitted": {"type": "boolean"},
     "error_count": {"type": "integer", "minimum": 0},
@@ -476,6 +481,7 @@
         "anchor_top_level_pins": {"type": ["boolean", "null"]},
         "derive_net_anchors": {"type": "boolean", "const": true, "description": "Issue #9146: options.derive_net_anchors as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "strict_top_level_pin_count": {"type": "boolean"},
+        "strict_reference_parameters": {"type": "boolean", "const": true, "description": "Issue #10538: options.strict_reference_parameters as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
         "supply_nets": {"type": "array", "items": {"type": "string"}},
@@ -836,6 +842,19 @@
           }
         },
         "finding_count": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "reference_parameter_coverage_entry": {
+      "type": "object",
+      "required": ["class", "device_kind", "cards", "read", "ignored", "dropped"],
+      "properties": {
+        "class": {"type": "string"},
+        "device_kind": {"enum": ["mos", "resistor", "capacitor", "bipolar", "diode", "inductor", "varactor"]},
+        "cards": {"type": "integer", "minimum": 1, "description": "Reference cards of this class the conversion converted."},
+        "read": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names whose value shaped at least one converted card, stated a unit multiplier, or repeated a multiplier carried by that card."},
+        "ignored": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names, stated on at least one card, on the conversion's stated not-carried list for the device kind (mos: ad, as, pd, ps, nrd, nrs, sa, sb, sd, non-unit mult; [] for every other kind). Not compared, and never the subject of a reference.parameter_dropped entry."},
+        "dropped": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased names of every other parameter, on at least one card: the conversion never looked at it, or checked its value and left it off the converted card (a resistor m=0.5, a diode pj beside perim). A name can also be in read, from another card."}
       },
       "additionalProperties": true
     },
