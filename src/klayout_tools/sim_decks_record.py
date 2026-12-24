@@ -27,6 +27,16 @@ UNIT_RECORD_FILENAME = "unit.json"
 UNIT_RECORD_VERSION = 1
 
 
+def _host_file_digest(path: str | None) -> str | None:
+    """:func:`_provenance.sha256_file` for a file klt did not stage: ``None``
+    also when it exists but cannot be read. The engine reports that file on
+    the unit that loads it; raising here would end the whole run."""
+    try:
+        return _provenance.sha256_file(path)
+    except OSError:
+        return None
+
+
 def unit_input_key(
     unit: dict[str, Any],
     *,
@@ -48,12 +58,12 @@ def unit_input_key(
     else in the key covers what it holds. The digest is of the file
     ``sim_deck_expand.host_target_path`` resolved for the target when the
     unit was planned (``unit["host_resolved_paths"]``; ``None`` where the
-    target names none here). Only a unit that lists such a target gains the
-    field, so a record written without it still matches every other unit. A
-    worker-form unit (an off-host job's request document) carries no paths
-    and gains none either. A lookup on a host that cannot vouch for those
-    files passes ``False``: on ``batch`` they are the worker's (issue
-    #10639)."""
+    target names none here, or a file that is missing or cannot be read).
+    Only a unit that lists such a target gains the field, so a record written
+    without it still matches every other unit. A worker-form unit (an
+    off-host job's request document) carries no paths and gains none either.
+    A lookup on a host that cannot vouch for those files passes ``False``: on
+    ``batch`` they are the worker's (issue #10639)."""
 
     def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
         return {
@@ -75,7 +85,7 @@ def unit_input_key(
     paths = unit.get("host_resolved_paths") if hash_host_resolved else None
     if paths:
         key["host_resolved"] = [
-            {"target": target, "sha256": _provenance.sha256_file(path)}
+            {"target": target, "sha256": _host_file_digest(path)}
             for target, path in zip(unit["host_resolved"], paths, strict=True)
         ]
     return key

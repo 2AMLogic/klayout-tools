@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,35 @@ def test_record_predating_the_field_reruns_the_unit_once(tmp_path, monkeypatch):
         record.write_text(json.dumps(data), encoding="utf-8")
     assert _flags(_resume(tmp_path, request)) == [("reader", False), ("control", True)]
     assert _flags(_resume(tmp_path, request)) == [("reader", True), ("control", True)]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads chmod-000 files")
+@pytest.mark.parametrize("backend", ["local", "local-parallel"])
+def test_unreadable_pdk_file_fails_only_the_unit_that_loads_it(
+    tmp_path, monkeypatch, backend
+):
+    request, file = _campaign(tmp_path, monkeypatch, "pdk_root", "lib")
+    request["backend"] = backend
+    workers = {"max_workers": 2} if backend == "local-parallel" else {}
+    record = tmp_path / "out" / "reader" / "unit.json"
+
+    def resume() -> dict:
+        return _resume(tmp_path, request, backend=backend, **workers)
+
+    file.chmod(0o000)
+    try:
+        for report in (run_local(tmp_path, request), resume()):
+            assert [(unit["id"], unit["status"]) for unit in report["units"]] == [
+                ("reader", "error"),
+                ("control", "pass"),
+            ]
+            key = json.loads(record.read_text(encoding="utf-8"))["key"]
+            assert key["host_resolved"] == [{"target": str(file), "sha256": None}]
+        assert _flags(report) == [("reader", False), ("control", True)]
+    finally:
+        file.chmod(0o644)
+    assert _flags(resume()) == [("reader", False), ("control", True)]
+    assert _flags(resume()) == [("reader", True), ("control", True)]
 
 
 class TestHostResolvedKey:

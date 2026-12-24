@@ -5632,9 +5632,13 @@ disk), so an interrupted run leaves either no record or a whole one. With
   one per target the deck leaves to the host — an `.include`, `.lib` or
   `pre_osdi` file under `models.pdk_root` or spelled through `$VAR`, listed in
   the unit's `host_resolved` and read in place rather than staged — over the
-  file as it is on this host now (`null` while the target names none). An
-  edited PDK library therefore re-runs the units that load it
-  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656)). Only
+  file as it is on this host now (`null` while the target names none, or
+  names a file that is missing or cannot be read). An edited PDK library
+  therefore re-runs the units that load it
+  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656)). A file
+  that cannot be read does not stop the run: the engine reports it on the unit
+  that loads it. Its contents are not watched while the digest is `null`, and
+  a unit recorded that way re-runs once when the file can be read again. Only
   the file the deck names is hashed, not what that file itself loads. On
   `batch` these files are not part of the key: the report names them instead
   ([below](#resume-deck-worker-files));
