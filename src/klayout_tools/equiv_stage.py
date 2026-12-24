@@ -19,7 +19,7 @@ import re
 from typing import Any
 
 from ._jsonnum import is_int
-from ._provenance import combined_content_hash, content_hash
+from ._provenance import content_hash
 
 #: ``equiv_status``'s own exact success line (verified live against the
 #: pinned Yosys v0.67 this repo's own CI installs, `equiv_status.cc`'s
@@ -33,6 +33,13 @@ EQUIV_ALL_PROVEN_RE = re.compile(r"Equivalence successfully proven!")
 #: signals the unproven `$equiv` cell pairs (see
 #: `_parse_unproven_equiv_signals`).
 UNPROVEN_EQUIV_RE = re.compile(r"^\s*Unproven \$equiv \S+: (.+)$", re.MULTILINE)
+
+#: Verilog that makes Yosys read a file the request never names (issue
+#: #10903): an `` `include `` directive, or a ``$readmemb``/``$readmemh``
+#: memory load. Matched on raw bytes, deliberately without regard for
+#: comments or string literals -- a false hit only costs a re-run, while a
+#: missed one would hand a stale verdict to `--resume`.
+_UNFINGERPRINTED_READ_RE = re.compile(rb"`\s*include|(\$readmem\w*)")
 
 #: The two classified outcomes stage 1 can commit. Anything else (a process
 #: timeout, a Yosys error, zero `$equiv` cells) is either an error the run
@@ -59,6 +66,7 @@ def stage_fingerprint(
     port_map: dict[str, str],
     effective_timeout_s: float,
     engine: str,
+    engine_version: str | None,
     induction_depth: int,
     sim_backend: str,
 ) -> str:
@@ -79,6 +87,19 @@ def stage_fingerprint(
     fingerprint identically -- they are the same budget, and a resume must
     not discard a valid record over encoding.
 
+    A side's source digests go in **in request order**, each file's own
+    (issue #10903). ``combined_content_hash`` sorts them, which is right
+    for report provenance and wrong here: ``read_verilog`` reads the files
+    in the order listed, and a `` `define `` in one reaches those read
+    after it. The Yosys ``engine_version`` is fingerprinted too -- another
+    build may decide the pair differently, and a discarded record only
+    costs a re-run.
+
+    What no fingerprint can cover: a file a source reads through `` `include ``
+    or ``$readmemb``/``$readmemh``, which the request never names. For such
+    a request :func:`stage_resume_refusal` has the loader refuse the resume
+    instead.
+
     A fingerprint mismatch means "the request changed since the stage
     committed" -- the record is discarded (with a
     ``resume_stage_record_discarded`` diagnostic, never silently), exactly
@@ -86,16 +107,17 @@ def stage_fingerprint(
     """
     payload: dict[str, Any] = {
         "engine": engine,
+        "engine_version": engine_version,
         "gold": {
             "top": gold["top"],
-            "sources_sha256": combined_content_hash(gold["sources"]),
+            "sources_sha256": [content_hash(path) for path in gold["sources"]],
             "liberty_sha256": (
                 content_hash(gold["liberty"]) if gold.get("liberty") else None
             ),
         },
         "gate": {
             "top": gate["top"],
-            "sources_sha256": combined_content_hash(gate["sources"]),
+            "sources_sha256": [content_hash(path) for path in gate["sources"]],
             "liberty_sha256": (
                 content_hash(gate["liberty"]) if gate.get("liberty") else None
             ),
@@ -117,6 +139,61 @@ def stage_fingerprint(
                 payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def _unfingerprinted_read(path: str) -> str | None:
+    """The first `` `include `` or ``$readmem…`` token in the Verilog file at
+    ``path``, or ``None`` when the file has neither; raises ``OSError``
+    when it cannot be read. Read line by line, so a large netlist is never
+    held in memory (issue #10903)."""
+    with open(path, "rb") as handle:
+        for line in handle:
+            match = _UNFINGERPRINTED_READ_RE.search(line)
+            if match:
+                return match[1].decode("ascii", "replace") if match[1] else "`include"
+    return None
+
+
+def stage_resume_refusal(sides: dict[str, dict[str, Any]]) -> str | None:
+    """Why no committed stage-1 record may be adopted for this request
+    (issue #10903), or ``None`` when the fingerprint covers everything
+    Yosys reads.
+
+    ``sides`` is ``{label: resolved side}`` (``gold``/``gate``). Each side's
+    ``sources`` and its declared ``blackbox_verilog`` files are what
+    ``read_verilog`` reads, so those are checked; a liberty file has no
+    construct that loads another file. A source using `` `include `` or
+    ``$readmemb``/``$readmemh`` makes Yosys read a file the request never
+    names: no content hash of the request's own files sees an edit to it,
+    so a matching fingerprint cannot vouch for the record and the resume is
+    refused -- stage 1 re-runs, at the cost of one proof, where adopting
+    could return a stale verdict.
+
+    Deliberately conservative: the match is on raw text, so a construct in
+    a comment or a string refuses too, and a file that cannot be read is
+    refused rather than assumed clean.
+    """
+    for label, side in sides.items():
+        declared = [(path, "source") for path in side["sources"]]
+        declared += [
+            (path, "blackbox file") for path in side.get("blackbox_verilog", ())
+        ]
+        for path, kind in declared:
+            try:
+                token = _unfingerprinted_read(path)
+            except OSError:
+                return (
+                    f"{label} {kind} '{path}' could not be read to check it for "
+                    "`include`/`$readmem`, so the record cannot be shown to still apply"
+                )
+            if token:
+                return (
+                    f"{label} {kind} '{path}' reads a file the stage fingerprint "
+                    f"does not cover ({token}); an edit to that file leaves the "
+                    "fingerprint unchanged, so the record cannot be shown to "
+                    "still apply"
+                )
+    return None
 
 
 def write_stage_record(path: str, record: dict[str, Any]) -> None:
@@ -242,6 +319,7 @@ def load_committed_stage1(
     *,
     log_path: str,
     netlist_path: str,
+    refusal: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Read and fully validate stage 1's commit record for a ``--resume``
     run. Returns ``(record, None)`` when the record is committed, intact,
@@ -261,9 +339,17 @@ def load_committed_stage1(
     :func:`_stage_log_corroborates` (the log-bytes check). An
     ``unproven_cells`` record additionally requires the committed stage-1
     netlist (stage 2's own input) to still be on disk.
+
+    ``refusal`` (issue #10903, from :func:`stage_resume_refusal`) is a
+    reason no record may be adopted for *this* request at all, however
+    intact: its sources read files the fingerprint cannot see. An existing
+    record is then rejected with that reason before its own bytes are
+    consulted; with no record on disk there is nothing to reject.
     """
     if not os.path.isfile(record_path):
         return None, None
+    if refusal is not None:
+        return None, refusal
     try:
         with open(record_path, encoding="utf-8") as handle:
             data = json.load(handle)
@@ -324,6 +410,7 @@ def load_stage1_for_resume(
     *,
     log_path: str,
     netlist_path: str,
+    sides: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """The resume-only record load for :func:`_run_sequential`:
     ``(record, resume_diagnostics)`` -- ``record`` is what
@@ -332,11 +419,21 @@ def load_stage1_for_resume(
     ``resume_stage_record_discarded`` warning when a record existed but
     was rejected. A rejected record is never silently ignored: the
     envelope must describe truthfully that stage 1 re-ran because the
-    commit on disk did not satisfy the resume contract (issue #2280)."""
+    commit on disk did not satisfy the resume contract (issue #2280).
+
+    ``sides`` (issue #10903) is ``{label: resolved side}`` for the request
+    being resumed: a request whose sources read files the fingerprint
+    cannot see refuses the resume (:func:`stage_resume_refusal`) before
+    the record's own bytes are judged.
+    """
     if resume_block is None:
         return None, []
     record, discard_reason = load_committed_stage1(
-        record_path, fingerprint, log_path=log_path, netlist_path=netlist_path
+        record_path,
+        fingerprint,
+        log_path=log_path,
+        netlist_path=netlist_path,
+        refusal=stage_resume_refusal(sides),
     )
     if record is None and discard_reason is not None:
         return None, [

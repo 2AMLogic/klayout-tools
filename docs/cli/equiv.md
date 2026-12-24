@@ -700,6 +700,13 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     `equiv_cutpoint_refinement` diagnostic byte-identically.
   - `partial` — `false` on a commit; `true` on the marker a timed-out or
     failed stage attempt leaves (see below).
+  - Two more inputs are part of `fingerprint` since issue #10903. Each
+    side's source digests are taken in the order the request lists the
+    files, not sorted: `read_verilog` reads them in that order, and a later
+    file sees an earlier file's `` `define ``. And the Yosys `engine_version`
+    is hashed too, since another build may decide the pair differently. A
+    record committed before #10903 is discarded once, because the
+    fingerprint's shape changed; that only costs a re-run.
 - `klt equiv <request> --resume` then re-enters from that record instead
   of restarting: an **`all_proven`** record produces the final
   `"equivalent"` envelope **without re-running Yosys at all**; an
@@ -717,6 +724,21 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   silent: `diagnostics` carries a warning-severity
   `resume_stage_record_discarded` entry naming the reason, and `resume.
   resumed_stage` stays `0`.
+
+**What the fingerprint cannot see** (issue #10903). Yosys also reads two
+kinds of file a request never names: one a source pulls in with
+`` `include ``, and one a source loads with `$readmemb`/`$readmemh`. No
+content hash of the request's own files covers an edit to either, so for
+such a request a matching fingerprint cannot vouch for a record.
+`--resume` therefore never adopts a stage-1 record when a Verilog file on
+either side — a `sources` entry or a `blackbox_verilog` file — contains
+`` `include `` or `$readmem`. Stage 1 re-runs and `resume.resumed_stage` is
+`0`; when a record was there to discard, `diagnostics` carries
+`resume_stage_record_discarded` naming the side, the file and the
+construct. The match is on the raw text, so a mention in a comment counts
+too, and only costs a re-run. Liberty files (`liberty`, `liberty_fallback`,
+`blackbox_liberty`) load no other file, and a request with none of these
+constructs resumes as before.
 
 **Partial artifacts can never satisfy a verdict check** (issue #2280's
 negative-control criterion, enforced structurally in `equiv.py` and pinned
@@ -746,8 +768,11 @@ byte-identical to an uninterrupted run's except in:
   (issue #8204): wall-clock bookkeeping, never evidence;
 - the `resume` block itself — present only under `--resume`;
 - when the resume happens on a different host: `provenance.klt_version`
-  and `engine_version` (install/build identity, the same fields
-  `--check`/`--rerun` already exclude as volatile).
+  (install identity, a field `--check`/`--rerun` already excludes as
+  volatile). A different Yosys build is not an exception: its version
+  changes the fingerprint, so the record is discarded and stage 1 re-runs
+  (issue #10903). An adopted record was committed under the
+  `engine_version` this run reports.
 
 Nothing else may drift. `tests/test_equiv_resume.py::
 test_killed_run_resumes_from_committed_stage_artifacts` (with its
