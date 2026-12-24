@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 520" width="950" height="520"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-46 0 1026 520" width="1026" height="520"
      role="img" aria-labelledby="title desc">
   <title id="title">sky130_fd_sc_hd__dfxtp_2 schematic</title>
   <desc id="desc">
@@ -25,10 +25,10 @@
     .block { stroke: #2aa8b0; fill: #10141b; stroke-width: 1.5; stroke-dasharray: 4 3; }
   </style>
 
-  <rect x="0" y="0" width="950" height="520" fill="#0b0e13" />
+  <rect x="-46" y="0" width="1026" height="520" fill="#0b0e13" />
 
-  <line class="wire" x1="10" y1="315" x2="40" y2="315" />
-  <text class="label" x="6" y="320" text-anchor="start">D</text>
+  <line class="wire" x1="12" y1="315" x2="40" y2="315" />
+  <text class="label" x="4" y="320" text-anchor="end">D</text>
   <rect class="block" x="40" y="250" width="140" height="130" rx="6" />
   <text class="label" x="110" y="272" text-anchor="middle">D input INV</text>
   <text class="label-sm" x="110" y="294" text-anchor="middle">X5/X23: D→Dbar</text>
@@ -46,16 +46,16 @@
   <text class="label-sm" x="570" y="294" text-anchor="middle">TG2 X3/X14 (CLKB/CLKQ)</text>
   <text class="label-sm" x="570" y="310" text-anchor="middle">storage INV X1/X9</text>
   <text class="label-sm" x="570" y="326" text-anchor="middle">feedback X13,X8,X0,X24</text>
-  <line class="wire" x1="680" y1="315" x2="710" y2="315" />
-  <text class="label-sm" x="695" y="307" text-anchor="middle">S / Sbar</text>
-  <rect class="block" x="710" y="250" width="130" height="130" rx="6" />
-  <text class="label" x="775" y="272" text-anchor="middle">Output driver</text>
-  <text class="label-sm" x="775" y="294" text-anchor="middle">INV X10,X12,X21,X25</text>
-  <text class="label-sm" x="775" y="310" text-anchor="middle">(folded ×2, extra drive)</text>
-  <line class="wire" x1="840" y1="315" x2="900" y2="315" />
-  <text class="label" x="908" y="320" text-anchor="start">Q</text>
-  <line class="wire" x1="10" y1="75" x2="300" y2="75" />
-  <text class="label" x="6" y="80" text-anchor="start">CLK</text>
+  <line class="wire" x1="680" y1="315" x2="730" y2="315" />
+  <text class="label-sm" x="705" y="305" text-anchor="middle">S / Sbar</text>
+  <rect class="block" x="730" y="250" width="166" height="130" rx="6" />
+  <text class="label" x="813" y="272" text-anchor="middle">Output driver</text>
+  <text class="label-sm" x="813" y="294" text-anchor="middle">INV X10,X12,X21,X25</text>
+  <text class="label-sm" x="813" y="310" text-anchor="middle">(folded ×2, extra drive)</text>
+  <line class="wire" x1="896" y1="315" x2="940" y2="315" />
+  <text class="label" x="948" y="320" text-anchor="start">Q</text>
+  <line class="wire" x1="12" y1="75" x2="300" y2="75" />
+  <text class="label" x="4" y="80" text-anchor="end">CLK</text>
   <rect class="block" x="300" y="40" width="220" height="70" rx="6" />
   <text class="label" x="410" y="62" text-anchor="middle">CLK buffer</text>
   <text class="label-sm" x="410" y="84" text-anchor="middle">INV1 X19/X20: CLK→CLKB</text>
