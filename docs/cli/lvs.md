@@ -335,6 +335,7 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 |---|---|
 | `deck_file` | Required. Path to the runset script (resolved like other request paths). Echoed as given (issue #5795); a relative `--deck-file` keeps the caller's string in both `deck_file` echoes. An absolute deck inside a PDK install is echoed as the `"$PDK_ROOT/<relative>"` token in both echoes (issue #8493; see "klayout-runset"). |
 | `deck_vars` | Optional `{name: value}` appended as `-rd name=value`. `input`, `schematic`, `report`, `top`, `topcell` are set by the engine and may not be overridden. |
+| `layout.label_scope` | Optional, issue #10608. `"top"` hands the runset a copy of the stream without the sub-cell text that only names nets. The report is diagnostic. See [Top-cell label scope under a runset](#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608). |
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 | `options.abstract_cell_name_binding` | Opt-in, issue #8560. `true` runs the foundry runset behind klt's name-binding wrapper for `layout.abstract_cells` (below). Must be `true` or `false`, and requires a non-empty `layout.abstract_cells`. Default `false`: the unmodified-runset verdict. Echoed in `options` and replayed by `--check --rerun`. |
@@ -923,7 +924,9 @@ Metal1.pin ('A', 'VDD', 'VSS', 'Y') -- for layer 8 it reads 8/25
 Metal1.text`). The entry is written from evidence, so it also says when the
 text layer is *not* the cause: a layout with no text at all, one whose
 labels already sit on the runset's own layers, or a deck declaring no
-`labels(...)` it could read each gets its own wording. The disclosure never
+`labels(...)` it could read each gets its own wording, and so does a top left
+without a label because `layout.label_scope` ignored the sub-cells' (issue
+#10608). The disclosure never
 grades: `status`, `mismatches[]`, `mismatch_count` and `category_counts`
 are exactly what they were, so a `--check --rerun` of a committed report
 does not read it as drift (`warnings` is excluded from that comparison for
@@ -1246,6 +1249,76 @@ The separate `--deck NAME` flag is unrelated to the runset: it is the
 command-line spelling of the request's `layout.deck` field (issue #5733,
 the inline-extraction deck convenience spelling) and never touches
 `deck_file`, `deck_vars` or `reference.deck`.
+
+#### Top-cell label scope under a runset (`layout.label_scope`, issue #10608)
+
+IHP's runset extracts the stream flat and attaches every text on its label
+layers to the conductor under it. An instanced sub-cell's port label therefore
+joins the name of the top-level net it lands on, and the runset's strict-port
+check fails that net even when every device, net and pin pairs: `Port mismatch
+'A,IN' vs. 'IN'`. `layout.label_scope: "top"` tells that leak apart from a port
+whose own label is missing or wrong:
+
+```json
+{
+  "engine": "klayout-runset",
+  "deck_file": "sg13g2.lvs",
+  "layout": { "file": "top.gds", "top": "TOP", "label_scope": "top" },
+  "reference": { "netlist": "top.cdl", "top": "TOP" }
+}
+```
+
+The runset reads a scratch copy of the stream in which the text of every cell
+below the top is erased on the scoped layers. The stream on disk is not
+modified, and `layout` and `provenance.input` still describe it. Shapes, and
+the text drawn directly in the top cell, are untouched.
+
+**Which layers are scoped** is read from the deck and its includes: a text
+layer the deck passes to `connect(...)` and uses for nothing else. A layer the
+deck also reads for something else keeps its sub-cell text, because devices can
+depend on it. The report names both sets.
+
+| Runset | Scoped | Kept |
+| --- | --- | --- |
+| IHP `sg13g2.lvs` | `nwell_text`, `metal1_text` to `metal5_text`, `topmetal1_text`, `topmetal2_text` | `ind_text` (27/25), `text_drw` (63/0) |
+| `gf180mcu.lvs` | `poly2_label`, `metal1_label` to `metal5_label`, `metaltop_label` | `comp_label` (22/10, names no net) |
+| `sky130.lvs` | the 14 connected `*_label` layers | `poly_model` (66/83, names no net) |
+
+- **A kept layer can still leak a name.** IHP's `ind_text` both names nets and
+  locates an `inductor2`'s ports. Without it no inductor is extracted, so an
+  inductor's `LA` and `LB` still join the top-level names under the scope, and
+  the strict-port check still fails those nets.
+- **The report is diagnostic.** A stream with text erased is a modified
+  comparison, which the ruling on #6914 keeps out of the T1 evidence. `klt
+  signoff` refuses the report for items 4 and 11 as `runset_label_scoped`
+  ([`signoff.md`](signoff.md)), including at `status: "match"`. Cite a run
+  without the field.
+- **Recorded and replayed.** The report echoes `label_scope: "top"`, and one
+  `warnings[]` entry names the scoped and kept layers, counts the sub-cell
+  texts ignored (one per placement) and says the comparison is diagnostic.
+  `--check --rerun` replays the scope.
+- **Refused rather than run unscoped** (exit 1, before the runset is launched):
+  any other value; a deck in which klt finds no layer to scope, or that
+  connects a `labels(...)` call whose layer is not written as two numbers;
+  `layout.abstract_cells` in the same request, which finds each abstracted
+  cell's ports by the pin text inside it; and a stream with several top cells
+  and no `layout.top`.
+- **In a deck run hierarchically** (`run_mode=deep`) the sub-cells' own circuits
+  lose their pin names too, since those come from the same text.
+
+Measured on the pinned IHP runset (v0.3.0, `5cccb161`, KLayout 0.30.12) with
+one `sg13g2_inv_1` under a top that labels the four nets `IN`, `OUT`, `VPWR`
+and `VGND`:
+
+| Case | `status` | Strict-port findings |
+| --- | --- | --- |
+| as drawn | `mismatch` | `A,IN` vs `IN`, `OUT,Y` vs `OUT`, `VDD,VPWR` vs `VPWR`, `VGND,VSS` vs `VGND` |
+| scoped | `match` | none |
+| scoped, top `OUT` label missing | `mismatch` | `$3` vs `OUT` |
+| scoped, two top labels wrong | `mismatch` | `IN2` vs `OUT`, `OUT` vs `IN` |
+
+Regression tests: `tests/test_lvs_runset_label_scope.py` (hermetic) and
+`tests/test_lvs_runset_label_scope_pdk.py` (PDK-gated).
 
 #### sky130 runset recipe: xschem-exported netlists
 
@@ -5340,7 +5413,7 @@ are unknown fields like any other.
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |
 | `layout.join_same_named_nets` | boolean | Optional, default `false`. With `layout.file` and `layout.deck`, `true` connects disjoint nets carrying the same label before inline extraction. See [Implicit connections by label](#implicit-connections-by-label). |
 | `layout.label_layers` | object\<string, [int, int] \| null\> | Optional, issue #2686. The request-document counterpart of `klt extract --label-layer <role>=<layer>/<datatype>` — the same `{"<role>": [layer, datatype] \| null}` shape as `klt extract`'s own `label_layers` request field (issue #2656). Re-points each named label role (`well`, `poly`, `metal<i>` — 0-based, index-aligned with the deck's metal stack) at the GDS purpose this layout actually wrote its net/pin name text on, *replacing* the deck's own pair for that role; `null` reads no label layer for that role. **Inline extraction only**: a non-empty value requires `layout.file` + `layout.deck` and is an application error (exit 1) on the pre-extracted `layout.netlist` shape, whose net names were fixed when it was extracted (unlike `layout.deck_options`, which that shape does honor). Omitting it, `null`, or `{}` extracts exactly as before this field existed. A value that is not an object, a role value that is neither `null` nor a `[layer, datatype]` pair of non-negative integers (no coercion — `true`, `8.0`, `"8/25"` are all rejected), and a role the deck has no slot for are all application errors. An applied override is echoed as the response's top-level `label_layers` field and replayed by `--check --rerun` — see "Reading names off a different label purpose" below. |
-| `layout.label_scope` | string | Optional, issue #9298. `"top"` names layout nets from the pin labels drawn **directly in the top cell** only. Inline extraction is flat, so by default a label inside an instanced sub-cell lands on whatever parent net touches it and joins its string onto the net's name — a buffer built from two labelled inverters promotes the net between the child pins as `A,Y`, and each child-labelled well as its own pin. Under `"top"` no sub-cell label reaches the connectivity graph, so the layout netlist is the one the same stream with the child text removed extracts: labelled source cells can be instanced as committed. Conductors, vias and devices are still extracted recursively and the layout is still inlined; `warnings[]` says so. **Inline extraction only**: a non-`"top"` value (any other string, number, boolean or object), the pre-extracted `layout.netlist` shape, and a layout without `deck` are application errors (exit 1). `null` or omitting it reads labels recursively, exactly as before the field existed. An applied scope is echoed as the response's top-level `label_scope` field and replayed by `--check --rerun` — see "Reading only the top cell's labels" below. The `klayout-runset` engine does not support it. |
+| `layout.label_scope` | string | Optional, issue #9298. `"top"` names layout nets from the pin labels drawn **directly in the top cell** only. Inline extraction is flat, so by default a label inside an instanced sub-cell lands on whatever parent net touches it and joins its string onto the net's name — a buffer built from two labelled inverters promotes the net between the child pins as `A,Y`, and each child-labelled well as its own pin. Under `"top"` no sub-cell label reaches the connectivity graph, so the layout netlist is the one the same stream with the child text removed extracts: labelled source cells can be instanced as committed. Conductors, vias and devices are still extracted recursively and the layout is still inlined; `warnings[]` says so. Needs `layout.file` + `layout.deck`, except on the `klayout-runset` engine, which takes it without a `deck` and applies it differently (see "Top-cell label scope under a runset"). A non-`"top"` value (any other string, number, boolean or object), the pre-extracted `layout.netlist` shape, and a layout without `deck` are application errors (exit 1). `null` or omitting it reads labels recursively, exactly as before the field existed. An applied scope is echoed as the response's top-level `label_scope` field and replayed by `--check --rerun` — see "Reading only the top cell's labels" below. |
 | `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
 | `layout.form` | string | Optional, issue #8306. `"plain-element"` (default behaviour) or `"subckt-call"`; see "Conversion (opt-in): `layout.form`". `layout.netlist` only. Echoed as `layout_conversion` and replayed by `--check --rerun`. Also accepts `layout.device_map` with the same shape as `reference.device_map`. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
@@ -5503,9 +5576,9 @@ extracts:
   top-level `label_scope` (`"top"`), and `--check --rerun` replays it, so a
   report whose pins depended on it reruns without drift. The field is omitted
   when no scope was applied, so existing reports are unchanged.
-- **Not on the `klayout-runset` engine.** The runset owns its extraction;
-  `layout.label_scope` is refused there like every other inline-extraction
-  field.
+- **On the `klayout-runset` engine** the runset owns its extraction, so the
+  same field stages a copy of the stream instead, and the report is diagnostic.
+  See [Top-cell label scope under a runset](#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608).
 
 ### Mixed-level LVS: a transistor-level region plus black-box cells (`layout.abstract_cells`, issue #2853)
 
@@ -5758,7 +5831,7 @@ section this engine buckets rather than fully structures:
 | `layout` | object | The layout side this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when it lives inside the request's repo, `{"path": null, "scope": "external"}` when it does not. Built from the *resolved* `layout.file`/`layout.netlist` — the file `provenance.input.content_hash` actually hashes — and so, since `schema_version` 2, no longer the request's own verbatim echo: that echo was anchored to whatever directory the producing run used, which made a committed envelope's `input_verified` re-derivable only there. `klt signoff --manifest`'s gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, so a committed `klt lvs` envelope now re-verifies from any clone. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `join_same_named_nets` | boolean | Present as `true` when inline extraction applied implicit name joining. The layout warning `layout.join_same_named_nets_applied` records that the comparison used this assumption. `--check --rerun` replays it. |
 | `label_layers` | object | Issue #2686. Present **only** when the request applied a non-empty `layout.label_layers` override (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): `{"<role>": [layer, datatype] \| null}`, sorted by role, `null` kept for a cleared role. Records which GDS purpose inline extraction read net/pin names from, which `provenance.deck` alone cannot say. `--check --rerun` replays it as `layout.label_layers`. |
-| `label_scope` | string | Issue #9298. Present **only** when inline extraction applied `layout.label_scope: "top"` (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): the applied scope, `"top"`. Records that layout nets were named from the labels drawn directly in the top cell only, with sub-cell labels ignored; `warnings[]` carries the matching "extraction is flat" disclosure. `--check --rerun` replays it as `layout.label_scope`. |
+| `label_scope` | string | Issue #9298. Present **only** when the run applied `layout.label_scope: "top"` (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): the applied scope, `"top"`. Records that layout nets were named from the labels drawn directly in the top cell only, with sub-cell labels ignored; `warnings[]` carries the matching "extraction is flat" disclosure. On a `klayout-runset` report (issue #10608) it records that the runset read a copy of the stream without the sub-cell text on the layers `warnings[]` names, which makes the report diagnostic: `klt signoff` refuses it for T1 items 4 and 11. `--check --rerun` replays it as `layout.label_scope`. |
 | `def_net_names` | boolean | Issue #4347. Present **only** when the request set `layout.def_net_names: true`. Replayed by `--check --rerun`. |
 | `def_pins` | string | Issue #4347. Present **only** when the request gave `layout.def_pins`; the DEF path as given. Replayed by `--check --rerun`. |
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
@@ -9614,7 +9687,8 @@ source the file did not carry.
 `layout.def_net_names`/`def_pins` **are** replayed (issue #4347) from the
 top-level `def_net_names`/`def_pins` echo, under the same rule.
 `layout.label_scope` **is** replayed too (issue #9298) from the report's
-top-level `label_scope` echo, under the same rule.
+top-level `label_scope` echo, under the same rule, on the `klayout-runset`
+engine as well (issue #10608).
 `layout.top_cell_pins`/`declared_pins`/`pin_source_cells`/`rename_declared_pins`
 **are** replayed too (issue #8203) from their own top-level echoes, under the
 same rule: a report whose pins depended on one of them no longer reports its
