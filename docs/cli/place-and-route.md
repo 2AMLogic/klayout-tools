@@ -4963,7 +4963,12 @@ assignments through to the DEF net. A competing driver anywhere on that path
 invalidates the binding. The audit counts supply nets and treats instance
 pins as possible drivers unless the loaded cell or macro LEF identifies them
 as inputs of an external cell. A one-way assignment cannot establish a
-bidirectional binding.
+bidirectional binding. Names compare in the Verilog parser's spelling,
+following OpenROAD's writers: a DEF name's trailing index is a vector bit
+unless its closing bracket is escaped, and every other bracket or backslash is
+part of the name. So the DEF net `io_addr[0]134` matches `\io_addr[0]134 `,
+and `u1.w[3]` matches bit 3 of the vector `\u1.w `. A bus bit (`bus[0]`)
+never matches the escaped identifier `\bus[0]`.
 If the command cannot verify a renamed binding, it exits 1 with
 `error.step` set to `verilog_port_bindings` and lists the affected pins and
 their DEF nets in `error.message`. The audit also runs on resumed routes.
