@@ -178,12 +178,12 @@ from .signoff_tier_text import (
     input_verified_statement,
     print_citation_disclosures,
     print_command_scorers,
-    print_unmet_listings,
     print_unverified_graded_citations,
     print_upstream_source,
 )
 from .signoff_tier_text import print_binding_members as _print_binding_members
 from .signoff_tier_text import status_marker as _status_marker
+from .signoff_unmet_text import print_unmet_listings
 
 EXIT_PASS = 0
 EXIT_FAIL = 3

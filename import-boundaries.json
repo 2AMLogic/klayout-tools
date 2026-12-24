@@ -1380,6 +1380,7 @@
         "klayout_tools.cli.signoff_repin_cmd",
         "klayout_tools.cli.signoff_record_run_cmd",
         "klayout_tools.cli.signoff_tier_text",
+        "klayout_tools.cli.signoff_unmet_text",
         "klayout_tools.signoff",
         "klayout_tools.signoff_artifact",
         "klayout_tools.signoff_attest",
