@@ -75,7 +75,7 @@ plausible netlist that compares clean when it shouldn't). So:
   -> ``L=0.5U``; SI metres ``1.5e-6`` -> ``W=1.5U``). Every other parameter is
   dropped -- ``ad``/``as``/``pd``/``ps``/``nrd``/``nrs``/``sa``/``sb``/``sd``
   (parasitic-only, not carried by ``klt extract`` either) and any other model
-  parameter -- matching the plain-element form's geometric-only scope.
+  parameter -- and recorded as such (:mod:`~klayout_tools._instance_parameters`).
   **A *bare* (unsuffixed, non-exponent) literal is not assumed to be SI
   metres unconditionally (issue #1492)**: it is resolved per ``deck``'s own
   :func:`~klayout_tools.pdk_models.geometry_style_for_family` convention --
@@ -137,7 +137,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from . import _option_scale
+from . import _instance_parameters, _option_scale
 from . import _spice_number as spice_number
 from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
@@ -785,8 +785,7 @@ def _convert_x_card(
         return line
 
     name_token = tokens[0]
-    rest = tokens[1:]
-    positional, params = split_params(rest)
+    positional, params = split_params(tokens[1:])
     if not positional:
         return line
     raw_params = params
@@ -806,10 +805,10 @@ def _convert_x_card(
     )
 
     lookup = _resolve_binding(subckt_name, subckt_to_binding)
+    lookup = _flavoured_mos_lookup(lookup, subckt_name, mos_flavour_classes)
     instance = _instance_name(name_token, lookup.kind)
-
+    params = _instance_parameters.tracked(params, name_token, subckt_scope, lookup)
     if lookup.kind == "mos":
-        lookup = _flavoured_mos_lookup(lookup, subckt_name, mos_flavour_classes)
         return _convert_mos_card(
             instance,
             nodes,
@@ -897,7 +896,7 @@ def _flavoured_mos_lookup(
     ...) gets its own device class so the compare can tell it from the default
     one -- the layout side is split the same way. Otherwise ``lookup`` as-is."""
     flavour = mos_flavour_for_subckt(subckt_name) if enabled else None
-    if flavour is None:
+    if flavour is None or lookup.kind != "mos":
         return lookup
     return replace(
         lookup,
@@ -1447,12 +1446,10 @@ def _reject_multiplicity(
     bipolar's ``mult`` is handled separately, see
     :func:`_convert_bipolar_card`).
 
-    ``exclude`` (issue #1487) skips a named parameter entirely -- the MOS
-    call site passes ``_MOS_EXCLUDED_MULTIPLICITY_PARAMS``
-    because :func:`_convert_mos_card` already resolved and validated
-    ``nf``/``m``/``mult`` itself (expanded or ignored, not rejected);
-    resistor/capacitor call sites pass no ``exclude``, so their own ``nf``
-    is still rejected exactly as before.
+    ``exclude`` (issue #1487) skips a parameter the call site resolved itself:
+    a MOS call's ``nf``/``m``/``mult``, a capacitor's ``m`` and an ``mf`` equal
+    to it. A value below 1 (``m=0.5``) is not refused and has no effect on the
+    converted card, so it is recorded as dropped (issue #10538).
     """
     for param in _MULTIPLICITY_PARAMS:
         if param in exclude:
@@ -1474,6 +1471,8 @@ def _reject_multiplicity(
                 "flatten it in the schematic netlist (one device per drawn "
                 "gate) before comparing"
             )
+        if value != 1:
+            _instance_parameters.unused(params, param)
 
 
 def binding_known(
@@ -1956,7 +1955,7 @@ def _convert_plain_r_card(
         positional[1:-1],
         positional[-1],
         lookup,
-        params,
+        _instance_parameters.tracked(params, positional[0], "", lookup),
         geometry_style=geometry_style,
         resistor_value=resistor_values.get(device_class.lower()),
     )
@@ -2017,27 +2016,28 @@ def _convert_plain_card(
     """Convert a plain device or apply the declared scale to its native geometry."""
     converted = None
     letter = first[:1]
-    if sim_model_classes and letter in ("M", "m"):
-        line = _rewrite_m_card_model(line, sim_model_classes)
-    elif subckt_to_binding and letter in ("C", "c"):
-        converted = _convert_plain_c_card(
-            line,
-            subckt_to_binding,
-            geometry_style,
-            placeholder_value_classes,
-            param_scopes,
-            subckt_scope,
-            call_overrides,
-        )
-    elif plain_resistor_classes and letter in ("R", "r"):
-        converted = _convert_plain_r_card(
-            line,
-            plain_resistor_classes,
-            geometry_style,
-            resistor_values,
-            placeholder_value_classes,
-            two_terminal_classes,
-        )
+    with _instance_parameters.plain_card(first, subckt_scope):
+        if sim_model_classes and letter in ("M", "m"):
+            line = _rewrite_m_card_model(line, sim_model_classes)
+        elif subckt_to_binding and letter in ("C", "c"):
+            converted = _convert_plain_c_card(
+                line,
+                subckt_to_binding,
+                geometry_style,
+                placeholder_value_classes,
+                param_scopes,
+                subckt_scope,
+                call_overrides,
+            )
+        elif plain_resistor_classes and letter in ("R", "r"):
+            converted = _convert_plain_r_card(
+                line,
+                plain_resistor_classes,
+                geometry_style,
+                resistor_values,
+                placeholder_value_classes,
+                two_terminal_classes,
+            )
     return converted or _option_scale.plain_card(line)
 
 

@@ -54,6 +54,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import NamedTuple
 
 from . import _option_scale, _warn
+from ._instance_parameters import recording
 from .netlist_normalize import (
     NormalizeError,
     ReferenceConversion,
@@ -311,15 +312,23 @@ class _Closure:
 
     def take(self, file: _Included) -> None:
         """Convert ``file``, its own includes already dealt with: record the
-        scratch copy it is read from, or why it stays as written."""
+        scratch copy it is read from, or why it stays as written.
+
+        A file that stays as written is read unconverted, so the instance
+        parameters its conversion recorded (issue #10538,
+        :mod:`~klayout_tools._instance_parameters`) are discarded with it.
+        """
         try:
-            result = self.convert(file.text)
+            with recording() as cards:
+                result = self.convert(file.text)
+                repointed, absolute, unquotable = _relocated(
+                    result.text, file.path, self.copies
+                )
+                if unquotable is not None:
+                    cards.clear()
         except NormalizeError as exc:
             self.reasons[file.path] = _UNCONVERTIBLE.format(exc)
             return
-        repointed, absolute, unquotable = _relocated(
-            result.text, file.path, self.copies
-        )
         if repointed == file.text:
             return
         if unquotable is not None:

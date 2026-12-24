@@ -8,6 +8,7 @@ from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_options_echo import options_echo
+from .lvs_reference_parameters import coverage_block
 from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
@@ -69,6 +70,7 @@ def assemble_lvs_report(
     anchored_pins: Any,
     derived_anchors: Any = None,
     device_parameter_coverage: Any,
+    reference_parameter_coverage: list[dict[str, Any]] | None = None,
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
@@ -356,6 +358,11 @@ def assemble_lvs_report(
         # matched -- that is precisely the disclosure gap this answers. `null`
         # for `"engine": "netgen"`. See `_device_parameter_coverage`.
         "device_parameter_coverage": device_parameter_coverage,
+        # Issue #10538: per device class of a `subckt-call` reference, the
+        # instance parameters its conversion read and the ones it dropped --
+        # the gradeable form of the `reference.parameter_dropped` finding.
+        # Absent for every other reference form.
+        **coverage_block(reference_parameter_coverage),
         "mismatches_omitted": omit_mismatches,
         "mismatch_count": len(mismatches),
         "error_count": sum(category_error_counts.values()),
