@@ -798,6 +798,10 @@ Before resuming after a kill, check the newest
 * A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
   leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
   merge without re-routing (`resume.resumed_stages` lists every stage).
+* A merge killed inside a pass leaves `<top>_post_route_progress.json`
+  naming that pass: see [Passes, progress lines and the record
+  file](#passes-progress-lines-and-the-record-file-issue-10927). `--resume`
+  re-enters at the merge.
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
 
 ## Merging a committed routed DEF (`--from-def`, issue #7721)
@@ -829,7 +833,10 @@ distinct `_from_def` name means a re-merge never overwrites the committed
 `outputs.dir` is allowed (that is the whole point), and the caller's input
 DEF is only ever read. No OpenROAD process is launched, no stage ODB or
 commit record is read or written, and the output directory is taken under
-the same advisory lock every cooperating `klt` writer holds.
+the same advisory lock every cooperating `klt` writer holds. The merge's
+[pass lines and record file](#passes-progress-lines-and-the-record-file-issue-10927)
+are written here too; the record is
+`<hdl_toplevel>_from_def_post_route_progress.json`.
 
 **Request shape.** The same request document the original run took, with
 only the fields the merge consumes required: `hdl_toplevel` and
@@ -874,6 +881,36 @@ Success is running the current repair passes on the same routing and
 reporting what they did (`min_area_repair`, `via_pad_trim.tip_check`,
 `power_stack_repair`, `m4_grid_repair` in the response above) — an arbitrary
 consumer design can still have violations afterwards.
+
+### Bisecting a slow pass from a committed routed DEF (issue #10927)
+
+`--from-def` runs the merge alone, on a DEF that is already committed, with
+no OpenROAD and no stage checkpoint, and its pass lines and record file are
+the flow's. Together they locate a slow or stuck pass without re-routing
+anything:
+
+```sh
+# Bound the attempt: a pass that does not finish is killed, not waited out.
+timeout 900 klt place-and-route request.json --from-def artifacts/gcd.def \
+    2> merge.stderr.log
+grep 'post-route:' merge.stderr.log
+cat artifacts/gcd_from_def_post_route_progress.json
+```
+
+- A run that ends: each `finished in <s>s` line, and each `passes[]` entry
+  of the record, is one pass's cost. The largest names the pass to look at.
+- A run that `timeout` ends: the last `started` line with no `finished` line
+  after it, and the record's `current_pass`, name the pass it was in;
+  `passes[]` holds what finished before it, with their times.
+- The committed evidence is not at risk. A run that does not reach
+  `gds_write` writes no GDS, and the `_from_def` names never overwrite the
+  stream being compared against.
+
+Every attempt starts again from the committed DEF and runs the passes before
+the slow one, so on each step the lines ahead of it are the price of getting
+there; the record keeps every attempt's per-pass times to compare. No flag
+runs one pass alone: each repair pass judges the geometry the passes before
+it leave, so a merge without them would report repairs the flow never draws.
 
 ### Back-annotating an analog GDS hierarchy from Python
 
@@ -1370,6 +1407,125 @@ this stage's own `def_path`) is the fix: it derives the genuine top-level
 port set directly from the DEF's own `PINS` section, no hand-derived `--pins`
 list needed. See [`docs/cli/extract.md`](extract.md)'s "DEF→GDS-merged
 layouts" and "DEF-derived declared pins" sections for the full mechanism.
+
+### Passes, progress lines and the record file (issue #10927)
+
+On a block of about 660,000 DEF components the merge ran for about 94 minutes
+on one thread, wrote nothing to stderr but the reader's warnings, and was
+ended by an external `timeout`, with no word on the pass it was in. The merge
+now names every pass twice: on stderr as it runs, and in a record file it
+writes ahead of each pass. Neither needs a flag, and neither changes stdout,
+the report, the exit codes or the merged GDS.
+
+**The passes**, in the order a merge runs them:
+
+| Pass | What runs |
+| --- | --- |
+| `def_read` | The routed DEF, with its LEF files and layer map, into a layout. |
+| `library_merge` | The standard-cell and macro GDS views into that layout, then the top cell's tree into the layout the repairs run on. |
+| `single_pin_nets` | [Unrouted single-pin net names](#unrouted-single-pin-net-names-issue-1488) stamped onto the merged geometry. |
+| `merge_checks` | The empty-/orphan-cell check and the `DIEAREA` bounds check. |
+| `min_area_repair` | The [minimum-area repair](#minimum-area-repair-issue-2139). |
+| `power_stack_repair` | The ASAP7 power-stack repair. |
+| `m4_grid_repair` | The ASAP7 M4 track-grid repair. |
+| `via_pad_trim` | The ASAP7 via-pad trim, with its `tip_check` and `router_fill_scan`. |
+| `dbu_refine` | The opt-in `output_dbu_um` refinement. |
+| `gds_write` | The merged GDS, and the check that it exists and is not empty. |
+
+**stderr.** Each pass writes a `started` line when it begins and a `finished`
+line with its elapsed seconds when it returns, flushed at once, on the full
+flow and on `--from-def` alike and in both `--format` values:
+
+```
+klt place-and-route post-route: def_read started (0s total) -- the heartbeat may stay silent until it returns: KLayout calls hold the interpreter lock
+Warning: No mapping for purpose 'OUTLINE' - layer is ignored (line=6, cell=, file=gcd.def)
+klt place-and-route post-route: def_read finished in 811.4s (811s total)
+klt place-and-route post-route: library_merge started (811s total) -- the heartbeat may stay silent until it returns: KLayout calls hold the interpreter lock
+klt place-and-route post-route: library_merge finished in 96.2s (907s total)
+klt place-and-route post-route: single_pin_nets started (907s total)
+klt place-and-route post-route: single_pin_nets finished in 3.1s (910s total)
+klt place-and-route post-route: merge_checks started (910s total)
+klt place-and-route post-route: merge_checks finished in 20.6s (931s total)
+klt place-and-route post-route: min_area_repair started (931s total)
+klt place-and-route post-route: min_area_repair still running (60s in stage, 991s total)
+klt place-and-route post-route: min_area_repair finished in 1204.7s (2136s total)
+klt place-and-route post-route: power_stack_repair started (2136s total)
+...
+klt place-and-route post-route: gds_write finished in 14.9s (2151s total)
+```
+
+`total` counts from the start of the merge. A pass open for longer than 30 s
+gets a `still running` line per interval, naming it and the seconds it has
+taken. `def_read`, `library_merge`, `dbu_refine` and `gds_write` are native
+KLayout calls that hold the interpreter lock, so their `started` line says
+that no heartbeat is expected until they return: the silence is not a hang
+signal, and a `finished` line that never comes is. A pass that raises still
+gets its `finished` line (the pass closed), then the error. Progress never
+changes how a merge ends: a stderr nobody reads, or a pipe that is full,
+drops the line it cannot take instead of waiting, as for
+[`klt extract --progress`](extract.md#progress-and-timing-issue-3181).
+KLayout's own [reader diagnostics](#defgds-merge) keep their place between
+the lines. Under `--format json` stdout stays the one envelope. When a pass
+fails, its lines are on stderr ahead of the error envelope, which remains the
+last object that starts at column 0
+([`json-contract.md`](../json-contract.md), "Error shape").
+
+**The record file.** `<GDS stem>_post_route_progress.json` sits beside the
+merged GDS: `<top>_post_route_progress.json` for the flow,
+`<top>_from_def_post_route_progress.json` for `--from-def`, so a re-merge
+never overwrites the flow's record. It is rewritten before every pass starts
+and again when the pass returns, each time written whole and renamed into
+place, so a kill mid-write leaves the previous record intact:
+
+```json
+{
+  "schema_version": 1,
+  "step": "def_to_gds_merge",
+  "status": "in_progress",
+  "hdl_toplevel": "gcd",
+  "gds": "gcd.gds",
+  "pid": 424242,
+  "started_at": "2026-12-08T14:02:11.019624+00:00",
+  "updated_at": "2026-12-08T14:31:35.161330+00:00",
+  "elapsed_s": 1764.1,
+  "current_pass": "min_area_repair",
+  "passes": [
+    {"pass": "def_read", "elapsed_s": 811.4},
+    {"pass": "library_merge", "elapsed_s": 96.2},
+    {"pass": "single_pin_nets", "elapsed_s": 3.1},
+    {"pass": "merge_checks", "elapsed_s": 20.6}
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `current_pass` | The pass that is running; `null` before the first pass starts, and once the merge has returned. |
+| `passes[]` | The finished passes, in order, each with its `elapsed_s`. |
+| `status` | `in_progress` until the merge returns; then `complete`, or `failed` with an `error` message when it raised, before its first pass included. |
+| `pid` | The process that wrote the record. |
+| `gds` | The file the record describes, by name, in the record's own directory. |
+| `started_at`, `updated_at`, `elapsed_s` | When the merge started, when the record was last rewritten (UTC), and the seconds between the two. |
+
+A record a merge cannot write is dropped, never raised: the merge ends as a
+merge whose record was written does.
+
+**A run ended by SIGTERM or SIGKILL** leaves the record as the last pass
+boundary wrote it: `status: "in_progress"`, `current_pass` naming the pass
+that was running, `passes[]` what finished before it. The merge installs no
+signal handler on purpose. A Python handler runs only between bytecodes, so
+inside one long native KLayout call it would wait for the call to return, and
+`timeout`'s SIGTERM would no longer end the process at once. `pid` tells a
+later reader whether that process is still alive.
+
+Such a run does not read as success. The report is written only after the
+merge returns: killed inside a pass, `klt` has printed nothing on stdout, so
+there is no report to read, and before `gds_write`, the last pass, no GDS
+either. The shell sees the signal (`timeout` reports exit `124`). A wrapper
+around `klt` that writes its own report on any exit writes it from an empty
+stdout; check the exit status and the record before reading such a file.
+[`--resume`](#resuming-an-interrupted-run---resume-issue-4411) re-enters at
+the merge, which rewrites the record from its first boundary.
 
 ## Hard-macro placement (`request.macros`)
 
@@ -3310,6 +3466,20 @@ still yield a patch edge the composer refuses (issue #9272). When a
 candidate fails a check above the pass tries the next growth direction; a
 violation with no passing candidate in any direction is reported in
 `min_area_repair.unrepaired[]` rather than repaired unsafely.
+
+**Scale** (issue #10927). The pass judges every candidate before it draws a
+patch, then inserts the accepted patches together. It used to insert each
+patch as it was accepted and judge the next candidate against the cell. On
+the merged top cell, a copy of the DEF read, the first layer query after an
+insert rebuilds the cell's whole shape index, so the pass cost violations x
+shapes: about 9.4 ms per violation at 320,000 shapes on met1, growing with
+the layer. It is now 0.08 ms per violation at that size and flat in the
+layer size; what stays proportional to the layer is two merges of it, to
+find the violations and to re-measure. Patches, report counts and GDS bytes
+are those of the insert-as-you-go pass:
+`tests/test_place_and_route_min_area_deferred_inserts.py` holds the pass to
+that loop on seeded layouts and on its fixture, and
+`benchmarks/min-area-repair/README.md` records the measurement.
 
 **Known limits.** The pass reasons about area, width and spacing only: a
 patch narrower than the side it attaches to leaves a concave step, a *notch*
@@ -6643,7 +6813,12 @@ report:
 
 `error.message` is `post-route step '<step>' failed: <cause>`; a cause that is
 not itself a flow error reads `<ExceptionType>: <text>`. `error.step` is an
-additive field. Under `pdk.rebuild_corners` the failing unit is recorded as
+additive field. A merge that fails inside one of its repair passes has
+[already written that pass's lines to stderr](#passes-progress-lines-and-the-record-file-issue-10927),
+ahead of the envelope; a failure in a pass that is only narrated (`def_read`,
+`library_merge`, ...) keeps `error.step: "def_to_gds_merge"` and is named by
+the record's `current_pass` instead. Under `pdk.rebuild_corners` the failing
+unit is recorded as
 `corner_runs[].error` and `corner_runs[].step`, and the aggregated report is
 still emitted (exit `1`).
 
