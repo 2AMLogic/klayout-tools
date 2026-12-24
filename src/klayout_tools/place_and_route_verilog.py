@@ -54,9 +54,28 @@ def _renamed_pins(def_path: str) -> Iterator[tuple[str, str, str]]:
     raise PlaceAndRouteError("incomplete DEF PINS section")
 
 
+#: A DEF bus bit, the one DEF name whose brackets are not part of the name:
+#: a plain identifier and one trailing index (``b[0]7`` is a scalar net).
+_DEF_BUS_BIT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*\[-?\d+\]")
+_DEF_ESCAPE_RE = re.compile(r"\\(.)")
+#: A DEF escape that keeps a bracket or backslash literal (``b\[0\]7``).
+_DEF_LITERAL_RE = re.compile(r"\\[\[\]\\]")
+
+
 def _def_name(name: str) -> str:
-    """Remove DEF escapes except those distinguishing literal brackets/backslashes."""
-    return re.sub(r"\\(.)", lambda m: m[0] if m[1] in "[]\\" else m[1], name)
+    r"""Spell a DEF name as the Verilog parser spells the same net.
+
+    A DEF escape is dropped unless it guards a literal bracket or backslash,
+    which stays escaped, the parser's own encoding of a literal name.
+    OpenROAD's ``write_def`` leaves the brackets of a renamed net bare
+    (``b[0]7``) where ``write_verilog`` escapes the identifier, so bare
+    brackets are literal as well. Only a bus bit (``b[0]``) keeps them, which
+    keeps it distinct from ``b\[0\]``.
+    """
+    plain = _DEF_ESCAPE_RE.sub(r"\1", name)
+    if _DEF_LITERAL_RE.search(name) is None and _DEF_BUS_BIT_RE.fullmatch(plain):
+        return plain
+    return plain.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
 def _is_bound(
