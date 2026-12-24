@@ -25,10 +25,10 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Callable
 from typing import Any
 
+from ._broken_pipe import print_diagnostic
 from .output_lock import OutputLockError
 from .sim_batch import BATCH_JOB_INTERRUPTED_CODE, BATCH_SHARDS_FILENAME
 from .sim_batch_contract import (
@@ -206,11 +206,9 @@ def _escaped(value: object) -> str:
 
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
-    print(
+    print_diagnostic(
         f"klt sim: {_escaped(path)}: job interrupted (Spot reclaimed); resuming member "
-        f"(retry {used} of {limit}) in {backoff_s:g}s",
-        file=sys.stderr,
-        flush=True,
+        f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
 
 
@@ -404,13 +402,11 @@ def _without_withdrawal(
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
-    print(
+    print_diagnostic(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
         f"{', '.join(left)}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>",
-        file=sys.stderr,
-        flush=True,
+        "klt sim --cancel <job id>"
     )
     if not refused:
         tracker.hold_pending(left)
@@ -439,11 +435,9 @@ def _announce_capacity_retry(
     else:
         reason = f"launch refused ({code})"
     cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
-    print(
+    print_diagnostic(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
-        f"(retry {used} of {limit}) in {backoff_s:g}s",
-        file=sys.stderr,
-        flush=True,
+        f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
 
 

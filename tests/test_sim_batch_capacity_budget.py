@@ -52,14 +52,16 @@ from test_sim_batch_capacity_retry import (
     _watch_lines,
 )
 
-#: ``klt sim: shard <i> (<job>): launch refused [<code>] -- <reason>; ...``
+#: ``klt sim: shard <i> (<job>): launch refused [<code>] -- <reason>; ...``,
+#: with the refusal's limit in a group of its own after the code when the
+#: refusal carries one (issue #10848); ``None`` when it does not.
 _REFUSAL_LINE = re.compile(
     r"^klt sim: shard (\d+) \((klt-sim-[0-9a-f]+)\): launch refused "
-    r"\[(\w+)\] -- (.+); shard left submitted, not launched$"
+    r"\[(\w+)\](?: \(([^)]*)\))? -- (.+); shard left submitted, not launched$"
 )
 
 
-def _refusal_lines(lines: list[str]) -> list[tuple[str, str, str, str]]:
+def _refusal_lines(lines: list[str]) -> list[tuple[str, str, str, str | None, str]]:
     found = []
     for line in lines:
         match = _REFUSAL_LINE.match(line)
@@ -246,9 +248,10 @@ def test_a_refusal_with_no_budget_names_the_shard_its_job_and_the_code(
 
     assert _lost(corners) == [True, False]
     assert environment["unlaunched_shards"] == 1
-    ((index, job_id, code, reason),) = _refusal_lines(lines)
+    ((index, job_id, code, limit, reason),) = _refusal_lines(lines)
     assert (index, code) == ("0", "batch_no_capacity")
     assert reason == "no capacity wait budget (one attempt)"
+    assert limit == "limit spot_pools"
     assert job_id == _shard_map(tmp_path)[0]["job_id"]
 
 
@@ -266,11 +269,21 @@ def test_a_refusal_waited_out_then_exhausted_is_named_too(tmp_path, monkeypatch)
     )
 
     assert _lost(corners) == [True, True]
-    assert [(i, c, r) for i, _, c, r in _refusal_lines(lines)] == [
-        ("0", "batch_no_capacity", "capacity wait budget of 100s exhausted"),
-        ("1", "batch_no_capacity", "capacity wait budget of 100s exhausted"),
+    assert [(i, c, e, r) for i, _, c, e, r in _refusal_lines(lines)] == [
+        (
+            "0",
+            "batch_no_capacity",
+            "limit spot_pools",
+            "capacity wait budget of 100s exhausted",
+        ),
+        (
+            "1",
+            "batch_no_capacity",
+            "limit spot_pools",
+            "capacity wait budget of 100s exhausted",
+        ),
     ]
-    jobs = {job for _, job, _, _ in _refusal_lines(lines)}
+    jobs = {job for _, job, _, _, _ in _refusal_lines(lines)}
     assert jobs == {
         _shard_map(tmp_path)[0]["job_id"],
         _shard_map(tmp_path)[1]["job_id"],
@@ -314,9 +327,12 @@ def test_a_refusal_after_the_run_wide_deadline_names_that_deadline(
     assert diagnostic["code"] == "lost_shard"
     assert diagnostic["cause_code"] == "batch_no_capacity"
     assert "run-wide capacity wait budget of 600s exhausted" in diagnostic["message"]
-    ((index, job_id, code, reason),) = _refusal_lines(lines)
+    ((index, job_id, code, limit, reason),) = _refusal_lines(lines)
     assert (index, code) == ("1", "batch_no_capacity")
     assert reason == "run-wide capacity wait budget of 600s exhausted"
+    # This refusal was raised in memory, unclassified: it carries no limit,
+    # and the line reads as it did before one was printed.
+    assert limit is None
     # The id is the job this run minted for the shard, with or without a shard
     # map -- the same one the lost-shard diagnostic carries.
     assert f"[remote job {job_id}:" in diagnostic["message"]
@@ -384,8 +400,9 @@ def test_a_run_that_leaves_a_shard_unlaunched_exits_non_zero_naming_the_shard(
     lost = [c for c in report["corners"] if c["status"] == "error"]
     assert len(lost) == 2  # one two-unit shard
     assert all(c["diagnostics"][0]["code"] == "lost_shard" for c in lost)
-    ((index, job_id, code, _),) = _refusal_lines(captured.err.splitlines())
+    ((index, job_id, code, limit, _),) = _refusal_lines(captured.err.splitlines())
     assert index in {"0", "1"} and code == "batch_no_capacity" and job_id
+    assert limit == "limit spot_pools"
     assert "1 of 2 batch job(s) were submitted but never launched" in captured.err
 
 

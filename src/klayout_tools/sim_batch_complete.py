@@ -44,7 +44,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -57,6 +56,7 @@ from . import (
     sim_batch_reuse,
     sim_closure_paths,
 )
+from ._broken_pipe import print_diagnostic
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
@@ -223,10 +223,9 @@ def _write(path: str, document: dict[str, Any]) -> bool:
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
     except OSError as exc:
-        print(
+        print_diagnostic(
             f"klt sim: warning: could not write completion record {path} "
-            f"({exc}); keeping the shard map for --resume",
-            file=sys.stderr,
+            f"({exc}); keeping the shard map for --resume"
         )
         try:
             os.unlink(tmp_path)
@@ -377,10 +376,9 @@ def reuse_or_harvest(
                 # The record covers every corner, so it also replaces whatever
                 # a leftover checkpoint.json said about them (issue #10653).
                 checkpoint.worker_models_lib = libraries
-                print(
+                print_diagnostic(
                     f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-                    f"completed run from {path}; nothing submitted",
-                    file=sys.stderr,
+                    f"completed run from {path}; nothing submitted"
                 )
                 return engine_version, remote, history
         elif not resume:

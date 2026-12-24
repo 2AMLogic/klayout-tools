@@ -352,10 +352,12 @@ def prelaunch_diagnostics_field(config: BatchConfig) -> dict[str, Any]:
 def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     """The ``--format text`` shard plan (issue #5674): the unit count and
     the planned job count, read from the report's ``job_ceiling``
-    assessment. No-op when none was made (non-batch backend, decks or
-    command-list request, unresolvable batch configuration)."""
+    assessment. No-op when none was made (non-batch backend,
+    command-list request, unresolvable batch configuration), and for a deck
+    list: its assessment sizes the whole job as one unit (issue #10488), so
+    the counts here would misstate the list."""
     ceiling = report.get("job_ceiling")
-    if not ceiling:
+    if not ceiling or report.get("mode") == "decks":
         return
     jobs = ceiling.get("effective_hosts", 1)
     units = ceiling["unit_count"]
