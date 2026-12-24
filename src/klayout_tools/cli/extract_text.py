@@ -85,7 +85,9 @@ def _print_probes(probes: list | None) -> None:
     for probe in probes or []:
         where = f"{probe['layer']} ({probe['x_um']}, {probe['y_um']})"
         if probe["found"]:
-            print(f"probe {probe['name']}: {where} -> {probe['net']}")
+            # Unnamed: a FinFET layout with child cells has no `$N` to quote.
+            net = probe["net"] or f"unnamed net (cluster_id {probe['cluster_id']})"
+            print(f"probe {probe['name']}: {where} -> {net}")
         else:
             print(f"probe {probe['name']}: {where} -> not found")
 

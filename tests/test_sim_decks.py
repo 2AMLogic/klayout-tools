@@ -1666,7 +1666,7 @@ class TestBatchAsync:
         monkeypatch.setattr(
             sba,
             "_read_status",
-            lambda config, job_id, run: {"state": "running", "detail": "d"},
+            lambda config, job_id, run, **_: {"state": "running", "detail": "d"},
         )
         status = sba.read_job_status(batch_deck_request(tmp_path), "klt-sim-1")
         assert status["job_id"] == "klt-sim-1"
