@@ -320,7 +320,7 @@ def _write_script_lines(
     hdl_toplevel: str,
     parameters: dict[str, int | str] | None,
     defines: dict[str, str | None] | None,
-    include_dirs: tuple[str, ...],
+    include_dirs: dict[str, tuple[str, ...]] | None,
     abc_fast: synthesize_abc.FastMode,
     pdk_root: str | None,
     repo_root: str | None,
@@ -350,7 +350,9 @@ def _write_script_lines(
     # `read_verilog` of a legacy stub for the same cell still works.
     frontend = [f"read_liberty -lib {liberty_text}"]
     frontend += [
-        read_verilog_line(path(source), defines, parameters, include_dirs)
+        read_verilog_line(
+            path(source), defines, parameters, (include_dirs or {}).get(source, ())
+        )
         for source in sources
     ]
     # Issue #2635: every declared hard macro's blackbox declaration, before

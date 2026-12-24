@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .sim_batch import BatchConfig, assess_job_ceiling
-from .sim_errors import SimError
+from .sim_batch import BatchConfig
 
 
 def dry_run_report(
@@ -43,32 +42,18 @@ def dry_run_report(
 def deck_plan(
     units: list[dict[str, Any]],
     config: BatchConfig,
-    max_units_per_job: int | None,
+    job_ceiling: dict[str, Any],
 ) -> dict[str, Any]:
-    """Size the same deck slices as submission, including the CLI cap."""
-    from .sim_batch_job_timeout import _resolve_max_units_per_job
-    from .sim_batch_plan import deck_serial_worst_s, deck_unit_over_bound_warning
-    from .sim_decks_split import slices_for_cap
+    """Count the deck slices submission plans, with their ceiling advisories.
 
-    cap = config.max_units_per_job
-    if max_units_per_job is not None:
-        try:
-            cap = _resolve_max_units_per_job(
-                {"max_units_per_job": max_units_per_job}, config.job_ceiling_check
-            )
-        except SimError:
-            # A deck override has never been part of set preflight. Preserve
-            # its verdict when the override would prevent a launch.
-            return {}
-    slices = slices_for_cap(units, cap)
-    ceiling = assess_job_ceiling(
-        unit_count=1,
-        per_unit_timeout_s=max(deck_serial_worst_s(shard) for shard in slices),
-        config=config,
-    )
-    warnings = [ceiling.get("warning"), deck_unit_over_bound_warning(units, config)]
+    ``config`` is resolved with the CLI cap, and ``job_ceiling`` is the
+    preflight's assessment of the largest slice."""
+    from .sim_batch_plan import deck_unit_over_bound_warning
+    from .sim_decks_batch import balanced_slices
+
+    warnings = [job_ceiling.get("warning"), deck_unit_over_bound_warning(units, config)]
     return {
         "unit_count": len(units),
-        "shard_count": len(slices),
+        "shard_count": len(balanced_slices(config, units)),
         "warnings": [warning for warning in warnings if warning],
     }
