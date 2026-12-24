@@ -2440,7 +2440,7 @@ def run_pex(
             request_sha256=request_shas,
         )
 
-    # Issue #4721: every leg collected -- an attach's shard maps are spent.
+    # Issue #4721: every leg collected clean (#10804) -- the maps are spent.
     legs.remove_collected_shard_maps()
 
     corner_count = len({row["corner_id"] for row in delta})

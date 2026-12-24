@@ -377,6 +377,7 @@ jobs:
             tests/test_yield_sigma_scope.py tests/test_yield_sample_corners.py
             tests/test_yield_counts.py tests/test_yield_count_reader.py
             tests/test_yield_provenance.py tests/test_yield_csv_control.py tests/test_design_centering.py
+            tests/test_yield_report_check.py
         run: |
           changed=true
           case "$GITHUB_EVENT_NAME" in
@@ -466,11 +467,12 @@ jobs:
               tests/test_yield_counts.py tests/test_yield_count_reader.py
               tests/test_yield_sensitivity.py tests/test_yield_provenance.py
               tests/test_yield_csv_control.py tests/test_design_centering.py
+              tests/test_yield_report_check.py
               tests/test_signoff.py::test_fleet_tier_verdict_changes_once_real_yield_evidence_is_bound
             extension_module: klt_yield_native
             no_skip_message: >-
               klt_yield_native did not install -- native yield, campaign, sensitivity,
-              provenance, CSV control, design-centering and fleet-tier signoff tests would have skipped
+              provenance, CSV control, design-centering, report-check and fleet-tier signoff tests would have skipped
     defaults:
       run:
         working-directory: ${{ matrix.dir }}

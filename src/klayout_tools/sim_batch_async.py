@@ -62,7 +62,7 @@ from .sim_batch_shards import (  # noqa: F401
     shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
-from .sim_batch_transport import run_aws
+from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
 
@@ -476,8 +476,11 @@ def read_job_status(
 def _read_status_and_head(
     config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """``(status, job.json head)``; neither present is a not-found error."""
-    status = _read_status(config, job_id, run)
+    """``(status, job.json head)``; neither present is a not-found error.
+
+    A one-shot read has no poll loop behind it, so a credential lookup that
+    timed out is replayed here before it is reported (issue #10485)."""
+    status = _read_status(config, job_id, run, retry_delays=CREDENTIAL_RETRY_DELAYS)
     if status is not None:
         return status, None
     job_head = _job_head(config, job_id, run)
