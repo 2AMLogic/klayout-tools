@@ -2187,7 +2187,7 @@ def run_extract(
                 deck_name, get_parasitics_deck(deck_name), requested_deck_options
             )
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(str(exc)) from exc
+            raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
