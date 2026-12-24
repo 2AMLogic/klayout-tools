@@ -130,6 +130,21 @@ def _tracked_files_under(root: str) -> frozenset[str] | None:
     return _TRACKED_FILES_CACHE[key]
 
 
+def tracked_files(root: str | Path) -> frozenset[str] | None:
+    """The POSIX ``root``-relative paths the git index of ``root`` tracks, or
+    ``None`` when ``root`` is not a functioning checkout of its own.
+
+    For the caller that must tell "the index lists no such file" from "there
+    is no index to ask" (issue #10732: re-expanding an attestation
+    inventory's glob members while grading) -- the two answers
+    :func:`is_untracked_working_tree_file` folds together on purpose. ``None``
+    covers a ``.git``-less copy, *including one that sits inside another
+    repository* (a bare ``git ls-files`` there exits 0 and lists nothing,
+    which would read as an empty index), a ``.git`` entry with no repository
+    behind it, and git missing or failing. Never raises."""
+    return _tracked_files_under(os.fspath(root))
+
+
 def _lookup_enters(path: str, checkout_root: str) -> bool:
     """Whether opening ``path`` as spelled traverses ``checkout_root`` (a
     real path, as :func:`env_provenance.find_repo_root` returns it): some
