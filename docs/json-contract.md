@@ -701,6 +701,12 @@ never timed. `worst_slack_ns` still reports `1e+39` verbatim; `timing_status`
 reports `"unconstrained"` alongside it, and neither command's
 `schema_version` moved. See `docs/cli/place-and-route.md`'s "I/O timing
 constraints ... and `timing_status`" section for the full derivation.
+`clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
+commands: `klt sta` has carried it since issue #2739, and `klt
+place-and-route` reports it at top level, on every `stages[]` entry and in
+`spef_sta` since issue #10681. The slack fields kept their type there, but
+their values moved for any run that builds a clock tree, because the sessions
+after `cts` now time propagated clocks.
 
 `klt gen res_array` additionally reports `drc_hints.length_snap` (issue #4666;
 additive, absent unless a poly-body `length_um` was changed): `{requested_um,
