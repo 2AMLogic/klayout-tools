@@ -60,6 +60,7 @@ from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
 from ._stdout_encoding import escaped
+from .erc_short_text import print_short_location, print_short_path
 from .output import (
     emit_error,
     emit_success,
@@ -454,3 +455,8 @@ def _print_text(report: dict) -> None:
                 f"    island {i + 1}: {where}  layer={escaped(island['layer'])}  "
                 f"shapes={island['shape_count']}"
             )
+        # A metal `erc.supply_short` (issue #10716) has no islands to list:
+        # its two names share one. It says where that island is, which
+        # labels the short joins, and the conductor path between them.
+        print_short_location(finding)
+        print_short_path(finding)
