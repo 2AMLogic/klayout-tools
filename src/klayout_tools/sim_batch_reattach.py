@@ -5,13 +5,13 @@ file-size ceiling."""
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
+from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BATCH_RECEIPT_FILENAME,
@@ -214,11 +214,10 @@ def _launch_attached_if_unlaunched(
         return None, None
     launched_at = now()
     notify("launched")
-    sys.stderr.write(
+    print_diagnostic(
         f"klt sim: batch job {job_id} had been submitted but never "
-        "launched; launched it\n"
+        "launched; launched it"
     )
-    sys.stderr.flush()
     return launched_at, observed
 
 
@@ -248,10 +247,9 @@ def _try_reattach_job(
     except BatchError as exc:
         if exc.code in _KEEP_JOB_CODES:
             raise
-        print(
+        print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
-            f"submitting {resubmit_what} again",
-            file=sys.stderr,
+            f"submitting {resubmit_what} again"
         )
         return None
     # A job launched during this attach has already tried the current runner.
@@ -270,10 +268,9 @@ def _try_reattach_job(
             for corner in corners
         ):
             sim_batch_observer.report_replaced_job(job_id)
-            print(
+            print_diagnostic(
                 f"klt sim: notice: batch job {job_id} {what}; submitting "
-                f"{resubmit_what} again",
-                file=sys.stderr,
+                f"{resubmit_what} again"
             )
             return None
     return result

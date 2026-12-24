@@ -13,13 +13,13 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import _warn, sim_batch_observer, sim_batch_receipt
+from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
@@ -313,7 +313,7 @@ def _announce_wait(
         )
     else:
         line = f"{unreadable.detail}; trying again for up to {remaining_s:.0f}s"
-    print(f"klt sim: {line}", file=sys.stderr)
+    print_diagnostic(f"klt sim: {line}")
 
 
 def relaunch(
@@ -336,9 +336,8 @@ def relaunch(
     except BatchError as exc:
         if exc.code != BATCH_UNKNOWN_JOB_CODE:
             raise
-    print(
+    print_diagnostic(
         f"klt sim: notice: batch job {job.job_id} is gone and was never launched; "
-        "submitting the request again",
-        file=sys.stderr,
+        "submitting the request again"
     )
     return None

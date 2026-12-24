@@ -6,18 +6,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import sim_staging
+from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_contract_worker import _bounded_str
 from .sim_batch_netlist import resume_blockers, unverifiable_closure_details
 from .sim_errors import SimError
+from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 if TYPE_CHECKING:
@@ -60,7 +60,10 @@ def runner_netlist_closure(
     #8400): the collected report's ``environment.netlist_closure``, bounded
     (the report is untrusted input) and with the worker's ``path``/``scope``
     dropped -- those name the *staged* files on the worker and carry no
-    comparable identity; the digests do. ``None`` when the runner reported
+    comparable identity; the digests do. A directive the runner resolved keeps
+    ``sha256: None`` and carries the runner's own digest of that file as
+    ``runner_sha256`` (issue #10544, :func:`sim_include_digest.lifted_target`).
+    ``None`` when the runner reported
     none (a runner predating #2799, an error envelope, ``netlist_closure_error``,
     a malformed value), so "unreported" stays distinguishable from a value."""
     env = report.get("environment") if isinstance(report, dict) else None
@@ -72,13 +75,7 @@ def runner_netlist_closure(
         if not isinstance(entry, dict):
             continue
         if "target" in entry:
-            lifted.append(
-                {
-                    "target": _bounded_str(entry.get("target")),
-                    "sha256": None,
-                    "unhashed_reason": _bounded_str(entry.get("unhashed_reason"), 40),
-                }
-            )
+            lifted.append(lifted_target(entry))
         else:
             lifted.append({"sha256": normalize_sha256(entry.get("sha256"))})
     return lifted
@@ -462,9 +459,8 @@ def resumable_job(
         return None
     if unverifiable:
         return ResumableJob(job_id, False, receipt, unverifiable)
-    sys.stderr.write(
-        f"klt sim: --resume re-attaching to batch job {job_id} instead of "
-        "resubmitting\n"
+    print_diagnostic(
+        f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
     return ResumableJob(job_id, _records_closure(receipt, netlist_closure), receipt)
 
