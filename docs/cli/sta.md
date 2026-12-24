@@ -2837,6 +2837,31 @@ equal the request's reference for that subject -- the entry's `clock` for a
 mapped port, else the primary clock -- so a clock disagreement is a mismatch,
 never a false `match`. A per-corner period map matches when the SDC period
 equals any corner's value.
+A `set_input_delay` on a declared clock port follows the session, which puts
+the scalar `input_delay_ns` on no such port (issue #10494). A declared clock
+port is the `clock_port` shorthand or a port of `constraints.clocks`; virtual
+and generated clocks do not count (issue #10687):
+
+- A line that names a declared clock port, primary or secondary, is compared
+  with that port's `input_delays` entry. Without an entry the request's value
+  is `null`: one mismatch per bound the line sets, each with
+  `request_value: null`, even when the line's value equals `input_delay_ns`.
+  This includes the primary clock port, on a request with one clock or
+  several.
+- An `[all_inputs]` line delays the secondary clock ports as well, while the
+  session leaves out each one without an `input_delays` entry. On a request
+  with several port clocks the line gives one mismatch per bound it sets for
+  each such port: `subject` is the port, `sdc_value` the line's value,
+  `request_value` is `null` and `line` is the `[all_inputs]` line. When the
+  SDC also names the port explicitly for the same bound, only the explicit
+  line is reported.
+- The primary clock port stays out of the `[all_inputs]` comparison, so a
+  single-clock request still reads `match`. So does a request whose
+  secondary clock ports each have an `input_delays` entry that agrees with
+  the line.
+
+`set_output_delay` is not affected: an output delay applies to every output
+port, clock ports included.
 For `set_multicycle_path`, the reader compares each positive integer
 multiplier exactly. Specify one of `-setup` or `-hold`, both `-from` and
 `-to`, and optionally `-through`. Each selector can be a bare name,

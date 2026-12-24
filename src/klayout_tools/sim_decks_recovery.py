@@ -402,3 +402,30 @@ def mark_partial_streams(report: dict[str, Any], partial: dict[int, list[str]]) 
             + " -- completion was not verified for this collection, so a stream "
             "may be incomplete; not a completed result)"
         )
+
+
+def failure_message(
+    base_message: str,
+    runner_error: dict[str, Any] | None,
+    note: str | None,
+    not_installed: str | None,
+) -> str:
+    """The diagnostic of a failed job's unrun units: the job's failure, with
+    what its own ``klt`` reported -- else why its output could not be read
+    (``note``) -- and any stream recovery could not install
+    (``not_installed``)."""
+    message = base_message
+    if runner_error is not None:
+        message += f": the job's klt reported: {runner_error['message']}"
+        if "missing required field: netlist" in str(runner_error["message"]):
+            message += (
+                " -- a deck-list request read as a corner request: the fleet "
+                "runner's klt predates decks[] support (rebuild the runner image)"
+            )
+    elif note:
+        message += (
+            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
+        )
+    if not_installed:
+        message += f" [output recovery: {not_installed}]"
+    return message
