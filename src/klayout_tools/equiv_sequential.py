@@ -23,7 +23,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     run_stage2,
 )
 from .equiv_errors import EquivError
-from .equiv_opaque import stage1_failure_report
+from .equiv_opaque import add_check_elapsed, opaque_stop_report, stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -265,7 +265,12 @@ def _run_sequential(
         netlist_path=netlist_path,
         resume=resume_block,
         pdk_liberty=pdk_liberty,
+        output_dir=output_dir,
     )
+    stopped, checked_s = opaque_stop_report(report_ctx)
+    if stopped is not None:
+        return stopped
+
     fingerprint = stage_fingerprint(
         gold=gold,
         gate=gate,
@@ -276,12 +281,9 @@ def _run_sequential(
         sim_backend=sim_backend,
     )
 
-    # `resumed_stage` is upgraded to 1 inside
-    # `_resume_report_from_committed_stage1` iff a committed record was
-    # actually adopted; a discarded record keeps it at 0, with the
-    # `resume_stage_record_discarded` warning explaining why. The loader
-    # only runs when `resume_block` is not None, so a default run neither
-    # reads nor writes stage records.
+    # `resumed_stage` is upgraded to 1 by `_resume_report_from_committed_stage1` iff
+    # a record is adopted (a discarded one keeps 0, with its warning). The loader
+    # only runs under `resume_block`, so a default run neither reads nor writes records.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
@@ -290,11 +292,8 @@ def _run_sequential(
         netlist_path=netlist_path,
     )
 
-    # Stage 1, run as a bounded cut-point refinement loop: each pass drops
-    # the wrongly-paired *internal* wires the previous pass could not prove
-    # (never a top-level port) from `equiv_make`'s matching, so their false
-    # cut points stop poisoning every downstream proof. See this module's
-    # docstring, "Stage 1 cut-point refinement" (issue #1353).
+    # Stage 1, run as a bounded cut-point refinement loop, issue #1353 (see
+    # this module's docstring, "Stage 1 cut-point refinement").
     blacklisted: set[str] = set()
     refinements = 0
     total_elapsed_s = 0.0
@@ -317,7 +316,7 @@ def _run_sequential(
             resume_diagnostics=resume_diagnostics,
         )
         if resumed_report is not None:
-            return resumed_report
+            return add_check_elapsed(resumed_report, checked_s)
     else:
         (
             stage1,
@@ -337,6 +336,7 @@ def _run_sequential(
             effective_timeout_s=effective_timeout_s,
             yosys_binary=yosys_binary,
         )
+        total_elapsed_s = round(checked_s + total_elapsed_s, 3)
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted

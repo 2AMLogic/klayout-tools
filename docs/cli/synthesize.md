@@ -1707,7 +1707,10 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   every inconclusive verdict — a `SynthesizeError` (exit `1`), but one whose
   message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
   'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
-  A macro the RTL never instantiates is declared too and changes nothing.
+  A macro the RTL never instantiates is declared too and changes nothing. An
+  instance whose outputs nothing reads is found as well, before any proof is
+  built (issue #10887): it used to be dropped from the proof, so a macro that
+  differed, or was missing on one side, could pass as `"equivalent"`.
 
 A request with neither a library cell named in its RTL nor a `macros[]` entry
 produces the same equivalence request and scripts as before.

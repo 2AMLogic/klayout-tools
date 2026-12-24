@@ -285,7 +285,36 @@ def test_declared_macro_is_inconclusive_naming_the_opaque_cell(
 
     assert report["status"] == "inconclusive"
     assert report["counterexample"] is None
-    [diagnostic] = [
-        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
+    # Both sides instantiate the macro, so each is named (issue #10887).
+    opaque = [
+        d["message"]
+        for d in report["diagnostics"]
+        if d["code"] == "opaque_cell_unprovable"
     ]
-    assert "'sram_256x32'" in diagnostic["message"]
+    assert all("'sram_256x32'" in message for message in opaque)
+    assert "cell 'gold.u_sram'" in opaque[0]
+    assert "cell 'gate.u_sram'" in opaque[1]
+
+
+@needs_yosys
+def test_a_declared_but_uninstantiated_macro_still_resumes_from_the_record(tmp_path):
+    """The opaque-instance check (#10887) runs before the stage record is
+    read and, finding nothing, leaves the resume path as it was."""
+    _write(tmp_path / "bb.v", _BLACKBOX)
+    rtl = (
+        "module seq(input wire clk, input wire [3:0] d, output reg [3:0] y);\n"
+        "  always @(posedge clk) y <= d ^ 4'h3;\n"
+        "endmodule\n"
+    )
+    _write(tmp_path / "rtl.v", rtl)
+    side = {"sources": ["rtl.v"], "top": "seq", "blackbox_verilog": ["bb.v"]}
+    request = _write_request(
+        tmp_path / "eq.json", {"gold": side, "gate": side, "engine": "yosys-sequential"}
+    )
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+    resumed = equiv.run_equiv(request, resume=True)
+
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
+    assert resumed["diagnostics"] == []
