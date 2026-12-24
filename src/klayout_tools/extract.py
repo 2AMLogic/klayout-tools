@@ -147,7 +147,6 @@ from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
 from ._annotation import is_reserved_annotation_layer
-from ._jsonnum import is_int
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from ._layout import texts as _texts
@@ -442,6 +441,7 @@ from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
+from .extract_user_deck import rerun_deck_module, user_deck_run
 from .extract_validate import validate_run_extract_args
 
 # The SPEF-export subsystem lives in its own module (issue #1195). Two of its
@@ -663,40 +663,8 @@ def _adopt_resolved_net_selectors(
     return critical_nets_set, parasitics_nets_set
 
 
-def _label_layers_from_report(
-    committed: dict[str, Any],
-) -> dict[str, tuple[int, int] | None] | None:
-    """A committed report's ``label_layers`` echo (issue #2656) back as the
-    ``run_extract`` parameter that produced it, or ``None`` when the report
-    carries no override (including every report written before the field
-    existed, which reruns exactly as it used to).
-
-    Deliberately tolerant of a malformed/hand-edited entry: a value that is
-    not a 2-element array of ints is dropped rather than raising, since this
-    runs on the ``--rerun`` path where the point is to reproduce the
-    committed run as faithfully as the record allows -- a role that cannot be
-    reproduced falls back to the deck's own default and shows up as honest
-    drift in the diff, which is exactly what that mode reports.
-    """
-    raw = committed.get("label_layers")
-    if not isinstance(raw, dict) or not raw:
-        return None
-    overrides: dict[str, tuple[int, int] | None] = {}
-    for role, value in raw.items():
-        if not isinstance(role, str):
-            continue
-        if value is None:
-            overrides[role] = None
-        elif (
-            isinstance(value, list)
-            and len(value) == 2
-            and all(is_int(v) for v in value)
-        ):
-            overrides[role] = (value[0], value[1])
-    return overrides or None
-
-
 @_timed
+@user_deck_run
 def run_extract(
     path: str,
     deck_name: str,
@@ -774,6 +742,18 @@ def run_extract(
     runset (``deck_file``, ``deck_vars``, ``device_params``) instead -- devices
     and connectivity only, with every curated-engine-specific parameter refused
     by name. See :mod:`klayout_tools.extract_runset` and docs/cli/extract.md, "Engine".
+
+    Under the default engine, ``deck_file`` names a **deck module** instead
+    (issue #11060): a Python file defining ``EXTRACTION_DECK``, run on this
+    engine as a built-in deck is. :func:`~klayout_tools.extract_user_deck.
+    user_deck_run` hashes and imports it, registers it under its file stem
+    for the call and runs the body with ``deck_name`` set to that stem, so
+    ``deck_name`` and ``deck_file`` are mutually exclusive under ``"klayout"``
+    and ``parasitics``/``pdk_variant``/``pdk_root``/``device_models`` are
+    refused by name. The report's ``deck`` is the stem,
+    ``provenance.deck.content_hash`` the file's hash with ``released: false``,
+    and ``deck_file`` the committable ``{path, scope}`` of the file -- see
+    docs/cli/extract.md, "Deck modules".
 
     The report carries an additive ``timing`` object (issue #3181):
     ``stages`` (wall seconds per named stage), ``total_seconds`` and
@@ -3001,6 +2981,11 @@ def rerun_extract_report(
     (issue #3061: the committed ``netlist_path`` file is never modified;
     ``netlist_sha256`` is still computed, and ``fresh.netlist_path`` reports
     the committed path so that field is not an incidental path difference).
+    A report made with a deck module (issue #11060) replays it from the
+    recorded ``deck_file`` only once the file has hashed to the recorded
+    ``provenance.deck.content_hash``: an edited module is never imported, and
+    the response is ``status: "drifted"`` on that field with an additive
+    ``not_rerun`` reason and no ``fresh`` report.
     The top-level ``declared_pins``/``def_pins`` echoes (issue #3061) replay
     ``--pins``/``--def-pins`` independent of ``--rename-declared-pins``, and
     win over the ``pin_renames`` echoes, which stay the fallback for an older
@@ -3070,6 +3055,9 @@ def rerun_extract_report(
         raise ExtractError(
             f"committed report has no 'deck' field to rerun: {report_path}"
         )
+    deck_file, not_run = rerun_deck_module(committed, report_path)
+    if not_run is not None:
+        return not_run
 
     # Issue #2394: replay only the options the *caller* pinned. Since
     # `provenance.deck.options` became the fully *resolved* set (defaults
@@ -3086,7 +3074,7 @@ def rerun_extract_report(
     # drift on *every* net name at once (and on `pin_count`), reporting the
     # override itself as drift rather than any real change to the deck/layout
     # -- the drift this mode exists to surface.
-    label_layers = _label_layers_from_report(committed)
+    label_layers = extract_rerun_replay._replay_label_layers(committed)
 
     # Issue #2854: replay the declared-pin rename, and the declared sets it
     # resolved against. `--pins`/`--def-pins` themselves are not echoed
@@ -3129,12 +3117,13 @@ def rerun_extract_report(
     try:
         fresh = run_extract(
             file_path,
-            deck_name,
+            None if deck_file else deck_name,
             output=(
                 None
                 if scratch_dir is None
                 else os.path.join(scratch_dir, "extracted.spice")
             ),
+            deck_file=deck_file,
             no_netlist=no_netlist,
             top=committed.get("top"),
             deck_options=deck_options,

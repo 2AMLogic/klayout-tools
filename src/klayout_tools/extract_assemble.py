@@ -15,7 +15,13 @@ from typing import Any
 from . import env_provenance, env_provenance_repo
 from ._digest import content_hash
 from ._provenance import build_provenance, sha256_file
-from .decks import FinFETExtractionDeck, deck_source_path
+from .decks import FinFETExtractionDeck
+from .decks.user_deck import (
+    deck_provenance_fixup,
+    deck_provenance_overrides,
+    registered_deck,
+    resolved_deck_source,
+)
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_progress import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
@@ -293,9 +299,9 @@ def assemble_extract_report(
     else:
         result["pdk"] = None
 
-    result["provenance"] = build_provenance(
+    provenance = build_provenance(
         deck_name=deck_name,
-        deck_path=deck_source_path(deck_name),
+        deck_path=resolved_deck_source(deck_name),
         pdk=pdk_info,
         input_path=path,
         deck_options=deck_options,
@@ -316,7 +322,10 @@ def assemble_extract_report(
         # builds its provenance separately (external standalone
         # application; pinning that engine is out of scope).
         include_klayout_version_mismatch=True,
+        **deck_provenance_overrides(deck_name),
     )
+    result["provenance"] = deck_provenance_fixup(provenance, deck_name)
+    result.update(_user_deck_fields(registered_deck(deck_name), repo_root))
 
     # Additive, independently-optional field (issue #216 addendum): `null`
     # unless `--parasitics` was given, a `parasitics` summary block otherwise.
@@ -384,6 +393,20 @@ def assemble_extract_report(
     return result
 
 
+def _user_deck_fields(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
+    """The report echo of a deck module (issue #11060): ``deck_file`` as the
+    committable ``{path, scope}`` input, the shape the runset engine records
+    its own deck under, so ``--check`` can find the file. ``{}`` for a
+    built-in deck, leaving its report byte-identical."""
+    if user_deck is None:
+        return {}
+    return {
+        "deck_file": env_provenance.repo_relative_path(
+            user_deck.path, repo_root=repo_root
+        )
+    }
+
+
 def _describe_device_models(
     device_models: Mapping[str, str] | None,
 ) -> dict[str, str] | None:
@@ -399,7 +422,8 @@ def _describe_label_layers(
     datatype]`` arrays, ``null`` for a cleared role), sorted by role, or
     ``None`` when no override was given.
 
-    The inverse of :func:`_label_layers_from_report`, which reads the same
+    The inverse of :func:`klayout_tools.extract_rerun_replay._replay_label_layers`,
+    which reads the same
     shape back out of a committed report for ``--check --rerun``.
     """
     if not label_layers:

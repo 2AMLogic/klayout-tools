@@ -54,6 +54,14 @@ cleanly.
   never silently overrides a request document. Never sets
   `reference.deck` (the reference-netlist rewriting deck — a different
   knob). Refused with `--check`.
+- `--deck-file PATH` — a deck file, read per `request.engine`. Under
+  `"klayout"` (the default) it is a **deck module** (issue #11060): a Python
+  file defining `EXTRACTION_DECK` in the built-in decks' own form, imported
+  on the pip engine as the layout-side deck in `layout.deck`'s place — see
+  "Deck modules" under "Engine". Under `"klayout-runset"` it is the PDK's
+  own KLayout LVS runset (issue #3206). Either way it fills the request's
+  `deck_file`, and a flag together with that field, or with `--check`, is a
+  clean error (exit 1). Loading a deck module runs its Python code.
 - `--expect-deck-hash HASH` — opt-in deck-pin assertion (issue #5806): vouch
   for the deck bytes this run uses by passing the exact
   `provenance.deck.content_hash` value to expect (`sha256:<64 hex>`; take it
@@ -140,6 +148,54 @@ Comparison is **in-process**, not a subprocess — unlike `klt sim`'s
 per-corner `ngspice` fan-out, `NetlistComparer` is a deterministic graph
 operation on in-memory data structures with no external process to time out
 or kill (spike section 1, "Invocation strategy").
+
+### Deck modules (issue #11060)
+
+Under this engine a request `deck_file` (or `klt lvs --deck-file PATH`) is a
+**deck module**: a Python file defining `EXTRACTION_DECK`, an
+`ExtractionDeck` or a `FinFETExtractionDeck` built exactly as
+`klayout_tools.decks.sky130`/`asap7` build theirs — the file contract, the
+importable classes, the file-stem naming rule and the code-execution warning
+are [`extract.md`](extract.md), "Deck modules". It is imported and
+registered under its file stem for the run and becomes the **layout-side
+deck**: inline extraction (`layout.file`) runs it like a built-in deck, and
+the pre-extracted `layout.netlist` shape honours it the way it honours
+`layout.deck`. So a private or unlisted process gets the same `klt lvs` as a
+built-in one — `M` cards with device parameters (`nfin` compared exactly on
+a FinFET deck), `options.anchor_top_level_pins`, and every `hints` entry the
+runset engine refuses.
+
+```json
+{
+  "schema": "klt.lvs.request/1",
+  "engine": "klayout",
+  "deck_file": "decks/invfin.py",
+  "layout": { "file": "inv.gds", "top": "INV" },
+  "reference": { "netlist": "inv.cdl", "top": "INV" },
+  "options": { "anchor_top_level_pins": true }
+}
+```
+
+- `deck_file` and `layout.deck` (or `--deck`) are mutually exclusive: the
+  module supplies the deck. `deck_vars` is the runset's knob and is refused.
+  Either is a clean error (exit 1), as are a missing file, a module that
+  raises on import, one with no `EXTRACTION_DECK`, and one whose
+  `EXTRACTION_DECK` has the wrong type.
+- `layout.deck_options`/`label_layers` apply to the module as to a built-in
+  deck. A relative request `deck_file` resolves against the request file's
+  directory like every request path; a relative `--deck-file` against the
+  current directory.
+- **Report:** `provenance.deck.name` is the stem, `content_hash` the
+  SHA-256 of the file as imported, `released` is `false`, and the additive
+  top-level `deck_file` is the committable `{path, scope}` of the module.
+  `--check` re-hashes that file against `provenance.deck.content_hash`
+  without importing it (an edited module is `drifted`, exit 3), and
+  `--check --rerun` replays the module from `deck_file` only once it hashes
+  to the recorded value — an edited module is never imported, and the
+  response is `status: "drifted"` on `provenance.deck.content_hash` with an
+  additive `not_rerun` reason and no `fresh` report.
+- `--backend batch` is refused for a deck module (the file would have to be
+  imported on the executing host).
 
 ### `"netgen"` (issue #343 — independent open-flow cross-check)
 
@@ -5400,6 +5456,7 @@ are unknown fields like any other.
 | `schema` | string | Request contract identifier (not required — `load_request` does not validate it, matching `klt sim`'s convention for user-authored input). |
 | `_comment` | any | Optional annotation (issue #10096), accepted here and inside `layout`, `reference`, `options` and `hints`, and ignored: any JSON value, never read, validated or echoed — see "Inline annotations" above. |
 | `engine` | string | Engine selector: `"klayout"` (default) or `"netgen"` — see "Engine" above. |
+| `deck_file` | string \| omitted | A deck file, read per `engine`: under `"klayout"` a deck module (issue #11060) that becomes the layout-side deck in place of `layout.deck`; under `"klayout-runset"` the PDK's runset (see "`klayout-runset`"). Resolved like other request paths; echoed as the committable `{path, scope}` of the module under `"klayout"`. |
 | `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path, and since #9778 so is the file's entry in `reference_conversion.pin_order_files`; a pin-order file inside the request's checkout is recorded in both as `{"path": "<repo-relative>", "scope": "repo"}` by the same checkout rules as `layout`/`reference` (the PDK token wins when the PDK sits inside the checkout; an input git ignores stays absolute), and one in neither scope stays absolute; since #8493 the `klayout-runset` engine's `deck_file` and `provenance.runset.deck_file` are written the same way for a runset inside a PDK install. `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. Since issue #9514 "the repo" is the request's *checkout*, decided per path by git as the `layout`/`reference` envelopes are under #9457 — a `.git`-less copy of a checkout staged under an unrelated repository is wholly `external` instead of carrying the sandbox prefix, and an input git ignores is `external` too — while `environment.extracted_netlist` (under `.klt/lvs/`) is the run's output and follows the request's directory, keeping its handle in an ordinary checkout; every tracked or un-ignored path is byte-identical. For `engine: "klayout-runset"` it also rewrites an absolute `deck_file` and `provenance.runset.deck_file` (a `$PDK_ROOT/` token is already portable and is left as is), and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; for the pin-order digests, `--pin-order-file INDEX=PATH` supplies the file and `--skip-external-pin-order` waives them (issue #9886); keep a default-mode report if you need `--check`/`--rerun` of the rest. Not a boolean → `LvsError`. No `schema_version` bump. |
 | `omit_mismatches` | boolean \| omitted | Additive field (issue #5610, the request-document counterpart of `klt lvs --omit-mismatches`, mirroring `klt erc --omit-antenna-tables`). Default `false`: the response is unchanged apart from the always-present `mismatches_omitted: false` echo. `true` emits the response's `mismatches[]` as `[]` (the key stays present; it is schema-required) beside `mismatches_omitted: true`, so a failing flat compare's report stays small enough to commit verbatim — while `status`, `mismatch_count`, `error_count`, `category_counts`, `category_error_counts` and the exit code keep their full-run values: the compare still runs in full and the per-category tally still runs over the full list, only the per-entry echo is dropped. Applied for every engine (`"klayout"`, `"netgen"`, `"klayout-runset"`). The `--omit-mismatches` flag wins over this field when both name it; a non-boolean value is an application error (exit 1). `klt lvs --check` verifies such a report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from the report's own `mismatches_omitted` echo. No `schema_version` bump. |
 | `layout` | object | The layout side — see "`layout` shapes" below. Exactly one of `file`/`netlist` is required. |
@@ -9198,7 +9255,8 @@ the recorded field is resolved exactly as described above, and an
 external-scope side still reports `actual: null` / the clean "no field to
 rerun" error.
 `--layout`/`--reference` without `--check` are clean errors (exit 1). Note
-`--deck-file` applies to a fresh `klayout-runset` run, never to `--check`.
+`--deck-file` applies to a fresh run (a runset, or a deck module under
+`"klayout"`), never to `--check`.
 An override replaces its side's whole include closure too, not only the
 top-level hash: the includes are re-walked from the given file ("Cheap
 mode" below). The pin-order digests of a `gate-level-verilog` report have
@@ -9214,7 +9272,9 @@ single input hash — see the `provenance`/`environment` fields
 `klayout_tools._provenance.sha256_file` and compares against
 `environment.layout_sha256`/`environment.reference_sha256`; when the report
 used an extraction deck (`provenance.deck` is non-`null`), also re-hashes
-that deck's source and compares against `provenance.deck.content_hash`.
+that deck's source and compares against `provenance.deck.content_hash` —
+for a deck module (issue #11060) the recorded `deck_file` itself, resolved
+from the checkout containing the report and never imported.
 `provenance.input.content_hash` (issue #1969) gets no `checks[]` entry of its
 own: it is by construction the `sha256:`-prefixed form of the very digest
 `environment.layout_sha256` records for the very same file, so a moved layout

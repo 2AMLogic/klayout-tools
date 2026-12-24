@@ -48,7 +48,7 @@ from ..extract import (
     run_extract,
 )
 from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
-from ..extract_runset_flags import refuse_batch_for_runset_engine
+from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
@@ -268,7 +268,7 @@ def run(args: argparse.Namespace) -> int:
         # `--backend` > $KLT_EXTRACT_BACKEND > local (issue #4613). `batch`
         # never falls back to a local run: every batch failure is exit 1.
         if extract_batch.resolve_backend(getattr(args, "backend", None)) == "batch":
-            refuse_batch_for_runset_engine(getattr(args, "engine", DEFAULT_ENGINE))
+            refuse_batch(getattr(args, "engine", DEFAULT_ENGINE), args.deck_file)
             report = _run_batch(args)
             emit_success(report, args.format, _print_text)
             return EXIT_OK
@@ -278,9 +278,9 @@ def run(args: argparse.Namespace) -> int:
         # sees exactly one shape and the two forms cannot drift.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        # `--deck` names the *curated* deck; the runset engine is selected by
-        # `--deck-file` instead and refuses `--deck` by name (issue #5481).
-        if not args.deck and args.engine != RUNSET_ENGINE:
+        # `--deck` names the *curated* deck; `--deck-file` selects the runset
+        # engine (issue #5481) or, under the default engine, is a deck module (#11060).
+        if not args.deck and not args.deck_file and args.engine != RUNSET_ENGINE:
             raise ExtractError("argument --deck is required")
         if args.parasitic_variants and not args.parasitics:
             # Usage error (exit 2), caught here rather than in `run_extract`
@@ -540,7 +540,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     # The request document was not read when `run()` checked the argv engine,
     # so re-check the engine the request itself declares -- the one a
     # `--backend batch` run actually honours.
-    refuse_batch_for_runset_engine(request.get("engine", DEFAULT_ENGINE))
+    refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
     return extract_batch.run_extract_batch(

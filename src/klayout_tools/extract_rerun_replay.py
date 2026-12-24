@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ._jsonnum import is_int
+
 
 def _replay_safe_spice_names(committed: Mapping[str, Any]) -> bool:
     """Whether :func:`rerun_extract_report` reruns with ``--safe-spice-names``
@@ -95,3 +97,36 @@ def _parse_declared_set_echo(value: Any) -> tuple[bool, frozenset[str] | None]:
     if isinstance(value, list) and all(isinstance(name, str) for name in value):
         return True, frozenset(value)
     return False, None
+
+
+def _replay_label_layers(
+    committed: dict[str, Any],
+) -> dict[str, tuple[int, int] | None] | None:
+    """A committed report's ``label_layers`` echo (issue #2656) back as the
+    ``run_extract`` parameter that produced it, or ``None`` when the report
+    carries no override (including every report written before the field
+    existed, which reruns exactly as it used to).
+
+    Deliberately tolerant of a malformed/hand-edited entry: a value that is
+    not a 2-element array of ints is dropped rather than raising, since this
+    runs on the ``--rerun`` path where the point is to reproduce the
+    committed run as faithfully as the record allows -- a role that cannot be
+    reproduced falls back to the deck's own default and shows up as honest
+    drift in the diff, which is exactly what that mode reports.
+    """
+    raw = committed.get("label_layers")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    overrides: dict[str, tuple[int, int] | None] = {}
+    for role, value in raw.items():
+        if not isinstance(role, str):
+            continue
+        if value is None:
+            overrides[role] = None
+        elif (
+            isinstance(value, list)
+            and len(value) == 2
+            and all(is_int(v) for v in value)
+        ):
+            overrides[role] = (value[0], value[1])
+    return overrides or None
