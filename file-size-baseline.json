@@ -253,7 +253,7 @@
     },
     {
       "path": "src/klayout_tools/extract_resistance_graph.py",
-      "lines": 920
+      "lines": 906
     },
     {
       "path": "src/klayout_tools/extract_subcircuit.py",

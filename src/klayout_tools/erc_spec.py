@@ -275,11 +275,7 @@ def _validate_antenna_limits(
 
 
 def _validate_antenna_limit_entry(
-    entry: Any,
-    spec_path: str,
-    where: str,
-    stackup_names: list[str],
-    gate_name: str,
+    entry: Any, spec_path: str, where: str, stackup_names: list[str], gate_name: str
 ) -> dict[str, Any]:
     """One ``antenna_limits[]`` entry: object shape, keys, then each field."""
     if not isinstance(entry, dict):
@@ -858,13 +854,11 @@ def _parse_well_declaration(
     entry: dict[str, Any], spec_path: str, index: int
 ) -> dict[str, Any]:
     """One ``ties[]`` entry's well declaration -- the ``well_layer`` key or a
-    substrate source (issues #2255, #3750 and #10379), plus
-    the four well-side class selectors that ride on the first
-    (:func:`_parse_well_selection`).
+    substrate source (issues #2255, #3750 and #10379), plus the four well-side
+    class selectors that ride on the first (:func:`_parse_well_selection`).
 
-    Two mutually exclusive forms for *where the well is*, because they are
-    different evidence and conflating them would let an assertion hide behind
-    drawn geometry:
+    Two mutually exclusive forms for *where the well is*, because they are different
+    evidence and conflating them would let an assertion hide behind drawn geometry:
 
     - ``"well_layer": "<layer>/<datatype>"`` (every spec before #2255) --
       the drawn well/tub layer, each of whose merged shapes is checked
