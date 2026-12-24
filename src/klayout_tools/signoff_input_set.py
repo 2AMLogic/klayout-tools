@@ -249,6 +249,22 @@ def _read_records(
     return None
 
 
+def attested_record_lines(
+    envelope: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None,
+) -> list[dict[str, Any]] | None:
+    """The records lines that bind ``envelope``'s members, or ``None`` when
+    it is not bound through a records file: a classic envelope, or one whose
+    ``paths`` set :func:`fold_input_set` grades instead. ``[]`` for a records
+    file that pins nothing (:func:`_read_records`)."""
+    ref = records_binding(envelope)
+    if ref is None or generic_input_set(envelope)[0]:
+        return None
+    return _read_records(ref, spec, evidence_dir, repo_root) or []
+
+
 def _unverifiable(path: Any, recorded: str | None, reason: str) -> dict[str, Any]:
     return {
         "path": path,
