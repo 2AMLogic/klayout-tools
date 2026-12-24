@@ -129,6 +129,25 @@ def transient_visibility_retry(monkeypatch):
     )
 
 
+@pytest.fixture
+def case_insensitive_fs(tmp_path):
+    """``tmp_path`` on a file system that ignores letter case (issue #10764).
+
+    A name in other letter case is the same file only there, so a test of
+    that spelling is skipped everywhere else, where it would be testing a
+    second, unrelated file. Opt in per test.
+    """
+    probe = tmp_path / "Case-Probe"
+    probe.touch()
+    try:
+        ignores_case = (tmp_path / "case-probe").exists()
+    finally:
+        probe.unlink()
+    if not ignores_case:
+        pytest.skip("needs a file system that ignores letter case")
+    return tmp_path
+
+
 @pytest.fixture(autouse=True)
 def _no_host_sim_backend_default(monkeypatch):
     """Keep the suite hermetic on fleet hosts that set ``KLT_SIM_BACKEND``.
