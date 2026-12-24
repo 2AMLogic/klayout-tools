@@ -2520,10 +2520,15 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
   | Variable | Value |
   |---|---|
   | `KLT_PEX_SIDE` | `schematic` or `extracted`; `device-only` for the third run `--device-only-leg` adds (issue #4293) |
-  | `KLT_PEX_NETLIST` | the same path passed as the final argument |
-  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `klt-measure-stderr.log`, a name klt reserves in this directory (issue #10124) |
+  | `KLT_PEX_NETLIST` | the same path passed as the final argument, absolute |
+  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), absolute, created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `klt-measure-stderr.log`, a name klt reserves in this directory (issue #10124) |
   | `KLT_PEX_BACKEND` | the `--backend` value (`local`/`batch`/…), set **only** when `klt pex` was given `--backend`; the same value is also exported as `KLT_SIM_BACKEND` so a child `klt sim` obeys it. Absent otherwise — the host's inherited `$KLT_SIM_BACKEND` default applies unchanged |
   | `KLT_OUTDIR_LOCK_INHERIT` | the canonical path of `$KLT_PEX_ARTIFACTS_DIR`; a nested `klt` (e.g. `klt sim` on a request under that directory, default `-o`) treats that directory and its descendants as already owned by this run instead of failing with `outdir_locked` (additive, #3291) |
+
+  Both path variables are absolute, no matter how `--outdir` and `-o` are
+  spelled. Before writing either into a deck you keep, see
+  [A kept deck names its DUT relative to the deck
+  itself](#a-kept-deck-names-its-dut-relative-to-the-deck-itself).
 
 - **The command's stderr is passed through and kept** (issue #10124):
   - *Forwarded live, best effort.* Progress appears on `klt pex`'s own stderr as
@@ -2745,6 +2750,133 @@ nowhere on the submitting host is refused at submit time with a named error
 instead. (`examples/design-pipeline/12-pex-external.probe.py` inlines the
 netlist it is handed — that still works, and is still the simplest thing a
 harness can do.)
+
+### A kept deck names its DUT relative to the deck itself
+
+Both variables a harness uses to locate its inputs are absolute, no matter
+how the caller spelled `--outdir` and `-o`: `$KLT_PEX_ARTIFACTS_DIR` is
+`<outdir>/measure/<side>/` under the absolute `--outdir`, and
+`$KLT_PEX_NETLIST` — like the netlist passed as the final argument — is an
+absolute path
+([#10874](https://github.com/2AMLogic/klayout-tools/issues/10874)). A harness
+that writes either into the deck it keeps has put the submitting client's
+directory into a **hashed input**: on every backend the child `klt sim`
+report pins the deck by `environment.netlist_sha256` and
+`provenance.input.content_hash` (the same digest), and lists the deck and
+each included file in `environment.netlist_closure` with a digest of its
+bytes as written on disk. The path cannot be redacted afterwards without
+breaking those digests, so a committed deck of that shape either carries the
+client's absolute path or no longer verifies. (The report's own path fields
+are not the concern: `netlist` and every `environment.netlist_closure[].path`
+already render as `{path, scope}` — a repository-relative path inside the
+checkout, `path: null` otherwise; issues #9187 and #9226.)
+
+Use the two variables to *find* the files, then spell the include target
+relative to the **deck's own directory** — not the invoking working directory
+and not the per-corner directory the engine runs in ([`sim.md`](sim.md) →
+"Relative includes resolve beside the netlist"):
+
+| The DUT file | Where it goes | Target written in the deck |
+|---|---|---|
+| Self-contained: no `.include` of its own | Copied beside the deck | `.include "dut.spice"` |
+| Any DUT, one that `.include`s files of its own included | Left where it is | `os.path.relpath(netlist, start=deck.parent)` |
+
+A copy keeps the kept directory self-contained, but only the top file
+travels. A DUT with `.include`s of its own should stay where those relative
+targets resolve — name it by relative path instead (`netlist` is
+`$KLT_PEX_NETLIST`, `deck` the deck file): a lone copy leaves them nowhere,
+and an off-host submit is refused with a named error.
+
+```text
+<outdir>/measure/<side>/            $KLT_PEX_ARTIFACTS_DIR
+├── klt-measure-stderr.log          klt's own (a reserved name)
+└── op-point/                       a directory of the harness's own
+    ├── deck.spice                  .include "dut.spice"
+    ├── dut.spice                   $KLT_PEX_NETLIST, copied byte for byte
+    ├── request.json                "netlist": "deck.spice"
+    └── sim/report.json             the child klt sim report (-o sim)
+```
+
+```python
+import json
+import os
+import shutil
+from pathlib import Path
+
+run = Path(os.environ["KLT_PEX_ARTIFACTS_DIR"]) / "op-point"  # absolute
+run.mkdir(parents=True, exist_ok=True)
+
+shutil.copyfile(os.environ["KLT_PEX_NETLIST"], run / "dut.spice")
+
+deck = run / "deck.spice"
+deck.write_text(
+    '.include "dut.spice"\n'
+    "Vdd vdd 0 1.8\n"
+    "Xdut in out vdd 0 my_block\n"
+    ".op\n"
+)
+
+request = run / "request.json"
+request.write_text(
+    json.dumps(
+        {
+            "netlist": "deck.spice",  # relative to this request file
+            "analysis": {"kind": "op"},
+            "measurements": [{"name": "vout", "expr": "v(out)", "unit": "V"}],
+        },
+        indent=2,
+    )
+)
+```
+
+To leave the netlist where it is, write a relative path instead:
+
+```python
+target = os.path.relpath(os.environ["KLT_PEX_NETLIST"], start=deck.parent)
+```
+
+That is `../../../extracted.spice` for the deck above and a netlist at the
+`--outdir` root, and it resolves there because the path is relative to the
+deck's own directory. The request's `netlist` resolves the same way, against
+the request file's directory.
+
+Run the request with `klt sim` and `-o op-point/sim`, as
+[Running a corner grid from the
+command](#running-a-corner-grid-from-the-command) describes.
+
+**What the off-host backends do with it.** Nothing changes for the harness.
+On `batch` (and `remote`) the submitting host's `klt sim` resolves the
+relative target against the deck's directory exactly as a local run does,
+uploads the DUT into the job beside the deck's staged copy (`inputs/` on
+`batch`; a DUT's own includes travel too, each resolved against *its*
+directory), and rewrites the directive in **that copy** to the flat,
+job-relative name generated from the file's basename — `dut.spice` here. The
+runner opens the staged copy and reads the include by its staged name, so
+nothing that executes off-host depends on a path of the submitting host, and
+the deck on the submitting host is not modified. An include that resolves
+nowhere on the submitting host refuses the submit with a named error. The
+rules and limits:
+[`sim.md`](sim.md#off-host-backends-stage-the-netlists-include-closure).
+
+**What that buys the kept record.** The deck is hashed before any rewrite:
+`environment.netlist_sha256`, `provenance.input.content_hash` and
+`environment.netlist_closure[0].sha256` are digests of the deck as it lies on
+disk, and `[1].sha256` of the DUT — never of the rewritten copy the job ran.
+With no client path in it, the deck can be committed or shared byte for byte
+and still verify: `klt sim --check op-point/sim/report.json` re-hashes the
+closure from the paths the report recorded when the directory sits in its
+checkout, or from files you name with `--netlist-at <index>=<path>` when it
+does not (`--netlist-at 0=.../deck.spice --netlist-at 1=.../dut.spice`); a
+plain `sha256sum deck.spice` against `environment.netlist_closure[0].sha256`
+does it too.
+
+A byte-for-byte copy carries the digest of the netlist that leg measured —
+the `klt pex` report's `extraction.netlist_sha256` for the extracted leg,
+and `reference_netlist_sha256` for the schematic leg unless
+`--flatten-schematic` handed the command the flattened copy — which ties the
+kept `dut.spice` to the leg. `measurement.command` in the `klt pex` report
+echoes the `--measure-command` argv verbatim, so spell that without a client
+path as well (`uv run python3 probe.py`, as above).
 
 ## Oscillators: a `crossings` measurement is delta'd on its `value`
 
