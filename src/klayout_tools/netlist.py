@@ -144,6 +144,7 @@ from .netlist_pdk import (
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_record_braces import check_no_record_without_braces
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
@@ -355,6 +356,7 @@ def run_netlist(
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
+        check_no_record_without_braces(schematic, work_dir, fresh)
 
         top = os.path.basename(produced)
         siblings = [
