@@ -924,6 +924,7 @@ UTF-8 salt, the field name and that array, each followed by a NUL byte:
 ```python
 import hashlib, json
 
+
 def digest(salt: str, field: str, keys: list[str]) -> str:
     canonical = json.dumps(sorted(set(keys)), ensure_ascii=False, separators=(",", ":"))
     parts = b"".join(p.encode("utf-8") + b"\x00" for p in (salt, field, canonical))
