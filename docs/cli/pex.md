@@ -2810,10 +2810,7 @@ shutil.copyfile(os.environ["KLT_PEX_NETLIST"], run / "dut.spice")
 
 deck = run / "deck.spice"
 deck.write_text(
-    '.include "dut.spice"\n'
-    "Vdd vdd 0 1.8\n"
-    "Xdut in out vdd 0 my_block\n"
-    ".op\n"
+    '.include "dut.spice"\nVdd vdd 0 1.8\nXdut in out vdd 0 my_block\n.op\n'
 )
 
 request = run / "request.json"
