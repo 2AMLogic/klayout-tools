@@ -4,30 +4,65 @@ SPICE reader.
 ``sg13g2.lvs`` and ``sg13cmos5l.lvs`` read through one delegate whose
 device-class cache is keyed on the model name alone, so a model-less card
 of a second element type lands in the first card's class (issues #9749,
-#9779)."""
+#9779). Every such card is settled before the launch by
+``reference.ideal_passives``: a *binding* rewrites it as a native device --
+an ``R`` or ``C`` with ``w``/``l``, an ``L`` as ``inductor``/``inductor3``
+with ``w``/``s``/``d``/``nr_r`` (issue #11087) -- and a *drop* removes a card
+that has no layout counterpart (:mod:`klayout_tools.lvs_runset_dropped_cards`
+joins its two nets in its own circuit and discloses the removal).
+
+An inductor binding is offered only where the runset extracts the model:
+the deck and its ``# %include`` closure are read for the extraction, since
+the inductors sit in an include of their own that a variant may leave out.
+"""
 
 from __future__ import annotations
 
 import math
 import os
 import re
-from typing import Any
+from collections.abc import Iterator
+from typing import Any, NamedTuple
 
 from ._spice_number import NUMBER_RE, parse
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
 from .lvs_base import LvsError
-from .lvs_runset_sg13g2_cards import passive_card
-from .lvs_source_cards import scoped_element_cards
+from .lvs_runset_dropped_cards import (
+    DroppedPassive,
+    disclosure,
+    drop_treatment,
+    is_drop,
+    short_join,
+)
+from .lvs_runset_sg13g2_cards import (
+    PASSIVE_CARD_SHAPES,
+    inductor_card,
+    passive_card,
+)
+from .lvs_source_cards import _logical_line, scoped_element_cards
 from .netlist_normalize import split_params
 
 _UNBOUND = object()
 _NATIVE_INPUTS = {
     "R": "use rppd, rhigh or rsil with w, l and an explicit substrate node",
     "C": "use cap_cmim with w and l",
-    "L": "supply native geometry and three terminals for inductor (including "
-    "substrate), or four for inductor3 (including tap and substrate)",
+    "L": "bind it to inductor (w, s, d, nr_r and a substrate node), or to "
+    "inductor3 (plus a tap node), or supply native geometry and three "
+    "terminals for inductor (including substrate), or four for inductor3 "
+    "(including tap and substrate)",
 }
+_OPEN_OUTCOME = "the two nets stay distinct unless something else joins them"
+
+
+class IdealPassives(NamedTuple):
+    """A settled reference: the ``text`` the runset reads (the caller's own
+    object when nothing was bound or dropped) and one
+    ``reference.ideal_passive_dropped`` warning per dropped card, in file
+    order."""
+
+    text: str
+    dropped: list[dict[str, Any]]
 
 
 def _bindings(value: Any) -> dict[tuple[str, str], Any]:
@@ -113,6 +148,11 @@ def _value_only(positional: list[str], params: dict[str, str], element: str) -> 
     return not tail or tail[0][0] in _OPERATORS or positional[2][-1] in _OPERATORS
 
 
+#: Geometry that must be positive: the R/C ``w``/``l`` and, for an inductor,
+#: the winding width, spacing, diameter and turn count.
+_POSITIVE = frozenset({"w", "l", "s", "d", "nr_r"})
+
+
 def _geometry(binding: dict, key: str) -> str:
     literal = binding.get(key, "")
     value = (
@@ -122,19 +162,21 @@ def _geometry(binding: dict, key: str) -> str:
     )
     if value is None or not math.isfinite(value) or value < 0:
         raise LvsError(f"{key} must be a nonnegative SPICE numeric string")
-    if key in ("w", "l") and value == 0:
+    if key in _POSITIVE and value == 0:
         raise LvsError(f"{key} must be positive")
     return literal
 
 
-def _substrate_node(binding: dict) -> str:
-    node = binding.get("substrate")
+def _node(binding: dict, key: str) -> str:
+    """The explicit node a binding names for ``key``: a resistor or inductor's
+    ``substrate``, or an ``inductor3``'s ``tap``."""
+    node = binding.get(key)
     if (
         not isinstance(node, str)
         or not re.fullmatch(r"""[^\s;='"{}()]+""", node)
         or node in ("$", "/", "\\")
     ):
-        raise LvsError("substrate must name one explicit substrate node")
+        raise LvsError(f"{key} must name one explicit {key} node")
     return node
 
 
@@ -144,20 +186,21 @@ def _mapped_card(
     params: dict[str, str],
     binding: Any,
     device_map: dict,
-) -> str:
+    extracted: frozenset[str],
+) -> str | None:
     element = instance[0].upper()
-    if element == "L":
-        raise LvsError(_NATIVE_INPUTS[element])
     if not isinstance(binding, dict):
         raise LvsError(f"expected a binding object: {_NATIVE_INPUTS[element]}")
     model = binding.get("model")
     if not isinstance(model, str):
         raise LvsError(f"missing native PDK model: {_NATIVE_INPUTS[element]}")
+    if element == "L":
+        return _inductor_card(instance, nodes, params, binding, device_map, extracted)
     native_params = {key: _geometry(binding, key) for key in ("w", "l")}
     allowed = {"model", "w", "l"}
     if element == "R":
         allowed.update(("substrate", "b", "ps"))
-        nodes.append(_substrate_node(binding))
+        nodes.append(_node(binding, "substrate"))
         native_params.update(
             {key: _geometry(binding, key) for key in ("b", "ps") if key in binding}
         )
@@ -177,8 +220,52 @@ def _mapped_card(
     return card
 
 
+def _inductor_card(
+    instance: str,
+    nodes: list[str],
+    params: dict[str, str],
+    binding: dict,
+    device_map: dict,
+    extracted: frozenset[str],
+) -> str | None:
+    """The native ``inductor``/``inductor3`` card for an ideal ``L``: the
+    card's two nodes, the binding's ``tap`` for ``inductor3`` (between them,
+    as the symbol numbers its pins) and its ``substrate``."""
+    model = binding["model"]
+    shape = PASSIVE_CARD_SHAPES.get(model.upper())
+    if shape is None or shape[0] != "L":
+        raise LvsError(f"incompatible PDK model {model!r}: {_NATIVE_INPUTS['L']}")
+    if model.lower() not in extracted:
+        raise LvsError(
+            f"the runset does not extract {model!r}: no extract_devices call in "
+            "the deck or its include closure names the model, so a bound card "
+            "would have nothing to compare against"
+        )
+    terminals = [*nodes, _node(binding, "substrate")]
+    allowed = {"model", "substrate", "w", "s", "d", "nr_r"}
+    if shape[1] == 4:
+        terminals.insert(1, _node(binding, "tap"))
+        allowed.add("tap")
+    native = {key: _geometry(binding, key) for key in ("w", "s", "d", "nr_r")}
+    native["m"] = params.get("m", "1")
+    extra = (binding.keys() - allowed) | (params.keys() - {"m", "l"})
+    if extra:
+        raise LvsError(
+            "unsupported binding or source parameters: " + ", ".join(sorted(extra))
+        )
+    if model in device_map:
+        raise LvsError(
+            f"native model {model!r} also has a reference.device_map override"
+        )
+    return inductor_card(instance, terminals, model, native)
+
+
 def _bind_card(
-    instance: str, fields: list[str], binding: Any, device_map: dict
+    instance: str,
+    fields: list[str],
+    binding: Any,
+    device_map: dict,
+    extracted: frozenset[str],
 ) -> str | None:
     element = instance[0].upper()
     positional, params = split_params(fields)
@@ -188,7 +275,22 @@ def _bind_card(
         return None
     if binding is _UNBOUND:
         raise LvsError(f"missing PDK model; {_NATIVE_INPUTS[element]}")
-    return _mapped_card(instance, positional[:2], params, binding, device_map)
+    return _mapped_card(
+        instance, positional[:2], params, binding, device_map, extracted
+    )
+
+
+def _dropped_card(
+    instance: str, fields: list[str], binding: dict
+) -> tuple[str, list[str]]:
+    """The treatment a drop entry names and the two nodes of the value-only
+    card it drops; a modeled card stays refused, so a drop cannot hide a
+    device."""
+    element = instance[0].upper()
+    positional, params = split_params(fields)
+    if not _value_only(positional, params, element):
+        raise LvsError("binding requires a two-node value-only card")
+    return drop_treatment(binding), positional[:2]
 
 
 def _scan_lines(lines: list[str]) -> list[str]:
@@ -207,10 +309,47 @@ def _scan_lines(lines: list[str]) -> list[str]:
     return active
 
 
-def bind_ideal_passives(text: str, ref_spec: dict, path: str, deck_file: str) -> str:
-    """Validate all ideal cards against the original scopes and physical lines."""
+def _passive_cards(scanned: list[str]) -> Iterator[tuple[int, int, str | None, str]]:
+    """``(start, end, scope, card)`` of each ``R``/``C``/``L`` card of a
+    reference whose comment-stripped, ``.lib``-blanked lines are ``scanned``,
+    in file order and as the file spells them."""
+    for start, end, scope, card in scoped_element_cards(scanned):
+        if card[0].upper() in _NATIVE_INPUTS:
+            yield start, end, scope, card
+
+
+#: A device class the deck's own extraction registers:
+#: ``extract_devices(<Extractor>.new('<model>', ...`` -- the form both pinned
+#: IHP runsets extract ``inductor`` and ``inductor3`` in.
+_EXTRACTED_MODEL = re.compile(
+    r"""extract_devices\s*\(\s*\w+\.new\s*\(\s*['"]([\w.-]+)['"]"""
+)
+
+
+def _extracted_models(deck_file: str) -> frozenset[str]:
+    """Lower-cased device models the runset's deck extracts, read from the deck
+    and its ``# %include`` closure; empty when none is found or readable."""
+    from .lvs_runset_label_layers import deck_sources
+
+    return frozenset(
+        model.lower()
+        for source in deck_sources(deck_file)
+        for model in _EXTRACTED_MODEL.findall(source)
+    )
+
+
+def bind_ideal_passives(
+    text: str, request: dict, path: str, deck_file: str
+) -> IdealPassives:
+    """Validate all ideal cards against the original scopes and physical lines,
+    bind or drop the ones ``reference.ideal_passives`` names, and disclose each
+    drop. ``request`` is the ``klt lvs`` request: its reference spec holds the
+    entries, and its two top selectors decide whether top handling will promote
+    the xschem wrapper, whose ports a top-level drop must then keep."""
     from .lvs_runset_reference import is_sg13g2_runset
 
+    ref_spec = request["reference"]
+    layout_top = request["layout"].get("top")
     configured = "ideal_passives" in ref_spec
     if not is_sg13g2_runset(deck_file):
         if configured:
@@ -218,27 +357,55 @@ def bind_ideal_passives(text: str, ref_spec: dict, path: str, deck_file: str) ->
                 "reference.ideal_passives requires the sg13g2.lvs or "
                 "sg13cmos5l.lvs runset"
             )
-        return text
+        return IdealPassives(text, [])
     bindings = _bindings(ref_spec["ideal_passives"]) if configured else {}
+    extracted = _extracted_models(deck_file) if configured else frozenset()
     lines = text.split("\n")
+    dropped: list[dict[str, Any]] = []
     errors = []
-    for start, end, scope, card in scoped_element_cards(_scan_lines(lines)):
+    for start, end, scope, written in _passive_cards(_scan_lines(lines)):
+        # Re-read each card: an earlier drop's join may have renamed its nodes.
+        card = _logical_line(lines, start, True)[1]
         element = card[0].upper()
-        if element not in _NATIVE_INPUTS:
-            continue
         instance, *fields = split_spice_tokens(card)
         circuit = scope or ".TOP"
-        key = circuit.upper(), instance.upper()
+        binding = bindings.pop((circuit.upper(), instance.upper()), _UNBOUND)
         try:
-            native = _bind_card(
-                instance,
-                fields,
-                bindings.pop(key, _UNBOUND),
-                ref_spec.get("device_map") or {},
-            )
-            if native is not None:
-                lines[start] = native
-                lines[start + 1 : end] = [""] * (end - start - 1)
+            if is_drop(binding):
+                treatment, nodes = _dropped_card(instance, fields, binding)
+                lines[start:end] = [""] * (end - start)
+                joined, outcome = (
+                    short_join(
+                        lines, text, scope, nodes, layout_top, ref_spec.get("top")
+                    )
+                    if treatment == "short"
+                    else (False, _OPEN_OUTCOME)
+                )
+                dropped.append(
+                    disclosure(
+                        DroppedPassive(
+                            element,
+                            instance,
+                            split_spice_tokens(written)[1:3],
+                            scope,
+                            start + 1,
+                            treatment,
+                            joined,
+                        ),
+                        outcome,
+                    )
+                )
+            else:
+                native = _bind_card(
+                    instance,
+                    fields,
+                    binding,
+                    ref_spec.get("device_map") or {},
+                    extracted,
+                )
+                if native is not None:
+                    lines[start] = native
+                    lines[start + 1 : end] = [""] * (end - start - 1)
         except LvsError as exc:
             errors.append(
                 f"line {start + 1}, circuit {circuit}, {instance} ({element}): {exc}"
@@ -249,6 +416,7 @@ def bind_ideal_passives(text: str, ref_spec: dict, path: str, deck_file: str) ->
         raise LvsError(
             f"{os.path.basename(deck_file)} reference {path}:\n"
             + "\n".join(errors)
-            + "\nUse native cards or bind R/C instances with reference.ideal_passives."
+            + "\nUse native cards, or bind or drop R/C/L instances with "
+            "reference.ideal_passives."
         )
-    return "\n".join(lines) if configured else text
+    return IdealPassives("\n".join(lines) if configured else text, dropped)

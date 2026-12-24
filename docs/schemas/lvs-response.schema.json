@@ -76,7 +76,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given; an ideal_passives entry may drop a card (issue #11087), which --check --rerun re-applies and whose reference.ideal_passive_dropped warning it recomputes. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives (bindings and drops) before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -291,22 +291,50 @@
     "ideal_passives": {
       "type": "object",
       "minProperties": 1,
-      "description": "SG13G2 circuit names mapped to instance bindings as supplied. Each binding replaces an ideal R or C scalar with native geometry. --check --rerun re-applies these bindings to the original reference.",
+      "description": "SG13G2 circuit names mapped to instance entries as supplied. An entry either binds an ideal R or C card to native w/l geometry, binds an ideal L to inductor or inductor3 (w, s, d, nr_r; issue #11087), or drops the card ({\"drop\": \"open\" | \"short\"}, issue #11087; each is one reference.ideal_passive_dropped warning). --check --rerun re-applies these entries to the original reference.",
       "additionalProperties": {
         "type": "object",
         "minProperties": 1,
         "additionalProperties": {
-          "type": "object",
-          "required": ["model", "w", "l"],
-          "properties": {
-            "model": {"type": "string", "minLength": 1},
-            "w": {"type": "string", "minLength": 1},
-            "l": {"type": "string", "minLength": 1},
-            "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
-            "b": {"type": "string", "minLength": 1},
-            "ps": {"type": "string", "minLength": 1}
-          },
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["model", "w", "l"],
+              "properties": {
+                "model": {"type": "string", "minLength": 1},
+                "w": {"type": "string", "minLength": 1},
+                "l": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
+                "b": {"type": "string", "minLength": 1},
+                "ps": {"type": "string", "minLength": 1}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["model", "w", "s", "d", "nr_r", "substrate"],
+              "description": "An ideal L bound to inductor or inductor3 (issue #11087): the reader's w, s, d and nr_r replace the inductance.",
+              "properties": {
+                "model": {"type": "string", "minLength": 1, "description": "inductor or inductor3, in any case."},
+                "w": {"type": "string", "minLength": 1},
+                "s": {"type": "string", "minLength": 1},
+                "d": {"type": "string", "minLength": 1},
+                "nr_r": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "The inductor's substrate terminal."},
+                "tap": {"type": "string", "minLength": 1, "description": "inductor3's tap, written between the card's two nodes; required for inductor3, refused for inductor."}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["drop"],
+              "description": "A value-only R, C or L card with no layout counterpart, removed from the reference (issue #11087).",
+              "properties": {
+                "drop": {"enum": ["open", "short"], "description": "open leaves the card's two nets distinct; short joins them in the circuit that owns the card, keeping a port or global name."}
+              },
+              "additionalProperties": false
+            }
+          ]
         }
       }
     },
