@@ -68,7 +68,7 @@ from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
-from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -245,15 +245,14 @@ def run_equiv(
     corroborated ``stage1.commit.json`` skips stage 1 entirely; every
     other case re-runs from stage 1. For the combinational engine the
     flag is accepted and without effect beyond the additive ``resume``
-    envelope block: that engine is a single Yosys subprocess with no
-    earlier stage artifact to re-enter from, so re-entry *is* the re-run
-    -- accepted so an agent fleet can issue one uniform retry command
-    regardless of engine. When given, the returned dict carries the
-    additive ``resume`` block (``{"resumed_stage": 0 | 1, "record_path":
-    ...}``); when ``False``, the returned dict is byte-identical to
-    pre-#2280 output (the key is omitted entirely, the same
-    present-only-when-requested convention ``klt sim``'s
-    ``environment.resume`` block uses).
+    envelope block (re-entry *is* the re-run), so an agent fleet can
+    issue one uniform retry command regardless of engine. When given, the
+    returned dict carries that block (``{"resumed_stage": 0 | 1,
+    "record_path": ...}``); when ``False`` it is omitted, as ``klt sim``'s
+    ``environment.resume`` block is.
+
+    ``request.opaque_cut`` (issue #10869) is validated by
+    :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/equiv.md``). Raises :class:`EquivError` for anything that
@@ -299,6 +298,10 @@ def run_equiv(
 
     output_dir = _make_output_dir(request_dir)
 
+    plan_elapsed = plan_opaque_cut(
+        request_doc, gold, gate, port_map, output_dir, effective_timeout_s, yosys_binary
+    )
+
     # The additive `resume` envelope block (issue #2280) -- see
     # `_build_resume_block`.
     resume_block = _build_resume_block(engine, output_dir, resume)
@@ -307,7 +310,7 @@ def run_equiv(
         induction_depth = request_doc.get("induction_depth", DEFAULT_INDUCTION_DEPTH)
         if not is_int(induction_depth) or induction_depth < 1:
             raise EquivError("request.induction_depth must be a positive integer")
-        return equiv_sequential._run_sequential(
+        report = equiv_sequential._run_sequential(
             gold=gold,
             gate=gate,
             port_map=port_map or {},
@@ -322,21 +325,22 @@ def run_equiv(
             request_doc=request_doc,
             request_dir=request_dir,
         )
-
-    return _run_combinational(
-        engine=engine,
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
-        output_dir=output_dir,
-        effective_timeout_s=effective_timeout_s,
-        sim_backend=effective_sim_backend,
-        resume_block=resume_block,
-        yosys_binary=yosys_binary,
-        pdk_liberty=pdk_liberty,
-        request_doc=request_doc,
-        request_dir=request_dir,
-    )
+    else:
+        report = _run_combinational(
+            engine=engine,
+            gold=gold,
+            gate=gate,
+            port_map=port_map,
+            output_dir=output_dir,
+            effective_timeout_s=effective_timeout_s,
+            sim_backend=effective_sim_backend,
+            resume_block=resume_block,
+            yosys_binary=yosys_binary,
+            pdk_liberty=pdk_liberty,
+            request_doc=request_doc,
+            request_dir=request_dir,
+        )
+    return {**report, "elapsed_s": round(report["elapsed_s"] + plan_elapsed, 3)}
 
 
 def _run_combinational(

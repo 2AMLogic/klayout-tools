@@ -138,6 +138,7 @@ def _print_text(report: dict) -> None:
     if report.get("port_map"):
         print(f"port_map: {report['port_map']}")
     print(f"status: {report['status']}")
+    _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
 
@@ -146,6 +147,17 @@ def _print_text(report: dict) -> None:
 
     _print_counterexample(report["counterexample"])
     _print_artifacts(report["artifacts"])
+
+
+def _print_opaque_cut(cut: dict | None) -> None:
+    """Issue #10869: a verdict around a cut instance is relative to it, so name
+    the instance and the assumption next to the status."""
+    if cut is None:
+        return
+    print(
+        f"opaque_cut: instance={cut['instance']}  module={cut['module']}  "
+        "(verdict assumes both sides instantiate the same macro)"
+    )
 
 
 def _print_vectors(entry: dict, prefix: str = "") -> None:
