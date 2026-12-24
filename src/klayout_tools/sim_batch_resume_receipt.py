@@ -30,7 +30,6 @@ runs, so :func:`runs_units_of` leaves them out of the comparison.
 from __future__ import annotations
 
 import os
-import sys
 from typing import TYPE_CHECKING, Any
 
 from . import (
@@ -41,6 +40,7 @@ from . import (
     sim_batch_receipt,
     sim_batch_shards,
 )
+from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BatchError
 from .sim_errors import SimError
 
@@ -144,10 +144,9 @@ def _killed_at_ceiling(job_id: str, corners: list[dict[str, Any]]) -> bool:
     ):
         return False
     sim_batch_observer.report_replaced_job(job_id)
-    print(
+    print_diagnostic(
         f"klt sim: notice: batch job {job_id} was killed at the job ceiling; "
-        "submitting its units again as shards",
-        file=sys.stderr,
+        "submitting its units again as shards"
     )
     return True
 
@@ -201,11 +200,10 @@ def follow_receipt_job(
     )
     if resume_job is None:
         return None
-    print(
+    print_diagnostic(
         f"klt sim: notice: --resume follows batch job {resume_job.job_id}, which "
         f"covers all {len(corner_points)} outstanding unit(s); no shard is "
-        "dispatched while it may still be running",
-        file=sys.stderr,
+        "dispatched while it may still be running"
     )
     try:
         result = sim_batch_reattach._resume_or_submit_one_job(
