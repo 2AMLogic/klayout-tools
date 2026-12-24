@@ -1451,7 +1451,7 @@ the pin afterwards. Additive fields only; no `schema_version` bump.
 `environment.max_workers` is the pool the worker ran, read from the worker's
 own report or -- for a `batch` job killed before it published one
 (`batch_job_timeout`, `batch_job_failed`) -- recovered from the pool record
-(`artifacts/pool.json`) the worker wrote before its first unit, which also
+(`pool.json` in the job's output root) the worker wrote before its first unit, which also
 restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied. A
 runner image predating the record leaves `max_workers` `null`: unknown, never
 taken from the request. A recovered width is compared with an explicit

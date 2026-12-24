@@ -5836,10 +5836,13 @@ eight decks running at once instead of two, a list whose decks are
 memory-heavy should declare `options.mem_per_worker_mb`: the worker's memory
 cap only exists when the option does.
 
-**Where the observed width is.** The `local-parallel` runner the job
-re-invokes writes `pool.json` into its outdir (the collected `artifacts/`)
-before its first deck starts: the pool block its report would carry. So the
-width is readable in every outcome:
+**Where the observed width is.** Before its first deck starts, the
+`local-parallel` runner a batch job re-invokes writes `pool.json` -- the pool
+block its report would carry -- into the job's own output root
+(`$EDA_OUTPUT_DIR`, beside `report.json`). The job command names that
+directory in `KLT_SIM_POOL_RECORD_DIR`; a run you start yourself writes no
+record, so it adds no file to your `--outdir`. So the width is readable in
+every outcome:
 
 | Outcome | Where |
 | --- | --- |
@@ -5876,7 +5879,7 @@ is stated (the serial bound is then the limit), when `options.max_workers` is
 stated, or when a single deck's budget is already over the limit (the
 per-unit advisory above owns that case). `--batch-set` prints it at the
 member's submit, not in its silent preflight, and a split announces each
-slice at risk.
+slice at risk, in `--dry-run` too (a dry run prints identical notices once).
 
 ### Recovering finished decks after a whole-job timeout ([#9412](https://github.com/2AMLogic/klayout-tools/issues/9412))
 

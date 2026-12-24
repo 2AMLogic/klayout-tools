@@ -36,6 +36,7 @@ from . import (
     sim_batch_plan,
     sim_batch_verified_input,
     sim_decks,
+    sim_decks_pool_width,
     sim_decks_resume,
     sim_remote,
     sim_staging,
@@ -60,7 +61,9 @@ def _deck_batch_command(
     carries (issue #9032). A request stating no ``options.max_workers`` asks
     for ``--max-workers "$EDA_PHYSICAL_CORES"``, the pool ``sim.md``
     documents for any ``batch`` job; one that states it is forwarded as is,
-    and the host and memory caps stay the worker's."""
+    and the host and memory caps stay the worker's. The worker records its
+    pool in the job's output root, beside the report it may not live to
+    write."""
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch.runner_preflight_script(
@@ -70,6 +73,7 @@ def _deck_batch_command(
             required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
+        + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
         "--backend local-parallel --format json"
         + physical_cores_worker_flag(worker_request.get("options"))
@@ -140,7 +144,12 @@ def assess_deck_list(
         else max(slices, key=sim_batch_plan.deck_serial_worst_s)
     )
     return config, sim_batch_plan.plan_deck_job(
-        config, largest, request=request, quiet=not check_runner, advisory_units=units
+        config,
+        largest,
+        request=request,
+        quiet=not check_runner,
+        advisory_units=units,
+        advisory_slices=slices,
     )
 
 

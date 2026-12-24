@@ -10,11 +10,14 @@ the same ``--max-workers "$EDA_PHYSICAL_CORES"``
 pool no longer has to be inferred from unit durations:
 
 - **Recorded.** Before its first unit starts, the ``local-parallel`` runner
-  writes ``pool.json`` under its outdir: the pool block its report would
-  carry. The harness uploads it with the rest of the output tree, so a job
-  killed before ``klt sim`` publishes its report still says how wide its
-  pool was, and :func:`read_pool_record` gives a collected-but-unreported
-  job that block back (:func:`sim_decks_collect.recover_failed`).
+  of a batch deck job writes ``pool.json`` -- the pool block its report
+  would carry -- into the directory :data:`POOL_RECORD_DIR_ENV` names, the
+  job's own ``$EDA_OUTPUT_DIR``. Never into ``--outdir``: every name there
+  may be a unit's directory or the caller's own file. The harness uploads it
+  with the rest of the job's output, so a job killed before ``klt sim``
+  publishes its report still says how wide its pool was, and
+  :func:`read_pool_record` gives a collected-but-unreported job that block
+  back (:func:`sim_decks_collect.recover_failed`).
 - **Assumed.** The client cannot see the job instance's pool. Before any
   upload, :func:`deck_pool_width_warning` estimates the list's wall time on
   an assumed width and warns when the per-deck ``timeout_s`` budgets can
@@ -41,15 +44,19 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn
 from ._jsonnum import is_finite_number, is_int
-from .sim_errors import ensure_outdir
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
 
-#: Run-level pool record: the ``local-parallel`` runner writes it under its
-#: outdir before its first unit starts, so a job killed before ``klt sim``
-#: publishes its report still says how wide its pool was (issue #10710).
+#: Run-level pool record: the ``local-parallel`` runner writes it before its
+#: first unit starts, so a job killed before ``klt sim`` publishes its report
+#: still says how wide its pool was (issue #10710).
 POOL_RECORD_FILENAME = "pool.json"
+
+#: The directory the record goes to, set by the batch deck job command
+#: (:func:`sim_decks_batch._deck_batch_command`) to the job's own output root.
+#: Unset -- any run a caller starts directly -- means no record.
+POOL_RECORD_DIR_ENV = "KLT_SIM_POOL_RECORD_DIR"
 
 #: Bumped only when the record's shape changes incompatibly; a record
 #: carrying any other value is not read.
@@ -79,9 +86,9 @@ def _unit_ids(units: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def write_pool_record(
-    outdir: str, *, units: Sequence[dict[str, Any]], fields: dict[str, Any]
+    record_dir: str, *, units: Sequence[dict[str, Any]], fields: dict[str, Any]
 ) -> bool:
-    """Write ``<outdir>/pool.json`` atomically (temp file + ``os.replace``,
+    """Write ``<record_dir>/pool.json`` atomically (temp file + ``os.replace``,
     the discipline ``unit.json`` uses), so an interrupted run leaves either
     no record or a whole one. ``fields`` is the pool block the run's report
     carries under ``environment``; ``units`` (worker form) name the units the
@@ -93,7 +100,7 @@ def write_pool_record(
         "unit_ids": _unit_ids(units),
         **fields,
     }
-    final = os.path.join(outdir, POOL_RECORD_FILENAME)
+    final = os.path.join(record_dir, POOL_RECORD_FILENAME)
     temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
         with open(temp, "w", encoding="utf-8") as handle:
@@ -112,20 +119,19 @@ def write_pool_record(
 
 def record_pool(
     backend: str,
-    outdir: str,
     *,
     units: Sequence[dict[str, Any]],
     fields: dict[str, Any],
 ) -> None:
-    """Write the record of the pool about to run ``units`` under ``outdir``,
-    for the runner every off-host job re-invokes (``local-parallel``), whose
-    report a kill can take away. A serial ``local`` run writes none: its
-    report reaches its caller directly, so there is no width to recover; nor
-    does a run with nothing left to run."""
-    if backend != "local-parallel" or not units:
+    """Write the record of the pool about to run ``units`` into the directory
+    :data:`POOL_RECORD_DIR_ENV` names, for a ``local-parallel`` run inside a
+    batch job, whose report a kill can take away. A run without the variable
+    writes none: its report reaches its caller directly, so there is no width
+    to recover; nor does a serial ``local`` run or one with nothing to run."""
+    record_dir = os.environ.get(POOL_RECORD_DIR_ENV)
+    if backend != "local-parallel" or not units or not record_dir:
         return
-    ensure_outdir(outdir)
-    write_pool_record(outdir, units=units, fields=fields)
+    write_pool_record(record_dir, units=units, fields=fields)
 
 
 def _valid_pool(record: dict[str, Any]) -> bool:
@@ -151,9 +157,9 @@ def _valid_pool(record: dict[str, Any]) -> bool:
 
 
 def read_pool_record(
-    artifacts_root: str, units: Sequence[dict[str, Any]]
+    job_output_root: str, units: Sequence[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    """The pool block in ``<artifacts_root>/pool.json`` when the record is
+    """The pool block in ``<job_output_root>/pool.json`` when the record is
     this run's -- it parses, is this record version, names exactly the ids
     of ``units`` (worker form) in order, and :func:`_valid_pool` accepts its
     block -- as the fields to spread under a report's ``environment``.
@@ -162,7 +168,7 @@ def read_pool_record(
     unknown, never guessed from the request."""
     try:
         with open(
-            os.path.join(artifacts_root, POOL_RECORD_FILENAME), encoding="utf-8"
+            os.path.join(job_output_root, POOL_RECORD_FILENAME), encoding="utf-8"
         ) as handle:
             record = json.load(handle)
     except (OSError, ValueError):
@@ -245,9 +251,10 @@ def _remedy(
 ) -> str:
     """The fixes, comma-joined: pin the narrowest pool whose estimate fits,
     raise the bound (only while the ceiling leaves room), or split."""
+    # No pool narrower than the total budget over the limit can fit.
     needed = next(
         width
-        for width in range(1, len(budgets) + 1)
+        for width in range(max(1, int(sum(budgets) // limit_s)), len(budgets) + 1)
         if budget_makespan_s(budgets, width) <= limit_s
     )
     fixes = [
@@ -314,12 +321,14 @@ def deck_pool_width_warning(
     )
 
 
-def announce_pool_width_warning(
-    units: list[dict[str, Any]],
+def announce_pool_width_warnings(
+    slices: Sequence[list[dict[str, Any]]],
     config: BatchConfig,
     request: dict[str, Any] | None = None,
 ) -> None:
-    """Print :func:`deck_pool_width_warning` to stderr when there is one
-    (deferred under ``--format json``, like every batch warning)."""
-    if (warning := deck_pool_width_warning(units, config, request)) is not None:
+    """Print :func:`deck_pool_width_warning` to stderr for each planned job in
+    ``slices`` that has one (deferred under ``--format json``, like every batch
+    warning). Jobs that would say the same thing say it once."""
+    warnings = (deck_pool_width_warning(units, config, request) for units in slices)
+    for warning in dict.fromkeys(w for w in warnings if w is not None):
         _warn.warn(f"klt sim: warning: {warning}")

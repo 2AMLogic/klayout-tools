@@ -9,7 +9,8 @@
   harness does not export the variable keeps the fallback, and the host and
   memory caps stay the worker's. More decks now run at once, so a memory-heavy
   list should declare `options.mem_per_worker_mb`.
-- The deck worker records its pool in `pool.json` before its first deck starts
+- A batch deck worker records its pool in the job's `pool.json` before its first
+  deck starts
   (#10710). A job killed at its whole-job limit before it published a report
   now carries the width it ran at as `environment.max_workers` (with
   `mem_per_worker_mb` and `memory_cap` when the memory cap applied), and an

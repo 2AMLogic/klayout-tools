@@ -1828,7 +1828,7 @@ def run_deck_request(
     )
     # Issue #10710: the worker every off-host job re-invokes records its pool
     # before the first unit starts, so the width survives a lost report.
-    sim_decks_pool_width.record_pool(backend, outdir, units=pending, fields=pool_env)
+    sim_decks_pool_width.record_pool(backend, units=pending, fields=pool_env)
     report = _run_decks_local(
         pending,
         staging_root=request_dir,

@@ -230,6 +230,54 @@ def test_cli_json_keeps_stdout_one_report_and_stderr_the_warning(tmp_path, capsy
     assert line.startswith("klt sim: warning: options.max_workers is unset")
 
 
+_SHORT_THEN_LONG = [100.0] * 4 + _FOUR
+
+
+@pytest.mark.parametrize(
+    "timeouts",
+    [_SHORT_THEN_LONG, _SHORT_THEN_LONG[::-1]],
+    ids=["risk-in-the-second-job", "risk-in-the-first-job"],
+)
+def test_a_split_dry_run_assesses_every_planned_job(tmp_path, capsys, timeouts):
+    request = _deck_batch(tmp_path, timeouts, job_timeout_s=1000, max_units_per_job=4)
+    path = write_request(tmp_path, request)
+    report = sim.run_sim(str(path), backend="batch", dry_run=True)
+    assert report["status"] == "valid"
+    (line,) = _warnings(capsys.readouterr().err)
+    assert "a deck list of 4 unit(s)" in line
+    assert "about 1200s" in line
+
+
+@pytest.mark.parametrize(
+    ("second", "count"),
+    [(_FOUR, 1), ([900.0] * 4, 2)],
+    ids=["alike-jobs-say-it-once", "unlike-jobs-each-say-it"],
+)
+def test_a_split_dry_run_with_two_jobs_at_risk(tmp_path, capsys, second, count):
+    request = _deck_batch(
+        tmp_path, _FOUR + second, job_timeout_s=1000, max_units_per_job=4
+    )
+    path = write_request(tmp_path, request)
+    sim.run_sim(str(path), backend="batch", dry_run=True)
+    assert len(_warnings(capsys.readouterr().err)) == count
+
+
+def test_the_remedy_search_skips_widths_the_total_budget_rules_out(monkeypatch):
+    calls: list[int] = []
+    real = pw.budget_makespan_s
+
+    def spy(budgets, width):
+        calls.append(width)
+        return real(budgets, width)
+
+    monkeypatch.setattr(pw, "budget_makespan_s", spy)
+    message = pw.deck_pool_width_warning(
+        _units(*[STATED_BOUND_S] * 300), _config(), request={}
+    )
+    assert "at least 300 (the narrowest pool" in message
+    assert calls == [pw.REFERENCE_FALLBACK_WIDTH, 300]
+
+
 # --------------------------------------------------------------------------- #
 # The real submit path: warned before any S3 write, submitted anyway
 # --------------------------------------------------------------------------- #

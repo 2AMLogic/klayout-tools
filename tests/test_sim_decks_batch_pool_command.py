@@ -29,6 +29,7 @@ import pytest
 from klayout_tools import sim, sim_decks_batch
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
+from klayout_tools import sim_decks_pool_width as pw
 from klayout_tools import sim_memory_cap as mc
 from test_sim_decks import (
     _FakeFleet,
@@ -47,13 +48,17 @@ class _CommandFleet(_FakeFleet):
     recording ``klt`` on ``PATH`` (``cores`` is ``$EDA_PHYSICAL_CORES``:
     ``None`` unsets it), then runs the staged worker request through the real
     ``local-parallel`` worker with the ``--max-workers`` the shell handed
-    over, and publishes that report as the job's ``report.json``."""
+    over -- and the pool record directory it was given -- and publishes that
+    report as the job's ``report.json``."""
 
     def __init__(self, status: dict, job_root: Path, *, cores: str | None = None):
         super().__init__(status)
         self.job_root = job_root
         self.cores = cores
         self.worker_argv: list[str] | None = None
+        self.record_dir = ""
+        self.output_dir = ""
+        self.pool_record: dict | None = None
 
     def collect(self, config, job_id, local_dir, **kwargs):
         spec = self.specs[job_id]
@@ -73,13 +78,17 @@ class _CommandFleet(_FakeFleet):
         flag = (
             argv[argv.index("--max-workers") + 1] if "--max-workers" in argv else None
         )
-        report = sd.run_deck_request(
-            worker,
-            request_dir=str(in_dir),
-            backend="local-parallel",
-            max_workers=int(flag) if flag is not None else None,
-            artifacts_dir=str(out_dir / sb.BATCH_ARTIFACTS_DIRNAME),
-        )
+        self.output_dir = str(out_dir)
+        with patch.dict(os.environ, {pw.POOL_RECORD_DIR_ENV: self.record_dir}):
+            report = sd.run_deck_request(
+                worker,
+                request_dir=str(in_dir),
+                backend="local-parallel",
+                max_workers=int(flag) if flag is not None else None,
+                artifacts_dir=str(out_dir / sb.BATCH_ARTIFACTS_DIRNAME),
+            )
+        record = out_dir / pw.POOL_RECORD_FILENAME
+        self.pool_record = json.loads(record.read_text(encoding="utf-8"))
         (out_dir / sb.BATCH_REPORT_FILENAME).write_text(json.dumps(report))
 
     def _execute(self, spec, in_dir: Path, out_dir: Path) -> None:
@@ -90,12 +99,14 @@ class _CommandFleet(_FakeFleet):
         bin_dir.mkdir(parents=True, exist_ok=True)
         record = bin_dir / "klt-sim-argv"
         record.unlink(missing_ok=True)
+        record_dir = bin_dir / "klt-sim-pool-dir"
         klt = bin_dir / "klt"
         klt.write_text(
             "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then '
             f'echo "klt {sb._provenance.klt_version()}"; exit 0; fi\n'
-            f'printf \'%s\\n\' "$@" > "{record}"\n',
+            f'printf \'%s\\n\' "$@" > "{record}"\n'
+            f'printf \'%s\' "${pw.POOL_RECORD_DIR_ENV}" > "{record_dir}"\n',
             encoding="utf-8",
         )
         klt.chmod(0o755)
@@ -117,6 +128,7 @@ class _CommandFleet(_FakeFleet):
         assert proc.returncode == 0, proc.stderr
         assert record.is_file(), proc.stderr
         self.worker_argv = record.read_text(encoding="utf-8").splitlines()
+        self.record_dir = record_dir.read_text(encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +206,9 @@ def test_generated_worker_command_names_the_pool_the_worker_runs(
     assert report["passed"] == 12
     assert report["environment"]["max_workers"] == expected
     pool.assert_called_once_with(max_workers=expected)
+    # The record goes to the job's own output root, never under ``--outdir``.
+    assert fleet.record_dir == fleet.output_dir
+    assert fleet.pool_record["max_workers"] == expected
     assert "klt sim: warning:" not in capsys.readouterr().err
 
 

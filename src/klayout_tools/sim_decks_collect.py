@@ -314,9 +314,7 @@ def recover_failed(
                     units, state=state, collected=collected, outdir=outdir
                 )
             )
-            pool = sim_decks_pool_width.read_pool_record(
-                os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME), units
-            )
+            pool = sim_decks_pool_width.read_pool_record(collected, units)
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
         recovered, partial = {}, {}

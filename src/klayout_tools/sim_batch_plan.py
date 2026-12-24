@@ -233,6 +233,7 @@ def plan_deck_job(
     quiet: bool = False,
     request: dict[str, Any] | None = None,
     advisory_units: list[dict[str, Any]] | None = None,
+    advisory_slices: list[list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Assess a deck list's **one** batch job against the fleet's whole-job
     ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
@@ -252,12 +253,15 @@ def plan_deck_job(
     the ``job_ceiling`` assessment. A dry run counts these units across the
     whole list (``advisory_units``), even when the ceiling is per slice. An
     omitted ``options.max_workers`` then adds the pool-width estimate for one
-    job's own ``units`` (issue #10710), under the same rule."""
+    job's own ``units`` (issue #10710), under the same rule; a dry run of a
+    split list names every planned job (``advisory_slices``)."""
     if not quiet:
         warning = deck_unit_over_bound_warning(advisory_units or units, config)
         if warning is not None:
             _warn.warn(f"klt sim: warning: {warning}")
-        sim_decks_pool_width.announce_pool_width_warning(units, config, request)
+        sim_decks_pool_width.announce_pool_width_warnings(
+            advisory_slices or [units], config, request
+        )
     job_ceiling, _hosts = plan_batch_job(
         config,
         unit_count=1,

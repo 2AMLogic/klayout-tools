@@ -124,6 +124,7 @@ def _ungated_command(spec) -> str:
             capture=sb._worker_capture_command(worker, models),
         )
         + sb._deck_preflight_lines()
+        + 'KLT_SIM_POOL_RECORD_DIR="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}"'
         " --backend local-parallel --format json"
         ' ${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}'

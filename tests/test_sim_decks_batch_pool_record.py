@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -44,8 +46,22 @@ _RECORD = pw.POOL_RECORD_FILENAME
 _KILLED = ("done", "boom", "cut")
 
 
+#: The fake workers share this process's environment, and shards collect
+#: concurrently.
+_WORKER_ENV_LOCK = threading.Lock()
+
+
 def _drop_record(artifacts: Path) -> None:
-    (artifacts / _RECORD).unlink()
+    """The record sits in the job's output root, beside ``artifacts/``."""
+    (artifacts.parent / _RECORD).unlink()
+
+
+def _job_dir(tmp_path: Path, monkeypatch) -> Path:
+    """Run as the batch job command does: name a job-owned record directory."""
+    job = tmp_path / "job-output"
+    job.mkdir()
+    monkeypatch.setenv(pw.POOL_RECORD_DIR_ENV, str(job))
+    return job
 
 
 def _wipe(unit_dir: Path) -> None:
@@ -86,21 +102,16 @@ class _PoolFleet(_MultiFleet):
                 worker = json.loads(item.content)
                 (job_dir / item.name).write_text(item.content, encoding="utf-8")
         artifacts = Path(local_dir) / sb.BATCH_ARTIFACTS_DIRNAME
-        cap = os.environ.get(sim.MAX_WORKERS_ENV)
+        env = {pw.POOL_RECORD_DIR_ENV: str(local_dir)}
         if self.capped & {deck["id"] for deck in worker["decks"]}:
-            os.environ[sim.MAX_WORKERS_ENV] = "2"
-        try:
+            env[sim.MAX_WORKERS_ENV] = "2"
+        with _WORKER_ENV_LOCK, patch.dict(os.environ, env):
             report = sd.run_deck_request(
                 worker,
                 request_dir=str(job_dir),
                 backend="local-parallel",
                 artifacts_dir=str(artifacts),
             )
-        finally:
-            if cap is None:
-                os.environ.pop(sim.MAX_WORKERS_ENV, None)
-            else:
-                os.environ[sim.MAX_WORKERS_ENV] = cap
         for deck in worker["decks"]:
             for damage in self.damage.get(deck["id"], ()):
                 damage(artifacts / deck["id"])
@@ -125,9 +136,10 @@ def test_the_record_is_on_disk_before_the_first_unit_starts(
     unit starts with the record already beside its directory."""
     seen: list[dict] = []
     real = sd.run_deck_unit
+    job = _job_dir(tmp_path, monkeypatch)
 
     def spy(unit, *, unit_dir, **kwargs):
-        path = Path(unit_dir).parent / _RECORD
+        path = job / _RECORD
         seen.append(json.loads(path.read_text(encoding="utf-8")))
         return real(unit, unit_dir=unit_dir, **kwargs)
 
@@ -144,10 +156,11 @@ def test_the_record_is_on_disk_before_the_first_unit_starts(
 
 def test_the_memory_cap_rides_the_record(tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "MEMINFO_PATH", _meminfo(tmp_path))
+    job = _job_dir(tmp_path, monkeypatch)
     request = deck_request(tmp_path, backend="local-parallel")
     request["options"].update(max_workers=8, mem_per_worker_mb=CONSTRAINED_MB)
     report = run_local(tmp_path, request)
-    record = json.loads((tmp_path / "out" / _RECORD).read_text(encoding="utf-8"))
+    record = json.loads((job / _RECORD).read_text(encoding="utf-8"))
     assert (
         record["max_workers"] == _capped_width() == report["environment"]["max_workers"]
     )
@@ -157,9 +170,11 @@ def test_the_memory_cap_rides_the_record(tmp_path, monkeypatch):
     }
 
 
-def test_a_serial_local_run_writes_no_record(tmp_path):
+def test_a_serial_local_run_writes_no_record(tmp_path, monkeypatch):
+    job = _job_dir(tmp_path, monkeypatch)
     run_local(tmp_path, deck_request(tmp_path))
     assert not (tmp_path / "out" / _RECORD).exists()
+    assert not (job / _RECORD).exists()
 
 
 def _round_trip(tmp_path: Path, **fields) -> dict | None:
