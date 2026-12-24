@@ -25,6 +25,7 @@ import os
 import re
 from typing import Any
 
+from . import _sta_io_delay_clock as _io_delay_clock
 from . import env_provenance
 from ._sta_io_delay_clock import IoDelayMap, entry_bound, entry_clock
 from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
@@ -290,7 +291,9 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
     mapped port, else the primary) -- a clock disagreement is a mismatch,
     never a false ``match``. Issue #10687: as in the session, a port of
     ``clock_ports`` gets the scalar only through an entry; without one the
-    request's value is ``None``."""
+    request's value is ``None``. Issue #10952: a derived entry (one with an
+    ``after_port``) is skipped -- it has no literal value, and
+    :func:`sdc_drift_block` names it under ``not_compared`` instead."""
     seen: dict[tuple[str | None, str, str], float] = {}
     for c in commands:
         if c["cmd"] != cmd:
@@ -299,6 +302,8 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
             sdc_clock = c["clock"]
             seen[(c["subject"], side, sdc_clock)] = c["value"]
             entry = None if c["subject"] is None else (per_port or {}).get(c["subject"])
+            if _io_delay_clock.entry_after_port(entry):
+                continue
             if entry is not None:
                 request = entry_bound(entry, side)
             elif c["subject"] in clock_ports:
@@ -421,7 +426,10 @@ def sdc_drift_block(
     """The response's ``sdc_drift`` block: file identity + hash, each
     mismatch, every unchecked command, ``unchecked_supported_count`` (how
     many of those are a supported command the reader could not read) and
-    ``status`` (``match``/``drift``)."""
+    ``status`` (``match``/``drift``). A derived input delay (issue #10952)
+    is never compared: each is named under ``not_compared`` -- a key present
+    only then -- and the status reads ``drift``, never a ``match`` the reader
+    did not establish."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -465,6 +473,7 @@ def sdc_drift_block(
         if mismatch["sdc_value"] is not None
         or mismatch["command"] not in unchecked_commands
     ]
+    not_compared = _io_delay_clock.derived_not_compared(input_delays)
     envelope = env_provenance.repo_relative_path(
         sdc_path, repo_root=env_provenance.find_checkout_root(request_dir)
     )
@@ -478,7 +487,8 @@ def sdc_drift_block(
         "unchecked_supported_count": sum(
             entry["command"] in _SUPPORTED for entry in unchecked
         ),
-        "status": "drift" if mismatches else "match",
+        "status": "drift" if mismatches or not_compared else "match",
+        **({"not_compared": not_compared} if not_compared else {}),
     }
 
 

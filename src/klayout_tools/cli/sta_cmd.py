@@ -235,6 +235,13 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     for port, entry in (fields.get("port_paths") or {}).items():
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
+    for entry in fields.get("derived_input_delays") or ():
+        print(
+            f"{indent}derived_input_delays[{entry['port']}]: after "
+            f"{entry['after_port']} + {entry['delay_ns']} ns "
+            f"(clock {entry['clock']}) min_ns={entry['min_ns']} "
+            f"max_ns={entry['max_ns']}"
+        )
     _print_instance_paths(fields, indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)

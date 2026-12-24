@@ -163,6 +163,18 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
+`klt sta`'s `after_port` input delays are a fourth case (issue #10952): an
+`input_delays` entry may take `{"after_port": "<out>", "delay_ns": n,
+"clock": c}` in place of `min_ns`/`max_ns`, again with no `schema_version`
+bump. Every request without one generates byte-identical Tcl and an unchanged
+response. On the response side `derived_input_delays` appears only on a
+request that had one — per corner, since the applied value follows that
+corner's arrival at the output port — and `sdc_drift` gains `not_compared`
+only then. An older `klt` silently ignores the extra keys the same way,
+since `constraints` has no unknown-key check; `derived_input_delays` is how a
+caller confirms the delays were derived and applied. See `docs/cli/sta.md`'s
+"Derived input delays".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
