@@ -7557,6 +7557,12 @@ array (`bl_0 .. bl_N`) do not expand one flag per net:
   `warnings` entry naming the pattern (distinct from the exact-name
   "match no net with ground-eligible parasitics geometry" text). With
   `--strict-net-patterns` it is an error (exit 1) instead.
+- A top cell that extracts to no circuit at all (the deck recognized no
+  device, named net or subcircuit in it) leaves every selector — a pattern,
+  `--critical-net-all`, a `probe:` name — with nothing to resolve against.
+  That is an error (exit 1) naming the flags, never a zero-match warning.
+  Exact names and bare `literal:` escapes name their net verbatim and keep
+  the warning above (issue #11095).
 - `--distributed-rc` accepts a pattern-resolved set; if it resolves empty,
   the run errors. It also accepts a probe-resolved one (`--critical-net
   probe:<name> --distributed-rc`).
@@ -7650,7 +7656,9 @@ klt extract cell.gds --deck sky130 --parasitics \
   - the probe is `found: false` (empty space, a black-box region, a wire the
     extractor purged) — the error names the point and layer;
   - the probe landed on a net the passes never select (the deck's substrate
-    net).
+    net);
+  - the top cell extracted to no circuit, so there is no net to resolve the
+    selector against (as for every selector, issue #11095).
 
   Because a probe selector is strict by itself, `--strict-net-patterns` does
   not apply to it and still requires a pattern selector.
