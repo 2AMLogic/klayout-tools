@@ -1,8 +1,9 @@
 /* A stub hard macro for the `klt sta` register-to-register tests (#10955).
  *
- * One register: a clocked output arc (`timing_type : rising_edge`) and a
- * setup arc on its input, which is what makes OpenSTA list the instance in
- * `all_registers`. Every table is flat, so the arcs depend on nothing. */
+ * One register: the clocked output arc (`timing_type : rising_edge`) is
+ * what makes OpenSTA list the instance in `all_registers`, and the setup
+ * arc on its input is what makes a path into it a timed one. Every table is
+ * flat, so the arcs depend on nothing. */
 library (toy_reg) {
   delay_model : table_lookup;
   time_unit : "1ns";

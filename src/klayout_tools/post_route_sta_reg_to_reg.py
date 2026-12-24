@@ -18,15 +18,17 @@ OpenSTA form is ``report_checks -from [all_registers] -to [all_registers]``.
 Engine facts, measured on OpenROAD 26Q3-1510 (sky130A):
 
 - ``all_registers`` lists flip-flops and latches as instances, a hard macro
-  included when its Liberty has a clocked output arc and a setup arc on an
-  input; neither an integrated clock gate nor a gating AND is listed.
+  included when its Liberty has a clocked output arc, ``ff`` group or not.
+  A macro with only setup/hold arcs, an integrated clock gate and a gating
+  AND are not listed, so a path into one of them is not reported.
 - ``find_timing_paths -from [all_registers] -to [all_registers] -path_delay
   <max|min> -group_path_count 1 -endpoint_path_count 1`` returns the worst
   path end of every path group over the paths that launch from a listed
   register and capture at one. A path a port launches or captures is
   excluded. An asynchronous reset that a register launches stays, as a
   ``recovery`` / ``removal`` row of its own path group; one that a port
-  launches does not appear.
+  launches does not appear. Time a port-launched path borrows through a
+  transparent latch is carried into the row that starts at the latch.
 - An empty register list makes the engine refuse the query (``STA-0511``),
   so a design with no register asks nothing and reports two empty lists,
   the same as a design whose registers have no path between them.
