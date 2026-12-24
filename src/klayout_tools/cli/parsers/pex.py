@@ -12,8 +12,9 @@ from collections.abc import Callable
 from typing import Any
 
 from ... import pex
-from .. import pex_cmd
+from .. import pex_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from .pex_check import add_pex_check_args
 from .pex_digital_in_place import add_pex_digital_in_place_args
 from .pex_extract import add_pex_extraction_args
 
@@ -470,5 +471,6 @@ def add_pex_parser(
     # The `klt extract` passthrough flags live in their own module (size
     # ratchet): they are forwarded verbatim and shape no measurement leg.
     add_pex_extraction_args(pex_parser)
+    add_pex_check_args(pex_parser)
     _add_format_arg(pex_parser)
-    pex_parser.set_defaults(func=pex_cmd.run)
+    pex_parser.set_defaults(func=pex_check_cmd.run)
