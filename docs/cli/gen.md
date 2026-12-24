@@ -3863,15 +3863,35 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
-### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: minimum `l` and `w`
 
-`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
-hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
-lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
-`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
-no file and prints nothing (issue #10532). klt sets no time limit on a vendor
-draw, so the call does not return. On that revision the library's other 29
-cells return a layout or an error with their defaults.
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/diode_dw2ps` and
+`gf180mcu_klayoutapi/diode_pw2dw` below a minimum size, with an application
+error (exit `1`) and no file written. The vendor's draw never returns there:
+it sizes a contact array as `l` or `w` minus fixed enclosures and truncates
+the count toward zero, so below the minimum the count is negative, which
+KLayout reads as a very large one. On open_pdks `gf180mcuD` revision
+`f6eeac7`, a request at the defaults `--list-pdk-pcells` lists (`l=0.36` µm,
+`w=0.22` µm) used to stay inside the vendor's draw routine at full CPU,
+writing no file and printing nothing (issue #10532). klt sets no time limit
+on a vendor draw, so it refuses the request before the draw starts:
+
+| Cell | `volt` | Refused when |
+| --- | --- | --- |
+| `diode_dw2ps` | unset or `3.3V` | `l` ≤ 0.66 µm or `w` ≤ 1.60 µm |
+| `diode_dw2ps` | `5/6V` | `l` ≤ 0.74 µm or `w` ≤ 1.68 µm |
+| `diode_pw2dw` | unset or `3.3V` | `w` ≤ 0.60 µm (`l` has no limit) |
+| `diode_pw2dw` | `5/6V` | `w` ≤ 0.68 µm (`l` has no limit) |
+
+A parameter the request omits counts at the vendor's declared default. A
+request with no `--params` is therefore refused for both cells, `{"l":5}` is
+refused for both, `{"w":5}` is refused for `diode_dw2ps`, and `{"w":5}` still
+draws `diode_pw2dw`. The error names `l` and `w`, the value used for each and
+the limit that was missed:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
+```
 
 Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
 
@@ -3882,8 +3902,12 @@ $ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
     --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
 ```
 
-Each exits `0` in about a second. The smallest `l` and `w` that work are not
-known for either cell, so run any smaller size under a time limit of your own.
+Each exits `0` in about a second. A size above the limits is drawn, but is
+not necessarily a usable or a DRC-clean diode: just above a limit the
+vendor's own contact columns overlap, and klt does not check the result. The
+limits are klt's knowledge about this vendor code as shipped in open_pdks
+`f6eeac7`, not a rule of the PDK. The library's other 29 cells are not
+size-checked.
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4069,7 +4093,12 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. The names are the vendor's as well, and one pair is easy to
+  vendor default. klt refuses two kinds of request on the vendor's behalf,
+  both gf180mcu draws that would never return: a [diode size below the
+  measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w),
+  where an omitted parameter counts at that default, and a [negative array or
+  finger count](#negative-counts-on-gf180mcu-cells).
+  The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
   The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
