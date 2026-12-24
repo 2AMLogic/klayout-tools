@@ -377,7 +377,10 @@ def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
     Only once both add-only repairs refuse does the retracting pass run
     (issue #9335): a free wire tip facing a landing whose enclosure those
     same tip markers keep blocking is cut back, and the loop then lets the
-    enclosure repair extend the landing.
+    enclosure repair extend the landing. Only once that pass too changes
+    nothing does the enclosure repair run again refusing only the pairs an
+    addition creates (issue #11085), so a tip marker no pass can change no
+    longer blocks a legal addition.
     """
     total_pads = total_wires = total_enclosures = total_tips = 0
     while True:
@@ -396,7 +399,13 @@ def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
             continue
         tips = repair_m1_landing_wire_tips(kdb, layout, top, refused, blocked)
         total_tips += tips
-        if not tips:
+        if tips:
+            continue
+        enclosures, remaining, _ = repair_m1_v1_enclosures(
+            kdb, layout, top, lef_to_gds, created_only=True
+        )
+        total_enclosures += enclosures
+        if not enclosures:
             break
     report.update(
         m1_landing_pairs_extended=total_pads,
