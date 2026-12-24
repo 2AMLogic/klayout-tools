@@ -454,7 +454,9 @@ def test_bad_inductor_binding_names_the_card(tmp_path, fake_klayout, binding, wh
         (INDUCTOR_DECK.replace("'inductor3', 3", "'ind3', 3"), "Inductor3"),
     ],
 )
-def test_inductor_binding_needs_a_runset_that_extracts_the_model(tmp_path, deck, model):
+def test_inductor_binding_needs_a_runset_that_extracts_the_model(
+    tmp_path, fake_klayout, deck, model
+):
     request = _request(
         tmp_path,
         ".subckt TOP\nL1 a b 1n\n.ends\n",
@@ -464,6 +466,7 @@ def test_inductor_binding_needs_a_runset_that_extracts_the_model(tmp_path, deck,
     with pytest.raises(LvsError, match="does not extract") as exc:
         run_lvs(json.dumps(request))
     assert repr(model) in str(exc.value)
+    assert "cmd" not in fake_klayout
 
 
 def test_inductor_extraction_is_read_from_the_deck_include_closure(
