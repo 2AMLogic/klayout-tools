@@ -115,6 +115,10 @@ def stage_fingerprint(
             if side.get(key):
                 files = side[key] if isinstance(side[key], list) else [side[key]]
                 payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
+        # Issue #10869: the cut changes what every stage computes, so a record
+        # made without (or with another) selection must not resume.
+        if side.get("opaque_cut"):
+            payload[label]["opaque_cut"] = side["opaque_cut"]["instance"]
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 

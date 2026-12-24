@@ -241,6 +241,11 @@ def _side_prep_lines(
     would undercut the register-name correspondence ``equiv_make``'s
     name-based matching (and so this whole engine) depends on.
 
+    ``side["opaque_cut"]`` (issue #10869) names a declared-blackbox instance
+    that :func:`klayout_tools.equiv_opaque.plan_opaque_cut` matched on both
+    sides; right after ``flatten`` ``expose -evert`` replaces it with module
+    ports, so every proof built on these lines proves the logic *around* it.
+
     Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
     reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
     links resolved where representable (issue #10195). Verilog inputs (``sources``,
@@ -294,6 +299,8 @@ def _side_prep_lines(
         # from the sequential-scope guard in `_write_script`.
         lines += [hierarchy, "proc", "opt_clean"]
     lines += ["flatten", "opt_clean"]
+    if side.get("opaque_cut"):
+        lines.append(f"expose -evert c:{side['opaque_cut']['instance']}")
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:

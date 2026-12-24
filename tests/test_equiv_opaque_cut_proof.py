@@ -1,0 +1,223 @@
+"""The proofs a validated ``opaque_cut`` produces (issue #10869).
+
+Live Yosys runs on the fixtures of ``tests/test_equiv_opaque_cut.py``: each
+macro output is fed from one shared unconstrained input on both sides and
+every macro input bit is compared with the design's own outputs, so a design
+that is ``"inconclusive"`` without the cut gets a verdict around the instance.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import equiv
+from klayout_tools.synthesize import SynthesizeError, run_synthesize
+from test_equiv_declared_modules import _BLACKBOX as _SYNTH_BLACKBOX
+from test_equiv_declared_modules import _MACRO_SEQ as _SYNTH_MACRO_SEQ
+from test_equiv_opaque_cut import (
+    _CUT_ECHO,
+    _CUT_PORTS,
+    _ROM_BLACKBOX,
+    _SEQ_INPUT_MUTATED,
+    _SEQ_OUTPUT_MUTATED,
+    _commit,
+    _request,
+    needs_yosys,
+)
+from test_synthesize_equiv_declarations import (  # noqa: F401  (_pdk is a fixture)
+    _pdk,
+    needs_pdk,
+)
+from test_synthesize_equiv_gate import _write, _write_request
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    ("cut", "status"), [(None, "inconclusive"), ("u_sram", "equivalent")]
+)
+def test_named_cut_turns_an_inconclusive_macro_proof_into_a_verdict(
+    tmp_path, cut, status
+):
+    report = equiv.run_equiv(_request(tmp_path, opaque_cut=cut))
+
+    assert report["status"] == status
+    assert report["counterexample"] is None
+    if cut is None:
+        assert "opaque_cut" not in report["gold"]
+        assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"]
+        return
+    assert report["diagnostics"] == []
+    assert report["gold"]["opaque_cut"] == _CUT_ECHO
+    assert report["gate"]["opaque_cut"] == _CUT_ECHO
+
+
+@needs_yosys
+def test_cut_proves_a_combinational_design_on_the_sequential_engine(tmp_path):
+    rtl = """\
+module seq (input wire clk, input wire [3:0] d, output wire [3:0] y);
+  wire [3:0] q;
+  sram_256x32 u_sram (.A(d), .clk(clk), .Q(q));
+  assign y = q ^ {4{clk}};
+endmodule
+"""
+    report = equiv.run_equiv(_request(tmp_path, rtl=rtl, opaque_cut="u_sram"))
+
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    ("gate_rtl", "diverging"),
+    [
+        (_SEQ_INPUT_MUTATED, "u_sram.A"),
+        (_SEQ_OUTPUT_MUTATED, "y"),
+    ],
+    ids=["logic-feeding-a-macro-input", "logic-consuming-a-macro-output"],
+)
+def test_mutated_logic_around_the_macro_is_not_equivalent(
+    tmp_path, gate_rtl, diverging
+):
+    """A change before a macro input shows on the compared input port; a
+    change after a macro output shows on the design's own output. Both are
+    replayed through the cut's escaped-identifier ports."""
+    report = equiv.run_equiv(_request(tmp_path, gate_rtl=gate_rtl, opaque_cut="u_sram"))
+
+    assert report["status"] == "counterexample"
+    counterexample = report["counterexample"]
+    assert diverging in counterexample["diverging_outputs"]
+    assert counterexample["confirmed_by_simulation"] is True
+    assert diverging in counterexample["simulation"]["diverging_outputs"]
+
+
+@needs_yosys
+def test_an_unselected_macro_keeps_the_opaque_cell_result(tmp_path):
+    rtl = """\
+module seq (input wire clk, input wire [3:0] d, input wire [7:0] addr,
+            output reg [3:0] y, output wire [7:0] rd);
+  reg [3:0] r;
+  wire [3:0] q;
+  wire [7:0] rom_q;
+  sram_256x32 u_sram (.A(r), .clk(clk), .Q(q));
+  rom_256x8 u_rom (.addr(addr), .data(rom_q));
+  assign rd = rom_q;
+  always @(posedge clk) begin
+    r <= d;
+    y <= q;
+  end
+endmodule
+"""
+    request = _request(
+        tmp_path, rtl=rtl, extra_blackboxes=_ROM_BLACKBOX, opaque_cut="u_sram"
+    )
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    assert report["gate"]["opaque_cut"] == _CUT_ECHO
+    [diagnostic] = [
+        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
+    ]
+    assert "'u_rom_gate'" in diagnostic["message"]
+    assert "'rom_256x8'" in diagnostic["message"]
+
+
+@needs_yosys
+def test_elapsed_includes_the_planning_pass(tmp_path):
+    cut = equiv.run_equiv(_request(tmp_path, name="cut.json", opaque_cut="u_sram"))
+    uncut = equiv.run_equiv(_request(tmp_path, name="uncut.json"))
+
+    assert cut["elapsed_s"] > uncut["elapsed_s"]
+
+
+@needs_yosys
+def test_check_reports_a_changed_selection(tmp_path):
+    request = _request(tmp_path, name="cut.json", opaque_cut="u_sram")
+    committed = _commit(tmp_path, equiv.run_equiv(request))
+    matched = equiv.check_equiv_report(committed, request)
+    assert matched["status"] == "match"
+    assert [c["field"] for c in matched["checks"]][-2:] == [
+        "gold.opaque_cut",
+        "gate.opaque_cut",
+    ]
+
+    uncut = _request(tmp_path, name="uncut.json")
+    drifted = equiv.check_equiv_report(committed, uncut)
+    assert drifted["status"] == "drifted"
+    assert [c["field"] for c in drifted["checks"] if not c["match"]] == [
+        "gold.opaque_cut",
+        "gate.opaque_cut",
+    ]
+
+    without_echo = json.loads(Path(committed).read_text(encoding="utf-8"))
+    for label in ("gold", "gate"):
+        del without_echo[label]["opaque_cut"]
+    stale = _commit(tmp_path, without_echo)
+    assert equiv.check_equiv_report(stale, request)["status"] == "drifted"
+    plain = equiv.check_equiv_report(stale, uncut)
+    assert plain["status"] == "match"
+    assert not any(c["field"].endswith(".opaque_cut") for c in plain["checks"])
+
+
+@needs_yosys
+def test_resume_does_not_adopt_a_record_made_with_another_selection(tmp_path):
+    """The record a cut run commits must not serve the same design without
+    the cut: that request is a different proof."""
+    cut = equiv.run_equiv(
+        _request(tmp_path, name="cut.json", opaque_cut="u_sram"), resume=True
+    )
+    assert cut["status"] == "equivalent"
+    record = json.loads(Path(cut["resume"]["record_path"]).read_text(encoding="utf-8"))
+    assert record["classification"] == "all_proven"
+
+    uncut = equiv.run_equiv(_request(tmp_path, name="uncut.json"), resume=True)
+
+    assert uncut["resume"]["resumed_stage"] == 0
+    assert uncut["status"] == "inconclusive"
+    assert "resume_stage_record_discarded" in [d["code"] for d in uncut["diagnostics"]]
+
+
+@needs_yosys
+@needs_pdk
+def test_a_synthesize_netlist_proves_around_its_macro(
+    tmp_path,
+    _pdk,  # noqa: F811  (the fixture imported above)
+):
+    """The documented route for a `klt synthesize` netlist: the gate's own
+    generated request, plus the selection, proves the netlist against the RTL
+    it was synthesized from."""
+    pdk, _liberty = _pdk
+    _write(tmp_path / "bb.v", _SYNTH_BLACKBOX)
+    _write(tmp_path / "seq.v", _SYNTH_MACRO_SEQ)
+    request = _write_request(
+        tmp_path / "synth.json",
+        {
+            "sources": ["seq.v"],
+            "hdl_toplevel": "seq",
+            "pdk": pdk,
+            "macros": [{"verilog_blackbox": "bb.v"}],
+        },
+    )
+
+    with pytest.raises(SynthesizeError, match="inconclusive"):
+        run_synthesize(
+            request, verify_equivalence=True, equiv_engine="yosys-sequential"
+        )
+
+    [generated] = tmp_path.glob(".klt/synthesize/*/equiv_request_seq.json")
+    document = json.loads(generated.read_text(encoding="utf-8"))
+    assert "opaque_cut" not in document
+    document.update(engine="yosys-sequential", opaque_cut="u_sram")
+    cut = _write_request(generated.with_name("equiv_request_cut.json"), document)
+
+    report = equiv.run_equiv(str(cut))
+
+    assert report["status"] == "equivalent"
+    # That macro has no clock pin; everything else about the plan matches.
+    expected = {
+        **_CUT_ECHO,
+        "ports": {k: v for k, v in _CUT_PORTS.items() if k != "clk"},
+    }
+    assert report["gold"]["opaque_cut"] == report["gate"]["opaque_cut"] == expected
