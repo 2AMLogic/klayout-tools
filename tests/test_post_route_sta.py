@@ -32,11 +32,13 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from helpers.sta_register_nets import without_register_net_lookup
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, load_request, run_sta
+from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -3308,9 +3310,9 @@ def _stub_openroad_capture(monkeypatch, scenario_by_corner: dict) -> list[str]:
 
 
 def test_worst_path_capture_used_the_shipped_tcl():
-    """Fixture drift guard: the capture must come from the Tcl this module
-    emits today."""
-    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == post_route_sta._worst_path_lines()
+    """Fixture drift guard: the capture must come from the Tcl emitted today."""
+    emitted = without_register_net_lookup(post_route_sta._worst_path_lines())
+    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == emitted
     assert _WORST_PATH_CAPTURES["constraints"]["input_delays"] == _BOUNDARY_INPUT_DELAYS
     assert (
         _WORST_PATH_CAPTURES["constraints"]["output_delays"] == _BOUNDARY_OUTPUT_DELAYS
@@ -4108,6 +4110,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "removal",
         "startpoint": "rst_n",
         "endpoint": "ff_a/RESET_B",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.29559,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4118,6 +4121,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "setup",
         "startpoint": "b_in",
         "endpoint": "ff_b/D",
+        **REGISTER_NET_FIELDS,
         "slack_ns": 0.69875,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4356,18 +4360,14 @@ def _propagated_constraints(**overrides) -> dict:
 
 def test_clock_capture_fixture_matches_module_tcl():
     """Compare the captured clock fragments and propagated script to current Tcl."""
-    assert _CLOCK_CAPTURES["tcl_fragments"][
-        "propagated_clock_lines"
-    ] == post_route_sta._propagated_clock_lines("clk")
-    assert (
-        _CLOCK_CAPTURES["tcl_fragments"]["clock_latency_lines"]
-        == post_route_sta._clock_latency_lines()
-    )
+    fragments = _CLOCK_CAPTURES["tcl_fragments"]
+    propagated = post_route_sta._propagated_clock_lines("clk")
+    assert fragments["propagated_clock_lines"] == propagated
+    assert fragments["clock_latency_lines"] == post_route_sta._clock_latency_lines()
     # Authored (not captured) on the same pinned build the captures came
     # from: the capture sessions predate the #7417 sink-count query.
-    assert _CLOCK_CAPTURES["tcl_fragments"][
-        "clock_sink_count_lines"
-    ] == post_route_sta._clock_sink_count_lines("clk")
+    sink_block = post_route_sta._clock_sink_count_lines("clk")
+    assert fragments["clock_sink_count_lines"] == sink_block
     placeholders = {
         "<TLEF>": "/t/tech.lef",
         "<CLEF>": "/t/cells.lef",
@@ -4389,7 +4389,8 @@ def test_clock_capture_fixture_matches_module_tcl():
         input_delay_ns=0.0,
         propagated_clock=True,
     )
-    # The original capture predates the appended constraint and electrical queries.
+    # The capture predates the register-net, constraint and electrical queries.
+    fresh = without_register_net_lookup(fresh)
     completeness = post_route_sta._constraint_completeness_lines()
     assert fresh[-len(completeness) :] == completeness
     electrical = post_route_sta._electrical_check_lines()
@@ -4402,7 +4403,6 @@ def test_clock_capture_fixture_matches_module_tcl():
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
     # ...and the #7417 sink-count query, spliced in right after the
     # latency block the captured sessions end their evidence with.
-    sink_block = post_route_sta._clock_sink_count_lines("clk")
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
@@ -4578,7 +4578,7 @@ def test_sta_script_lines_ideal_has_no_propagation_tcl():
     script = "\n".join(lines)
     assert "set_propagated_clock" not in script
     assert "report_clock_latency" not in script
-    assert "all_registers" not in script
+    assert "all_registers -clock" not in script
     assert post_route_sta._CLOCK_LATENCY_BEGIN not in script
     assert post_route_sta._CLOCK_SINK_COUNT_BEGIN not in script
 
@@ -4638,11 +4638,11 @@ def test_run_sta_propagated_response_replays_captured_tree(tmp_path, monkeypatch
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 2,
-        "max_network_latency_ns": 0.34271,
-        "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"],
-    }
+    tree = {"clock_sinks": 2, "max_network_latency_ns": 0.34271}
+    tree["clock_sinks_sample"] = ["ff2/CLK", "ff1/CLK"]
+    # Issue #10480: the block names its clock and repeats it under `by_clock`.
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **tree, "by_clock": {"clk": tree}}
     captured = _clock_capture_scenario("propagated_buffered")["metrics"]
     assert report["worst_hold_slack_ns"] == round(captured["timing__hold__ws"], 5)
     # Independence from `clock_skew_ns`: the evidence block is parsed from
@@ -4702,11 +4702,9 @@ def test_run_sta_propagated_treeless_def_reports_zero_sinks(tmp_path, monkeypatc
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 def test_run_sta_propagated_multi_corner_mode_on_every_entry(tmp_path, monkeypatch):
@@ -5622,11 +5620,9 @@ def test_live_engine_propagated_boundary_timing(tmp_path):
     # Tree-less DEF + propagation requested: explicit zero-sink evidence,
     # not a silent claim of insertion delay.
     assert notree["clock_mode"] == "propagated"
-    assert notree["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = notree["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 # --------------------------------------------------------------------------- #

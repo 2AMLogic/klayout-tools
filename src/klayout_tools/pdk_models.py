@@ -27,7 +27,9 @@ Public entry points:
   #8231 -- the delegate plumbing no longer lives in this table module).
 - :func:`equivalent_rectangle_um`: recovers ``L``/``W`` from plate area and
   perimeter for capacitors, and the junction ``l``/``w`` of a geometry-
-  parameterized diode subcircuit from its measured area and perimeter.
+  parameterized diode subcircuit from its measured area and perimeter. It
+  lives in :mod:`klayout_tools.pdk_equivalent_rectangle` and is re-exported
+  here (issue #10526).
 
 Invariants that live only here:
 
@@ -57,7 +59,6 @@ Invariants that live only here:
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -67,6 +68,7 @@ from .pdk_diode_models import (
     diode_lookup_bindings,
     diode_write_bindings,
 )
+from .pdk_equivalent_rectangle import equivalent_rectangle_um as equivalent_rectangle_um
 from .pdk_families import pdk_variant_family
 from .pdk_model_aliases import MOS_SUBCKT_ALIASES, capacitor_lookup_bindings
 
@@ -849,39 +851,6 @@ def format_um2(value: float, style: str = GEOMETRY_STYLE_UNIT_SUFFIX) -> str:
     """
     text = _round_um_text(value)
     return text if style == GEOMETRY_STYLE_BARE_UM else f"{text}P"
-
-
-def equivalent_rectangle_um(
-    area_um2: float, perimeter_um: float
-) -> tuple[float, float] | None:
-    """The ``(length, width)`` of the single rectangle with the given ``area``
-    and ``perimeter`` (``length >= width``), or ``None`` when no real rectangle
-    has both (the shapes are "rounder" than any rectangle -- a negative
-    discriminant, e.g. a single square-ish pad seen through a fragmented
-    outline, or non-positive inputs).
-
-    The side lengths are the roots of ``t^2 - (P/2) t + A = 0``; this is the
-    same first-order equivalent-rectangle model
-    ``extract_parasitics.py``'s
-    :func:`~klayout_tools.extract_parasitics._n_squares` uses to estimate one
-    conductor *fragment*'s square count (that helper delegates here, then
-    takes ``length / width``; a net's total sums over its fragments -- see
-    :func:`~klayout_tools.extract_parasitics._region_n_squares`), factored
-    out so the ``--pdk`` capacitor-binding path can recover a geometry-
-    parameterized MiM subcircuit's ``l``/``w`` from the extracted plate
-    area+perimeter without duplicating the quadratic (issue #339).
-    """
-    if area_um2 <= 0.0 or perimeter_um <= 0.0:
-        return None
-    half_p = perimeter_um / 2.0
-    disc = half_p * half_p - 4.0 * area_um2
-    if disc < 0.0:
-        return None
-    length = (half_p + math.sqrt(disc)) / 2.0
-    width = area_um2 / length
-    if width <= 0.0:
-        return None
-    return (length, width)
 
 
 @dataclass(frozen=True)

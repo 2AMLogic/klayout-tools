@@ -47,15 +47,20 @@ The stream is not committed; regenerate it with the command above.
 
 All three verbs need `klayout.db`. Started by a Python without it (a batch
 image's system `python3`), the script runs itself once more under the
-interpreter on the `#!` line of the `klt` on `PATH`, with the checkout's `src`
-first on `PYTHONPATH`. The line must give the interpreter by absolute path or
-as `#!/usr/bin/env python3` (also `env -S python3 ...`), which is looked up on
-`PATH`. Only an executable named `python`, `python3` or `python3.N` (ABI
-letters such as `t` may follow the version) that imports `klayout.db` in a
-probe is started (`klt_interpreter.py`). A `klt` that is compiled, a shell
-wrapper or unreadable, an `env` line with options or `NAME=value` words, or a
-Python that is missing or lacks `klayout`, ends the run with a one-line
-message and exit 1: start the script with a Python that has `klayout`.
+interpreter behind the `klt` on `PATH`, with the checkout's `src` first on
+`PYTHONPATH`. The launcher names that interpreter on its `#!` line, by
+absolute path or as `#!/usr/bin/env python3` (also `env -S python3 ...`),
+which is looked up on `PATH`. A `klt` that `uv` or `pip` installed under a
+venv path too long for a `#!` line or holding a space starts with `#!/bin/sh`
+instead; its second line, `'''exec' PYTHON "$0" "$@"`, is read the same way
+and the shell is never started. Only an executable named `python`, `python3`
+or `python3.N` (ABI letters such as `t` may follow the version) that imports
+`klayout.db` in a probe is started (`klt_interpreter.py`). A `klt` that is
+compiled, any other shell wrapper (a `uv venv --relocatable` launcher among
+them, as the shell computes its path) or unreadable, an `env` line with
+options or `NAME=value` words, or a Python that is missing or lacks
+`klayout`, ends the run with a one-line message and exit 1: start the script
+with a Python that has `klayout`.
 
 ### Fixture derived from `die_top`
 

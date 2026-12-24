@@ -239,8 +239,9 @@ def create_model_binding_delegate(
     ``kind`` is :data:`~klayout_tools.pdk_resistor_models
     .RESISTOR_MODEL_BINDING` names a ``.model`` the PDK ships with no
     ``.subckt`` (sky130's ``sky130_fd_pr__res_generic_mN``), so the device
-    keeps the unbound ``R`` card shape and writes that model as its token --
-    see :func:`~klayout_tools.pdk_resistor_models.primitive_resistor_bindings`.
+    keeps the unbound ``R`` card shape and writes that model as its token,
+    with ``L=``/``W=`` in the binding's geometry style (issue #10429) -- see
+    :func:`~klayout_tools.pdk_resistor_models.primitive_resistor_bindings`.
 
     ``global_nets`` (issue #1503) is an independent, additive concern: when
     non-empty, the delegate's ``write_header`` override emits one
@@ -291,8 +292,11 @@ def create_model_binding_delegate(
                 return
             if binding.kind == RESISTOR_MODEL_BINDING:
                 # Issue #10380: a `.model` with no `.subckt` keeps the unbound
-                # `R` card, written under the model's name.
-                if not _write_resistor_card_with_geometry(self, device, binding.subckt):
+                # `R` card, written under the model's name and (issue #10429)
+                # in the geometry style of the library that defines it.
+                if not _write_resistor_card_with_geometry(
+                    self, device, binding.subckt, binding.geometry_style
+                ):
                     super().write_device(device)
                 return
             _write_bound_device(self, device, binding, self.substitution_notes)

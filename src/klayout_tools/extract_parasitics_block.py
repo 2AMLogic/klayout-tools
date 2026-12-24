@@ -97,7 +97,7 @@ def build_parasitics_report(
     mom_crosscheck_report: dict[str, Any] | None = None
     parasitics_report: dict[str, Any] | None = None
     if parasitic_nets is not None:
-        ground_nets, coupled_pairs = parasitic_nets
+        ground_nets, coupled_pairs, _unmodelled_overlap_fields = parasitic_nets
         # `--mom-net` (issue #798): swap this one net's lumped-RC ground
         # capacitance for `klt mom`'s field-solved value *before*
         # `_inject_parasitics` reads `ground_nets` below, so both the
