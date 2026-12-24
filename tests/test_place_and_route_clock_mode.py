@@ -27,7 +27,12 @@ from test_place_and_route import (
     _stub_run_extract_for_post_route_spef,
     _write_request,
 )
-from test_place_and_route_feedback import FAKE_ENGINE, _under_tclsh
+from test_place_and_route_feedback import (
+    EVENTS,
+    FAKE_ENGINE,
+    NO_PATH_EVENTS,
+    _under_tclsh,
+)
 from test_place_and_route_feedback import PATH as FEEDBACK_PATH
 from test_post_route_sta import _LIVE_ONLY
 
@@ -126,6 +131,9 @@ def test_sessions_after_cts_use_the_mode_cts_measured(
     ideal, propagated = scripts["ideal"], scripts["propagated"]
     assert set(ideal) == set(propagated) == {"floorplan", "place", "cts"} | POST_CTS
     assert CLOCK_MODE_LINE in ideal["cts"]
+    # Only a generated clock's own `cts` script switches the mode before its
+    # repair (issue #10707); root-clock scripts carry no such line.
+    assert (PROPAGATE in ideal["cts"]) == bool(constraints.get("generated_clocks"))
     for session, lines in propagated.items():
         if session not in POST_CTS:
             # The mode is not known yet: identical scripts whatever it will be.
@@ -273,21 +281,24 @@ def test_a_resumed_cts_stage_carries_its_mode_forward(tmp_path, monkeypatch, dro
 
 
 # --------------------------------------------------------------------------- #
-# The feedback measurement's own switch (issue #10098)
+# A generated clock without a tree (issue #10707)
 # --------------------------------------------------------------------------- #
 
 
-def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
-    """When CTS skips every net, setup and hold repair still need the
-    divider's CLK->Q delay. Restore ideal clocks for the stage report."""
-    result = _under_tclsh(tmp_path, FAKE_ENGINE.replace("set tree 1", "set tree 0"))
+@pytest.mark.parametrize("feedback", [True, False], ids=["feedback", "no-feedback"])
+def test_a_generated_clock_stays_propagated_when_cts_builds_no_tree(tmp_path, feedback):
+    """A generated clock is late by its source flop's CLK->Q delay whether or
+    not CTS built it a tree, so a treeless ``cts`` script now runs, measures
+    and reports exactly like one that built a tree; before, it ended
+    ``ideal|clock__propagated 0``."""
+    engine = FAKE_ENGINE.replace("set tree 1", "set tree 0")
+    if not feedback:
+        engine = engine.replace("{return DETECTED}", "return {}")
+    result = _under_tclsh(tmp_path, engine)
     assert result.returncode == 0, result.stderr
-    assert "|".join(result.stderr.splitlines()) == (
-        "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
-        "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
-        "repair -hold|propagate|measure residual|ideal|clock__propagated 0"
-    )
-    assert parse_feedback_paths(result.stdout) == {"feedback_paths": [FEEDBACK_PATH]}
+    assert result.stderr.splitlines() == (EVENTS if feedback else NO_PATH_EVENTS)
+    paths = [FEEDBACK_PATH] if feedback else []
+    assert parse_feedback_paths(result.stdout) == {"feedback_paths": paths}
 
 
 # --------------------------------------------------------------------------- #
@@ -401,3 +412,85 @@ def test_live_sweep_reports_no_slack_that_no_corner_has(tmp_path, monkeypatch):
     assert report["worst_hold_slack_ns"] == min(holds)
     setups = [corner["setup_slack_ns"] for corner in report["corners"]]
     assert report["worst_setup_slack_ns"] == min(setups)
+
+
+# --------------------------------------------------------------------------- #
+# A generated clock without a tree, live (issue #10707)
+# --------------------------------------------------------------------------- #
+
+
+def _divider_request(tmp_path, feedback: bool, constraints: dict) -> str:
+    """Two flops at 5% utilization: `div_ff` divides `clk` onto `dq`, which
+    clocks `one`. With `feedback` the divider's D is its own Q through an
+    inverter (the toggle flip-flop of issue #10098); without it, the port `e`."""
+    d, body = "e", "  wire dq;\n"
+    if feedback:
+        d = "dn"
+        body += "  wire dn;\n  sky130_fd_sc_hd__inv_1 inv(.A(dq), .Y(dn));\n"
+    body += f"  sky130_fd_sc_hd__dfxtp_1 div_ff (.CLK(clk), .D({d}), .Q(dq));\n"
+    body += "  sky130_fd_sc_hd__dfxtp_1 one (.CLK(dq), .D(d), .Q(q));\n"
+    (tmp_path / "top.v").write_text(
+        f"module top(input clk, input d, input e, output q);\n{body}endmodule\n"
+    )
+    request = _base_request(
+        netlist="top.v",
+        hdl_toplevel="top",
+        constraints=constraints,
+        post_route_spef=True,
+        outputs={"dir": "out"},
+    )
+    request["pdk"]["sweep_corners"] = CORNERS
+    request["floorplan"]["utilization_pct"] = 5
+    return _write_request(tmp_path / "top.json", request)
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize(
+    ("feedback", "period"), [(False, 2), (True, 0.5)], ids=["no-feedback", "feedback"]
+)
+def test_live_generated_clock_without_a_tree_reports_what_klt_sta_does(
+    tmp_path, monkeypatch, feedback, period
+):
+    """Before the fix ``route`` timed both designs with ideal clocks, which
+    leave out the divider's CLK->Q delay: the no-feedback design reported
+    +0.22778 ns of hold and no violation where ``klt sta`` with propagated
+    clocks gave -0.06215 ns and one, and the 0.5 ns feedback design reported
+    neither of its setup and hold violations."""
+    monkeypatch.setenv("PDK", "sky130A")
+    monkeypatch.chdir(tmp_path)
+    constraints = {
+        **DIVIDED,
+        "clock_period_ns": period,
+        "input_delay_ns": 0.2,
+        "output_delay_ns": 0.2,
+    }
+    report = run_place_and_route(_divider_request(tmp_path, feedback, constraints))
+    assert _modes(report) == _all("propagated")
+    spef = report["spef_sta"]
+    assert spef["clock_mode"] == "propagated"
+    sta = run_sta(
+        _write_request(
+            tmp_path / "sta.json",
+            {
+                "def": report["def_path"],
+                "spef": spef["spef_path"],
+                "hdl_toplevel": "top",
+                "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": CORNERS[1]},
+                "constraints": {**constraints, "propagated_clock": True},
+            },
+        )
+    )
+    route = report["stages"][-1]
+    assert route["nominal_hold_slack_ns"] == pytest.approx(
+        sta["worst_hold_slack_ns"], abs=0.01
+    )
+    assert route["hold_violation_count"] == sta["hold_violation_count"]
+    assert spef["worst_slack_ns"] == sta["worst_slack_ns"]
+    if feedback:
+        # Hold repair will not worsen a setup path that is already violated,
+        # so the hold violation stays, and is now reported.
+        assert (route["hold_violation_count"], route["setup_violation_count"]) == (1, 1)
+    else:
+        # Hold repair saw the divider's delay and inserted a hold cell.
+        assert route["hold_violation_count"] == 0
+        assert "dlygate" in Path(report["verilog_path"]).read_text()

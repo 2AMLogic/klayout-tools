@@ -157,16 +157,16 @@ def test_generated_clock_feedback_load_leaves_the_net_around_the_tree():
     assert hold < lines.index(f'puts "{FEEDBACK_BEGIN}"')
     assert lines.index(f'puts "{FEEDBACK_END}"') < lines.index("detailed_placement")
     # Both tree-side measurements run under propagated clocks: CTS switches
-    # to them, and an ideal clock leaves the divider's CLK->Q arc out.
+    # to them, and an ideal clock leaves the divider's CLK->Q arc out; the
+    # repairs run in that mode too (issue #10707).
     propagated = [
         i
         for i, line in enumerate(lines)
         if line.strip() == "set_propagated_clock [all_clocks]"
     ]
-    assert len(propagated) == 2
-    assert (
-        propagated[0] < measure < tree < reconnect < parasitics < propagated[1] < after
-    )
+    assert len(propagated) == 3
+    assert propagated[0] < measure < tree < reconnect < parasitics < propagated[1]
+    assert after < propagated[2] < setup < hold
 
 
 def test_post_cts_setup_repair_sits_between_the_tree_and_the_hold_repair():
@@ -267,14 +267,16 @@ foreach cmd {detailed_placement write_def} {proc $cmd {args} {}}
 #: The script's own order: the pre-tree estimate, the propagated-clock
 #: measurement with the load attached, the detach, the tree, the reconnect
 #: before the estimate the repairs time against, the repaired residual. The
-#: pre-tree switch to propagated clocks is undone before the tree is built.
+#: pre-tree switch is undone before the tree; the stage's own switch is not.
 EVENTS = (
     "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
-    "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
+    "cts|connect inv/A div_q|estimate|propagate|measure after|propagate|repair |"
     "repair -hold|propagate|measure residual|clock__propagated 1"
 ).split("|")
-NO_PATH_EVENTS = "estimate|cts|estimate|repair |repair -hold|clock__propagated 1".split(
-    "|"
+NO_PATH_EVENTS = (
+    "estimate|cts|estimate|propagate|repair |repair -hold|clock__propagated 1".split(
+        "|"
+    )
 )
 
 
@@ -300,7 +302,7 @@ def test_generated_tcl_detaches_reconnects_and_reports_under_a_faked_engine(tmp_
 
 def test_a_clock_net_without_a_feedback_load_is_left_alone(tmp_path):
     # `inv/A` starts no path into the divider: it stays an ordinary sink,
-    # no clock is switched to propagated, and the empty block says so.
+    # no feedback measurement switches clocks, and the empty block says so.
     result = _under_tclsh(
         tmp_path, FAKE_ENGINE.replace("{return DETECTED}", "return {}")
     )
