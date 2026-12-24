@@ -303,7 +303,9 @@ endmodule
 """
 
 
-def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY) -> str:
+def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY, **extra) -> str:
+    """A request over :func:`_feedback_netlist`; ``extra`` joins its
+    ``constraints`` (#10679 masks the loop's hold path with I/O delays)."""
     _write(tmp_path / "fb.v", _feedback_netlist())
     constraints = {
         "clock_port": "clk",
@@ -312,6 +314,7 @@ def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY) -> str:
     }
     if multicycle:
         constraints["multicycle_paths"] = [entry]
+    constraints.update(extra)
     return _write_request(
         tmp_path / "request.json",
         {

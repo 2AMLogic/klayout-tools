@@ -30,15 +30,20 @@ from .draw_base import (
     _parse_base_params,
     _seed_layout,
 )
-from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
 from .draw_validation import (
+    _INT32_MAX,
+    _INT32_MIN,
+    _INT32_RANGE,
     DrawError,
+    _insert_shape,
     _is_array_count,
+    _make_to_dbu,
     _oasis_bounds,
     _reject_unknown_keys,
     _require_array_counts_within_limit,
     _require_writable_dbu,
 )
+from .draw_validation import ANNOTATION_KEY_PREFIX as ANNOTATION_KEY_PREFIX
 
 #: Request-envelope schema identifier (see ``docs/cli/draw.md``).
 REQUEST_SCHEMA = "klt.draw.request/1"
@@ -166,7 +171,9 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
     erase window.
 
     Returns the response documented in ``docs/cli/draw.md``. Raises
-    :class:`DrawError` for a malformed request or a write failure.
+    :class:`DrawError` for a malformed request (including a coordinate whose
+    rounded database unit, or an ``array`` instance it places, falls outside
+    KLayout's signed 32-bit range) or a write failure.
 
     Unrecognised keys are **rejected** at every level of the request, so a typo
     in an optional key is an error rather than a silently-dropped value. Keys
@@ -242,11 +249,10 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
             layout.set_info(idx, kdb.LayerInfo(pair[0], pair[1], current_name))
         return idx
 
-    def _to_dbu(value_um: float) -> int:
-        return int(round(value_um / dbu_um))
+    _to_dbu = _make_to_dbu(dbu_um, _INT32_MIN, _INT32_MAX, _INT32_RANGE)
 
     erased_shapes, erased_labels = _erase_base(
-        top, layout, erase_windows, _to_dbu, kdb, layer_order, layer_counts, layer_names
+        top, layout, erase_windows, dbu_um, kdb, layer_order, layer_counts, layer_names
     )
 
     bounds = _oasis_bounds(output_format, layout, top)
@@ -306,25 +312,6 @@ def draw(request: dict[str, Any]) -> dict[str, Any]:
         _base_report_fields(base_gds, base_name, erased_shapes, erased_labels)
     )
     return report
-
-
-def _insert_shape(target, geom, array_spec, index, bounds, kdb):
-    (pitch_x, pitch_y), (count_x, count_y) = array_spec or ((0, 0), (1, 1))
-    if bounds is not None:
-        bounds.include_geometry(
-            geom.bbox(),
-            f"shape[{index}]",
-            (count_x - 1) * pitch_x,
-            (count_y - 1) * pitch_y,
-        )
-    if array_spec is None:
-        target.insert(geom)
-        return 1
-    for xi in range(count_x):
-        for yi in range(count_y):
-            offset = kdb.Vector(xi * pitch_x, yi * pitch_y)
-            target.insert(geom.moved(offset))
-    return count_x * count_y
 
 
 def _resolve_shapes(params: dict[str, Any], base_gds: Any, erase_windows: list) -> list:
@@ -407,11 +394,12 @@ def _build_shape_geometry(shape: dict[str, Any], index: int, to_dbu, kdb) -> Any
             raise DrawError(
                 f"shape[{index}].rect_um must be [x0, y0, x1, y1] of numbers"
             )
+        field = f"shape[{index}].rect_um"
         for k, v in enumerate(rect):
-            require_finite_number(v, DrawError, f"shape[{index}].rect_um[{k}]")
+            require_finite_number(v, DrawError, f"{field}[{k}]")
         # Normalise so a caller-supplied x1<x0 / y1<y0 still produces a valid
         # box (documented in docs/cli/draw.md) rather than an empty one.
-        x0, y0, x1, y1 = (to_dbu(v) for v in rect)
+        x0, y0, x1, y1 = (to_dbu(v, f"{field}[{k}]") for k, v in enumerate(rect))
         lo_x, hi_x = sorted((x0, x1))
         lo_y, hi_y = sorted((y0, y1))
         return kdb.Box(lo_x, lo_y, hi_x, hi_y)
@@ -429,9 +417,12 @@ def _build_shape_geometry(shape: dict[str, Any], index: int, to_dbu, kdb) -> Any
             or any(not is_number(v) for v in point)
         ):
             raise DrawError(f"shape[{index}].polygon_um[{j}] must be an [x, y] pair")
+        field = f"shape[{index}].polygon_um[{j}]"
         for k, v in enumerate(point):
-            require_finite_number(v, DrawError, f"shape[{index}].polygon_um[{j}][{k}]")
-        kdb_points.append(kdb.Point(to_dbu(point[0]), to_dbu(point[1])))
+            require_finite_number(v, DrawError, f"{field}[{k}]")
+        kdb_points.append(
+            kdb.Point(to_dbu(point[0], f"{field}[0]"), to_dbu(point[1], f"{field}[1]"))
+        )
     return kdb.Polygon(kdb_points)
 
 
@@ -463,8 +454,9 @@ def _parse_array(
         or any(not is_number(v) for v in pitch)
     ):
         raise DrawError(f"shape[{index}].array.pitch_um must be [dx, dy] of numbers")
+    field = f"shape[{index}].array.pitch_um"
     for k, v in enumerate(pitch):
-        require_finite_number(v, DrawError, f"shape[{index}].array.pitch_um[{k}]")
+        require_finite_number(v, DrawError, f"{field}[{k}]")
 
     count = array.get("count")
     if not _is_array_count(count):
@@ -472,7 +464,7 @@ def _parse_array(
             f"shape[{index}].array.count must be [nx, ny] of positive integers"
         )
 
-    pitch_dbu = (to_dbu(pitch[0]), to_dbu(pitch[1]))
+    pitch_dbu = (to_dbu(pitch[0], f"{field}[0]"), to_dbu(pitch[1], f"{field}[1]"))
     return pitch_dbu, (count[0], count[1])
 
 
@@ -484,7 +476,9 @@ def _build_label(label: dict[str, Any], index: int, to_dbu, kdb) -> Any:
     at = label.get("at_um")
     if not isinstance(at, list) or len(at) != 2 or any(not is_number(v) for v in at):
         raise DrawError(f"label[{index}].at_um must be an [x, y] pair of numbers")
+    field = f"label[{index}].at_um"
     for k, v in enumerate(at):
-        require_finite_number(v, DrawError, f"label[{index}].at_um[{k}]")
+        require_finite_number(v, DrawError, f"{field}[{k}]")
 
-    return kdb.Text(text, kdb.Trans(kdb.Vector(to_dbu(at[0]), to_dbu(at[1]))))
+    at_dbu = (to_dbu(at[0], f"{field}[0]"), to_dbu(at[1], f"{field}[1]"))
+    return kdb.Text(text, kdb.Trans(kdb.Vector(*at_dbu)))

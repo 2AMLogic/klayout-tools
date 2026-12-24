@@ -43,6 +43,21 @@ if TYPE_CHECKING:
 STAGED_TRANSFORM_INCLUDE_REWRITE = "include-path-rewrite"
 
 
+def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
+    """The PDK root a local run pins ``$PDK_ROOT`` to, or ``None`` to leave it
+    to the environment.
+
+    For ``ngspice`` it is the install resolved for ``models.pdk`` /
+    ``models.pdk_root`` (``pdk`` is that :func:`~klayout_tools.pdk.find_pdk`
+    result): the deck writer expands an ``.include`` target with it and the
+    engine inherits it as ``$PDK_ROOT``. The resume key and the report's
+    ``runner_sha256`` take the same value, so both read the file the engine
+    is handed (issues #10544, #10556). An ``xyce`` run, and a request that
+    resolved no install, read the environment.
+    """
+    return pdk["root"] if pdk and engine == "ngspice" else None
+
+
 def closure_entries(
     staged: StagedNetlist, repo_root: str | None
 ) -> list[dict[str, Any]]:
