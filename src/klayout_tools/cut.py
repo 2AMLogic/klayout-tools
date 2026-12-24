@@ -42,10 +42,10 @@ API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from typing import Any
 
+from ._c_stdout import require_distinct_output
 from ._jsonnum import is_finite_number, is_int
 from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
@@ -58,11 +58,12 @@ CODE_NOTHING_REMOVED = "nothing_removed"
 
 class CutError(Exception):
     """Raised when no cut copy can be written: an unreadable input, an output
-    path that is the input, a request naming no layer, an unknown
-    ``cell``/``top``/layer, a malformed or degenerate ``box_um``, rules that
-    removed nothing, or a write failure. ``code`` is the envelope's
-    ``error.code`` -- set only for the removed-nothing case. The CLI turns
-    this into a clean stderr message + exit code 1, never a traceback.
+    path that is the input under any name that denotes its file, a request
+    naming no layer, an unknown ``cell``/``top``/layer, a malformed or
+    degenerate ``box_um``, rules that removed nothing, or a write failure.
+    ``code`` is the envelope's ``error.code`` -- set only for the
+    removed-nothing case. The CLI turns this into a clean stderr message +
+    exit code 1, never a traceback.
     """
 
     def __init__(self, message: str, code: str | None = None) -> None:
@@ -128,15 +129,19 @@ def run_cut(
     Raises :class:`CutError` (``code`` ``"nothing_removed"``) when the rules
     removed nothing -- no output is written, so a caller cannot commit an
     unchanged copy as a control. Every other failure raises it without a
-    code and before anything is written, except a write failure.
+    code and before anything is written, except a write failure. An
+    ``output_path`` that names ``layout_path``'s file is one of them, however
+    it is spelled (:func:`~klayout_tools._c_stdout.require_distinct_output`).
     """
     pairs = _distinct_layers(layers)
     box = _validated_box(box_um)
-    if os.path.realpath(output_path) == os.path.realpath(layout_path):
-        raise CutError(
-            "--output must differ from the input: klt cut writes a copy, it "
-            "never edits a stream in place"
-        )
+    require_distinct_output(
+        layout_path,
+        output_path,
+        CutError,
+        "--output must differ from the input: klt cut writes a copy, it "
+        "never edits a stream in place",
+    )
 
     import klayout.db as kdb  # lazy, as load_layout() does
 
