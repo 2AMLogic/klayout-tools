@@ -1,18 +1,8 @@
 """A Magic layout is refused as input by every ``klt`` verb (issue #10749).
 
-A Magic file does not state its unit; KLayout's reader defaults it to 1 µm,
-so a file written at another unit read at a size wrong by that factor with
-exit 0 and nothing said, and a DRC deck passed a strip that should fail. The
-refusal follows the file's content: KLayout reads a stream as Magic when its
-first line is ``magic``, gzipped or not, and reads a GDSII stream named
-``x.mag`` as GDSII.
-
-The detector is pinned against KLayout's own behaviour on the same bytes,
-then one reader or verb covers each way a layout reaches KLayout:
-``_layout.load_layout``, ``_c_stdout.read_layout``, ``render_exclude``
-(``LayoutView.load_layout``), ``runset_launch`` (a separate ``klayout``
-process), and the PDK and macro library reads in ``gen_hbt``, ``gen_cap_vpp``
-/ ``cap_vpp_array`` and ``place_and_route_gds_merge``.
+The detector is compared with KLayout on the same bytes. Regression tests
+cover both shared readers, the render view, the standalone runset, and PDK
+and macro library reads.
 """
 
 from __future__ import annotations
@@ -22,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import klayout.db as kdb
@@ -149,6 +140,28 @@ def _envelope(stderr: str) -> dict:
     return json.loads(stderr)
 
 
+@pytest.fixture(params=["file", "pipe"])
+def layout_stream_path(request, tmp_path):
+    """Supply the same small fixtures as regular files and one-shot streams."""
+    if request.param == "pipe" and not os.path.isdir("/dev/fd"):
+        pytest.skip("requires /dev/fd")
+
+    @contextmanager
+    def open_path(data, name):
+        if request.param == "file":
+            path = tmp_path / name
+            path.write_bytes(data)
+            yield str(path)
+            return
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as reader:
+            with os.fdopen(write_fd, "wb") as writer:
+                writer.write(data)
+            yield f"/dev/fd/{reader.fileno()}"
+
+    return open_path
+
+
 # --- The detector -------------------------------------------------------------
 
 
@@ -240,9 +253,7 @@ def test_a_gdsii_or_oasis_stream_is_not_magic_whatever_its_name(tmp_path, fmt, n
 
 @pytest.mark.parametrize("fmt", ["GDS2", "OASIS"])
 def test_a_stream_carrying_lambda_metadata_is_not_magic(tmp_path, fmt):
-    """Why the file is sniffed rather than the layout inspected afterwards:
-    KLayout persists ``lambda`` metadata in a stream it writes itself and
-    reads it back, on a layout that is not Magic."""
+    """KLayout also reads back persisted ``lambda`` metadata from GDSII and OASIS."""
     layout = _inv()
     layout.add_meta_info(kdb.LayoutMetaInfo("lambda", "0.01", "", True))
     path = tmp_path / "TOP.gds"
@@ -305,13 +316,15 @@ def test_read_layout_refuses_before_klayout_reads(tmp_path):
     assert layout.reads == []
 
 
-def test_read_layout_still_reads_a_gdsii_stream(tmp_path):
-    path = tmp_path / "INV.gds"
-    path.write_bytes(_written(_inv(), _stream_options("GDS2")))
-
+@pytest.mark.parametrize("fmt", ["GDS2", "OASIS"])
+def test_read_layout_accepts_persisted_lambda(layout_stream_path, fmt):
+    source = _inv()
+    source.add_meta_info(kdb.LayoutMetaInfo("lambda", "0.01", "", True))
     layout = kdb.Layout()
-    read_layout(layout, str(path))
+    with layout_stream_path(_written(source, _stream_options(fmt)), "INV.mag") as path:
+        read_layout(layout, path)
 
+    assert layout.meta_info("lambda").persisted
     assert [cell.name for cell in layout.each_cell()] == ["INV"]
 
 
@@ -347,49 +360,48 @@ def test_clip_writes_nothing_from_a_magic_layout(tmp_path, capfd):
     assert not output.exists()
 
 
-def test_drc_no_longer_passes_a_strip_that_should_fail(tmp_path, capfd):
+def test_drc_no_longer_passes_a_strip_that_should_fail(layout_stream_path, capfd):
     """The curator's case: a 6 x 0.05 um strip on 68/20 fails ``met1.width.1``
     as GDSII, and was ``clean`` with exit 0 as Magic written at lambda 0.01."""
-    gds, magic = tmp_path / "THIN.gds", tmp_path / "THIN.mag"
-    gds.write_bytes(_written(_thin(), _stream_options("GDS2")))
-    magic.write_bytes(_written(_thin(), _magic_options(), "THIN"))
+    gds = _written(_thin(), _stream_options("GDS2"))
+    with layout_stream_path(gds, "THIN.gds") as path:
+        assert main(["drc", path, "--deck", "sky130", "--format", "json"]) == 3
+        assert "met1.width.1" in capfd.readouterr().out
 
-    assert main(["drc", str(gds), "--deck", "sky130", "--format", "json"]) == 3
-    assert "met1.width.1" in capfd.readouterr().out
-
-    assert main(["drc", str(magic), "--deck", "sky130", "--format", "json"]) == 1
+    magic = _written(_thin(), _magic_options(), "THIN.mag")
+    with layout_stream_path(magic, "THIN.mag") as path:
+        assert main(["drc", path, "--deck", "sky130", "--format", "json"]) == 1
     captured = capfd.readouterr()
     assert captured.out == ""
-    assert _envelope(captured.err)["error"]["message"] == magic_input_message(
-        str(magic)
-    )
+    assert _envelope(captured.err)["error"]["message"] == magic_input_message(path)
 
 
-def test_extract_labels_the_refusal_like_any_other_unreadable_stream(tmp_path, capfd):
+def test_extract_labels_the_refusal_like_any_other_unreadable_stream(
+    layout_stream_path, capfd
+):
     """``extract`` reads through ``_c_stdout.read_layout`` and wraps what it
     raises, so its own error text carries the refusal."""
-    path = _write_magic(tmp_path)
-
-    assert main(["extract", str(path), "--deck", "sky130", "--format", "json"]) == 1
+    with layout_stream_path(_magic_bytes(), "INV.mag") as path:
+        assert main(["extract", path, "--deck", "sky130", "--format", "json"]) == 1
     captured = capfd.readouterr()
     assert captured.out == ""
     assert _envelope(captured.err)["error"]["message"] == (
-        f"could not read layout '{path}': {magic_input_message(str(path))}"
+        f"could not read layout '{path}': {magic_input_message(path)}"
     )
 
 
 @pytest.mark.parametrize("exclude_cells", [None, ["*_FILL"]])
-def test_render_refuses_before_the_view_loads_anything(tmp_path, exclude_cells):
-    """``LayoutView.load_layout`` reads the path itself; with an exclusion
-    the stream goes through ``read_layout`` instead. Either way the view
-    shows nothing."""
+def test_render_refuses_before_the_view_loads_anything(
+    layout_stream_path, exclude_cells
+):
+    """The view remains empty both with and without exclusions."""
     klay = pytest.importorskip("klayout.lay")
-    path = _write_magic(tmp_path)
     view = klay.LayoutView()
     try:
-        with pytest.raises(RenderError) as excinfo:
-            load_view_layout(view, str(path), None, exclude_cells, None, RenderError)
-        assert str(excinfo.value) == magic_input_message(str(path))
+        with layout_stream_path(_magic_bytes(), "INV.mag") as path:
+            with pytest.raises(RenderError) as excinfo:
+                load_view_layout(view, path, None, exclude_cells, None, RenderError)
+        assert str(excinfo.value) == magic_input_message(path)
         assert view.cellviews() == 0
     finally:
         view.destroy()

@@ -6,7 +6,7 @@ so a file written at another unit reads at a size wrong by that factor, with
 exit 0 and nothing said. A 6 × 1 µm box written at ``lambda`` 0.01 reads as
 600 × 100 µm, and a DRC deck passes a strip that should fail. Magic's own
 GDSII export applies the unit and maps the layer names to GDS numbers, so
-the remedy is to export GDSII from Magic; no verb reads a Magic layout.
+the remedy is to export GDSII from Magic. Every verb refuses Magic input.
 
 The refusal follows the file's content, never its name. KLayout reads a
 stream as Magic when its first line is ``magic``, gzipped or not, and reads a
@@ -15,12 +15,9 @@ rule to the first bytes, so :func:`refuse_magic_input` also guards the reads
 that hand KLayout a path rather than a layout: ``klt render``
 (``LayoutView.load_layout``) and the standalone ``klayout`` process a PDK
 runset runs in. A path that cannot be opened, or is not a regular file, is
-left alone: the caller's own missing-file and read errors stand, and nothing
-is consumed from a pipe.
-
-The layout is not inspected after the read. KLayout records the unit there
-as ``lambda`` metadata, but a KLayout-written GDSII or OASIS stream may carry
-persisted ``lambda`` metadata of its own, which that check would refuse.
+left alone by the header check. For a pipe the shared reader checks KLayout's
+transient ``lambda`` metadata after the read, so the stream is read only once.
+GDSII and OASIS may carry their own persisted ``lambda`` metadata.
 """
 
 from __future__ import annotations

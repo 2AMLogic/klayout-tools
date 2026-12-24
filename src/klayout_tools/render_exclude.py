@@ -25,13 +25,14 @@ Headless like the rest of ``render.py``.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Set
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._jsonnum import is_int
-from ._magic_input import refuse_magic_input
+from ._magic_input import MagicInputError, refuse_magic_input
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -49,8 +50,8 @@ def load_view_layout(
     """Load ``path`` into ``view``'s single cellview, without the excluded
     cells and datatypes; raise ``error_cls`` when one cannot be honored.
 
-    Without an exclusion this is exactly ``view.load_layout(path, False)``.
-    With one, the stream is read into a ``klayout.db`` layout first:
+    For a regular file without exclusions this uses ``view.load_layout``.
+    Pipe input and exclusions use the shared reader before showing the layout.
 
     * ``exclude_cells`` -- cell-name globs, ``fnmatch`` semantics and
       case-sensitive. Every cell whose name matches any glob is deleted,
@@ -62,11 +63,10 @@ def load_view_layout(
       shapes were all cleared still gets its (blank) per-layer PNG.
 
     Both are display only. ``top`` is the cell ``--top`` names, or ``None``
-    when the stream is rendered without it; a Magic layout is refused with
-    ``error_cls`` first (issue #10749 -- ``LayoutView.load_layout`` would
-    read one at an unknown scale), and a file KLayout cannot read raises
-    KLayout's own error, for the caller to label like any other unreadable
-    layout.
+    when the stream is rendered without it. A Magic layout raises
+    ``error_cls`` before anything is shown (issue #10749). If the file
+    cannot be read, the caller receives KLayout's own error and can label
+    it like any other unreadable layout.
 
     Raises ``error_cls`` if an entry is malformed (a blank glob, or a
     datatype that is not a non-negative integer), if ``exclude_cells``
@@ -80,14 +80,17 @@ def load_view_layout(
 
     patterns = _checked_globs(exclude_cells, error_cls)
     datatypes = _checked_datatypes(exclude_datatypes, error_cls)
-    refuse_magic_input(path, error_cls)
-    if not patterns and not datatypes:
+    if not patterns and not datatypes and os.path.isfile(path):
+        refuse_magic_input(path, error_cls)
         with native_stdout_to_stderr():
             view.load_layout(path, False)
         return
 
     layout = kdb.Layout()
-    read_layout(layout, path)
+    try:
+        read_layout(layout, path)
+    except MagicInputError as exc:
+        raise error_cls(str(exc)) from exc
     if patterns:
         _delete_cells(layout, top, patterns, error_cls)
     for index in layout.layer_indexes():

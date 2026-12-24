@@ -138,11 +138,10 @@ A Magic file does not state its unit; its technology does. KLayout's reader
 takes a `lambda` option for it and defaults to 1 µm, and `klt` sets none, so a
 file written at another unit used to read at a size wrong by that factor with
 exit `0` and no message: a 6 × 1 µm box written at `lambda` 0.01 came out as
-600 × 100 µm. The same reader serves every verb, so none of them reads a
-Magic layout: `klt cells`, `klt stats`, `klt drc`, `klt render`, `klt clip`
-and the others exit `1` with the same message (a verb that labels an
-unreadable stream, such as `klt extract`, carries it inside `could not read
-layout '<path>': ...`).
+600 × 100 µm. The layout readers now refuse Magic input, including input
+from a pipe. Verbs such as `klt cells`, `klt stats`, `klt drc`, `klt render`
+and `klt clip` exit `1` with the refusal message. `klt extract` wraps it in
+`could not read layout '<path>': ...`.
 
 Export GDSII from Magic, which applies the unit and maps the layer names to
 GDS numbers, then rescale that:

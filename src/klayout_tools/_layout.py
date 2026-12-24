@@ -24,8 +24,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from ._c_stdout import native_stdout_to_stderr, write_stream
-from ._magic_input import refuse_magic_input
+from ._c_stdout import read_layout, write_stream
+from ._magic_input import MagicInputError
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -36,24 +36,20 @@ if TYPE_CHECKING:
 def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     """Validate ``path`` and read it into a fresh ``klayout.db.Layout``.
 
-    KLayout auto-detects the stream format on read (``.gds`` and ``.oas``
-    alike); a Magic layout is refused first (issue #10749).
-
     Raises ``error_cls`` (constructed with a single message string) if the
-    file is missing, is a directory, is Magic, or is not a readable stream.
+    file is missing, is a directory, is Magic (#10749), or is unreadable.
     """
     if not os.path.exists(path):
         raise error_cls(f"file not found: {path}")
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
-    refuse_magic_input(path, error_cls)
-
     import klayout.db as kdb  # lazy, so `klt --version`/argument parsing do not load it
 
     layout = kdb.Layout()
     try:
-        with native_stdout_to_stderr():
-            layout.read(path)
+        read_layout(layout, path)
+    except MagicInputError as exc:
+        raise error_cls(str(exc)) from exc
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         raise error_cls(f"could not read layout '{path}': {exc}") from exc
     return layout
