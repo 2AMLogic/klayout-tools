@@ -14,7 +14,8 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_complete
 from klayout_tools.cli import main
 from test_sim_batch import _status
-from test_sim_batch_corner_recovery import edit_options, setup_job
+from test_sim_batch_corner_recovery import setup_job
+from test_sim_batch_unsharded_resume import edit_options
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 

@@ -100,6 +100,26 @@ def map_records_request(artifacts_dir: str) -> bool:
         return False
 
 
+#: Codes of a corner stopped by its time limit, a kill (often for memory) or the
+#: fail-fast probe. ``resume_request_sha256`` ignores the options that set those
+#: limits.
+_LIMIT_CODES = frozenset({"timeout", "engine_killed", "timeout_budget_unreachable"})
+
+
+def stopped_by_limit(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
+
+
+def drop_stopped_corners(completed: dict[str, dict[str, Any]], checkpoint: Any) -> None:
+    """Retry a stopped corner with the outstanding set: a partial checkpoint
+    does not record the limits its corners ran under."""
+    for unit, corner in list(completed.items()):
+        if stopped_by_limit(corner):
+            del completed[unit]
+            checkpoint.completed.pop(unit, None)
+            checkpoint.worker_models_lib.pop(unit, None)
+
+
 def without_submission_only(
     request: dict[str, Any], *, drop_empty: bool = False
 ) -> dict[str, Any]:

@@ -230,6 +230,60 @@ def test_a_local_ngspice_sweep_announces_the_checkpoint_it_sets_aside(
     assert description in notice.split(";")[0]
 
 
+@pytest.mark.parametrize(
+    ("field", "recorded", "recorded_half"),
+    [
+        (
+            "ngspice_binary",
+            "/opt/\x1b[31mngspice\r\n\x9bklt sim: error: forged line",
+            "recorded under /opt/\\x1b[31mngspice\\r\\n\\x9bklt sim: error: forged line"
+            f" ngspice-47 sha256 {'a' * 12}",
+        ),
+        (
+            "binary_sha256",
+            "\x1b[2J\x07" + "b" * 7,
+            f"recorded under {IDENTITY['ngspice_binary']} ngspice-47 "
+            f"sha256 \\x1b[2J\\x07{'b' * 7}",
+        ),
+        (
+            "ngspice_binary",
+            "/opt/" + "p" * 1_000_000,
+            f"recorded under /opt/{'p' * 292}... ngspice-47 sha256 {'a' * 12}",
+        ),
+        (
+            "version_banner",
+            "ngspice-" + "9" * 5_000,
+            f"recorded under {IDENTITY['ngspice_binary']} ngspice-{'9' * 297}..."
+            f" sha256 {'a' * 12}",
+        ),
+    ],
+)
+def test_a_forged_engine_identity_prints_as_one_bounded_line(
+    tmp_path, monkeypatch, capsys, field, recorded, recorded_half
+):
+    """A checkpoint file is whoever wrote it: its recorded path, digest and
+    banner reach stderr as escapes, cut to 300 characters, on one line, and
+    every corner is still re-run (#10359)."""
+    path = _write_checkpoint(tmp_path, {**IDENTITY, field: recorded})
+    monkeypatch.setattr(
+        sim_resume_engine, "local_engine_identity", lambda binary: IDENTITY
+    )
+
+    reused, _, checkpoint = sim_resume_engine.open_resume_checkpoint(
+        path, True, lambda: "fp", _run("local-parallel", "ngspice")
+    )
+
+    resolved = (
+        f"{IDENTITY['ngspice_binary']} ngspice-47 sha256 "
+        f"{IDENTITY['binary_sha256'][:12]}"
+    )
+    assert reused == {} and checkpoint.discarded_corners == 1
+    assert capsys.readouterr().err == (
+        "klt sim: notice: --resume discarded 1 checkpointed corner(s) "
+        f"{recorded_half}; {resolved} resolves now -- re-running every corner\n"
+    )
+
+
 def test_without_resume_no_checkpoint_is_opened(monkeypatch):
     monkeypatch.setattr(
         sim_resume_engine, "restore_checkpoint", lambda *a, **kw: pytest.fail("opened")

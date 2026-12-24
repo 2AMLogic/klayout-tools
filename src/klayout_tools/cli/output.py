@@ -38,6 +38,9 @@ Design notes (additive envelope, not a wrapping one):
   supervisor that stopped reading) is undeliverable, and does not take the
   exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
   which points stderr at the null device, and ``exit_code`` still comes back.
+- A report whose stdout reader has gone (``klt drc --check ... | head -1``)
+  is undeliverable the same way (issue #10424): :func:`emit_success` points
+  stdout at the null device, and the caller's verdict code still comes back.
 """
 
 from __future__ import annotations
@@ -54,8 +57,9 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from .._broken_pipe import ignore_closed_stdout
 from ._error_envelope import write_error
-from ._stdout_encoding import encodable_on_stdout
+from ._stdout_encoding import encodable_on_stdout, escaped
 
 #: Application-level error exit code (as opposed to argparse's usage-error 2).
 ERROR_EXIT_CODE = 1
@@ -79,7 +83,7 @@ def _printable_stdout() -> Iterator[None]:
     or runtime already chose (``replace``, ``surrogateescape``) is left alone,
     and the stream's own handler is restored afterwards.
 
-    A renderer of payload *values* fits them with ``encodable_on_stdout``."""
+    A renderer fits payload *values* with ``encodable_on_stdout`` and ``escaped``."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if reconfigure is None or getattr(sys.stdout, "errors", None) != "strict":
         yield
@@ -103,18 +107,25 @@ def emit_success(
     which is responsible for printing whatever human-readable rendering the
     command defines; ``text_renderer`` is not part of the JSON contract. A
     character stdout cannot encode prints as a ``\\uXXXX`` escape rather than
-    aborting the render (:func:`_printable_stdout`).
+    aborting the render (:func:`_printable_stdout`). If stdout is absent or
+    its reader has gone, skip delivery and preserve the caller's verdict
+    code (issue #10424).
     """
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
     _warn.flush()
-    if format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
-    else:
-        with _printable_stdout():
-            text_renderer(payload)
+    if sys.stdout is None:
+        return
+    with ignore_closed_stdout():
+        if format == "json":
+            json.dump(payload, sys.stdout, indent=2)
+            print()
+        else:
+            with _printable_stdout():
+                text_renderer(payload)
+        # Block-buffered on a pipe: a reader that left is only heard from here.
+        sys.stdout.flush()
 
 
 @contextlib.contextmanager
@@ -237,12 +248,12 @@ def _drift_check_label(entry: dict) -> str:
     check's own kind (its ``check`` value, e.g. ``present``/``command``),
     then whichever of ``path``/``target``/``name``/``testbench``/``row``/
     ``corner``/``metric`` the check kind carries (see
-    ``signoff_attest_drift.check_identity``, which owns both the key set and
-    the order). Rendering it is a plain join of those values in that order,
-    so the label reads ``[evidence present evidence/sim_tt.json]``; this
-    module -- a leaf that every ``klt`` verb and two library modules
-    import -- stays free of a dependency on the signoff stack, and the
-    producer stays the single place that decides what identifies a check.
+    ``signoff_attest_drift.check_identity``, which owns both the key set and the
+    order). Rendering it is a plain join of those values in that order, each
+    passed through ``escaped`` (issue #10263), so the label reads ``[evidence present
+    evidence/sim_tt.json]``; this module -- a leaf that every ``klt`` verb and two
+    library modules import -- stays free of a dependency on the signoff stack, and
+    the producer stays the single place that decides what identifies a check.
 
     Every other ``drift[]`` entry has no ``check`` key -- a whole-list
     ``attestation.checks`` entry, a ``status`` entry, and all of
@@ -252,19 +263,19 @@ def _drift_check_label(entry: dict) -> str:
     check = entry.get("check")
     if not isinstance(check, dict) or not check:
         return ""
-    return "  [" + " ".join(str(value) for value in check.values()) + "]"
+    return "  [" + " ".join(map(escaped, check.values())) + "]"
 
 
 def _print_shape_mismatch(mismatch: dict | None) -> None:
     """Print the item-1 binding keys and the same guidance as the JSON report."""
     if not isinstance(mismatch, dict):
         return
-    committed_keys = ", ".join(mismatch.get("keys_committed") or [])
-    fresh_keys = ", ".join(mismatch.get("keys_fresh") or [])
+    committed_keys = ", ".join(map(escaped, mismatch.get("keys_committed") or []))
+    fresh_keys = ", ".join(map(escaped, mismatch.get("keys_fresh") or []))
     print(
-        f"shape_mismatch: {mismatch.get('field', 'provenance.input')} binds "
+        f"shape_mismatch: {escaped(mismatch.get('field', 'provenance.input'))} binds "
         f"{committed_keys} committed vs {fresh_keys} fresh across releases. "
-        f"{mismatch['note']}"
+        f"{escaped(mismatch['note'])}"
     )
 
 
@@ -304,8 +315,8 @@ def render_rerun_drift(result: dict) -> None:
     means "something that could be compared did not match". Absent key ->
     byte-identical output, as with ``doc_drift``.
     """
-    print(f"report: {result['report']}")
-    print(f"status: {result['status']}")
+    print(f"report: {escaped(result['report'])}")
+    print(f"status: {escaped(result['status'])}")
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
     _print_shape_mismatch(result.get("shape_mismatch"))
@@ -315,7 +326,7 @@ def render_rerun_drift(result: dict) -> None:
         print("drift:")
         for entry in drift:
             label = encodable_on_stdout(_drift_check_label(entry))
-            print(f"  {entry['field']}{label}:")
+            print(f"  {escaped(entry['field'])}{label}:")
             print(f"      committed: {encodable_on_stdout(repr(entry['committed']))}")
             print(f"      fresh:     {encodable_on_stdout(repr(entry['fresh']))}")
     not_compared = result.get("not_compared") or []
@@ -323,14 +334,14 @@ def render_rerun_drift(result: dict) -> None:
         print()
         print("not compared (provenance fields absent from the fresh report):")
         for entry in not_compared:
-            print(f"  {entry['field']}")
+            print(f"  {escaped(entry['field'])}")
     _print_build_skew(result.get("build_skew"))
     doc_drift_fields = result.get("doc_drift_fields") or []
     if doc_drift_fields:
         print()
         print("doc drift (checklist wording -- excluded from the verdict):")
         for entry in doc_drift_fields:
-            print(f"  {entry['field']}")
+            print(f"  {escaped(entry['field'])}")
 
 
 def _print_build_skew(skew: dict | None) -> None:
@@ -343,7 +354,7 @@ def _print_build_skew(skew: dict | None) -> None:
         "unverifiable",
     ):
         return
-    names = ", ".join(entry["field"] for entry in skew.get("fields") or [])
+    names = ", ".join(escaped(entry["field"]) for entry in skew.get("fields") or [])
     if skew["state"] == "ruleset":
         what = "graded under a different ruleset (build.grading_ruleset_id moved)"
     elif skew["state"] == "build_only":
@@ -368,38 +379,36 @@ def _print_failed_check(check: dict) -> None:
     means (issues #2595, #10218) -- an input or deck that was not found, and
     where it is or which root it was resolved against."""
     if check.get("file"):
-        print(f"      file:     {check['file']}")
-    print(f"      expected: {check['expected']}")
+        print(f"      file:     {escaped(check['file'])}")
+    print(f"      expected: {escaped(check['expected'])}")
     missing = check.get("input_not_found")
     deck_missing = check.get("deck_not_found")
     if deck_missing is not None:
         # A --deck-file miss has no packaged name to name; the
         # entry's hint says the override was the thing looked for.
-        detail = f"deck not found: {deck_missing['resolved']}"
+        detail = f"deck not found: {escaped(deck_missing['resolved'])}"
         if deck_missing["name"] is not None:
-            detail += (
-                f"; packaged name {deck_missing['name']!r} not in "
-                f"{deck_missing['packaged_dir']}"
-            )
+            where = escaped(deck_missing["packaged_dir"])
+            detail += f"; packaged name {deck_missing['name']!r} not in {where}"
         print(f"      actual:   None ({detail})")
-        print(f"      note:     {deck_missing['hint']}")
+        print(f"      note:     {escaped(deck_missing['hint'])}")
     elif missing is None:
-        print(f"      actual:   {check['actual']}")
+        print(f"      actual:   {escaped(check['actual'])}")
     else:
-        print(f"      actual:   None (input not found: {missing['resolved']})")
+        print(f"      actual:   None (input not found: {escaped(missing['resolved'])})")
         if missing["found_relative_to_report"] is not None:
             print(
                 "      note:     it exists relative to the report's own "
-                f"directory ({missing['found_relative_to_report']}); "
+                f"directory ({escaped(missing['found_relative_to_report'])}); "
                 "--check resolves relative paths against the current "
                 "working directory -- re-run from there"
             )
         elif missing.get("hint") is not None:
-            print(f"      note:     {missing['hint']}")
+            print(f"      note:     {escaped(missing['hint'])}")
         # Issue #5845: the repo root a repo-scoped echo anchored on
         # (absent for a cwd-anchored or absolute echo).
         if missing.get("resolved_repo_root") is not None:
-            print(f"      repo root: {missing['resolved_repo_root']}")
+            print(f"      repo root: {escaped(missing['resolved_repo_root'])}")
 
 
 def render_check_text(result: dict) -> None:
@@ -409,23 +418,24 @@ def render_check_text(result: dict) -> None:
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
     """
-    print(f"report: {result['report']}")
-    print(f"status: {result['status']}")
+    print(f"report: {escaped(result['report'])}")
+    print(f"status: {escaped(result['status'])}")
     for check in result["checks"]:
         mark = _hash_check_label(check)
-        print(f"  [{mark}] {check['field']}")
+        print(f"  [{mark}] {escaped(check['field'])}")
         if not check["match"]:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
-        print(f"  [SKIPPED] {skipped['field']}: {skipped['reason']}")
+        print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
     # into the `[OK]`/`[DRIFTED]` hash-integrity list above -- it does not
     # affect `status`/exit code, so a scripted gate parsing that list alone
     # never sees it.
     for advisory in result.get("advisories", ()):
         print(
-            f"  [DRIFT] {advisory['field']}: {advisory['report']} (report) "
-            f"vs {advisory['current']} (current)"
+            f"  [DRIFT] {escaped(advisory['field'])}: "
+            f"{escaped(advisory['report'])} (report) "
+            f"vs {escaped(advisory['current'])} (current)"
         )
 
 
@@ -436,6 +446,7 @@ def emit_error(
     exit_code: int = ERROR_EXIT_CODE,
     code: str | None = None,
     details: dict[str, Any] | None = None,
+    carried: Sequence[str] = (),
 ) -> int:
     """Emit an error envelope and return the exit code to use.
 
@@ -452,20 +463,14 @@ def emit_error(
     than hand-rolling a plain-text ``print`` that would bypass the envelope
     under ``--format json`` (issue #2029).
 
-    ``code`` is an optional machine-readable classification (issue #2721),
-    emitted as ``error.code`` **only when set** -- the envelope of every
-    error without one is byte-for-byte unchanged. It does not appear in the
-    ``--format text`` line, which stays the plain message.
-
-    ``details`` is an optional mapping of extra structured fields merged into
-    ``error`` (after the standard keys, which it cannot override); like
-    ``code`` it appears only in the JSON envelope and only when set.
-
-    A stderr whose reader has gone makes the envelope undeliverable, nothing
-    more: ``exit_code`` is returned as for any other error (issue #10317, see
-    :mod:`._error_envelope`).
+    ``code`` (issue #2721), ``details`` and ``carried`` (issue #10481) change
+    only what is written, each only when set: ``error.code``, further
+    ``error`` fields, and how the text line shows the caller's strings that
+    ``message`` interpolates. :func:`._error_envelope.write_error` does the
+    write and documents each, and the stderr whose reader has gone (issue
+    #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details)
+    write_error(command, message, format, code, details, carried)
     return exit_code
 
 

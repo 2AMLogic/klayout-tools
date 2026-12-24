@@ -2,7 +2,7 @@
 
 import pytest
 
-from klayout_tools._spice_tokens import split_spice_tokens
+from klayout_tools._spice_tokens import split_card_assignments, split_spice_tokens
 
 NODES = ["XM1", "d", "g", "s", "b", "sky130_fd_pr__nfet_01v8"]
 
@@ -113,3 +113,36 @@ def test_dangling_equals_is_passed_through_not_dropped(line):
     caller still sees the text it was given."""
     tokens = split_spice_tokens(line)
     assert "".join(tokens).count("=") == line.count("=")
+
+
+def _values(tail: str, **options) -> dict[str, str]:
+    """``{name: value}`` of a KLayout card's parameter tail, each value with
+    its spaces removed (how the pieces are re-joined is not the contract)."""
+    tokens = split_spice_tokens(tail, semicolon_comments=True)
+    pairs, _model = split_card_assignments(tokens, **options)
+    return {name: value.replace(" ", "") for name, value in pairs}
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        ("L=6 * 1e-6 W=1U", {"L": "6*1e-6", "W": "1U"}),
+        # A spaced comparison holds a `=` without starting a parameter.
+        ("L=1 == 1 W=1U", {"L": "1==1", "W": "1U"}),
+        ("L=6 >= 5 ? 6U : 7U W=1U", {"L": "6>=5?6U:7U", "W": "1U"}),
+        ("L=6 <= 7 ? 6U : 7U W=1U", {"L": "6<=7?6U:7U", "W": "1U"}),
+        ("W=1 L=6 != 5", {"W": "1", "L": "6!=5"}),
+        ("L=6 * x==y W=1", {"L": "6*x==y", "W": "1"}),
+        ("L=6 * x>=y W=1", {"L": "6*x>=y", "W": "1"}),
+        # What does start one: a KLayout word (letters, digits, `_.$`) and `=`.
+        ("L=6 a.b=3 $w=2 _x=1", {"L": "6", "a.b": "3", "$w": "2", "_x": "1"}),
+        ("L=6 PARAMS: W=1", {"L": "6", "W": "1"}),
+    ],
+)
+def test_unbraced_value_runs_to_the_next_parameter(tail, expected):
+    assert _values(tail, unbraced_expressions=True) == expected
+
+
+def test_unbraced_values_are_joined_only_on_request():
+    # Every other caller reads ngspice cards, where a value is one token.
+    assert _values("L=6 * 1e-6 W=1U") == {"L": "6", "W": "1U"}

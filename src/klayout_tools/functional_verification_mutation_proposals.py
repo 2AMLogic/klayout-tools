@@ -109,7 +109,7 @@ def _load_mutation_proposals_json(path: str) -> Any:
         raise _fv.FunctionalVerificationError(
             f"could not read mutation proposals file: {exc}"
         ) from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise _fv.FunctionalVerificationError(
             f"mutation proposals file is not valid JSON: {exc}"
         ) from exc
@@ -336,6 +336,11 @@ def _load_request_and_proposals(
         # than hiding them behind the request's own. `_raise_all_collected`
         # always raises here (`str(exc)` keeps the list non-empty).
         _raise_all_collected([*errors, *_index_errors(indices), str(exc)])
+    bench = request_doc["testbench"]
+    if isinstance(bench, dict) and "command" in bench:
+        raise _fv.FunctionalVerificationError(
+            "testbench.command cannot be combined with --mutations"
+        )
     _fv._reject_verilog_top_mutations(request_doc.get("testbench"))
     raw_sources = request_doc.get("sources")
     errors.extend(_index_errors(indices))

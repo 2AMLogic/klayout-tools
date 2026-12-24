@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_shards import load_resume_shard_map, map_records_request
 
@@ -59,6 +59,9 @@ def _record_batch_checkpoint(
     backend: str,
     corners_new: list[dict[str, Any]],
     engine_version: Any,
+    remote_environment: dict[str, Any] | None = None,
+    *,
+    persist: bool = True,
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
@@ -74,7 +77,11 @@ def _record_batch_checkpoint(
     (issue #9507): the whole set is in hand, and each per-corner `record`
     would rewrite every record so far, which made a large `--resume`
     campaign quadratic in its unit count.
-    """
+
+    ``remote_environment`` (issue #10653) is the job blocks these corners came
+    from; the model-library hash each reports is kept beside its corners.
+    Without ``persist`` (a resume's final subset, issue #10546) the file stays
+    paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
         return
     checkpoint.record_many(
@@ -84,6 +91,8 @@ def _record_batch_checkpoint(
             if not _is_unrun_batch_corner(corner)
         ],
         engine_version,
+        sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
+        persist=persist,
     )
 
 
@@ -378,7 +387,7 @@ def harvest_resume_shard_map(
         return None, None
     if not map_records_request(artifacts_dir):
         checkpoint.request_sha256 = None
-    _record_batch_checkpoint(checkpoint, "batch", corners, engine_version)
+    _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {
             corner["corner_id"]: corner
