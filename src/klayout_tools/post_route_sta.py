@@ -309,12 +309,8 @@ from ._sta_artifact_inputs import StoredInputs, resolve_geometry
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
-from ._sta_clock_uncertainty import (
-    clock_uncertainty_block as _clock_uncertainty_block,
-)
-from ._sta_clock_uncertainty import (
-    clock_uncertainty_lines as _clock_uncertainty_lines,
-)
+from ._sta_clock_uncertainty import clock_uncertainty_block as _clock_uncertainty_block
+from ._sta_clock_uncertainty import clock_uncertainty_lines as _clock_uncertainty_lines
 from ._sta_clock_uncertainty import (
     validate_clock_uncertainty as _validate_clock_uncertainty,
 )
@@ -824,6 +820,7 @@ def run_sta(
             input_delays=constraints.input_delays,
             output_delays=constraints.output_delays,
             clock_uncertainty=clock_uncertainty,
+            clock_extras=clock_extras,
             multicycle=multicycle,
         )
         return response
@@ -1086,7 +1083,9 @@ def _response_header(
         # reports *do* vary per corner).
         "clock_mode": "propagated" if run.propagated_clock else "ideal",
         "clock_targets": clock_targets(run.clock_port, clock_period_ns, clock_extras),
-        "clock_uncertainty": _clock_uncertainty_block(run.clock_uncertainty),
+        "clock_uncertainty": _clock_uncertainty_block(
+            run.clock_port, run.clock_uncertainty, clock_extras
+        ),
         "clock_transition": _transition.transition_block(run.clock_transition),
         "timing_derate": _derate.timing_derate_block(run.timing_derate),
         "spef_path": report_paths.spef_path,
@@ -2856,7 +2855,7 @@ def _build_sta_session_lines(
             g["name"] for g in (clock_extras or {}).get("generated_clocks", [])
         ]:
             lines += _propagated_clock_lines(name)
-    lines += _clock_uncertainty_lines(clock_port, clock_uncertainty)
+    lines += _clock_uncertainty_lines(clock_port, clock_uncertainty, clock_extras)
     lines += _derate.timing_derate_lines(timing_derate)
     lines += _request_io_delay_lines(
         clock_port,
