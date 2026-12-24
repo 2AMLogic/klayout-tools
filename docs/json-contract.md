@@ -163,6 +163,19 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
+`klt sta`'s register-to-register report is another such case (issue
+#10955): the additive request key `constraints.report_reg_to_reg` (a
+boolean, `false` when omitted) and the additive response key `reg_to_reg`,
+of the same `{status, reason, setup, hold}` shape and the same row fields as
+`worst_paths_by_group`, on the single-corner response and on every
+`corners[]` entry. There is no `schema_version` bump. Every request without
+the key, or with it `false`, generates byte-identical Tcl and an unchanged
+response. An older `klt` silently ignores the key the same way, so a missing
+`reg_to_reg` means the query did not run, not that no path was found (that
+is `status: "ok"` with empty lists). See
+[`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
+"Register-to-register paths".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error

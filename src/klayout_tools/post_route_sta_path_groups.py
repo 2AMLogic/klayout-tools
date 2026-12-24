@@ -3,8 +3,12 @@
 ``worst_hold_path`` records reduced from it (issue #2740), the unreduced
 ``worst_paths_by_group`` list (issue #5424), and the per-port ``port_paths``
 block and records a ``constraints.report_ports`` request emits (issue
-#3042). The bounded ``violating_endpoints`` list (issue #7418) lives in
-its own :mod:`klayout_tools.post_route_sta_violating_endpoints`.
+#3042), with that field's own validator. The bounded ``violating_endpoints``
+list (issue #7418) lives in its own
+:mod:`klayout_tools.post_route_sta_violating_endpoints`, and the
+register-to-register rows (issue #10955) in
+:mod:`klayout_tools.post_route_sta_reg_to_reg`, which builds its block with
+the shared :func:`_paths_by_group_block`.
 
 Split out of :mod:`klayout_tools.post_route_sta` to keep that module under its
 file-size ceiling, the same way :mod:`klayout_tools.post_route_sta_electrical`
@@ -23,6 +27,7 @@ import math
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_request_diag import validate_name_list
 from .post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 #: Issue #2740: brackets the per-path-group worst setup/hold path records
@@ -271,9 +276,9 @@ def _worst_paths(
 
 
 def _path_group_entry(row: dict[str, Any]) -> dict[str, Any]:
-    """One ``worst_paths_by_group`` entry from one parsed ``PATH`` row: the
-    identity fields of :func:`_worst_path_record` without the
-    aggregate-cross-check fields, which are only meaningful for the one
+    """One ``worst_paths_by_group`` or ``reg_to_reg`` entry from one parsed
+    ``PATH`` row: the identity fields of :func:`_worst_path_record` without
+    the aggregate-cross-check fields, which are only meaningful for the one
     record that may bind the session aggregate."""
     role = row["engine_check_role"]
     return {
@@ -305,6 +310,23 @@ def _worst_paths_by_group(stdout: str) -> dict[str, Any]:
     failed. The rows are never partially reported.
     """
     rows, reason = _parse_worst_path_rows(stdout)
+    return _paths_by_group_block(rows, reason)
+
+
+def _paths_by_group_block(
+    rows: dict[str, list[dict[str, Any]]] | None, reason: str | None
+) -> dict[str, Any]:
+    """``{status, reason, setup, hold}`` from one parsed ``{"max": [...],
+    "min": [...]}`` per-path-group row set: each side's rows as
+    :func:`_path_group_entry` records sorted ascending by slack (worst
+    first, engine order preserved on ties), or ``"unavailable"`` with both
+    lists empty and ``reason`` when ``rows`` is ``None``.
+
+    A side with no row is an empty list under ``status: "ok"``, not a
+    failure; rows are never partially reported. Shared by
+    ``worst_paths_by_group`` and ``reg_to_reg``
+    (:mod:`klayout_tools.post_route_sta_reg_to_reg`), so the two blocks
+    cannot drift apart in shape."""
     if rows is None:
         return {"status": "unavailable", "reason": reason, "setup": [], "hold": []}
     return {
@@ -333,6 +355,30 @@ def _worst_paths_by_group(stdout: str) -> dict[str, Any]:
 #: ``post_route_sta`` re-imports every name below.
 _PORT_PATHS_BEGIN = "===KLT_STA_PORT_PATHS_BEGIN==="
 _PORT_PATHS_END = "===KLT_STA_PORT_PATHS_END==="
+
+
+def _validate_report_ports(
+    constraints: dict[str, Any], clock_port: str
+) -> list[str] | None:
+    """``constraints.report_ports`` (issue #3042): optional list of unique
+    literal port names (one scalar port or one bus bit, e.g. ``data[3]`` --
+    the same key rules as the :func:`_validate_port_delay_maps` maps) whose
+    own worst setup/hold path is reported as ``port_paths``. Returns the
+    list, or ``None`` when the field is omitted *or* empty (nothing is
+    emitted, so the generated Tcl is byte-identical to a request without
+    it). Existence and direction are verified inside the engine session
+    (:func:`_port_check_lines`); the clock port is rejected here.
+
+    Moved verbatim out of :mod:`klayout_tools.post_route_sta` (issue
+    #10955) to keep that module under its file-size ceiling;
+    ``post_route_sta`` re-imports this name, so its call sites and tests
+    are unchanged."""
+    return validate_name_list(
+        constraints,
+        "report_ports",
+        clock_port=clock_port,
+        clock_reason="it has no data path of its own",
+    )
 
 
 def _apply_port_record(

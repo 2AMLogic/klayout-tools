@@ -1,0 +1,84 @@
+/* A stub hard macro for the `klt sta` register-to-register tests (#10955).
+ *
+ * One register: a clocked output arc (`timing_type : rising_edge`) and a
+ * setup arc on its input, which is what makes OpenSTA list the instance in
+ * `all_registers`. Every table is flat, so the arcs depend on nothing. */
+library (toy_reg) {
+  delay_model : table_lookup;
+  time_unit : "1ns";
+  capacitive_load_unit (1, pf);
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  leakage_power_unit : "1nW";
+  pulling_resistance_unit : "1kohm";
+  operating_conditions (typical) {
+    process : 1;
+    voltage : 1.8;
+    temperature : 25;
+  }
+  default_operating_conditions : "typical";
+  lu_table_template (delay) {
+    variable_1 : input_net_transition;
+    index_1 ("0.0, 1.0");
+  }
+  lu_table_template (constraint) {
+    variable_1 : related_pin_transition;
+    index_1 ("0.0, 1.0");
+  }
+  cell (toy_reg) {
+    area : 100;
+    ff (IQ, IQN) {
+      clocked_on : "CLK";
+      next_state : "D";
+    }
+    pin (CLK) {
+      direction : input;
+      clock : true;
+    }
+    pin (D) {
+      direction : input;
+      capacitance : 0.0;
+      timing () {
+        related_pin : "CLK";
+        timing_type : setup_rising;
+        rise_constraint (constraint) {
+          index_1 ("0.0, 1.0");
+          values ("0.2, 0.2");
+        }
+        fall_constraint (constraint) {
+          index_1 ("0.0, 1.0");
+          values ("0.2, 0.2");
+        }
+      }
+      timing () {
+        related_pin : "CLK";
+        timing_type : hold_rising;
+        rise_constraint (constraint) {
+          index_1 ("0.0, 1.0");
+          values ("0.05, 0.05");
+        }
+        fall_constraint (constraint) {
+          index_1 ("0.0, 1.0");
+          values ("0.05, 0.05");
+        }
+      }
+    }
+    pin (Q) {
+      direction : output;
+      capacitance : 0.0;
+      timing () {
+        related_pin : "CLK";
+        timing_sense : non_unate;
+        timing_type : rising_edge;
+        cell_rise (delay) {
+          index_1 ("0.0, 1.0");
+          values ("0.3, 0.3");
+        }
+        rise_transition (delay) {
+          index_1 ("0.0, 1.0");
+          values ("0.05, 0.05");
+        }
+      }
+    }
+  }
+}
