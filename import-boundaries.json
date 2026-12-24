@@ -334,6 +334,7 @@
         "klayout_tools.erc_antenna_supply",
         "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
+        "klayout_tools.erc_errors",
         "klayout_tools.erc_findings",
         "klayout_tools.erc_gate_population",
         "klayout_tools.erc_keepouts",

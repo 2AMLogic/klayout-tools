@@ -4,9 +4,10 @@ The dict-in / validated-dict-or-:class:`ErcError`-out half of
 ``klayout_tools.erc``, split out of it by subsystem (same convention as
 ``lvs_runset.py`` / ``lvs_combine.py``): every ``_validate_*`` /
 ``_parse_*`` reader of the ``--spec`` file, the ``_*_KEYS`` tables that
-reject unrecognised keys, and :class:`ErcError`. No KLayout geometry work
-lives here. ``erc.py`` imports these names back, so
-``from klayout_tools.erc import ErcError`` keeps working.
+reject unrecognised keys, and :class:`ErcError`, which
+:mod:`~klayout_tools.erc_errors` defines since this file reached its size
+ceiling. No KLayout geometry work lives here. ``erc.py`` imports these names
+back, so ``from klayout_tools.erc import ErcError`` keeps working.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
 from ._paths import parse_layer_datatype, reject_unknown_keys, validate_via_entries
+from .erc_errors import ErcError
 from .erc_spec_boxes import (  # -- _parse_um_boxes is re-exported
     _parse_anchor,
     _parse_expected_conductor_boxes,
@@ -136,16 +138,6 @@ _TIE_KEYS = (
 )
 _TIES_DISCLOSURE_KEYS = ("reason", "kind", "undeclared_classes")
 _ANTENNA_LIMIT_KEYS = ("layer", "max_ratio", "source")
-
-
-class ErcError(Exception):
-    """Raised when ``klt erc`` cannot run: a bad layout/spec file, a
-    malformed stackup/via declaration, an unresolvable top cell, an unknown
-    ``--pdk`` name, or a spec whose gate role matches no geometry at all.
-
-    The CLI turns this into a clean stderr message + exit code 1, never a
-    traceback -- see ``docs/json-contract.md``.
-    """
 
 
 def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, Any]]:
@@ -300,7 +292,8 @@ def _validate_antenna_limit_entry(
     if not isinstance(layer, str) or layer not in stackup_names:
         raise ErcError(
             f"spec '{spec_path}': {where}.layer {layer!r} is not a stackup "
-            f"name (known: {', '.join(stackup_names)})"
+            f"name (known: {', '.join(stackup_names)})",
+            *stackup_names,
         )
     if layer == gate_name:
         raise ErcError(
