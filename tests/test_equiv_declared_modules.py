@@ -143,7 +143,8 @@ def test_resolve_side_rejects_bad_declarations(tmp_path, field, value, message):
 def test_side_script_is_unchanged_without_declarations():
     side = {"top": "t", "sources": ["/a.v"], "liberty": None}
     assert _side_prep_lines("gold", side, {}) == [
-        "read_verilog /a.v",
+        "read_verilog -nowb /a.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "hierarchy -check -top t",
         "proc",
         "opt_clean",
@@ -163,13 +164,14 @@ def test_side_script_reads_declarations_after_sources_before_hierarchy():
         "blackbox_liberty": ["/m.lib"],
     }
     lines = _side_prep_lines("gold", side, {})
-    assert lines[:4] == [
-        "read_verilog /a.v",
+    assert lines[:5] == [
+        "read_verilog -nowb /a.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "read_liberty -ignore_miss_func -ignore_redef /cells.lib",
-        "read_verilog -lib /bb.v",
+        "read_verilog -lib -nowb /bb.v",
         "read_liberty -lib /m.lib",
     ]
-    assert lines.index("hierarchy -check -top t") > 3
+    assert lines.index("hierarchy -check -top t") > 4
 
 
 def test_stage_fingerprint_follows_declarations(tmp_path):

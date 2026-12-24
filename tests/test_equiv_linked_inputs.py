@@ -31,6 +31,9 @@ from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
 
+#: Issue #10929: every side strips `whitebox` again right after its reads.
+_STRIP_WHITEBOX = "setattr -mod -unset whitebox =A:whitebox"
+
 _MINI_LIBERTY = """\
 library (mini) {
   cell (mini__and2) {
@@ -113,11 +116,12 @@ def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path, target_di
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f"read_liberty -ignore_miss_func {real_pdk / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f"read_liberty -ignore_miss_func -ignore_redef {real_pdk / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f"read_liberty -lib {real_pdk / 'cells.lib'}",
         f"read_liberty -lib {real_pdk / 'macro.lib'}",
     ]
@@ -137,11 +141,12 @@ def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f'read_liberty -ignore_miss_func "{real_pdk / "cells.lib"}"',
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f'read_liberty -ignore_miss_func -ignore_redef "{real_pdk / "cells.lib"}"',
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f'read_liberty -lib "{real_pdk / "cells.lib"}"',
         f'read_liberty -lib "{real_pdk / "macro.lib"}"',
     ]
@@ -157,12 +162,13 @@ def test_side_script_keeps_link_for_unsupported_liberty_target(tmp_path, target_
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f"read_liberty -ignore_miss_func {request_dir / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         "read_liberty -ignore_miss_func -ignore_redef "
         f"{request_dir / 'pdk' / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f"read_liberty -lib {request_dir / 'cells.lib'}",
         f"read_liberty -lib {request_dir / 'pdk' / 'macro.lib'}",
     ]
@@ -176,8 +182,8 @@ def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert f"read_verilog {request_dir / 'gate.v'}" in lines
-    assert f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}" in lines
+    assert f"read_verilog -nowb {request_dir / 'gate.v'}" in lines
+    assert f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}" in lines
     assert str(request_dir.parent / "real" / "pdk" / "gate.v") not in "\n".join(lines)
 
 
@@ -293,10 +299,11 @@ def test_side_script_liberty_without_link_is_unchanged(tmp_path, liberty_dir_nam
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:5] == [
+    assert lines[:6] == [
         f"read_liberty -ignore_miss_func {liberty_dir / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f"read_liberty -ignore_miss_func -ignore_redef {liberty_dir / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'bb.v'}",
         f"read_liberty -lib {liberty_dir / 'macro.lib'}",
     ]

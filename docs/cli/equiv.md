@@ -372,11 +372,11 @@ Nothing is fabricated and nothing silently substitutes for it:
 | Field | Type | Description |
 | --- | --- | --- |
 | `gold` / `gate` | object | The two sides to compare. Required. |
-| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). Unlike the liberty fields, a symbolic link in a source path is **not** resolved: the engine is given the link as named, so an `` `include `` beside it is still found (issue #10195, see "Engine" above). |
+| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. Every source is read with `read_verilog -nowb`, which drops `(* whitebox *)` so that a module so marked is compared as ordinary logic (issue #10929, see "`(* whitebox *)` modules" below). `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -nowb -sv`; other extensions use `read_verilog -nowb`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). Unlike the liberty fields, a symbolic link in a source path is **not** resolved: the engine is given the link as named, so an `` `include `` beside it is still found (issue #10195, see "Engine" above). |
 | `gold.top` / `gate.top` | string | That side's top module name. The two sides may legally use the *same* top module name (e.g. both `"top"`) — each is elaborated in its own namespace before comparison. Required. |
 | `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded), then symbolic links in the path are resolved where the target can be represented safely in a Yosys script — likewise `liberty_fallback` and `blackbox_liberty` (issue #10195, see "Engine" above). |
 | `gold.liberty_fallback` / `gate.liberty_fallback` | string \| omitted | Issue #9652. A standard-cell liberty read **after** that side's `sources` (and before `hierarchy`) as `read_liberty -ignore_miss_func -ignore_redef`: each cell's `function` becomes real logic exactly as for `liberty`, but only for a module the `sources` leave undefined — a cell the RTL defines itself (a legacy stub) keeps the RTL's definition. This is what lets RTL instantiate a library cell by name with no stub. A separate field from `liberty` because `liberty` is read *first*, where a stub for the same cell fails as `Re-definition of module`. `klt synthesize --verify-equivalence` sets it on the gold side only when the RTL names a cell of the request's `pdk.cell_library`. Resolved like `sources`. |
-| `gold.blackbox_verilog` / `gate.blackbox_verilog` | array\<string\> \| omitted | Issue #9652. Opaque module declarations — e.g. a hard macro's `(* blackbox *)` stub — each read after that side's `sources` as `read_verilog -lib`, so an instance of the module elaborates. Give the **same** declarations on both sides when both instantiate the module (the proof cannot reason through it: see "Opaque instances" below). Non-empty when given; resolved like `sources`. |
+| `gold.blackbox_verilog` / `gate.blackbox_verilog` | array\<string\> \| omitted | Issue #9652. Opaque module declarations — e.g. a hard macro's `(* blackbox *)` stub — each read after that side's `sources` as `read_verilog -lib -nowb`, so an instance of the module elaborates and the module is opaque whatever attribute its stub carries (`-lib` alone keeps the body of a stub marked `(* whitebox *)`; issue #10929, see "`(* whitebox *)` modules" below). Give the **same** declarations on both sides when both instantiate the module (the proof cannot reason through it: see "Opaque instances" below). Non-empty when given; resolved like `sources`. |
 | `gold.blackbox_liberty` / `gate.blackbox_liberty` | array\<string\> \| omitted | Issue #9652. Like `blackbox_verilog`, for a liberty file whose cells are opaque (a macro's own timing liberty), each read as `read_liberty -lib`. |
 | `gold.defines` / `gate.defines` | object \| omitted | Verilog preprocessor defines for that side, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`), in sorted-name order. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %`. `klt synthesize --verify-equivalence` sets it on the gold side so the RTL is preprocessed as it was synthesised. |
 | `pdk` | object \| omitted \| `null` | Issue #10194. `{"cell_library": "<library>", "corner": "<corner>"}` — the Liberty of an installed PDK, resolved exactly as `klt synthesize` resolves its own `pdk` block, used as the `liberty` of **either side that omits its own**. No other key is accepted; `null` is the same as omitted. See "Resolving a side's liberty from the PDK" below. |
@@ -900,6 +900,45 @@ next:
   2x this budget. The `partial: true` record the timeout leaves is still
   never adopted by `--resume`, which re-runs stage 1 — and, on another
   timeout, the check.
+
+## `(* whitebox *)` modules (issue #10929)
+
+Both engines compare each side as **one flattened module**. Yosys's `flatten`
+keeps an instance of a module marked `(* whitebox *)`, and the passes before
+it (`hierarchy`, `proc`, `memory_map`) skip that module as well. With the
+instance left in place, `"yosys-sequential"` paired it as a source shared by
+both sides: its inputs and its body were never compared, so two designs that
+differed only inside the module reported `"equivalent"` (the `"yosys"` engine
+aborted with `No SAT model available`). Every proof script now reads each
+side's Verilog with `read_verilog -nowb`, which deletes the attribute as the
+file is read, so the module is derived, lowered and flattened like any other.
+
+- A difference inside a `(* whitebox *)` module — its body, or what feeds an
+  instance of it — ends `"counterexample"` on both engines, with the module
+  nested in another and with the attribute on the top module itself.
+  Identical designs still prove `"equivalent"`.
+- A flip-flop inside the module is compared on `"yosys-sequential"`, and
+  reaches the `"yosys"` engine's combinational-only scope error instead of
+  hiding from it.
+- A module-qualified parameter override (`sub.W`, which reads the sources
+  with `-defer`) is handled the same way.
+- A module **declared** through `blackbox_verilog` is the exception: it is
+  read `read_verilog -lib -nowb` and stays an opaque instance whatever
+  attribute its stub carries. Its stub body is never used as the macro's
+  logic ("Opaque instances" below).
+- `klt synthesize --verify-equivalence` runs the same scripts, so its proof
+  compares a `(* whitebox *)` module as logic whenever both sides define it.
+  Only the proof drops the attribute: `klt synthesize`'s own netlist keeps
+  it — and today keeps the module's instances without the module's
+  definition, so that gate stops at the gate side's elaboration error
+  (#10949).
+
+**Verdicts from before this fix are not evidence.** An `"equivalent"` that an
+earlier build reported for a design with a `(* whitebox *)` module says
+nothing about that module's contents; re-run it. That includes `--resume`: a
+`.klt/equiv/stage1.commit.json` committed by an earlier build is still
+adopted and its `all_proven` verdict replayed without re-running Yosys. Run
+once without `--resume` (or delete the record) to prove the pair again.
 
 ## Opaque instances (issue #9652)
 

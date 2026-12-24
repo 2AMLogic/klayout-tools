@@ -133,6 +133,7 @@ def read_verilog_line(
     defines: dict[str, str | None] | None = None,
     parameters: dict[str, int | str] | None = None,
     include_dirs: tuple[str, ...] = (),
+    no_whitebox: bool = False,
 ) -> str:
     """The Yosys ``read_verilog`` line for RTL source ``path`` (issue #3797).
 
@@ -155,9 +156,16 @@ def read_verilog_line(
     0.67), so these can only resolve an include the source's own directory
     could not -- which is exactly the case of a copy staged elsewhere, as
     ``klt synthesize --order-sensitivity`` writes.
+
+    ``no_whitebox`` (issue #10929) adds ``-nowb``: the front end deletes the
+    ``(* whitebox *)`` and ``(* lib_whitebox *)`` attributes from the modules
+    it loads, so the passes that follow derive, lower and flatten them like
+    any other module. ``klt equiv`` reads every side that way, because a
+    boundary left in place is never compared; ``klt synthesize`` does not.
     """
     text = str(path)
-    flags = "-sv " if text.lower().endswith((".sv", ".svh")) else ""
+    flags = "-nowb " if no_whitebox else ""
+    flags += "-sv " if text.lower().endswith((".sv", ".svh")) else ""
     if has_submodule_parameters(parameters):
         flags += "-defer "
     for name in sorted(defines or {}):
