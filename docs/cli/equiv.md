@@ -423,17 +423,15 @@ on the gated clock.
 
 **What the recipe relies on.**
 
-- **No `keep_hierarchy` module and no unused-output blackbox, for now.** Two
-  open bugs, neither specific to latches, make this engine report a **false**
-  `equivalent` with no diagnostic. It compares neither the body nor the inputs
-  of a `(* keep_hierarchy *)` module
-  ([#10919](https://github.com/2AMLogic/klayout-tools/issues/10919)), and it
+- **No unused-output blackbox, for now.** An open bug, not specific to latches,
+  makes this engine report a **false** `equivalent` with no diagnostic: it
   drops a declared blackbox instance whose outputs are unused, so a difference
   in its inputs, or its absence from one side, goes unseen
   ([#10887](https://github.com/2AMLogic/klayout-tools/issues/10887), which
-  affects `"yosys"` too). A clock gate is often kept as its own module so that
-  synthesis does not dissolve it: while these are open, do not take an
-  `equivalent` as proof for a design with either construct.
+  affects `"yosys"` too). While it is open, do not take an `equivalent` as
+  proof for a design with such an instance. A clock gate kept as its own
+  `(* keep_hierarchy *)` module is compared like any other logic ("Hierarchy
+  and `(* keep_hierarchy *)`" below).
 - **Stage 1 alone must decide the pair.** The register-transition check does
   not model latches. When stage 1 leaves a cell unproven, the check stops at
   `unsupported` (`... of type $_DLATCH_N_ is not modelled`) and the run goes
@@ -486,11 +484,10 @@ clear the attribute on modules and on cells immediately before `flatten`
 
 **Verdicts from before this fix are not evidence.** An `"equivalent"` that an
 earlier build reported for a design with `keep_hierarchy` says nothing about
-the kept module's contents; re-run it. That includes `--resume`: the stage
-record fingerprints the request, not the proof script, so a
-`.klt/equiv/stage1.commit.json` committed by an earlier build is still
-adopted and its `all_proven` verdict replayed without re-running Yosys. Run
-once without `--resume` (or delete the record) to prove the pair again.
+the kept module's contents; re-run it, with or without `--resume`: a
+`.klt/equiv/stage1.commit.json` that such a build committed predates #10903,
+so it is discarded (`resume_stage_record_discarded`) and stage 1 proves the
+pair again.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
@@ -1191,10 +1188,10 @@ file is read, so the module is derived, lowered and flattened like any other.
 
 **Verdicts from before this fix are not evidence.** An `"equivalent"` that an
 earlier build reported for a design with a `(* whitebox *)` module says
-nothing about that module's contents; re-run it. That includes `--resume`: a
-`.klt/equiv/stage1.commit.json` committed by an earlier build is still
-adopted and its `all_proven` verdict replayed without re-running Yosys. Run
-once without `--resume` (or delete the record) to prove the pair again.
+nothing about that module's contents; re-run it, with or without `--resume`: a
+`.klt/equiv/stage1.commit.json` that such a build committed predates #10903,
+so it is discarded (`resume_stage_record_discarded`) and stage 1 proves the
+pair again.
 
 ## Opaque instances (issue #9652)
 
