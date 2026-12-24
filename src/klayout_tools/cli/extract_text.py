@@ -124,13 +124,19 @@ def _print_substrate_spreading(block: dict | None) -> None:
 
 
 def _print_engine(report: dict) -> None:
-    """Additive (issue #5481): printed only by the ``klayout-runset`` engine,
-    whose report carries ``engine``. A curated-deck report has no such key, so
-    its text output is unchanged -- ``deck`` below names its deck instead."""
-    if not report.get("engine"):
+    """Additive (issue #5481): ``engine``/``deck_vars`` are printed only by
+    the ``klayout-runset`` engine, whose report carries ``engine``; a
+    curated-deck report has no such key, so its text output is unchanged --
+    ``deck`` below names its deck instead. ``deck_file`` is printed whenever
+    the report carries one: the runset's own path, or the deck module a
+    default-engine run was made with (issue #11060)."""
+    engine = report.get("engine")
+    if engine:
+        print(f"engine: {engine}")
+    if report.get("deck_file") is not None:
+        print(f"deck_file: {render_path_field(report.get('deck_file'))}")
+    if not engine:
         return
-    print(f"engine: {report['engine']}")
-    print(f"deck_file: {render_path_field(report.get('deck_file'))}")
     deck_vars = report.get("deck_vars")
     if deck_vars:
         rendered = ", ".join(f"{k}={v}" for k, v in sorted(deck_vars.items()))

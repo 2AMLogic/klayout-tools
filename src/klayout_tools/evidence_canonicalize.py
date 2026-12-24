@@ -225,6 +225,34 @@ def rerun_result_for(
     )
 
 
+def rerun_not_run_result(
+    report_path: str,
+    *,
+    field: str,
+    committed: Any,
+    fresh: Any,
+    reason: str,
+) -> dict[str, Any]:
+    """``kind``-agnostic ``--rerun`` payload for a verification that found
+    drift *before* it could re-run, so no fresh report exists (issue #11060:
+    a deck module whose bytes no longer match the recorded hash is not
+    imported).
+
+    Same ``{schema_version, mode, report, status, drift}`` shape
+    :func:`rerun_result_for` returns -- ``status`` is ``"drifted"`` and
+    ``drift`` the one entry named -- minus ``fresh``, which would be a
+    fabricated report, plus an additive ``not_rerun`` explaining why. The
+    text renderer reads only ``report``/``status``/``drift``."""
+    return {
+        "schema_version": 1,
+        "mode": "rerun",
+        "report": report_path,
+        "status": "drifted",
+        "drift": [{"field": field, "committed": committed, "fresh": fresh}],
+        "not_rerun": reason,
+    }
+
+
 def _with_sorted_keys(value: Any) -> Any:
     """``value`` with every mapping rebuilt in sorted-key order, recursively.
 

@@ -2342,7 +2342,12 @@ stability statement, concrete precedents, and drift-detection guidance, and
     "this deck is unreleased" claim. `false` is a **non-fatal** signal — it
     never fails the run; it only makes an otherwise-invisible reproducibility
     gap visible in the output. No warning (`released: true`) is emitted for
-    an ordinary run against a deck unchanged since its last release.
+    an ordinary run against a deck unchanged since its last release. For a
+    **deck module** (issue #11060: `klt extract`/`klt lvs --deck-file
+    <deck.py>` under `engine: klayout`) `name` is the file's stem,
+    `content_hash` the SHA-256 of the file as imported, and `released` is
+    always `false` — no release ships a user file; the additive top-level
+    `deck_file` is the module's `{path, scope}`.
     A release build (built on this version's tag from a clean tree) also
     vouches for its **own** decks (issue #2451): the history table is
     regenerated after tagging and so never lists the release that ships it,

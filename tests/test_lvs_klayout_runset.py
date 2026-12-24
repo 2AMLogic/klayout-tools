@@ -468,11 +468,12 @@ def test_deck_flags_conflict_with_request_fields(tmp_path, fake_klayout):
 
 
 def test_deck_flags_refused_for_other_engines(tmp_path):
-    request = json.dumps(
-        {"layout": {"file": "x.gds"}, "reference": {"netlist": "x.sp"}}
-    )
+    layout, ref = {"file": "x.gds"}, {"netlist": "x.sp"}
+    request = json.dumps({"engine": "netgen", "layout": layout, "reference": ref})
     with pytest.raises(LvsError, match="only applies to engine 'klayout-runset'"):
         run_lvs(request, deck_file="d.lvs")
+    with pytest.raises(LvsError, match="--deck-file not found"):
+        run_lvs(json.dumps({"layout": layout, "reference": ref}), deck_file="d.lvs")
 
 
 def test_portable_paths_runset_has_no_absolute_paths(tmp_path, fake_klayout):

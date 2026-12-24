@@ -16,6 +16,7 @@ _SHARED = {
     "extraction_resistor_well",
     "finfet",
     "parasitics",
+    "user_deck",
 }
 
 # These siblings supply extraction, parasitics or coverage disclosures.

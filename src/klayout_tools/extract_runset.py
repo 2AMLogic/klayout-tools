@@ -89,6 +89,12 @@ from .extract_runset_flags import (
     RUNSET_ENGINE as RUNSET_ENGINE,
 )
 from .extract_runset_flags import (
+    USER_DECK_REFUSED_FLAG_BY_PARAM as USER_DECK_REFUSED_FLAG_BY_PARAM,
+)
+from .extract_runset_flags import (
+    is_user_deck_run as is_user_deck_run,
+)
+from .extract_runset_flags import (
     parse_deck_vars as parse_deck_vars,
 )
 from .extract_runset_flags import (
@@ -98,10 +104,16 @@ from .extract_runset_flags import (
     provenance_hash_check as provenance_hash_check,
 )
 from .extract_runset_flags import (
+    refuse_batch as refuse_batch,
+)
+from .extract_runset_flags import (
     refuse_batch_for_runset_engine as refuse_batch_for_runset_engine,
 )
 from .extract_runset_flags import (
     refuse_unsupported as refuse_unsupported,
+)
+from .extract_runset_flags import (
+    refuse_user_deck_unsupported as refuse_user_deck_unsupported,
 )
 from .extract_runset_flags import (
     refused_flags as refused_flags,

@@ -79,13 +79,14 @@ def add_extract_parser(
         default=None,
         help=(
             f"extraction deck to run (currently: {_deck_names_str()}). "
-            "Required unless --check is given (an omitted --deck with "
-            "positional 'file' is an application error, exit 1, not an "
-            "argparse usage error -- see docs/cli/extract.md's exit-code "
-            "contract). Not validated by argparse -- an unknown deck name "
-            "also exits 1 with a clean error. Belongs to --engine klayout "
-            "(the default); a clean error (exit 1) under --engine "
-            "klayout-runset, which is selected by --deck-file instead."
+            "Required unless --check or --deck-file is given (an omitted "
+            "--deck with positional 'file' is an application error, exit 1, "
+            "not an argparse usage error -- see docs/cli/extract.md's "
+            "exit-code contract). Not validated by argparse -- an unknown "
+            "deck name also exits 1 with a clean error. Belongs to --engine "
+            "klayout (the default); a clean error (exit 1) under --engine "
+            "klayout-runset, which is selected by --deck-file instead, and "
+            "mutually exclusive with a --deck-file deck module"
         ),
     )
     add_shared_arg(
@@ -109,10 +110,16 @@ def add_extract_parser(
         extract_parser,
         "--deck-file",
         help=(
-            "path to the PDK's KLayout LVS runset for --engine "
-            "klayout-runset (issue #5481), spelled as on `klt lvs`. Required "
-            "under that engine, and a clean error (exit 1) under any other. "
-            "A relative PATH resolves against the current directory"
+            "a deck file, read per --engine. Under the default 'klayout' "
+            "engine it is a deck module (issue #11060): a Python file "
+            "defining EXTRACTION_DECK in the built-in decks' own form, run "
+            "on the pip engine under its file stem in place of --deck, "
+            "with --parasitics and --pdk/--pdk-root refused. Under "
+            "'klayout-runset' it is the PDK's KLayout LVS runset (issue "
+            "#5481), spelled as on `klt lvs`: required there, and a clean "
+            "error (exit 1) under any other engine. A relative PATH "
+            "resolves against the current directory. Loading a deck module "
+            "runs its Python code"
         ),
     )
     add_shared_arg(
