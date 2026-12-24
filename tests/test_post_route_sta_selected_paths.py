@@ -16,6 +16,10 @@ import pytest
 
 from klayout_tools._sta_multicycle import multicycle_lines, validate_multicycle_paths
 from klayout_tools.post_route_sta_errors import PostRouteStaError
+from klayout_tools.post_route_sta_register_nets import (
+    REGISTER_NET_FIELDS,
+    path_pin_note_setup_lines,
+)
 from klayout_tools.post_route_sta_selected_paths import (
     REPORT_PATHS_FIELD,
     SELECTED_PATHS_BEGIN,
@@ -200,7 +204,10 @@ def _run_tcl(tmp_path, entries: list[dict]) -> subprocess.CompletedProcess:
     script.write_text(
         _ENGINE_STUB
         + "\n".join(
-            selected_path_resolution_lines(entries) + selected_path_lines(entries)
+            path_pin_note_setup_lines()  # the session defines it before any query
+            + selected_path_resolution_lines(entries)
+            + selected_path_lines(entries)
+            + ['puts "PINS [lsort [dict keys $klt_path_pins]]"']
         )
         + "\n",
         encoding="utf-8",
@@ -220,6 +227,7 @@ def test_generated_tcl_reports_each_entry_on_its_own(tmp_path):
     done = _run_tcl(tmp_path, entries)
     assert done.returncode == 0, done.stdout + done.stderr
     check_selected_path_errors(done.stdout)
+    assert "PINS E S" in done.stdout  # both ends noted for the register nets
     assert (
         "QUERY {-rise_from port:d_in -through u_inv/Y -to ff_a -path_delay max "
         "-group_path_count 1 -endpoint_path_count 1}" in done.stdout
@@ -288,6 +296,7 @@ def test_record_shape_and_echo():
             "engine_check_role": "setup",
             "startpoint": "ff_fb/Q",
             "endpoint": "ff_fb/D",
+            **REGISTER_NET_FIELDS,  # null until the session names them
             "slack_ns": -0.53485,
             "consistent_with_aggregate": None,
             "reason": None,
@@ -298,6 +307,7 @@ def test_record_shape_and_echo():
             "engine_check_role": "hold",
             "startpoint": "ff_fb/Q",
             "endpoint": "ff_fb/D",
+            **REGISTER_NET_FIELDS,  # null until the session names them
             "slack_ns": 2.29215,
             "consistent_with_aggregate": None,
             "reason": None,
@@ -310,6 +320,7 @@ def test_record_shape_and_echo():
         "engine_check_role": None,
         "startpoint": None,
         "endpoint": None,
+        **REGISTER_NET_FIELDS,
         "slack_ns": None,
         "consistent_with_aggregate": None,
         "reason": None,

@@ -46,6 +46,7 @@ from .post_route_sta_path_groups import (
     _worst_path_record,
     parse_path_fields,
 )
+from .post_route_sta_register_nets import note_path_pins
 
 #: ``constraints.report_paths`` as a path-selecting request field.
 REPORT_PATHS_FIELD = SelectionField(
@@ -108,6 +109,7 @@ def selected_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
             f'            puts "SPATH\\t{index}\\t${tcl}_side\\t[$klt_pe check_role]\\t'
             "[$klt_pe slack]\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
             '[get_full_name [get_property $klt_pe endpoint]]"',
+            f"            {note_path_pins('klt_pe')}",
             "        }",
             "    }",
             f"}} {tcl}_error]}} {{",

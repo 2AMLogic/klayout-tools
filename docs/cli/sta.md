@@ -158,11 +158,11 @@ primary clock’s ideal slew during analysis.
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. This is the field a corner sweep varies across runs — the `def`/`verilog` above stays byte-identical across every run in the sweep. Mutually exclusive with `pdk.corners` below (issue #1871) — a request giving both is a request error. |
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. |
-| `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. Secondary clock ports are not excluded from the default input delay; per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and the clock uncertainty section for primary-clock uncertainty. With `propagated_clock: true`, port and generated clocks are marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. |
+| `constraints.clocks` | array\<{port, period_ns}\> \| omitted | Additive field (issue #4241). The multi-clock alternative to `clock_port`/`clock_period_ns` — **mutually exclusive** with them (giving both is a request error). Each entry needs a unique non-empty `port` and a positive, finite `period_ns` (the non-finite refusal of `clock_period_ns` above applies to every period below); unknown keys, an empty list or a malformed entry are errors. One `create_clock -name <port> -period <p> [get_ports <port>]` is emitted per entry. The **first entry is the primary clock** and keeps every role `clock_port` has: the `-clock` of `set_input_delay`/`set_output_delay`, the `report_ports` / `false_path_from` anchors, and the non-clock-input exclusion. The scalar `input_delay_ns` is not applied to any port declared here, primary or secondary (issue #10494); the `input_transition_ns` and `driving_cell` defaults still exclude only the primary clock's port. Per-port I/O delays can name any declared clock via the entry's `clock` key (issue #7399, see `constraints.input_delays`), and every other I/O delay uses the primary clock. See [Generated clocks](#generated-clocks) for derived domains and the clock uncertainty section for primary-clock uncertainty. With `propagated_clock: true`, port and generated clocks are marked propagated. A single-entry list equals the shorthand. **Per-corner periods (issue #5240):** with `pdk.corners`, `period_ns` may instead be an object `{"<corner>": <positive number>, ...}` (primary or secondary clock) whose keys equal the `pdk.corners` names exactly — a missing or extra key, a map without `pdk.corners` (or with scalar `pdk.corner`), or a non-positive/non-numeric/non-finite value is a request error. Each corner's session is timed with its own period; scalar periods are unchanged. |
 | `constraints.virtual_clocks` | array\<{name, period_ns}\> \| omitted | Additive field (issue #10192). Port-less (virtual) clocks for a domain that never enters the block — the `create_clock -name <n> -period <p>` with no source object that an input launched by an external asynchronous domain needs (see [Timing exceptions](#timing-exceptions)). Each entry needs a unique `name` and a positive, finite `period_ns` under the port-clock rule, including the per-corner `{"<corner>": <period>}` map with `pdk.corners`; unknown keys, a non-array or a malformed entry are errors. One `create_clock -name <name> -period <p>` is emitted per entry, after every port clock and before any `clock_groups` group or I/O delay that names it; a request without the field (or with `[]`) generates the previous Tcl byte for byte. `input_delays[].clock`, `output_delays[].clock` and `clock_groups` may name a virtual clock exactly like a port clock, while the primary port clock stays the default I/O clock. A `name` repeated in the list, or already belonging to the primary clock, a `constraints.clocks` port or a generated clock (its explicit `name` or the default `klt_gen_clk_<i>`), is a request error: OpenSTA silently **redefines** a clock created again under an existing name, which would detach a port clock from its port. `name` is a literal with no whitespace, control characters, leading dash or `\ { } $ ; " * ? [ ]` (a numeric bus index such as `[0]` is allowed). A virtual clock cannot be a `generated_clocks[].source`, which traces its master through a linked pin, and `propagated_clock: true` leaves it ideal: OpenSTA refuses (`STA-0450 virtual clock <name> can not be propagated`), since there is no network to propagate. Echoed as `clock_targets.virtual_clocks`. |
 | `constraints.generated_clocks` | array of objects | Per derived clock: a source clock port, a linked target `pin` or top-level `port` (issue #10193), either a divider of at least one or three edge indices, an optional `name` for the clock, and an optional `source_latency_ns` supplying that clock's source insertion delay (issue #10035). See [Generated clocks](#generated-clocks). |
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clocks that form one group — `clock_port`/`clocks` ports and `virtual_clocks` names (issue #10192); emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every name must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
-| `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below. |
+| `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port: no port declared in `constraints.clocks` receives it. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. |
 | `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary port clock, a virtual clock or a generated clock) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port, a `constraints.virtual_clocks` name or a generated clock by its `name` or indexed default), and an entry with `clock` but no bound is a request error. See "Per-port I/O delays and worst-path identity" below. |
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #3227). `input_transition_ns` is the default input slew (ns) → `set_input_transition` on every **non-clock** input not named in `input_transitions`; `input_transitions` is a literal `{"<port>": ns}` map (one scalar port or one bus bit, e.g. `data[3]`) whose values **override** the scalar for that port. Every value is a finite, non-boolean number `>= 0` (`0` is valid). Keys follow the per-port delay rules: no wildcards, no whole buses, no Tcl; the clock port, a missing/ambiguous port or an output-only port is a request error. Omitted fields (and an empty map) emit no Tcl — the generated script stays byte-identical. See "Input transitions" below. |
@@ -226,25 +226,35 @@ primary clock’s ideal slew during analysis.
   "hold_violation_count": 0,
   "worst_setup_path": {
     "status": "ok", "check_type": "setup", "engine_check_role": "setup",
-    "startpoint": "req_val", "endpoint": "_412_/D", "slack_ns": -0.15321,
+    "startpoint": "req_val", "endpoint": "_412_/D",
+    "startpoint_register_net": null, "endpoint_register_net": "state[2]",
+    "slack_ns": -0.15321,
     "consistent_with_aggregate": true, "reason": null
   },
   "worst_hold_path": {
     "status": "ok", "check_type": "hold", "engine_check_role": "hold",
-    "startpoint": "_398_/CLK", "endpoint": "_405_/D", "slack_ns": 0.03812,
+    "startpoint": "_398_/CLK", "endpoint": "_405_/D",
+    "startpoint_register_net": "count[0]", "endpoint_register_net": "count[1]",
+    "slack_ns": 0.03812,
     "consistent_with_aggregate": true, "reason": null
   },
   "worst_paths_by_group": {
     "status": "ok", "reason": null,
     "setup": [
       { "check_type": "setup", "engine_check_role": "setup",
-        "startpoint": "req_val", "endpoint": "_412_/D", "slack_ns": -0.15321 },
+        "startpoint": "req_val", "endpoint": "_412_/D",
+        "startpoint_register_net": null, "endpoint_register_net": "state[2]",
+        "slack_ns": -0.15321 },
       { "check_type": "recovery", "engine_check_role": "recovery",
-        "startpoint": "rst_n", "endpoint": "_377_/RESET_B", "slack_ns": 1.42108 }
+        "startpoint": "rst_n", "endpoint": "_377_/RESET_B",
+        "startpoint_register_net": null, "endpoint_register_net": "state[0]",
+        "slack_ns": 1.42108 }
     ],
     "hold": [
       { "check_type": "hold", "engine_check_role": "hold",
-        "startpoint": "_398_/CLK", "endpoint": "_405_/D", "slack_ns": 0.03812 }
+        "startpoint": "_398_/CLK", "endpoint": "_405_/D",
+        "startpoint_register_net": "count[0]", "endpoint_register_net": "count[1]",
+        "slack_ns": 0.03812 }
     ]
   },
   "clock_skew_ns": 0.0421,
@@ -297,7 +307,11 @@ schema-1 host path; an object is the envelope above, resolved by joining a
 citation's input (`input_verified`): a schema-1 absolute path verifies only
 where that exact path still exists, and is never re-rooted by stripping a
 guessed host prefix — regenerate the evidence with schema-2 `klt sta` to make
-it verifiable from other checkouts. The text format renders a repo path as
+it verifiable from other checkouts. An input that re-hashes to something
+other than the report's `provenance.input.content_hash` makes the citation
+`unmet` with `stale_evidence` (issue #10460,
+[`signoff.md`](signoff.md#input-freshness-of-a-digital-flow-citation-issue-10460)).
+The text format renders a repo path as
 the path itself, an external one as `<outside repo>`, and an unused input as
 `None`.
 
@@ -334,10 +348,11 @@ bump. Reports without the field still verify, and `--check` treats
 | `liberty_warnings` | object | Additive field (issue #7411), present on every response and every `corners[]` entry. The OpenSTA Liberty-reader warnings that **discarded a timing model**: `STA-1253` (a timing table names a `lu_table_template` the library does not define) and `STA-1311` (the timing group left with no table models). The group is dropped, so the arc has no delay model and the reported slacks may omit the paths it would have launched — for a sequential cell's CLK-to-Q group, typically every register-launched path. `{count, by_code, sample, sample_limit, truncated}`; `by_code` always carries both keys (zeroed on a clean deck, `count: 0`), and `sample` holds up to 5 verbatim warning lines with the deck quoted by its report identity, never an absolute host path. A warning, not a refusal — `status`/`timing_status`/exit codes are unchanged. See "Liberty model warnings" below. |
 | `fmax_mhz` | number \| null | OpenROAD's `timing__fmax` in Hz, converted to MHz and rounded to four decimals. For each clock, OpenSTA takes the largest `period − path slack` among eligible same-clock, same-edge, single-cycle setup-side paths, including port paths. OpenROAD reports the highest reciprocal across clocks with a usable period. If none qualify, it tries an unconstrained combinational delay estimate. An absent metric yields null. |
 | `setup_violation_count` / `hold_violation_count` | integer | Number of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group — not every enumerated timing path), counted over the **same timing-check families** the WNS/TNS fields above measure: setup side = data setup (`-max_delay`, incl. output-delay checks) + asynchronous **recovery** + inferred **clock-gating setup**; hold side = data hold (`-min_delay`) + asynchronous **removal** + inferred **clock-gating hold** (issue #2741). See "Violation counts: check families" below. |
-| `worst_setup_path` / `worst_hold_path` | object | Additive fields (issue #2740), present on every response and every `corners[]` entry. Identity of the worst setup-side / hold-side path end in this session: `{status, check_type, engine_check_role, startpoint, endpoint, slack_ns, consistent_with_aggregate, reason}`. `check_type` is one of `setup`, `hold`, `recovery`, `removal`, `clock_gating_setup`, `clock_gating_hold`, `output_setup`, `output_hold`, `latch_setup`, `latch_hold`, or `unknown`, so async recovery/removal is never reported as data setup/hold. `status` is `"ok"`, `"no_paths"`, `"unavailable"` or `"inconsistent"`. Identity fields are `null` unless a path was found. See "Per-port I/O delays and worst-path identity" below. |
+| `worst_setup_path` / `worst_hold_path` | object | Additive fields (issue #2740), present on every response and every `corners[]` entry. Identity of the worst setup-side / hold-side path end in this session: `{status, check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns, consistent_with_aggregate, reason}`. `check_type` is one of `setup`, `hold`, `recovery`, `removal`, `clock_gating_setup`, `clock_gating_hold`, `output_setup`, `output_hold`, `latch_setup`, `latch_hold`, or `unknown`, so async recovery/removal is never reported as data setup/hold. `status` is `"ok"`, `"no_paths"`, `"unavailable"` or `"inconsistent"`. Identity fields are `null` unless a path was found. See "Per-port I/O delays and worst-path identity" below. |
+| `*.startpoint_register_net` / `*.endpoint_register_net` | string \| null | Additive fields (issue #10689), present on every path record: `worst_setup_path`, `worst_hold_path`, and each record in `worst_paths_by_group`, `violating_endpoints`, `port_paths`, `instance_paths` and `selected_paths`. The name of the net on the output of the register that `startpoint` / `endpoint` is a pin of. `null` for a port, a cell that is not a register, and a register where no single output net applies. It is a net name, which is not always the RTL register's name. See "Which register a path starts or ends at" below. |
 | `worst_*_path.stages` | object \| omitted | Additive field (issue #5783), present inside each `worst_setup_path` / `worst_hold_path` record only when `constraints.report_path_stages` is `true` — on the single-corner response and on every `corners[]` entry. `{status, reason, stages}`: that record's own path resolved to a per-stage `{pin, cell, incr_ns, path_ns}` list, or `stages: null` with a stated `reason` when the breakdown is not available. Never fabricated. See "Per-stage delay breakdown" below. |
-| `worst_paths_by_group` | object | Additive field (issue #5424), present on the single-corner response and on every `corners[]` entry. Every per-path-group worst path the session found, unreduced: `{status, reason, setup, hold}`, each side a list of `{check_type, engine_check_role, startpoint, endpoint, slack_ns}` sorted worst-slack-first (engine order kept on ties). `status` is `"ok"` (a side with no constrained path is an empty list) or `"unavailable"` with both lists empty and the same `reason` the `worst_*_path` records carry. This is where a **data-setup** WNS is read when an asynchronous recovery check determines `worst_slack_ns`. See "Response: `worst_paths_by_group`" below. |
-| `violating_endpoints` | object \| omitted | Additive field (issue #7418), present only when `constraints.max_violating_endpoints` is given — on the single-corner response and on every `corners[]` entry. The bounded list of violating endpoints per side: `{status, reason, setup, hold, setup_truncated, hold_truncated}`, each side at most N rows of `{check_type, engine_check_role, startpoint, endpoint, slack_ns, path_group}` worst-slack-first, unique per endpoint per path group — the same population the violation counts measure, so untruncated the list length equals `setup_violation_count` / `hold_violation_count` (a disagreement is `status: "inconsistent"` with a `reason`, never a silently short list). `*_truncated` is `true` iff more violating endpoints exist than were listed. See "Response: `violating_endpoints`" below. |
+| `worst_paths_by_group` | object | Additive field (issue #5424), present on the single-corner response and on every `corners[]` entry. Every per-path-group worst path the session found, unreduced: `{status, reason, setup, hold}`, each side a list of `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` sorted worst-slack-first (engine order kept on ties). `status` is `"ok"` (a side with no constrained path is an empty list) or `"unavailable"` with both lists empty and the same `reason` the `worst_*_path` records carry. This is where a **data-setup** WNS is read when an asynchronous recovery check determines `worst_slack_ns`. See "Response: `worst_paths_by_group`" below. |
+| `violating_endpoints` | object \| omitted | Additive field (issue #7418), present only when `constraints.max_violating_endpoints` is given — on the single-corner response and on every `corners[]` entry. The bounded list of violating endpoints per side: `{status, reason, setup, hold, setup_truncated, hold_truncated}`, each side at most N rows of `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns, path_group}` worst-slack-first, unique per endpoint per path group — the same population the violation counts measure, so untruncated the list length equals `setup_violation_count` / `hold_violation_count` (a disagreement is `status: "inconsistent"` with a `reason`, never a silently short list). `*_truncated` is `true` iff more violating endpoints exist than were listed. See "Response: `violating_endpoints`" below. |
 | `port_paths` | object \| omitted | Additive field (issue #3042), present only when `constraints.report_ports` is given — on the single-corner response and on every `corners[]` entry. `{"<port>": {"direction", "setup", "hold"}}` in request order; `setup`/`hold` are path records of the `worst_*_path` shape. See "Per-port path queries" below. |
 | `instance_paths` | object \| omitted | Additive field (issue #5754), present only when `constraints.report_instances` is given — on the single-corner response and on every `corners[]` entry. `{"<instance>": {"into": {"setup", "hold"}, "out_of": {"setup", "hold"}}}` in request order; the four records per instance are path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). `into` is the worst path arriving at the instance's input pins; `out_of` is the worst path launching from its output pins. Output size is bounded by `entries × 4` records, never by design size or the instance's pin count. See "Per-instance path queries" below. |
 | `selected_paths` | array \| omitted | Additive field (issue #10679), present only when non-empty `constraints.report_paths` is given — on the single-corner response and on every `corners[]` entry. One record per request entry, in request order: `{index, from, through, to, setup, hold}`, the selector keys spelled as requested (`from_port`, `from_edge`, ... where the entry used them) and `setup`/`hold` path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). See "Selected path queries" below. |
@@ -1913,16 +1928,18 @@ reports:
   when the request has more than one port clock. A single-clock response
   keeps its `clock_propagation:` line.
 
-One measured limit on the pinned build: the scalar `input_delay_ns` is also
-applied to secondary clock ports (see `constraints.clocks`), and
-`report_clock_latency` then lists the secondary clock's sink pins under the
-primary clock's section as well. With `input_delay_ns: 0.0` on the
-two-flop design of the same fixture, `clk_a` as primary reports
-`max_network_latency_ns: 0.221649` and `clock_sinks_sample: ["ffa/CLK",
-"ffb/CLK"]` where its own tree is `0.102638` and `["ffa/CLK"]`. Every
-`clock_sinks` count and the secondary clock's entry are unaffected. This
-holds for the top-level fields and for `by_clock[<primary>]` alike, and
-predates `by_clock` (tracked as issue #10494).
+The scalar `input_delay_ns` leaves this evidence alone, because it is not
+applied to any declared clock port (issue #10494). One measured limit
+remains on the pinned build: an explicit `input_delays` entry on a secondary
+clock port, relative to the primary clock, launches primary-clock arrivals
+into the secondary clock's tree, and `report_clock_latency` then lists that
+tree's sink pins under the primary clock as well. With `"input_delays":
+{"clk_b": {"min_ns": 0.0, "max_ns": 0.0}}` on the two-flop design of the same
+fixture, `clk_a` as primary reports `max_network_latency_ns: 0.221649` and
+`clock_sinks_sample: ["ffa/CLK", "ffb/CLK"]` where its own tree is `0.102638`
+and `["ffa/CLK"]`, and `estimated_power_mw` is `0.0402` instead of `0.0191`.
+Every `clock_sinks` count and the secondary clock's entry are unaffected, and
+the same entry with `"clock": "clk_b"` changes none of these fields.
 
 ### Tree-less DEFs: explicit, never silent
 
@@ -2029,9 +2046,12 @@ set_output_delay 2.0 -clock clk [all_outputs]
 
 The clock port is excluded from the input set on purpose — `all_inputs`
 includes it, and an *arrival time* on the clock port is not what "input delay"
-means. The filtering uses the same plain-Tcl `lsearch` idiom
-OpenROAD-flow-scripts' own `constraint.sdc` templates use. Both fields are
-independently optional; omitting both emits neither line. See
+means. With several `constraints.clocks`, each further clock port is removed
+by one more line of the same form (issue #10494); an `input_delays` entry that
+names such a port is still emitted as written. The filtering uses the same
+plain-Tcl `lsearch` idiom OpenROAD-flow-scripts' own `constraint.sdc`
+templates use. Both fields are independently optional; omitting both emits
+neither line. See
 `docs/cli/place-and-route.md`'s section of the same name for the full
 derivation — this command emits byte-identical Tcl for the same field values,
 so a design constrained through `klt place-and-route` and re-analysed here
@@ -2158,6 +2178,8 @@ Every response gains two additive objects. On a `pdk.corners` response, each
   "engine_check_role": "removal",
   "startpoint": "rst_n",
   "endpoint": "ff_a/RESET_B",
+  "startpoint_register_net": null,
+  "endpoint_register_net": "q_a",
   "slack_ns": -0.29559,
   "consistent_with_aggregate": true,
   "reason": null
@@ -2179,6 +2201,7 @@ aggregate `worst_slack_ns` / `worst_hold_slack_ns` within 1e-4 ns.
 | `check_type` | The normalized check at the endpoint: `setup`, `hold`, `recovery`, `removal`, `clock_gating_setup`, `clock_gating_hold`, `output_setup`, `output_hold`, `latch_setup` or `latch_hold`. Any other engine role is reported as `unknown`, never guessed. Recovery and removal are async-reset checks, not data setup/hold. |
 | `engine_check_role` | OpenSTA's own `check_role` spelling, kept verbatim. |
 | `startpoint` / `endpoint` | The engine's full names for the path's start pin or port and its end pin or port. Output-delay checks end at the port, for example `q_a`. |
+| `startpoint_register_net` / `endpoint_register_net` | The net on the output of the register at that end of the path, or `null`. See "Which register a path starts or ends at" below. |
 | `slack_ns` | Slack of that path in ns, rounded to 5 decimals like the aggregate fields. |
 | `consistent_with_aggregate` | `true` / `false` / `null`, as described above. |
 | `reason` | A human-readable reason when `status` is not `"ok"`. Otherwise `null`. |
@@ -2187,6 +2210,47 @@ The aggregate fields (`worst_slack_ns`, `worst_hold_slack_ns`, the TNS
 fields, both violation counts and `timing_status`) are unchanged.
 Violation-count semantics are covered in "Violation counts: check families"
 above.
+
+### Which register a path starts or ends at (issue #10689)
+
+After `klt synthesize`, flip-flop instances have generated names, so
+`_16_/Q` does not say which register the path leaves. Every path record
+therefore also names the net on that register's output:
+
+```json
+"startpoint": "_16_/Q", "endpoint": "u_sub/_25_/D",
+"startpoint_register_net": "stage_a[0]", "endpoint_register_net": "sum[3]"
+```
+
+The net belongs to the register, not to the pin, so a path that ends at `D`,
+`RESET_B` or `SET_B` names the same net as a path that starts at `Q`. No
+request field is needed, and `def` and `verilog` mode follow the same rule:
+
+1. A top-level port is `null`, even when its net also touches a register.
+2. A pin of a cell that is not a register is `null`. Registers are what
+   OpenSTA's `all_registers -cells` lists: flip-flops and latches, but not
+   clock gates.
+3. If exactly one output pin has a net, the field is that net's full name.
+4. If several do, nets with no other pin and no port are ignored, such as a
+   dangling `Q_N`. If exactly one net is left, the field is that net's name.
+   Otherwise it is `null`, for example for a flip-flop that uses both `Q` and
+   `Q_N`.
+
+**It is a net name, not always the RTL name.** `klt sta` reads the netlist it
+is given and does not recover RTL names. The two differ in these cases:
+
+| Case | RTL register | Field |
+| --- | --- | --- |
+| Used inside its own module | `stage_a[0]` | `stage_a[0]` |
+| Leaves its module through a port | `acc[3]` in `u_sub` | `sum[3]`, the parent module's net |
+| Drives an output port of a flattened module | `acc[3]` | `dout[3]`, the port |
+| Drives an output buffer added by `buffer_ports -outputs` | `flag` | `net1`, the net between the register and the buffer |
+
+A `null` never means that the path is in doubt. A lookup the engine could not
+answer gives `null` for that field only and leaves `status`, `slack_ns` and
+every other record as they are. Records with `status` `"no_paths"` or
+`"unavailable"` carry both fields as `null`. The pins inside a `stages` block
+have no net field.
 
 ### Per-stage delay breakdown: `constraints.report_path_stages` (issue #5783)
 
@@ -2260,15 +2324,19 @@ every `corners[]` entry:
   "reason": null,
   "setup": [
     { "check_type": "recovery", "engine_check_role": "recovery",
-      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.41 },
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B",
+      "startpoint_register_net": null, "endpoint_register_net": "q_a", "slack_ns": -0.41 },
     { "check_type": "setup", "engine_check_role": "setup",
-      "startpoint": "b_in", "endpoint": "ff_b/D", "slack_ns": 0.69875 }
+      "startpoint": "b_in", "endpoint": "ff_b/D",
+      "startpoint_register_net": null, "endpoint_register_net": "q_b", "slack_ns": 0.69875 }
   ],
   "hold": [
     { "check_type": "removal", "engine_check_role": "removal",
-      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.29559 },
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B",
+      "startpoint_register_net": null, "endpoint_register_net": "q_a", "slack_ns": -0.29559 },
     { "check_type": "hold", "engine_check_role": "hold",
-      "startpoint": "bus[1]", "endpoint": "ff_bus1/D", "slack_ns": -0.17228 }
+      "startpoint": "bus[1]", "endpoint": "ff_bus1/D",
+      "startpoint_register_net": null, "endpoint_register_net": "q_bus[1]", "slack_ns": -0.17228 }
   ]
 }
 ```
@@ -2341,16 +2409,19 @@ per path group, worst slack first:
   "reason": null,
   "setup": [
     { "check_type": "output_setup", "engine_check_role": "output setup",
-      "startpoint": "b", "endpoint": "y2", "slack_ns": -0.17954,
+      "startpoint": "b", "endpoint": "y2",
+      "startpoint_register_net": null, "endpoint_register_net": null, "slack_ns": -0.17954,
       "path_group": "oclk1" }
   ],
   "setup_truncated": false,
   "hold": [
     { "check_type": "removal", "engine_check_role": "removal",
-      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B", "slack_ns": -0.29559,
+      "startpoint": "rst_n", "endpoint": "ff_a/RESET_B",
+      "startpoint_register_net": null, "endpoint_register_net": "q_a", "slack_ns": -0.29559,
       "path_group": "asynchronous" },
     { "check_type": "hold", "engine_check_role": "hold",
-      "startpoint": "bus[1]", "endpoint": "ff_bus1/D", "slack_ns": -0.17228,
+      "startpoint": "bus[1]", "endpoint": "ff_bus1/D",
+      "startpoint_register_net": null, "endpoint_register_net": "q_bus[1]", "slack_ns": -0.17228,
       "path_group": "clk" }
   ],
   "hold_truncated": false
@@ -2409,7 +2480,8 @@ the response. Name the ports to ask about:
 
 Each corner then carries `port_paths`, in request order. For the boundary
 example at `tt_025C_1v80` (`a_in` values as measured by the direct engine
-query; `engine_check_role` is also present in each record, omitted here):
+query; `engine_check_role` and the two `*_register_net` fields are also
+present in each record, omitted here):
 
 ```json
 "port_paths": {
@@ -2459,8 +2531,8 @@ instance there are exactly four records — `into` (worst path **arriving at**
 the instance's capture pins, `find_timing_paths -to` over those pins) and
 `out_of` (worst path **launching from** its launch pins, `-from`), each with
 `setup` and `hold`. For the boundary example at `tt_025C_1v80` (`ff_a`
-values as measured by the direct engine query; `engine_check_role` omitted
-here as above):
+values as measured by the direct engine query; `engine_check_role` and the
+two `*_register_net` fields omitted here as above):
 
 ```json
 "instance_paths": {
@@ -2530,8 +2602,8 @@ muxed into the same `D` pin, and `ff_fb/Q` also drives `ff_adj/D`. On the hold
 side `d_in` (0.62476 ns) is worse into `ff_fb` and `ff_adj` (0.34489 ns) is
 worse out of it, so `instance_paths` does not contain the loop's hold path.
 Each corner carries it in `selected_paths`, in request order (measured on
-OpenROAD `26Q3-1510-g6cb3f2b704` at `tt_025C_1v80`; `engine_check_role` is
-also present in each record, omitted here):
+OpenROAD `26Q3-1510-g6cb3f2b704` at `tt_025C_1v80`; `engine_check_role` and
+the two `*_register_net` fields are also present in each record, omitted here):
 
 ```json
 "selected_paths": [

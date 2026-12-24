@@ -7,7 +7,8 @@
   `multicycle_paths` selector keys (`from` or `from_port`, `to` or `to_port`,
   optional `through`, `from_edge`, `to_edge`) and no `setup`/`hold`; each
   corner then carries `selected_paths`, one record per entry with its worst
-  `setup` and `hold` path in the `worst_*_path` shape. The query is read-only:
+  `setup` and `hold` path in the `worst_*_path` shape, register nets (#10689)
+  included. The query is read-only:
   it applies no exception, adds no engine session and leaves the rest of the
   report as it was. Slacks are measured after `read_spef` with the requested
   exceptions applied. A selection with no timed path is `no_paths`, never the
