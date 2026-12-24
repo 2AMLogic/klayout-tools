@@ -14,9 +14,6 @@ and a consumed wire leaves nothing.
 So :func:`check_no_record_without_braces` reads the schematics, following
 xschem's reader one record at a time, and fails the run when a record's
 string is found past text on a later line.
-
-Kept out of :mod:`klayout_tools.netlist_diagnostics`, whose gates read the
-export or xschem's output alone.
 """
 
 from __future__ import annotations

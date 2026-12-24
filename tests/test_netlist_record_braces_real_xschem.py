@@ -129,8 +129,15 @@ def test_the_wire_with_braces_still_generates_both_resistors(
 
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
 def test_xschem_loses_what_the_table_says(tmp_path, rcfile, monkeypatch, case):
-    """``CASES`` states what xschem does, so xschem has to agree with it."""
+    """``CASES`` states what xschem does, so xschem has to agree with it.
+
+    Two rows have a second fault that another gate refuses, so those gates are
+    off too: ``three-coordinates`` (#10559) and ``empty-symbol-reference``
+    (#10545).
+    """
     _without_the_gate(monkeypatch)
+    for gate in ("check_no_dropped_wire", "check_no_empty_symbol_reference"):
+        monkeypatch.setattr(netlist_module, gate, lambda *args: None)
     schematic = _schematic(tmp_path, HEADER + case.text)
     output = tmp_path / "block.spice"
 
