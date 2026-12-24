@@ -22,7 +22,7 @@ from ._sta_io_delay_clock import IoDelayMap, entry_clock, validate_port_delay_ma
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
 from .post_route_sta_errors import PostRouteStaError
-from .post_route_sta_io_constraints import (
+from .post_route_sta_port_check import (
     parse_port_check_errors,
     port_check_error_message,
     port_check_lines,
