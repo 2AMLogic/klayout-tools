@@ -58,13 +58,23 @@ class _FastHeartbeat(StageTimer):
         super().__init__(heartbeat_s=0.01, **kwargs)
 
 
-def _slow_probe(delay: float):
-    """Stand-in for `_probe_abstract_pin_net` that takes ``delay`` per pin."""
+def _slow_probe(delay: float, spent: list[float] | None = None):
+    """Stand-in for `_probe_abstract_pin_net` that takes ``delay`` per pin.
+
+    With ``spent``, it also appends the wall seconds each call took: their sum
+    is a floor for the stage that called it, bar the millisecond
+    `StageTimer.report()` may round away.
+    """
     real = abstract_module._probe_abstract_pin_net
 
     def probe(*args, **kwargs):
-        time.sleep(delay)
-        return real(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            time.sleep(delay)
+            return real(*args, **kwargs)
+        finally:
+            if spent is not None:
+                spent.append(time.monotonic() - started)
 
     return probe
 
@@ -256,7 +266,12 @@ def test_wiring_heartbeat_reports_monotonic_counts_across_cell_types(
 def test_nested_sub_stage_times_sum_to_the_device_extraction_wall_time(
     tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(abstract_module, "_probe_abstract_pin_net", _slow_probe(0.03))
+    probe_seconds: list[float] = []
+    monkeypatch.setattr(
+        abstract_module,
+        "_probe_abstract_pin_net",
+        _slow_probe(0.03, probe_seconds),
+    )
     path = _write_abstract_fixture(tmp_path)
     result = run_extract(
         path, "sky130", abstract_cell_patterns=_PATTERNS, progress=True
@@ -267,7 +282,8 @@ def test_nested_sub_stage_times_sum_to_the_device_extraction_wall_time(
     )
     wall = float(re.search(r"finished in ([\d.]+)s", device_finished).group(1))
     stages = result["timing"]["stages"]
-    assert stages["abstract_cell_wiring"] == pytest.approx(0.3, abs=0.15)
+    assert len(probe_seconds) == 2 * len(_PLACEMENTS)
+    assert stages["abstract_cell_wiring"] >= sum(probe_seconds) - 0.001
     # The `finished in` line is wall time inside the stage; under exclusive
     # accounting it is the parent's own seconds plus every nested stage's.
     assert stages["device_extraction"] + sum(
