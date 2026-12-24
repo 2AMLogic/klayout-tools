@@ -2,7 +2,7 @@
 
 A ``decks`` request on the batch backend normally runs as one job, so a long
 list can hit the fleet's whole-job ceiling and lose every completed unit.
-With ``batch.max_units_per_job`` / ``--max-units-per-job`` the list is cut
+With a unit cap or ``batch.job_ceiling_check: "split"`` the list is cut
 into balanced contiguous slices (the corner path's own
 :func:`~klayout_tools.sim_remote._shard_corner_points` arithmetic), one job
 per slice, at most ``batch.max_concurrent_jobs`` in flight. The slices are
@@ -27,13 +27,12 @@ same map, launched without the wait, for a fresh client's ``--attach``.
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any, cast
+from typing import Any
 
 from . import (
     _batch_common,
@@ -52,7 +51,6 @@ from . import (
     sim_decks_pool,
     sim_decks_reattach,
     sim_decks_resume,
-    sim_remote,
 )
 from .output_lock import hold_output_dir
 from .sim_decks_shard_map import (
@@ -75,34 +73,16 @@ from .sim_errors import SimError
 def plan_slices(
     request: dict[str, Any], units: list[dict[str, Any]]
 ) -> list[list[dict[str, Any]]]:
-    """Balanced contiguous slices of ``units`` under the request's
-    ``max_units_per_job``; a single slice (no split) when it is unset or the
-    list already fits."""
+    """Keep recorded retry slices, or plan the jobs for a fresh submission."""
     if previous_shards := sim_decks_resume.retry_shards():
         return sim_decks_resume.retry_slices(previous_shards, units)
-    return slices_for_cap(units, _plan_config(request, units).max_units_per_job)
-
-
-def slices_for_cap(
-    units: list[dict[str, Any]], cap: int | None
-) -> list[list[dict[str, Any]]]:
-    """Partition a fresh deck list under its resolved per-job unit cap."""
-    if cap is None or len(units) <= cap:
-        return [units]
-    # The slicer is generic over list items; deck units are dicts, not CornerPoints.
-    shards = sim_remote._shard_corner_points(
-        cast("Any", units), math.ceil(len(units) / cap)
-    )
-    return cast("list[list[dict[str, Any]]]", shards)
-
-
-def _plan_config(request: dict[str, Any], units: list[dict[str, Any]]) -> Any:
-    return sim_batch.resolve_batch_config(
+    config = sim_batch.resolve_batch_config(
         request,
         corner_count=1,
         timeout_s=sim_batch_plan.deck_serial_worst_s(units),
         check_runner=False,
     )
+    return sim_decks_batch.balanced_slices(config, units)
 
 
 def _shard_summary(
@@ -295,7 +275,7 @@ def run_split(
         print(
             f"klt sim: notice: splitting {sum(map(len, slices))} decks into "
             f"{len(slices)} batch jobs of at most {max(map(len, slices))} decks each "
-            f"(batch.max_units_per_job; shard map: {manifest.path})",
+            f"(shard map: {manifest.path})",
             file=sys.stderr,
         )
 

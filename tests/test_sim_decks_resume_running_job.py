@@ -81,8 +81,9 @@ def install_fleet(monkeypatch, uploads: Path) -> _Fleet:
     monkeypatch.setattr(
         sb, "job_exists", lambda c, job: job in fake.specs and job not in fake.gone
     )
-    for name in ("submit_job", "launch_job"):  # bound at import by --submit-only
-        monkeypatch.setattr(sim_batch_async, name, getattr(sb, name))
+    # bound at import by --submit-only
+    monkeypatch.setattr(sim_batch_async, "submit_job", sb.submit_job)
+    monkeypatch.setattr(sim_batch_async, "launch_single_job", sb.launch_job)
     return fake
 
 

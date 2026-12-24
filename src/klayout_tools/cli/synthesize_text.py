@@ -31,6 +31,8 @@ def print_sensitivity(block: dict | None) -> None:
     )
     if block.get("reason"):
         print(f"  reason: {block['reason']}")
+    if block.get("modules_not_permuted"):
+        print(f"  modules_not_permuted: {', '.join(block['modules_not_permuted'])}")
     as_written = block.get("as_written") or {}
     for metric in ("instance_count", "area_um2"):
         band = block.get(metric)

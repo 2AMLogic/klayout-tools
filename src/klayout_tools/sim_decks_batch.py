@@ -12,9 +12,8 @@ jobs, one job and one job per slice.
 
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
-:func:`sim_decks._deck_batch_command`; a ``--dry-run`` and every slice of a
-split run go through it too, and :func:`dry_run_fields` is what the dry-run
-report adds on top of that preflight. :func:`_run_decks_batch` submits,
+:func:`sim_decks._deck_batch_command`. :func:`assess_deck_list` checks the
+planned slices for dry runs and batch-set preflight. :func:`_run_decks_batch` submits,
 launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
@@ -26,7 +25,9 @@ is the ``--submit-only`` leg (issue #3958).
 from __future__ import annotations
 
 import json
-from typing import Any
+import math
+import os
+from typing import Any, cast
 
 from . import (
     remote_transport,
@@ -36,12 +37,103 @@ from . import (
     sim_batch_verified_input,
     sim_decks,
     sim_decks_resume,
+    sim_remote,
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+
+
+def balanced_slices(
+    config: sim_batch.BatchConfig, units: list[dict[str, Any]]
+) -> list[list[dict[str, Any]]]:
+    """Use an explicit count cap first, or fit balanced jobs to the time ceiling."""
+
+    def partition(jobs: int) -> list[list[dict[str, Any]]]:
+        # The corner slicer only partitions the sequence, irrespective of item type.
+        return cast(
+            "list[list[dict[str, Any]]]",
+            sim_remote._shard_corner_points(cast("Any", units), jobs),
+        )
+
+    if config.max_units_per_job is not None:
+        return partition(math.ceil(len(units) / config.max_units_per_job))
+    if config.job_ceiling_check != "split" or config.job_timeout_s is not None:
+        return [units]
+
+    def fits(timeout_s: float) -> bool:
+        return (
+            sim_batch.default_batch_job_timeout_s(1, timeout_s)
+            <= config.max_job_seconds
+        )
+
+    serial = sim_batch_plan.deck_serial_worst_s
+    if fits(serial(units)):
+        return [units]
+    if fits(max(unit["timeout_s"] for unit in units)):
+        # Boundaries move with the job count, so a binary search could skip
+        # the first fitting partition when neighboring decks have unequal budgets.
+        for jobs in range(2, len(units)):
+            slices = partition(jobs)
+            if all(fits(serial(chunk)) for chunk in slices):
+                return slices
+    # The per-job assessment will name a deck that exceeds the ceiling alone.
+    return partition(len(units))
+
+
+def assess_deck_list(
+    request: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    check_runner: bool,
+    for_launch: bool,
+) -> tuple[sim_batch.BatchConfig, dict[str, Any]]:
+    """Check every planned job and return the largest bound, as submit-only does."""
+    config = sim_batch.resolve_batch_config(
+        request,
+        corner_count=1,
+        timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+        check_runner=check_runner,
+        for_launch=for_launch,
+    )
+    sim_batch._assess_deck_support(request, config)
+    slices = balanced_slices(config, units)
+    # The ceiling and memory policy are common to all slices. The greatest
+    # bound decides the result. A stated timeout gives every slice the same bound.
+    largest = (
+        slices[0]
+        if config.job_timeout_s is not None
+        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+    )
+    return config, sim_batch_plan.plan_deck_job(
+        config, largest, request=request, quiet=not check_runner, advisory_units=units
+    )
+
+
+def preflight_deck_member(
+    request: dict[str, Any],
+    request_path: str,
+    *,
+    for_launch: bool,
+    plan_out: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Check the image and each planned job for a deck-list ``--batch-set``
+    member. A dry run's ``plan_out`` receives the member's plan."""
+    from .sim_set_dry_run import deck_plan
+
+    units = sim_decks.plan_deck_units(
+        request,
+        request_dir=os.path.dirname(os.path.abspath(request_path)),
+        allow_worker_form=False,
+    )
+    config, largest = assess_deck_list(
+        request, units, check_runner=False, for_launch=for_launch
+    )
+    if plan_out is not None:
+        plan_out.update(deck_plan(units, config, largest))
+    return largest
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
@@ -66,7 +158,6 @@ def _prepare_decks_batch(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
     *,
-    dry_run: bool = False,
     capacity_wait_flag: float | None = None,
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
     """Resolve launch config, assess the deck ceiling and build the job spec.
@@ -82,7 +173,7 @@ def _prepare_decks_batch(
         corner_count=1,
         timeout_s=serial_worst_s,
         capacity_wait_flag=capacity_wait_flag,
-        for_launch=not dry_run,
+        for_launch=True,
     )
     sim_batch._assess_deck_support(request, config)
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
@@ -203,7 +294,7 @@ def _run_decks_batch(
     )
     try:
         sim_batch.submit_job(config, job_id, spec)
-        observed = sim_batch.launch_job(config, job_id, on_phase=receipt.mark)
+        observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         receipt.mark("launched")
         diagnostic = config.feature_diagnostic
         report = sim_decks_collect.collect(
