@@ -90,6 +90,7 @@ from . import pdk as pdk_module
 from .netlist_diagnostics import (  # noqa: F401 -- the _check_no_* gates are re-exported for netlist_batch
     _check_no_unevaluated_expr,
     _check_no_unresolved_symbol,
+    check_no_empty_symbol_reference,
     content_gates,
     diagnostics_block,
 )
@@ -347,6 +348,7 @@ def run_netlist(
         siblings = [
             name for name in fresh if name != top and name.lower().endswith(".spice")
         ]
+        check_no_empty_symbol_reference(schematic, work_dir, [top, *siblings])
         block_info = None
         if output_dir is not None:
             output = os.path.join(output_dir, top)
