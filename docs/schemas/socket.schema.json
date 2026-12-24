@@ -29,7 +29,7 @@
       }
     },
     "pins": {
-      "description": "Named interface points the block must expose as a text label on a declared layer, at a declared position. Optional: omit, null, or empty when the socket declares no pins yet. Checked by the `pins` check -- see docs/cli/socket-check.md.",
+      "description": "Named interface points the block must expose: a text label on a declared layer at a declared position, or -- with `conductor_only` -- drawn conductor under it. Optional: omit, null, or empty when the socket declares no pins yet. Checked by the `pins` check -- see docs/cli/socket-check.md.",
       "type": ["array", "null"],
       "items": {
         "type": "object",
@@ -84,6 +84,10 @@
             "items": { "type": "integer" },
             "minItems": 2,
             "maxItems": 2
+          },
+          "conductor_only": {
+            "description": "`true` marks an entry that stands for drawn conductor, not a label: a further landing of `name` that `klt lef-abstract` emits as another `PORT` of that `PIN` (issue #10916). The `pins` check grades it against drawn geometry instead of text -- a polygon on the entry's `metal_layer`, else on `layer` or another datatype of that GDS layer, must contain the exact `(x, y)`, edges inclusive -- and reports `no_drawn_geometry` otherwise. Its `power_ports` port fact carries `conductor_only: true` and waives only the label gate. Refused unless `label` is absent or null, `tolerance_um` is `0` or absent, `metal_layer` (when given) is on the same GDS layer number as `layer` (`klt lef-abstract` searches from `layer`), and another entry of the same `name` has no `conductor_only`, so every published pin keeps one label check. `klt lef-abstract` does not read it. Optional: omit, `null` or `false` for an ordinary labelled entry.",
+            "type": ["boolean", "null"]
           }
         }
       }

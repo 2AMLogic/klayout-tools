@@ -66,6 +66,7 @@ from .socket_descriptor import (
 from .socket_pin_match import (
     GROUND_NAME_TOKENS,
     POWER_NAME_TOKENS,
+    _conductor_violation,
     _pin_violation,
     classify_pin_by_name,
 )
@@ -73,6 +74,8 @@ from .socket_power_ports import (
     DEFAULT_POWER_PORT_EDGE_BAND_UM,
     POWER_PORT_REASONS,
     SUPPLY_PIN_USES,
+    _conductor_layers,
+    _merged_region,
     _power_ports,
     assess_power_port,
     grade_power_ports,
@@ -163,8 +166,10 @@ def run_socket_check(
       at its declared position (within ``tolerance_um``), somewhere in the
       layout. The text looked up is the pin's optional ``label`` (the text
       drawn in the layout) when declared, else its published ``name``;
-      violations always report ``name`` (issue #8370). Skipped when the
-      descriptor declares no pins.
+      violations always report ``name`` (issue #8370). A ``conductor_only``
+      entry is graded against drawn conductor instead -- a polygon on its
+      conductor layers must contain its exact point (issue #10916). Skipped
+      when the descriptor declares no pins.
     - ``outline`` -- every drawn shape (polygon/box/path; text labels are not
       considered "drawn geometry" for this check) across every layer and top
       cell falls within the descriptor's ``outline`` bounding box. Always
@@ -225,6 +230,9 @@ def run_socket_check(
     # consumer reads it and the walk is skipped.
     texts_by_name = _texts_by_name(layout, top_cells) if descriptor["pins"] else {}
 
+    # So are the merged conductor layers (issue #10916).
+    region_cache: dict[tuple[int, int], Any] = {}
+
     power_ports_block, power_ports_check = _power_ports(
         layout,
         top_cells,
@@ -232,10 +240,11 @@ def run_socket_check(
         texts_by_name,
         requested=require_power_ports or descriptor["power_ports"] is not None,
         edge_band_um=edge_band_um,
+        region_cache=region_cache,
     )
 
     checks = [
-        _check_pins(layout, descriptor["pins"], texts_by_name),
+        _check_pins(layout, top_cells, descriptor["pins"], texts_by_name, region_cache),
         _check_outline(layout, top_cells, descriptor["outline"]),
         _check_reserved_layers(
             layout, descriptor["reserved_layers"], scope_cell_indices
@@ -330,21 +339,58 @@ def _texts_by_name(
     return texts_by_name
 
 
+def _conductor_contains(
+    layout: Any,
+    top_cells: list[Any],
+    pin: dict[str, Any],
+    point: Any,
+    region_cache: dict[tuple[int, int], Any],
+) -> bool:
+    """Whether a drawn polygon on one of ``pin``'s conductor layers contains
+    ``point`` -- the polygon itself, edges inclusive, as ``klt lef-abstract``
+    tests a pin's position (``_match_drawn_boxes``). A ``conductor_only``
+    entry therefore passes the ``pins`` check exactly where that verb draws
+    its ``PORT`` (issue #10916).
+
+    The probe only narrows the candidates: alone it also hits a conductor
+    one database unit short of the point, as ``_find_port`` wants and this
+    check must not."""
+    import klayout.db as kdb
+
+    probe = kdb.Region(kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1))
+    for layer in _conductor_layers(layout, pin):
+        merged = _merged_region(layout, top_cells, layer, region_cache)
+        if any(polygon.inside(point) for polygon in merged.interacting(probe).each()):
+            return True
+    return False
+
+
 def _check_pins(
     layout: Any,
+    top_cells: list[Any],
     pins: list[dict[str, Any]],
     texts_by_name: dict[str, list[dict[str, Any]]],
+    region_cache: dict[tuple[int, int], Any],
 ) -> dict[str, Any]:
-    """The ``pins`` check. ``texts_by_name`` is the layout's text index, built
-    once per run by :func:`run_socket_check` (issue #8584) and shared with the
-    ``power_ports`` facts."""
+    """The ``pins`` check. ``texts_by_name`` is the layout's text index and
+    ``region_cache`` the merged conductor layers, each built once per run by
+    :func:`run_socket_check` and shared with the ``power_ports`` facts
+    (issues #8584, #10916)."""
+    import klayout.db as kdb
+
     if not pins:
         return _skipped("pins", "socket descriptor declares no pins")
 
     dbu_um = layout.dbu
     violations: list[dict[str, Any]] = []
     for pin in pins:
-        violation = _pin_violation(pin, texts_by_name, dbu_um)
+        if pin["conductor_only"]:
+            point = kdb.Point(round(pin["x"] / dbu_um), round(pin["y"] / dbu_um))
+            violation = _conductor_violation(
+                pin, _conductor_contains(layout, top_cells, pin, point, region_cache)
+            )
+        else:
+            violation = _pin_violation(pin, texts_by_name, dbu_um)
         if violation is not None:
             violations.append(violation)
 
