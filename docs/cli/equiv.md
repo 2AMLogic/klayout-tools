@@ -73,10 +73,18 @@ timing is out of scope for both, see "Out of scope" below.
   (registers). This is the case this repo's own `klt place-and-route`
   pipeline actually, measurably produces (buffer insertion and
   drive-strength resizing only — zero register-count change; see
-  `docs/design/sequential-equivalence-survey.md` §2.2). General sequential
-  equivalence (retiming, register cloning, FSM re-encoding, where no 1:1
-  register correspondence exists) is out of scope for this engine — see
-  that survey's §4.4 for the explicitly staged, evidence-gated follow-on.
+  `docs/design/sequential-equivalence-survey.md` §2.2). **Inferred
+  memories are lowered before any pairing** (issue #5369), so a memory
+  does not by itself make a pair unsupported; the `"yosys"` engine above
+  still rejects one. Each side's preparation runs Yosys's `memory_map`
+  right after `proc`: a writable array becomes one flip-flop per bit
+  (`mem[3][1]` is bit 1 of word 3 of an array `mem`), paired by name like
+  any other register, so state and proof cost grow with depth × width. An
+  array that is never written, such as an initialized ROM, becomes read
+  logic and adds no flip-flops. General sequential equivalence (retiming,
+  register cloning, FSM re-encoding, where no 1:1 register correspondence
+  exists) is out of scope for this engine — see that survey's §4.4 for the
+  explicitly staged, evidence-gated follow-on.
 
 ## Engine
 
@@ -263,9 +271,12 @@ after a stage-1 *timeout* is that stage 2 does not start: only `proven`
 ends the run as `"equivalent"`, and every other outcome leaves it
 `"inconclusive"` with the `process_timeout` diagnostic still first (see
 "Timeout and the inconclusive verdict"). Latches, memories and formal
-cells make a pair unsupported rather than proven. The proof is two-valued
-like the rest of `klt equiv`, except that `x` constants are modelled, so
-two sides that resolve an `x` differently do not prove.
+cells make a pair unsupported rather than proven. Here "memories" means a
+memory cell still present after the lowering described under "Scope": an
+inferred array has already become flip-flops, or read logic when it is
+never written, and is mapped like any other register. The proof is
+two-valued like the rest of `klt equiv`, except that `x` constants are
+modelled, so two sides that resolve an `x` differently do not prove.
 
 A genuine stage-2 counterexample is independently confirmed by simulation
 exactly as the combinational engine's own counterexample is (see above),
@@ -650,7 +661,7 @@ Present on every run that reached the check (see "Engine", the
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, memory or formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
 | `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `mapped` equals both counts, since only a total one-to-one map is used. |
 | `register_types` | object \| null | Flip-flop cell types of the mapped pairs with their counts (`null` as above). |
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |
