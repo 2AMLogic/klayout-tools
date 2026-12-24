@@ -10,8 +10,6 @@ Headless: pure Python text parsing, no ``pya``/``klayout.db``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 from .lef_header import (
     _BLOCK_RE,
     _PIN_RE,
@@ -24,37 +22,62 @@ from .lef_header import (
 Shape = tuple[str, str, list[float]]
 
 
-def _port_shapes(body: str) -> Iterator[Shape]:
-    """One :data:`Shape` per geometry statement of a PORT body. A ``PATH`` or
-    ``VIA`` is left out: the router's on-track rule reads neither."""
+def _modelled(kind: str, coords: list[float]) -> bool:
+    """Whether the coordinates are a ``RECT``, or a ``POLYGON`` with every edge
+    along an axis."""
+    if kind == "RECT":
+        return len(coords) == 4
+    points = list(zip(coords[0::2], coords[1::2], strict=False))
+    return (
+        len(coords) >= 6
+        and len(coords) % 2 == 0
+        and all(
+            x0 == x1 or y0 == y1
+            for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1], strict=True)
+        )
+    )
+
+
+def _port_shapes(body: str) -> list[Shape] | None:
+    """One :data:`Shape` per geometry statement of a PORT body.
+
+    ``None`` when the body holds geometry this reader does not model: a
+    ``PATH``, a ``VIA``, an ``ITERATE``, a 45-degree ``POLYGON`` or a malformed
+    statement. The router reads pin shapes from a ``PATH``, a ``VIA`` and every
+    ``ITERATE`` copy, so leaving one out could call a pin off-track that is not.
+    """
     layer: str | None = None
+    shapes: list[Shape] = []
     for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
         key = keyword.upper()
-        args = raw_args.split()
+        args = raw_args.replace("(", " ").replace(")", " ").split()
         if key == "LAYER":
             layer = args[0] if args else None
-        elif layer is not None and key in ("RECT", "POLYGON"):
+        elif key in ("PATH", "VIA"):
+            return None
+        elif key in ("RECT", "POLYGON"):
             if args and args[0].upper() == "MASK":
                 args = args[2:]
-            coords = []
-            for token in args:
-                try:
-                    coords.append(float(token))
-                except ValueError:
-                    continue
-            if key == "RECT" and len(coords) >= 4:
-                yield layer, "RECT", coords[:4]
-            elif key == "POLYGON" and len(coords) >= 6 and len(coords) % 2 == 0:
-                yield layer, "POLYGON", coords
+            try:
+                coords = [float(token) for token in args]
+            except ValueError:  # ITERATE ... DO ... BY ... STEP
+                return None
+            if layer is None or not _modelled(key, coords):
+                return None
+            shapes.append((layer, key, coords))
+    return shapes
 
 
-def read_lef_macro_pin_shapes(path: str, master: str) -> dict[str, list[Shape]] | None:
+def read_lef_macro_pin_shapes(
+    path: str, master: str
+) -> dict[str, list[Shape] | None] | None:
     """The shapes of each pin of ``MACRO master`` in the LEF file at ``path``,
     in source order.
 
     ``None`` when the file cannot be read, has no such ``MACRO``, or holds a
     ``PORT`` that cannot be carved out: none of those is evidence about the
-    pins. A pin without a ``RECT`` or ``POLYGON`` maps to ``[]``.
+    pins. A pin with geometry this reader does not model (see
+    :func:`_port_shapes`) maps to ``None``, one without geometry to ``[]``.
     """
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -71,14 +94,16 @@ def read_lef_macro_pin_shapes(path: str, master: str) -> dict[str, list[Shape]] 
     )
     if body is None:
         return None
-    pins: dict[str, list[Shape]] = {}
+    pins: dict[str, list[Shape] | None] = {}
     for pin, pin_body in _PIN_RE.findall(body):
         ports = _PORT_BLOCK_RE.findall(pin_body)
         if len(ports) != pin_body.upper().replace(";", " ").split().count("PORT"):
             return None
-        pins.setdefault(pin, []).extend(
-            shape for port_body in ports for shape in _port_shapes(port_body)
-        )
+        shapes = pins.setdefault(pin, [])
+        for port_body in ports:
+            found = _port_shapes(port_body)
+            shapes = None if shapes is None or found is None else shapes + found
+        pins[pin] = shapes
     return pins
 
 

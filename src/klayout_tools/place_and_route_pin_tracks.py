@@ -147,8 +147,8 @@ def macro_pin_figures(
     """The placed figures of each LEF pin of a macro, in database units.
 
     ``None`` when the LEF cannot be read, has no such ``MACRO``, or holds a
-    ``PORT`` that cannot be carved out. A pin without a ``RECT`` or
-    ``POLYGON`` is left out.
+    ``PORT`` that cannot be carved out. A pin without geometry, or with
+    geometry the reader does not model, is left out: nothing is known about it.
     """
     if macro["width_um"] is None or macro["height_um"] is None:
         return None
@@ -160,7 +160,7 @@ def macro_pin_figures(
     place = _PLACE_POINT[macro["orientation"]]
     pins: dict[str, list[Figure]] = {}
     for pin, pin_shapes in shapes.items():
-        for layer, kind, coords in pin_shapes:
+        for layer, kind, coords in pin_shapes or []:
             values = [round(value * dbu) for value in coords]
             if kind == "RECT":
                 rects = [

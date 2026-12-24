@@ -2912,8 +2912,10 @@ read at `26Q3-1510-g6cb3f2b704`), evaluated in database units as it is:
   counts. Only a layer made unidirectional with
   `detailed_route_set_unidirectional_layer`, which this flow never calls,
   would count its preferred direction.
-- A `POLYGON` counts where any of its rectangles does. A `PATH` or `VIA` in a
-  `PORT` counts nowhere, as in the router.
+- A `POLYGON` counts where any of its rectangles does.
+- The router also reads pin shapes from a `PATH`, a `VIA` and every copy of an
+  `ITERATE` statement. This check does not model those, so it does not judge a
+  pin that has one: the macro is `unmeasured` (see "Limits").
 - A terminal is off-grid when none of its figures is crossed.
 
 Measured on that build with the test design: `met3` horizontal with a 0.68 µm
@@ -2972,6 +2974,11 @@ Limits:
 - LEF pin coordinates are read relative to the footprint's lower-left corner
   (`ORIGIN 0 0`), and a `PORT` this reader cannot carve out makes its macro
   `unmeasured`.
+- So does a checked pin with a `PATH`, `VIA` or `ITERATE` statement, a
+  `POLYGON` with a 45-degree edge, a malformed geometry statement, or no
+  geometry at all. Such a macro reports no off-track pins and
+  `require_pins_on_track` does not fail it. A pin the router does not check,
+  such as a supply pin, may hold any of these.
 - Which terminals are checked is read at the floorplan stage, after the power
   grid exists. It is not read again at the route stage.
 - The probe runs inside a Tcl `catch` and only reads. It precedes the macro

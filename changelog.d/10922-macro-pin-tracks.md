@@ -17,7 +17,9 @@
   report names exactly the terminals `DRT-0418` names at six origins and
   orientations, including a polygon pin, and the router prints no warning at
   each reported origin. A check that cannot run is `unmeasured` with a
-  reason, never zero off-track pins. All fields are additive; no
+  reason, never zero off-track pins; that includes a macro with a checked pin
+  drawn with `PATH`, `VIA` or `ITERATE`, which the check does not model.
+  All fields are additive; no
   `schema_version` bump. The origin is never moved and a pin on a track can
   still get no access point: see "Macro pins on routing tracks" in
   `docs/cli/place-and-route.md` for its limits. (#10922)

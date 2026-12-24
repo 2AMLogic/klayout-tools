@@ -18,6 +18,7 @@ import pytest
 from klayout_tools.place_and_route_macro_pin_tracks import (
     parse_pin_track_report,
     pin_track_warnings,
+    refuse_off_track,
 )
 from klayout_tools.place_and_route_pin_tracks import (
     Figure,
@@ -225,6 +226,64 @@ def test_a_port_this_reader_cannot_carve_out_is_not_evidence(tmp_path):
     assert macro_pin_figures(macro(tmp_path / "absent.lef"), 1000) is None
 
 
+_BETWEEN = "RECT 0.70 0.70 1.08 1.08"
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        ["WIDTH 0.3", "PATH 2.0 1.0 2.0 3.0"],
+        # The second copy, at x = 1.10 to 1.48, is crossed.
+        ["RECT ITERATE 0.70 0.70 1.08 1.08 DO 2 BY 1 STEP 0.40 0"],
+        [
+            "POLYGON ITERATE 0.70 0.70 1.08 0.70 1.08 1.08 0.70 1.08"
+            " DO 2 BY 1 STEP 0.40 0"
+        ],
+        [_BETWEEN, "VIA 2.25 1.0 via3"],
+        [_BETWEEN, "VIA ITERATE 2.25 1.0 via3 DO 2 BY 1 STEP 0.40 0"],
+        ["POLYGON 0.70 0.70 1.40 0.70 1.40 1.40"],
+        ["RECT 0.70 0.70 1.08"],
+        [],
+    ],
+    ids=[
+        "path",
+        "rect-iterate",
+        "polygon-iterate",
+        "via",
+        "via-iterate",
+        "45-degree",
+        "short-rect",
+        "no-geometry",
+    ],
+)
+def test_a_pin_with_geometry_this_check_does_not_model_is_unmeasured(tmp_path, shapes):
+    path = lef(tmp_path / "blk.lef", {"A": ("met3", shapes)})
+    record = macro(path, require_pins_on_track=True)
+    block = parse_pin_track_report(
+        stdout([("u0", "blk", "BLOCK", {"A": True})]), [record]
+    )
+    entry = block["macros"][0]
+    assert (entry["status"], entry["off_track_pins"]) == ("unmeasured", None)
+    assert (
+        entry["reason"] == "the LEF geometry of pin(s) A of master 'blk' cannot be read"
+    )
+    refuse_off_track(block, [record])  # not evidence, so nothing is refused
+
+
+def test_an_unmodelled_shape_on_a_pin_the_router_skips_voids_nothing(tmp_path):
+    supply = ("met4", ["RECT 3.90 0.10 4.30 0.50", "VIA 4.10 0.30 via3"])
+    record = macro(lef(tmp_path / "blk.lef", _PINS | {"VDD": supply}))
+    block = parse_pin_track_report(stdout([checked(*_SIGNALS)]), [record])
+    assert (block["status"], block["off_track_pin_count"]) == ("measured", 0)
+
+
+def test_a_mask_and_parenthesized_points_are_read(tmp_path):
+    shape = "RECT MASK 1 ( 0.19 1.0 ) ( 0.57 1.38 )"
+    path = lef(tmp_path / "blk.lef", {"A": ("met3", [shape])})
+    (placed,) = macro_pin_figures(macro(path), 1000)["A"]
+    assert (placed.x0, placed.y0, placed.x1, placed.y1) == (1190, 2000, 1570, 2380)
+
+
 # -- the nearest origin with every pin on a track ---------------------------- #
 
 
@@ -324,6 +383,12 @@ def test_a_master_the_router_does_not_check_is_reported_not_clean(tmp_path):
         ("[INFO DRT-0198] Annotate wires.", "no track patterns"),
         (stdout([checked(*_SIGNALS)], grid=[]), "no track patterns"),
         (stdout([]), "nothing for the instance"),
+        (
+            stdout(
+                [checked(*_SIGNALS)], extra=["KLT_PIN_TRACKS PATTERN met3 X 190 29 0"]
+            ),
+            "track pattern that cannot be read",
+        ),
     ],
 )
 def test_a_check_that_cannot_run_is_unmeasured_never_zero_off_track(

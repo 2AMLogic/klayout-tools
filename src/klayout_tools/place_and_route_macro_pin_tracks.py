@@ -105,13 +105,18 @@ def _grid(stdout: str) -> tuple[Tracks, tuple[int, int] | None, str | None]:
             units = (numbers[0], numbers[1])
         elif kind == "LAYER" and len(fields) == 2:
             tracks[fields[0]] = TrackLayer(fields[1])
-        elif (
-            kind == "PATTERN"
-            and len(fields) == 5
-            and fields[0] in tracks
-            and fields[1] in ("X", "Y")
-            and (numbers := _ints(fields[2:]))
-        ):
+        elif kind == "PATTERN":
+            numbers = _ints(fields[2:])
+            # A pattern left out would read as a missing track.
+            if (
+                len(fields) != 5
+                or fields[0] not in tracks
+                or fields[1] not in ("X", "Y")
+                or numbers is None
+                or numbers[2] <= 0
+            ):
+                failed = "the engine reported a track pattern that cannot be read"
+                continue
             layer = tracks[fields[0]]
             pattern = (numbers[0], numbers[1], numbers[2])
             if fields[1] == "X":
@@ -205,7 +210,14 @@ def _macro_record(
             f"the LEF pins of master '{macro['lef_master']}' cannot be read"
         )
         return record
-    pins = {pin: figures.get(pin, []) for pin in sorted(info["checked"])}
+    unread = sorted(info["checked"] - figures.keys())
+    if unread:
+        record["reason"] = (
+            f"the LEF geometry of pin(s) {_names(unread)} of master "
+            f"'{macro['lef_master']}' cannot be read"
+        )
+        return record
+    pins = {pin: figures[pin] for pin in sorted(info["checked"])}
     off = off_track_pins(pins, tracks)
     offset = nearest_on_track_offset(
         pins, tracks, radius=round(RADIUS_UM * dbu), grid=grid or 1
