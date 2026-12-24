@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
+from ._magic_input import MagicInputError, refuse_magic_input
 from ._stream_dbu import stream_dbu_problem
 
 # File descriptors are process-wide. Concurrent readers must restore them in
@@ -63,7 +64,13 @@ def read_netlist(netlist: Any, path: str, reader: Any) -> None:
 
 def read_layout(layout: Any, path: str) -> None:
     """``layout.read(path)`` with native stdout diagnostics sent to stderr for
-    the duration of the read."""
+    the duration of the read.
+
+    A Magic layout is refused first with
+    :class:`~klayout_tools._magic_input.MagicInputError` (issue #10749), so a
+    caller that labels KLayout's own read errors wraps it like any other.
+    """
+    refuse_magic_input(path, MagicInputError)
     with native_stdout_to_stderr():
         layout.read(path)
 

@@ -1,20 +1,18 @@
 """Shared layout-loading/writing preamble for ``klt`` library modules.
 
 Every ``*_report``/``run_*`` entry point that reads a GDSII/OASIS stream via
-``klayout.db`` (``layers.py``, ``stats.py``, ``cells.py``, ``drc.py``) starts
-with the same three checks: does the path exist, is it a file (not a
-directory), and does ``klayout.db`` accept it as a recognisable stream. This
-module is the single place that logic lives, so a future fix (e.g. a better
-read-error message) only needs to land once.
+``klayout.db`` (``layers.py``, ``stats.py``, ``cells.py``, ``drc.py``) makes
+the same checks -- the path exists and is not a directory, it is not a Magic
+layout (``_magic_input.py``, issue #10749), and ``klayout.db`` reads it as a
+stream -- so a future fix (e.g. a better read-error message) lands once here.
 
 Every generator/drawing entry point that *writes* a stream (``gen.py``,
-``gen_compose.py``, ``draw.py``) shares the same requirement: output must be
-byte-reproducible across runs with identical inputs, so a generated GDS can
-be committed as a golden artifact or used as a cache key (#320). KLayout's
+``gen_compose.py``, ``draw.py``) needs byte-reproducible output, so a
+generated GDS can be a golden artifact or a cache key (#320). KLayout's
 default ``Layout.write(path)`` overload stamps the GDS2 ``BGNLIB``/``BGNSTR``
-records with the current wall-clock time, which breaks that. :func:`write_layout`
-is the single place that disables it, via ``SaveLayoutOptions.gds2_write_timestamps
-= False`` (a no-op for non-GDS2 formats).
+records with the wall-clock time, which breaks that;
+:func:`write_layout` is the one place that disables it, via
+``SaveLayoutOptions.gds2_write_timestamps = False`` (a no-op for non-GDS2).
 
 The per-verb exception classes (``LayersError``, ``StatsError``, ...) stay in
 their own modules -- they are importable API and let callers write
@@ -27,6 +25,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import native_stdout_to_stderr, write_stream
+from ._magic_input import refuse_magic_input
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -37,16 +36,17 @@ if TYPE_CHECKING:
 def load_layout(path: str, error_cls: type[Exception]) -> kdb.Layout:
     """Validate ``path`` and read it into a fresh ``klayout.db.Layout``.
 
-    KLayout auto-detects the stream format on read, so both ``.gds`` and
-    ``.oas`` inputs are handled by the same code path.
+    KLayout auto-detects the stream format on read (``.gds`` and ``.oas``
+    alike); a Magic layout is refused first (issue #10749).
 
     Raises ``error_cls`` (constructed with a single message string) if the
-    file is missing, is a directory, or is not a recognisable layout stream.
+    file is missing, is a directory, is Magic, or is not a readable stream.
     """
     if not os.path.exists(path):
         raise error_cls(f"file not found: {path}")
     if os.path.isdir(path):
         raise error_cls(f"not a file: {path}")
+    refuse_magic_input(path, error_cls)
 
     import klayout.db as kdb  # lazy, so `klt --version`/argument parsing do not load it
 
