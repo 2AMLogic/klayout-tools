@@ -279,4 +279,12 @@ def test_grouped_graph_cap_and_scalar_override_coverage(tmp_path):
     assert nets["G"]["network"]["fallback_reason"] == "mom_rlc_override"
     assert nets["G"]["network"]["written"] == "legacy"
     assert nets["S"]["network"]["written"] == "reduced"
+    gate = nets["G"]
+    assert gate["legacy_star_comparison"] == {
+        "terminal_pair": gate["terminals"],
+        "max_pair_resistance_ohm": gate["pair_resistance_ohm"][0][1],
+        "legacy_resistance_ohm": gate["legacy_resistance_ohm"],
+    }
+    assert nets["S"]["legacy_star_comparison"] is None
+    assert nets["D"]["legacy_star_comparison"] is None
     assert (echo["graph_derived_nets"], echo["legacy_nets"]) == (1, 2)

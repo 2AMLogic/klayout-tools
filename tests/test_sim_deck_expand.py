@@ -108,9 +108,51 @@ class TestCommentedDirectives:
         ):
             sde.closure_directive_target(line.replace("@c%", comment), where="w")
 
+    @pytest.mark.parametrize("comment", [" $ c", " ; c", " $", " ;"])
+    @pytest.mark.parametrize(
+        "line, found",
+        [
+            (".lib tt@c%", None),
+            (".lib 'tt'@c%", None),
+            (".LIB tt@c%", None),
+            (".lib x.lib tt@c%", ("`.lib`", "x.lib")),
+            (".include x.inc@c%", ("`.include`", "x.inc")),
+        ],
+    )
+    def test_scan_reads_a_library_file_line_in_library_context(
+        self, line, found, comment
+    ):
+        read = sde.closure_directive_target(
+            line.replace("@c%", comment), where="w", library=True
+        )
+        assert read == found
+
+    def test_scan_keeps_a_bare_lib_section_definition_a_definition_in_a_library(self):
+        found = sde.closure_directive_target(".lib tt", where="w", library=True)
+        assert found is None
+
     @pytest.mark.parametrize("line", [".lib tt ; c", ".lib x.inc tt ; c"])
     def test_runner_leaves_a_lib_line_it_cannot_expand_alone(self, line):
         assert sde.expand_directive_line(line + "\n") == line + "\n"
+
+    def test_runner_expands_a_library_reference_and_keeps_its_commented_header(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("PDK_ROOT", "/opt/pdk")
+        unit_dir = tmp_path / "unit"
+        unit_dir.mkdir()
+        (unit_dir / "deck.spice").write_text(
+            "* deck\n.lib x.lib tt\n", encoding="utf-8"
+        )
+        (unit_dir / "x.lib").write_text(
+            ".lib tt $ c\n.include ${PDK_ROOT}/y.spice $ m\n.endl tt\n",
+            encoding="utf-8",
+        )
+        unit = {"deck": {"name": "deck.spice"}, "includes": [{"name": "x.lib"}]}
+        assert sde.prepare_run_deck(unit, unit_dir=str(unit_dir)) == "deck.spice"
+        assert (unit_dir / "x.lib").read_text(encoding="utf-8") == (
+            ".lib tt $ c\n.include /opt/pdk/y.spice $ m\n.endl tt\n"
+        )
 
     @pytest.mark.parametrize("comment", [" $ c", " ; c"])
     @pytest.mark.parametrize(

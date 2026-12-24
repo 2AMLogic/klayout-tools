@@ -55,6 +55,7 @@
 use num_complex::Complex64;
 
 use crate::contract::{ConductorRequest, DielectricStackRequest};
+use crate::geometry::Panel;
 use crate::solver::EPS0_SI;
 
 #[cfg(test)]
@@ -307,6 +308,31 @@ impl LayeredMedium {
         Ok(())
     }
 
+    /// Warn once per conductor when a panel is wider than its gap to the PEC.
+    pub(crate) fn ground_gap_warnings(&self, panels: &[Panel], names: &[String]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let Some(ground) = self.ground_z_um else {
+            return warnings;
+        };
+        let mut warned = vec![false; names.len()];
+        for panel in panels {
+            let i = panel.conductor_index;
+            let [u, v] = panel.side_vectors;
+            let gap = (panel.center[2] - ground) - 0.5 * (u[2].abs() + v[2].abs());
+            let width = panel.area_um2.sqrt();
+            if gap < width && !warned[i] {
+                warnings.push(format!(
+                    "conductor {:?} has a {width:.4} um panel within {gap:.4} um of the \
+                     ground_plane. Its capacitance to ground may be underestimated. \
+                     Reduce panel_size_um and check convergence",
+                    names[i]
+                ));
+                warned[i] = true;
+            }
+        }
+        warnings
+    }
+
     /// The layer containing `z`; a point exactly on an interface belongs to
     /// the layer above it (the Green's function is continuous there, so the
     /// choice does not change the value -- pinned by a test).
@@ -315,6 +341,36 @@ impl LayeredMedium {
             .iter()
             .position(|layer| z < layer.z1_um)
             .unwrap_or(self.layers.len() - 1)
+    }
+
+    pub(crate) fn is_lossless(&self) -> bool {
+        self.layers.iter().all(|l| l.conductivity_s_per_m == 0.0)
+    }
+
+    pub(crate) fn uniform_open_permittivity(&self) -> Option<f64> {
+        let eps = self.layers[0].permittivity;
+        (self.ground_z_um.is_none()
+            && self.is_lossless()
+            && self.layers.iter().all(|l| l.permittivity == eps))
+        .then_some(eps)
+    }
+
+    /// High-wavenumber image coefficients and vertical distances for a
+    /// source and field at the same elevation. Zero-length images share
+    /// the panel's direct singularity at an interface.
+    pub(crate) fn self_images(&self, frequency: f64, z: f64) -> Vec<(Complex64, f64)> {
+        let layer = self.layer_of(z);
+        let terms = self.terms(
+            &self.complex_permittivities(frequency),
+            None,
+            layer,
+            z,
+            layer,
+            z,
+        );
+        (0..terms.len)
+            .map(|m| (terms.coef[m], terms.path_um[m]))
+            .collect()
     }
 
     /// The real relative permittivity of the layer containing `z`.

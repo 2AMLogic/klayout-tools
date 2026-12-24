@@ -18,7 +18,8 @@ on to the next rewrite or to KLayout's default writer:
 - an unbound, *named* resistor keeps KLayout's ``R`` card but regains the
   ``L=``/``W=`` suffix KLayout's writer drops (issue #1927), a bulk-bearing
   class becoming an ``X`` call instead (issue #1157); a class the PDK ships
-  as a bare ``.model`` keeps that card under the model's name (issue #10380):
+  as a bare ``.model`` keeps that card under the model's name (issue #10380)
+  and in its library's geometry style (issue #10429):
   :func:`_write_resistor_card_with_geometry`;
 - an unbound MoM capacitor gets a ``PARAMS:``-free, unit-suffixed ``X`` card
   (issue #2355): :func:`_write_mom_capacitor_card_with_geometry`.
@@ -33,7 +34,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from .extract_base import MOM_FEED_TOKENS
-from .pdk_models import format_um
+from .pdk_models import GEOMETRY_STYLE_UNIT_SUFFIX, format_um
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -47,6 +48,7 @@ def _unbound_resistor_card(
     length_um: float,
     width_um: float,
     model: str | None = None,
+    style: str = GEOMETRY_STYLE_UNIT_SUFFIX,
 ) -> str:
     """The plain-element card for one *unbound* (no curated model binding)
     named resistor device, with its measured geometry carried (issue #1927).
@@ -54,7 +56,8 @@ def _unbound_resistor_card(
     Two-terminal classes get the KLayout-shaped ``R`` card (value + trailing
     model-name token + the ``L=``/``W=`` suffix KLayout's own writer omits);
     ``model`` (issue #10380) is that token when the resolved PDK defines a
-    bare ``.model`` for the class, else the class name. A **three-terminal**
+    bare ``.model`` for the class, else the class name, and ``style`` (issue
+    #10429) the geometry style of that model's card. A **three-terminal**
     (bulk-bearing) class instead gets the issue #1157
     ``X`` subcircuit-call form -- ngspice's native ``R`` element accepts
     exactly two nodes, so a 3-net ``R`` card is not a parseable deck at all
@@ -70,7 +73,7 @@ def _unbound_resistor_card(
         )
     return (
         f"R{name} {pins} {resistance:.12g} {model or class_name} "
-        f"L={format_um(length_um)} W={format_um(width_um)}"
+        f"L={format_um(length_um, style)} W={format_um(width_um, style)}"
     )
 
 
@@ -317,6 +320,7 @@ def _write_resistor_card_with_geometry(
     delegate: kdb.NetlistSpiceWriterDelegate,
     device: kdb.Device,
     model: str | None = None,
+    style: str = GEOMETRY_STYLE_UNIT_SUFFIX,
 ) -> bool:
     """Write a *named* (deck-declared) unbound resistor device's plain ``R``
     card with its own `` L=...U W=...U`` geometry suffix appended, and report
@@ -326,10 +330,11 @@ def _write_resistor_card_with_geometry(
     ``model`` (issue #10380) is the ``.model`` name a ``resistor_model``
     binding carries (:func:`pdk_resistor_models.primitive_resistor_bindings`):
     the card is written under it instead of the class name, so sky130's
-    ``res_generic_m1`` becomes ``sky130_fd_pr__res_generic_m1``, the name
-    its own library defines. ``None`` leaves every token as before. Value,
-    nodes, ``L=``/``W=`` and ``devices[].class`` never change, and a
-    bulk-bearing class still gets the ``X`` call.
+    ``res_generic_m1`` becomes ``sky130_fd_pr__res_generic_m1``, with
+    ``L=``/``W=`` in the binding's ``style`` (issue #10429): bare micrometres
+    under sky130's ``.option scale=1.0u``. ``None`` leaves every token as
+    before. Value, nodes and ``devices[].class`` never change, and a
+    bulk-bearing class still gets the unit-suffixed ``X`` call.
 
     Issue #1927: KLayout's own default writer emits the plain ``R`` card with
     only the resistance value (``R$1 a b 120000 my_resistor``), dropping the
@@ -395,7 +400,7 @@ def _write_resistor_card_with_geometry(
     name, pins = connected
     delegate.emit_line(
         _unbound_resistor_card(
-            name, pins, device_class.name, resistance, length_um, width_um, model
+            name, pins, device_class.name, resistance, length_um, width_um, model, style
         )
     )
     return True
