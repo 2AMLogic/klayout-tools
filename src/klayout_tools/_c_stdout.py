@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -52,8 +53,10 @@ def native_stdout_to_stderr() -> Iterator[None]:
 
 
 def read_netlist(netlist: Any, path: str, reader: Any) -> None:
-    """``netlist.read(path, reader)`` with native stdout diagnostics sent to
-    stderr for the duration of the read."""
+    """Check device parameters, then read SPICE with native diagnostics on stderr."""
+    from .netlist_normalize_scan import check_spice_reader_parameters
+
+    check_spice_reader_parameters(path)
     with native_stdout_to_stderr():
         netlist.read(path, reader)
 
@@ -88,6 +91,88 @@ def output_dbu_problem(path: str, dbu_um: float) -> str | None:
     return stream_dbu_problem(dbu_um, stream_format(path, kdb.SaveLayoutOptions()))
 
 
+def _descriptor_path(path: str) -> str | None:
+    """The ``/dev/fd`` or ``/proc/<pid>/fd`` entry that ``path`` is, or leads to
+    through symbolic links as ``/dev/stdout`` does, or ``None``.
+    ``os.path.realpath`` would continue to the file open behind the entry."""
+    for _ in range(40):  # as many links as Linux follows
+        folder = os.path.realpath(os.path.dirname(path))
+        path = os.path.join(folder, os.path.basename(path))
+        if re.fullmatch(r"/dev/fd/\d+|/proc/.+/fd/\d+", path):
+            return path
+        try:
+            path = os.path.join(folder, os.readlink(path))
+        except OSError:
+            return None
+    return None
+
+
+def _staging_directory(target: str, path: str) -> tempfile.TemporaryDirectory[str]:
+    """A temporary directory beside ``target``, or in the system's temporary
+    directory when ``target`` is a file whose own directory takes no entries.
+    ``path`` is the caller's name for ``target``, for the error."""
+    try:
+        return tempfile.TemporaryDirectory(
+            dir=os.path.dirname(target), prefix=".klt-write-"
+        )
+    except OSError as exc:
+        if not os.path.exists(target):
+            raise OSError(exc.errno, exc.strerror, path) from exc
+        return tempfile.TemporaryDirectory(prefix="klt-write-")
+
+
+def _write_replacing(layout: Any, path: str, options: Any) -> None:
+    """``layout.write(path, options)``, except that ``path`` changes only once
+    KLayout has finished the stream (issue #10725).
+
+    KLayout opens the destination before it meets the geometry the format
+    cannot store, so a write it abandons has already replaced the file. The
+    stream is written into a temporary directory instead and then moved into
+    place. The staged name keeps the requested extension, which selects the
+    compression, and nothing else: KLayout misplaces its backup of a file
+    whose name starts with "~".
+
+    Magic output, URLs and descriptors such as ``/dev/fd/3`` go straight to
+    KLayout, so a failed write can still damage those.
+    """
+    # KLayout expands a leading "~" itself, but not inside a staged path.
+    expanded = os.path.expanduser(path)
+    target = os.path.realpath(expanded)
+    descriptor = _descriptor_path(expanded)
+    if descriptor in ("/dev/fd/1", f"/proc/{os.getpid()}/fd/1"):
+        # native_stdout_to_stderr() has a temporary file there, so the stream
+        # would be lost, or end up on stderr, and still count as written.
+        raise RuntimeError("a layout cannot be written to standard output")
+    if (
+        # One file per cell, each named after its cell, all beside ``path``.
+        options.format == "MAG"
+        or descriptor
+        or path.startswith(("file:", "pipe:", "http:", "https:"))
+        or (os.path.exists(target) and not os.path.isfile(target))
+    ):
+        # KLayout resolves the URL, or refuses the directory or device.
+        layout.write(path, options)
+        return
+    with _staging_directory(target, path) as staging:
+        staged = os.path.join(staging, "stream" + os.path.splitext(path)[1])
+        try:
+            # KLayout does not raise every I/O error. After some it only puts
+            # back the file it was overwriting, so give it an empty one.
+            with open(staged, "wb"):
+                pass
+            layout.write(staged, options)
+            if os.path.getsize(staged) == 0:
+                raise OSError("KLayout could not write the complete stream")
+            try:
+                os.replace(staged, target)
+            except OSError:
+                # Staged on another filesystem, or a file that cannot be
+                # renamed over, such as a mount point. Rewrite its contents.
+                shutil.copyfile(staged, target)
+        except Exception as exc:
+            raise RuntimeError(str(exc).replace(staged, path)) from exc
+
+
 def write_stream(layout: Any, path: str, options: Any) -> None:
     """``layout.write(path, options)`` with the stream format taken from the
     extension of ``path`` and native stdout diagnostics sent to stderr for the
@@ -101,6 +186,11 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     A database unit the selected format cannot carry raises ``ValueError``
     before the file is opened (issue #10381). KLayout's writers take one, and
     leave a stream that cannot be read back or that reads back at a zero unit.
+
+    A write that raises leaves an existing ``path`` as it was and a new one
+    absent (issue #10725). Magic (``.mag``) output is the exception among the
+    file formats: KLayout writes it in place, one file per cell, so a failure
+    can leave damaged or partial files. Standard output is refused.
     """
     # An explicit save unit replaces the layout's own in the stream.
     dbu_um = options.dbu or layout.dbu
@@ -108,4 +198,66 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     if problem:
         raise ValueError(f"the database unit ({dbu_um!r} um) {problem}")
     with native_stdout_to_stderr():
-        layout.write(path, options)
+        _write_replacing(layout, path, options)
+
+
+def replaced_path(path: str) -> str:
+    """The file an output named ``path`` replaces, symbolic links followed.
+
+    This is where :func:`write_stream` puts a stream named ``path``, so a verb
+    that promises not to change its input can tell whether ``path`` names it
+    (issue #10764). ``~/`` is expanded to the home directory, as
+    :func:`_write_replacing` stages it and KLayout writes it. A ``file:`` name
+    is the path after the scheme, which KLayout resolves itself: relative to
+    the working directory unless it is absolute, a leading ``~/`` being the
+    home directory as well. Every other spelling is an ordinary file name,
+    ``FILE:`` and ``File:`` included, which KLayout does not read as URLs.
+
+    The letter case is kept as given. On a file system that ignores it, a
+    name in other letter case is the same file all the same, which
+    :func:`require_distinct_output` decides by comparing inodes.
+
+    A ``pipe:``, ``http:`` or ``https:`` name names no file: KLayout is given
+    it as it is, and nothing here says where such an output goes.
+    """
+    if path.startswith("file:"):
+        path = path[len("file:") :]
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def require_distinct_output(
+    layout_path: str,
+    output_path: str,
+    error_cls: type[Exception],
+    message: str,
+) -> None:
+    """Raise ``error_cls(message)`` when ``output_path`` names the input
+    ``layout_path``; for the verbs that write a copy and never change the
+    input (issue #10764).
+
+    The output is followed to the file it names (:func:`replaced_path`) and
+    compared with the input by inode, ``os.path.samefile``. That refuses the
+    input's own path and another spelling of it, a symbolic link to it, a
+    hard link, a ``~/`` path, a ``file:`` name, and a name in other letter
+    case on a file system that ignores case. A hard link is left as it is:
+    both of its names keep the input's bytes.
+
+    When either name does not exist -- a new output, or a missing input --
+    the resolved paths are compared instead, so the input's own name is still
+    refused before the read reports the input missing. ``layout_path`` is
+    taken as spelled, as the readers take it: they resolve neither ``~`` nor
+    a URL.
+
+    Any other error from the comparison raises ``error_cls``, so a verb
+    reports it in its own error. A ``pipe:`` output is a shell command that
+    KLayout runs; it names no file here and is not compared.
+    """
+    target = replaced_path(output_path)
+    try:
+        same_file = os.path.samefile(layout_path, target)
+    except (FileNotFoundError, NotADirectoryError):
+        same_file = target == os.path.realpath(layout_path)
+    except OSError as exc:
+        raise error_cls(f"could not compare input and output paths: {exc}") from exc
+    if same_file:
+        raise error_cls(message)

@@ -4,7 +4,8 @@ size-ratchet ceiling -- the ``signoff_yield_disclosure`` precedent: pure
 functions over an envelope dict, importing nothing from the module they were
 split out of, re-imported there by name so ``signoff.<name>`` keeps resolving.
 
-Item 7 checks whether a passing runset leg carried parasitics. Its body-bias
+Item 7 checks whether a passing runset leg carried parasitics and whether
+the report declares a model-set mismatch (issue #10462). Its body-bias
 and substrate-return disclosures travel with the citation, and -- since
 issue #10244 -- so does the run's own ``digital_in_place`` statement, which
 the entry-level ``require_digital_in_place`` opt-in can make load-bearing.
@@ -160,6 +161,60 @@ def parasitic_free_refusal(envelope: Mapping[str, Any]) -> str | None:
     return None
 
 
+#: The item-7 refusal of a cited ``klt pex`` report that says ``pass`` beside
+#: a ``model_set`` ``model_mismatch`` (issue #10462). Distinct from
+#: ``no_parasitics`` and :data:`REASON_DIGITAL_NOT_IN_PLACE` per issue #826's
+#: rule that the report name exactly what is missing: the two legs
+#: instantiated different device models, so every ``delta[]`` row compared
+#: two different circuits rather than a parasitic effect. The remedy is
+#: re-running ``klt pex`` with the same models on both legs.
+REASON_MODEL_SET_MISMATCH = "model_set_mismatch"
+
+#: ``detail.hint`` beside that refusal -- the remedy names a flag combination
+#: and a producer grading a reader cannot be expected to infer.
+HINT_MODEL_SET_MISMATCH = (
+    "the cited report's `model_mismatch` says its two legs instantiate "
+    "different device models (`kind: model_set`), so `delta[]` compared two "
+    "circuits, not a parasitic effect; re-run `klt pex` with the same models "
+    "on both legs -- `--flatten-schematic` for a hierarchical reference -- "
+    "under a klt that reports a `model_set` mismatch as `not_checked` (#9443)"
+)
+
+
+def model_set_refusal(envelope: Mapping[str, Any]) -> str | None:
+    """The item-7 refusal reason for a pex envelope whose own
+    ``model_mismatch`` block names a ``model_set`` divergence (issue #10462)
+    -- :data:`REASON_MODEL_SET_MISMATCH`, or ``None`` when it does not.
+
+    Purely a read of the block ``klt pex`` wrote (``docs/cli/pex.md`` ->
+    ``model_mismatch``), never re-derived. Since #9443 the producer reports
+    such a run ``status: "not_checked"`` itself, which item 7 already
+    refuses as ``check_failed``; a report written before that grading says
+    ``pass`` beside the same finding, with no ``warnings[]`` entry, and this
+    gate is what stops that ``pass`` from satisfying the item.
+
+    Only an object whose ``kind`` is the literal ``"model_set"`` refuses. A
+    ``count_only`` finding is the disclosed finger/multiplier decomposition
+    and grades on its measurements, and ``null``, an absent key or a block of
+    any other shape makes no statement -- all grade exactly as before.
+    """
+    mismatch = envelope.get("model_mismatch")
+    if isinstance(mismatch, Mapping) and mismatch.get("kind") == "model_set":
+        return REASON_MODEL_SET_MISMATCH
+    return None
+
+
+def pex_leg_refusal(envelope: Mapping[str, Any]) -> str | None:
+    """The first item-7 refusal the cited ``klt pex`` report's own blocks
+    state about the comparison it ran, in the order :func:`_kind_gated_check`
+    applies them: ``no_parasitics`` for a leg that carried none (issue #6606
+    AC 4, :func:`parasitic_free_refusal`), then
+    :data:`REASON_MODEL_SET_MISMATCH` for one over two different device
+    models (issue #10462, :func:`model_set_refusal`) -- or ``None`` when the
+    report states neither, which every comparable curated run does not."""
+    return parasitic_free_refusal(envelope) or model_set_refusal(envelope)
+
+
 #: The evidence-entry key of the ``require_digital_in_place`` opt-in (issue
 #: #10244): a real ``bool`` when present. A non-boolean value makes the entry
 #: malformed (``invalid_evidence``) rather than silently reading as off --
@@ -186,7 +241,6 @@ HINT_DIGITAL_IN_PLACE = (
     "--digital-switch-source NAME on the enclosing --top, or drop "
     "require_digital_in_place from this entry"
 )
-
 
 #: The only ``stimulus.verification`` `klt pex` writes (its
 #: ``STIMULUS_VERIFICATION``): the cards were checked, nothing was observed.
@@ -397,8 +451,9 @@ def digital_in_place_refusal(
     :data:`REASON_DIGITAL_NOT_IN_PLACE`: a ``klt pex`` of the analog cell
     alone is a complete, honest result for the block *without its
     neighbour*, and the opt-in is how a manifest says that is not the claim
-    it is making. The caller orders it after the parasitics gate, so a leg
-    with no parasitics keeps ``no_parasitics``.
+    it is making. The caller orders it after the parasitics and model-set
+    gates, so a leg with no parasitics keeps ``no_parasitics`` and one over
+    two different device models keeps ``model_set_mismatch``.
     """
     if spec.get(DIGITAL_IN_PLACE_OPTION) is not True:
         return None

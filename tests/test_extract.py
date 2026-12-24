@@ -6325,10 +6325,9 @@ def test_pdk_resolved_writes_sky130_metal_resistor_under_its_pdk_model(
     (sky130's `sky130_fd_pr__model__r+c.model.spice` wraps none around their
     `.model` cards, #1621), so under `--pdk` each stays the primitive `R`
     card, never an `X` call, but its model token becomes the `.model` the
-    PDK's own `sky130.lib.spice` corners define. That token is the *only*
-    byte that differs from the no-`--pdk` deck, which keeps the bare class
-    token: value, nodes, `L=`/`W=`, the class comment and `devices[].class`/
-    `device_counts` are unchanged (sg13g2's `res_metal1`/`res_metal2` too)."""
+    PDK's own `sky130.lib.spice` corners define, with `L=`/`W=` in the bare
+    micrometres its `.option scale=1.0u` expects (issue #10429). The no-`--pdk`
+    deck keeps the class token and the unit suffix; all else is the same."""
     path = _write_gds(
         _make_sky130_metal_resistor_layout(metal_gds_layer), tmp_path / "r.gds"
     )
@@ -6341,7 +6340,8 @@ def test_pdk_resolved_writes_sky130_metal_resistor_under_its_pdk_model(
     bound_text = Path(bound["netlist_path"]).read_text()
     plain_text = Path(plain["netlist_path"]).read_text()
     assert plain_text.count(f"R$1 RA RB {r_ohm} {name} L=6U W=1U") == 1
-    assert bound_text == plain_text.replace(f" {name} ", f" sky130_fd_pr__{name} ")
+    bound_tail = f" sky130_fd_pr__{name} L=6 W=1"
+    assert bound_text == plain_text.replace(f" {name} L=6U W=1U", bound_tail)
 
 
 # --------------------------------------------------------------------------- #
@@ -12892,6 +12892,8 @@ def test_parasitics_summary_block_shape(tmp_path):
         # summary -- present on every `--parasitics` run for schema
         # stability, exactly like the blocks above.
         "integrity",
+        "unmodelled_overlaps",
+        "unmodelled_overlap_by_layer_pair",  # issue #10570
     }
     # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
     # carries the knob values the per-net checks ran with (echoed verbatim from
@@ -12911,10 +12913,9 @@ def test_parasitics_summary_block_shape(tmp_path):
         "capacitance_mismatches": 0,
         "poly_dominant_nets": 0,
     }
-    # `substrate_spreading` (issue #2561): `None` unless
-    # `--substrate-spreading <net>` was given -- present in every
-    # `--parasitics` run for schema stability, exactly like
-    # `mom_crosscheck`/`mom_rlc_override` above.
+    # `substrate_spreading` (issue #2561): `None` unless `--substrate-spreading <net>`
+    # was given -- present in every `--parasitics` run for schema stability, exactly
+    # like `mom_crosscheck`/`mom_rlc_override` above.
     assert para["substrate_spreading"] is None
     # `substrate_dc_tie` (issue #1263): every synthesized substrate identity
     # this extraction produced, plus the shunt resistance used to give it a
@@ -12931,10 +12932,9 @@ def test_parasitics_summary_block_shape(tmp_path):
     # `mom_crosscheck` (issue #798) is `None` unless `--mom-net` was given --
     # additive, present but empty here (this test does not pass `mom_net`).
     assert para["mom_crosscheck"] is None
-    # `mom_rlc_override` (issue #988) is `None` unless `--mom-rlc-net` was
-    # given -- additive, present but empty here (this test does not pass
-    # `mom_rlc_net`). `l_count`/`total_inductance_nh` default to `0`/`0.0`
-    # the same way, unless `--mom-rlc-inductance-nh` was also given.
+    # `mom_rlc_override` (issue #988) is `None` unless `--mom-rlc-net` was given:
+    # additive, present but empty here (this test passes no `mom_rlc_net`), like
+    # `l_count`/`total_inductance_nh` (`0`/`0.0` unless `--mom-rlc-inductance-nh`).
     assert para["mom_rlc_override"] is None
     assert para["l_count"] == 0
     assert para["total_inductance_nh"] == 0.0
@@ -20955,7 +20955,7 @@ def test_check_extract_report_clean_pass(tmp_path):
     assert result["mode"] == "check"
     assert result["report"] == str(report_path)
     assert result["status"] == "match"
-    assert len(result["checks"]) == 2
+    assert len(result["checks"]) == 3
     assert all(check["match"] for check in result["checks"])
 
 
