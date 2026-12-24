@@ -938,6 +938,7 @@
         "klayout_tools.netlist_reader_parameters",
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_search_path",
+        "klayout_tools.netlist_unopened_include",
         "klayout_tools.netlist_xschem"
       ]
     },
