@@ -2913,10 +2913,11 @@ def _netlist_sha256_check(
     """Compare the raw SPICE bytes, or explain why the comparison was skipped."""
     expected = committed.get("netlist_sha256")
     if expected is None:
+        tail = f"; no recorded digest to compare {override} against" if override else ""
         reason = (
-            "no netlist was written (--no-netlist)"
+            f"no netlist was written (--no-netlist){tail}"
             if "netlist_path" in committed and committed["netlist_path"] is None
-            else "report records no netlist_sha256"
+            else f"report records no netlist_sha256{tail}"
         )
     else:
         path = resolve_committed_path(
@@ -2934,11 +2935,8 @@ def _netlist_sha256_check(
                 if path
                 else "no resolvable netlist_path; supply --netlist FILE"
             )
-    return {
-        **hash_check("netlist_sha256", expected, None),
-        "status": "not_checked",
-        "reason": reason,
-    }
+    row = hash_check("netlist_sha256", expected, None)
+    return {**row, "status": "not_checked", "reason": reason}
 
 
 def check_extract_report(
@@ -2946,11 +2944,10 @@ def check_extract_report(
 ) -> dict[str, Any]:
     """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
-    Explicit paths take precedence over the committed paths. Repo-scoped paths
-    resolve from the report's checkout and legacy strings from the current directory.
-    A netlist without a recorded digest is disclosed and leaves the input verdict
-    intact. An unavailable file with a recorded digest yields ``unverifiable``
-    unless another check establishes drift. See ``docs/cli/extract.md``.
+    Explicit paths win; see :func:`resolve_committed_path` and ``docs/cli/extract.md``.
+    A netlist without a recorded digest is disclosed and leaves the verdict intact,
+    unless ``netlist_path`` named a file: nothing was compared, so that is
+    ``unverifiable`` (exit 4) unless a check drifts, as for an unavailable file.
     """
     committed = _load_committed_report(report_path, ExtractError)
     checks = [
@@ -2970,7 +2967,10 @@ def check_extract_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_path),
     ]
-    return build_input_check_result(report_path=report_path, checks=checks)
+    unverifiable = netlist_path is not None and committed.get("netlist_sha256") is None
+    return build_input_check_result(
+        report_path=report_path, checks=checks, unverifiable=unverifiable
+    )
 
 
 def rerun_extract_report(
