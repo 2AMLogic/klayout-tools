@@ -83,9 +83,21 @@ def _paired_ok(pair: Any) -> bool:
     )
 
 
+def _device_matched(pair: Any) -> bool:
+    """Devices only: a pair the compare graded a clean ``Match``. KLayout
+    grades a device pair ``MatchWithWarning`` when connectivity pairs the two
+    devices but their parameters (outside the tolerance the runset declares
+    for the class) or their device classes differ -- a difference to report,
+    not a match (issue #10564). Nets and pins keep :func:`_paired_ok`."""
+    import klayout.db as kdb
+
+    return _paired_ok(pair) and pair.status() == kdb.NetlistCrossReference.Match
+
+
 def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
     """The report's ``counts`` over every circuit pair of the cross-reference:
-    per kind, how many pairs each side has and how many are a ``Match``.
+    per kind, how many pairs each side has and how many are a ``Match`` (for
+    devices a clean one, :func:`_device_matched`).
 
     Moved here from :mod:`klayout_tools.lvs_runset` for issue #9316 -- beside
     the :func:`_paired_ok` it grades with, as :func:`_net_correspondence` was
@@ -95,16 +107,16 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
         for k in ("nets", "devices", "pins")
     }
     for cp in xref.each_circuit_pair():
-        for key, pairs in (
-            ("nets", xref.each_net_pair(cp)),
-            ("devices", xref.each_device_pair(cp)),
-            ("pins", xref.each_pin_pair(cp)),
+        for key, pairs, matched in (
+            ("nets", xref.each_net_pair(cp), _paired_ok),
+            ("devices", xref.each_device_pair(cp), _device_matched),
+            ("pins", xref.each_pin_pair(cp), _paired_ok),
         ):
             bucket = counts[key]
             for pair in pairs:
                 bucket["layout"] += pair.first() is not None
                 bucket["reference"] += pair.second() is not None
-                bucket["matched"] += _paired_ok(pair)
+                bucket["matched"] += matched(pair)
     return counts
 
 
@@ -137,11 +149,36 @@ def top_pin_coverage(xref: Any, layout_top: str | None) -> dict[str, int] | None
     return None
 
 
+def _graded_difference(d1: Any, d2: Any, details: dict[str, Any]) -> str:
+    """What to say about a device pair graded ``MatchWithWarning`` (issue
+    #10564). The grade is the compare's, so a value inside the runset's
+    tolerance never gets here; the database does not keep that tolerance, so
+    the parameters named are the primary ones whose stored values differ.
+    Class names that differ are added to ``details``."""
+    what = "parameters"
+    layout_class, reference_class = d1.device_class().name, d2.device_class().name
+    if layout_class != reference_class:
+        what = f"device classes ('{layout_class}' / '{reference_class}') or parameters"
+        details.update(layout_class=layout_class, reference_class=reference_class)
+    layout, reference = details["layout_parameters"], details["reference_parameters"]
+    differing = sorted(
+        name
+        for name in layout.keys() | reference.keys()
+        if layout.get(name) != reference.get(name)
+    )
+    named = (
+        f" (primary parameter values differ: {', '.join(differing)})"
+        if differing
+        else ""
+    )
+    return f"were paired by connectivity but their {what} do not compare equal{named}"
+
+
 def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for dp in xref.each_device_pair(cp):
         d1, d2 = dp.first(), dp.second()
-        if _paired_ok(dp):
+        if _device_matched(dp):
             continue
         dev = d1 if d1 is not None else d2
         dev_echo = {
@@ -165,9 +202,15 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
         else:
             layout_params = _device_params(d1)
             reference_params = _device_params(d2)
+            details = {
+                "layout_parameters": layout_params,
+                "reference_parameters": reference_params,
+            }
             category = CATEGORY_DEVICE_PROPERTY
             reason = "were paired but do not compare equal"
-            if layout_params == reference_params:
+            if _paired_ok(dp):  # MatchWithWarning: a clean Match was skipped above
+                reason = _graded_difference(d1, d2, details)
+            elif layout_params == reference_params:
                 category = CATEGORY_DEVICE_CONNECTIVITY
                 reason = "were paired but their terminal connectivity differs"
             out.append(
@@ -177,10 +220,7 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
                     f"devices '{_device_label(d1)}' / '{_device_label(d2)}' {reason}",
                     "both",
                     device=dev_echo,
-                    details={
-                        "layout_parameters": layout_params,
-                        "reference_parameters": reference_params,
-                    },
+                    details=details,
                     circuit=cname,
                 )
             )
@@ -222,7 +262,10 @@ def _declared_pins(path: str, reference_top: str) -> list[str]:
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    try:
+        tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    except ValueError as exc:
+        raise LvsError(f"could not parse reference netlist '{path}': {exc}") from exc
     if tokens is None:
         if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
             return []

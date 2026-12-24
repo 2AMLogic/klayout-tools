@@ -1,0 +1,1 @@
+- On macOS and other non-Linux POSIX systems, terminating a `klt sim` deck runner now stops its engines and their transcript writes, including after a runner-only SIGKILL (#10293).
