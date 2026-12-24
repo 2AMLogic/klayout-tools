@@ -488,6 +488,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
+| `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}` or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
 | `resistance_paths` | array\<object\> | repeatable `--resistance-path NET_ID FROM TO` (issue #2765). Each entry is exactly `{"net_id": <int>, "from": <string>, "to": <string>}`; any other shape (a missing/extra key, a non-integer `net_id`, a bare array) is rejected. |
@@ -768,7 +769,7 @@ name with exit 1, never silently ignored — a caller who believes
 parasitic-annotated one. That covers `--deck`, `--pdk`/`--pdk-root`,
 `--parasitics` and everything built on it (`--critical-net*`,
 `--parasitics-net*`, `--distributed-rc`, `--resistance-graph*`,
-`--resistance-path*`, `--spef`, `--report-parasitics slim`, `--mom-net`, `--mom-rlc-*`,
+`--resistance-port`, `--resistance-path*`, `--spef`, `--report-parasitics slim`, `--mom-net`, `--mom-rlc-*`,
 `--parasitic-variant`, `--substrate-spreading`, `--substrate-tie-ohms`),
 `--deck-option`, `--label-layer`, `--label-scope`, `--subcircuit`/`--subcircuit-output`,
 `--hierarchical-cells`, `--abstract-cells`/`--abstract-cell-lef`, `--probe`,
@@ -10143,9 +10144,9 @@ default. The selected value is reported only in the additive
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
   `terminal_mismatch` (both ports belong to the same card terminal, a port
   has conflicting owners, or a MiM capacitor plate has no identified
-  attachment to a modelled conductor), or `pair_resistance_unavailable`
-  (disconnected
-  pair). The graph's own
+  attachment to a modelled conductor), `pair_resistance_unavailable`
+  (disconnected pair), or `declared_ports` (a net measured between
+  `--resistance-port` ports, below). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
 
 A cross-level net whose landing types the deck curates solves on those
@@ -10329,6 +10330,105 @@ limits: raising them costs time and output size, never a different model.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.
+
+### Declared measurement ports (`--resistance-port`, issue #10675)
+
+The graph finds its own terminals at contacts, device faces and pins. A rail
+that only passes through a cell has none of these, so its graph is
+`too_few_terminals`. `--resistance-port` names the places to measure between.
+It is repeatable, needs at least two ports on a net, and requires
+`--resistance-graph`.
+
+This draws a 10 × 1 µm GF180 Metal1 rail and measures it from edge to edge:
+
+```bash
+klt draw --cell-name RAIL -o rail.gds --params '{"shapes": [{"layer": [34, 0], "rect_um": [0, 0, 10, 1]}], "labels": [{"layer": [34, 10], "text": "VDD", "at_um": [5, 0.5]}]}'
+klt extract rail.gds --deck gf180mcu --top RAIL --parasitics --resistance-graph \
+  --resistance-port name=west,net=VDD,layer=metal0,edge=left \
+  --resistance-port name=east,net=VDD,layer=metal0,edge=right --format json
+```
+
+`parasitics.nets[].resistance_graph` for VDD then contains the following. The
+rail is 10 squares of 0.090 Ω:
+
+```json
+{
+  "status": "ok",
+  "terminals": ["west", "east"],
+  "pair_resistance_ohm": [[0.0, 0.9], [0.9, 0.0]],
+  "resistance_source_reason": "declared_ports",
+  "declared_ports": [
+    {"name": "west", "layer": "metal0", "edge": "left", "edge_um": 0.0},
+    {"name": "east", "layer": "metal0", "edge": "right", "edge_um": 10.0}
+  ]
+}
+```
+
+With `box=0:0:1:1` and `box=9:0:10:1` in place of the two edges, the result is
+0.72 Ω: the 8 squares between the inner faces of the boxes.
+
+| Key | Meaning |
+|---|---|
+| `name` | The port's name in the report. Unique across the run. |
+| `net` | The net, spelled as in `parasitics.nets[].net`. |
+| `layer` | The conductor role, spelled as in `by_layer[].layer`: `poly`, `diffusion`, or `metal<i>`. `i` counts from 0 at the deck's lowest metal, so GF180 Metal1 is `metal0`. |
+| `box` | `x0:y0:x1:y1` in micrometres, in the top cell's frame, with `x1 > x0` and `y1 > y0`. It is rounded to the database grid. |
+| `edge` | `left`, `right`, `bottom` or `top`, in place of `box`. |
+
+A request document carries the same ports as a `resistance_ports` array, with
+`box` as four numbers:
+`{"name": "west", "net": "VDD", "layer": "metal0", "box": [0, 0, 1, 1]}`.
+
+**What a port covers.**
+
+- A box port holds all of the net's metal on that layer inside the box at one
+  potential. Metal of any other net in the box, or against its border, is not
+  part of the port. A box that only touches the net's metal along a side
+  covers none of it.
+- An edge port is the net's metal on that layer that ends on the cell edge,
+  all tied together. The cell edge is that side of the bounding box of all
+  metal drawn in the top cell, on every level the deck has a sheet resistance
+  for. Wells, implants and boundary markers do not move it. `edge_um` reports
+  the coordinate used. Use a box for a rail that stops short of the edge.
+- A box port still ties its metal while two other ports are being measured. A
+  full-width box in the middle of a rail removes its own length from the
+  end-to-end value.
+
+**Order.** `terminals`, `declared_ports` and the rows and columns of
+`pair_resistance_ohm` follow the order in which the net's ports were given.
+Without declared ports `terminals` stays sorted by name.
+
+**What changes in the report.** On a net with declared ports they are the only
+terminals. The net's contacts, device faces and pins carry no current in the
+measurement and do not count towards `--resistance-graph-max-terminals`. Vias
+between modelled conductors keep their cut resistance, at the corner selected
+by `--deck-option parasitic_corner=…`. The measurement is not the net's lumped
+resistance, so `selected_resistance_ohm` keeps the legacy scalar with the
+reason `declared_ports`. The written SPICE and every other net are unchanged.
+`klt pex` does not take this flag.
+
+**MOS diffusion.** Source and drain diffusion is not a path between ports. The
+graph models it without sheet resistance, so it would short the rail above it.
+Metal joined only through such diffusion reports `null`.
+
+**Ports that miss.** A port that reaches none of the net's metal is an
+`unattached_port` diagnostic naming the port, net, layer and selector. It keeps
+its place in `terminals` with `null` pairs. If fewer than two ports reach
+metal, the status is `skipped` with `too_few_terminals`. When several separate
+nets share the name, each entry reports the ports that miss its own metal. An
+unknown layer, or a net with no `parasitics.nets[]` entry, is an error
+(exit 1). The deck's substrate net has no entry.
+
+**Accuracy.** A box port narrower than its conductor is meshed like a contact:
+the mesh is graded around it, within the limits given above, and a
+`spreading_mesh_reduced` diagnostic says when it was cut back. A full-width port
+on a straight rail is exact. Where current spreads from a small port into wide
+metal, the result still reads somewhat high: between 1 µm boxes in opposite
+corners of a 10 × 10 µm plate the graph gives 2.56 squares, where a 0.125 µm
+mesh gives 2.38. Where the conductor changes width with no port or contact at
+the junction the mesh is not graded (issue #10694), and the error is larger:
+full-width ports at the far ends of a 10 × 10 µm square that opens into a
+10 × 1 µm wire give 15.6 squares, where a 0.125 µm mesh gives 11.6.
 
 ### Curated-coefficient gaps: `metals_without_coefficient` (issue #547)
 

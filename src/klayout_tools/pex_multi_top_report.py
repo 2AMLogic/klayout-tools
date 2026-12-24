@@ -56,7 +56,7 @@ def _union_in_top_order(values: Sequence[Sequence[str]]) -> list[str]:
 
     The lists differ only when the names were *resolved* per top rather than
     echoed (``--critical-net-pattern`` / ``--critical-net-all``, which
-    :func:`klayout_tools.extract._adopt_resolved_net_selectors` replaces with
+    :func:`klayout_tools.extract_netselect._adopt_resolved_net_selectors` replaces with
     the set that matched *that* cell). Then the union is taken, so the
     combined field names every net scoped as critical anywhere in the
     combined netlist instead of the first top's resolution only -- the same

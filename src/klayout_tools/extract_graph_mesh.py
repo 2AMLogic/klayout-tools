@@ -17,11 +17,14 @@ coarser than the one wanted (``spreading_mesh_reduced``).
 Current only spreads where the metal is wider than the contact, so a port that
 crosses its whole conductor adds no line and a strip between full-width ports
 keeps its mesh.
+
+The builder's input check (:func:`validate_inputs`) and the resistances between
+neighbouring pieces of the mesh (:func:`in_plane_resistances`) live here too.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +32,8 @@ from .resistor_mesh import decomposition_grid
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .extract_resistance_graph import LandingInput, PortInput, RoleInput
 
 #: Grading may add this many mesh cells to a net, divided by its terminal
 #: count: the pair matrix takes one solve per terminal, so the division bounds
@@ -311,3 +316,52 @@ def net_meshes(polygons: Sequence[PolygonMeshes], terminals: int) -> Iterator[Ne
         less = [m for m, p in zip(lines, polygons, strict=True) if m != p.wanted]
         ungraded = sum(mesh.scale is None for mesh in less)
         yield NetMesh(lines, len(less) - ungraded, ungraded, limits, budget)
+
+
+def validate_inputs(
+    roles: list[RoleInput], ports: list[PortInput], landings: list[LandingInput]
+) -> dict[str, int]:
+    """Role-name -> deck order, raising :class:`ValueError` on caller errors."""
+    role_order = {role.name: index for index, role in enumerate(roles)}
+    if len(role_order) != len(roles):
+        raise ValueError("role names must be unique")
+    for port in ports:
+        for role_name, _ in port.patches:
+            if role_name not in role_order:
+                raise ValueError(f"port {port.name!r}: unknown role {role_name!r}")
+    for landing in landings:
+        for role_name in (landing.lower_role, landing.upper_role):
+            if role_name not in role_order:
+                raise ValueError(f"landing: unknown role {role_name!r}")
+        if landing.cut_area_um2 <= 0:
+            raise ValueError("landing cut_area_um2 must be > 0")
+    return role_order
+
+
+def in_plane_resistances(
+    grids: Mapping[tuple[str, int], Mapping[tuple[int, int], Any]],
+    sheet: Mapping[str, float],
+    tied: set[str],
+) -> Iterator[tuple[str, str, float]]:
+    """``(node, node, ohm)`` for each pair of neighbouring pieces in the grid of
+    one ``(role, polygon)``: half a piece from each side. A ``tied`` piece sits
+    at its port's potential, so its own half adds nothing."""
+
+    def half(piece: Any, along: int, across: int) -> float:
+        return 0.0 if piece.node_id in tied else along / (2.0 * across)
+
+    for (role_name, _), grid in grids.items():
+        rs = sheet[role_name]
+        for (column, row), piece in grid.items():
+            right = grid.get((column + 1, row))
+            if right is not None:
+                h = piece.box.height()
+                squares = half(piece, piece.box.width(), h)
+                squares += half(right, right.box.width(), h)
+                yield piece.node_id, right.node_id, rs * squares
+            above = grid.get((column, row + 1))
+            if above is not None:
+                w = piece.box.width()
+                squares = half(piece, piece.box.height(), w)
+                squares += half(above, above.box.height(), w)
+                yield piece.node_id, above.node_id, rs * squares

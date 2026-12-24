@@ -48,6 +48,7 @@ in ``extract_base``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +69,7 @@ from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
 from .extract_cut_landings import CutLandingInventory, _net_port_regions
+from .extract_declared_ports import DeclaredPortCollector, ResistancePort
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
 from .extract_fragment_resistance import _region_n_squares
@@ -105,7 +107,7 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
-from .extract_parasitics_roles import _build_non_metal_roles
+from .extract_parasitics_roles import _build_non_metal_roles, _instance_drawn_mask
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
     empty_unmodelled_overlap_fields,
@@ -222,49 +224,6 @@ def _role_drawn_regions(
         }
     )
     return drawn
-
-
-def _instance_drawn_mask(
-    layout: kdb.Layout, top_cell: kdb.Cell, drawn_layer: tuple[int, int] | None
-) -> kdb.Region:
-    """The merged union of ``drawn_layer``'s geometry across every instance
-    placed (directly or transitively) under ``top_cell`` -- i.e. everything
-    *not* drawn directly in ``top_cell`` itself -- for the
-    ``--parasitics-top-cell-only`` hierarchy split (issue #1704; see
-    ``docs/design/parasitics-hierarchy-attribution-spike.md`` section 3.1).
-
-    Built from the **layout layer index** (``layout.find_layer(*drawn_layer)``),
-    never from an ``l2n.register()`` handle -- the latter are
-    ``LayoutToNetlist``-internal identifiers meaningful only to
-    ``polygons_of_net``, an unrelated integer space from a ``kdb.Layout``
-    layer index; mixing the two silently reads a plausible-looking wrong
-    layer rather than raising.
-
-    ``min_depth = 1`` on the recursive shape iterator skips the depth-0
-    shapes (the ones drawn directly on ``top_cell``), so the result is
-    exactly the instance subtree's own geometry, transforms applied --
-    deliberately *not* ``all_drawn - own_drawn``: that difference form hands
-    any top-cell/instance overlap back to the top cell, the bias the spike
-    doc's section 3.3 rejects. ``net_region - instance_drawn`` (this mask)
-    charges the overlap to the instance side instead, so a caller who has
-    already extracted a sub-block separately can cleanly subtract its
-    contribution back out of a composed top-level net's R/C.
-
-    Returns an empty ``Region`` when ``drawn_layer`` is ``None`` or the layer
-    carries no shapes anywhere in the stream (``find_layer`` returns
-    ``None``) -- in either case any net's geometry on that role is empty too
-    (built the same way, via ``_layout.region()``), so the split is a no-op.
-    """
-    import klayout.db as kdb
-
-    if drawn_layer is None:
-        return kdb.Region()
-    layer_index = layout.find_layer(*drawn_layer)
-    if layer_index is None:
-        return kdb.Region()
-    it = top_cell.begin_shapes_rec(layer_index)
-    it.min_depth = 1
-    return kdb.Region(it).merged()
 
 
 def _net_area_perim_um(
@@ -640,6 +599,7 @@ def _measure_ground_roles(
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None,
+    resistance_ports: Sequence[ResistancePort],
     parasitics_top_cell_only: bool,
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
@@ -667,13 +627,15 @@ def _measure_ground_roles(
         layout, top_cell, deck, {name for name, _rc, _idx, _sub in non_metal_roles}
     )
     contact_layer_index = layer_index.get("contact")
-    graph_collector = ResistanceGraphCollector(
+    graph_collector = DeclaredPortCollector(
         l2n,
         resistance_graph,
         resistance_graph_r_cut_ohm,
         parasitics_deck,
         extraction_deck=deck,
         caps=resistance_graph_caps,
+        ports=resistance_ports,
+        drawn=drawn,
     )
     # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
@@ -744,6 +706,7 @@ def _compute_parasitics(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -881,7 +844,8 @@ def _compute_parasitics(
     landing's per-cut resistance resolves from the deck (issue #6917; see
     :func:`~klayout_tools.extract_cut_resistance.cut_resistance_resolver`), so
     a net whose landing types are curated solves without
-    ``--resistance-graph-r-cut``.
+    ``--resistance-graph-r-cut``. On a net named by ``resistance_ports``
+    (issue #10675) the declared ports are the graph's only terminals.
 
     Returns a 3-tuple:
 
@@ -989,6 +953,7 @@ def _compute_parasitics(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=resistance_ports,
         parasitics_top_cell_only=parasitics_top_cell_only,
     )
     net_ids = {net: net.cluster_id for net in nets}

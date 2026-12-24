@@ -456,6 +456,7 @@
         "klayout_tools.extract_probes",
         "klayout_tools.extract_progress",
         "klayout_tools.extract_dead_metal",
+        "klayout_tools.extract_declared_ports",
         "klayout_tools.extract_label_scope",
         "klayout_tools.extract_layer_coverage",
         "klayout_tools.extract_report",
