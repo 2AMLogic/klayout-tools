@@ -50,7 +50,6 @@ from . import (
     sim_decks_resume,
 )
 from .output_lock import hold_output_dir
-from .sim_batch_cancel import terminal_or_cancelled
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_decks_shard_map import (
     SLICES_KEY,
@@ -255,13 +254,16 @@ def run_split(
             return held_back_report(worker, message, outdir), _shard_summary(
                 index, ids, job_id, "failed"
             )
+        timestamps = sim_decks_batch.ClientTimestamps()
         try:
             with sim_batch_transport.scope_sharded_metadata_env():
+                timestamps.client_submitted_at = sim_batch._utc_now()
                 sim_batch.submit_job(config, job_id, spec)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
                     config, job_id, index, on_phase=partial(manifest.mark, index)
                 )
+                timestamps.client_launched_at = sim_batch._utc_now()
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
                 config,
@@ -272,6 +274,7 @@ def run_split(
                 policy=request,
                 capacity_wait=observed,
                 shard_map=manifest.path,
+                timestamps=timestamps,
             )
             report["environment"]["remote"]["job_ceiling"] = ceiling
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
@@ -285,6 +288,8 @@ def run_split(
                 message=str(exc),
                 outdir=outdir,
             )
+            if timestamps.client_launched_at is not None:
+                timestamps.add_to(report)
             report["environment"]["remote"]["job_ceiling"] = ceiling
             state = "failed"
         finally:
@@ -369,32 +374,6 @@ def attach_split(
     )
 
 
-def _partial_state(
-    config: sim_batch.BatchConfig, manifest: DeckShardManifest, entry: dict[str, Any]
-) -> tuple[str, dict[str, Any] | None]:
-    """An unfinished shard's remote state and the status read that gave it (#10200)."""
-    job_id = str(entry["job_id"])
-    try:
-        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
-    except Exception:  # An unreadable status is "unknown".
-        status = None
-    # Record terminal IDs even when cancellation ends collection before polling.
-    state = str((status or {}).get("state") or "unknown")
-    on_state = sim_batch_observer.observed_state_hook(job_id)
-    if on_state is not None and state in sim_batch.BATCH_TERMINAL_STATES:
-        on_state(state)
-    terminal_or_cancelled(job_id, status or {})
-    if (
-        state in sim_batch.BATCH_WAITING_STATES
-        or state in sim_batch.BATCH_TERMINAL_STATES
-    ):
-        # The worker ran. Even if collection fails, a submit retry must skip it.
-        manifest.mark(entry["index"], "launched")
-    elif entry.get("state") == "submitted":
-        return "unlaunched", status
-    return state, status
-
-
 def _attach_shard(
     config: Any,
     manifest: DeckShardManifest,
@@ -415,26 +394,29 @@ def _attach_shard(
         message := entry.get("runner_version_refusal")
     ):
         return held_back_report(worker, message, outdir), "failed"
+    timestamps = sim_decks_batch.ClientTimestamps()
     try:
         if collect_partial:
-            state, status = _partial_state(config, manifest, entry)
+            state, status = sim_decks_attach.partial_state(
+                config, manifest, entry, timestamps
+            )
             if state not in sim_batch.BATCH_TERMINAL_STATES:
-                return (
-                    unfinished_report(
-                        config, job_id, worker, state, status, outdir=outdir
-                    ),
-                    state,
+                report = unfinished_report(
+                    config, job_id, worker, state, status, outdir=outdir
                 )
+                if state != "unlaunched":
+                    timestamps.add_to(report)
+                return report, state
         if not sim_batch.job_exists(config, job_id):
             message = (
                 f"no batch job {job_id!r} for this shard (expired or wrong bucket)"
             )
-            return (
-                failure_report(
-                    worker, code=SHARD_LOST_CODE, message=message, outdir=outdir
-                ),
-                "failed",
+            report = failure_report(
+                worker, code=SHARD_LOST_CODE, message=message, outdir=outdir
             )
+            if timestamps.client_status_terminal_at is not None:
+                timestamps.add_to(report)
+            return report, "failed"
         submitted = sim_batch._submitted_job_config(config, job_id)
         report = sim_decks_collect.collect(
             submitted,
@@ -442,6 +424,7 @@ def _attach_shard(
             worker,
             outdir=outdir,
             policy=policy,
+            timestamps=timestamps,
             shard_map=manifest.path,
         )
     except sim_batch.BatchError as exc:
@@ -452,6 +435,7 @@ def _attach_shard(
         )
         report = failure_report(worker, code=exc.code, message=str(exc), outdir=outdir)
         report["environment"]["remote"]["state"] = "cancelled"
+        timestamps.add_to(report)
     return report, ("collected" if report.get("status") == "pass" else "failed")
 
 
