@@ -1185,6 +1185,7 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
     staged_inputs_root: str | None = None,
+    job_json_args: tuple[str, ...] = (),
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
@@ -1198,9 +1199,8 @@ def submit_job(
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
     ):
-        inputs_root = staged_inputs_root
-        if inputs_root is None:
-            inputs_root = sim_batch_transport.stage_job_inputs(spec, staging)
+        stage_inputs = sim_batch_transport.stage_job_inputs
+        inputs_root = staged_inputs_root or stage_inputs(spec, staging)
         if spec.inputs:
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
             _run_checked(
@@ -1218,7 +1218,7 @@ def submit_job(
                 spec = replace(spec, image_profile=config.image_profile)
             spec = replace(spec, capacity=config.staged_capacity)
             json.dump(spec.to_job_json(), handle)
-        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
+        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json", *job_json_args)
         with sim_batch_observer.publication(job_id):
             _run_checked(
                 run,

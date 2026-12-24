@@ -177,6 +177,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
