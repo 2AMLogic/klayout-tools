@@ -127,6 +127,73 @@ _find_workspace_root_from() {
     return 1
 }
 
+# _find_common_dir_work_tree <common-dir> — the work tree git reports from inside
+# <common-dir> (`core.worktree`); returns 1 when it records none. The caller's
+# GIT_DIR and GIT_WORK_TREE describe the caller's checkout and override `-C`, so
+# they are dropped for this probe.
+_find_common_dir_work_tree() {
+    (unset GIT_DIR GIT_WORK_TREE; git -C "$1" rev-parse --show-toplevel 2>/dev/null)
+}
+
+# _find_linked_worktree_main [<dir>] — echo the MAIN checkout's root when <dir>
+# (default $PWD) is inside a LINKED worktree. Returns 1 with nothing on stdout
+# for a primary checkout, and when git cannot answer.
+#
+# The test is git's own: a linked worktree's git dir differs from the common
+# git dir (the rule in loom-daemon/src/worktree_cli/check.rs). A `.git` FILE is
+# not that test. A submodule and a `git init --separate-git-dir` repo carry one
+# in their PRIMARY checkout, and for both the first record of `git worktree
+# list` names the metadata directory, not a checkout (#17626).
+#
+# The main checkout is the common dir's own work tree when it records one
+# (`core.worktree`, as a submodule does), else the directory holding `.git`.
+# A common dir that is neither (bare, or a separate git dir with no recorded
+# work tree) is echoed as it is, which is what `git worktree list` reports.
+_find_linked_worktree_main() {
+    local dir="${1:-$PWD}" raw git_dir common_dir main
+    raw="$(git -C "$dir" rev-parse --git-dir 2>/dev/null)" || return 1
+    [[ -n "$raw" ]] || return 1
+    git_dir="$(CDPATH='' cd "$dir" 2>/dev/null && CDPATH='' cd "$raw" 2>/dev/null && pwd -P)" || return 1
+    raw="$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null)" || return 1
+    [[ -n "$raw" ]] || return 1
+    common_dir="$(CDPATH='' cd "$dir" 2>/dev/null && CDPATH='' cd "$raw" 2>/dev/null && pwd -P)" || return 1
+    [[ -n "$git_dir" && -n "$common_dir" && "$git_dir" != "$common_dir" ]] || return 1
+    main="$(_find_common_dir_work_tree "$common_dir")" || main=""
+    [[ -n "$main" ]] || main="${common_dir%/.git}"
+    printf '%s\n' "$main"
+}
+
+# _find_main_checkout_root [<dir>] — echo the root of the MAIN checkout of the
+# repository <dir> (default $PWD) is in: the main checkout for a linked
+# worktree, and the checkout's own toplevel otherwise, wherever its metadata
+# lives. A <dir> inside git metadata (`<checkout>/.git/hooks`) answers with the
+# checkout that metadata belongs to. Returns 1 with nothing on stdout when no
+# checkout can be identified: outside a repository, and in the metadata of a
+# bare repo or of a separate git dir with no recorded work tree.
+_find_main_checkout_root() {
+    local dir="${1:-$PWD}" root raw common_dir
+    if [[ "$(git -C "$dir" rev-parse --is-inside-git-dir 2>/dev/null)" == "true" ]]; then
+        raw="$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null)" || return 1
+        [[ -n "$raw" ]] || return 1
+        common_dir="$(CDPATH='' cd "$dir" 2>/dev/null && CDPATH='' cd "$raw" 2>/dev/null && pwd -P)" || return 1
+        if ! root="$(_find_common_dir_work_tree "$common_dir")"; then
+            [[ "$common_dir" == */.git ]] || return 1
+            [[ "$(git -C "$common_dir" config --bool core.bare 2>/dev/null)" != "true" ]] || return 1
+            root="${common_dir%/.git}"
+        fi
+        [[ -n "$root" ]] || return 1
+        printf '%s\n' "$root"
+        return 0
+    fi
+    if root="$(_find_linked_worktree_main "$dir")"; then
+        printf '%s\n' "$root"
+        return 0
+    fi
+    root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [[ -n "$root" ]] || return 1
+    printf '%s\n' "$root"
+}
+
 # Retired dispatcher. Prints a migration message and exits 1 — it never looks
 # for, or runs, Python.
 #
