@@ -30,6 +30,7 @@ from .lvs_combine import (
 from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
+from .lvs_extraction_deck import parse_extract_report
 from .lvs_finfet import prepare_finfet_request
 from .lvs_ignore_devices import parse_ignore_devices_in_cells
 from .lvs_layout_short_nets import parse_layout_short_nets
@@ -70,6 +71,7 @@ _REQUEST_SECTION_FIELDS = {
         "def_net_names",
         "def_pins",
         "device_map",
+        "extract_report",
         "file",
         "form",
         "ignore_devices_in_cells",
@@ -193,6 +195,7 @@ class _LvsRunOptions:
     layout_short_nets: Any
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
+    extract_report: str | None
     engine: str = "klayout"
     strict_reference_parameters: bool = False  # issue #10538
 
@@ -475,6 +478,7 @@ def _parse_lvs_run_options(
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
+        extract_report=parse_extract_report(layout_spec, request_dir),
         engine=engine,
         strict_reference_parameters=parse_strict_reference_parameters(
             options, reference_spec

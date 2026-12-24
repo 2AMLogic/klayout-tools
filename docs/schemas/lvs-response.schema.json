@@ -600,6 +600,17 @@
           },
           "additionalProperties": true
         },
+        "extraction_deck": {
+          "type": "object",
+          "description": "Issue #11045. Present only when the request named layout.extract_report (pre-extracted layout.netlist): the deck that extracted the layout netlist, inherited from that klt extract report once its netlist_sha256 was shown to be the layout netlist's digest. name and content_hash are as the extract report records them; report is where it was read, as a {path, scope} object. provenance.deck stays the LVS-time deck (layout.deck) or null. klt lvs --check compares the hash under provenance.extraction_deck.content_hash and --check --rerun replays report.",
+          "required": ["name", "content_hash", "report"],
+          "properties": {
+            "name": {"type": "string"},
+            "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "report": {"$ref": "#/$defs/path_value"}
+          },
+          "additionalProperties": true
+        },
         "input": {
           "type": ["object", "null"],
           "properties": {

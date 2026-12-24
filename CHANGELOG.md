@@ -15,6 +15,21 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt lvs` inherits the deck that extracted a pre-extracted
+  `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
+  request key `layout.extract_report` (pre-extracted shape only) names the
+  `klt extract` report that wrote `layout.netlist`; once its `netlist_sha256`
+  is shown to be the netlist's digest, its `provenance.deck` is recorded
+  under `provenance.extraction_deck` (`{name, content_hash, report}`), beside
+  an unchanged `provenance.deck`. `klt lvs --check` compares that hash under
+  `provenance.extraction_deck.content_hash` and `--check --rerun` replays the
+  report. An `lvs` citation's `deck_drift` in `klt signoff` reads the
+  inherited deck — `current`/`stale` instead of a permanent `unverifiable` —
+  and, when `layout.deck` is also recorded, takes the worse state and reports
+  both entries under `deck_drift.decks`. Report-only: `status`, `reason` and
+  `tier` do not change. A request, report or citation without the key is
+  unchanged.
+
 ## 0.10.11 (2026-12-24)
 
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`

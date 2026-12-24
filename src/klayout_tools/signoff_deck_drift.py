@@ -9,10 +9,17 @@ deck comparison.
 A citation is ``stale`` when both deck hashes are available and differ. An
 item's grade depends on its cited evidence as usual, independently of the
 deck shipped by the grading build.
+
+An LVS report over a pre-extracted ``layout.netlist`` may record the deck
+that extracted it under ``provenance.extraction_deck`` (issue #11045). That
+deck is compared the same way and decides when no ``layout.deck`` is
+recorded; when both are recorded the worse state decides. Each entry is
+kept under ``deck_drift.decks``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ._deck_hash import source_file_hash
@@ -38,8 +45,10 @@ _STATE_RANK = {
     DECK_DRIFT_STALE: 2,
 }
 
+_EXTRACTION_DECK = "extraction_deck"
 
-def _recorded_string(report: dict[str, Any], *path: str) -> str | None:
+
+def _recorded_string(report: Mapping[str, Any], *path: str) -> str | None:
     """The string ``report`` records at ``path``, or ``None`` when it is
     absent, empty or not a string -- a malformed value is never echoed as
     evidence."""
@@ -68,12 +77,9 @@ def _running_drc_deck_hash(report: dict[str, Any]) -> str | None:
         return None
 
 
-def _running_deck_hash(kind: str, report: dict[str, Any]) -> str | None:
-    if kind == "drc":
-        return _running_drc_deck_hash(report)
-    if kind == "lvs" and is_runset_report(report):
-        return None
-    name = _recorded_string(report, "provenance", "deck", "name")
+def _installed_deck_hash(name: str | None) -> str | None:
+    """What this install records for the built-in deck ``name`` -- ``None``
+    when none is named or it cannot be hashed."""
     if name is None:
         return None
     try:
@@ -82,12 +88,20 @@ def _running_deck_hash(kind: str, report: dict[str, Any]) -> str | None:
         return None
 
 
-def _report_deck_drift(kind: str, report: dict[str, Any]) -> dict[str, Any]:
-    """One single-engine report's ``deck_drift`` entry: its recorded deck
-    hash against the one this install would record, and the klt build that
-    recorded it."""
-    cited = _recorded_string(report, "provenance", "deck", "content_hash")
-    running = _running_deck_hash(kind, report) if cited is not None else None
+def _running_deck_hash(kind: str, report: dict[str, Any]) -> str | None:
+    if kind == "drc":
+        return _running_drc_deck_hash(report)
+    if kind == "lvs" and is_runset_report(report):
+        return None
+    return _installed_deck_hash(_recorded_string(report, "provenance", "deck", "name"))
+
+
+def _deck_drift_entry(
+    cited: str | None, running: str | None, report: Mapping[str, Any]
+) -> dict[str, Any]:
+    """One deck's four-field entry: its recorded hash, the one this install
+    records for the deck named beside it, and the klt build ``report`` says
+    produced it."""
     if cited is None or running is None:
         state = DECK_DRIFT_UNVERIFIABLE
     elif cited == running:
@@ -100,6 +114,54 @@ def _report_deck_drift(kind: str, report: dict[str, Any]) -> dict[str, Any]:
         "running_deck_content_hash": running,
         "cited_klt_version": _recorded_string(report, "provenance", "klt_version"),
     }
+
+
+def _report_deck_drift(kind: str, report: dict[str, Any]) -> dict[str, Any]:
+    """One single-engine report's ``deck_drift`` entry: its recorded deck
+    hash against the one this install would record, and the klt build that
+    recorded it."""
+    cited = _recorded_string(report, "provenance", "deck", "content_hash")
+    running = _running_deck_hash(kind, report) if cited is not None else None
+    return _deck_drift_entry(cited, running, report)
+
+
+def _extraction_deck_drift(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The entry for an LVS report's inherited ``provenance.extraction_deck``
+    (issue #11045), or ``None`` when it records none: the hash the extract
+    report recorded against the installed deck it names."""
+    deck = get_path(report, ("provenance", _EXTRACTION_DECK))
+    if not isinstance(deck, Mapping):
+        return None
+    cited = _recorded_string(report, "provenance", _EXTRACTION_DECK, "content_hash")
+    name = _recorded_string(report, "provenance", _EXTRACTION_DECK, "name")
+    running = _installed_deck_hash(name) if cited is not None else None
+    return _deck_drift_entry(cited, running, report)
+
+
+def _extraction_deck_disclosure(
+    report: dict[str, Any], lvs_deck: dict[str, Any]
+) -> dict[str, Any] | None:
+    """``deck_drift`` for an LVS report that records
+    ``provenance.extraction_deck`` (issue #11045), or ``None`` when it
+    records none. ``lvs_deck`` is the entry of ``provenance.deck``.
+
+    Both decks are kept under ``decks`` -- ``lvs`` is ``None`` when the report
+    records no ``layout.deck``, so "no LVS-time deck" stays tellable from
+    "a deck this install cannot hash". The four fields are the deciding
+    side's: the extraction deck alone when it is the only one recorded, else
+    whichever state outranks the other, the extraction deck on a tie.
+    """
+    extraction = _extraction_deck_drift(report)
+    if extraction is None:
+        return None
+    sides: dict[str, Any] = {"lvs": None, "extraction": extraction}
+    deciding = extraction
+    if _recorded_string(report, "provenance", "deck", "name") is not None:
+        sides["lvs"] = lvs_deck
+        deciding = max(
+            (extraction, lvs_deck), key=lambda side: _STATE_RANK[side["state"]]
+        )
+    return {**deciding, "decks": sides}
 
 
 def deck_drift_disclosure(kind: str, envelope: dict[str, Any]) -> dict[str, Any]:
@@ -125,10 +187,19 @@ def deck_drift_disclosure(kind: str, envelope: dict[str, Any]) -> dict[str, Any]
     projection itself, which is that report verbatim. A projection whose
     native side is absent (``reports.native: null``) reads as a single-engine
     citation: there is no second deck to compare.
+
+    An LVS report that records ``provenance.extraction_deck`` (issue #11045)
+    carries the four fields of the deck that decides and ``decks`` --
+    ``{"lvs": <entry> | None, "extraction": <entry>}`` -- see
+    :func:`_extraction_deck_disclosure`.
     """
     if kind not in {"drc", "lvs", "erc"}:
         return {}
     primary = _report_deck_drift(kind, envelope)
+    if kind == "lvs":
+        inherited = _extraction_deck_disclosure(envelope, primary)
+        if inherited is not None:
+            return {"deck_drift": inherited}
     if kind != "drc":
         return {"deck_drift": primary}
     native_report = crosscheck_native_report(envelope)

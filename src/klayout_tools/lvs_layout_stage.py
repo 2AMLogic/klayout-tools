@@ -27,6 +27,7 @@ from .lvs_combine import (
     _unmatched_combine_devices_per_circuit_warnings,
 )
 from .lvs_coverage import _implausible_dimensions
+from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import resolved_keep, root_selected_circuit
@@ -92,6 +93,7 @@ class _LayoutStage(NamedTuple):
     #: netlist read without a `layout.deck` whose `X` cards a curated deck
     #: would recover (`[]` for every other request).
     deck_missing_warnings: list[dict[str, Any]]
+    extraction_deck: ExtractionDeck | None
 
 
 def _resolve_layout_stage(
@@ -109,7 +111,9 @@ def _resolve_layout_stage(
     Pure extraction from `run_lvs` (issue #5157): layout resolve, supply
     findings, per-circuit combine, FinFET bulk policy and the optional
     `flatten_layout`. Returns the locals later stages read; the warning lists
-    are created here and appended to later (collect-early/append-late)."""
+    are created here and appended to later (collect-early/append-late).
+    `extraction_deck` (issue #11045) is the deck of the `layout.extract_report`
+    a pre-extracted request names, bound to the resolved netlist, else `None`."""
     # Issue #9502: the handle the inline extraction keeps its
     # `LayoutToNetlist` in for the compare's `net.merged`/`net.split`
     # locations; there is no layout to read back for the `layout.netlist`
@@ -155,6 +159,7 @@ def _resolve_layout_stage(
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
     )
+    extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
     ignored_warnings = ignore_devices_warnings(
         opts.ignore_devices_in_cells, ignored_device_cells
     )
@@ -365,6 +370,7 @@ def _resolve_layout_stage(
         ignored_device_cells,
         ignored_warnings,
         deck_missing_warnings,
+        extraction_deck,
     )
 
 
