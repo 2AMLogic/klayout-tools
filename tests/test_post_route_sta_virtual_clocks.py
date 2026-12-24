@@ -99,7 +99,7 @@ def test_virtual_clocks_omitted_and_empty_declare_none():
         (["ext"], r"virtual_clocks\[0\] must be"),
         (
             [_EXT | {"port": "clk"}],
-            r"unknown key\(s\): port \(allowed: name, period_ns\)",
+            r"unknown key\(s\): port \(allowed: name, period_ns, duty_pct\)",
         ),
         (
             [{"name": "ext"}],
