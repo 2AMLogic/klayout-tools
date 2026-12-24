@@ -17,8 +17,8 @@ import shlex
 from typing import Any
 
 from . import sim_staging
+from ._spice_text import spice_directive_text
 from .sim_errors import SimError
-from .sim_staging_directives import _directive_text
 
 #: A ``pre_osdi <file>`` control command, classified like an include
 #: target. The staged file is a binary shared library, so it is shipped but
@@ -34,7 +34,9 @@ def pre_osdi_target(line: str) -> str | None:
     return None if match is None else sim_staging._unquote(match.group("target"))
 
 
-def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None:
+def closure_directive_target(
+    line: str, *, where: str, library: bool = False
+) -> tuple[str, str] | None:
     """The file a deck line references, as ``(directive, target)``, or
     ``None`` for a line that names no file.
 
@@ -51,9 +53,18 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     (#10305), by the same quote-aware rule the stager gives a netlist
     (#10268), so ``.include x.inc $ c`` names ``x.inc`` and a quoted
     filename keeps its own ``;``/``$``. The deck still ships verbatim.
-    Deck-list requests reject a trailing comment on a ``.lib <section>``
-    definition. The ``pre_osdi`` control command is read as written."""
-    directive = _directive_text(line)
+
+    Where a one-token ``.lib`` sits decides a comment on it (#10374).
+    ``library`` is True for a line of a file reached through a ``.lib <file>
+    <section>`` reference: there ngspice reads ``.lib tt $ c`` as the
+    section definition it is looking for (measured on ngspice 46 and 47),
+    so it names no file, with or without a comment. Everywhere else -- in
+    the deck itself, or in a file reached by ``.include`` -- ngspice does
+    not read the commented form as a definition (in the deck it tries to
+    open a library file named ``tt``), so it is refused by name there; the
+    bare form is kept as the no-file line it always was. ``pre_osdi`` is
+    a control command and is read as written."""
+    directive = spice_directive_text(line)
     match = sim_staging._INCLUDE_RE.match(directive)
     if match is not None:
         return "`.include`", sim_staging._unquote(match.group("target"))
@@ -71,11 +82,11 @@ def closure_directive_target(line: str, *, where: str) -> tuple[str, str] | None
     else:
         problem = f"{len(tokens)} argument(s)"
     if len(tokens) == 1:
-        if directive != line:
+        if directive != line and not library:
             raise SimError(
                 f"{where}: deck-list requests reject a trailing comment on the "
-                f"`.lib {tokens[0]}` section definition. Put the comment on a "
-                "`*` line of its own"
+                f"`.lib {tokens[0]}` section definition outside a library file. "
+                "Put the comment on a `*` line of its own"
             )
         return None
     if len(tokens) == 2:

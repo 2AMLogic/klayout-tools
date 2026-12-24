@@ -183,7 +183,10 @@ availability on your install and `--list-pdk-pcells` to list the cells.
   `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
   the vendor seal ring generated and read back. The volare `gf180mcuD` build
   ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
-  `0`).
+  `0`). `klayout_api_cells` reads the `USER` environment variable when it is
+  imported; a service or CI environment that sets none still loads it,
+  because klt supplies the account name for the load (issue #10500, see
+  [`unavailable[].reason`](#--list-pdk-pcells-json)).
 - **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
   The PDK's own `pycell4klayout-api` submodule must be populated; on a release
   tarball or an uninitialized submodule the packages that need that shim are
@@ -736,8 +739,9 @@ unroutable (no via in the metals stack lands on poly), so without it a gate
 still has to be contacted by hand. (With the strapped `finger_topology:
 "parallel"` shape below, the contact and pad land on the shared gate comb
 instead of on a per-finger landing pad, already a full `0.4` µm clear of the
-drain rail's metal.) Enabling it raises the landing pad's
-contact region `0.4` µm clear of the diffusion edge before drawing on it: a
+drain rail's metal; `gate_contacts`, described below, decides how many.)
+Enabling `gate_contact` raises the landing pad's contact region `0.4` µm
+clear of the diffusion edge before drawing on it: a
 contact-enclosure metal square centred on the bare `#461` pad would share an
 edge with the S/D local-metal pads either side and merge into one polygon,
 shorting the gate to source/drain. The unit device (and, for `diff_pair`, its
@@ -787,6 +791,25 @@ mode (matching what `klt extract` reports back), not `rows * cols` --
 the first finger either way, so `finger_topology` does not move a single edge
 or port there -- output stays the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple,
 byte-for-byte identical under both topologies.
+
+`gate_contacts` (issue #10573) decides how that `"parallel"` shape's gate
+comb is contacted once `gate_contact` is set. The default `"single"` is the
+original cell: one contact at the comb's centre, whatever the finger count,
+so the gate current of an outer finger runs the whole comb. `"per_finger"`
+puts one contact on the comb directly above every finger and stretches the
+local-metal pad into one continuous strap enclosing all of them; the comb
+grows under the strap's two ends so the outer contacts keep their poly
+enclosure. On the issue's unit (`gf180mcuD`, `w_um: 1.0`, `l_um: 0.28`,
+`fingers: 16`, one real device) `klt extract --deck gf180mcu --parasitics
+--resistance-graph` reports 295 Ω between the two outermost gate faces with
+`"single"` and 86 Ω with `"per_finger"`. The comb's centre, the unit's
+extent, every pitch and the reported `U<i>_G` are identical in both modes,
+the unit still extracts as one folded device, and the result is DRC-clean on
+the curated `sky130`, `gf180mcu` and `sg13g2` decks. `"per_finger"` needs
+`gate_contact: true`, `finger_topology: "parallel"` and `fingers` greater
+than 1: a request without them, or naming any other mode, is rejected with
+an error naming the accepted modes and the required settings. While it is in
+effect the report carries a `drc_hints.notes` entry saying so.
 
 Each unit device contributes three ports -- `U<i>_S`/`U<i>_D`
 (local-metal) and `U<i>_G` (poly, or local-metal with `gate_contact`) -- in
@@ -1122,6 +1145,7 @@ with their `.drc.json` reports checked in alongside).
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
+| `gate_contacts` | string | `"single"`       | How a `finger_topology: "parallel"` unit's contacted gate comb is contacted (issue #10573): `"single"` (one contact at the comb's centre) or `"per_finger"` (one contact on the comb above each finger, all enclosed by one continuous local-metal strap; on the issue's 16-finger GF180 unit the extracted resistance between the outermost gate faces drops from 295 Ω to 86 Ω). Must be `"single"` or `"per_finger"`. `"per_finger"` requires `gate_contact: true`, `finger_topology: "parallel"` and `fingers` > 1; any other combination is rejected with an error naming the accepted modes and the required settings. Neither mode moves `U<i>_G` or the unit's extent. |
 | `add_guard_ring` | bool | `false`           | Enclose the array in an automatically-sized tap/guard ring (issue #1493) — see above. Unlike `diff_pair`'s own param of the same name, defaults to `false`. |
 | `ring_gap_side` | string | `""`              | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`  | double | `0.0`              | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. On `ihp-sg13g2` (nfet) the *drawn* pSD opening — the requested gap snapped to the manufacturing grid on the PCell's own drawing grid, then inset by the tap-ring implant margin at each cut face — must additionally clear the deck's `psd.space.1` (0.31 µm). Near ~0.67 µm the outcome depends on where the cut faces snap (offset 0: `0.66` draws 0.300 µm and is rejected, `0.665` draws 0.310 µm and is accepted), so a request is rejected exactly when its drawn opening is below the rule, with the drawn opening and the rule named (issue #6790). On gf180mcu MOS arrays, the drawn guard-ring implant opening must clear 0.40 µm for both NFETs (`pplus.space.1`) and PFETs (`nplus.space.1`). Each side extends the implant 0.16 µm into the cut. With the default gf180mcuD geometry, a centered 0.715 µm west cut leaves 0.400 µm. A 0.0025 µm offset leaves 0.395 µm and fails the check (issue #6827). |
@@ -1332,7 +1356,9 @@ draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
 In a straight array, masks that enclose the whole unit or its contacted heads
 extend at least halfway across the column gap. The generator rounds their
-outer edges outward to the mask layer's manufacturing grid. At a bar spacing of
+outer edges outward to the mask layer's manufacturing grid. Where the curated
+deck declares no grid for the layer (sky130 `urpm`; `pSD`, `nSD` and `EXTBlock`
+on sg13g2 and sg13cmos5l), it uses the PDK's 0.005 µm grid. At a bar spacing of
 `0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
 and overlap by `0.005` µm. The poly bars keep the requested spacing.
 
@@ -1503,7 +1529,14 @@ die-level density rules; all 16 bodies enter the selector (a copy with each
 `HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
 reports every unit, `width_um` is never widened, and the request carries a
 `warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
-space between neighbouring high-sheet poly bars. `HRES.12b`'s `20` µm spacing between
+space between neighbouring high-sheet Poly2 bars, including dummies. If a
+drawn gap falls below the limit, `warnings[]` reports the smallest gap and
+the number of HRES.3 markers (issue #10273). The check also measures across
+folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
+clearance into `0.399` µm. Bars that abut form a single polygon for this check.
+The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
+at `0.4`. The warning leaves the drawn geometry unchanged.
+`HRES.12b`'s `20` µm spacing between
 `RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
@@ -3830,6 +3863,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
@@ -3934,7 +3989,7 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
   the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
   for it — see [Choice parameters](#choice-parameters). For every other type
   `choices` is reported for information only; the type check is unchanged.
-- `unavailable[].reason` — distinguishes three causes, never the same generic
+- `unavailable[].reason` — distinguishes four causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
     `missing_dependency` non-`null`): `"requires Python module '<name>', which
@@ -3957,6 +4012,19 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
     third-party PyPI dependency klt would need to add."` — the fix here is
     the same re-fetch-with-submodules fix as the previous case, never a
     third-party `pip install`.
+  - a **package that reads `USER` when it is imported, with no `USER` set
+    and no account entry for the process's uid** (issue #10500 — open_pdks
+    gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+    `os.environ["USER"]` at module scope): `"KeyError: 'USER' -- the package
+    reads the USER environment variable when it is imported, USER is unset,
+    and no account name could be looked up for this process to supply one;
+    set USER to the local service account name and retry"`. This is the
+    fallback. When `USER` is unset, klt supplies the process's account name
+    (Python's `getpass.getuser()`) while each vendor package loads and
+    removes it again afterwards, so the library loads as it does in a login
+    shell; the reason appears only where that lookup fails, such as a
+    container running under a uid with no passwd entry. A `USER` the caller
+    sets is passed through unchanged.
 
   See
   [`klt pdk pcell-check`'s "The `reason` string" section](pdk.md#the-reason-string-missing-dependency-vs-empty-vendored-directory)
@@ -4001,7 +4069,88 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default.
+  vendor default. The names are the vendor's as well, and one pair is easy to
+  misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
+  `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
+  The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
+  `{"l": 12, "w": 2}` extracts as a resistor 2 µm long and 12 µm wide, and
+  with `{"l": 2, "w": 12}` as one 12 µm long and 2 µm wide. Check
+  `--list-pdk-pcells`' `description` before sizing one.
+
+### PDK-variant environment variable
+
+A vendor PCell library is written to be loaded by the PDK's own KLayout
+autoload macro, and that macro can set process state the PCells then read.
+gf180mcu's `cap_mim` and `metal_resistor` read `GF_PDK_OPTION` — the
+variant's option letter — while drawing, to refuse a stack option the variant
+does not offer. The macro sets it; klt imports the packages without running
+the macro, so with the variable unset those two cells used to fail with
+`KeyError: 'GF_PDK_OPTION'`.
+
+`--pdk-pcell` supplies the variable from the variant `--pdk` resolved (issue
+#10492), so the caller exports nothing:
+
+| Family | Variable | Value |
+| --- | --- | --- |
+| `gf180mcu` | `GF_PDK_OPTION` | the letter that ends the variant name: `D` for `gf180mcuD`, `A` for `gf180mcuA` |
+
+- **Only when it is unset.** A value already in the environment is left alone
+  and reaches the PCell unchanged. If it differs from the resolved variant's
+  (`GF_PDK_OPTION=C` with `--pdk gf180mcuD`), the cell is still drawn for the
+  exported option, and `warnings` carries one entry naming both values.
+- **Only for the draw.** klt removes the value it supplied as soon as the
+  vendor has drawn, so nothing stays in the process environment and a later
+  draw for another variant gets that variant's own value.
+- **Nothing is guessed.** A variant name that is not the family name plus one
+  letter gets no value, and a PCell that reads the variable fails as before.
+- **A failed draw names it.** When a gf180mcu PCell fails while drawing, the
+  error message ends with the variable, the value the PCell saw and where
+  that came from: `klt set GF_PDK_OPTION=A for this draw, from PDK variant
+  'gf180mcuA'`, or the exported value next to the one the variant corresponds
+  to. The vendor's own reason is the `ERROR:` line on stderr (`Current stack
+  (A) doesn't allow this option`).
+- **The vendor draws for it, or nothing is written.** KLayout keeps a
+  library's PCell variant for as long as any layout in the process uses it,
+  keyed by the PCell and its parameters only, and answers a matching request
+  from that variant without running the vendor code again — so the variable
+  is not read, whatever it holds. This only arises in one process that keeps
+  a layout alive across requests (the Python API, an embedding application);
+  one `klt gen` run holds none. There, a request that would reuse a live
+  variant succeeds only if a live klt layout holds a validated draw for the
+  same option and the proposed geometry matches its static copy of the cell
+  hierarchy. Refreshing the vendor library can redraw the same cell under a
+  different option. If klt cannot verify the geometry, it exits `1` with
+  `… was not drawn …` before writing a file. Release the layout holding the
+  shared variant or run the request in a fresh process.
+
+The value is the resolved variant's, where the PDK's macro assumes `D`
+whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`
+`cap_mim` draws and a `MIM-B` one is refused; an assumed `D` would have done
+the opposite. `--list-pdk-pcells` does not mark which cells read the variable
+— klt does not inspect vendor code — and every gf180mcu draw gets it.
+
+### Negative counts on gf180mcu cells
+
+`klt gen --pdk-pcell` refuses a negative array or finger count on a
+`gf180mcu_klayoutapi` cell with an application error (exit `1`), before the
+vendor's draw starts and with no file written (issue #10730):
+
+| Parameter | Cells |
+| --- | --- |
+| `array_x`, `array_y` | the 12 resistors, `metal_resistor` included, and `efuse` |
+| `nf` | `nfet`, `pfet`, `nfet_06v0_nvt` |
+
+The vendor's code hands these counts to KLayout, which reads a negative one as
+a very large one: on the resistors and FETs the draw never returned and kept
+allocating memory. (`efuse` fails on open_pdks `f6eeac7` whatever its
+parameters.) The error names each negative parameter and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nplus_u_resistor': params.array_x=-1 must not be negative -- KLayout reads a negative count as a very large one, so the vendor's draw may never return (issue #10730)" } }
+```
+
+Counts of `0` and above are passed to the vendor unchanged. klt does not limit
+how large a count may be, and does not check counts in other PCell libraries.
 
 ### Choice parameters
 

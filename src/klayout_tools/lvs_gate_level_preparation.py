@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import lvs as _lvs
+from .extract_progress import stage
+from .lvs_progress import REFERENCE_CONVERSION
 from .verilog_module_names import reference_module_names_from_text
 
 
@@ -53,9 +55,20 @@ def _prepare_reference_stage(
     exactly as :func:`klayout_tools.lvs.read_reference_netlist` would --
     same steps, same diagnostics -- so a reference the converter rejects
     names the failing input immediately rather than after extraction.
+
+    The work is the ``reference_conversion`` stage of the run's narration
+    (issue #10074): on a large block the conversion alone runs for minutes.
     """
     if reference_spec.get("form", "plain-element") != "gate-level-verilog":
         return None
+    with stage(REFERENCE_CONVERSION):
+        return _prepare_gate_level_reference(reference_spec, request_dir, opts)
+
+
+def _prepare_gate_level_reference(
+    reference_spec: dict[str, Any], request_dir: str, opts: Any
+) -> _GateLevelPreparation:
+    """The pin-order resolution and conversion of a gate-level reference."""
     reference_netlist_path = _lvs._require_path(
         reference_spec, "netlist", "reference", request_dir
     )

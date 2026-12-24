@@ -448,12 +448,11 @@ def test_stage_lines_flag_off_empty_flag_on_pinned_query():
 
 
 def test_moved_worst_path_lines_stays_reachable_and_unchanged():
-    """`post_route_sta._worst_path_lines` (the name the golden at
-    test_post_route_sta.py:3337 pins) is the moved function, byte-equal."""
+    """`post_route_sta._worst_path_lines` is the moved function, whose Tcl
+    `test_worst_path_capture_used_the_shipped_tcl` pins to the capture."""
     from klayout_tools.post_route_sta_stages import _worst_path_lines as moved
 
     assert post_route_sta._worst_path_lines is moved
-    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == post_route_sta._worst_path_lines()
 
 
 # -- end-to-end through run_sta (stubbed engine) --------------------------------- #
