@@ -62,6 +62,7 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
+    "post_route_sta_port_check": None,
     "post_route_sta_register_nets": None,
     "post_route_sta_stages": None,
     "post_route_sta_violating_endpoints": (
