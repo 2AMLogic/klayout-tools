@@ -76,6 +76,23 @@ def capacitor_plate_regions(
     return top_region, bottom_region
 
 
+def _recognised_capacitor_top_regions(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
+) -> dict[str, kdb.Region]:
+    """Each drawn ``CapacitorDevice``'s top-plate marker region, keyed by
+    device name (issue #3021) -- what ``_compute_parasitics`` masks out of the
+    vertical-overlap pass for that capacitor's own plate nets. Capacitors with
+    no marker drawn are omitted, so a capacitor-free layout yields ``{}``.
+    """
+    regions: dict[str, kdb.Region] = {}
+    for capacitor in deck.capacitors:
+        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
+        if top_region.is_empty() or bottom_region.is_empty():
+            continue
+        regions[capacitor.name] = top_region
+    return regions
+
+
 def _unselected_capacitor_variant_warnings(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
 ) -> list[str]:

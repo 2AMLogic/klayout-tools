@@ -336,6 +336,11 @@ def _load_request_and_proposals(
         # than hiding them behind the request's own. `_raise_all_collected`
         # always raises here (`str(exc)` keeps the list non-empty).
         _raise_all_collected([*errors, *_index_errors(indices), str(exc)])
+    bench = request_doc["testbench"]
+    if isinstance(bench, dict) and "command" in bench:
+        raise _fv.FunctionalVerificationError(
+            "testbench.command cannot be combined with --mutations"
+        )
     _fv._reject_verilog_top_mutations(request_doc.get("testbench"))
     raw_sources = request_doc.get("sources")
     errors.extend(_index_errors(indices))
