@@ -87,6 +87,19 @@ def _fail_receipt_writes(patched, *, when=lambda document: True) -> None:
     patched.setattr(sim_batch_shard_map, "_publish_batch_json", publish)
 
 
+def _time_out_unconfirmed(fleet) -> None:
+    """The fleet takes the next launch, but its command times out and neither
+    the job's status nor the inventory can be read, so the client cannot tell
+    (issue #10665)."""
+
+    def unreadable(job_id):
+        fleet.status_reads = [fake_completed("", returncode=254, stderr="SlowDown")]
+        fleet.inventory_readable = False
+
+    fleet.on_launch = unreadable
+    fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
+
+
 def _read(path) -> dict:
     return json.loads(path.read_text())
 
@@ -278,9 +291,11 @@ def test_resume_launches_a_recorded_job_the_fleet_never_took(
 
 
 def test_resume_reattaches_to_a_job_whose_launch_command_timed_out(run, fleet):
-    fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
-    with pytest.raises(sim.SimError, match="timed out"):
+    _time_out_unconfirmed(fleet)
+    with pytest.raises(sim.SimError, match="timed out") as unknown:
         run()
+    assert unknown.value.code == "batch_launch_unknown"
+    fleet.inventory_readable = True
 
     report = run(resume=True)
 
@@ -426,11 +441,12 @@ def test_a_relaunch_with_an_unknown_outcome_is_not_submitted_as_a_second_job(
     run, fleet, killed_during_launch
 ):
     job_id = killed_during_launch(age_s=9000.0)
-    fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
+    _time_out_unconfirmed(fleet)
 
     with pytest.raises(sim.SimError, match="timed out"):
         run(resume=True)
 
+    fleet.inventory_readable = True
     assert fleet.submitted == {job_id}
     _assert_collected(run(resume=True), job_id)
     assert fleet.paid == [job_id]
