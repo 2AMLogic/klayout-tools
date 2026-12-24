@@ -9,7 +9,7 @@ extraction" below).
 ```
 klt extract <file> [--engine klayout|klayout-runset] --deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 [--deck-file <runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
-klt extract --check <report.json> [--rerun] [--format text|json]
+klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
 
 This is phase 2 of Epic #153 (`klt lvs`/`klt extract`), the build carried by
@@ -907,6 +907,29 @@ regardless of which verb (or how many process boundaries) placed it. See
 [`docs/cli/drc.md`](drc.md) → "Mixed sky130_fd_sc_hd + analog-macro layout"
 and [`docs/cli/lvs.md`](lvs.md) → "Mixed sky130_fd_sc_hd + analog-macro
 netlist" for the same artifact's DRC/LVS findings.
+
+### Minimum `klayout` module version (issue #10822)
+
+`klt extract` needs the `klayout` Python module at `0.30` or later — the
+floor `pyproject.toml` declares as `klayout>=0.30`. A resolver never pairs
+this package with an older module, but an install made with `--no-deps`
+beside one does. On `klayout==0.28.17.post1` extraction died mid-run with
+`AttributeError: 'Netlist' object has no attribute 'top_circuits'`. Every
+engine now checks the imported module's version before it runs, and a
+below-floor version is an application error (exit 1):
+
+```text
+klt extract: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that `klt extract`, `klt lvs` and `klt pex` are built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
+```
+
+Under `--format json` the same message is the `error.message` of the
+[error envelope](../json-contract.md#error-shape) on stderr, with empty
+stdout. `--check <report> --rerun` re-runs the extraction and reports the
+same error. `0.30` and every later release run as before, and an
+unresolvable or unparseable version never blocks. `--check` without
+`--rerun` runs no engine and is unchanged. See
+[`../design/klayout-engine-version-pin.md`](../design/klayout-engine-version-pin.md)
+→ "Engine version compatibility".
 
 ### Engine-version drift: `provenance.klayout_version_mismatch` (issue #7824)
 
@@ -4260,6 +4283,99 @@ the cut resistance is a single placeholder (`ASSUMED_CUT_OHM`) with no public
 source. Diffusion and poly are not curated, so only the metal stack
 contributes. Do not use these values for signoff.
 
+### Reading a probed gate (`--probe`, issue #10828)
+
+`--probe` works on a FinFET deck and is answered on the connectivity above,
+which `klt erc` cannot see: it reads the raw gate layer as drawn, where the
+gate polygons of successive rows abut and only `GCut` separates the fingers
+(see [`erc.md`](erc.md), "`gate_count` counts extracted nets"). That matters
+for `klt erc`'s `floating_gate_allowed`, which excuses a floating gate whose
+whole reported bbox lies in one declared box. Before declaring one, a caller
+has to tell, for each finger, a dummy gate from a device gate wired only
+through the middle of line from a real floating gate, and the extractor is
+where that distinction exists:
+
+```bash
+klt extract --deck asap7 --top DFFASRHQNx1_ASAP7_75t_R --format json \
+  --probe 'name=g,layer=poly,x=0.135,y=0.054' cell.gds
+```
+
+(That point is on a gate of the public cell, and its net is also a source or
+drain in `devices[]`: a wired device gate.)
+
+**Roles on this deck** are the planar vocabulary, addressed to the FinFET
+conductors:
+
+| role | conductor |
+|------|-----------|
+| `poly` | the gate after `GCut` (10/0) is subtracted |
+| `well` | the n-well (1/0); the deck registers no tap conductor |
+| `metal<i>` | `M1`..`M9`, so `metal0` is `M1`, the level `V0` lands on |
+
+`LIG` and `LISD` carry connectivity but are not roles: a probe naming either
+is an application error that lists the roles. Probe the gate (`poly`) or the
+metal they join it to. A role also answers for a layer connected to its
+conductor: `poly` over a `LIG` strip with no gate under it returns the strip's
+net, `metal0` over a `V0` with no `M1` returns the via's net, and `well` over
+N-diffusion with no n-well drawn returns that diffusion's net. So probe where
+the conductor you mean is drawn. A point 1 dbu outside a shape still counts as
+on it.
+
+**What a probed gate reports.** The classes of a reported
+`erc.floating_gate` do not all read the same:
+
+| The finger is | The probe reports |
+| --- | --- |
+| a device gate wired to a source/drain through `LIG`/`LISD` only, no `V0` | `found: true`, the same `net` and `cluster_id` as a probe on that source/drain |
+| a device gate with a channel and nothing on it (a real floating gate) | `found: true`, on a net whose only device terminals are gates: its own label if it carries one, else a `$N` placeholder (`net: null` on a layout that places child cells) |
+| a dummy with a gate label | `found: true`, the label, on a net with no device on it |
+| a dummy: gate over no active, unwired and unlabelled | `found: false`, exactly as empty space |
+
+The last row is the limit to know. The extractor purges a net that has no
+device terminal and no name, so `found: false` cannot by itself separate a
+drawn dummy from nothing drawn there: a dummy is settled by its geometry (no
+`Active` under the finger) or by its label, not by the probe.
+
+**Settling a finger.** A probe row names a net and lists none of its
+terminals, so a floating gate and a gate driven from a pin both read
+`found: true` on a net that no source or drain touches. Read the rest of the
+report with it. That comparison is by name, so **it needs a flattened file as
+soon as the layout places child cells**, also for a device drawn in the top
+cell (see "Layouts that place child cells" below). Labels can repeat, so on any
+layout two unconnected nets can share a name in `devices[].nets`; probe both
+and compare `cluster_id`.
+
+- **Wired to a source/drain?** Look for the probed net in `devices[].nets`,
+  comparing each device's `g` with every `s` and `d`. A second probe on the
+  source/drain is no substitute: one drawn as `LISD` alone (no `V0`, no `M1`)
+  reads `found: false` on `metal0`, and `LISD` is not a role.
+- **A net that only gates use** is not yet a floating one: an input pin's
+  gates read the same way. Check it for a pin or label (`nets[].pin`,
+  `nets[].label_positions_um`) and for metal (a probe on `metal<i>` with the
+  same `cluster_id`) before calling it floating.
+
+**Layouts that place child cells.** A FinFET extraction keeps each child cell
+as its own circuit, so `nets[]` and `devices[]` list the selected cell only.
+Probes on such a layout are answered on a flattened copy of the top cell (a
+second extraction) and find what probes on the flattened file find:
+
+- `cluster_id` is **negative**. Compare it with the other `probes[]` rows of
+  the same report; it indexes no `nets[]` row.
+- an unlabelled net reads `net: null` with `found: true` (text output:
+  `unnamed net (cluster_id N)`). The copy numbers its `$N` placeholders
+  independently, and the same `$N` in `devices[]` or the netlist can be a
+  different net, so none is reported.
+- `devices[]` does not list the children's devices, and its net names are the
+  hierarchical run's even for a top-cell device. Do not match a probe's `net`
+  against it: flatten the layout, extract that file and probe it when you need
+  `devices[].nets`.
+
+**Columns across rows.** Because `poly` is the cut gate, two fingers that
+share a column across a row boundary are two nets: a probe on each gives
+different `cluster_id`s, or one `found: false`, where `klt erc` reports the
+column as one gate. A point inside the `GCut` is `found: false` unless `LIG`
+crosses it there.
+
 ### Not supported (refused by name)
 
 `--pdk`/`--pdk-root`, `--top-cell-pins`,
@@ -4268,11 +4384,13 @@ contributes. Do not use these values for signoff.
 `--subcircuit`, `--hierarchical-cells`, `--substrate-spreading` and
 `--label-scope` (issue #9298) each exit 1,
 naming the option.
-None of them has a FinFET implementation. `--pins` and `--def-net-names`
-(issue #4559) are supported: they reuse the planar declared-pin demotion and
-DEF net-name rename, which is what `klt place-and-route`'s `post_route_spef`
-pass needs on a routed ASAP7 GDS. A hard macro placed from an abstract
-LEF view contributes no devices on this deck. With `--def-net-names`, a
+None of them has a FinFET implementation. `--probe` (issue #10828) is
+supported and reads this deck's own connectivity ("Reading a probed gate"
+above). So are `--pins` and `--def-net-names` (issue #4559): they reuse the
+planar declared-pin demotion and DEF net-name rename, which is what `klt
+place-and-route`'s `post_route_spef` pass needs on a routed ASAP7 GDS. A
+hard macro placed from an abstract LEF view contributes no devices on this
+deck. With `--def-net-names`, a
 named route connected only to such macro pins keeps its wire parasitics
 when the device-free instances are purged. Ports keep their pins and
 macro-to-macro nets stay internal. Without the option the purge still
@@ -4293,6 +4411,9 @@ DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
   net-level `NetlistComparer` check (`NFIN` compared exactly) on `INVx1`,
   `NAND2xp5`, `AND2x2`, `DFFHQNx2` and `ICGx2`, plus the LVT library's
   model classes.
+- **Probes** (`tests/test_asap7_finfet_probe.py`, issue #10828): a gate
+  wired through `LIG`/`LISD` only, a floating gate, a dummy and a
+  `GCut`-separated column, each read through `--probe`.
 - **Corpus survey** (one-off, 2026-10-07): **191 of the 208** RVT cells
   that draw devices match their CDL at net level. That run joined the well
   net to `VDD` and `vsubs` to `VSS` by name, which is a comparison-side
@@ -4866,7 +4987,8 @@ deck-specific, not the PDK's own numbering:
 | `gf180mcu` | `Metal1` | `Metal2` | `Metal3` | `Metal4` | `Metal5` | — |
 
 (`klt extract` quotes the deck's own role list when it rejects an unknown one.)
-`well` is tried against `nwell` then the tap region, as for labels.
+`well` is tried against `nwell` then the tap region, as for labels; a FinFET
+deck has no tap conductor, so there `well` is the n-well alone.
 
 **JSON.**
 
@@ -4881,11 +5003,19 @@ deck-specific, not the PDK's own numbering:
 
 - `net` is exactly the `nets[].name` of that net and `cluster_id` its
   `nets[].net_id`, both read after every rename (`--def-net-names`, `--pins`,
-  `--rename-declared-pins`) and purge pass, so they always match `nets[]`.
+  `--rename-declared-pins`) and purge pass, so they always match `nets[]` --
+  except on a FinFET layout that places child cells. There `cluster_id` is
+  negative and belongs to `probes[]` alone, an unlabelled net has `net: null`
+  with `found: true`, and `net` is not to be matched against `nets[]` or
+  `devices[]` ("Reading a probed gate" below).
 - `cluster_id` is stable within one run only; do not store it across runs.
 - Output is in request order. A malformed spec, a missing key or a duplicate
   `name` is an application error (exit 1, the standard error envelope), as is a
-  `layer` the deck has no role for. FinFET decks refuse `--probe` by name.
+  `layer` the deck has no role for.
+- A FinFET deck takes `--probe` too and answers on its own connectivity, the
+  one place a dummy gate, a gate wired through the middle of line and a real
+  floating gate read differently: see "Reading a probed gate" below, under
+  "ASAP7 FinFET extraction".
 
 **`found: false` is never an error and never a guess.** It is reported for a
 point on empty space, inside a masked black-box region, or on a wire the
@@ -7535,7 +7665,9 @@ klt extract cell.gds --deck sky130 --parasitics \
 - **Scope.** The two selector lists only: `--mom-net`, `--mom-rlc-net`,
   `--substrate-spreading` and `--parasitic-variant` keep naming nets by
   spelling. `klt pex` forwards `--critical-net` but not `--probe`, so a
-  `probe:` selector there is refused by name. FinFET decks refuse `--probe`.
+  `probe:` selector there is refused by name. A FinFET deck takes `--probe`
+  (issue #10828) but still refuses `--critical-net` and `--parasitics-net`,
+  so a `probe:` selector is refused there as well, naming that flag.
 
 Requests whose exact-name entries use neither prefix keep their previous
 selection and report behavior. The optional probe association fields use the
@@ -8947,8 +9079,8 @@ a layout with no dead metal), and `dead_metal_omitted` is `false` unless the
 flag was given. Detection is not skipped — the flag drops the rows, it does
 not make extraction cheaper.
 
-Both `--check` modes handle a flagged report. Cheap mode only compares the
-recorded input/deck hashes, and `--check <report> --rerun` replays the flag
+Both `--check` modes handle a flagged report. Cheap mode compares the
+layout, deck and netlist hashes, and `--check <report> --rerun` replays the flag
 from the committed `dead_metal_omitted`, so a report committed with
 `--omit-dead-metal` reruns with it and shows no drift.
 
@@ -9939,6 +10071,26 @@ promoted pin on that net needs a unique label site and retains its own node.
 Remaining device terminals use the existing one-to-one placement match.
 For a leg with several owned ports, its `terminals[].graph_terminals` lists
 the full group and `graph_terminal` names its representative.
+
+Two cases are resolved before the reduction (issue #10576):
+
+- **Coincident card terminals.** Card terminals with a pair resistance of
+  exactly `0.0` are one electrical node, for example two parallel MOS fingers
+  on one diffusion stripe. They are written on one node, so their
+  `terminals[]` entries report the same `leg_net`. A card terminal 0 ohm from
+  the pin stays on the net itself. If every terminal coincides, the network
+  has no resistor (`resistor_count` `0`). Ports 0 ohm apart that disagree
+  about their resistance to a third port keep the star with
+  `singular_system`.
+- **Isolated device faces.** A `device@` face may be the only port on its
+  conductor, such as gate poly past the channel. When its card terminal owns
+  another face on the conductor that holds all the other ports, the isolated
+  face is left out and the connected face is the representative.
+  `graph_terminals` still lists both. `pair_resistance_ohm` keeps the `null`
+  pairs and `diagnostics` keeps `terminals_disconnected`. A disconnected
+  group with a whole card terminal, several ports, an unowned port, a pin or
+  a `via@` contact keeps the star with `pair_resistance_unavailable`.
+
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
 
@@ -9964,7 +10116,7 @@ The graph report retains the full `pair_resistance_ohm` matrix. Reduction
 applies the terminal ties and selects the retained pairs. For `T` retained
 terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve
 checks the resulting resistors against those pairs to 1e-6 relative
-tolerance. A disconnected graph (`pair_resistance_unavailable`) or
+tolerance. Any other disconnected graph (`pair_resistance_unavailable`) or
 inaccurate reduction (`singular_system`) keeps the legacy network. On a net
 that contact grouping admitted (next section) each card terminal already is
 one graph port, so no tie remains to apply and the matrix is sized to the
@@ -11001,7 +11153,7 @@ numbering described in
 | `pin_renames` | object \| `null`           | Additive field (issue #2854). `null` unless `--rename-declared-pins` was given, otherwise the declared-name rename report: `{ "declared": [string, ...], "declared_pins": [string, ...] \| null, "def_pins": [string, ...] \| null, "renamed": [{"from": string, "to": string}, ...], "findings": [{"severity", "code", "net", "message", ...}, ...] }`. `declared_pins`/`def_pins` echo each original argument separately (`null` for "flag not given", a list — `[]` included — for "flag given"; the echoes `--check --rerun` replays both demotion passes from, since the two sets are not interchangeable); `declared` is the union of `--pins`/`--def-pins` the renames resolved against — the rename pass's own matching set, retained for readers; `renamed` lists every `'joined name' -> 'declared name'` rename performed (sorted by `from`, names in the same `\|`-joined spelling `nets[].name` uses); `findings` carries the `error`-severity `declared_pin_short` (a net matching 2+ declared names — a short between interface pins, reported and never repaired) and the `warning`-severity `declared_pin_rename_collision` (a rename skipped because another net already carries the target name) entries, each mirrored into `warnings[]`. See "Renaming promoted pins to their declared name" above. |
 | `safe_spice_names` | object                     | Additive field (issue #9207), present only under `--safe-spice-names`: `{"nets": {<report spelling>: <deck spelling>}, "devices": {<name>: <spice_name>}, "instances": {<card token before>: <after>}, "collisions": [str, ...]}` — every rename the final pass made, keys sorted, plus the original names that needed a `_dup<n>` suffix. Its presence is what `--check --rerun` replays the flag from. Absent (with every `spice_name`) on an unflagged run. See "Safe SPICE names" above. |
 | `rename_declared_pins` | boolean                | Additive field (issue #2854). The effective `--rename-declared-pins` value — always present (`false` when the flag was not given), unlike `pin_renames`' null-unless-given convention, so `--check --rerun` replays the rename from it plus the `pin_renames.declared_pins`/`pin_renames.def_pins` echoes. |
-| `probes` | array\<object\> | Additive field (issue #2986). One entry per `--probe`, in request order; always present, `[]` when none was given. Each entry is `{"name", "layer", "x_um", "y_um", "found", "net", "cluster_id"}`: `net` is the name as it appears in `nets[].name` and `cluster_id` is that net's `nets[].net_id`; both are `null` when `found` is `false`. See "Point-to-net probes" above. |
+| `probes` | array\<object\> | Additive field (issue #2986). One entry per `--probe`, in request order; always present, `[]` when none was given. Each entry is `{"name", "layer", "x_um", "y_um", "found", "net", "cluster_id"}`: `net` is the name as it appears in `nets[].name` and `cluster_id` is that net's `nets[].net_id`; both are `null` when `found` is `false`. On a FinFET layout that places child cells, `cluster_id` is negative and matches no `nets[]` row, `net` is not to be matched against `nets[].name`, and an unlabelled net has `net: null` with `found: true` (issue #10828). See "Point-to-net probes" above. |
 | `pdk`              | object \| `null`           | `{"variant", "root", "version"}` when `--pdk`/`--pdk-root` were given and resolved; `null` otherwise. `root` is `{"path", "scope"}` (issue #1376, schema_version 3) -- not the raw `--pdk-root` argument -- via the same `{path, scope}` shape `klt env-provenance` and `klt pex`/`klt sim`/`klt size` use: `scope: "repo"` with a repo-relative `path` when the PDK install lives inside the invoking repo, `scope: "external"` with `path: null` otherwise (a PDK install almost always is). Committing this response as evidence (the normal use of `--format json`) no longer bakes the resolving machine's absolute PDK install path (and possibly a username) into the record; `provenance.pdk` below already carries the same PDK's reproducible identity (name/source/version) without a path. |
 | `parasitics`       | object \| `null`           | Lumped RC summary when `--parasitics` was given; `null` otherwise. See "Parasitic (RC) extraction".     |
 | `declared_pins`    | array\<string\> \| `null`  | Additive field (issue #3061). The `--pins` set as given — a sorted list (`[]` included), or `null` when the flag was not given. Always present, independent of `--rename-declared-pins`; `--check --rerun` replays `--pins` from it. |
@@ -11142,6 +11294,7 @@ derivation described above), changes its content hash with no separate
 
 ```
 klt extract --check design.extract.json                  # cheap mode (default)
+klt extract --check design.extract.json --netlist published/design.spice
 klt extract --check design.extract.json --rerun          # full mode
 ```
 
@@ -11158,7 +11311,7 @@ resolution `klt signoff`'s `input_verified` gate applies to the same shape.
 A `scope: "external"`/`"absent"` `file` names no path by construction (the
 absolute path is deliberately never emitted): cheap mode reports it as the
 unverifiable `actual: null` an absent field gets, and `--rerun` as the same
-clean "no `'file'` field to rerun" error. `netlist_path` is read only for
+clean "no `'file'` field to rerun" error. In full mode, `netlist_path` is read only for
 whether it is `null` (a `--no-netlist` report replays as census-only): the
 re-run's own netlist always goes to a scratch directory, so whichever shape
 the committed report recorded it in — the `{path, scope}` envelope of
@@ -11185,11 +11338,15 @@ rerun" error.
 
 ### Cheap mode (default)
 
-Re-hashes the input layout stream and the deck named in the committed
-report's own `provenance` block (reusing
-`klayout_tools._provenance.sha256_file`, never reimplementing hashing) and
-compares each against the `sha256:`-prefixed digest the report already
-recorded — **no extraction engine re-run**. Response shape:
+Cheap mode hashes the input layout and deck against their recorded
+`provenance` digests. It also compares the exact bytes of the written SPICE
+netlist with `netlist_sha256`. Even an added comment changes this digest.
+The extraction engine does not run.
+
+A repo-scoped `netlist_path` resolves from the checkout containing the
+report. A legacy string names the file directly (relative to the current
+directory for a relative string). For a moved or external output, pass
+`--netlist FILE` to check that file in place of the recorded path.
 
 ```json
 {
@@ -11209,13 +11366,25 @@ recorded — **no extraction engine re-run**. Response shape:
       "expected": "sha256:<hex>",
       "actual": "sha256:<hex>",
       "match": true
+    },
+    {
+      "field": "netlist_sha256",
+      "expected": "<hex>",
+      "actual": "<hex>",
+      "match": true
     }
   ]
 }
 ```
 
-`status` is `"match"` only when every `checks[]` entry's `match` is `true`.
-A report with no recorded hash to compare against (e.g. one produced before
+`--no-netlist` reports and older reports without a raw netlist digest get a
+`netlist_sha256` row with `status: "not_checked"`, `match: false`, and a
+`reason` explaining the omission. Text output labels it `[NOT CHECKED]`.
+The layout and deck determine the verdict in these cases. If a netlist digest
+was recorded but the file cannot be read, the row gives the same status and
+the overall verdict is `unverifiable` (exit 4) unless another check detects drift.
+
+A report with no recorded input or deck hash to compare against (e.g. one produced before
 `provenance.input`/`provenance.deck.content_hash` existed) always renders
 that check `match: false` — a missing baseline is never treated as a pass
 (mirrors `klt signoff`'s `_grade_evidence()` "never a false pass"
@@ -11329,9 +11498,9 @@ error envelope under `--format json`.
 | ---- | --------------------------------------------------------------------------------------------------- |
 | `0`  | Extraction succeeded, netlist written. Under `--check`: the committed report still holds (`status: "match"`). |
 | `1`  | Failed to run — bad file, missing/unknown `--deck`, unresolvable PDK (when `--pdk`/`--pdk-root` given), a resolved PDK with no curated model-binding table entry for `--deck` (see "SPICE model binding" above), missing/ambiguous top cell, an unusable `--net-names-from-lvs` report (exit `1` with a documented `error.code` — see "Reference net names from an LVS report" above), or an engine error (e.g. device recognition producing a device with an unconnected terminal — most commonly a bipolar device-mark drawn exactly coincident with, rather than strictly enclosing, the terminal geometry it scopes; confirmed clean by this module's own test suite, issue #432). Under `--check`: a missing/unparseable committed report, or `--rerun` given without `--check`. |
-| `2`  | Usage error (missing argument, bad `--format` value, or combining `<file>` with `--check`) — from argparse. |
-| `3`  | Under `--check`: the committed report drifted from the current deck/input (`status: "drifted"`) — see "`--check` / `--rerun`" above. |
-| `4`  | Under cheap `--check`, a recorded input is unavailable and every comparable hash matches (`status: "unverifiable"`). |
+| `2`  | Usage error from argparse, such as a missing argument or a bad `--format` value. |
+| `3`  | Under `--check`, the comparison detected drift (`status: "drifted"`). This includes modified netlist bytes in cheap mode. |
+| `4`  | Under cheap `--check`, an input or netlist with a recorded digest is unavailable and every comparable hash matches (`status: "unverifiable"`). |
 
 Outside `--check`, there is no "ran but found problems" outcome for a fresh
 extraction; it either produces a netlist or it fails (matching `klt gen`'s

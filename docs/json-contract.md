@@ -934,6 +934,30 @@ Every other request's report is byte-identical to before;
 `docs/schemas/lvs-response.schema.json` describes both fields. See
 `docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
 
+`klt lvs` with `reference.form: "subckt-call"` gains one response field, one
+`mismatches[].category` value and one optional request field (issue #10538),
+all additive with no `schema_version` bump. `reference_parameter_coverage`
+lists, per converted device class, the instance parameters of the reference
+cards that the conversion read, ignored by a stated rule, or dropped. It is
+present for that reference form only, so every other report keeps the keys
+it had. Each class with a dropped parameter adds one
+`reference.parameter_dropped` entry: `severity: "warning"` by default, and
+`"error"` with a forced `status: "mismatch"` under
+`options.strict_reference_parameters: true`, which is echoed only when on.
+One upgrade-visible behaviour change rides along for an *existing* request
+shape. A `subckt-call` reference whose cards state a parameter the
+conversion neither uses nor ignores (`par=2` on a gf180mcu MIM capacitor,
+`pblow=0` on an `efuse`, `m=0.5` on a resistor) now carries that warning, so
+its `mismatch_count` and `category_counts` grow by one entry per such device class; `status`,
+`error_count` and the exit code are unchanged. `klt lvs --check --rerun` of a
+report committed before the change therefore reports `drifted` on
+`mismatch_count`, `mismatches` and
+`category_counts.reference.parameter_dropped` for such a reference, and
+replays unchanged for a reference that drops nothing: the new block itself
+is not compared against a report that lacks it.
+`docs/schemas/lvs-response.schema.json` describes the field. See
+`docs/cli/lvs.md`'s "`reference.parameter_dropped`".
+
 `klt lvs`'s `abstracted_cells[].resolution_source` value set grows by two
 (issue #9929), an additive widening with no `schema_version` bump. A cell
 whose pins `layout.abstract_cell_pins` declared (issue #9145) used to
@@ -1362,7 +1386,8 @@ shard's share of a run-wide deadline. `source` is `flag`, `request` or
 `default`, which keeps an explicit `0` (a flag or a request field) distinct
 from a setting that was never given. `waited_s` is the client's elapsed
 backoff sleep after retryable capacity refusals (`batch_no_capacity` /
-`batch_concurrency_cap`), rounded to a millisecond, and `attempts` the
+`batch_concurrency_cap`) and unconfirmed reservations
+(`batch_reservation_unconfirmed`), rounded to a millisecond, and `attempts` the
 re-launches that followed those sleeps; both are zero when the first launch
 succeeded, and upload, the provisioner's own run and polling never count.
 Each launched job carries its own observed values; a shard that a
@@ -1415,6 +1440,15 @@ derive the outcome from the counts. Additive fields only; no `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
 the diagnostic you get", for the recovery rules and what the record check
 covers.
+
+**Deck-list batch client timestamps (issue #10521).** For a single job,
+`environment.remote` records `client_submitted_at`, `client_launched_at`,
+`client_status_terminal_at` and `client_collected_at`. For a split run,
+each polled shard records its own four fields in
+`environment.remote.shards[i].remote`. Values are RFC3339 UTC timestamps
+or `null` for phases this client did not observe. A deck-list attach leaves
+submit and launch null. Best-effort recovery after a terminal failure leaves
+collection null.
 
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
@@ -3837,6 +3871,12 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+Progress written to stderr while a command runs is dropped the same way once
+its reader has gone, and the command finishes with the exit code a connected
+reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
+slow-rule and checkpoint lines, the batch backends' job lines and notices,
+`klt signoff --attest` item 9 progress, `klt artifact verify` progress and
+forwarded native KLayout diagnostics (issue #10414).
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
@@ -3958,6 +3998,7 @@ attest`'s stream checks.
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
   | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
+  | `sim` | `batch_reservation_unconfirmed` | `--backend batch`: 2am's fleet launcher refused the job because it could not confirm the reservation record it writes before requesting an instance (an S3 error, a denied write, throttling, or a credential lookup that timed out on the submitting host; the launcher does not say which). No instance was requested and the submitted job is intact. Used only for the launcher's own refusal (exit status `1` and its `error: cannot confirm this launch's ... refusing to launch` line): the same text as a warning, inside another error, or beside a signal or another exit status never gets this code and is never launched again. Returned after the client re-launched the same job id up to 3 times within any configured `batch.capacity_wait_s` budget; never treated as a capacity refusal. See [docs/cli/sim.md](cli/sim.md) "Capacity refusal and `batch_no_capacity`". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
@@ -4298,6 +4339,14 @@ is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
 quoted switching card is provably static is now `digital_not_in_place`. See
 [`cli/signoff.md`](cli/signoff.md).
 
+Issue #10445 adds, removes and renames no field. A declared `klt pex` run
+now refuses a testbench whose request states no readable transient stop time
+(another analysis kind, `analysis_steps`, `commands` / `decks`, or a stop
+time that is not a plain positive number), so every
+`stimulus.cards[].tran_stop_s` it writes is a number. `null` stays readable
+on a report saved before then and grades in `klt signoff` as it did. **No
+`schema_version` bump**.
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,
@@ -4540,12 +4589,17 @@ internal to the reduction. The flag adds the following fields.
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
   `--parasitic-variant` drop kept the star) for emission-time overrides. A
   written reduced network reproduces the pair resistances between retained
-  terminals after applying their ownership ties, within 1e-6 relative tolerance. A disconnected filtered network reports
-  `pair_resistance_unavailable`, and an inaccurate connected reduction reports
-  `singular_system`. Both keep the existing fallback model. The net's ground
-  capacitance splits equally across its terminal nodes (the documented
-  first-increment rule; per-node capacitance from the graph itself is the
-  roadmap's open question).
+  terminals after applying their ownership ties, within 1e-6 relative tolerance.
+  Card terminals 0 ohm apart share one node (issue #10576): their
+  `parasitics.nets[].terminals[]` entries carry the same `leg_net`, and
+  `resistor_count` is `0` when the whole net is one node. A `null` pair does
+  not rule out `reduced`: a device face alone on its conductor is left out
+  when its card terminal has another, connected face. A disconnected filtered
+  network reports `pair_resistance_unavailable`, and an inaccurate connected
+  reduction reports `singular_system`. Both keep the existing fallback model.
+  The net's ground capacitance splits equally across its emitted nodes (the
+  documented first-increment rule; per-node capacitance from the graph itself
+  is the roadmap's open question).
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
   into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
   the whole-net series sum (`legacy_resistance_ohm`) with the largest graph

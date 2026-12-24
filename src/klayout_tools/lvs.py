@@ -138,6 +138,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from .build_identity import require_supported_klayout
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
@@ -312,10 +313,7 @@ from .lvs_net_merge_split import (
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_netgen_includes import pin_order_record
-from .lvs_netgen_sources import (
-    pin_order_rerun_excludes,
-    source_route_replay_options,
-)
+from .lvs_netgen_sources import pin_order_rerun_excludes, source_route_replay_options
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,  # noqa: F401
     _retry_with_neutral_family_names,  # noqa: F401
@@ -952,8 +950,8 @@ def _aggregate_lvs_findings(
     # Issue #4200: explain a net.merged that is really a case-fold name collision.
     _annotate_case_collision_merges(mismatches, layout_circuit, "file" in layout_spec)
     # Issue #2952: an unresolved reference subcircuit call is a pre-compare
-    # finding that moves `status` below (after the combine downgrade), so it
-    # is never hidden behind `"inconclusive"`.
+    # finding that moves `status` below (after the combine downgrade), never
+    # hidden behind `"inconclusive"`; so is #10538's strict dropped parameter.
     mismatches.extend(unresolved_subckt_call_findings)
     # Issue #9149: same rationale -- a reference-stub pin an abstracted cell
     # lacks is a determination about the declared interfaces, not a
@@ -1176,8 +1174,8 @@ def run_lvs(
     after it is read, before circuit selection) / on the layout netlist
     (right after it is resolved -- meaningful for the pre-extracted
     ``layout.netlist`` shape, which can itself be hierarchical; a no-op for
-    inline ``layout.file`` extraction, which is already flat). Both default
-    ``false``, so omitting them leaves every verdict and every
+    inline ``layout.file`` extraction, uncalled circuits aside, issue #10816).
+    Both default ``false``, so omitting them leaves every verdict and every
     ``mismatches[]`` entry exactly as before. Each side actually flattened
     (its circuit count changes) yields its own ``severity: "warning"``
     ``topology.flattened`` entry, so a ``"match"`` reached after flattening
@@ -1339,6 +1337,7 @@ def run_lvs(
     if not isinstance(reference_spec, dict):
         raise LvsError("request.reference must be a JSON object")
 
+    require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
         return _run_runset_response(
             request, request_dir, portable_paths, omit_mismatches
@@ -1416,8 +1415,6 @@ def run_lvs(
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
     power_connectivity = ref_stage.power_connectivity
-    reference_device_bulk = ref_stage.reference_device_bulk
-    reference_placeholder_classes = ref_stage.reference_placeholder_classes
     reference_netlist = ref_stage.reference_netlist
     with stage(NETLIST_PREPARATION):
         # Issue #8191: `options.normalize_stacks` reduces every circuit pair the
@@ -1479,8 +1476,8 @@ def run_lvs(
             layout_circuit=layout_circuit,
             reference_netlist=reference_netlist,
             reference_circuit=reference_circuit,
-            reference_device_bulk=reference_device_bulk,
-            reference_placeholder_classes=reference_placeholder_classes,
+            reference_device_bulk=ref_stage.reference_device_bulk,
+            reference_placeholder_classes=ref_stage.reference_placeholder_classes,
             layout_placeholder_classes=layout_placeholder_classes,
             layout_hash_source=layout_hash_source,
             ref_stage=ref_stage,
@@ -1548,7 +1545,7 @@ def run_lvs(
         precompare_findings=(
             family_findings
             + layout_dimensions
-            + ref_stage.dimensions
+            + ref_stage.precompare_findings
             + layout_ignore_devices_warnings
             + layout_deck_missing_warnings  # issue #9923
         ),
@@ -1556,7 +1553,7 @@ def run_lvs(
         reference_gate_level_case_folds=ref_stage.reference_gate_level_case_folds,
         layout_pin_renames=layout_pin_renames,
         supply_findings=supply_findings,
-        unresolved_subckt_call_findings=ref_stage.unresolved_subckt_call_findings,
+        unresolved_subckt_call_findings=ref_stage.forced_mismatch_findings,
         abstract_cell_pin_findings=abstract_cell_pin_findings,
         open_pin_findings=open_pin_findings,
     )
@@ -1605,6 +1602,7 @@ def run_lvs(
         anchored_pins=comparison.anchored_pins,
         derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
+        reference_parameter_coverage=ref_stage.reference_parameter_coverage,
         counts=comparison.counts,
         device_classes=device_classes,
         net_correspondence=comparison.net_correspondence,
@@ -2165,6 +2163,7 @@ def rerun_lvs_report(
             "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
             "sg13g2_passive_pairing",
+            "reference_parameter_coverage",  # Issue #10538
         )
         if field not in committed
     )

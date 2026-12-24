@@ -50,10 +50,11 @@ CORPUS = (
 #: the native decks, on issue #10072 when the inductor definitions joined
 #: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
 #: added rpm.3 and rpm.7, on issue #10389 when the edge-direction
-#: disclosures were added, and on #10385 when the latch-up and ESD
-#: disclosures and five area markers joined the deck.
+#: disclosures were added, on issue #10385 when the latch-up and ESD
+#: disclosures and five area markers joined the deck, and on issue #10417
+#: when the edge-direction disclosures extended to poly and met1 to met5.
 SKY130_DECK_HASH = (
-    "sha256:f6fa90f01765ad9ca6ed1c13a8f429e0e72fbf222d2ddb03cb107d9c978994c4"
+    "sha256:bd2ea83ee616c61f3afbfa774adc65aa10343b39c75a7056c75e55c6b621cedb"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

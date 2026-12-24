@@ -85,7 +85,9 @@ def _print_probes(probes: list | None) -> None:
     for probe in probes or []:
         where = f"{probe['layer']} ({probe['x_um']}, {probe['y_um']})"
         if probe["found"]:
-            print(f"probe {probe['name']}: {where} -> {probe['net']}")
+            # Unnamed: a FinFET layout with child cells has no `$N` to quote.
+            net = probe["net"] or f"unnamed net (cluster_id {probe['cluster_id']})"
+            print(f"probe {probe['name']}: {where} -> {net}")
         else:
             print(f"probe {probe['name']}: {where} -> not found")
 
@@ -212,7 +214,7 @@ def _print_text(report: dict) -> None:
         # so say why rather than leaving a reader to guess.
         parasitics_nets = parasitics.get("parasitics_nets")
         if parasitics_nets:
-            print(f"parasitics_nets: {', '.join(parasitics_nets)}")
+            print(f"parasitics_nets: {', '.join(map(escaped, parasitics_nets))}")
         # Additive (issue #3056): only printed when --parasitic-variant was given.
         if parasitics.get("parasitic_variant"):
             print(f"parasitic_variant: {', '.join(parasitics['parasitic_variant'])}")
