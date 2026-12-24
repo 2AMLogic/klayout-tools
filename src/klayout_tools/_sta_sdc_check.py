@@ -333,19 +333,26 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
     return seen
 
 
-def _left_out_clock_ports(commands, cmd, per_port, clock_ports, covered, out):
-    """Issue #10687: ``[all_inputs]`` delays every secondary clock port, but
-    the session leaves out each one without an entry (``clock_ports`` names
-    the primary first). Each is reported per bound the line sets, unless the
-    SDC names the port for that bound too."""
-    left_out = [p for p in clock_ports[1:] if p not in (per_port or {})]
+def _left_out(commands, cmd, per_port, clock_ports, covered, out):
+    """A bound an all-ports SDC line delays while the session sets none:
+    every bound of a secondary clock port without an entry (issue #10687;
+    ``clock_ports`` names the primary first), or a bound the port's entry
+    omits (issue #10863). Each is reported per line that sets the bound,
+    unless the SDC names the port for that bound too."""
+    entries = per_port or {}
+    ports = [p for p in clock_ports[1:] if p not in entries]
+    left_out = [
+        (port, side)
+        for port in [*ports, *sorted(entries)]
+        for side in ("min", "max")
+        if port not in entries or entry_bound(entries[port], side) is None
+    ]
     out.extend(
         _mismatch(cmd, port, c["value"], None, bound=side, line=c["line"])
         for c in commands
         if c["cmd"] == cmd and c["subject"] is None
-        for port in left_out
-        for side in c["sides"]
-        if (port, side) not in covered
+        for port, side in left_out
+        if side in c["sides"] and (port, side) not in covered
     )
 
 
@@ -354,7 +361,7 @@ def _compare_delays(commands, cmd, scalar, per_port, clock_port, out, clock_port
         commands, cmd, scalar, per_port, clock_port, clock_ports, out
     )
     covered = {(subject, side) for subject, side, _clock in seen}
-    _left_out_clock_ports(commands, cmd, per_port, clock_ports, covered, out)
+    _left_out(commands, cmd, per_port, clock_ports, covered, out)
     for side in ("min", "max"):
         if scalar is not None and (None, side, clock_port) not in seen:
             if (None, side) not in covered:
