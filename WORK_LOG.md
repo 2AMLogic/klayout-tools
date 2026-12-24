@@ -9,6 +9,53 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #10864**: fix(drc): disclose unchecked IHP transistor rules, mark lists partial
+- **PR #10585**: fix(pex): reduce nets with coincident card terminals or an isolated gate face
+- **PR #10862**: fix: refuse klt cut and fill outputs that alias the input
+- **PR #10858**: fix(sta): report SDC input delays on clock ports in sdc_check
+- **PR #10579**: fix: verify the written netlist in cheap extraction checks
+- **PR #8497**: ci: move CodeQL to advanced setup and path-gate the Rust leg
+- **PR #10843**: feat(benchmark): add layout protocol 2.0.0 with klt and bare arms
+- **PR #10837**: fix: refuse a below-floor klayout module in extract and lvs
+- **PR #10836**: feat: answer klt extract --probe on FinFET decks
+- **PR #10835**: feat(erc): let floating_gate_allowed entries pin the layout
+- **PR #10834**: docs(signoff): explain how item 1 binds a value a helper script reads
+- **PR #10827**: fix: name anonymous layout devices by their wiring in the lvs rerun view
+- **PR #10826**: fix(lvs): name uncalled circuits in the topology.flattened disclosure
+- **PR #10823**: fix: escape test names in functional-verification text output
+- **PR #10810**: feat: record klt yield input digests and re-hash them with --check
+- **PR #10809**: fix: keep pex attach shard maps until every leg collects clean
+- **PR #10802**: feat: support caller-scored functional regressions
+- **PR #10786**: fix: grade gf180mcu Metal5 as MetalTop on the 5LM variants
+- **PR #10781**: fix(drc): measure a MiM bottom plate's own lead in mim.space.1
+- **PR #10661**: fix(sim): stop batch --resume launching beside an unfinished job
+- **PR #10553**: fix(netlist): fail on an instance with an empty symbol reference
+- **PR #10498**: fix: retry a batch launch refused before allocation and replay credential lookups
+- **PR #10850**: Merge 16 approved PRs in one step
+- **Issue #10737** (closed): IHP curated DRC decks: Gat.c, Gat.f, Cnt.j, pSD.i1 and pSD.j1 are neither checked nor disclosed, and the report does not say the list is partial
+- **Issue #10576** (closed): pex --resistance-network: zero-ohm terminal pairs and an isolated second gate face send a solved net back to the legacy star
+- **Issue #10764** (closed): klt cut and klt fill replace their input when -o names it in other letter case, or as ~/ or file:
+- **Issue #10687** (closed): klt sta: sdc_check reports match for an SDC input delay on a clock port the session leaves out
+- **Issue #10569** (closed): klt extract --check: the cheap check does not verify the written netlist against netlist_sha256
+- **Issue #6376** (closed): klt signoff --records: wrong path in the write-failure message, and vestigial 'sources' handling
+- **Issue #10828** (closed): klt erc: a floating_gate_allowed box needs a per-gate attribution the tool cannot produce (no point-to-net probe on a FinFET deck; reported gates merge fingers across rows)
+- **Issue #10822** (closed): extract: 0.9.1 crashes with AttributeError on klayout 0.28.x (Netlist has no top_circuits)
+- **Issue #10804** (closed): klt pex --attach: a failed or partial sharded leg loses its batch-shards.json, so its paid jobs cannot be collected again
+- **Issue #10800** (closed): functional-verification: no envelope for a bit-exact regression whose oracle is the caller's runner (bare replay bench plus golden model), so signoff item 5 stays no_evidence
+- **Issue #10831** (closed): signoff --attest: item-1 sources are bound whole, so a comment-only edit to a helper drifts the evidence while the one value the flow consumes is unchanged
+- **Issue #10829** (closed): klt erc: floating_gate_allowed boxes are bound to coordinates only, so a different gate that lands in an old box on a new layout is excused silently
+- **Issue #10819** (closed): lvs canonical view: layout_structural_id still depends on per-run anonymous device handles
+- **Issue #10816** (closed): lvs: topology.flattened counts device-less cells as top-level circuits and names none of them
+- **Issue #10813** (closed): functional-verification: a test name with a line break can fake a [passed] line in the text output
+- **Issue #10807** (closed): klt yield: record input digests and add --check, for item-8 envelope_checks
+- **Issue #10759** (closed): gf180mcu curated deck: mim.space.1 misses a bottom-plate lead routed within 1.2 um of its own MIM plate (MIMTM.1)
+- **Issue #10758** (closed): gf180mcu curated deck grades Metal5 at 0.28 um width and space on 5LM variants, where the PDK deck applies MT.1 0.44 and MT.2a 0.46
+- **Issue #10652** (closed): klt sim --backend batch --resume pays for another job on every call when the deck has a worker-read .include and the first job is still running
+- **Issue #10545** (closed): klt netlist: an instance with an empty symbol reference is dropped and the run reports generated
+- **Issue #10485** (closed): klt sim batch backend: a transient failure inside the launch step fails the submit at once instead of being retried under --wait-for-capacity
+
 ### 2026-12-23
 
 - **PR #10383**: fix(sim): size deck-list batch jobs by their planned slices
@@ -6338,43 +6385,3 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **PR #4163**: chore(loom): resync installed Loom to v0.19.1225
 - **PR #4162**: fix: name unrecovered runner preflight reject in batch job failures
 
-### 2026-10-24
-
-- **PR #4158**: feat: add klt evidence lint for evidence-record/1 trees
-- **Issue #4043** (closed): klt gap: evidence-record lint for append-only sim records (G1)
-- **PR #4157**: feat: accept caller-supplied antenna_limits in klt erc spec
-- **Issue #4090** (closed): erc: no antenna-ratio limit table for ASAP7 (--pdk is sky130 / ihp-sg13g2 only), so every antenna level is skipped
-- **PR #4159**: feat: name over-subscribed pin_constraints entry in place-stage slot errors
-- **Issue #4155** (closed): place-and-route io.pin_constraints: slot-count error is opaque, ranges do not fix positions, no abutment check
-- **PR #4152**: fix: show failing attest command output and handle klayout launch OSError
-- **Issue #4151** (closed): Friction: --attest hides failing check output; klt drc leaks PermissionError traceback when launching klayout
-- **PR #4148**: chore(decks): regenerate deck history table for v0.8.0
-- **Issue #3805** (closed): release: `klt signoff --attest` (#2844) is not in any PyPI release; latest 0.7.0 rejects it
-- **Issue #4146** (closed): batch backend: client does not detect a fleet runner too old for deck-list requests before submitting
-- **PR #4145**: chore(release): bump version to 0.8.0
-- **Issue #3776** (closed): Live-verify klt sta set_driving_cell/set_load syntax and *NAME_MAP SPEF annotation against OpenROAD/OpenSTA
-- **Issue #4143** (closed): gen mos_array: contacted body taps are unreported and cannot be disabled
-- **PR #4144**: feat(gen): report gf180mcu tap pads as TAP_PAD ports
-- **PR #4142**: chore(loom): resync installed Loom to v0.19.1218
-- **PR #4141**: docs(size): trim module docstring to purpose and entry points
-- **Issue #4139** (closed): Consolidate 7 duplicated _print_check_text renderers into cli/output.py
-- **PR #4140**: refactor(cli): share one --check text renderer across seven verbs
-- **PR #4137**: docs(erc): trim module docstring to purpose and entry points
-- **Issue #4098** (closed): Consolidate duplicated batch helpers across netlist/place_and_route/sim/signoff batch modules
-- **PR #4116**: refactor: share batch job-id, tarball, runner-root and failure helpers
-- **Issue #4136** (closed): Patch affected Undici dependencies from October security advisories
-- **PR #4138**: fix(site): bump dev-only undici lock entry to 8.12.3
-- **PR #4131**: docs(place-and-route): trim module docstring to purpose and entry points
-- **Issue #4134** (closed): klt lvs: NetlistComparer.compare internal assertion (bt_count != failed_match) escapes as a traceback instead of a mismatch report
-- **PR #4135**: fix(lvs): report KLayout comparer-internal failures as LvsError
-- **Issue #4132** (closed): test flake: test_sim_set_forwards_resume_to_every_request fails on Tests (Python 3.13)
-- **PR #4133**: test(sim-set): assert resume forwarding by path, not call order
-- **Issue #4127** (closed): place-and-route: no request override for routing-layer range, antenna diode, tapcell or filler, so a no-table library cannot reach route
-- **PR #4130**: feat(place-and-route): accept route, antenna, tapcell and filler overrides in request.library
-- **Issue #4124** (closed): place-and-route --backend batch: fleet runner klt rejects '--backend local', all rebuild_corners jobs fail
-- **PR #4125**: feat(place-and-route): fail fast when the batch runner predates --backend
-- **PR #4129**: docs(signoff): trim module docstring to purpose and entry points
-- **Issue #4120** (closed): klt sim batch: feature preflight in --dry-run, OSDI local hint, no threshold-search measurement, bucket in stderr
-- **PR #4122**: feat(sim): batch pre-launch runner check on --dry-run, bucket redaction, OSDI toolchain hints
-- **Issue #4121** (closed): klt sim: bounded bisection / threshold-search measurement (graded scalar for limits, monte_carlo, yield)
-- **PR #4123**: feat(sim): add measurements[].search bisection measurement
