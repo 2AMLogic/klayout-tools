@@ -2607,4 +2607,4 @@ def run_pex(
     result |= _device_only_result_fields(
         device_only_netlist_path, device_only_parity, repo_root=outputs_root
     )
-    return with_fidelity_warnings(result, deck_name, model_warnings)
+    return with_fidelity_warnings(result, deck_name, model_warnings, extract_report)

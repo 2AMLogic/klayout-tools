@@ -221,6 +221,42 @@ def test_combine_extract_reports_takes_provenance_from_the_first_top():
     assert combined["provenance"]["top"] == "RESA"
 
 
+def test_combine_extract_reports_keeps_every_tops_critical_net_selection():
+    """Issue #11075: a merged leg's `--critical-net*` echo is unioned like the
+    default engine's, the deck-level `lateral_coupling` signal is the first
+    top's (one deck for every top), and a selector warning raised on a later
+    top is not lost behind the first top's clean result."""
+    from klayout_tools.pex_runset import critical_net_warnings
+
+    def merged(top, nets, warnings):
+        report = _extract_report_stub(top, devices=0, nets=3)
+        report["parasitics"].update(
+            {"critical_nets": nets, "lateral_coupling": "computed"}
+        )
+        report["critical_net_warnings"] = warnings
+        return report
+
+    later_warning = "--critical-net name(s) 'NOPE' match no net"
+    combined = _combine_extract_reports(
+        [
+            merged("RESA", ["VIC"], []),
+            merged("RESB", ["NOPE"], [later_warning]),
+        ],
+        netlist_path="/out/combined.spice",
+        netlist_sha256="sha256:combined",
+    )
+
+    assert combined["parasitics"]["critical_nets"] == ["VIC", "NOPE"]
+    assert combined["parasitics"]["lateral_coupling"] == "computed"
+    assert critical_net_warnings(combined) == [later_warning]
+    clean = _combine_extract_reports(
+        [merged("RESA", ["VIC"], []), merged("RESB", ["VIC"], [])],
+        netlist_path="/out/combined.spice",
+        netlist_sha256="sha256:combined",
+    )
+    assert critical_net_warnings(clean) == []
+
+
 def test_combine_parasitics_sums_integrity_counters_and_concatenates_nets():
     """An integrity finding on the second top is summed into the top-level
     `extraction.parasitic_integrity`, never dropped -- the same worst-top

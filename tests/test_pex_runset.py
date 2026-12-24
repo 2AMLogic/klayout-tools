@@ -268,6 +268,8 @@ def test_curated_deck_under_the_runset_engine_is_the_merged_route(
     extraction = report["extraction"]
     assert extraction["deck"] == "sky130"
     assert extraction["parasitics_carried"] is False
+    assert "lateral_coupling" not in extraction
+    assert "warnings" not in report
     correspondence = extraction["net_correspondence"]
     assert correspondence["deck"] == "sky130"
     assert correspondence["attached_card_count"] == 0
@@ -286,7 +288,8 @@ def test_curated_deck_under_the_runset_engine_is_the_merged_route(
         ({"pdk_variant": "sky130A"}, "--pdk"),
         ({"pdk_root": "/nonexistent"}, "--pdk-root"),
         ({"deck_options": {"poly_res": "2k"}}, "--deck-option"),
-        ({"critical_nets": ["n1"]}, "--critical-net"),
+        ({"distributed_rc": True}, "--distributed-rc"),
+        ({"critical_net_patterns": ["n*"], "distributed_rc": True}, "--distributed-rc"),
     ],
 )
 def test_merged_route_refuses_what_the_docs_say_it_refuses(
@@ -295,7 +298,10 @@ def test_merged_route_refuses_what_the_docs_say_it_refuses(
     """Issue #6606: `docs/cli/pex.md` promises the refusals hold "under the
     merged route too" -- `--pdk`/`--pdk-root` included. The merged branch
     builds its refusal dict by hand, so a key missing there is a flag silently
-    dropped (the curated leg would run at the default PDK resolution)."""
+    dropped (the curated leg would run at the default PDK resolution). The
+    `--critical-net*` selectors are the one family it does honour (issue
+    #11075, `tests/test_pex_merged_leg.py`); `--distributed-rc`, which needs
+    them to name its nets, stays refused beside them."""
     with pytest.raises(PexError, match=rf"cannot honour .*{flag}\b"):
         _extract_only(tmp_path, deck="sky130", **kwargs)
     # Refused before either extraction launched.

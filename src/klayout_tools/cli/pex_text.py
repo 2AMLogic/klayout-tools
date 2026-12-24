@@ -259,6 +259,19 @@ def _print_tops(tops: list | None) -> None:
                 print(f"    {field}: {entry[field]['detail']}")
 
 
+def _print_critical_nets(extraction: dict) -> None:
+    """The ``critical_nets:`` echo (issue #976), only when ``--critical-net``
+    was given, and -- on a merged runset leg given a ``--critical-net*``
+    selector only (issue #11075) -- the lateral pass's own capability signal
+    beside it. Nothing when neither applies."""
+    critical_nets = extraction.get("critical_nets")
+    if critical_nets:
+        print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
+    lateral_coupling = extraction.get("lateral_coupling")
+    if lateral_coupling is not None:
+        print(f"lateral_coupling: {lateral_coupling}")
+
+
 def _print_text(report: dict) -> None:
     # Issue #1261: `layout`/`netlist`/`reference_netlist` are the
     # `{path, scope}` shape `env_provenance.repo_relative_path` defines --
@@ -301,10 +314,8 @@ def _print_text(report: dict) -> None:
     _print_runset_engine(extraction)
     # Additive (issue #2686): only printed when --label-layer was given.
     print_label_layers(extraction.get("label_layers"))
-    # Additive (issue #976): only printed when --critical-net was given.
-    critical_nets = extraction.get("critical_nets")
-    if critical_nets:
-        print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
+    # Additive (issues #976, #11075): the --critical-net* echo.
+    _print_critical_nets(extraction)
     # Additive (issue #977): only printed when --distributed-rc was given.
     if extraction.get("distributed_rc"):
         print("distributed_rc: on")
