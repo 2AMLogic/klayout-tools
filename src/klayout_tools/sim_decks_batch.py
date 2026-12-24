@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from dataclasses import asdict, dataclass
 from typing import Any, cast
 
 from . import (
@@ -41,6 +42,24 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+
+
+@dataclass
+class ClientTimestamps:
+    """Phases observed by this client for one deck-list batch job."""
+
+    client_submitted_at: str | None = None
+    client_launched_at: str | None = None
+    client_status_terminal_at: str | None = None
+    client_collected_at: str | None = None
+
+    def observe_terminal(self) -> None:
+        # A partial attach may have seen terminal status before the blocking poll.
+        if self.client_status_terminal_at is None:
+            self.client_status_terminal_at = sim_batch._utc_now()
+
+    def add_to(self, report: dict[str, Any]) -> None:
+        report["environment"]["remote"].update(asdict(self))
 
 
 def balanced_slices(
@@ -228,15 +247,17 @@ def _run_decks_batch(
     )
     job_id = sim_batch.new_job_id()
     try:
+        timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
         sim_batch.submit_job(config, job_id, spec)
         observed = sim_batch.launch_single_job(config, job_id)
-        diagnostic = config.feature_diagnostic
+        timestamps.client_launched_at = sim_batch._utc_now()
         report = sim_decks_collect.collect(
             config,
             job_id,
             worker_request,
             outdir=outdir,
-            prelaunch=diagnostic,
+            timestamps=timestamps,
+            prelaunch=config.feature_diagnostic,
             policy=request,
             capacity_wait=observed,
         )
