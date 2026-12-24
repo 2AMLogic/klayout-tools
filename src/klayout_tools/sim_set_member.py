@@ -194,10 +194,20 @@ def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     }
 
 
+def _escaped(value: object) -> str:
+    """``value`` with each control character as a visible escape, for a text
+    row or notice that names a string from outside ``klt`` (issue #10741): a
+    member file name, a job id or state the fleet reported, an error message.
+    Imported on use: the ``cli`` package imports this module."""
+    from .cli._stdout_encoding import escaped
+
+    return escaped(value)
+
+
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
     print(
-        f"klt sim: {path}: job interrupted (Spot reclaimed); resuming member "
+        f"klt sim: {_escaped(path)}: job interrupted (Spot reclaimed); resuming member "
         f"(retry {used} of {limit}) in {backoff_s:g}s",
         file=sys.stderr,
         flush=True,
@@ -395,7 +405,7 @@ def _without_withdrawal(
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
     print(
-        f"klt sim: notice: {path}: the fleet's provisioner does not support "
+        f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
         f"{', '.join(left)}; cancel a job that stays queued with "
         "klt sim --cancel <job id>",
@@ -430,7 +440,7 @@ def _announce_capacity_retry(
         reason = f"launch refused ({code})"
     cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
     print(
-        f"klt sim: {path}: {reason}; {cancel}re-submitting the member "
+        f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s",
         file=sys.stderr,
         flush=True,
@@ -440,9 +450,9 @@ def _announce_capacity_retry(
 def shard_text_lines(entry: dict[str, Any]) -> list[str]:
     """Text-mode per-shard summary lines for one request entry."""
     return [
-        f"    shard {sh['job_id']}: {sh['last_state']}  "
+        f"    shard {_escaped(sh['job_id'])}: {_escaped(sh['last_state'])}  "
         f"interrupted_observations={sh['interrupted_observations']}"
-        + (f" ({sh['error']['message']})" if "error" in sh else "")
+        + (f" ({_escaped(sh['error']['message'])})" if "error" in sh else "")
         for sh in entry.get("shards") or ()
     ]
 
@@ -456,12 +466,13 @@ def print_set_text(report: dict) -> None:
         f"max_in_flight: {report['max_in_flight']}"
     )
     for entry in report["requests"]:
-        line = f"  {entry['request']}  [{entry['status']}]"
+        line = f"  {_escaped(entry['request'])}  [{entry['status']}]"
         if entry["job_ids"]:
-            line += f"  job={','.join(entry['job_ids'])}"
+            line += f"  job={_escaped(','.join(entry['job_ids']))}"
         error = entry["error"]
         if error:
-            line += f"  {error['code'] or 'error'}: {error['message']}"
+            code, message = error["code"] or "error", error["message"]
+            line += f"  {_escaped(code)}: {_escaped(message)}"
         if entry.get("interrupted_retries"):
             line += f"  interrupted_retries={entry['interrupted_retries']}"
         if entry.get("capacity_retries"):
@@ -470,4 +481,4 @@ def print_set_text(report: dict) -> None:
         if plan := entry.get("plan"):
             print(f"    {plan['unit_count']} unit(s) in {plan['shard_count']} shard(s)")
             for warning in plan["warnings"]:
-                print(f"    warning: {warning}")
+                print(f"    warning: {_escaped(warning)}")

@@ -11,6 +11,10 @@ placeholder; the raw report keeps it, and every other difference -- named
 devices, reference device, class, parameter, values, entry count, other
 categories -- still drifts.
 
+The same handles in ``layout_structural_id`` (issue #10819) are
+``test_lvs_structural_id_handle_rerun.py``; their end-to-end case on this
+module's fixture is below.
+
 Split out of ``test_lvs.py`` (per-file size ratchet); the one-capacitor
 SKY130 MiM fixture mirrors ``test_lvs.py::_make_sky130_mim_layout_for_lvs``.
 """
@@ -387,6 +391,35 @@ def test_e2e_explicit_layout_name_edit_still_drifts(
     result = rerun_lvs_report(str(path))
     assert [entry["field"] for entry in result["drift"]] == [
         f"mismatches.{mim_case['index']}.device.layout"
+    ]
+
+
+def test_e2e_renumbered_structural_id_handles_match_in_both_interfaces(
+    mim_case: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The attachment lists carry another anonymous handle (``$70``) than the
+    replay allocates (issue #10819): ``match`` through the CLI, and canonical
+    views equal to the fresh report's."""
+    committed = copy.deepcopy(mim_case["report"])
+    for row in (
+        *committed["net_correspondence"],
+        *(m["net"] for m in committed["mismatches"] if m["net"]),
+    ):
+        row["layout_structural_id"] = row["layout_structural_id"].replace("$1.", "$70.")
+    path = _commit(mim_case, committed)
+
+    assert main(["lvs", "--check", str(path), "--rerun", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "match", payload["drift"]
+    raw = mim_case["handle"].lstrip("\\")
+    assert payload["fresh"]["net_correspondence"][0]["layout_structural_id"] == (
+        f"{raw}.a"
+    )
+    view = ec.canonicalize_file(str(path), "lvs")
+    assert view == ec.canonicalize(payload["fresh"], "lvs")
+    assert [row["layout_structural_id"] for row in view["net_correspondence"]] == [
+        "$anon<a@0+b@1>.a",
+        "$anon<a@0+b@1>.b",
     ]
 
 

@@ -382,17 +382,24 @@ def test_a_split_with_no_refusal_prints_nothing_but_its_notice(
     )
 
 
-def test_an_unsplit_deck_list_still_waits_with_no_capacity_line(
-    tmp_path, monkeypatch, capsys
-):
+def test_an_unsplit_deck_list_names_its_own_wait(tmp_path, monkeypatch, capsys):
+    """One job, so no shards for the split path's watch to count: the
+    single-job line (issue #10649) reports the refusal its launch waits out."""
     fleet, clock = _fleet(monkeypatch)
     fleet.launcher.refuse = lambda job, attempt: _NO_CAPACITY if attempt == 1 else None
 
     report = _run(tmp_path, _request(tmp_path, capacity_wait_s=600))
 
+    job = report["environment"]["remote"]["job_id"]
     assert len(fleet.specs) == 1 and report["status"] == "pass"
     assert clock.sleeps == [30.0]
-    assert _capacity_lines(_stderr(capsys)) == []
+    assert _capacity_lines(_stderr(capsys)) == [
+        f"klt sim: waiting for capacity: job {job}: launch refused "
+        "[batch_no_capacity] -- batch-fleet-provision.sh launch failed (exit 1): "
+        f"{_NO_CAPACITY} (image profile sim: no instance from the Spot pools; "
+        "no per-pool error codes were printed); "
+        "attempt 1, 600s of 600s capacity wait left"
+    ]
 
 
 def _normalized(text: str, directory: Path) -> str:
