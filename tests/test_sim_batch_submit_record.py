@@ -135,6 +135,7 @@ def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
     expected |= {"request_sha256"}
     if case is corner_case:
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
+        expected |= {"units_request_sha256"}
     else:
         expected |= {"deck_inputs"}
     assert set(receipt) == expected
