@@ -46,6 +46,22 @@ class LayoutPreflight(NamedTuple):
     top_cell: kdb.Cell
 
 
+def resolve_extract_top(layout: kdb.Layout, top: str | None, path: str) -> kdb.Cell:
+    """:func:`~klayout_tools._layout.resolve_top_cell` for ``klt extract``
+    (issue #10766): the same cell, or an error whose ``carried`` names the
+    ``--top`` value and the ``path`` its message cites.
+
+    ``resolve_top_cell`` raises whatever ``error_cls`` each verb passes, so it
+    cannot hand those strings to a class that may not read them; both
+    engines resolve their top through here, where the class does.
+    """
+    try:
+        return resolve_top_cell(layout, top, ExtractError, path=path)
+    except ExtractError as exc:
+        exc.carried = tuple(value for value in (top, path) if value)
+        raise
+
+
 def require_declared_set_for_rename(
     rename_declared_pins: bool,
     declared_pins: frozenset[str] | None,
@@ -86,12 +102,14 @@ def preflight_layout(
 
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
-    missing/ambiguous top cell.
+    missing/ambiguous top cell. All but the option and label-layer entries
+    carry the ``path``, ``deck_name`` or ``top`` their message cites, for
+    the ``--format text`` error line to show as escapes (issue #10766).
     """
     if not os.path.exists(path):
-        raise ExtractError(f"file not found: {path}")
+        raise ExtractError(f"file not found: {path}", carried=(path,))
     if os.path.isdir(path):
-        raise ExtractError(f"not a file: {path}")
+        raise ExtractError(f"not a file: {path}", carried=(path,))
 
     # Resolved through :mod:`klayout_tools.extract`'s own module attribute,
     # not a direct ``decks`` import: ``extract.get_extraction_deck`` is the
@@ -108,7 +126,7 @@ def preflight_layout(
         InvalidDeckOptionError,
         InvalidLabelLayerError,
     ) as exc:
-        raise ExtractError(str(exc)) from exc
+        raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
     # Imported lazily (after the cheap checks above) so `klt --version` and
     # argument parsing never pay the cost of loading the KLayout database
@@ -120,9 +138,11 @@ def preflight_layout(
         with stage("read_layout"):
             read_layout(layout, path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
-        raise ExtractError(f"could not read layout '{path}': {exc}") from exc
+        raise ExtractError(
+            f"could not read layout '{path}': {exc}", carried=(path, str(exc))
+        ) from exc
 
-    top_cell = resolve_top_cell(layout, top, ExtractError, path=path)
+    top_cell = resolve_extract_top(layout, top, path)
 
     # Issue #2761: a FinFET deck runs its own recogniser (see
     # `extract_finfet`), which implements none of the planar-only options

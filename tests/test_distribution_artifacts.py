@@ -42,7 +42,12 @@ _BASE = "9.9.9"
 #: so the launcher test can run the installed artifact the way `klt` runs.
 _SCRIPT = "klt-identity-probe"
 _PROBE_MODULE = "_identity_probe"
-_PACKAGE_FILES = ("__init__.py", "_version_scheme.py", "build_identity.py")
+_PACKAGE_FILES = (
+    "__init__.py",
+    "_klayout_version_floor.py",
+    "_version_scheme.py",
+    "build_identity.py",
+)
 
 
 def _run(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:

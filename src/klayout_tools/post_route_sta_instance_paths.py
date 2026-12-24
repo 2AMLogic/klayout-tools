@@ -45,6 +45,7 @@ from .post_route_sta_path_groups import (
     _worst_path_record,
     parse_path_fields,
 )
+from .post_route_sta_register_nets import note_path_pins
 
 #: Issue #5754: brackets the per-instance worst-path records
 #: (:func:`_instance_path_lines`) a ``constraints.report_instances`` request
@@ -165,6 +166,7 @@ def _instance_path_lines(report_instances: list[str] | None) -> list[str]:
             "                foreach klt_ri_pe "
             f"[{query.format(flag=flag, pins=pins_var)}] {{",
             f"                    {row}",
+            f"                    {note_path_pins('klt_ri_pe')}",
             "                }",
             "            }",
         ]
