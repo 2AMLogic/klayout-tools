@@ -425,10 +425,10 @@ def _propagated_sta(tmp_path, report, constraints: dict) -> dict:
 @_LIVE_ONLY
 def test_live_a_removal_check_sets_the_hold_slacks(tmp_path, monkeypatch):
     """A reset released 0.3 ns after the edge drives the `RESET_B` of a flop
-    on a propagated clock. Hold repair fixes the removal check, which stays
+    on a propagated clock. Hold repair fixes the removal check, and it stays
     the worst hold check by far more than the tolerance, so the `route` stage
-    reports it only by timing it (issue #10910). Timed with ideal clocks, as
-    `route` was before #10681, the check read 0.527 ns."""
+    can report its slack only by timing it (issue #10910). In sign-off with
+    ideal clocks the same check reads 0.527 ns."""
     monkeypatch.setenv("PDK", "sky130A")
     monkeypatch.chdir(tmp_path)
     count = 201
