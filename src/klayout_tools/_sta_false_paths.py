@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from ._sta_multicycle import EDGES
+from ._sta_path_selectors import EDGES
 from ._sta_request_diag import validate_name_list
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
