@@ -30,7 +30,7 @@ import math
 import re
 from typing import Any
 
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number, is_number
 
 SUPPORTED_DISTRIBUTIONS = ("gaussian", "uniform")
 
@@ -97,6 +97,11 @@ def validate(mc_spec: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
     if "injected_scale" in mc_spec and "injected" not in mc_spec:
         raise InjectedError(
             "request.monte_carlo.injected_scale requires request.monte_carlo.injected"
+        )
+    if is_number(scale) and not is_finite_number(scale):
+        # Issue #10405: `nan < 0` is false, so a non-finite scale used to pass.
+        raise InjectedError(
+            f"request.monte_carlo.injected_scale must be finite (got {scale!r})"
         )
     if not is_number(scale) or scale < 0:
         raise InjectedError(
