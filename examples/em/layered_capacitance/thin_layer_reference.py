@@ -11,7 +11,7 @@ integrated over its square source analytically -- the self term at the
 panel centre, each mutual term as the centroid collocation, with no near or
 far cutoff. No klt kernel, panel quadrature or remainder.
 
-`native/mom/src/solver/tests/layered_limit.rs` checks the production self
+`native/mom/src/solver/tests/thin_layer.rs` checks the production self
 term against these series with the production mutual-term rule; this script
 is the fully analytic form of the same references.
 """

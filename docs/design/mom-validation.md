@@ -1013,7 +1013,7 @@ stepped over that image. The references are closed-form image series of
 each stack — the grounded slab seen from above and from inside, the single
 complex image over a lossy half-space — with the self term as an exact
 radial average and the mutual terms in the production discretisation
-(`solver/tests/layered_limit.rs`). Femtofarads; the lossy rows are Re C*
+(`solver/tests/thin_layer.rs`). Femtofarads; the lossy rows are Re C*
 at 1 GHz:
 
 | Fixture | Order-4 self term | Production = image series | Series, exact mutual integrals |

@@ -154,31 +154,6 @@ const GL4_WEIGHTS: [f64; 4] = [
     0.347_854_845_137_453_8,
 ];
 
-/// Gauss-Legendre 8-point rule on `[-1, 1]`, the same convention and the
-/// same source (Abramowitz & Stegun, table 25.4): the pieces of the
-/// layered self term's radial integral (`solver/shunt.rs`) and the
-/// order-8 reference of the near-field tests.
-const GL8_NODES: [f64; 8] = [
-    -0.960_289_856_497_536_3,
-    -0.796_666_477_413_626_7,
-    -0.525_532_409_916_329,
-    -0.183_434_642_495_649_8,
-    0.183_434_642_495_649_8,
-    0.525_532_409_916_329,
-    0.796_666_477_413_626_7,
-    0.960_289_856_497_536_3,
-];
-const GL8_WEIGHTS: [f64; 8] = [
-    0.101_228_536_290_376_3,
-    0.222_381_034_453_374_5,
-    0.313_706_645_877_887_3,
-    0.362_683_783_378_362,
-    0.362_683_783_378_362,
-    0.313_706_645_877_887_3,
-    0.222_381_034_453_374_5,
-    0.101_228_536_290_376_3,
-];
-
 /// Half a panel's diagonal (um): the radius of the smallest sphere centred
 /// on the panel centroid that contains it -- the length scale the
 /// near-field threshold (`NEAR_FIELD_CIRCUMRADII_MULTIPLE`) is measured in.
@@ -691,10 +666,13 @@ pub fn discretisation_warnings(panels: &[Panel], names: &[String]) -> Vec<String
 mod tests {
     mod cutoff;
     mod layered_limit;
+    mod thin_layer;
 
+    use super::shunt::{GL8_NODES, GL8_WEIGHTS};
     use super::*;
     use crate::contract::{BoxRequest, ConductorRequest};
     use crate::geometry::discretize;
+    use crate::layered::Layer;
     use approx::assert_relative_eq;
 
     fn plate(name: &str, z: f64) -> ConductorRequest {
@@ -711,6 +689,19 @@ mod tests {
             None,
         )
     }
+
+    /// One lossless layer of a dielectric stack.
+    fn layer(z0_um: f64, z1_um: f64, permittivity: f64) -> Layer {
+        Layer {
+            z0_um,
+            z1_um,
+            permittivity,
+            conductivity_s_per_m: 0.0,
+        }
+    }
+
+    /// The frequency the layered fixtures are evaluated at.
+    const F_HZ: f64 = 1.0e9;
 
     #[test]
     fn two_plate_capacitance_is_positive_and_symmetric() {
@@ -1101,35 +1092,6 @@ mod tests {
             area_um2: side * side,
             conductor_index: conductor,
             side_vectors: [[side, 0.0, 0.0], [0.0, side, 0.0]],
-        }
-    }
-
-    #[test]
-    fn gauss_legendre_rules_integrate_polynomials_exactly() {
-        // An n-point Gauss-Legendre rule is exact through degree 2n - 1.
-        // A misplaced node in the hand-copied table breaks that silently
-        // (the 8-point table carried one for a while), so pin both tables
-        // on the monomials they must integrate.
-        for (label, nodes, weights) in [
-            ("order 4", GL4_NODES.as_slice(), GL4_WEIGHTS.as_slice()),
-            ("order 8", GL8_NODES.as_slice(), GL8_WEIGHTS.as_slice()),
-        ] {
-            for degree in 0..2 * nodes.len() {
-                let integral: f64 = nodes
-                    .iter()
-                    .zip(weights)
-                    .map(|(x, w)| w * x.powi(degree as i32))
-                    .sum();
-                let exact = if degree % 2 == 0 {
-                    2.0 / (degree as f64 + 1.0)
-                } else {
-                    0.0
-                };
-                assert!(
-                    (integral - exact).abs() < 1e-14,
-                    "{label}: x^{degree} integrates to {integral}, not {exact}"
-                );
-            }
         }
     }
 

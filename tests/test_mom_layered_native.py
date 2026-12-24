@@ -177,7 +177,7 @@ def test_pad_on_a_thin_layer_keeps_the_plane_in_its_self_term(
     # numerically integrated part of the layered kernel, only as wide as the
     # layer; the self term's order-4 rule stepped over it (0.645 fF for one
     # panel, 41.02 and 54.93 fF for the pad). The values are closed-form
-    # image-series references (native/mom/src/solver/tests/layered_limit.rs).
+    # image-series references (native/mom/src/solver/tests/thin_layer.rs).
     request = {
         "background_permittivity": eps_above,
         "panel_size_um": 1,

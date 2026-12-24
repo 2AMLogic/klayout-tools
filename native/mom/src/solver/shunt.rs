@@ -8,11 +8,36 @@ use num_complex::Complex64;
 
 use super::{
     build_rhs, distance, panels_are_near_field, point_on_panel, self_term_ln1p_sqrt2,
-    solve_capacitance_matrix_ff, EPS0_SI, GL4_NODES, GL4_WEIGHTS, GL8_NODES, GL8_WEIGHTS,
+    solve_capacitance_matrix_ff, EPS0_SI, GL4_NODES, GL4_WEIGHTS,
 };
 use crate::contract::ShuntPoint;
 use crate::geometry::Panel;
 use crate::layered::{LayeredGreen, LayeredMedium};
+
+/// Gauss-Legendre 8-point rule on `[-1, 1]`, the same convention and the
+/// same source (Abramowitz & Stegun, table 25.4) as the order-4 rule: the
+/// pieces of the radial self-term integral, and the order-8 reference of
+/// the near-field and layered-limit tests.
+pub(super) const GL8_NODES: [f64; 8] = [
+    -0.960_289_856_497_536_3,
+    -0.796_666_477_413_626_7,
+    -0.525_532_409_916_329,
+    -0.183_434_642_495_649_8,
+    0.183_434_642_495_649_8,
+    0.525_532_409_916_329,
+    0.796_666_477_413_626_7,
+    0.960_289_856_497_536_3,
+];
+pub(super) const GL8_WEIGHTS: [f64; 8] = [
+    0.101_228_536_290_376_3,
+    0.222_381_034_453_374_5,
+    0.313_706_645_877_887_3,
+    0.362_683_783_378_362,
+    0.362_683_783_378_362,
+    0.313_706_645_877_887_3,
+    0.222_381_034_453_374_5,
+    0.101_228_536_290_376_3,
+];
 
 /// Tolerance of the radial self-term quadrature, relative to the panel's
 /// singular self term.
@@ -281,6 +306,35 @@ pub(crate) fn solve(
 mod tests {
     use super::*;
     use crate::layered::Layer;
+
+    #[test]
+    fn gauss_legendre_rules_integrate_polynomials_exactly() {
+        // An n-point Gauss-Legendre rule is exact through degree 2n - 1.
+        // A misplaced node in the hand-copied table breaks that silently
+        // (the 8-point table carried one for a while), so pin both tables
+        // on the monomials they must integrate.
+        for (label, nodes, weights) in [
+            ("order 4", GL4_NODES.as_slice(), GL4_WEIGHTS.as_slice()),
+            ("order 8", GL8_NODES.as_slice(), GL8_WEIGHTS.as_slice()),
+        ] {
+            for degree in 0..2 * nodes.len() {
+                let integral: f64 = nodes
+                    .iter()
+                    .zip(weights)
+                    .map(|(x, w)| w * x.powi(degree as i32))
+                    .sum();
+                let exact = if degree % 2 == 0 {
+                    2.0 / (degree as f64 + 1.0)
+                } else {
+                    0.0
+                };
+                assert!(
+                    (integral - exact).abs() < 1e-14,
+                    "{label}: x^{degree} integrates to {integral}, not {exact}"
+                );
+            }
+        }
+    }
 
     /// The area average of `1/sqrt(rho^2 + l^2)` over a square of half side
     /// `half`.
