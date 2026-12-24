@@ -83,6 +83,44 @@ def test_bare_bracket_net_needs_the_matching_alias(
     assert "b[0] -> b[0]7" in str(exc.value)
 
 
+@pytest.mark.parametrize("direction", ["OUTPUT", "INPUT"])
+@pytest.mark.parametrize(
+    ("def_net", "source", "connected"),
+    [
+        pytest.param("u1.w[3]", r"\u1.w [3]", True, id="dotted-base"),
+        pytest.param("u1/w[3]", r"\u1/w [3]", True, id="hierarchical-base"),
+        pytest.param("dp.lt$in0[10]", r"\dp.lt$in0 [10]", True, id="dollar-base"),
+        pytest.param(r"m\[2\][3]", r"\m[2] [3]", True, id="escaped-2d-base"),
+        pytest.param("m[2][3]", r"\m[2] [3]", True, id="bare-2d-base"),
+        pytest.param(r"m\[2\][3]", r"\m[2][3] ", False, id="bit-is-not-scalar"),
+    ],
+)
+def test_vector_bit_with_an_escaped_base(
+    tmp_path, direction, def_net, source, connected
+):
+    r"""OpenROAD's ``write_verilog`` splits the trailing index off a net name
+    and escapes the base alone, so ``u1.w[3]`` is bit 3 of ``\u1.w``."""
+    deffile, verilog = tmp_path / "top.def", tmp_path / "top.v"
+    deffile.write_text(
+        f"PINS 1 ;\n- b[0] + NET {def_net} + DIRECTION {direction} ;\nEND PINS\n"
+    )
+    declaration = source.split()[0]
+    packed = "[10:0] " if source.endswith("]") else ""
+    sink, driver = ("b[0]", source)
+    if direction == "INPUT":
+        sink, driver = driver, sink
+    verilog.write_text(
+        f"module top(b); {direction.lower()} [0:0] b;"
+        f" wire {packed}{declaration} ; assign {sink} = {driver}; endmodule\n"
+    )
+    if connected:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+        return
+    with pytest.raises(PlaceAndRouteError) as exc:
+        audit_verilog_port_bindings(str(deffile), str(verilog), "top")
+    assert f"b[0] -> {def_net}" in str(exc.value)
+
+
 def test_openroad_renamed_bus_bit_net_is_bound():
     """Replay a real OpenROAD ``26Q3-1510-g6cb3f2b704`` pair: a net renamed
     in OpenDB to ``io_q[0]134`` leaves ``write_def`` with bare brackets and
