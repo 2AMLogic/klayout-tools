@@ -273,3 +273,26 @@ def _oasis_bounds(output_format: str, layout, top) -> _OasisBounds | None:
                 f"{source} instance[{i}]",
             )
     return top_bounds
+
+
+def _insert_shape(target, geom, array_spec, index, bounds, kdb):
+    """Insert ``shapes[index]`` and its array copies once their coordinates are
+    known to fit; returns how many shapes were drawn."""
+    if array_spec is not None:
+        _require_array_within_int32(geom, array_spec, index)
+    (pitch_x, pitch_y), (count_x, count_y) = array_spec or ((0, 0), (1, 1))
+    if bounds is not None:
+        bounds.include_geometry(
+            geom.bbox(),
+            f"shape[{index}]",
+            (count_x - 1) * pitch_x,
+            (count_y - 1) * pitch_y,
+        )
+    if array_spec is None:
+        target.insert(geom)
+        return 1
+    for xi in range(count_x):
+        for yi in range(count_y):
+            offset = kdb.Vector(xi * pitch_x, yi * pitch_y)
+            target.insert(geom.moved(offset))
+    return count_x * count_y
