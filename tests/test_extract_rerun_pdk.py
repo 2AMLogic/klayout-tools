@@ -463,3 +463,31 @@ def test_replay_device_models_degrades_a_malformed_echo(echo):
     run then carries no binding and drifts on ``device_models`` and the
     netlist, so a damaged report can never read as a clean ``match``."""
     assert _replay_device_models({"device_models": echo}) is None
+
+
+@pytest.mark.parametrize("source", ["flag", "report"])
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_cli_rerun_shows_an_unresolvable_pdk_name_escaped(
+    tmp_path, monkeypatch, capsys, source, fmt
+):
+    """#10892 lets a rerun's PDK name reach the lookup error, from ``--pdk`` or
+    from the report; #10852 shows that name escaped on the text line."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path))
+    report_path, report = _commit_inverter_report(tmp_path, no_netlist=True)
+    name = "x\nklt extract: ok\x1b[2J"
+    argv = ["extract", "--check", str(report_path), "--rerun", "--format", fmt]
+    if source == "flag":
+        argv += ["--pdk", name]
+    else:
+        report["provenance"]["pdk"] = {"name": name}
+        report_path.write_text(json.dumps(report))
+    capsys.readouterr()
+
+    assert main(argv) == 1
+
+    err = capsys.readouterr().err
+    if fmt == "text":
+        assert "'x\\nklt extract: ok\\x1b[2J'" in err
+        assert err.count("\n") == 1 and "\x1b" not in err
+    else:
+        assert f"'{name}'" in json.loads(err)["error"]["message"]

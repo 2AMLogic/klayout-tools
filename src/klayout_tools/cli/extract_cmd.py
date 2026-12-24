@@ -569,7 +569,7 @@ def _run_check(args: argparse.Namespace) -> int:
                 args.check, input_path=args.file, netlist_path=args.netlist
             )
     except ExtractError as exc:
-        return emit_error("extract", str(exc), args.format)
+        return emit_error("extract", str(exc), args.format, carried=exc.carried)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
