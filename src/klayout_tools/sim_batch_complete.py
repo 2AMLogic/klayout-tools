@@ -24,6 +24,9 @@ The record also keeps the run's provenance (issue #9356): the
 and its run history's observations. A ``--resume`` that reuses the record
 re-reports from them, so regenerating ``report.json`` loses no fleet
 provenance relative to the report it replaces and re-reads no remote object.
+``remote`` holds only the jobs of the run that finished, so the model library
+each worker reported is kept per corner as well (issue #10653): a corner that
+came from the checkpoint has it nowhere else once that file is cleared.
 A record written before they were kept is reused as before, without them.
 
 These artifacts also decide a resumed run's backend
@@ -41,12 +44,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch, sim_batch_observer, sim_batch_resume, sim_closure_paths
+from . import (
+    sim_batch,
+    sim_batch_observer,
+    sim_batch_resume,
+    sim_batch_reuse,
+    sim_closure_paths,
+)
+from ._broken_pipe import print_diagnostic
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
@@ -124,15 +133,18 @@ def load(
         str | None,
         dict[str, Any] | None,
         dict[str, Any] | None,
+        dict[str, str],
     ]
     | None
 ):
-    """``({corner_id: report}, engine_version, remote, history)`` from the
-    record at ``path``, or ``None`` when there is none. ``remote`` and
-    ``history`` are the provenance the completing run reported -- its
-    ``environment.remote`` and what :func:`sim_batch_history.begin` carries
-    (issue #9356) -- or ``None`` when the record kept none it can use: one
-    written before they were stored is reused as before, without them. An
+    """``({corner_id: report}, engine_version, remote, history, {corner_id:
+    models_lib_sha256})`` from the record at ``path``, or ``None`` when there
+    is none. ``remote`` and ``history`` are the provenance the completing run
+    reported -- its ``environment.remote`` and what
+    :func:`sim_batch_history.begin` carries (issue #9356) -- or ``None`` when
+    the record kept none it can use, and the last is empty when it kept no
+    worker library (issue #10653): one written before they were stored is
+    reused as before, without them. An
     unreadable record, or one written for a different request (fingerprint)
     or different units (ids or seeds) or a different resolved netlist (an
     edit in a transitive ``.include`` changes none of the request, the top
@@ -195,6 +207,7 @@ def load(
         engine_version if isinstance(engine_version, str) else None,
         remote if isinstance(remote, dict) and remote else None,
         history if isinstance(history, dict) else None,
+        sim_batch_reuse.recorded_libraries(document),
     )
 
 
@@ -209,10 +222,9 @@ def _write(path: str, document: dict[str, Any]) -> bool:
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
     except OSError as exc:
-        print(
+        print_diagnostic(
             f"klt sim: warning: could not write completion record {path} "
-            f"({exc}); keeping the shard map for --resume",
-            file=sys.stderr,
+            f"({exc}); keeping the shard map for --resume"
         )
         try:
             os.unlink(tmp_path)
@@ -235,6 +247,7 @@ def finish(
     outstanding: int,
     remote: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
+    checkpoint: Any = None,
 ) -> None:
     """A finished ``batch`` run's last state change, replacing the plain map
     removal. A run on another backend, one with a unit ``outstanding``
@@ -250,7 +263,9 @@ def finish(
     provenance as this invocation reports it -- its ``environment.remote``
     and :meth:`sim_batch_history.RunHistory.carried` -- kept so a later reuse
     of the record reports the same shard jobs and run history (issue #9356)
-    without re-reading a remote object."""
+    without re-reading a remote object. ``checkpoint`` is the run's, still
+    uncleared: the worker library it recorded for each corner is kept too
+    (issue #10653)."""
     if (
         backend != "batch"
         or outstanding
@@ -271,6 +286,13 @@ def finish(
             "remote": remote,
             "history": history,
         }
+        if checkpoint is not None:
+            document.update(
+                sim_batch_reuse.recorded_payload(
+                    checkpoint.worker_models_lib,
+                    {corner["corner_id"] for corner in corners},
+                )
+            )
         if not _write(path, document):
             return
     sim_batch._remove_shard_manifest(artifacts_dir)
@@ -319,13 +341,8 @@ def reuse_or_harvest(
             units = sim_batch_observer.retained_retry_units(previous, "corners")
             pre_completed.clear()
             pre_completed.update((unit["corner_id"], unit) for unit in units)
-            checkpoint.completed.clear()
             env = previous["environment"]
             version = env.get("engine_version")
-            checkpoint.engine_version = version
-            sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version
-            )
             remote = env.get("remote") or {}
             fleet = [
                 row
@@ -334,17 +351,25 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            return version, {"fleet": fleet} if fleet else None, None
+            harvested = {"fleet": fleet} if fleet else None
+            checkpoint.completed.clear()
+            checkpoint.engine_version = version
+            sim_batch_resume._record_batch_checkpoint(
+                checkpoint, backend, units, version, harvested
+            )
+            return version, harvested, None
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
             if loaded is not None:
-                corners, engine_version, remote, history = loaded
+                corners, engine_version, remote, history, libraries = loaded
                 pre_completed.update(corners)
-                print(
+                # The record covers every corner, so it also replaces whatever
+                # a leftover checkpoint.json said about them (issue #10653).
+                checkpoint.worker_models_lib = libraries
+                print_diagnostic(
                     f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-                    f"completed run from {path}; nothing submitted",
-                    file=sys.stderr,
+                    f"completed run from {path}; nothing submitted"
                 )
                 return engine_version, remote, history
         elif not resume:

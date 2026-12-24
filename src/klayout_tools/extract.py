@@ -159,11 +159,7 @@ from ._netlist_purge import purge_unconnected_nets as _purge_truly_floating_nets
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import (
-    content_hash,
-    explicit_deck_options,
-    sha256_file,
-)
+from ._provenance import content_hash, explicit_deck_options, sha256_file
 from ._report_verify import (
     build_input_check_result,
     get_path,
@@ -171,6 +167,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from .build_identity import require_supported_klayout
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -241,6 +238,7 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
+from .extract_cap_top_plate import _recognised_capacitor_top_regions
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -335,6 +333,7 @@ from .extract_parasitics import (
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
 from .extract_parasitics_delay import attach_delays, parse_delay_drivers
+from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
 # module (issue #2419, split out of this one at ~10,000 lines). The
@@ -2137,6 +2136,7 @@ def run_extract(
     extract_runset.validate_engine(engine)
     extract_runset.require_deck_file(engine, deck_file)
     extract_runset.require_runset_engine_for_deck_vars(engine, deck_vars)
+    require_supported_klayout(ExtractError)
     if engine == extract_runset.RUNSET_ENGINE:
         given = locals()
         extract_runset.refuse_unsupported(
@@ -2187,7 +2187,7 @@ def run_extract(
                 deck_name, get_parasitics_deck(deck_name), requested_deck_options
             )
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(str(exc)) from exc
+            raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
@@ -2460,6 +2460,10 @@ def run_extract(
         variants=variants,
         warnings=warnings,
     )
+    # Additive field (issue #10570): the non-adjacent metal overlaps no
+    # coupling element covers, attached after the block the same way
+    # `attach_delays` does.
+    attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
@@ -2838,6 +2842,7 @@ def _write_subcircuit_deck(
             "`klt extract --format json` run)"
         )
 
+    from .extract_netlist_target import OutputPathError, create_output_directory
     from .extract_subcircuit import (
         SubcircuitSliceError,
         selected_device_ids,
@@ -2849,11 +2854,7 @@ def _write_subcircuit_deck(
         if output is not None
         else _default_subcircuit_output_path(netlist_path, cell_name)
     )
-    out_dir = os.path.dirname(os.path.abspath(subcircuit_path))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-    except OSError as exc:
-        raise ExtractError(f"cannot create output directory {out_dir}: {exc}") from exc
+    create_output_directory(subcircuit_path)
     try:
         report = slice_subcircuit(
             circuit,
@@ -2896,69 +2897,60 @@ def _write_subcircuit_deck(
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)
     except Exception as exc:
-        raise ExtractError(
-            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}"
+        raise OutputPathError(
+            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}",
+            subcircuit_path,
+            str(exc),
         ) from exc
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report
 
 
-def check_extract_report(
-    report_path: str, *, input_path: str | None = None
+def _netlist_sha256_check(
+    committed: dict[str, Any], report_path: str, override: str | None
 ) -> dict[str, Any]:
-    """``klt extract --check`` (cheap mode, issue #1149): verify a previously
-    committed ``klt extract --format json`` report at ``report_path`` still
-    reproduces, without re-running the extraction engine at all.
+    """Compare the raw SPICE bytes, or explain why the comparison was skipped."""
+    expected = committed.get("netlist_sha256")
+    if expected is None:
+        reason = (
+            "no netlist was written (--no-netlist)"
+            if "netlist_path" in committed and committed["netlist_path"] is None
+            else "report records no netlist_sha256"
+        )
+    else:
+        path = resolve_committed_path(
+            committed.get("netlist_path"), report_path=report_path, override=override
+        )
+        try:
+            actual = sha256_file(path)
+        except OSError as exc:
+            reason = f"could not read netlist: {exc}"
+        else:
+            if actual is not None:
+                return hash_check("netlist_sha256", expected, actual)
+            reason = (
+                f"netlist file unavailable: {path}"
+                if path
+                else "no resolvable netlist_path; supply --netlist FILE"
+            )
+    return {
+        **hash_check("netlist_sha256", expected, None),
+        "status": "not_checked",
+        "reason": reason,
+    }
 
-    Mirrors ``klt drc --check``'s ``check_drc_report()`` (``drc.py``) and
-    ``klt lvs --check``'s ``check_lvs_report()`` (``lvs.py``) exactly, wiring
-    ``klt extract`` up to the same shared ``_report_verify.py`` machinery
-    issue #1106 built for those two verbs: re-hashes the input layout stream
-    (``committed["file"]``) and the deck
-    (:func:`~klayout_tools.decks.deck_content_hash`, resolved from
-    ``committed["provenance"]["deck"]["name"]``) and compares each against
-    the ``sha256:``-prefixed digest already recorded in
-    ``provenance.input.content_hash``/``provenance.deck.content_hash``
-    using the same hash functions as the original report. Returns the
-    shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_input_check_result`: ``status:
-    "match"`` when both hashes agree, ``"unverifiable"`` for an unavailable
-    recorded input, or ``"drifted"`` for a changed digest or missing baseline.
 
-    This is what surfaces a deck rebuild that silently changed
-    device-recognition behavior (e.g. gf180mcu's substrate/well-tap
-    derivation, issue #1149) underneath a previously-committed extraction:
-    since a curated deck is a plain Python module (``decks/gf180mcu.py``),
-    *any* byte change to it -- including a device-recognition change --
-    changes ``content_hash``, so a caller re-checking a committed report
-    against a newer deck build sees ``status: "drifted"`` even though the
-    reported ``klt --version``/``klayout_version`` may be unchanged.
+def check_extract_report(
+    report_path: str, *, input_path: str | None = None, netlist_path: str | None = None
+) -> dict[str, Any]:
+    """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
-    A recorded hash that is itself ``None`` (a report predating
-    ``provenance.input``/``deck.content_hash``) never counts as a match --
-    see :func:`klayout_tools._report_verify.hash_check`'s docstring. ``klt
-    extract --deck`` is required for every run, so ``provenance.deck`` is
-    always populated for a genuine committed report; an unresolvable deck
-    name (e.g. the deck module was since renamed/removed) hashes to ``None``
-    via :func:`~klayout_tools.decks.deck_content_hash`, which likewise never
-    counts as a match.
-
-    Under ``--engine klayout-runset`` the deck entry is replaced by a runset
-    hash check -- :func:`extract_runset_flags.provenance_hash_check`.
-
-    ``committed["file"]`` is read through
-    :func:`klayout_tools._report_verify.resolve_committed_path` (issue
-    #2659), so both shapes a committed report can carry work: the ``{path,
-    scope}`` object this verb emits today resolves against the repo root of
-    **the committed report's own directory** -- which is what makes a
-    committed report re-checkable from any clone -- while a bare path string
-    (every report predating #2659) keeps resolving exactly as before,
-    against the current working directory.
-
-    Raises :class:`ExtractError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    Explicit paths take precedence over the committed paths. Repo-scoped paths
+    resolve from the report's checkout and legacy strings from the current directory.
+    A netlist without a recorded digest is disclosed and leaves the input verdict
+    intact. An unavailable file with a recorded digest yields ``unverifiable``
+    unless another check establishes drift. See ``docs/cli/extract.md``.
     """
     committed = _load_committed_report(report_path, ExtractError)
     checks = [
@@ -2976,6 +2968,7 @@ def check_extract_report(
         extract_runset.provenance_hash_check(
             committed, deck_content_hash=deck_content_hash, report_path=report_path
         ),
+        _netlist_sha256_check(committed, report_path, netlist_path),
     ]
     return build_input_check_result(report_path=report_path, checks=checks)
 
@@ -3218,7 +3211,7 @@ def extract_netlist_from_layout(
     str,
     float,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -3378,17 +3371,20 @@ def extract_netlist_from_layout(
     and takes no parasitics), no per-net RC geometry is computed and the
     returned ``parasitic_nets`` is ``None``. When a
     :class:`~klayout_tools.decks.ParasiticsDeck` is given, ``parasitic_nets``
-    is the ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns: ``ground_nets`` a list of ``{"net", "resistance_ohm",
-    "capacitance_ff"}`` dicts (one per net carrying ground-eligible
-    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b", "net_a_id",
-    "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` dicts (one
-    per distinct net pair, keyed by its ``net_id``s, issue #9516, with
-    non-zero vertical-overlap coupling capacitance, issue #760, and/or --
-    when ``critical_nets`` names one side -- lateral, issue #976) -- computed
-    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry. The
-    caller (:func:`run_extract`) injects them into the netlist as ``R``/``C``
-    devices before writing. The netlist itself is unchanged by this
+    is the ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns: ``ground_nets`` a list of
+    ``{"net", "resistance_ohm", "capacitance_ff"}`` dicts (one per net
+    carrying ground-eligible geometry), ``coupled_pairs`` a list of
+    ``{"net_a", "net_b", "net_a_id", "net_b_id", "capacitance_ff", "levels",
+    "lateral_levels"}`` dicts (one per distinct net pair, keyed by its
+    ``net_id``s, issue #9516, with non-zero vertical-overlap coupling
+    capacitance, issue #760, and/or -- when ``critical_nets`` names one
+    side -- lateral, issue #976) -- computed from
+    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry -- and
+    ``unmodelled_overlap_fields`` the report-only non-adjacent metal
+    overlap fields (issue #10570). The caller (:func:`run_extract`) injects the
+    first two into the netlist as ``R``/``C`` devices before writing. The
+    netlist itself is unchanged by this
     computation (the parasitics are returned as data, not yet injected).
 
     ``critical_nets`` (``klt extract --critical-net``, repeatable, issue
@@ -3422,11 +3418,10 @@ def extract_netlist_from_layout(
             "--abstract-cells": bool(abstract_cell_patterns),
             "--abstract-cell-lef": bool(abstract_cell_lef_paths),
             "--mom-net": mom_net is not None,
-            "--probe": bool(probes),
             "--critical-net": bool(critical_nets)
             or (net_selectors is not None and net_selectors.has_critical),
             "--parasitics-net": bool(parasitics_nets)
-            or (net_selectors is not None and bool(net_selectors.parasitics_patterns)),
+            or (net_selectors is not None and net_selectors.resolves_parasitics),
             "--def-pins": bool(def_pins),
             "--pin-source-cells": bool(pin_source_cells),
             "--rename-declared-pins": rename_declared_pins,
@@ -4517,23 +4512,6 @@ def _purge_preserving_named_nets(
             circuit.connect_pin(pin, net)
 
 
-def _recognised_capacitor_top_regions(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
-) -> dict[str, kdb.Region]:
-    """Each drawn ``CapacitorDevice``'s top-plate marker region, keyed by
-    device name (issue #3021) -- what ``_compute_parasitics`` masks out of the
-    vertical-overlap pass for that capacitor's own plate nets. Capacitors with
-    no marker drawn are omitted, so a capacitor-free layout yields ``{}``.
-    """
-    regions: dict[str, kdb.Region] = {}
-    for capacitor in deck.capacitors:
-        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
-        if top_region.is_empty() or bottom_region.is_empty():
-            continue
-        regions[capacitor.name] = top_region
-    return regions
-
-
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
     """Rename every net whose name contains ngspice's hierarchy separator
     (``.``) to the SPICE-addressable ``_`` spelling
@@ -5031,7 +5009,7 @@ def _extract_netlist(
 ) -> tuple[
     kdb.Netlist,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -5080,12 +5058,14 @@ def _extract_netlist(
     touching no diffusion) -- non-fatal notes surfaced in the JSON response's
     ``warnings`` field. ``parasitic_nets`` is ``None`` unless
     ``parasitics_deck`` is given, in which case it is the
-    ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns, computed from ``LayoutToNetlist.polygons_of_net`` while ``l2n``
-    is still alive (issue #760: ``coupled_pairs`` carries the vertical-overlap
-    net-to-net coupling capacitance alongside the pre-existing per-net
-    ground-RC list; issue #976: also lateral coupling, for any pair naming a
-    ``critical_nets`` entry). ``mom_crosscheck`` (issue #798, ``klt extract
+    ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns, computed from
+    ``LayoutToNetlist.polygons_of_net`` while ``l2n`` is still alive (issue
+    #760: ``coupled_pairs`` carries the vertical-overlap net-to-net coupling
+    capacitance alongside the pre-existing per-net ground-RC list; issue
+    #976: also lateral coupling, for any pair naming a ``critical_nets``
+    entry; issue #10570: ``unmodelled_overlap_fields`` the report-only
+    non-adjacent metal overlap fields). ``mom_crosscheck`` (issue #798, ``klt extract
     --mom-net <net>``) is ``None`` unless ``mom_net`` is given, in which case
     it is :func:`_mom_ground_capacitance_for_net`'s result for the net named
     ``mom_net`` -- computed here, alongside ``parasitic_nets``, for the same
@@ -7191,7 +7171,9 @@ def _extract_netlist(
     # it here while the graph is still live. Returned as plain data; the R/C
     # devices are injected into the netlist by `run_extract` after it has
     # already captured the schematic-equivalent `devices[]`/`nets[]` view.
-    parasitic_nets: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+    parasitic_nets: (
+        tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None
+    ) = None
     mom_crosscheck: dict[str, Any] | None = None
     substrate_taps: dict[str, Any] | None = None
     if parasitics_deck is not None:

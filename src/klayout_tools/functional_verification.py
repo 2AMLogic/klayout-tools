@@ -240,6 +240,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
 )
+from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
     _resolve_sources,
     has_from_synthesize,
@@ -1675,9 +1676,9 @@ def _resolve_output_dir(request_dir: str, output_dir: str | None) -> str:
 def _resolve_engine(request_doc: dict[str, Any]) -> str:
     engine = request_doc.get("engine", DEFAULT_ENGINE)
     if engine not in SUPPORTED_ENGINES:
-        raise FunctionalVerificationError(
-            f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
-        )
+        supported = ", ".join(SUPPORTED_ENGINES)
+        message = f"unsupported engine '{engine}' (supported: {supported})"
+        raise FunctionalVerificationError(message, carried=(str(engine),))
     return engine
 
 
@@ -1723,23 +1724,11 @@ def run_functional_verification(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
-    """Run the cocotb regression declared by ``request`` -- accepting the
-    same three forms every other ``klt`` request argument does (see
-    :func:`load_request_arg`).
+    """Run the requested functional regression and retain artifacts in output_dir.
 
-    ``base_dir`` optionally overrides that anchor (issue #5673): every
-    relative path (and the default artifact directory) resolves against
-    it, as the stdin form anchored there would; it must be a directory.
-
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/functional-verification.md``). Raises
-    :class:`FunctionalVerificationError` for anything that prevents a
-    trustworthy verdict -- a failing *test* is ``status: "fail"`` (exit 3).
-
-    Artifacts (build directory, raw ``results.xml``, engine transcripts,
-    coverage ``.info``) are written to ``.klt/functional-verification/``
-    next to the request file (or under ``base_dir``) -- the same default
-    ``klt sim``/``klt synthesize`` use -- and kept, never deleted.
+    Relative input paths use the anchor from :func:`load_request_arg`.
+    A failing test returns a report with status "fail". Errors preventing a
+    trustworthy verdict raise :class:`FunctionalVerificationError`.
     """
     request_doc, request_dir = load_request_arg(request, base_dir=base_dir)
     output_dir = _resolve_output_dir(request_dir, output_dir)
@@ -1747,8 +1736,8 @@ def run_functional_verification(
     # the *request's* repo, never the cwd's, so one run yields one report (#9510).
     repo_root, out_root = checkout_roots(request_dir)
 
+    command = resolve_command(request_doc, request_dir, pdk_variant, pdk_root)
     engine = _resolve_engine(request_doc)
-
     hdl_toplevel = request_doc["hdl_toplevel"]
     # Issue #5684: verify the synthesized netlist before anything is built.
     # Issue #5782: the CLI's --pdk/--pdk-root merge over request.pdk here.
@@ -1761,6 +1750,11 @@ def run_functional_verification(
         pdk_root=pdk_root,
     )
 
+    if command is not None:
+        return with_run_inputs(
+            run_command(command, hdl_toplevel, output_dir, repo_root, out_root),
+            run_inputs,
+        )
     options = request_doc.get("options")
     verilog_tb = _resolve_verilog_top(
         request_doc["testbench"], sources, engine, options

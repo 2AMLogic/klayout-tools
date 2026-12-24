@@ -1059,8 +1059,7 @@ def _validate_measure_mode(
     device_only_leg: bool = False,
 ) -> list[str] | None:
     """Validate testbench, external measurement-command and extraction-only modes.
-    Both dry-run and execution use the same checks before extraction starts.
-    """
+    Both dry-run and execution use the same checks before extraction starts."""
     if schematic_top is not None and (extract_only or measure_command is not None):
         raise PexError("--schematic-top requires testbench mode")
     _validate_simulation_timeout(timeout_s, measure_command, extract_only)
@@ -1124,12 +1123,13 @@ def _resolve_measured_reference(reference_netlist: str) -> str:
     A `reference_netlist` naming a parameter/model/corner file with no
     circuit of its own would make the schematic leg -- and therefore every
     ``delta[]`` row diffed against it -- meaningless, while the report still
-    looked like a real comparison. Refused up front instead.
-    """
+    looked like a real comparison. Refused up front instead."""
     path = os.path.abspath(reference_netlist)
     text = _read_text(path)
     if text is None:
-        raise PexError(f"--reference-netlist could not be read: {path}")
+        raise PexError(
+            f"--reference-netlist could not be read: {path}", carried=(path,)
+        )
     if not _dut_declares_a_circuit(text):
         raise PexError(
             f"--reference-netlist {path!r} declares no `.SUBCKT` and no "
@@ -1170,8 +1170,7 @@ def _measure_both_sides(
     sim` calls, nothing else. ``spec_row_prefix`` is ``None`` because there
     is exactly one measurement pair in this mode (and no testbench file to
     name), so a row's ``spec_row`` is the measurement name the caller's own
-    document declared, bare, and ``testbench`` is ``null`` (issue #5681).
-    """
+    document declared, bare, and ``testbench`` is ``null`` (issue #5681)."""
     side_reports: dict[str, dict[str, Any]] = {}
     sides: dict[str, Any] = {}
     legs = [
@@ -1224,8 +1223,7 @@ def _measurement_block(
     ``command is None`` is testbench mode, and every other field is ``null``
     there: exactly the information a pre-#2478 report carried, stated rather
     than implied. ``extract_only`` (issue #3739) reports ``mode:
-    "extract-only"`` with the same null fields: nothing was measured.
-    """
+    "extract-only"`` with the same null fields: nothing was measured."""
     if extract_only:
         return {
             "mode": MEASUREMENT_MODE_EXTRACT_ONLY,
@@ -1630,8 +1628,7 @@ def _load_testbench_requests(
     testbench_paths: Sequence[str],
     timeout_s: float | None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, ...]], list[pex_net_map.NetMaps]]:
-    """Load every request before validating any per-side probe selector or
-    ``extracted_nets`` map."""
+    """Load every request before checking any probe selector or net map."""
     requests = []
     for path in testbench_paths:
         try:
@@ -1640,7 +1637,9 @@ def _load_testbench_requests(
                 request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
             )
         except SimError as exc:
-            raise PexError(f"testbench '{path}': {exc}", code=exc.code) from exc
+            raise PexError(
+                f"testbench '{path}': {exc}", code=exc.code, carried=(path, str(exc))
+            ) from exc
         requests.append(request)
     probes: list[tuple[str, ...]] = []
     net_maps: list[pex_net_map.NetMaps] = []
@@ -1658,7 +1657,8 @@ def _resolve_testbench_body(
         request["netlist"], os.path.dirname(os.path.abspath(testbench_path))
     )
     if not os.path.isfile(body_path):
-        raise PexError(f"testbench '{testbench_path}': netlist not found: {body_path}")
+        message = f"testbench '{testbench_path}': netlist not found: {body_path}"
+        raise PexError(message, carried=(testbench_path, body_path))
     with open(body_path, encoding="utf-8") as handle:
         _, dut_path = _find_dut_include(handle.read(), os.path.dirname(body_path))
     _check_dut_declares_a_circuit(testbench_path, dut_path)
@@ -2440,7 +2440,7 @@ def run_pex(
             request_sha256=request_shas,
         )
 
-    # Issue #4721: every leg collected -- an attach's shard maps are spent.
+    # Issue #4721: every leg collected clean (#10804) -- the maps are spent.
     legs.remove_collected_shard_maps()
 
     corner_count = len({row["corner_id"] for row in delta})

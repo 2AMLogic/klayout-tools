@@ -92,7 +92,6 @@ import random
 import re
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -115,6 +114,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
+from ._broken_pipe import print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -122,7 +122,7 @@ from .remote_launcher import (
 )
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
-from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
+from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -143,11 +143,17 @@ from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
     _find_engine_logs,
     attribute_modelname,
+    engine_log_unavailable_note,
     hint_existing_fatal,
     with_runner_hints,
 )
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
+)
+from .sim_batch_launch import (
+    RefusalWait,
+    _classify_launch_failure,
+    _verify_launch_limit,
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
@@ -168,6 +174,13 @@ from .sim_batch_reattach import (
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_resume_map import (
+    _mark_collected,
+    _mark_resumed,
+    _mark_unstarted_waited,
+    resumes_a_recorded_shard,
+)
 from .sim_batch_runner_version import (
     FleetVersionRefusal,
     ShardHeldBack,
@@ -175,14 +188,11 @@ from .sim_batch_runner_version import (
     held_back_corners,
 )
 from .sim_batch_transport import (
-    _RETRYABLE_LAUNCH_CODES,
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _classify_launch_failure,
     _read_status,
     _run_checked,
-    _verify_launch_limit,
 )
 from .sim_batch_unstarted import (
     _check_never_started,
@@ -1239,10 +1249,12 @@ def launch_job(
     Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
     capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
     ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). Other failures raise immediately, including credential
-    failures. Sharded dispatch applies scoped AWS metadata timeout/attempt defaults.
+    ``history`` (#9729). So does an unconfirmed reservation, up to its own retry
+    limit (#10485, :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All
+    other failures (including :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise
+    immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
-    on a capacity refusal, and ``allocated`` when the fleet confirms an instance.
+    on such a refusal, and ``allocated`` when the fleet confirms an instance.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1255,12 +1267,12 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    started = monotonic()
+    wait = RefusalWait(config, monotonic, on_phase)
     attempts = 0
     while True:
         attempts += 1
         try:
-            with sim_batch_transport.apply_sharded_metadata_env():
+            with sim_batch_transport.apply_launch_metadata_env():
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
@@ -1279,18 +1291,7 @@ def launch_job(
                 on_phase("allocated")
             return tally.observed(allocated)
         except BatchError as exc:
-            if exc.code not in _RETRYABLE_LAUNCH_CODES:
-                raise
-            on_phase("launch_refused")
-            if config.capacity_wait_s <= 0:
-                raise
-            remaining = config.capacity_wait_s - (monotonic() - started)
-            if remaining <= 0:
-                raise BatchError(
-                    f"{exc} (capacity wait budget of {config.capacity_wait_s:g}s "
-                    f"exhausted after {attempts} launch attempt(s))",
-                    code=exc.code,
-                ) from exc
+            remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             before = monotonic()
@@ -1951,17 +1952,13 @@ def _engine_log_note(
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a readable engine-log tail and its worker-attributed fatal cause.
     A job without a collected log gets an explanation and no diagnostic."""
-    logs = _find_engine_logs(collected)
+    logs = found = _find_engine_logs(collected)
     if unit_dirs is not None:
         logs = [
             p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
         ]
     if not logs:
-        return (
-            "engine log unavailable: no ngspice.log/xyce.log in the collected "
-            "outputs (engine logs are retrieved only when artifacts are kept)",
-            None,
-        )
+        return engine_log_unavailable_note(len(found)), None
     text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
     lines = [line.rstrip() for line in text.splitlines() if line.strip()]
     tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
@@ -2263,6 +2260,7 @@ class _ShardManifest:
         hosts: int,
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
+        probed: dict[str, str | None] | None = None,
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
@@ -2272,6 +2270,8 @@ class _ShardManifest:
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []
+        #: What ``--resume``'s harvest read of each job (#10613), else empty.
+        self.probed = dict(probed) if isinstance(probed, dict) else {}
 
     @classmethod
     def open(
@@ -2324,7 +2324,10 @@ class _ShardManifest:
 
             raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
         location = sim_batch_shard_map.retained_identity(data, location)
-        return cls(path, fingerprint, hosts, prior=shards, location=location)
+        probed = data.get(sim_batch_shard_map.PROBED_KEY)
+        return cls(
+            path, fingerprint, hosts, prior=shards, location=location, probed=probed
+        )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
         from . import sim_batch_shard_map
@@ -2374,15 +2377,19 @@ class _ShardManifest:
         job ``interrupted`` (issue #8518) -- without advancing ``state``: the
         shard stays ``launched`` under the same ``job_id``, for ``--resume``
         to harvest the fleet's relaunch by id. A stamp already set is kept."""
-        key = str(index)
-        with self._lock:
-            entry = self._entries.get(key) or self.prior.get(key)
-            if entry is None:
-                return
-            entry = self._entries.setdefault(key, dict(entry))
-            if entry.get("interrupted_at") is None:
-                entry["interrupted_at"] = datetime.now(timezone.utc).isoformat()
-            self._flush_locked()
+        from . import sim_batch_shard_map
+
+        sim_batch_shard_map.stamp_entry(self, index, "interrupted_at")
+
+    def mark_unstarted_waited(self, index: int) -> None:
+        """Stamp ``unstarted_waited_at`` (issue #10613): a resume waited out a
+        ``launching`` shard that showed no ``status.json``. ``state`` stays; the
+        next resume that still cannot read it submits its units again."""
+        from . import sim_batch_shard_map
+
+        sim_batch_shard_map.stamp_entry(
+            self, index, sim_batch_shard_map.UNSTARTED_WAITED_FIELD
+        )
 
     def unlaunched(self) -> int:
         """Shards this run left submitted but never launched."""
@@ -2406,7 +2413,7 @@ class _ShardManifest:
                 else []
             )
             self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
-                self.prior, shards
+                self.prior, shards, self.probed
             )
             self._retained = kept
             self._flush_locked()
@@ -2490,7 +2497,7 @@ def _poll_status_interruptibly(
     try:
         return poll()
     except BatchClientInterrupted as exc:
-        print(f"klt sim: {exc}", file=sys.stderr)
+        print_diagnostic(f"klt sim: {exc}")
         raise
     finally:
         _signal_handlers_restore(prev_handlers)
@@ -2641,17 +2648,12 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_job(
+    observed = launch_single_job(
         config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
     )
     timestamps["client_launched_at"] = now()
     notify("launched")
-    # Emit the job id before polling so an interrupted client can attach.
-    sys.stderr.write(
-        f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
-    )
-    sys.stderr.flush()
+    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2662,6 +2664,10 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
+    print_diagnostic(
+        f"klt sim: batch job {job_id} launched; "
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
+    )
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
@@ -2801,9 +2807,9 @@ def _poll_and_collect(
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        environment.update(collected_report_env(status, report))
-        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         corners = report.get("corners") or []
+        environment.update(collected_report_env(status, report, corners))
+        environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))
@@ -2845,12 +2851,11 @@ def _apply_job_split(
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
         hosts = _plan_job_split(job_ceiling, config, hosts)
         if hosts > 1:
-            print(
+            print_diagnostic(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
                 f"into {hosts} batch jobs of at most "
                 f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
-                "each (request.batch.job_ceiling_check / max_units_per_job)",
-                file=sys.stderr,
+                "each (request.batch.job_ceiling_check / max_units_per_job)"
             )
     else:
         _enforce_job_ceiling(job_ceiling)
@@ -2961,7 +2966,13 @@ def _run_batch(
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
     )
-    if effective_hosts > 1 or sim_batch_observer.capacity_retry_report() is not None:
+    if (
+        effective_hosts > 1
+        or sim_batch_observer.capacity_retry_report() is not None
+        or resumes_a_recorded_shard(
+            artifacts_dir, shard_fingerprint, checkpoint, corner_points
+        )
+    ):
         try:
             corners, engine_version, environment = _run_batch_fleet(
                 corner_points=corner_points,
@@ -3429,6 +3440,7 @@ class _BatchFleetRun:
             )
             if result is not None:
                 _mark_collected(manifest, index, result)
+                _mark_unstarted_waited(manifest, index, prior, result)
                 return _mark_resumed(result, True)
             job_id = None
         self.version_refusal.admit()
@@ -3680,11 +3692,10 @@ def _submit_batch_shards(
                 )
                 manifest.mark(index, "launched")
             elif state == "launching":
-                print(
+                print_diagnostic(
                     f"klt sim: notice: shard {index} (job {job_id}) was being "
                     "launched when an earlier submit stopped; not launching it "
-                    "again -- --attach will report it if it never started",
-                    file=sys.stderr,
+                    "again -- --attach will report it if it never started"
                 )
             identities.append(
                 {
@@ -3697,29 +3708,6 @@ def _submit_batch_shards(
             )
             unit_start += len(points)
     return identities, manifest.path
-
-
-def _mark_collected(
-    manifest: _ShardManifest | None,
-    index: int,
-    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None],
-) -> None:
-    """Record a shard whose outputs were actually collected (issue #3896);
-    a failed or timed-out job returns unrun corners and stays ``launched``."""
-    environment = result[2]
-    if manifest is not None and environment and environment.get("client_collected_at"):
-        manifest.mark(index, "collected")
-
-
-def _mark_resumed(
-    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None],
-    resumed: bool,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """Stamp the additive ``resumed`` flag on a shard's ``fleet[]`` entry."""
-    corners, engine_version, environment = result
-    if environment is not None:
-        environment = {**environment, "resumed": resumed}
-    return corners, engine_version, environment
 
 
 #: Public batch constants, types and operations exported by this module.

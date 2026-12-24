@@ -236,9 +236,11 @@ def run_extract_klayout_runset(
     base_dir = request_dir or os.getcwd()
     resolved_deck = runset_launch.resolve_path(deck_file, base_dir)
     if not os.path.isfile(resolved_deck):
-        raise ExtractError(f"--deck-file not found: {resolved_deck}")
+        raise ExtractError(
+            f"--deck-file not found: {resolved_deck}", carried=(resolved_deck,)
+        )
     if not os.path.isfile(path):
-        raise ExtractError(f"file not found: {path}")
+        raise ExtractError(f"file not found: {path}", carried=(path,))
 
     vars_ = parse_deck_vars(dict(deck_vars) if deck_vars else {})
     models = dict(device_models) if device_models else {}
@@ -422,9 +424,21 @@ def run_extract_klayout_runset(
 
 
 def _layout_identity(path: str, top: str | None) -> tuple[str, float, NumberedLabels]:
-    """Resolve the top, units and labels which can resemble serialized net numbers."""
-    from ._layout import load_layout, resolve_top_cell
+    """Resolve the top, units and labels which can resemble serialized net numbers.
 
-    layout = load_layout(path, ExtractError)
-    cell = resolve_top_cell(layout, top, ExtractError, path=path)
+    A layout ``load_layout`` cannot read raises the same ``ExtractError``,
+    with ``carried`` naming ``path`` and KLayout's own message, which repeats
+    it (issue #10778): ``load_layout`` raises whatever class each verb passes,
+    so it cannot hand those strings to a class that may not read them.
+    """
+    from ._layout import load_layout
+    from .extract_preflight import resolve_extract_top
+
+    try:
+        layout = load_layout(path, ExtractError)
+    except ExtractError as exc:
+        read_error = exc.__cause__
+        exc.carried = (path, str(read_error)) if read_error is not None else (path,)
+        raise
+    cell = resolve_extract_top(layout, top, path)
     return cell.name, layout.dbu, numbered_labels(layout, cell)

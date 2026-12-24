@@ -15,7 +15,6 @@ the module boundary; later changes are dated by their issue numbers.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 
 from ..signoff import SignoffError
 from ..signoff_attest import STREAM_ATTESTABLE_ITEM, write_attestation
@@ -32,6 +31,7 @@ from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
+from .signoff_bound_by_cmd import run_bound_by
 from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
@@ -104,10 +104,16 @@ def maybe_run_attest(
 
     ``--record-run`` rides on this dispatch (issue #8481): it is the ledger's
     producer, run through the same command path as an attested check, and
-    its own refusals are its module's (:mod:`.signoff_record_run_cmd`).
+    its own refusals are its module's (:mod:`.signoff_record_run_cmd`). So
+    does ``--bound-by`` (issue #10832): the read-only reverse of the binding
+    ``--attest`` records over the same inventories, with its refusals in
+    :mod:`.signoff_bound_by_cmd`. Both are answered before ``--attest`` and
+    before the non-``--attest`` flag check, which knows neither flag.
     """
     if getattr(args, "record_run", False):
         return run_record_run(args)
+    if getattr(args, "bound_by", None) is not None:
+        return run_bound_by(args)
     if getattr(args, "attest", None) is not None:
         return _run_attest(args, manifest_source, fleet_source)
     problem = non_attest_problem(args, manifest_source, fleet_source)
@@ -241,8 +247,9 @@ def _print_attestation_text(result: dict) -> None:
     ``local_only`` check brings the committed envelope's own strings, so each
     check row and ``[SKIP]`` line is fitted by :func:`escaped` (issue
     #10302), and so is the ``description:`` value, which the committed
-    inventory supplies (issue #10332); ``result`` keeps the recorded values
-    for the JSON and the ``-o`` envelope."""
+    inventory supplies (issue #10332); the pin remedy is fitted the same way
+    (issue #10365), its inventories being git-tracked paths. ``result`` keeps
+    the recorded values for the JSON and the ``-o`` envelope."""
     _say(f"attest: T1 item {result['t1_item']}  status: {result['status']}")
     attestation = result["attestation"]
     _say(f"checks: {attestation['passed_count']}/{attestation['check_count']} passed")
@@ -255,13 +262,15 @@ def _print_attestation_text(result: dict) -> None:
     _print_pin_remedy(result)
 
 
-def _print_pin_remedy(result: dict, show: Callable[[str], str] = str) -> None:
+def _print_pin_remedy(result: dict) -> None:
     """The pin-bump re-mint path for a klt pin that cannot be installed
-    (issue #9158), set off from the check lines; nothing without one."""
-    lines = pin_remedy_lines(result.get("pin_remedy"), show)
+    (issue #9158), set off from the check lines; nothing without one. The
+    inventories are git-tracked names a contributor's PR can choose, so both
+    text renders fit them with :func:`escaped` (issues #10263, #10365)."""
+    lines = pin_remedy_lines(result.get("pin_remedy"), escaped)
     if lines:
         print()
-        _say("\n".join(map(show, lines)))
+        _say("\n".join(map(escaped, lines)))
 
 
 def _print_attestation_check_text(result: dict) -> None:
@@ -279,4 +288,4 @@ def _print_attestation_check_text(result: dict) -> None:
             _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
         _say(escaped(line))
-    _print_pin_remedy(result, escaped)
+    _print_pin_remedy(result)

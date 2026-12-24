@@ -16,19 +16,19 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 
-from ._spice_text import spice_lib_tokens
+from ._spice_text import SPICE_WS, spice_lib_tokens
 from .sim_errors import SimError
 from .sim_include_search import IncludeSearchPath, UnsearchedLibrary
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
 _NETLIST_INCLUDE_RE = re.compile(
-    r"^(?P<lead>\s*\.inc(?:lude)?\s+)"
-    r"""(?P<target>"[^"]*"|'.*?'(?=[\s;$]|$)|[^\s;]+)(?P<tail>.*)$""",
+    rf"^(?P<lead>\ufeff?\s*\.inc(?:lude)?[{SPICE_WS}]+)"
+    rf"""(?P<target>"[^"]*"|'.*?'(?=[\s;$]|$)|[^{SPICE_WS};]+)(?P<tail>.*)$""",
     re.IGNORECASE,
 )
 
-_LIB_DIRECTIVE = re.compile(r"^\s*\.lib(?:\s|$)", re.IGNORECASE)
+_LIB_DIRECTIVE = re.compile(r"^\ufeff?\s*\.lib(?:\s|$)", re.IGNORECASE)
 
 
 def _split_include_target(match: re.Match[str]) -> tuple[str, str]:

@@ -91,10 +91,11 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ._paths import resolve_relative
 from ._provenance import sha256_file_required
 from .sim_errors import SimError
 from .sim_netlist_includes import IncludeRelocationError, IncludeSearchPath
-from .sim_param_file import declared_model_refs, rewrite_model_refs
+from .sim_param_file import declared_model_refs, read_param_file, rewrite_model_refs
 from .sim_pdk_include_search import check_pdk_include_search
 from .sim_provenance import closure_entries, staged_asset_json
 from .sim_staging_directives import (
@@ -116,6 +117,7 @@ from .sim_staging_directives import (
     _Pending as _Pending,
 )
 from .sim_staging_directives import _unquote as _unquote
+from .sim_staging_shadow import refuse_shadowed_libraries
 
 #: Characters allowed in a staged job-relative filename. Everything else in
 #: an included file's basename is replaced with ``_`` -- the staged name is
@@ -204,6 +206,7 @@ class StagedNetlist:
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
     last_include_dir: str | None = None
+    targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -300,8 +303,6 @@ def runner_resolved_osdi(request: dict[str, Any], request_dir: str) -> dict[int,
     The executing host checks and hashes these entries. Malformed entries
     are left to the callers' own validation.
     """
-    from ._paths import resolve_relative
-
     raw = (request.get("options") or {}).get("osdi_preload")
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
         return {}
@@ -373,6 +374,7 @@ def _stage_netlist_with(
         includes=tuple(includes),
         search_dirs=tuple(stager.search.dirs),
         last_include_dir=stager.search.last_include,
+        targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -428,8 +430,7 @@ def _normalized_netlist_text(text: str) -> str:
         lines.append(line)
     out: list[str] = []
     for line in fold_spice_continuations(lines):
-        match = _INCLUDE_RE.match(line)
-        if match:
+        if match := _INCLUDE_RE.match(line):
             line = match.group("prefix")
         out.append(" ".join(line.lower().split()))
     return "\n".join(out)
@@ -585,8 +586,10 @@ def _stage_model_closure(
 
     model_files: list[StagedFile] = []
     assets: list[StagedModelAsset] = []
+    read_param_file(stager, netlist, request, lib_names)
     for item in stager.drain():
         stager.process(item, label=f"model {item.staged_name}")
+    refuse_shadowed_libraries(netlist, request, roots, stager.roots)
     for _, _, item, staged in sorted(stager.read):
         root = root_by_name.get(item.staged_name)
         model_files.append(staged)
@@ -630,15 +633,13 @@ def _collect_model_roots(request: dict[str, Any], request_dir: str) -> list[_Mod
         )
         for field_name, label, ref in _declared_lib_refs(request)
     ]
-    roots.extend(_osdi_roots(request, request_dir))
-    return roots
+    return [*roots, *_osdi_roots(request, request_dir)]
 
 
 def _declared_lib_refs(request: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
     """``(field, label, ref)`` for every model-library reference the request
     declares, in :func:`_collect_model_roots`'s order."""
-    models = request.get("models") or {}
-    yield from declared_model_refs(models)  # + param_file (#4759)
+    yield from declared_model_refs(request.get("models") or {})  # + param_file (#4759)
     corners = request.get("corners") or {}
     declared = [
         ("process", index, entry)
@@ -706,7 +707,6 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
-    from .sim_errors import SimError
     from .sim_osdi_pin import resolve_request_osdi
 
     options = request.get("options") or {}
@@ -747,8 +747,7 @@ def _rewrite_worker_request(
     ``osdi_names`` is the complete preload list in declared order, runner-
     resolved entries (issue #3819) verbatim among the staged names."""
     worker = copy.deepcopy(request)
-    models = worker.get("models")
-    rewrite_model_refs(models, lib_names)
+    rewrite_model_refs(worker.get("models"), lib_names)
     worker_corners = worker.get("corners") or {}
     process_entries = list(worker_corners.get("process") or []) + [
         unit.get("process")

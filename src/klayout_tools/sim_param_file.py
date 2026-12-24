@@ -1,18 +1,23 @@
 """``models.param_file`` (issue #4759): a SPICE parameter file (e.g. gf180mcu's
 ``libs.tech/ngspice/design.ngspice``) ``.include``d ahead of the ``.lib``
 cards. Split out of ``sim.py`` / ``sim_staging.py`` to keep the file-size
-ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`.
+ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`, and ``sim_staging``
+reads a staged parameter file with :func:`read_param_file`.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator
-from typing import Any
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ._provenance import sha256_file
 from .sim_errors import SimError
 from .sim_model_paths import resolve_lib_ref
+from .sim_staging_directives import ModelStagingError
+
+if TYPE_CHECKING:
+    from .sim_staging import StagedNetlist, _Stager
 
 
 def resolve_param_file(
@@ -94,3 +99,64 @@ def rewrite_model_refs(models: Any, lib_names: dict[Any, str]) -> None:
     for key in ("lib", "param_file") if isinstance(models, dict) else ():
         if models.get(key) in lib_names:
             models[key] = lib_names[models[key]]
+
+
+def read_param_file(
+    stager: _Stager,
+    netlist: StagedNetlist,
+    request: dict[str, Any],
+    staged_names: dict[str, str],
+) -> None:
+    """Read a staged ``models.param_file`` in the deck's order (issue #10637).
+
+    :func:`corner_lib_lines` puts its ``.include`` before the netlist's, and
+    ngspice searches directories in the order it read them, expanding every
+    ``.lib`` card last. So the parameter file and its includes are read
+    against their own directories only, the netlist's directories follow, and
+    then come the libraries, starting with the parameter file's own.
+
+    ngspice searches the words of a directory it splits (issue #10634), which
+    :class:`.IncludeSearchPath` follows. Where klt cannot tell the words, a
+    directory only the parameter file brought is not searched afterwards.
+    """
+    ref = (request.get("models") or {}).get("param_file")
+    if ref is None:
+        return
+    from .sim_staging_read import read_files
+
+    name = staged_names[ref]
+    item = next(entry for entry in stager.pending if entry.staged_name == name)
+    stager.pending.remove(item)
+    search = stager.search
+    search.dirs, search.last_include = [], None
+
+    def read_netlist() -> None:
+        search.drop_unsplittable()
+        _refuse_shadowed_targets(netlist.targets, list(search.words()))
+        search.dirs += [d for d in netlist.search_dirs if d not in search.dirs]
+        search.last_include = netlist.last_include_dir
+
+    label = f"model {item.staged_name}"
+    read_files(stager, item, label=label, after_includes=read_netlist)
+    search.drop_unsplittable(keep=netlist.search_dirs)
+
+
+def _refuse_shadowed_targets(
+    targets: Sequence[tuple[str, str]], param_dirs: Sequence[str]
+) -> None:
+    """The netlist was staged on its own, possibly by an earlier capture.
+    Refuse a relative target of it that the deck would find in a directory
+    the parameter file put on the search list first."""
+    for target, staged in targets:
+        for directory in param_dirs:
+            loaded = os.path.abspath(os.path.join(directory, target))
+            if not os.path.isfile(loaded):
+                continue
+            if os.path.samefile(loaded, staged):
+                break
+            raise ModelStagingError(
+                f"models.param_file: the netlist's relative target {target!r} is "
+                f"ambiguous. ngspice reads the parameter file before the netlist, "
+                f"so it would load '{loaded}' instead of '{staged}'. Rename one of "
+                "the two files, or `.include` the intended one by absolute path"
+            )

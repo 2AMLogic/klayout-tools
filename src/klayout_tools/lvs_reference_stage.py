@@ -11,11 +11,14 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from . import lvs as _lvs
+from ._instance_parameters import recording
 from .lvs_coverage import _implausible_dimensions
 from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_pin_interface import _CellPins, _declared_cell_pins
+from .lvs_progress import REFERENCE_PREPARATION, staged
+from .lvs_reference_parameters import reference_parameter_report
 from .lvs_source_cards import SourceCard, apply_source_cards
 from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
@@ -34,13 +37,14 @@ class _ReferenceStage(NamedTuple):
     reference_placeholder_classes: dict[str, str]
     reference_gate_level_case_folds: list[dict[str, str]]
     supply_universe: _lvs._SupplyPinUniverse | None
-    unresolved_subckt_call_findings: list[dict[str, Any]]
-    dimensions: list[dict[str, Any]]
+    forced_mismatch_findings: list[dict[str, Any]]
+    precompare_findings: list[dict[str, Any]]
     reference_pin_order_files: list[str]
     reference_netlist: Any
     reference_known_limit_counts: dict[str, int]
     declared_cell_pins: dict[str, _CellPins]
     reference_source_card_findings: list[dict[str, Any]]
+    reference_parameter_coverage: list[dict[str, Any]] | None
 
 
 def _flatten_reference(
@@ -59,9 +63,11 @@ def _flatten_reference(
         netlist,
         "reference",
         keep=resolved_keep(flatten, netlist, layout_netlist, gate_level),
+        top=top,
     )
 
 
+@staged(REFERENCE_PREPARATION)
 def _read_reference_stage(
     reference_spec: dict[str, Any],
     layout_spec: dict[str, Any],
@@ -159,31 +165,36 @@ def _read_reference_stage(
     # Issue #9183: every card `reference.source_cards` removed from the
     # reference text, filled by the read below.
     reference_source_card_records: list[SourceCard] = []
-    reference_netlist = _lvs.read_reference_netlist(
-        reference_netlist_path,
-        form=reference_form,
-        deck=reference_spec.get("deck"),
-        device_map=reference_device_map,
-        library=reference_spec.get("library"),
-        pdk_variant=reference_spec.get("pdk"),
-        pdk_root=reference_spec.get("pdk_root"),
-        pin_orders=reference_pin_orders,
-        placeholder_value_classes=reference_placeholder_classes,
-        resistor_value_classes=_lvs._resistor_value_classes(opts.compare_parameters),
-        deck_options=(
-            opts.deck_options
-            if layout_spec.get("deck") == reference_spec.get("deck")
-            else None
-        ),
-        gate_level_port_aliases=reference_gate_level_port_aliases,
-        gate_level_port_case_folds=reference_gate_level_case_folds,
-        gate_level_converted=converted_text,
-        finfet=opts.finfet_layout,
-        finfet_top=reference_spec.get("top"),
-        mos_flavour_classes=opts.compare_mos_flavour,
-        source_cards=opts.source_cards,
-        source_card_records=reference_source_card_records,
-    )
+    # Issue #10538: record which instance parameters the conversion of a
+    # `subckt-call` reference reads from each card it converts.
+    with recording() as converted_cards:
+        reference_netlist = _lvs.read_reference_netlist(
+            reference_netlist_path,
+            form=reference_form,
+            deck=reference_spec.get("deck"),
+            device_map=reference_device_map,
+            library=reference_spec.get("library"),
+            pdk_variant=reference_spec.get("pdk"),
+            pdk_root=reference_spec.get("pdk_root"),
+            pin_orders=reference_pin_orders,
+            placeholder_value_classes=reference_placeholder_classes,
+            resistor_value_classes=_lvs._resistor_value_classes(
+                opts.compare_parameters
+            ),
+            deck_options=(
+                opts.deck_options
+                if layout_spec.get("deck") == reference_spec.get("deck")
+                else None
+            ),
+            gate_level_port_aliases=reference_gate_level_port_aliases,
+            gate_level_port_case_folds=reference_gate_level_case_folds,
+            gate_level_converted=converted_text,
+            finfet=opts.finfet_layout,
+            finfet_top=reference_spec.get("top"),
+            mos_flavour_classes=opts.compare_mos_flavour,
+            source_cards=opts.source_cards,
+            source_card_records=reference_source_card_records,
+        )
     # Issue #9183: a removed card's `"short"` treatment joins its two nets in
     # the circuit that owns it -- right after the read, before anything below
     # reads the reference topology (the dimension scan, the X-card guard,
@@ -219,6 +230,9 @@ def _read_reference_stage(
         form=reference_form,
         top=reference_spec.get("top"),
         reference_path=reference_netlist_path,
+    )
+    parameters = reference_parameter_report(
+        converted_cards, reference_form, opts.strict_reference_parameters
     )
 
     if reference_form == "gate-level-verilog" and opts.finfet_layout:
@@ -405,13 +419,16 @@ def _read_reference_stage(
         reference_placeholder_classes=reference_placeholder_classes,
         reference_gate_level_case_folds=reference_gate_level_case_folds,
         supply_universe=supply_universe,
-        unresolved_subckt_call_findings=unresolved_subckt_call_findings,
-        dimensions=dimensions,
+        # Both move `status`: an unresolved call (#2952) and, under
+        # `options.strict_reference_parameters`, a dropped parameter.
+        forced_mismatch_findings=(unresolved_subckt_call_findings + parameters.errors),
+        precompare_findings=dimensions + parameters.warnings,
         reference_pin_order_files=reference_pin_order_files,
         reference_netlist=reference_netlist,
         reference_known_limit_counts=reference_known_limit_counts,
         declared_cell_pins=reference_declared_cell_pins,
         reference_source_card_findings=reference_source_card_findings,
+        reference_parameter_coverage=parameters.coverage,
     )
 
 

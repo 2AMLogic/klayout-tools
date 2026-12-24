@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -82,6 +82,14 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
     return (re.sub(r"\\(.)", r"\1", directory).replace("'", ""),)
 
 
+def _splittable(directory: str) -> bool:
+    try:
+        _sourcepath_words(directory)
+    except _UnsupportedDirectory:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class _Card:
     """What one file-naming card of a rewritten copy named when first read."""
@@ -119,6 +127,8 @@ class IncludeSearchPath:
         self.last_include: str | None = None
         self.target = ""
         self.written = ""
+        #: The file each relative target found, by its spelling.
+        self.hits: dict[str, str] = {}
         self.library: str | None = None
         self.in_pdk = in_pdk
         # Files the executing host has, and the netlist: no link led to these.
@@ -318,6 +328,10 @@ class IncludeSearchPath:
                     raise
                 yield directory
 
+    def drop_unsplittable(self, keep: Sequence[str] = ()) -> None:
+        """Forget the directories whose words klt cannot tell, except ``keep``."""
+        self.dirs = [d for d in self.dirs if d in keep or _splittable(d)]
+
     def _altered(self) -> list[str]:
         return [directory for directory in self.dirs if _SPECIAL.search(directory)]
 
@@ -337,7 +351,10 @@ class IncludeSearchPath:
     def resolve(self, target: str, origin: str) -> str:
         """The local file ``target`` names; ``written`` is how ngspice opens it."""
         self.target = target
-        self.written = as_written(self._find(os.path.expanduser(target), origin))
+        expanded = os.path.expanduser(target)
+        self.written = as_written(self._find(expanded, origin))
+        if not os.path.isabs(expanded) and os.path.isfile(self.written):
+            self.hits[expanded] = self.written
         return os.path.abspath(self.written)
 
     def _find(self, expanded: str, origin: str) -> str:

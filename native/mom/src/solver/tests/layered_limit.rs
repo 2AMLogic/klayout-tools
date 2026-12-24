@@ -11,39 +11,9 @@
 //! closed-form limit #10057 asks for -- and a ground plane reproduces the
 //! image-charge fill, which pins the correction quadrature itself.
 
+use super::shunt::{GL8_NODES, GL8_WEIGHTS};
 use super::*;
-use crate::layered::{Layer, LayeredMedium};
-
-const F_HZ: f64 = 1.0e9;
-const GL8_NODES: [f64; 8] = [
-    -0.960_289_856_497_536_3,
-    -0.796_666_477_413_626_7,
-    -0.525_463_096_128_398_2,
-    -0.183_434_642_495_649_8,
-    0.183_434_642_495_649_8,
-    0.525_463_096_128_398_2,
-    0.796_666_477_413_626_7,
-    0.960_289_856_497_536_3,
-];
-const GL8_WEIGHTS: [f64; 8] = [
-    0.101_228_536_290_376_3,
-    0.222_381_034_453_374_5,
-    0.313_706_645_877_887_3,
-    0.362_683_783_378_362,
-    0.362_683_783_378_362,
-    0.313_706_645_877_887_3,
-    0.222_381_034_453_374_5,
-    0.101_228_536_290_376_3,
-];
-
-fn layer(z0_um: f64, z1_um: f64, permittivity: f64) -> Layer {
-    Layer {
-        z0_um,
-        z1_um,
-        permittivity,
-        conductivity_s_per_m: 0.0,
-    }
-}
+use crate::layered::LayeredMedium;
 
 /// The layered kernel's non-singular part (images + remainder) in the
 /// as-if-metres potential units of [`build_potential_matrix`].
@@ -110,19 +80,22 @@ fn average(kernel: &impl Fn([f64; 3], [f64; 3]) -> f64, field: [f64; 3], source:
     total / 4.0
 }
 
+/// The length of the arc of the circle of radius `rho` about the centre of
+/// a square of half side `half` that lies inside the square.
+pub(super) fn square_arc(half: f64, rho: f64) -> f64 {
+    if rho <= half {
+        std::f64::consts::TAU * rho
+    } else {
+        std::f64::consts::TAU * rho - 8.0 * rho * (half / rho).acos()
+    }
+}
+
 /// Average of a radial kernel `f(rho)` over the panel in polar
 /// coordinates, `Int f(rho) l(rho) d rho / area`, with `l` the arc of the
 /// circle of radius `rho` inside the equivalent square (a kink at half a
 /// side, so two Gauss-Legendre pieces).
 fn polar_average(panel: &Panel, f: &impl Fn(f64) -> f64) -> f64 {
     let side = panel.area_um2.sqrt();
-    let arc = |rho: f64| {
-        if rho <= 0.5 * side {
-            std::f64::consts::TAU * rho
-        } else {
-            std::f64::consts::TAU * rho - 8.0 * rho * (0.5 * side / rho).acos()
-        }
-    };
     let piece = |a: f64, b: f64| {
         let half = 0.5 * (b - a);
         GL8_NODES
@@ -130,7 +103,7 @@ fn polar_average(panel: &Panel, f: &impl Fn(f64) -> f64) -> f64 {
             .zip(&GL8_WEIGHTS)
             .map(|(x, w)| {
                 let rho = a + half * (x + 1.0);
-                w * f(rho) * arc(rho)
+                w * f(rho) * square_arc(0.5 * side, rho)
             })
             .sum::<f64>()
             * half
@@ -174,6 +147,9 @@ fn identical_layers_reproduce_the_homogeneous_capacitance_on_the_same_mesh() {
         false,
     )
     .expect("valid medium");
+    let (production, sweep) = super::shunt::solve(&medium, &panels, 2, &[]).unwrap();
+    assert!(sweep.is_empty());
+    assert!(worst_relative(&production, &reference) < 1e-8);
     let layered = layered_fill(&panels, &medium);
     // Nothing to reflect: the layered fill is the production fill.
     assert_eq!(layered, build_potential_matrix(&panels, EPS0_SI * 3.9));
@@ -221,6 +197,10 @@ fn a_ground_plane_under_identical_layers_matches_the_image_charge_fill() {
             capacitance_from_matrix(&panels, 2, &layered_fill(&panels, &medium)),
             capacitance_from_matrix(&panels, 2, &image_fill(&panels)),
         );
+        let (production, _) = super::shunt::solve(&medium, &panels, 2, &[]).unwrap();
+        let production_error = worst_relative(&production, &b);
+        println!("{label}: production vs polar-integrated image reference {production_error:.3e}");
+        assert!(production_error < 1e-4);
         let worst = worst_relative(&a, &b);
         println!("{label}: layered kernel vs image-charge fill, same mesh, worst entry movement {worst:.3e}");
         assert!(worst < 1e-9, "{label}: worst entry movement {worst:.3e}");

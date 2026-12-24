@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_tokens
@@ -68,7 +68,12 @@ class _Library:
     library: str | None = None  # the library this card is expanded from
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
-        stager._require_decodable(self.frame.item, self.index + 1, self.frame.decodable)
+        stager._require_decodable(
+            self.frame.item,
+            self.index + 1,
+            self.frame.decodable,
+            f".lib {self.target.group()}",
+        )
         pos = self.target_index
         line = self.frame.lines[pos]
         self.frame.lines[pos] = (
@@ -94,7 +99,7 @@ def _netlist_lib_tokens(
     if stager.local_libraries:
         return spice_lib_tokens(frame.lines, index)
     tokens = spice_lib_tokens([frame.lines[index]], 0)
-    if len(tokens) < 2:
+    if len(tokens) < 2 and not stager.design_only:
         stager._refuse_split_lib(
             [_unquote(token.group()) for _, token in tokens],
             item=frame.item,
@@ -272,8 +277,16 @@ def _expand_libraries(
             )
 
 
-def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
+def read_files(
+    stager: _Stager,
+    item: _Pending,
+    *,
+    label: str,
+    after_includes: Callable[[], None] | None = None,
+) -> StagedFile:
     """Read the initial file, all its inline includes, then its libraries.
+    ``after_includes`` runs between the two, where the deck reads the files
+    that follow this one.
 
     Library expansion itself reads a library's includes before processing its
     nested library directives. The explicit iterator stack also supports deep
@@ -298,6 +311,8 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     if item.mode == _MODE_NETLIST:
         # The generated corner deck includes the request netlist.
         stager.search.finish_include(item.search_origin)
+    if after_includes is not None:
+        after_includes()
     _expand_libraries(stager, frames, deferred, includes)
 
     files = [frame.staged(stager.capture_bytes) for frame in frames]

@@ -71,6 +71,8 @@
 //! a fill-in-based preconditioner (e.g. incomplete Cholesky on this fully
 //! dense matrix) would add.
 
+pub(crate) mod shunt;
+
 use nalgebra::{DMatrix, DVector};
 
 use crate::geometry::Panel;
@@ -165,13 +167,7 @@ fn norm3(v: &[f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
-/// [`panels_are_near_field_within`] at the production threshold
-/// `NEAR_FIELD_CIRCUMRADII_MULTIPLE`: true when the pair's circumspheres
-/// come within it of each other, i.e. when the centroid separation is no
-/// longer large compared to the panel sizes. The fill itself calls the
-/// parameterised form with its own cutoff, so only the tests want the
-/// shorthand (#10148).
-#[cfg(test)]
+/// The production near-field threshold shared by the homogeneous and layered fills.
 fn panels_are_near_field(a: &Panel, b: &Panel) -> bool {
     panels_are_near_field_within(a, b, NEAR_FIELD_CIRCUMRADII_MULTIPLE)
 }
@@ -670,10 +666,13 @@ pub fn discretisation_warnings(panels: &[Panel], names: &[String]) -> Vec<String
 mod tests {
     mod cutoff;
     mod layered_limit;
+    mod thin_layer;
 
+    use super::shunt::{GL8_NODES, GL8_WEIGHTS};
     use super::*;
     use crate::contract::{BoxRequest, ConductorRequest};
     use crate::geometry::discretize;
+    use crate::layered::Layer;
     use approx::assert_relative_eq;
 
     fn plate(name: &str, z: f64) -> ConductorRequest {
@@ -690,6 +689,19 @@ mod tests {
             None,
         )
     }
+
+    /// One lossless layer of a dielectric stack.
+    fn layer(z0_um: f64, z1_um: f64, permittivity: f64) -> Layer {
+        Layer {
+            z0_um,
+            z1_um,
+            permittivity,
+            conductivity_s_per_m: 0.0,
+        }
+    }
+
+    /// The frequency the layered fixtures are evaluated at.
+    const F_HZ: f64 = 1.0e9;
 
     #[test]
     fn two_plate_capacitance_is_positive_and_symmetric() {
@@ -1082,30 +1094,6 @@ mod tests {
             side_vectors: [[side, 0.0, 0.0], [0.0, side, 0.0]],
         }
     }
-
-    /// Gauss-Legendre order 8 on [-1, 1]: the near-field reference rule the
-    /// production order-4 rule is checked against. 16 significant digits,
-    /// straight from Abramowitz & Stegun table 25.4.
-    const GL8_NODES: [f64; 8] = [
-        -0.960_289_856_497_536_3,
-        -0.796_666_477_413_626_7,
-        -0.525_463_096_128_398_2,
-        -0.183_434_642_495_649_8,
-        0.183_434_642_495_649_8,
-        0.525_463_096_128_398_2,
-        0.796_666_477_413_626_7,
-        0.960_289_856_497_536_3,
-    ];
-    const GL8_WEIGHTS: [f64; 8] = [
-        0.101_228_536_290_376_3,
-        0.222_381_034_453_374_5,
-        0.313_706_645_877_887_3,
-        0.362_683_783_378_362,
-        0.362_683_783_378_362,
-        0.313_706_645_877_887_3,
-        0.222_381_034_453_374_5,
-        0.101_228_536_290_376_3,
-    ];
 
     #[test]
     fn panel_pair_quadrature_matches_high_order_reference() {
