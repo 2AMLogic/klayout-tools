@@ -13,13 +13,13 @@ of work the map already accounted for.
 from __future__ import annotations
 
 import os
-import sys
 import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
+from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_shards import load_resume_shard_map
 
@@ -125,10 +125,9 @@ def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] 
 def _skip_notice(entry: dict[str, Any], reason: str) -> None:
     """One stderr line for a shard the harvest leaves for the dispatch
     (issue #7115): a silent skip is indistinguishable from no probe."""
-    print(
+    print_diagnostic(
         f"klt sim: notice: --resume did not harvest shard "
-        f"{_entry_index(entry)} (job {entry.get('job_id')}): {reason}",
-        file=sys.stderr,
+        f"{_entry_index(entry)} (job {entry.get('job_id')}): {reason}"
     )
 
 
@@ -196,10 +195,9 @@ def _collect_resume_entry(
             result
         )
     except sim_batch.BatchError as exc:
-        print(
+        print_diagnostic(
             f"klt sim: notice: --resume could not re-attach to shard "
-            f"job {job_id} ({exc}); its units stay outstanding",
-            file=sys.stderr,
+            f"job {job_id} ({exc}); its units stay outstanding"
         )
         return None
     return corners, engine_version, environment, _entry_index(entry)
@@ -216,10 +214,9 @@ def _report_harvest(
         return
     ran = sum(1 for corner in corners_out if not _is_unrun_batch_corner(corner))
     if ran:
-        print(
+        print_diagnostic(
             f"klt sim: --resume harvested {ran} already-completed "
-            f"unit(s) from {len(harvested_indexes)} shard(s) of {path}",
-            file=sys.stderr,
+            f"unit(s) from {len(harvested_indexes)} shard(s) of {path}"
         )
 
 
