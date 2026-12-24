@@ -6,6 +6,7 @@ Per-pass ``NetlistComparer`` construction lives in
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,7 @@ from .lvs_device_class_pairs import (
     equivalent_class_names,
     resolve_device_class_pairs,
 )
+from .lvs_device_correspondence import build_device_correspondence
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
@@ -61,6 +63,8 @@ class _CompareResult:
     constant_bindings: list[_ConstantNetBinding] = field(default_factory=list)
     passive_pairing: dict[str, Any] | None = None
     derived_anchors: _DerivedAnchors | None = None
+    #: Issue #10568: ``None`` on the netgen engine, whose report pairs no devices.
+    device_correspondence: list[dict[str, Any]] | None = None
 
 
 @staged(COMPARE)
@@ -206,6 +210,7 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
+    compare_started = time.monotonic()
     (
         comparer,
         logger,
@@ -287,7 +292,8 @@ def _run_klayout_compare(
             if compare_result or compare_timeout:
                 break
 
-    # Issue #4798: one neutral-name retry for repeated-label pin families
+    # Issues #4798, #10604: neutral-name retries for repeated-label pin
+    # families, then for anonymous `$n` nets that share names across the sides
     # (see `_retry_with_neutral_family_names`). Hands the first-pass state
     # back unchanged unless the retry reaches a real `match`.
     (
@@ -321,6 +327,7 @@ def _run_klayout_compare(
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
+        compare_started=compare_started,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
     )
@@ -392,7 +399,7 @@ def _run_klayout_compare(
         "devices": {
             "layout": sum(1 for _ in layout_circuit.each_device()),
             "reference": sum(1 for _ in reference_circuit.each_device()),
-            "matched": logger.matched_devices,
+            "matched": len(logger.device_matches),
         },
         "pins": {
             "layout": layout_circuit.pin_count(),
@@ -434,4 +441,5 @@ def _run_klayout_compare(
         constant_bindings=constant_bindings,
         passive_pairing=passive_pairing,
         derived_anchors=derived,
+        device_correspondence=build_device_correspondence(logger),
     )

@@ -278,6 +278,11 @@
       "type": "array",
       "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "device_correspondence": {
+      "type": ["array", "null"],
+      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device. Absent from reports made before the field existed.",
+      "items": {"$ref": "#/$defs/device_correspondence_entry"}
     }
   },
   "additionalProperties": true,
@@ -938,7 +943,7 @@
         },
         "details": {
           "type": ["object", "null"],
-          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
+          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.anonymous_net_names_ignored {layout_net_count, reference_net_count, shared_name_count}, compare.retry_inconclusive {reason}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
           "additionalProperties": true
         },
         "circuit": {"$ref": "#/$defs/name_pair"},
@@ -973,6 +978,68 @@
             },
             "additionalProperties": true
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_entry": {
+      "type": "object",
+      "required": ["reference", "layout"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/device_correspondence_side"},
+        "layout": {"$ref": "#/$defs/device_correspondence_side"}
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_side": {
+      "type": "object",
+      "description": "One side of a matched pair: the device the comparer compared, and the input devices it stands for.",
+      "required": ["circuit", "class", "name", "members"],
+      "properties": {
+        "circuit": {"type": "string", "description": "Compared circuit the device is in: the top circuit after options.flatten_*, and one circuit per parameter set of a parametrized subckt, e.g. LEAF(W=2U)."},
+        "class": {"type": "string", "description": "Device class as compared."},
+        "name": {"type": "string", "description": "Name of the compared device, a fold's survivor under its own pre-fold name. Not backslash-escaped, unlike mismatches[].device."},
+        "members": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "description": "Input devices the compared one stands for, sorted by name: one unless a fold (options.combine_devices, options.combine_devices_per_circuit, a FinFET finger merge) combined several. Null when a fold may be behind the device and its membership could not be verified.",
+          "items": {"$ref": "#/$defs/device_correspondence_member"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_member": {
+      "type": "object",
+      "required": ["name", "class", "source", "placement"],
+      "properties": {
+        "name": {"type": "string", "description": "Name in the compared netlist before any fold; for an inline extraction, klt extract's devices[].name. Differs from source.device only by the instance prefix options.flatten_* adds, e.g. 1.1B."},
+        "class": {"type": "string", "description": "Device class as read or extracted; for an inline extraction, klt extract's devices[].class."},
+        "source": {
+          "type": "object",
+          "description": "The device in its own input, before flattening.",
+          "required": ["circuit", "device", "instance"],
+          "properties": {
+            "circuit": {"type": "string", "description": "The .subckt the card is in, or the extracted circuit."},
+            "device": {"type": "string", "description": "Device name in that circuit. A SPICE card's element letter is dropped, so M1 and R1 are both 1."},
+            "instance": {"type": ["string", "null"], "description": "Upper-cased card name in the netlist file, e.g. XM1, before any subckt-call conversion or m= expansion. Null for an extracted device, and when two source cards were converted to one name."}
+          },
+          "additionalProperties": true
+        },
+        "placement": {
+          "type": ["object", "null"],
+          "description": "Where the device is drawn. Null for a device read from a netlist: every reference device, and every layout device of a layout.netlist request.",
+          "required": ["cell", "instance_path", "x_um", "y_um"],
+          "properties": {
+            "cell": {"type": "string", "description": "Leaf cell the device is drawn in."},
+            "instance_path": {
+              "type": ["array", "null"],
+              "description": "klt extract's devices[].instance_path; [] is drawn directly in the top cell. Null for a device of a child circuit of a hierarchical (FinFET) extraction, which stands for every placement of its cell.",
+              "items": {"type": "object", "additionalProperties": true}
+            },
+            "x_um": {"type": "number", "description": "Extracted device position in top-cell micrometres; in the cell's own coordinates when instance_path is null."},
+            "y_um": {"type": "number"}
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

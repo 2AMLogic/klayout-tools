@@ -50,6 +50,9 @@ _GUARDED = {
     ("extract_progress.py", "StageTimer.__init__"): (
         "the default stream; StageTimer._emit writes it with print_best_effort"
     ),
+    ("lvs_timeout.py", "_beat"): (
+        "asks accepts_line about stderr; print_best_effort writes the line"
+    ),
     ("pex_measure_stderr.py", "StderrForwarder.__init__"): (
         "the forwarder's sink, which it silences on EPIPE"
     ),

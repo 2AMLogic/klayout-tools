@@ -373,7 +373,7 @@ from .sky130_offgrid import (  # noqa: F401
     offgrid_rules,
 )
 from .sky130_resistor import apply as apply_resistor_rules
-from .sky130_tap import apply as apply_well_tap_rule
+from .sky130_tap import LATCHUP_MARKER_NAMES, apply_well_tap_rule
 from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
 DRC_RULE_SOURCES = (
@@ -1723,9 +1723,9 @@ apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
 apply_resistor_rules(DECK, _sky130_provenance)  # rpm.3/.7, issue #10367
 
 
-# (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map, used
-# only to render violations[].layer as e.g. "poly.drawing", not the bare "66/20".
+# sky130.lyt layer-map names for violations, `klt layers` and `klt deck rules`.
 LAYER_NAMES: dict[tuple[int, int], str] = {
+    **LATCHUP_MARKER_NAMES,  # areaid.ld/.sf/.sl/.sr/.ed (issue #10385)
     (64, 20): "nwell.drawing",
     (65, 20): "diff.drawing",
     (65, 44): "tap.drawing",
@@ -1827,14 +1827,14 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
 # `klt drc`'s `voltage_domain_warnings` diagnostic (issue #552) even though
 # the *extraction*-side binding gap is now closed.
 #: Process area-marker layers (``areaid.*``) whose rule-switching this deck
-#: does not model (issue #3815): the deck evaluates every rule uniformly, so a
-#: marker such as ``areaid.ce`` (81/2) -- which the foundry runsets use to
-#: narrow or relax rules inside/outside the marked area -- changes nothing
-#: here. ``klt drc`` lists those present in the stream as
+#: does not model (issue #3815): the deck evaluates every rule uniformly, so
+#: ``areaid.ce`` (81/2), which the foundry runsets use to narrow or relax
+#: rules, and the five latch-up / ESD markers of :mod:`.sky130_tap` (issue
+#: #10385) change nothing here. ``klt drc`` lists those in the stream as
 #: ``coverage.marker_blind_layers_in_stream`` and ``klt deck rules`` as
 #: ``marker_blind_layers``, so identical results with and without the marker
 #: are not misread as marker-aware behaviour.
-MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2),)
+MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2), *LATCHUP_MARKER_NAMES)
 
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (75, 20): (

@@ -53,7 +53,14 @@ def run(args: argparse.Namespace) -> int:
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"subject: {report['subject']}  taps: {report['taps']}")
-    print(f"max_distance_um: {report['max_distance_um']}")
+    # Issue #10385: the configured policy, not a claim that anything was
+    # measured (an `unsupported` run prints it too). A marker such as sky130
+    # areaid.ld (81/14) has an effect only where an expression names it.
+    print(
+        f"max_distance_um: {report['max_distance_um']} "
+        "(one limit for the selected subject geometry; "
+        "no marker layer overrides it automatically)"
+    )
     print(f"status: {report['status']}")
     if report["status"] == "unsupported":
         print(f"reason: {report['reason']} -- {report['reason_detail']}")

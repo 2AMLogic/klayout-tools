@@ -360,6 +360,7 @@
       "hvntm.4",
       "hvntm.5",
       "hvntm.6a",
+      "hvntm.7",
       "hvntm.9",
       "hvnwel.9",
       "hvnwell.8",
@@ -616,6 +617,46 @@
           "n/psdm.8"
         ],
         "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      },
+      {
+        "topic": "latchup_tap_distance",
+        "rules": [],
+        "disposition": "deferred",
+        "markers": [
+          "81/14"
+        ],
+        "missing": [
+          "reference_geometry",
+          "distance_metric",
+          "boundary_inequality"
+        ],
+        "description": "The curated sky130 deck checks no latch-up tap-distance rule. A clean verdict says nothing about how far diffusion is from a tap, and areaid.ld (81/14) changes no result.",
+        "reason": "Deferred. The published layer table documents a 6 um tap-to-diffusion rule that is not checked inside areaid.ld, but no open source gives that rule's reference geometry, distance metric or boundary inequality. Magic's tech file, the only executable open check, applies 15 um throughout the layout in its full DRC variant and ignores the marker, so transcribing it alone would report nothing for diffusion between 6 and 15 um from a tap outside areaid.ld. Use klt tap-distance to measure against a bound you supply."
+      },
+      {
+        "topic": "guard_ring_esd",
+        "rules": [],
+        "disposition": "blocked_on_source",
+        "markers": [
+          "81/6",
+          "81/7",
+          "81/8",
+          "81/19"
+        ],
+        "missing": [
+          "design_rule_manual_latchup_section",
+          "design_rule_manual_esd_section",
+          "latchup_run"
+        ],
+        "description": "Guard-ring dimensions and the remaining ESD criteria lack published checks. A clean verdict with areaid.sf (81/6), areaid.sl (81/7), areaid.sr (81/8) or areaid.ed (81/19) establishes neither guard-ring construction nor ESD compliance.",
+        "reason": "Guard-ring width, contact pitch and clearance are unpublished. The open sources do not specify how to apply NPNWLU, XNWESD or XNWPTS. The outstanding inputs for these checks are the latch-up and ESD sections of the design-rule manual and the latch-up run the periphery rules refer to."
+      },
+      {
+        "topic": "esd_nwell_tap_enclosure",
+        "rules": [
+          "hvntm.7"
+        ],
+        "description": "The curated sky130 deck does not check hvntm.7. W10 defines ESD_nwell_tap within areaid.ed as an n+ tap coincident with its n-well, with n+ diffusion abutting both along every edge. W11 requires at least 0.000 um of hvntm enclosure of that tap inside hvi: coincident edges pass, and the rule fails if any part of the tap protrudes outside hvntm."
       }
     ],
     "schema_version": 1,

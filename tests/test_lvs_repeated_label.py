@@ -126,6 +126,45 @@ def test_run_lvs_repeated_label_structurally_different_units_still_mismatch(tmp_
         )
 
 
+def test_run_lvs_hint_on_a_repeated_label_survives_the_retry(tmp_path):
+    """Issue #10604: the retry compares under temporary names, so a confirmed
+    `hints.same_nets` pair on a renamed net was reported as `hints.rejected`,
+    and the renamed nets had no ids."""
+
+    def units(*outputs):
+        cards = "".join(
+            f"M{k} DOUT{out} PAD{gate} VSS VSS nfet W=1U L=1U\n"
+            for k, (gate, out) in enumerate(zip(("", "$1", "$2"), outputs, strict=True))
+        )
+        return f".subckt top PAD PAD$1 PAD$2 DOUT DOUT$1 DOUT$2 VSS\n{cards}.ends\n"
+
+    report = _repeated_label_report(
+        tmp_path,
+        units("", "$1", "$2"),
+        units("", "$2", "$1"),
+        anchor_top_level_pins=False,
+    )
+    hinted = _tolerance_report(
+        tmp_path,
+        units("", "$1", "$2"),
+        units("", "$2", "$1"),
+        top="top",
+        options={"anchor_top_level_pins": False},
+        hints={"same_nets": [["PAD", "PAD"]]},
+    )
+
+    for matched in (report, hinted):
+        assert matched["status"] == "match"
+        assert matched["error_count"] == 0
+        assert any(
+            "repeated_label_pin_families" in (m.get("details") or {})
+            for m in matched["mismatches"]
+        )
+        for row in matched["net_correspondence"]:
+            assert row["layout_id"] is not None
+            assert row["reference_id"] is not None
+
+
 def test_run_lvs_lone_suffixed_pin_stays_anchored(tmp_path):
     """A single pin literally named `X$1` with no `X` sibling is not a family."""
     layout = ".subckt top A$1 B VSS\nM1 B A$1 VSS VSS nfet W=1U L=1U\n.ends\n"

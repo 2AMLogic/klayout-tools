@@ -14,7 +14,9 @@ contract):
   compare phase runs. It is the one periodic line for that stretch: the
   ``compare`` stage a ``klt lvs`` run has open around it
   (:mod:`klayout_tools.lvs_progress`, issue #10074) keeps its own heartbeat
-  quiet meanwhile.
+  quiet meanwhile. A line nobody can read right now is dropped, never
+  waited for: one that a full stderr pipe cannot take is skipped, and one
+  whose reader has gone is discarded (issue #10747).
 
 The budget is one per compare pass and covers the pass's
 ``options.derive_net_anchors`` refinement too: that runs in-process before
@@ -31,12 +33,16 @@ from __future__ import annotations
 
 import contextlib
 import multiprocessing
+import os
+import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from multiprocessing.connection import wait as wait_any
 from typing import Any
 
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import accepts_line, print_best_effort
 from ._jsonnum import is_finite_number
 from .extract_progress import heartbeat_paused
 from .lvs_base import LvsError
@@ -47,7 +53,7 @@ HEARTBEAT_INTERVAL_S = 30.0
 #: Maximum time to wait for a heartbeat still writing to stderr on context exit.
 _HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 
-#: Grace period between ``terminate()`` and ``kill()`` of a timed-out child.
+#: How long a child told to stop gets before it is killed itself.
 _TERMINATE_GRACE_S = 5.0
 
 COMPARE_TIMEOUT_CODE = "compare_timeout"
@@ -158,10 +164,11 @@ def _describe(context: Mapping[str, Any]) -> str:
 
 
 def _beat(started: float, context: Mapping[str, Any]) -> None:
-    print_diagnostic(
-        f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
-        f"({_describe(context)})"
-    )
+    if accepts_line(sys.stderr):
+        print_best_effort(
+            f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
+            f"({_describe(context)})"
+        )
 
 
 class heartbeat:
@@ -193,13 +200,38 @@ class heartbeat:
         self._stage_heartbeat.close()
 
 
-def _child(conn: Any, run: Callable[[], bool]) -> None:
+def _send_result(conn: Any, run: Callable[[], bool]) -> None:
     try:
         conn.send(("ok", run()))
     except BaseException as exc:  # - relayed to the parent
         conn.send(("error", f"{type(exc).__name__}: {exc}"))
     finally:
         conn.close()
+
+
+def _child(conn: Any, caller: Any, caller_pid: int, run: Callable[[], bool]) -> None:
+    """Run ``run`` in a process of its own and kill that process as soon as
+    the caller says so or is gone, however it died (issue #10604).
+
+    The comparer holds the GIL for the whole call, so no thread or Python
+    signal handler of the comparing process could do this. ``caller`` is this
+    process's copy of the caller's end of the pipe. A sibling may inherit that
+    end too, so also check for reparenting while waiting for a stop or exit.
+    """
+    caller.close()
+    # Ctrl-C reaches the whole process group; the caller decides what it means.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    worker = multiprocessing.get_context("fork").Process(
+        target=_send_result, args=(conn, run)
+    )
+    worker.start()
+    try:
+        while os.getppid() == caller_pid:
+            if wait_any([conn, worker.sentinel], timeout=0.25):
+                break
+    finally:
+        worker.kill()
+        worker.join()
 
 
 def run_with_deadline(
@@ -221,6 +253,11 @@ def run_with_deadline(
             "options.compare_timeout_s needs the 'fork' start method, which "
             "this platform does not provide"
         ) from exc
+    if multiprocessing.current_process().daemon:
+        raise LvsError(
+            "a netlist compare with a time limit needs a child process, which "
+            "a daemonic multiprocessing worker may not start"
+        )
     # Issue #10074: the wait writes the compare's heartbeat itself, so the
     # open stage's own is stopped until the child is reaped (and its thread
     # is not running when the child is forked).
@@ -232,12 +269,12 @@ def _wait_for_child(
     mp: Any, run: Callable[[], bool], timeout_s: float, context: Mapping[str, Any]
 ) -> None:
     """The forked child and the parent's wait of :func:`run_with_deadline`."""
-    parent_conn, child_conn = mp.Pipe(duplex=False)
-    proc = mp.Process(target=_child, args=(child_conn, run), daemon=True)
+    parent_conn, child_conn = mp.Pipe()
+    proc = mp.Process(target=_child, args=(child_conn, parent_conn, os.getpid(), run))
     started = time.monotonic()
     proc.start()
-    child_conn.close()
     try:
+        child_conn.close()
         deadline = started + timeout_s
         next_beat = started + HEARTBEAT_INTERVAL_S
         while True:
@@ -263,12 +300,14 @@ def _wait_for_child(
                 _beat(started, context)
                 next_beat += HEARTBEAT_INTERVAL_S
     finally:
+        # Said, not only implied by the close: another thread's fork may hold
+        # a copy of this end. Fails when the child has already finished.
+        with contextlib.suppress(OSError):
+            parent_conn.send("stop")
         parent_conn.close()
+        proc.join(_TERMINATE_GRACE_S)
         if proc.is_alive():
-            proc.terminate()
-            proc.join(_TERMINATE_GRACE_S)
-            if proc.is_alive():
-                proc.kill()
+            proc.kill()
         proc.join()
 
 

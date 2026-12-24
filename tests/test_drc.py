@@ -10350,7 +10350,7 @@ def test_run_drc_deck_without_marker_declaration_reports_empty(tmp_path):
     assert report["coverage"]["marker_blind_layers_in_stream"] == []
     assert get_marker_blind_layers("gf180mcu") == []
     assert get_marker_blind_layers("no-such-deck") == []
-    assert get_marker_blind_layers("sky130") == [(81, 2)]
+    assert (81, 2) in get_marker_blind_layers("sky130")
 
 
 # ---------------------------------------------------------------------------
