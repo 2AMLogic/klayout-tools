@@ -60,6 +60,7 @@ def _flatten_reference(
         netlist,
         "reference",
         keep=resolved_keep(flatten, netlist, layout_netlist, gate_level),
+        top=top,
     )
 
 
