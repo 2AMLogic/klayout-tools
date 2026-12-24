@@ -223,9 +223,9 @@ from .signoff_generator_batch import (
 )
 from .signoff_git_source import git_scoped
 from .signoff_input_set import (
+    fold_input_set,
     generic_input_set,
     member_identity,
-    member_set_digest,
     unverified_members,
     verify_generic_input_set,
 )
@@ -4667,38 +4667,6 @@ def _generic_binding_present(envelope: Mapping[str, Any]) -> bool:
     return _generic_binding_path(envelope) is not None
 
 
-def _fold_generic_input_set(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    recorded_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
-    """Verify a generic envelope's ``provenance.input.paths`` (issue #3044)
-    and fold it into ``input_verified``, replacing whatever the single-path
-    check said -- a set envelope's ``input.content_hash`` is the combined
-    digest, not any one file's.
-
-    Returns ``(members, input_verified)``; ``members`` is ``None`` (and
-    ``input_verified`` unchanged) for an envelope with no set, and a
-    malformed set yields ``(None, None)``. ``False`` when any member is
-    stale or the recorded combined digest is not the one its own members
-    produce (member hashes rewritten without the digest); ``True`` only when
-    every member re-hashes and the digest is consistent; else ``None``."""
-    declared, parsed = generic_input_set(envelope)
-    if not declared:
-        return None, input_verified
-    if parsed is None:
-        return None, None
-    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
-    combined = member_set_digest(parsed)
-    statuses = {member["status"] for member in members}
-    if "stale" in statuses or recorded_hash != combined:
-        return members, False
-    return members, True if statuses == {"verified"} else None
-
-
 def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
     """The ``detail`` an unmet anchored set citation carries (issue #3044):
     every member with its ``status``, so the drifted one is named. ``{}``
@@ -4792,7 +4760,7 @@ def _fold_kind_inputs(
     comparison, verified per role so a changed resolvable input can never keep
     a fully verified citation. Issue #3044: a ``generic`` envelope may bind a
     *set* of artifacts (``provenance.input.paths``) instead of one; its members
-    are verified the same way.
+    are verified the same way (issue #5945: or through a records file).
     """
     pex_inputs: list[dict[str, Any]] | None = None
     input_members: list[dict[str, Any]] | None = None
@@ -4801,7 +4769,7 @@ def _fold_kind_inputs(
             envelope, spec, evidence_file, input_verified, repo_root
         )
     elif check_kind == "generic":
-        input_members, input_verified = _fold_generic_input_set(
+        input_members, input_verified = fold_input_set(
             envelope, spec, evidence_file, actual_hash, input_verified, repo_root
         )
     return pex_inputs, input_members, input_verified

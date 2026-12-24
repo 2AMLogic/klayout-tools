@@ -9,15 +9,18 @@ ratchet.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import signoff_records
 from .signoff_attest import (
     STREAM_ATTESTABLE_ITEM,
     AttestationError,
     _load_committed_attestation,
     build_attestation,
     check_attestation,
+    write_attestation,
 )
 from .signoff_attest_build import add_require_build_match_argument
 from .signoff_attest_build import flag_problem as _build_match_problem
@@ -44,10 +47,66 @@ def add_skip_local_only_argument(parser: Any) -> None:
     )
 
 
+def add_records_argument(parser: Any) -> None:
+    """Register ``--records`` on the ``klt signoff`` parser (issue #5945)."""
+    parser.add_argument(
+        "--records",
+        metavar="FILE",
+        help=(
+            "with --attest 1/8/9/10 and --output (issue #5945): the mergeable "
+            "record format. Write one line per covered file (path, role, "
+            "sha256) to FILE, sorted by path, and commit only a judgment "
+            "envelope -- no counts and no per-file hashes -- that pins the "
+            "inventory and names FILE, so PRs touching different covered "
+            "files merge cleanly. The gate is unchanged: a covered file whose "
+            "line is not renewed fails --check and grades stale_evidence. "
+            "--check reads the format off the committed envelope."
+        ),
+    )
+
+
+def _same_file(left: str, right: str) -> bool:
+    return os.path.realpath(os.path.abspath(left)) == os.path.realpath(
+        os.path.abspath(right)
+    )
+
+
+def _records_problem(args: Any) -> str | None:
+    """The one-line reason a ``--records`` invocation cannot run, else
+    ``None``: the records file is written beside a judgment envelope, so it
+    needs ``--output``, excludes the write-less and the stream modes, and
+    cannot be the envelope itself."""
+    records = getattr(args, "records", None)
+    if not records:
+        return None
+    if args.check is not None:
+        return (
+            "--records applies when writing; --check verifies the records "
+            "file the committed envelope names"
+        )
+    if args.attest == STREAM_ATTESTABLE_ITEM:
+        return "--records applies to --attest 1, 8, 9 and 10 (not item 2)"
+    output = getattr(args, "output", None)
+    if not output:
+        return (
+            "--records requires --output <envelope>: the judgment envelope "
+            "is what names the records file"
+        )
+    if getattr(args, "update_tool_pin", False):
+        return "--records cannot be combined with --update-tool-pin"
+    if _same_file(records, output):
+        return f"--records must name a different file than --output ('{records}')"
+    return None
+
+
 def flag_problem(args: Any) -> str | None:
     """The refusal message for an invalid ``--attest`` flag combination
     (``--attest`` presence is checked by the caller), else ``None``."""
-    problem = _skip_local_only_problem(args) or _build_match_problem(args)
+    problem = (
+        _skip_local_only_problem(args)
+        or _build_match_problem(args)
+        or _records_problem(args)
+    )
     if problem is None and args.check is not None and args.output:
         return (
             "--check and --output are mutually exclusive with --attest: "
@@ -149,4 +208,30 @@ def _compute(
     assert inventory is not None
     if committed is not None:
         return check_attestation(args.attest, inventory, committed)
-    return build_attestation(args.attest, inventory, committed_checks)
+    return build_attestation(
+        args.attest, inventory, committed_checks, records=getattr(args, "records", None)
+    )
+
+
+def write_result(
+    result: Mapping[str, Any], output: str, records_file: str | None
+) -> str | None:
+    """Write a passing ``--attest`` result: the envelope to ``output`` (only
+    if its bytes changed) and, in record format, the per-file lines to
+    ``records_file`` first -- so a crash never leaves an envelope naming
+    records that were not written. Returns the error message on ``OSError``,
+    else ``None``."""
+    envelope = {k: v for k, v in result.items() if k != "skipped_checks"}
+    try:
+        if records_file:
+            signoff_records.write_records(envelope["records"]["lines"], records_file)
+            envelope = signoff_records.committed_view(envelope)
+        write_attestation(envelope, output)
+    except OSError as exc:
+        where = (
+            f"--output '{output}'"
+            if not records_file
+            else (f"'{exc.filename or output}'")
+        )
+        return f"could not write {where}: {exc}"
+    return None

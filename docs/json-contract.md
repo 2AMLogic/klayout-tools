@@ -1771,8 +1771,10 @@ claim grades and renders exactly as before. No `schema_version` bump.
 
 Issue #5640 adds the item-1 coverage floor to the manifest grader: an
 item-1 `generic` citation whose envelope enumerates at least one `present`
-file in `attestation.checks[]` but declares no `provenance.input.paths`
-(the pre-0.9.0 producer's inventory-only binding) renders the new `reason`
+file in `attestation.checks[]` but declares neither
+`provenance.input.paths` nor `provenance.input.records` (the pre-0.9.0
+producer's inventory-only binding; the records reference is the record
+format's per-member binding, issue #5945) renders the new `reason`
 value `provenance_narrower_than_attested` with `detail` naming the breadth
 gap (`missing`, `attested_members`, `bound_paths`). Post-#4764 envelopes,
 hand-written envelopes without an `attestation` block, attestations with no
@@ -3889,6 +3891,43 @@ depends on its meaning staying fixed:
   accepted keys are part of the `hygiene` entry's documented shape, and a
   build that does not read `attest: "yaml"` refuses it explicitly (exit
   `1`, naming the accepted values) rather than byte-hashing it.
+
+Issue #5945 adds an opt-in second committed shape, **record format**
+(`klt signoff --attest {1,8,9,10} --records FILE -o ENVELOPE`). Additive,
+no `schema_version` bump, and the classic envelope is unchanged:
+
+- The envelope carries `attestation.record_format: 2` and no `check_count`,
+  `passed_count` or per-file `present` check; `summary` states no count.
+  Every remaining `attestation.checks[]` entry carries an `id` (its kind,
+  role and identity keys, e.g. `command:audit:ci-run`) and the list is
+  sorted by `id`. `attestation.covered` lists the attested members -- paths
+  only, no digests, so it moves only with the inventory; the grader refuses
+  (`unverifiable_provenance`) a records file that does not match it exactly.
+- `provenance.input` is `{"path": {"path", "scope": "repo"},
+  "content_hash", "records": {"path", "scope": "repo"}}` for every item:
+  `content_hash` is the inventory's own SHA-256 -- what a manifest pins --
+  and `records` names the records file. Item 1's combined input-set digest
+  is not committed in this format.
+- The records file is NDJSON: one compact, key-sorted JSON object per line,
+  sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}`, with
+  `"attest": "yaml"` and an optional `"select"` (the line's `sha256` is then
+  the `sha256-canonical-yaml-v1` digest of that subtree),
+  `"attest": "presence"` (no `sha256`: the entry pins nothing), or a Git
+  locator as `path` (`{"scope": "git", "repo", "commit", "path"}`). Closed,
+  like the inventory: an unknown key, a non-hex digest, a `select` outside
+  a yaml line or a member listed twice makes the file malformed, which
+  grades `unverifiable_provenance` -- never a pass.
+- A met citation discloses `artifact_binding.attestation.record_format: 2`;
+  its `check_count` / `passed_count` there are `null`, because the envelope
+  commits none.
+- `klt signoff --attest --check` of a record-format envelope adds `drift[]`
+  entries whose `field` is `records.<path>.<field>` (or
+  `records.<records file>` for a whole-file failure), each carrying the
+  additive `check` object that names the member.
+
+`--check` reads the format off the committed envelope, so a classic
+envelope is checked byte for byte as before. See
+[`cli/signoff.md`](cli/signoff.md#record-format-evidence-that-git-can-merge---records-issue-5945).
 
 Field-level schema, path rules, examples and exit codes:
 [`cli/signoff.md`](cli/signoff.md#attesting-items-1-8-9-and-10---attest-issues-2844-4311).

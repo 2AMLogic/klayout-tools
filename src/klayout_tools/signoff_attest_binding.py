@@ -17,13 +17,17 @@ from typing import Any
 def attestation_record(attestation: Mapping[str, Any]) -> dict[str, Any]:
     """The ``binding["attestation"]`` block: which producer attested, which
     inventory schema version it declared, and how many checks backed the
-    status. A claimant's scope disclosure is copied verbatim when present."""
+    status. A claimant's scope disclosure is copied verbatim when present.
+    In record format (issue #5945) the envelope commits no counts (they are
+    ``null`` here) and says so through ``record_format``."""
     record = {
         "producer": attestation["producer"],
         "inventory_schema_version": inventory_schema_version(attestation),
         "check_count": attestation.get("check_count"),
         "passed_count": attestation.get("passed_count"),
     }
+    if "record_format" in attestation:
+        record["record_format"] = attestation["record_format"]
     description = scope_description(attestation)
     if description is not None:
         record["description"] = description
