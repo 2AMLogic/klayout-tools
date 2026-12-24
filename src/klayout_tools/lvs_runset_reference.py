@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
 from .lvs_runset_ideal_passives import bind_ideal_passives
+from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import NetTies, refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
@@ -56,7 +57,7 @@ def refuse_unsupported(
         (
             "layout",
             layout_spec,
-            ("file", "top", "abstract_cells"),
+            ("file", "top", "abstract_cells", "label_scope"),
             "the runset does its own extraction",
         ),
         (
@@ -73,6 +74,7 @@ def refuse_unsupported(
                 f"{side}.{extra[0]} is not supported by engine '{RUNSET_ENGINE}' "
                 f"({why}; only {side}.{', '.join(allowed)} apply)"
             )
+    refuse_unsupported_scope(layout_spec)  # issue #10608
     if "file" not in layout_spec:
         raise LvsError(
             f"engine '{RUNSET_ENGINE}' requires layout.file (a GDS/OASIS stream)"

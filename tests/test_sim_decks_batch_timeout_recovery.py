@@ -178,8 +178,7 @@ def test_blocking_run_reports_finished_decks_from_their_records(tmp_path, monkey
     """The issue's shape: three decks, one killed job. The decks that wrote
     a record keep their verdict, duration and streams; the cut-off deck and
     nothing else takes the ``batch_job_timeout`` fallback."""
-    fleet = _KilledFleet({"cut": [_cut_off]})
-    _install(monkeypatch, fleet)
+    _install(monkeypatch, _KilledFleet({"cut": [_cut_off]}))
     outdir = tmp_path / "out"
     _collected_trees(outdir, ["done", "boom", "cut"])  # an earlier run's trees
     report = _run(tmp_path, _request(tmp_path))
@@ -189,6 +188,7 @@ def test_blocking_run_reports_finished_decks_from_their_records(tmp_path, monkey
     assert (report["passed"], report["errored"], report["timed_out"]) == (1, 2, 0)
     remote = report["environment"]["remote"]
     assert (remote["state"], remote["exit_code"]) == ("timeout", "124")
+    assert remote["client_collected_at"] is None
     assert "job_ceiling" in remote
     recovery = remote[_RECOVERY]
     assert recovery["code"] == _FALLBACK

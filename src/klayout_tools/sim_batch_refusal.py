@@ -120,18 +120,27 @@ class BatchLaunchUnknown(BatchError):
         )
 
 
+def refusal_fields(exc: BaseException) -> dict[str, Any]:
+    """Recover the launch evidence across same-code budget, shard and sim wrappers."""
+    cause: BaseException | None = exc
+    code = getattr(exc, "code", None)
+    if code in RETRYABLE_LAUNCH_CODES:
+        while isinstance(cause, (SimError, BatchError)) and cause.code == code:
+            if isinstance(cause, BatchError) and cause.refusal is not None:
+                return cause.refusal
+            cause = cause.__cause__
+    return {}
+
+
 def sim_launch_error(
     exc: BaseException, request: str, attach_command: Callable[[str], str] | None = None
 ) -> tuple[str, dict[str, Any]]:
-    """Recover launch evidence and guidance through same-code sim wrappers."""
+    """The message and ``error`` fields a sim caller reports: a refusal's
+    evidence, or an unconfirmed launch's job id and recovery commands."""
     cause: BaseException | None = exc
-    code = getattr(exc, "code", None)
-    if code in RETRYABLE_LAUNCH_CODES or code == LAUNCH_UNKNOWN:
-        while isinstance(cause, (SimError, BatchError)) and cause.code == code:
-            if isinstance(cause, BatchLaunchUnknown):
-                message = f"{exc} {cause.sim_recovery(request, attach_command)}"
-                return message, {"job_id": cause.job_id}
-            if isinstance(cause, BatchError) and cause.refusal is not None:
-                return str(exc), cause.refusal
-            cause = cause.__cause__
-    return str(exc), {}
+    while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
+        if isinstance(cause, BatchLaunchUnknown):
+            message = f"{exc} {cause.sim_recovery(request, attach_command)}"
+            return message, {"job_id": cause.job_id}
+        cause = cause.__cause__
+    return str(exc), refusal_fields(exc)

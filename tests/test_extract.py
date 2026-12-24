@@ -12988,9 +12988,9 @@ def test_parasitics_summary_block_shape(tmp_path):
             "by_layer",
             "resistance_ohm_top_cell",
             "capacitance_ff_top_cell",
-            # Additive field (issue #2764): this net's emitted-network
-            # integrity diagnostics -- see the per-net assertions below.
-            "integrity",
+            "integrity",  # issue #2764
+            "cut_landings",  # issue #10571; see tests/test_extract_cut_landings.py
+            "unlisted_cut_count",
         }
         # `resistance_ohm_top_cell`/`capacitance_ff_top_cell` (issue #1704):
         # `None` unless `--parasitics-top-cell-only` was given -- additive,
@@ -20955,7 +20955,7 @@ def test_check_extract_report_clean_pass(tmp_path):
     assert result["mode"] == "check"
     assert result["report"] == str(report_path)
     assert result["status"] == "match"
-    assert len(result["checks"]) == 2
+    assert len(result["checks"]) == 3
     assert all(check["match"] for check in result["checks"])
 
 
