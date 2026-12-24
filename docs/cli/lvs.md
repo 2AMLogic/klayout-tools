@@ -761,7 +761,9 @@ first, on element and `X` cards alike and never in a parameter, a model, a
 header or a comment. One rule keeps the cell's interface intact: a port of
 that circuit (for a card outside every `.subckt`, a port of the xschem wrapper
 top handling promotes) or a `.global` node keeps its name, whichever node it
-is on, and joining two such nets is a request error. Each dropped card is
+is on, and joining two such nets is a request error. Joins run after every
+binding is written, so a `substrate` or `tap` naming a rewritten node follows
+it wherever the bound card sits. Each dropped card is
 disclosed as one `severity: "warning"`,
 `category: "reference.ideal_passive_dropped"` entry naming the circuit,
 instance, element, nodes as the file spells them, line and treatment; it

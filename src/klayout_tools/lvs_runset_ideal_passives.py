@@ -29,18 +29,17 @@ from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
 from .lvs_base import LvsError
 from .lvs_runset_dropped_cards import (
-    DroppedPassive,
-    disclosure,
+    PendingDrop,
+    apply_drops,
     drop_treatment,
     is_drop,
-    short_join,
 )
 from .lvs_runset_sg13g2_cards import (
     PASSIVE_CARD_SHAPES,
     inductor_card,
     passive_card,
 )
-from .lvs_source_cards import _logical_line, scoped_element_cards
+from .lvs_source_cards import scoped_element_cards
 from .netlist_normalize import split_params
 
 _UNBOUND = object()
@@ -52,7 +51,6 @@ _NATIVE_INPUTS = {
     "terminals for inductor (including substrate), or four for inductor3 "
     "(including tap and substrate)",
 }
-_OPEN_OUTCOME = "the two nets stay distinct unless something else joins them"
 
 
 class IdealPassives(NamedTuple):
@@ -280,17 +278,14 @@ def _bind_card(
     )
 
 
-def _dropped_card(
-    instance: str, fields: list[str], binding: dict
-) -> tuple[str, list[str]]:
-    """The treatment a drop entry names and the two nodes of the value-only
-    card it drops; a modeled card stays refused, so a drop cannot hide a
-    device."""
+def _dropped_card(instance: str, fields: list[str], binding: dict) -> str:
+    """The treatment a drop entry names for the value-only card it drops; a
+    modeled card stays refused, so a drop cannot hide a device."""
     element = instance[0].upper()
     positional, params = split_params(fields)
     if not _value_only(positional, params, element):
         raise LvsError("binding requires a two-node value-only card")
-    return drop_treatment(binding), positional[:2]
+    return drop_treatment(binding)
 
 
 def _scan_lines(lines: list[str]) -> list[str]:
@@ -361,40 +356,17 @@ def bind_ideal_passives(
     bindings = _bindings(ref_spec["ideal_passives"]) if configured else {}
     extracted = _extracted_models(deck_file) if configured else frozenset()
     lines = text.split("\n")
-    dropped: list[dict[str, Any]] = []
+    drops: list[PendingDrop] = []
     errors = []
-    for start, end, scope, written in _passive_cards(_scan_lines(lines)):
-        # Re-read each card: an earlier drop's join may have renamed its nodes.
-        card = _logical_line(lines, start, True)[1]
+    for start, end, scope, card in _passive_cards(_scan_lines(lines)):
         element = card[0].upper()
         instance, *fields = split_spice_tokens(card)
         circuit = scope or ".TOP"
         binding = bindings.pop((circuit.upper(), instance.upper()), _UNBOUND)
         try:
             if is_drop(binding):
-                treatment, nodes = _dropped_card(instance, fields, binding)
-                lines[start:end] = [""] * (end - start)
-                joined, outcome = (
-                    short_join(
-                        lines, text, scope, nodes, layout_top, ref_spec.get("top")
-                    )
-                    if treatment == "short"
-                    else (False, _OPEN_OUTCOME)
-                )
-                dropped.append(
-                    disclosure(
-                        DroppedPassive(
-                            element,
-                            instance,
-                            split_spice_tokens(written)[1:3],
-                            scope,
-                            start + 1,
-                            treatment,
-                            joined,
-                        ),
-                        outcome,
-                    )
-                )
+                treatment = _dropped_card(instance, fields, binding)
+                drops.append(PendingDrop(start, end, scope, card, treatment))
             else:
                 native = _bind_card(
                     instance,
@@ -410,6 +382,9 @@ def bind_ideal_passives(
             errors.append(
                 f"line {start + 1}, circuit {circuit}, {instance} ({element}): {exc}"
             )
+    # After every binding, so a join renames the nodes they wrote too.
+    dropped, refused = apply_drops(lines, text, drops, layout_top, ref_spec.get("top"))
+    errors += refused
     for circuit, instance in bindings:
         errors.append(f"no value-only passive for binding {circuit}.{instance}")
     if errors:

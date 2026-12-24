@@ -28,10 +28,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
+from ._spice_tokens import split_spice_tokens
 from .lvs_base import LvsError
-from .lvs_runset_net_ties import _cards, _join_card, _port_owners, _track
+from .lvs_runset_net_ties import _cards, _join_card, _subckt_ports, _track
 from .lvs_runset_top import promoted_wrapper_name
-from .lvs_source_cards import SourceCardFilter, open_source_card_disclosures
+from .lvs_source_cards import (
+    SourceCardFilter,
+    _logical_line,
+    open_source_card_disclosures,
+)
 
 #: Issue #11087: ``reference.ideal_passives`` removed one value-only passive
 #: card from the reference before the runset read it (one warning per card).
@@ -41,6 +46,7 @@ CATEGORY_REFERENCE_IDEAL_PASSIVE_DROPPED = "reference.ideal_passive_dropped"
 #: ``reference.source_cards`` vocabulary: ``open`` leaves them distinct,
 #: ``short`` joins them in the circuit owning the card.
 DROPS = ("open", "short")
+_OPEN_OUTCOME = "the two nets stay distinct unless something else joins them"
 
 
 class ReferenceFilter(NamedTuple):
@@ -50,6 +56,18 @@ class ReferenceFilter(NamedTuple):
 
     policy: dict[str, str] | None
     disclosures: list[dict[str, Any]]
+
+
+class PendingDrop(NamedTuple):
+    """A drop entry matched to its card, held until every other card is
+    settled: the card's ``[start, end)`` line span, its owning ``circuit``,
+    the ``card`` as the file spells it and the ``treatment``."""
+
+    start: int
+    end: int
+    circuit: str | None
+    card: str
+    treatment: str
 
 
 class DroppedPassive(NamedTuple):
@@ -150,9 +168,10 @@ def _interface_nets(
         text, layout_top=layout_top, ref_top=ref_top
     )
     ports = {
-        port
-        for port, subckt in _port_owners(text, layout_top, ref_top).items()
+        port.lower()
+        for subckt, declared in _subckt_ports(text, layout_top, ref_top)
         if circuit is not None and subckt.lower() == circuit.lower()
+        for port in declared
     }
     return ports | _globals(text)
 
@@ -200,7 +219,7 @@ def _rename_in_scope(lines: list[str], owner: str | None, gone: str, keep: str) 
     return changed
 
 
-def short_join(
+def _short_join(
     lines: list[str],
     text: str,
     owner: str | None,
@@ -224,3 +243,49 @@ def short_join(
     return True, (
         f"node {gone!r} is rewritten to {keep!r} on every other card of that circuit"
     )
+
+
+def apply_drops(
+    lines: list[str],
+    text: str,
+    drops: Sequence[PendingDrop],
+    layout_top: str | None,
+    ref_top: str | None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Remove each dropped card from ``lines`` and join the ``"short"`` ones,
+    in file order; one warning per card and one message per refused join.
+
+    Call once every other card has its final spelling, so a join also renames
+    a node a binding wrote (a ``substrate``, say) wherever that card sits.
+    """
+    disclosures: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for drop in drops:
+        instance, *nodes = split_spice_tokens(drop.card)[:3]
+        element = instance[0].upper()
+        joined, outcome = False, _OPEN_OUTCOME
+        # Re-read the card first: an earlier join may have renamed its nodes.
+        current = split_spice_tokens(_logical_line(lines, drop.start, True)[1])
+        lines[drop.start : drop.end] = [""] * (drop.end - drop.start)
+        if drop.treatment == "short":
+            try:
+                joined, outcome = _short_join(
+                    lines, text, drop.circuit, current[1:3], layout_top, ref_top
+                )
+            except LvsError as exc:
+                errors.append(
+                    f"line {drop.start + 1}, circuit {drop.circuit or '.TOP'}, "
+                    f"{instance} ({element}): {exc}"
+                )
+                continue
+        record = DroppedPassive(
+            element,
+            instance,
+            nodes,
+            drop.circuit,
+            drop.start + 1,
+            drop.treatment,
+            joined,
+        )
+        disclosures.append(disclosure(record, outcome))
+    return disclosures, errors
