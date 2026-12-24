@@ -1436,6 +1436,7 @@
         "klayout_tools.signoff_na",
         "klayout_tools.signoff_nothing_checked",
         "klayout_tools.signoff_output",
+        "klayout_tools.signoff_pex_boundary_paths",
         "klayout_tools.signoff_pex_disclosure",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",

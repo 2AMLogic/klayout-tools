@@ -65,6 +65,7 @@ from .pex_digital_in_place import (
     placement_count as _digital_in_place_placement,
 )
 from .pex_digital_in_place import report_block as _digital_in_place_report
+from .pex_digital_in_place import require_parasitics as _digital_in_place_attached
 from .pex_digital_in_place import (
     switching_sources as _digital_in_place_sources,
 )
@@ -1737,12 +1738,11 @@ def run_pex(
 ) -> dict[str, Any]:
     """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
     against extracted, and return a per-corner, per-spec-row delta report as
-    a JSON-serializable dict. The full contract -- every option and report
-    field -- is ``docs/cli/pex.md``; where this docstring and that guide
-    disagree, the guide (and the code) win.
+    a JSON-serializable dict. The full contract -- every option and report field
+    -- is ``docs/cli/pex.md``; where this docstring and that guide disagree, the
+    guide (and the code) win.
 
-    **Exactly one of three input modes** (``measurement.mode`` names the one
-    that ran):
+    **Exactly one of three input modes** (``measurement.mode`` names which):
 
     * **Testbench mode** (the default): ``testbench_paths`` are `klt sim`
       request JSON files, run as authored for the schematic leg and with
@@ -1802,24 +1802,22 @@ def run_pex(
     ``flatten_schematic`` runs the schematic leg on a flattened DUT, the guide
     documenting the fields each adds; ``digital_in_place`` (issue #10244) is
     ``null`` unless ``digital_in_place_cell``/``digital_switch_sources``
-    declare a placed, switching digital block under the single ``top``, in
-    which case its placement and every testbench's switching cards are
-    checked before anything simulates
+    declare a placed, switching digital block under the single ``top``: its
+    placement and switching cards are checked before anything simulates, and
+    on the merged runset route its leg must have attached parasitics
     (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are
-    diagnostics,
-    reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch``
-    and ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
-    measurement-command and extraction-only mode (neither reuses the testbench
-    ``X...`` line); ``instance_params_not_carried`` and ``device_delta`` never
-    change ``status``, and a ``model_set`` ``model_mismatch`` turns a passing
-    one into ``"not_checked"``; ``backend_failure`` and ``unfinished`` record
-    an extracted leg that failed or lost shards.
+    diagnostics, reported rather than raised: ``pin_count_mismatch``,
+    ``flat_dut_mismatch`` and ``pin_order_mismatch`` skip the extracted leg
+    and are ``null`` in measurement-command and extraction-only mode (neither
+    reuses the testbench ``X...`` line); ``instance_params_not_carried`` and
+    ``device_delta`` never change ``status``, and a ``model_set`` ``model_mismatch``
+    turns a passing one into ``"not_checked"``; ``backend_failure`` and
+    ``unfinished`` record an extracted leg that failed or lost shards.
 
     **Output-directory ownership.** The run holds ``artifacts_dir`` for its
-    whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a
-    competing cooperating run raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
-    ``run_sim`` calls inherit that ownership. ``_ownership`` is internal.
+    whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing
+    cooperating run raises :class:`~klayout_tools.output_lock.OutputDirLockedError`.
+    The nested ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
     """
     # Issue #9409: a malformed `--device-equivalence` expression is refused
     # before any I/O -- `run_pex_dry_run`'s first check too.
@@ -1872,8 +1870,7 @@ def run_pex(
     multi_top = len(tops) > 1
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
     # Issue #10244: a `--digital-in-place` declaration that cannot carry the
-    # coupled run is refused here, before any I/O, like the multi-top and
-    # resistance refusals above it.
+    # coupled run is refused here, before any I/O, like the refusals above.
     digital_in_place = _digital_in_place_decl(
         digital_in_place_cell,
         digital_switch_sources,
@@ -1887,6 +1884,7 @@ def run_pex(
         tie_nets=tie_nets,
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
+        merged=bool(deck_name),
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1903,8 +1901,7 @@ def run_pex(
         testbench_paths, timeout_s
     )
     # Issue #10244: the declared digital cell must be placed under the top
-    # this run extracts -- read off the layout before the extraction pays for
-    # it, so an unplaced cell never reaches a simulation leg.
+    # this run extracts, read off the layout before any extraction or leg runs.
     digital_in_place_count = _digital_in_place_placement(
         layout_path, tops[0] if tops else None, digital_in_place
     )
@@ -1966,6 +1963,8 @@ def run_pex(
         runset=runset,
         options=options,
     )
+    # Issue #11089: a declared merged leg that attached no card makes no claim.
+    _digital_in_place_attached(digital_in_place, extract_report)
 
     # Use an absolute DUT include: each swapped bench runs in a corner workdir.
     # The report's scoped paths are produced separately from these engine paths.
@@ -2518,6 +2517,7 @@ def run_pex(
             device_only_leg=device_only_leg,
             device_only_complete=device_only_benches == len(testbench_paths),
             parasitics=extract_report.get("parasitics") or {},
+            correspondence=extract_report.get("net_correspondence"),
         ),
         # Additive field (issue #2478): how this run's two legs were
         # measured, always present so a reader of a committed record never

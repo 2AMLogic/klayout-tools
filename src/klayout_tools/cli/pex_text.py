@@ -11,6 +11,7 @@ from __future__ import annotations
 import shlex
 
 from ..env_provenance import render_path_field
+from ..pex_boundary_paths import format_coverage
 from ._stdout_encoding import escaped
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
@@ -129,7 +130,9 @@ def _print_digital_in_place(block: dict | None) -> None:
     The second line names each boundary path as modelled or not, with how far
     the lateral and distributed-RC passes reached, so the courtesy output
     cannot be read as the coupled claim while the shared-supply and substrate
-    paths -- never modelled by this extraction -- stay out of sight."""
+    paths -- never modelled by this extraction -- stay out of sight. A merged
+    runset leg's coupling entry also states its coverage (issue #11089):
+    which nets and couplings the correspondence left out."""
     if block is None:
         return
     stimulus = block["stimulus"]
@@ -148,6 +151,11 @@ def _print_digital_in_place(block: dict | None) -> None:
                 f"({key}={'critical_nets_only' if entry[key] else 'off'})"
                 for key in ("lateral", "distributed_rc")
                 if key in entry
+            )
+            + (
+                f"(coverage={format_coverage(entry['coverage'])})"
+                if "coverage" in entry
+                else ""
             )
             for name, entry in block["boundary_paths"].items()
         )

@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .pex_boundary_paths import format_coverage
 from .signoff_power_delivery import _strap_layers
 
 
@@ -226,7 +227,8 @@ def _format_body_bias(body_bias: dict) -> str:
 
 def _format_boundary_path(name: str, entry: object) -> str:
     """``name=modelled|not_modelled`` plus the lateral / distributed-RC reach
-    for one `boundary_paths` entry. Only a literal ``True`` reads as modelled."""
+    for one `boundary_paths` entry, and a merged leg's coupling coverage
+    (issue #11089). Only a literal ``True`` reads as modelled."""
     entry = entry if isinstance(entry, dict) else {}
     text = f"{name}={'modelled' if entry.get('modelled') is True else 'not_modelled'}"
     for key in ("lateral", "distributed_rc"):
@@ -234,6 +236,8 @@ def _format_boundary_path(name: str, entry: object) -> str:
             reach = {True: "critical_nets_only", False: "off"}
             value = entry[key]
             text += f"({key}={reach[value] if type(value) is bool else 'unknown'})"
+    if "coverage" in entry:
+        text += f"(coverage={format_coverage(entry['coverage'])})"
     return text
 
 

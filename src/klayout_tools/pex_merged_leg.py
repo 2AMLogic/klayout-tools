@@ -22,7 +22,12 @@ exactly as the parasitic-free one runs it, a second curated-deck extraction
 **with** parasitics, the join, the merge, and the report enrichment. It
 runs under ``klt pex`` only when the caller gave ``--deck`` under
 ``--engine klayout-runset``; without it the runset route is byte-identical
-to before this module existed.
+to before this module existed. Two of the records the writer leaves in the
+correspondence block -- ``omitted_couplings`` and ``substrate_return`` --
+are what a declared run's ``digital_in_place.boundary_paths`` statement is
+read off (issue #11089, :func:`klayout_tools.pex_boundary_paths.
+merged_boundary_paths`), so they describe the cards written here and
+nothing else.
 """
 
 from __future__ import annotations
