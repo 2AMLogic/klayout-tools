@@ -168,17 +168,19 @@ from .sim_batch_reattach import (
     _check_interrupted_grace,
     _interrupted_state_hook,
     _launch_attached_if_unlaunched,
-    _mark_collected,
-    _mark_resumed,
-    _mark_unstarted_waited,
     _resume_attach_config,
     _resume_or_submit_one_job,
     _try_reattach_shard,
     attach_recorded_job,
-    resumes_a_recorded_shard,
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_resume_map import (
+    _mark_collected,
+    _mark_resumed,
+    _mark_unstarted_waited,
+    resumes_a_recorded_shard,
+)
 from .sim_batch_runner_version import (
     FleetVersionRefusal,
     ShardHeldBack,
@@ -2268,8 +2270,7 @@ class _ShardManifest:
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []
-        #: What the ``--resume`` harvest read of each job, for this run's
-        #: dispatch (issue #10613); a malformed record reads as none.
+        #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
 
     @classmethod
@@ -2381,10 +2382,9 @@ class _ShardManifest:
         sim_batch_shard_map.stamp_entry(self, index, "interrupted_at")
 
     def mark_unstarted_waited(self, index: int) -> None:
-        """Stamp ``unstarted_waited_at`` -- a resume waited out a ``launching``
-        shard whose job never published a ``status.json`` (issue #10613) --
-        without advancing ``state``: the entry keeps its ``job_id``, and the next
-        resume that still cannot read it submits its units again."""
+        """Stamp ``unstarted_waited_at`` (issue #10613): a resume waited out a
+        ``launching`` shard that showed no ``status.json``. ``state`` stays; the
+        next resume that still cannot read it submits its units again."""
         from . import sim_batch_shard_map
 
         sim_batch_shard_map.stamp_entry(

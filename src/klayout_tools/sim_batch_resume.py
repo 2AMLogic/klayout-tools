@@ -16,11 +16,11 @@ import os
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from .sim_batch_launch_fields import set_shared_selection
+from .sim_batch_resume_map import _entry_index, _mark_map_collected
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -89,11 +89,6 @@ def _record_batch_checkpoint(
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
     )
-
-
-def _entry_index(entry: dict[str, Any]) -> int:
-    """A shard map entry's index (``0`` when absent or malformed)."""
-    return int(entry.get("index") or 0)
 
 
 # A harvest's status probe re-reads an unreadable status this many times,
@@ -227,25 +222,6 @@ def _report_harvest(
             f"unit(s) from {len(harvested_indexes)} shard(s) of {path}",
             file=sys.stderr,
         )
-
-
-def _mark_map_collected(
-    path: str, document: dict[str, Any], indexes: list[int]
-) -> None:
-    """Stamp ``collected`` on the harvested map entries, exactly as the
-    fleet's own collect path would (issue #5775), so the map a resumed run
-    leaves behind does not list as outstanding a shard whose outputs this
-    run already took."""
-    wanted = set(indexes)
-    for entry in document.get("shards") or ():
-        if _entry_index(entry) not in wanted:
-            continue
-        if entry.get("state") == "collected":
-            continue
-        entry["state"] = "collected"
-        if not entry.get("collected_at"):
-            entry["collected_at"] = datetime.now(timezone.utc).isoformat()
-    sim_batch._write_batch_receipt(path, document)
 
 
 def harvest_resume_shards(

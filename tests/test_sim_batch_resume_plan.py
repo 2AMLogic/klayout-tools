@@ -12,7 +12,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_reattach as sbre
+from klayout_tools import sim_batch_resume_map as sbrm
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _corner_points
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture
@@ -279,7 +279,7 @@ def test_one_job_left_takes_the_fleet_path_only_for_a_shard_it_covers(
     path.write_text(json.dumps(document))
     checkpoint = SimpleNamespace(fingerprint="fp-truncate")
 
-    answer = sbre.resumes_a_recorded_shard(
+    answer = sbrm.resumes_a_recorded_shard(
         str(tmp_path), None, checkpoint, points[wanted]
     )
 
@@ -301,6 +301,6 @@ def test_a_run_without_a_shard_map_to_resume_never_resolves_the_fingerprint(
 
     checkpoint = object() if resume else None
 
-    assert not sbre.resumes_a_recorded_shard(
+    assert not sbrm.resumes_a_recorded_shard(
         str(tmp_path), unwanted, checkpoint, points
     )
