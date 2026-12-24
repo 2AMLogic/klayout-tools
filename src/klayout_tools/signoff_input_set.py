@@ -1,4 +1,10 @@
-"""Parse, bind and verify the members of a generic signoff input set."""
+"""Parse, bind and verify the members of a generic signoff input set.
+
+Two committed shapes bind a ``klt signoff --attest`` envelope's covered
+files, and both are verified by :func:`verify_generic_input_set`: the
+classic ``provenance.input.paths`` set (issue #3044) and, in record format,
+the records file ``provenance.input.records`` names (issue #5945,
+:func:`fold_records`)."""
 
 from __future__ import annotations
 
@@ -11,8 +17,10 @@ from typing import Any
 from ._digest import content_hash_bytes, sha256_file
 from .env_provenance import find_repo_root
 from .signoff_artifact import resolve_input_artifact_value
+from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped
+from .signoff_records import parse_records
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -125,3 +133,192 @@ def verify_generic_input_set(
             status = _local_status(path_value, recorded, spec, evidence_dir, repo_root)
         results.append({"path": path_value, "content_hash": recorded, "status": status})
     return results
+
+
+def fold_input_set(
+    envelope: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    evidence_file: str | None,
+    recorded_hash: Any,
+    input_verified: bool | None,
+    repo_root: str | Path | None = None,
+) -> tuple[list[dict[str, Any]] | None, bool | None]:
+    """Verify a generic envelope's ``provenance.input.paths`` (issue #3044)
+    and fold it into ``input_verified``, replacing whatever the single-path
+    check said -- a set envelope's ``input.content_hash`` is the combined
+    digest, not any one file's.
+
+    Returns ``(members, input_verified)``. A malformed set yields
+    ``(None, None)``. ``False`` when any member is stale or the recorded
+    combined digest is not the one its own members produce (member hashes
+    rewritten without the digest); ``True`` only when every member re-hashes
+    and the digest is consistent; else ``None``. An envelope that declares no
+    set is bound through its records file instead (issue #5945,
+    :func:`fold_records`), which leaves both values alone when it declares
+    neither."""
+    declared, parsed = generic_input_set(envelope)
+    if not declared:
+        return fold_records(envelope, spec, evidence_file, input_verified, repo_root)
+    if parsed is None:
+        return None, None
+    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
+    combined = member_set_digest(parsed)
+    statuses = {member["status"] for member in members}
+    if "stale" in statuses or recorded_hash != combined:
+        return members, False
+    return members, True if statuses == {"verified"} else None
+
+
+# --------------------------------------------------------------------------- #
+# The record format (issue #5945): per-file pins in a records file
+# --------------------------------------------------------------------------- #
+
+
+def declares_member_binding(input_block: Any) -> bool:
+    """Whether a ``provenance.input`` block declares a per-member binding: a
+    ``paths`` set (issue #3044) or a records file (issue #5945). Either is
+    the binding an attested ``present`` member must be covered by."""
+    return isinstance(input_block, Mapping) and bool(
+        {"paths", "records"} & input_block.keys()
+    )
+
+
+def records_binding(envelope: Mapping[str, Any]) -> Any:
+    """The ``provenance.input.records`` declaration of a record-format
+    envelope, or ``None`` when it carries none -- the shape-only read
+    :func:`generic_input_set` is for a ``paths`` set."""
+    provenance = envelope.get("provenance")
+    input_block = provenance.get("input") if isinstance(provenance, Mapping) else None
+    if not isinstance(input_block, Mapping) or "records" not in input_block:
+        return None
+    return input_block["records"]
+
+
+def _records_candidates(
+    ref: Any,
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None,
+) -> list[str]:
+    """Every filesystem path a ``{path, scope: "repo"}`` records declaration
+    names from this grading context; ``[]`` for any other shape."""
+    value = ref.get("path") if isinstance(ref, Mapping) else None
+    if not isinstance(value, str) or not value or ref.get("scope") != "repo":
+        return []
+    return resolve_input_artifact_value(
+        {"path": value, "scope": "repo"}, spec, evidence_dir, repo_root
+    )
+
+
+def _read_records(
+    ref: Any,
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None,
+) -> list[dict[str, Any]] | None:
+    """The parsed lines of the records file ``ref`` names, or ``None`` when it
+    names nothing this context can read or the file is malformed or empty --
+    each is a records file that pins nothing, never a pass."""
+    for candidate in _records_candidates(ref, spec, evidence_dir, repo_root):
+        try:
+            with open(candidate, encoding="utf-8") as handle:
+                lines = parse_records(handle.read())
+        except (OSError, UnicodeDecodeError, ValueError):
+            # ValueError: a name no filesystem call can represent (#7195).
+            continue
+        return lines or None
+    return None
+
+
+def _unverifiable(path: Any, recorded: str | None, reason: str) -> dict[str, Any]:
+    return {
+        "path": path,
+        "content_hash": recorded,
+        "status": "unverifiable",
+        "reason": reason,
+    }
+
+
+def _record_members(
+    lines: Sequence[Mapping[str, Any]], item: Any
+) -> tuple[list[tuple[Any, str]], list[tuple[str, str, str | None]], list[Any]]:
+    """Records lines as ``(raw-byte and Git members, yaml members, members
+    refused here)``. A presence-only line pins nothing and is not graded --
+    the classic grader re-hashes no presence-only check either."""
+    raw: list[tuple[Any, str]] = []
+    yaml_members: list[tuple[str, str, str | None]] = []
+    refused: list[Any] = []
+    for line in lines:
+        if "sha256" not in line:
+            continue
+        path, recorded = line["path"], f"sha256:{line['sha256']}"
+        if line.get("attest") == "yaml":
+            yaml_members.append((path, recorded, line.get("select")))
+        elif git_scoped(path) and (item != 1 or member_identity(path) is None):
+            refused.append(_unverifiable(path, recorded, "git_member"))
+        else:
+            raw.append(
+                (
+                    dict(path) if git_scoped(path) else {"path": path, "scope": "repo"},
+                    recorded,
+                )
+            )
+    return raw, yaml_members, refused
+
+
+def _folded(input_verified: bool | None, results: list[Any]) -> bool | None:
+    """``input_verified`` with the records verdict folded in: a stale line is
+    ``False``, an all-verified file keeps a verified inventory at ``True``,
+    anything else stays unverified (``None``)."""
+    if input_verified is False:
+        return False
+    if not results:
+        return input_verified
+    statuses = {member["status"] for member in results}
+    if "stale" in statuses:
+        return False
+    return True if input_verified is True and statuses == {"verified"} else None
+
+
+def fold_records(
+    envelope: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    evidence_file: str | None,
+    input_verified: bool | None,
+    repo_root: str | Path | None = None,
+) -> tuple[list[dict[str, Any]] | None, bool | None]:
+    """Grader side of record format (issue #5945): verify the records file a
+    record-format envelope names and fold the per-line verdicts into
+    ``input_verified``. ``(None, input_verified)`` for an envelope that
+    declares no records file.
+
+    Every pinned line goes through the one member verification the classic
+    envelope's own pins go through -- raw bytes and pinned Git blobs through
+    :func:`verify_generic_input_set`, ``attest: "yaml"`` lines through the
+    canonical-parse re-hash of :mod:`.signoff_attest_canonical_yaml` -- so
+    ``verified`` / ``stale`` / ``unverifiable`` mean exactly what they mean
+    for a ``paths`` set. A records file that is unreadable, malformed or
+    empty is ``unverifiable``, never a pass; a stale line is ``False``. The
+    grader holds no inventory semantics: whether the file set is *complete*
+    is ``klt signoff --attest --check``'s to decide."""
+    ref = records_binding(envelope)
+    if ref is None:
+        return None, input_verified
+    evidence_dir = (
+        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
+    )
+    lines = _read_records(ref, spec, evidence_dir, repo_root)
+    if lines is None:
+        named = ref.get("path") if isinstance(ref, Mapping) else None
+        return [_unverifiable(named, None, "records_unreadable")], (
+            False if input_verified is False else None
+        )
+    raw, yaml_members, refused = _record_members(lines, envelope.get("t1_item"))
+    results: list[dict[str, Any]] = [
+        *verify_generic_input_set(raw, spec, evidence_file, repo_root),
+        *rehash_members(
+            yaml_members, spec, evidence_dir, repo_root, resolve_input_artifact_value
+        ),
+        *refused,
+    ]
+    return results, _folded(input_verified, results)

@@ -26,7 +26,7 @@ envelopes and check dicts it is handed -- so both that module and
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import signoff_attest_item9 as item9
@@ -204,12 +204,19 @@ def _description_added_across_builds(
 
 
 def drift_result(
-    committed_path: str, committed: dict[str, Any], fresh: dict[str, Any]
+    committed_path: str,
+    committed: dict[str, Any],
+    fresh: dict[str, Any],
+    view: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The ``--attest --check`` response: ``fresh`` diffed against the
     committed envelope, with ``skipped_checks`` and ``fresh_status`` beside
     it and every check-scoped ``drift`` entry annotated by
     :func:`annotate_check_drift`.
+
+    ``view`` (record format, issue #5945) maps ``fresh`` to the part of it
+    that is committed -- the judgment envelope without its per-file checks
+    -- and that is what the positional ``drift[]`` pointers index.
 
     For item 1, ``shape_mismatch`` also names a change in the
     ``provenance.input`` binding keys across releases (#4764), and the
@@ -225,11 +232,12 @@ def drift_result(
             skipped.append(
                 {key: check[key] for key in SKIPPED_CHECK_KEYS if key in check}
             )
+    compared = fresh if view is None else view(fresh)
     # A yaml check's raw_content_hash is deliberately unbound (informational
     # only), so it is excluded here per call -- VOLATILE_ATTESTATION_PATHS is
     # positional and cannot express "this key under any check" -- and any
     # committed-vs-fresh difference is reported as a live note instead.
-    checks = fresh["attestation"]["checks"]
+    checks = compared["attestation"]["checks"]
     exclude = VOLATILE_ATTESTATION_PATHS | {
         ("attestation", "checks", str(index), "raw_content_hash")
         for index in range(len(checks))
@@ -257,6 +265,7 @@ def drift_result(
         committed=committed,
         fresh=fresh,
         exclude=exclude,
+        fresh_for_diff=compared,
         mode="check",
     )
     mismatch = shape_mismatch(committed, fresh)

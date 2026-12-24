@@ -34,6 +34,7 @@ def attestation_block(
     *,
     inventory: Mapping[str, Any] | None = None,
     description: str | None = None,
+    record_format: int | None = None,
 ) -> dict[str, Any]:
     """The ``attestation`` block every ``klt signoff --attest`` envelope
     carries (issue #5573; assembled here so neither producing module grows
@@ -47,11 +48,15 @@ def attestation_block(
     the carried ``description``; ``description`` (the stream producer, whose
     optional inventory is parsed under its own guard) is the pre-normalized
     disclosure. Both normalize through the one rule, so the two producers
-    cannot disagree about what "no disclosure" means."""
+    cannot disagree about what "no disclosure" means. ``record_format``
+    (issue #5945) marks a record-format result; absent, the block is the
+    classic one."""
     block: dict[str, Any] = {"producer": producer}
     if inventory is not None:
         block["inventory_schema_version"] = inventory["schema_version"]
     block["hash_algorithm"] = hash_algorithm
+    if record_format is not None:
+        block["record_format"] = record_format
     block["check_count"] = len(checks)
     block["passed_count"] = passed_count
     block["checks"] = checks
@@ -155,6 +160,10 @@ def input_line(
     else:
         label = "stream" if result["t1_item"] == stream_item else "inventory"
         line = f"{label}: {binding['path']['path']} {digest}"
+    records = result.get("records")
+    if isinstance(records, Mapping):
+        # Record format (issue #5945): the per-member pins live in a second file.
+        line += f"\nrecords: {records['path']} ({len(records['lines'])} files)"
     attestation = result.get("attestation")
     disclosure = (
         normalized_description(attestation)

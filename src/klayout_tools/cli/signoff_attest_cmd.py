@@ -17,11 +17,11 @@ from __future__ import annotations
 import argparse
 
 from ..signoff import SignoffError
-from ..signoff_attest import STREAM_ATTESTABLE_ITEM, write_attestation
+from ..signoff_attest import STREAM_ATTESTABLE_ITEM
 from ..signoff_attest_build import attach_build_drift, build_drift_line
 from ..signoff_attest_carry import compute_attestation as _compute_attestation
 from ..signoff_attest_carry import flag_problem as _skip_local_only_problem
-from ..signoff_attest_carry import skip_lines
+from ..signoff_attest_carry import skip_lines, write_result
 from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
@@ -206,13 +206,9 @@ def _run_attest(
         and output
         and not getattr(args, "update_tool_pin", False)
     ):
-        try:
-            envelope = {k: v for k, v in result.items() if k != "skipped_checks"}
-            write_attestation(envelope, output)
-        except OSError as exc:
-            return emit_error(
-                "signoff", f"could not write --output '{output}': {exc}", args.format
-            )
+        problem = write_result(result, output, getattr(args, "records", None))
+        if problem is not None:
+            return emit_error("signoff", problem, args.format)
     attach_live_fields(result)
     attach_pin_remedy(result, args, inventory)
     emit_success(with_entry(result, output), args.format, _print_attestation_text)
