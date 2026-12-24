@@ -1120,6 +1120,7 @@
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
         "klayout_tools.place_and_route_min_area_limits",
+        "klayout_tools.place_and_route_min_area_patches",
         "klayout_tools.place_and_route_pdn_fit",
         "klayout_tools.place_and_route_pdn_presets",
         "klayout_tools.place_and_route_pdn_script",
