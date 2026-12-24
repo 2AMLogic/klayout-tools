@@ -62,6 +62,7 @@ from .socket_descriptor import (
     _budgets_report,
     _require_non_negative,
     validate_socket_descriptor,
+    validate_socket_descriptor_range,
 )
 from .socket_pin_match import (
     GROUND_NAME_TOKENS,
@@ -201,8 +202,10 @@ def run_socket_check(
 
     Raises :class:`SocketCheckError` if the layout file is missing/
     unreadable, the descriptor file is missing/unreadable/not valid JSON,
-    ``top`` names a cell absent from the layout, or the descriptor fails the
-    documented shape validation (see :func:`load_socket_descriptor`).
+    ``top`` names a cell absent from the layout, the descriptor fails the
+    documented shape validation (see :func:`load_socket_descriptor`), or one
+    of its coordinates is too large for the layout's database unit (see
+    :func:`validate_socket_descriptor_range`).
     """
     layout = load_layout(layout_path, SocketCheckError)
     top_cells = _select_top_cells(layout, top, SocketCheckError)
@@ -216,6 +219,7 @@ def run_socket_check(
         }
 
     descriptor = load_socket_descriptor(descriptor_path)
+    validate_socket_descriptor_range(descriptor, layout.dbu)
     _require_non_negative(edge_band_um, "edge_band_um")
 
     # One walk of the layout's text shapes serves both consumers (issue
