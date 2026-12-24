@@ -37,9 +37,8 @@ Invariants that live only in code, and must be preserved:
 - Cut-point refinement only removes assumptions and never blacklists a
   top-level port, so a genuinely different design cannot be laundered into
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
-  seeing every port, including Verilog escaped identifiers (``\\q.x ;``)
-  and ``signed`` ports (#10963): ``equiv_sequential._PORT_DECL_RE`` matches
-  them, and a header name with no readable declaration is an error.
+  seeing every port, escaped (``\\q.x ;``) and ``signed`` (#10963) included: a
+  header name whose declaration ``_PORT_DECL_RE`` cannot read is an error.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``.
