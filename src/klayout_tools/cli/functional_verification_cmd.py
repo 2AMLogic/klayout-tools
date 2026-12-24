@@ -48,6 +48,7 @@ from ..functional_verification import (
     run_functional_verification_with_mutations,
 )
 from ..functional_verification_check import check_functional_verification_report
+from ._stdout_encoding import escaped
 from .output import emit_error, emit_success, render_check_text
 
 EXIT_PASS = 0
@@ -157,7 +158,7 @@ def _print_text(report: dict) -> None:
     engine_version = environment.get("engine_version") or ""
     print(f"engine: {report['engine']} {engine_version}".rstrip())
     print(f"hdl_toplevel: {report['hdl_toplevel']}")
-    print(f"testbench: {report['testbench']}")
+    print(f"testbench: {escaped(report['testbench'])}")
     print(f"status: {report['status']}")
     print(
         f"tests: {report['test_count']}  passed: {report['passed_count']}  "
@@ -168,7 +169,7 @@ def _print_text(report: dict) -> None:
     for test in report["tests"]:
         sim_time = test.get("sim_time_ns")
         sim_time_text = "" if sim_time is None else f"  {sim_time:.1f} ns"
-        print(f"[{test['status']}] {test['name']}{sim_time_text}")
+        print(f"[{test['status']}] {escaped(test['name'])}{sim_time_text}")
         if test["status"] == "failed":
             error_type = test.get("error_type") or "failure"
             message = test.get("error_message") or ""
@@ -255,7 +256,7 @@ def _print_text(report: dict) -> None:
             if entry["status"] == "rejected":
                 detail = f"  ({entry['reason']})"
             elif entry.get("first_killing_test"):
-                detail = f"  (killed by {entry['first_killing_test']})"
+                detail = f"  (killed by {escaped(entry['first_killing_test'])})"
             print(
                 f"  [{entry['status']}] #{entry['index']} {entry['category']} "
                 f"{entry['file']}:{entry['line']}{detail}"

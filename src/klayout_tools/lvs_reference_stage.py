@@ -16,6 +16,7 @@ from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_pin_interface import _CellPins, _declared_cell_pins
+from .lvs_progress import REFERENCE_PREPARATION, staged
 from .lvs_source_cards import SourceCard, apply_source_cards
 from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
@@ -59,9 +60,11 @@ def _flatten_reference(
         netlist,
         "reference",
         keep=resolved_keep(flatten, netlist, layout_netlist, gate_level),
+        top=top,
     )
 
 
+@staged(REFERENCE_PREPARATION)
 def _read_reference_stage(
     reference_spec: dict[str, Any],
     layout_spec: dict[str, Any],

@@ -134,6 +134,8 @@ class JobObserver:
     was_listed: Callable[[BatchConfig, str], bool] | None = None
     #: Results from this member's previous attempt, available without re-reading S3.
     retry_report: dict[str, Any] | None = None
+    #: This attempt resumes the set's own interrupted one (``--retry-interrupted``).
+    same_run_retry: bool = False
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
 

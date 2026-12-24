@@ -341,3 +341,149 @@ def test_multi_top_counts_an_included_second_top(tmp_path):
         )
         is None
     )
+
+
+_ESD = "sky130_fd_pr__esd_nfet_g5v0d10v5"  # not in the sky130 binding table
+_ESD_LIBRARY = f".subckt {_ESD} d g s b\nM0 d g s b {_ESD}_model\n.ends\n"
+_HALF = ".subckt HALF d g s b\nX0 d g s b sky130_fd_pr__nfet_01v8\n.ends\n"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _compare_call(tmp_path: Path, cell: str, *includes: object):
+    """`model_mismatch` and the run warning for a TOP that calls ``cell``,
+    against an extraction that bound the default 1.8 V device."""
+    top = ".subckt TOP d g s b\nX1 d g s b {}\n.ends\n"
+    cards = "".join(f'.include "{path}"\n' for path in includes)
+    reference = _write(tmp_path / "ref.spice", cards + top.format(cell))
+    extracted = _write(tmp_path / "ext.spice", top.format("sky130_fd_pr__nfet_01v8"))
+    mismatch, rerun = _compare_device_models(
+        reference_netlist=str(reference),
+        extracted_netlist=str(extracted),
+        extracted_top="TOP",
+        deck="sky130",
+    )
+    status, (warning,) = _qualify_model_comparability("pass", mismatch, 1, rerun)
+    assert status == "not_checked"
+    return mismatch, warning
+
+
+@pytest.mark.parametrize(
+    "library",
+    [
+        "libs.tech/combined/continuous",
+        "libs.tech/ngspice",
+        "libs.tech/xyce",
+        "libs.ref/sky130_fd_pr/spice",
+    ],
+)
+@pytest.mark.parametrize("link", [None, "into_pdk", "out_of_pdk"])
+def test_unbound_pdk_library_device_is_a_device(tmp_path, library, link):
+    """A PDK device the binding table does not list (issue #10493) is still a
+    device: its private model is not counted and nothing says to move it. A
+    symlink on either side of the install does not change that."""
+    directory = tmp_path / "pdk" / "sky130A" / library
+    entry = _write(directory / "models_fet.spice", '.include "fet/esd.spice"\n')
+    if link == "out_of_pdk":
+        source = _write(tmp_path / "source" / "esd.spice", _ESD_LIBRARY)
+        (directory / "fet").mkdir()
+        (directory / "fet" / "esd.spice").symlink_to(source)
+    else:
+        _write(directory / "fet" / "esd.spice", _ESD_LIBRARY)
+    if link == "into_pdk":
+        (tmp_path / "models").symlink_to(directory)
+        entry = tmp_path / "models" / "models_fet.spice"
+
+    mismatch, warning = _compare_call(tmp_path, _ESD, entry)
+
+    assert mismatch["reference_only"] == [_ESD]
+    assert mismatch["counts"]["reference"] == {_ESD: 1}
+    assert "instantiate different device models" in mismatch["detail"]
+    for text in (mismatch["detail"], warning):
+        assert "hierarch" not in text
+        assert "move that definition" not in text
+        assert "--flatten-schematic" not in text
+
+
+@pytest.mark.parametrize(
+    ("cell", "definition", "location"),
+    [
+        ("HALF", _HALF, "project/half.spice"),
+        # Primitive cards alone do not make a project cell a device.
+        ("INV", ".subckt INV d g s b\nM0 d g s b nch\n.ends\n", "project/inv.spice"),
+        # The PDK's standard cells are circuits, however the path reaches them.
+        (
+            "sky130_fd_sc_hd__half",
+            _HALF.replace("HALF", "sky130_fd_sc_hd__half"),
+            "pdk/sky130A/libs.tech/ngspice/../../libs.ref/sky130_fd_sc_hd/hd.spice",
+        ),
+        # A project definition that reuses a library name is still the project's.
+        (_ESD, _ESD_LIBRARY, "project/esd.spice"),
+    ],
+)
+def test_included_design_cell_keeps_the_move_advice(
+    tmp_path, cell, definition, location
+):
+    models = tmp_path / "pdk/sky130A/libs.tech/ngspice/models.spice"
+    _write(models, _ESD_LIBRARY)
+
+    mismatch, warning = _compare_call(
+        tmp_path, cell, models, _write(tmp_path / location, definition)
+    )
+
+    assert cell in mismatch["reference_only"]
+    assert "hierarchy-representation artifact" in mismatch["detail"]
+    for text in (mismatch["detail"], warning):
+        assert f"reaches {cell} only through an `.include`: move that" in text
+
+
+def test_include_only_dut_can_be_a_library_device(tmp_path):
+    """With nothing but a library file included, its device is the circuit
+    being compared, so its own cards are the reference."""
+    body = "X0 d g s b sky130_fd_pr__nfet_01v8\nX1 s g d b sky130_fd_pr__nfet_01v8\n"
+    _write(
+        tmp_path / "pdk/sky130A/libs.ref/sky130_fd_pr/spice/rf.spice",
+        f".subckt sky130_fd_pr__rf_nfet_01v8 d g s b\n{body}.ends\n",
+    )
+    ref = _write(
+        tmp_path / "ref.spice",
+        '.include "pdk/sky130A/libs.ref/sky130_fd_pr/spice/rf.spice"\n',
+    )
+    ext = _write(tmp_path / "ext.spice", f".subckt TOP d g s b\n{body}.ends\n")
+
+    mismatch, _ = _compare_device_models(
+        reference_netlist=str(ref),
+        extracted_netlist=str(ext),
+        extracted_top="TOP",
+        deck="sky130",
+    )
+
+    assert mismatch is None
+
+
+def test_run_reports_an_unbound_library_resistor_without_hierarchy_advice(
+    tmp_path, resistor_layout, monkeypatch
+):
+    model = "sky130_fd_pr__res_iso_pw"
+    library = tmp_path / "pdk/sky130A/libs.tech/combined/continuous/res.spice"
+    _write(library, f".subckt {model} a b sub\nX0 a b sub {model}_impl\n.ends\n")
+    dut = _write(
+        tmp_path / "dut.spice",
+        f'.include "{library}"\n.subckt RES RA RB\nX1 RA RB 0 {model}\n.ends\n',
+    )
+    testbench = _write_testbench(tmp_path / "tb.spice", dut)
+    request = str(_write_request(tmp_path / "request.json", testbench))
+    _install_two_call_fake_run_sim(monkeypatch)
+
+    report = run_pex(
+        resistor_layout, [request], "sky130", artifacts_dir=str(tmp_path / "art")
+    )
+
+    assert report["status"] == "not_checked"
+    assert report["model_mismatch"]["reference_only"] == [model]
+    for text in (*report["warnings"], report["model_mismatch"]["detail"]):
+        assert "--flatten-schematic" not in text

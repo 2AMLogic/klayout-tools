@@ -7,8 +7,9 @@ import subprocess
 from typing import TYPE_CHECKING
 
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchError
+from .sim_batch_launch import _classify_launch_failure
 from .sim_batch_refusal import BatchLaunchUnknown
-from .sim_batch_transport import _classify_launch_failure, _read_status, _run_checked
+from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
 
 if TYPE_CHECKING:

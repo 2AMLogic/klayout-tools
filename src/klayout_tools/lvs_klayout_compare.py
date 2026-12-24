@@ -18,6 +18,7 @@ from .lvs_device_class_pairs import (
     resolve_device_class_pairs,
 )
 from .lvs_placeholder_values import _apply_layout_placeholder_values
+from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
 
 if TYPE_CHECKING:
@@ -62,6 +63,7 @@ class _CompareResult:
     derived_anchors: _DerivedAnchors | None = None
 
 
+@staged(COMPARE)
 def _run_klayout_compare(
     *,
     request: dict[str, Any],

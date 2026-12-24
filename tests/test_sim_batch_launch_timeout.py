@@ -261,3 +261,18 @@ def test_resume_keeps_submitted_shard_after_unconfirmed_launch(tmp_path, monkeyp
     assert env["fleet"][1]["job_id"] == job
     assert json.loads(manifest_path.read_text())["shards"][1]["state"] == "collected"
     assert not runner.argvs_matching("--apply")
+
+
+def test_recovery_commands_escape_control_characters_on_the_text_line(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", fake_completed(returncode=1))
+    folder = tmp_path / "a\x1bb"
+    folder.mkdir()
+    path = _write_request(folder, _request(folder, count=1))
+    assert main(["sim", str(path), "--format", "text"]) == 1
+    stderr = capsys.readouterr().err
+    assert "--job-status" in stderr and "a\\x1bb" in stderr
+    assert "\x1b" not in stderr
