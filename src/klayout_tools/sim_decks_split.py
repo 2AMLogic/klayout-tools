@@ -28,7 +28,6 @@ same map, launched without the wait, for a fresh client's ``--attach``.
 from __future__ import annotations
 
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any
@@ -49,6 +48,7 @@ from . import (
     sim_decks_pool,
     sim_decks_resume,
 )
+from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_decks_shard_map import (
@@ -224,12 +224,11 @@ def run_split(
         manifest.record(
             index, sim_batch.new_job_id(), units_digest(ids), job_ceiling=ceiling
         )
-    print(
+    print_diagnostic(
         f"klt sim: notice: splitting {len(pending_request[sim_decks.DECKS_FIELD])} "
         f"decks into {len(slices)} batch jobs of at most "
         f"{max(len(ids) for _i, ids, *_r in prepared)} decks each "
         f"(shard map: {manifest.path})",
-        file=sys.stderr,
     )
 
     refusal = RunnerVersionRefusal()

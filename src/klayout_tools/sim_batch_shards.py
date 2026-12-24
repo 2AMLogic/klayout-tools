@@ -6,7 +6,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +15,7 @@ from . import (
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
 )
+from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -367,11 +367,10 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
     to launch them (issue #3896)."""
     if manifest is None or not manifest.unlaunched():
         return
-    print(
+    print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
         f"submitted but never launched; rerun with --resume and the "
-        f"same outdir to launch them (shard map: {manifest.path})",
-        file=sys.stderr,
+        f"same outdir to launch them (shard map: {manifest.path})"
     )
 
 

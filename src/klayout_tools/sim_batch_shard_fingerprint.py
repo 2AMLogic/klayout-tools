@@ -16,11 +16,11 @@ ratchet."""
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch, sim_batch_pdk, sim_batch_shard_map
+from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
@@ -160,12 +160,11 @@ def _tolerance_notice(
     """Say on stderr that an ``--attach`` accepted a map written under another
     PDK requirement than the attaching host's current one (issue #10900)."""
     now = requirement_text(sim_batch_pdk.checkpoint_requirement(request))
-    print(
+    print_diagnostic(
         "klt sim: notice: --attach: shard map "
         f"{path} was submitted under another PDK requirement "
         f"({requirement_text(recorded)}); this host's is now {now}, and the "
-        "collected results are graded against it",
-        file=sys.stderr,
+        "collected results are graded against it"
     )
 
 

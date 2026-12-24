@@ -92,7 +92,6 @@ import random
 import re
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -115,6 +114,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
+from ._broken_pipe import print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -2486,7 +2486,7 @@ def _poll_status_interruptibly(
     try:
         return poll()
     except BatchClientInterrupted as exc:
-        print(f"klt sim: {exc}", file=sys.stderr)
+        print_diagnostic(f"klt sim: {exc}")
         raise
     finally:
         _signal_handlers_restore(prev_handlers)
@@ -2653,11 +2653,10 @@ def _run_batch_job(
         allocation_confirmed=observed.allocated,
     )
     _write_batch_receipt(receipt_path, receipt)
-    sys.stderr.write(
+    print_diagnostic(
         f"klt sim: batch job {job_id} launched; "
-        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`\n"
+        f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
-    sys.stderr.flush()
     return _poll_and_collect(
         config=config,
         attach_target=attach_target,
@@ -2841,12 +2840,11 @@ def _apply_job_split(
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
         hosts = _plan_job_split(job_ceiling, config, hosts)
         if hosts > 1:
-            print(
+            print_diagnostic(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
                 f"into {hosts} batch jobs of at most "
                 f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
-                "each (request.batch.job_ceiling_check / max_units_per_job)",
-                file=sys.stderr,
+                "each (request.batch.job_ceiling_check / max_units_per_job)"
             )
     else:
         _enforce_job_ceiling(job_ceiling)
@@ -3655,11 +3653,10 @@ def _submit_batch_shards(
                 )
                 manifest.mark(index, "launched")
             elif state == "launching":
-                print(
+                print_diagnostic(
                     f"klt sim: notice: shard {index} (job {job_id}) was being "
                     "launched when an earlier submit stopped; not launching it "
-                    "again -- --attach will report it if it never started",
-                    file=sys.stderr,
+                    "again -- --attach will report it if it never started"
                 )
             identities.append(
                 {
