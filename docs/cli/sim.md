@@ -99,8 +99,9 @@ this document (and the code) win.
   the request's own `options.resume` when given. On a sharded `batch` run,
   `--resume` first harvests the retained shard map: shards whose remote jobs
   are already terminal (`done`) are collected and their units reused, and
-  only the unlaunched/unfinished/failed ones are submitted again (see
-  "Lost and interrupted shards are resumable too" below). A sharded run that
+  only the unlaunched/failed ones are submitted again; a shard whose job is
+  still running keeps its recorded job id and is polled
+  (see "Lost and interrupted shards are resumable too" below). A sharded run that
   already finished is re-reported from its local completion record
   (`batch-complete.json`) and submits nothing
   ([#8379](https://github.com/2AMLogic/klayout-tools/issues/8379)). On a resume the
@@ -1581,9 +1582,16 @@ invocation's `environment.remote.fleet[]` lists harvested jobs first, followed
 by dispatch observations. A job seen in both appears once. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
-like shards still `running`/`interrupted` or terminally failed, are *not*
-waited on or launched by the harvest; their
-units are re-dispatched as new jobs (a `submitted` shard whose grouping is
+like shards still `running`/`interrupted`, shards whose `status.json` cannot
+be read, and terminally failed ones, are *not*
+waited on or launched by the harvest. A shard whose job may still be running
+— read `running` or `interrupted`, or not readable at all — keeps its
+recorded job id and unit list: dispatch re-attaches to it and polls it, so
+its units are not launched again because a sibling shard finished
+([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). The units
+of a terminally failed shard and of a never-launched one are
+re-dispatched as new jobs, split under the hosts the kept shards leave free
+(a `submitted` shard whose grouping is
 unchanged is launched under its recorded job id instead), and
 each such skip of a launched shard prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
@@ -3785,24 +3793,39 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 | `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown), `launched`, `collected` |
 | `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
+| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard that never published a `status.json` ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)); additive, schema_version stays 1. It never advances `state` and the entry keeps its `job_id`, so a late `done` is still harvested by id; the next `--resume` that still cannot read the job submits those units again instead of waiting a second time. A `--resume` that reads any state of the job sets it back to `null`. A `launched` shard is never stamped: its job was paid for, so one that is still queued, or whose status reads fail, is polled again by every `--resume` |
+
+A map that a `--resume`'s harvest has just rewritten also carries `probed`,
+a top-level object mapping each launched shard's `job_id` to what the harvest
+read of its `status.json` (`null` when it could not be read). It is what tells
+the dispatch which jobs may still be running, since `state: "launched"` means a
+running job and a failed one alike; the next rewrite of the map drops it.
 
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
 names the map and how many shards are `submitted` but not launched. A re-run
 with `--resume` and the same `--outdir` first harvests terminal shards, as
-described above. When a remaining shard's grouping still matches its recorded
-digest, dispatch re-attaches through the `--attach` path: a `done` job is
-collected, a live one is polled, a shard still in `state: "submitted"` is
-**launched** first -- but only while
-the fleet has published no `status.json` for it, and never from `launching` or
-`launched` (a possibly-launched job is polled, not launched again; a
-`launching` shard that never publishes `status.json` times out after 600 s
-instead of `batch.poll_timeout_s`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)) -- and only a
-shard with no usable job (never submitted, outputs gone, or a terminally
-`failed` job, or one still `interrupted` after Spot reclaimed it -- the prior run
-already waited out `interrupted_grace_s`, so the resume reports it after about one
-poll instead of another full window) is submitted again under a new id,
-overwriting its entry. Resubmitting an interrupted shard risks billing it twice if
+described above. A shard whose job may still be running keeps its recorded
+units, so its grouping always matches its recorded digest, and dispatch
+re-attaches through the `--attach` path: a `done` job is collected, a live one
+is polled, a shard still in `state: "submitted"` is **launched** first -- but
+only while the fleet has published no `status.json` for it, and never from
+`launching` or `launched` (a possibly-launched job is polled, not launched
+again; a `launching` shard that never publishes `status.json` times out after
+600 s instead of `batch.poll_timeout_s`,
+[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), and is then
+stamped `unstarted_waited_at`) -- and only a shard with no usable job (never
+submitted, outputs gone, a terminally `failed` job, one still `interrupted`
+after Spot reclaimed it -- the prior run already waited out
+`interrupted_grace_s`, so the resume reports it after about one poll instead
+of another full window -- or a `launching` one a resume has already waited out
+and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
+is submitted again under a new id, overwriting its entry. A shard whose
+`job.json` is confirmed gone is such a shard: re-attaching finds nothing to
+poll, and its recorded group is submitted once. The units submitted again are
+split under the hosts the kept shards leave free, so a shard is never launched
+twice because a sibling shard finished; `batch-shards.json` then counts the
+shards of that plan. Resubmitting an interrupted shard risks billing it twice if
 the fleet's `reconcile` later re-launches the old job; the exposure is bounded by
 the grace the first run already waited (1800 s, or the 300 s capped-run default
 under `max_concurrent_jobs`, [#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)
@@ -5503,23 +5526,32 @@ cannot be combined with `--resume`.
   `x.inc`, and `.lib $PDK_ROOT/x.lib tt ; corner` records `$PDK_ROOT/x.lib`
   in `host_resolved`. The shipped deck keeps its original bytes.
   A `.lib <section>` … `.endl` definition names no file. Where its opening
-  line sits decides a trailing comment on it
-  ([#10374](https://github.com/2AMLogic/klayout-tools/issues/10374)). Inside
-  a library file, one the deck reaches through a `.lib <file> <section>`
-  reference at any nesting depth, ngspice reads `.lib tt $ c` as the section
-  definition and finds it, so the scan stages the library and looks for no
-  file named `tt`. For example, with `.lib x.lib tt` in the deck and `x.lib`
-  holding `.lib tt ; typical`, `x.lib` is the only staged include and its
-  bytes are unchanged. That context comes from the incoming reference alone:
-  a file reached by `.include`, even from inside a library section, is read
-  like the deck itself. If both directives name the same file, the scan
-  checks both contexts in either order and stages a valid file once.
-  In the deck, or in an included file, a trailing
-  comment on the opening `.lib <section>` line is rejected by name (at the
-  deck's top level ngspice reads `.lib tt $ c` as a reference to a library
-  file named `tt`). Put that comment on a separate `*` line. Other
-  unsupported `.lib` forms (no arguments, more than two, or unbalanced
-  quotes) are also rejected by name.
+  line sits decides which comments it may carry
+  ([#10374](https://github.com/2AMLogic/klayout-tools/issues/10374),
+  [#10528](https://github.com/2AMLogic/klayout-tools/issues/10528)). Inside
+  a library file -- one that a `.lib <file> <section>` reference reaches at
+  any nesting depth, however the deck reached it -- ngspice reads the
+  opening line as the section definition and finds it, so the scan stages
+  the library and looks for no file named after the section. There the
+  line may carry a trailing `; c`, `$ c`, `// c` or `$c` comment, and the
+  section name may follow on `+` lines, with or without a comment on the
+  `.lib` line: `.lib tt ; typical`, `.lib tt // typical`, `.lib tt $typical`,
+  `.lib` then `+ tt`, and `.lib ; typical` then `+ tt` all open section
+  `tt`. For example, with `.lib x.lib tt` in the deck and `x.lib` holding
+  `.lib tt ; typical`, `x.lib` is the only staged include and its bytes are
+  unchanged. A `.lib <file> <section>` reference inside a library takes
+  the same comment forms (`.lib nested.lib ss // c` stages `nested.lib`),
+  and a `.lib` line that already names a file and a section takes nothing
+  from its `+` lines. ngspice 47 does not find a commented header on the
+  first line of a library file; a `*` line above it is enough. In the deck,
+  or in an included file that no `.lib` reference reaches, only the bare
+  `.lib <section>` is a definition: a trailing `;`/`$` comment on it is
+  rejected by name (at the deck's top level ngspice reads `.lib tt $ c` as
+  a reference to a library file named `tt`), `// c` and a split definition
+  are rejected as unsupported forms, and `$c` stays an argument. Put that
+  comment on a separate `*` line. Other unsupported `.lib` forms (no
+  arguments, more than two, or unbalanced quotes) are also rejected by
+  name.
 - **Identical staged files are uploaded once per job.** A grid sweeps
   corners against one model set, so every unit stages the same closure.
   On `remote` and `batch`, files whose bytes are identical (sha256) are

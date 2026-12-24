@@ -203,6 +203,14 @@ def reuse_or_invalidate(
     )
     if record is not None and set(artifacts) <= set(record["artifacts"]):
         record["placement_routability"] = record.get("placement_routability") or {}
+        # Fields a record from an older klt may lack. A missing `clock_mode`
+        # (issue #10681) can only mean ideal: a constrained `cts` script now
+        # measures it, so an older record of that stage, or of the `route`
+        # stage chained to it, no longer matches its hash.
+        entry = record["stage_entry"]
+        entry.setdefault("threads", 1)
+        entry.setdefault("clock_roots", [])
+        entry.setdefault("clock_mode", "ideal")
         return record
     invalidate(output_dir, hdl_toplevel, stage)
     return None
