@@ -43,11 +43,11 @@ def test_coarse_obstruction_restores_drawn_metal_and_subtracts_ports():
     rectangle = kdb.Region(kdb.Box(0, 0, 10000, 6000))
     opening = kdb.Region(_box_um(4.5, 4.5, 6.5, 6.5))
     # The opening is cut; the drawn square inside it is put back.
-    region = coarse_obstruction(drawn=drawn, pin_boxes=None, opening=opening)
+    region = coarse_obstruction(drawn=drawn, pin_shapes=None, opening=opening)
     assert _same(region, (rectangle - opening) + drawn)
     # No opening: the bounding rectangle minus the layer's own ports.
-    ports = [(1000, 1000, 2000, 2000)]
-    plain = coarse_obstruction(drawn=drawn, pin_boxes=ports, opening=None)
+    ports = [kdb.Box(1000, 1000, 2000, 2000)]
+    plain = coarse_obstruction(drawn=drawn, pin_shapes=ports, opening=None)
     assert _same(plain, rectangle - kdb.Region(kdb.Box(1000, 1000, 2000, 2000)))
 
 
@@ -73,7 +73,7 @@ def test_slot_runs_along_the_preferred_direction_to_each_windows_nearer_edge(
     whichever of the two outline edges that direction meets is nearer."""
     layers = {"met2": {**base._STACK_LAYERS["met2"], "direction": direction}}
     openings, unopenable = pin_access_openings(
-        pin_boxes_by_layer={"met1": ports},
+        pin_shapes_by_layer={"met1": [kdb.Box(*box) for box in ports]},
         routing_layers=layers,
         routing_stack=("met1", "met2"),
         dbu_um=base.DBU_UM,
@@ -96,7 +96,7 @@ def test_openings_need_a_pin_below_and_a_sizable_layer():
 
     def openings(pin_layer):
         return pin_access_openings(
-            pin_boxes_by_layer={pin_layer: [(1000, 1000, 2000, 2000)]},
+            pin_shapes_by_layer={pin_layer: [kdb.Box(1000, 1000, 2000, 2000)]},
             routing_layers=layers,
             routing_stack=("li1", "met1", "met2"),
             dbu_um=base.DBU_UM,
@@ -113,7 +113,7 @@ def test_openings_need_a_pin_below_and_a_sizable_layer():
 
 
 def test_report_obs_coverage_with_no_routing_layers_is_a_no_op():
-    pin = {"name": "A", "lef_layer": None, "rects_dbu": []}
+    pin = {"name": "A", "lef_layer": None, "rects_dbu": [], "polygons_dbu": []}
     warnings: list[str] = []
     report_obs_coverage(
         pins_report=[pin],
@@ -132,7 +132,12 @@ def _coverage_warnings(obs_regions, stack, obs_mode):
     warnings: list[str] = []
     report_obs_coverage(
         pins_report=[
-            {"name": "A", "lef_layer": "met1", "rects_dbu": [(1000, 2000, 2000, 4000)]}
+            {
+                "name": "A",
+                "lef_layer": "met1",
+                "rects_dbu": [(1000, 2000, 2000, 4000)],
+                "polygons_dbu": [],
+            }
         ],
         obs_regions=obs_regions,
         routing_stack=stack,
@@ -185,7 +190,7 @@ def _resolve_kwargs(layout, routing_layers, **extra):
             )
         },
         "routing_layers": routing_layers,
-        "pin_boxes_by_layer": {"met1": [(1000, 2000, 2000, 4000)]},
+        "pin_shapes_by_layer": {"met1": [kdb.Box(1000, 2000, 2000, 4000)]},
         "origin_x_dbu": 0,
         "origin_y_dbu": 0,
         "width_dbu": 10000,

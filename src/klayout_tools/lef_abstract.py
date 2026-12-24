@@ -395,6 +395,7 @@ def _resolve_pins(
                     "rects_um": [],
                     "rects_dbu": [],
                     "polygons_um": [],
+                    "polygons_dbu": [],
                 }
             )
             continue
@@ -486,6 +487,7 @@ def _resolve_pins(
                 "polygons_um": [
                     _polygon_points_um(polygon, dbu_um) for polygon in local_polygons
                 ],
+                "polygons_dbu": local_polygons,
             }
         )
 

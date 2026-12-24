@@ -242,7 +242,7 @@ only) and a per-pin report (both modes).
 
 - **Openings.** On every routing layer above a pin's, the `PORT`
   rectangles are grown on all sides by *that layer's* tech-LEF
-  `WIDTH + SPACING`, and the grown windows are cut out of the bounding
+  `WIDTH + SPACING` (a `POLYGON` in the `PORT` counts as its bounding box), and the grown windows are cut out of the bounding
   rectangle (a layer declaring `WIDTH 0.28 ; SPACING 0.28 ;` grows each
   side by 0.56 um). It is a deliberately generous bound that reads no
   `VIA`/`VIARULE` — wide enough for a via and its enclosure plus a
@@ -272,7 +272,7 @@ Two limits of the window rule are reported rather than guessed around:
 
 **The report.** Every `pins[]` entry carries `obs_covering_layers`: the
 routing layers above the pin's, bottom to top, whose final `OBS` geometry
-overlaps its `PORT` rectangle — `[]` when none. It is computed in either
+overlaps its `PORT` geometry — `[]` when none. It is computed in either
 `--obs-mode`, from the same regions the LEF writes, so drawn metal over a
 pin shows up in `detailed` mode too. Each pin with a non-empty list gets
 one `warnings[]` entry:
