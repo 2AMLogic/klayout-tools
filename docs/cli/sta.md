@@ -2111,6 +2111,18 @@ flags OpenSTA adds it a second time. The input's arrival is therefore the
 output's arrival plus `delay_ns` exactly — under an ideal clock with a source
 latency as under a propagated one, with or without a SPEF.
 
+- **Clock edge.** `set_input_delay` counts from the rising edge of the entry's
+  `clock`, and an arrival already contains the time of its launch edge. That
+  rising edge is therefore subtracted from the applied values. It is at 0
+  except for a clock that first rises later, such as a generated clock
+  declared by `edges`: with `"edges": [2, 4, 6]` on a 10 ns clock it is at
+  5 ns, and `min_ns`/`max_ns` are the output's arrival plus `delay_ns` minus
+  5. The input still arrives at the output's arrival plus `delay_ns`.
+- **Output constraints.** The arrivals do not depend on how `after_port` is
+  constrained. Its output delays (`output_delay_ns` or an `output_delays`
+  entry) are lifted while the arrivals are taken and applied again, unchanged,
+  before the first report, so they are timed as requested.
+
 ```json
 "derived_input_delays": [
   {
@@ -2126,8 +2138,9 @@ latency as under a propagated one, with or without a SPEF.
 
 - **Response.** `derived_input_delays` is present on the single-corner
   response and on every `corners[]` entry, one record per derived entry in
-  request order. `min_ns`/`max_ns` are the values that session applied, so
-  they differ where the corners' arrivals do. A request without an
+  request order. `min_ns`/`max_ns` are the values that session applied
+  (relative to the entry clock's rising edge, as every `set_input_delay` is),
+  so they differ where the corners' arrivals do. A request without an
   `after_port` entry has no such key and its generated Tcl is unchanged.
 - **Text output** prints one line per entry inside its corner block:
 
@@ -2145,12 +2158,18 @@ latency as under a propagated one, with or without a SPEF.
     output: the loop itself, or a chain through another entry, whose arrival
     would then depend on a delay not applied yet.
   - No timed path reaches the output, on either side (an undriven output).
-  - A path that sets the arrival is launched by a clock other than the
-    entry's, or by none — an input port with no input delay.
+  - A path to the output is launched by any clock other than the entry's,
+    whether or not it sets the latest or earliest arrival and whether the two
+    clocks are synchronous or not: one input delay names one clock. Or the
+    path that sets an arrival is launched by none — an input port with no
+    input delay.
+  - The output is still a constrained endpoint with its output delays lifted,
+    so its arrival cannot be measured.
 - **`sdc_check`.** A derived entry has no literal value to compare, so
   `sdc_drift` lists it under `not_compared` and reads `drift`; see "SDC drift
   check".
-- **Scope.** `klt sta` only, like the per-port maps it extends.
+- **Scope.** `klt sta`'s `input_delays` only. `output_delays` refuses
+  `after_port` and `delay_ns` as unknown keys.
 
 ## Per-port I/O delays and worst-path identity (issue #2740)
 

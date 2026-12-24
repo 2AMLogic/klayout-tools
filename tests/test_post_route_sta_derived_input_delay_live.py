@@ -108,15 +108,18 @@ def _probe(script: Path, out: str, pin: str, port: str) -> dict[str, float]:
     return {(side, where): float(value) for _, where, side, value in rows}
 
 
-def _assert_latency_counted_once(record: dict, probe: dict[str, float]) -> None:
-    """The applied delay is the output's arrival plus the external delay, and
-    the input port's own arrival is that same value."""
+def _assert_latency_counted_once(
+    record: dict, probe: dict[str, float], rise_ns: float = 0.0
+) -> None:
+    """The input port's own arrival is the output's arrival plus the external
+    delay, and is the applied value measured from the entry clock's rising
+    edge (at ``rise_ns``)."""
     for side in ("min", "max"):
-        applied = record[f"{side}_ns"]
-        assert applied == pytest.approx(
+        arrival = record[f"{side}_ns"] + rise_ns
+        assert arrival == pytest.approx(
             probe[(side, "out")] + record["delay_ns"], abs=1e-6
         )
-        assert probe[(side, "in")] == pytest.approx(applied, abs=1e-6)
+        assert probe[(side, "in")] == pytest.approx(arrival, abs=1e-6)
 
 
 @_LIVE_ONLY
@@ -253,3 +256,165 @@ def test_live_engine_derived_rejections(tmp_path, entries, message):
     with pytest.raises(PostRouteStaError, match=message) as exc:
         run_sta(request_path, pdk_variant="sky130A", work_dir=str(tmp_path / "wd"))
     assert str(exc.value).startswith("derived input delay constraint(s) rejected: ")
+
+
+#: ``addr`` collects a long path from ``slow_ff`` (the latest arrival), a short
+#: one from ``fast_ff`` (the earliest) and, with ``async_ff`` on ``clk2``, one
+#: of a second clock that sets neither extreme.
+_FAN_IN = """\
+module top (
+  input  wire clk,
+  input  wire clk2,
+  input  wire d_in,
+  input  wire x_in,
+  input  wire rd,
+  output wire addr
+);
+  wire s0, s1, s2, s3, fq, aq, m;
+  sky130_fd_sc_hd__dfxtp_1 slow_ff (.CLK(clk), .D(d_in), .Q(s0));
+  sky130_fd_sc_hd__dlygate4sd3_1 u_d0 (.A(s0), .X(s1));
+  sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A(s1), .X(s2));
+  sky130_fd_sc_hd__dlygate4sd3_1 u_d2 (.A(s2), .X(s3));
+  sky130_fd_sc_hd__dfxtp_1 fast_ff (.CLK(clk), .D(d_in), .Q(fq));
+  sky130_fd_sc_hd__dfxtp_1 async_ff (.CLK(clk2), .D(x_in), .Q(aq));
+  sky130_fd_sc_hd__dlygate4sd3_1 u_a (.A(aq), .X(m));
+  sky130_fd_sc_hd__or3_1 u_or (.A(s3), .B(fq), .C(m), .X(addr));
+  sky130_fd_sc_hd__dfxtp_1 cap (.CLK(clk), .D(rd), .Q());
+endmodule
+"""
+_ONE_CLOCK = _FAN_IN.replace(".CLK(clk2)", ".CLK(clk)")
+_AFTER_ADDR = {"after_port": "addr", "delay_ns": 1.0}
+_MULTICYCLE = [
+    {"from": name, "to_port": "addr", "setup": 2, "hold": 1}
+    for name in ("slow_ff", "fast_ff")
+]
+
+
+def _run_verilog(tmp_path, name: str, verilog: str, constraints: dict) -> dict:
+    """One ``tt`` run of ``verilog``, with its own scripts under ``name``."""
+    request = {
+        "verilog": _write(tmp_path / f"{name}.v", verilog),
+        "hdl_toplevel": "top",
+        "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+        "constraints": constraints,
+    }
+    return run_sta(
+        _write_request(tmp_path / f"{name}.json", request),
+        pdk_variant="sky130A",
+        work_dir=str(tmp_path / name),
+    )
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        {"output_delay_ns": 1.0},
+        {
+            "virtual_clocks": [{"name": "ext", "period_ns": 10.0}],
+            "output_delays": {"addr": {"min_ns": 0.1, "max_ns": 1.0, "clock": "ext"}},
+        },
+    ],
+    ids=["scalar", "per_port"],
+)
+def test_live_engine_derived_delay_ignores_how_the_output_is_constrained(
+    tmp_path, outputs
+):
+    """With an output delay and multicycle paths the slack-worst end of
+    ``addr`` is not its latest or earliest arrival. The applied values are
+    those of the unconstrained output, and the output delay is back before
+    the reports: literal input delays of the same values time the same."""
+    base = {"clock_port": "clk", "clock_period_ns": 10.0}
+    constrained = {**base, **outputs, "multicycle_paths": _MULTICYCLE}
+    plain = _run_verilog(
+        tmp_path,
+        "plain",
+        _ONE_CLOCK,
+        {**base, "input_delays": {"rd": dict(_AFTER_ADDR)}},
+    )
+    report = _run_verilog(
+        tmp_path,
+        "constrained",
+        _ONE_CLOCK,
+        {**constrained, "input_delays": {"rd": dict(_AFTER_ADDR)}},
+    )
+    (expected,) = plain["derived_input_delays"]
+    (record,) = report["derived_input_delays"]
+    assert record == pytest.approx(expected)
+    assert record["max_ns"] - record["min_ns"] > 1.0
+    literal = _run_verilog(
+        tmp_path,
+        "literal",
+        _ONE_CLOCK,
+        {
+            **constrained,
+            "input_delays": {
+                "rd": {side: record[side] for side in ("min_ns", "max_ns")}
+            },
+        },
+    )
+    for field in ("worst_slack_ns", "worst_hold_slack_ns", "total_negative_slack_ns"):
+        assert report[field] == pytest.approx(literal[field], abs=1e-6)
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("outputs", [{}, {"output_delay_ns": 1.0}])
+def test_live_engine_derived_delay_refuses_an_asynchronous_launch(tmp_path, outputs):
+    """``clk2`` sets neither extreme of ``addr``, and with an output delay its
+    path is no constrained end at all. It is refused either way."""
+    constraints = {
+        "clocks": _TWO_CLOCKS,
+        "clock_groups": [["clk"], ["clk2"]],
+        "input_delays": {"rd": dict(_AFTER_ADDR)},
+        **outputs,
+    }
+    with pytest.raises(PostRouteStaError) as exc:
+        _run_verilog(tmp_path, "async", _FAN_IN, constraints)
+    for side in ("max", "min"):
+        assert (
+            f"its {side} path is launched by clock 'clk2', "
+            "not by the entry's clock 'clk'"
+        ) in str(exc.value)
+
+
+#: Every register on the buffered clock, so a generated clock on ``u_cb/X``
+#: launches the path to ``addr``.
+_BUFFERED = """\
+module top (
+  input  wire clk,
+  input  wire d_in,
+  input  wire rd,
+  output wire addr
+);
+  wire gclk, q;
+  sky130_fd_sc_hd__clkbuf_1 u_cb (.A(clk), .X(gclk));
+  sky130_fd_sc_hd__dfxtp_1 u_ff (.CLK(gclk), .D(d_in), .Q(q));
+  sky130_fd_sc_hd__inv_1 u_o (.A(q), .Y(addr));
+  sky130_fd_sc_hd__dfxtp_1 cap (.CLK(gclk), .D(rd), .Q());
+endmodule
+"""
+
+
+@_LIVE_ONLY
+def test_live_engine_derived_delay_counts_a_late_clock_edge_once(tmp_path):
+    """``-edges {2 4 6}`` of a 10 ns clock first rises at 5 ns. That edge is
+    in the output's arrival and ``set_input_delay -clock`` adds it again."""
+    generated = {"source": "clk", "pin": "u_cb/X", "edges": [2, 4, 6], "name": "gen"}
+    report = _run_verilog(
+        tmp_path,
+        "edges",
+        _BUFFERED,
+        {
+            "clock_port": "clk",
+            "clock_period_ns": 10.0,
+            "generated_clocks": [generated],
+            "input_delays": {
+                "rd": {"after_port": "addr", "delay_ns": 0.25, "clock": "gen"}
+            },
+        },
+    )
+    (record,) = report["derived_input_delays"]
+    (script,) = (tmp_path / "edges").glob("sta_*.tcl")
+    probe = _probe(script, "addr", "cap/D", "rd")
+    assert probe[("min", "out")] > 5.0
+    _assert_latency_counted_once(record, probe, rise_ns=5.0)

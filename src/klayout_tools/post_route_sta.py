@@ -1238,9 +1238,8 @@ def _run_corner_session(
     ``corner_fields``; ``False`` leaves the emitted Tcl and every derived field
     byte-identical to the pre-#2739 session, with ``clock_propagation: None``.
 
-    Both the scalar (``request.pdk.corner``) path and issue #1871's additive
-    multi-corner (``request.pdk.corners``) path call this once per corner, so
-    the latter reuses the former's engine and metrics logic instead of a copy.
+    The scalar (``pdk.corner``) and multi-corner (``pdk.corners``, #1871) paths
+    both call this once per corner, so they share engine and metrics logic.
 
     An ``after_port`` input delay (issue #10952) is measured and applied after
     the parasitics by :mod:`.post_route_sta_derived_input_delay`.
@@ -2157,13 +2156,12 @@ def _validate_port_delay_maps(
     clock_port: str,
     declared_clocks: set[str] | None = None,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740):
-    optional per-port, per-bound I/O delay maps -- validated by
-    :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, and issue #7399's optional per-entry ``clock`` naming a declared
-    clock; the primary clock when omitted, so a ``clock``-free request
-    parses identically)."""
-    return _validate_delay_maps(constraints, clock_port, declared_clocks)
+    """``constraints.input_delays``/``.output_delays`` (issue #2740), validated
+    by :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
+    form, optional ``clock``, and the ``after_port`` form this verb opts into)."""
+    return _validate_delay_maps(
+        constraints, clock_port, declared_clocks, derived_inputs=True
+    )
 
 
 def _validate_report_ports(
@@ -2874,7 +2872,8 @@ def _build_sta_session_lines(
     )
     # Issue #6921: after the port check and I/O exceptions, before every report.
     parasitics = design.parasitic_lines(ports)
-    lines += _derived.session(multicycle_lines, parasitics, input_delays, clock_port)
+    delays = (input_delays, output_delay_ns, output_delays)
+    lines += _derived.session(multicycle_lines, parasitics, delays, clock_port)
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",

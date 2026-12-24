@@ -8,22 +8,34 @@ pass to read. The value depends on the corner's timing, so each corner's
 session measures it rather than Python: :func:`session` places the block
 right after the design's parasitics -- after ``read_spef``, or after the
 wire-load lines in ``verilog`` mode -- and ahead of every report. The
-session takes the latest
-and the earliest data arrival at ``<out>``, over rise and fall, adds
-``delay_ns`` and applies the two as the input's ``-max``/``-min``
-``set_input_delay`` with ``-source_latency_included
--network_latency_included``: the arrival it measured already carries the
-clock latency, so without those flags the input would be late by that latency
-again, under an ideal clock with a source latency as under a propagated one.
+session takes the latest and the earliest data arrival at ``<out>``, over rise
+and fall, adds ``delay_ns`` and applies the two as the input's
+``-max``/``-min`` ``set_input_delay`` with ``-source_latency_included
+-network_latency_included``: the arrival it measured already carries the clock
+latency, so without those flags the input would be late by that latency again,
+under an ideal clock with a source latency as under a propagated one.
+
+An arrival also carries the time of its launch edge, and ``set_input_delay
+-clock`` adds the reference clock's rising edge to the value it is given. That
+edge is therefore subtracted from the applied value; it is zero except for a
+clock that first rises later, such as a generated clock declared by ``edges``.
+
+The arrival must not depend on how ``<out>`` is constrained. On a constrained
+endpoint OpenSTA returns the worst-*slack* end per path group, not the extreme
+arrival, and no end at all for a launch clock in another asynchronous group.
+So every output delay on a referenced output (scalar or per-port) is lifted
+while the arrivals are measured, and applied again, spelled as before, ahead
+of the first report. An end that is still constrained is refused.
 
 What cannot be timed is refused inside the session, naming the entry, and the
 session exits before any timing is reported: an ``after_port`` that is
 missing or not an output; a combinational path from any derived input to the
 referenced output (the loop itself, or a chain through another entry); no
-timed path reaching the output; a path launched by a clock other than the
-entry's. Every other entry prints its applied values as a ``DERIVED`` row,
-which becomes one ``derived_input_delays`` record. A request with no such
-entry emits nothing from here, so its Tcl and its response are unchanged.
+timed path reaching the output; a path to it launched by any clock other than
+the entry's, or an extreme arrival launched by none. Every other entry prints
+its applied values as a ``DERIVED`` row, which becomes one
+``derived_input_delays`` record. A request with no such entry emits nothing
+from here, so its Tcl and its response are unchanged.
 
 Engine facts this relies on, each measured on OpenROAD 26Q3-1510 (sky130A):
 
@@ -31,7 +43,14 @@ Engine facts this relies on, each measured on OpenROAD 26Q3-1510 (sky130A):
   returns the path ends at an output that has no output delay; ``max`` and
   ``min`` each span both transitions, and the first end carries the extreme
   ``data_arrival_time``. Reducing over every returned end keeps that true
-  whatever the sort order.
+  whatever the sort order. It returns *constrained* ends instead once the
+  port has an output delay; ``unset_output_delay -clock <c>`` removes both
+  bounds and both transitions of it.
+- Only the extreme end is returned, so a second launch clock shows up only
+  when asked for: ``-from <clock object>`` selects the paths one clock
+  launches.
+- ``[$clock waveform]`` is ``{rise fall}`` in SI seconds (``5e-9 1.5e-8`` for
+  ``-edges {2 4 6}`` of a 10 ns clock); ``get_property`` has no such property.
 - ``data_arrival_time`` is in SI seconds while ``set_input_delay`` reads the
   ``ns`` of the session's ``set_cmd_units``: the same ``1e9`` the multicycle
   measurement applies to a slack.
@@ -83,6 +102,13 @@ _BLOCK = (
     "        continue",
     "    }",
     "    set klt_derived_after($klt_port) $klt_after_port",
+    "    set klt_derived_lift($klt_after) $klt_after_port",
+    "}",
+    "foreach klt_row $klt_derived_outputs {",
+    "    lassign $klt_row klt_after klt_flag klt_value klt_clock",
+    "    if {[info exists klt_derived_lift($klt_after)]} {",
+    "        unset_output_delay -clock $klt_clock $klt_derived_lift($klt_after)",
+    "    }",
     "}",
     "foreach klt_row $klt_derived {",
     "    lassign $klt_row klt_port klt_after",
@@ -110,9 +136,12 @@ _BLOCK = (
     "    if {[info exists klt_derived_failed($klt_port)]} { continue }",
     "    foreach klt_side {max min} {",
     '        set klt_extreme ""',
+    "        set klt_launches {}",
+    "        set klt_constrained 0",
     "        if {[catch {",
     "            foreach klt_pe [find_timing_paths -to "
     f"$klt_derived_after($klt_port) -unconstrained -path_delay $klt_side {_QUERY}] {{",
+    "                if {![$klt_pe is_unconstrained]} { set klt_constrained 1 }",
     "                set klt_arrival [expr {[$klt_pe data_arrival_time] * 1e9}]",
     '                if {$klt_extreme eq "" '
     '|| ($klt_side eq "max" && $klt_arrival > $klt_extreme) '
@@ -123,15 +152,33 @@ _BLOCK = (
     "                set klt_launch [expr {[llength $klt_tag] > 3 "
     '? [lindex $klt_tag 3] : "unreadable"}]',
     '                if {$klt_launch eq "unclocked"} { set klt_launch "" }',
-    "                if {$klt_launch ne $klt_want} {",
-    "                    lappend klt_derived_errors [list $klt_port $klt_after "
-    "launch_clock $klt_side $klt_launch $klt_want]",
+    "                lappend klt_launches $klt_launch",
+    "            }",
+    "            foreach klt_clock [all_clocks] {",
+    "                set klt_name [get_full_name $klt_clock]",
+    "                if {$klt_name eq $klt_want} {",
+    "                    set klt_derived_rise($klt_port) "
+    "[expr {[lindex [$klt_clock waveform] 0] * 1e9}]",
+    "                } elseif {[llength [find_timing_paths -from $klt_clock -to "
+    f"$klt_derived_after($klt_port) -unconstrained -path_delay $klt_side {_QUERY}]]"
+    " > 0} {",
+    "                    lappend klt_launches $klt_name",
     "                }",
     "            }",
     "        } klt_msg]} {",
     "            lappend klt_derived_errors "
     f"[list $klt_port $klt_after path_query {_FLATTEN}]",
     "            continue",
+    "        }",
+    "        foreach klt_launch [lsort -unique $klt_launches] {",
+    "            if {$klt_launch ne $klt_want} {",
+    "                lappend klt_derived_errors [list $klt_port $klt_after "
+    "launch_clock $klt_side $klt_launch $klt_want]",
+    "            }",
+    "        }",
+    "        if {$klt_constrained} {",
+    "            lappend klt_derived_errors "
+    "[list $klt_port $klt_after constrained $klt_side]",
     "        }",
     '        if {$klt_extreme eq ""} {',
     "            lappend klt_derived_errors "
@@ -149,10 +196,18 @@ _BLOCK = (
     f'    puts "{DERIVED_END}"',
     f"    exit {EXIT_CODE}",
     "}",
+    "foreach klt_row $klt_derived_outputs {",
+    "    lassign $klt_row klt_after klt_flag klt_value klt_clock",
+    "    set_output_delay {*}$klt_flag $klt_value -clock $klt_clock "
+    "$klt_derived_lift($klt_after)",
+    "}",
     "foreach klt_row $klt_derived {",
     "    lassign $klt_row klt_port klt_after klt_delay klt_want",
-    "    set klt_min [expr {$klt_derived_bound($klt_port,min) + $klt_delay}]",
-    "    set klt_max [expr {$klt_derived_bound($klt_port,max) + $klt_delay}]",
+    "    set klt_rise $klt_derived_rise($klt_port)",
+    "    set klt_min "
+    "[expr {$klt_derived_bound($klt_port,min) - $klt_rise + $klt_delay}]",
+    "    set klt_max "
+    "[expr {$klt_derived_bound($klt_port,max) - $klt_rise + $klt_delay}]",
     "    set klt_obj [dict get $klt_ports_by_name $klt_port]",
     "    set_input_delay -min $klt_min -clock $klt_want "
     "-source_latency_included -network_latency_included $klt_obj",
@@ -165,10 +220,16 @@ _BLOCK = (
 )
 
 
-def lines(input_delays: IoDelayMap | None, clock_port: str) -> list[str]:
-    """The derived-delay block of one session; nothing when no entry names an
-    ``after_port``, so such a session's Tcl is byte-identical. The entries
-    travel as one Tcl list of ``{port after_port delay clock}`` rows."""
+#: One session's ``(input_delays, output_delay_ns, output_delays)``.
+Delays = tuple[IoDelayMap | None, float | None, IoDelayMap | None]
+
+
+def lines(delays: Delays, clock_port: str) -> list[str]:
+    """The derived-delay block of one session; nothing when no input entry
+    names an ``after_port``, so such a session's Tcl is byte-identical. The
+    entries travel as one Tcl list of ``{port after_port delay clock}`` rows,
+    the output delays to lift as ``{after_port flag value clock}`` rows."""
+    input_delays, output_delay_ns, output_delays = delays
     entries = [
         (port, entry)
         for port, entry in (input_delays or {}).items()
@@ -182,13 +243,44 @@ def lines(input_delays: IoDelayMap | None, clock_port: str) -> list[str]:
         f" {tcl_literal(entry_clock(entry, clock_port))}]"
         for port, entry in entries
     )
-    return [f"set klt_derived [list {rows}]", *_BLOCK]
+    outputs = " ".join(
+        f"[list {tcl_literal(after)} {tcl_literal(flag)}"
+        f" {tcl_literal(repr(value))} {tcl_literal(clock)}]"
+        for after in dict.fromkeys(str(entry["after_port"]) for _, entry in entries)
+        for flag, value, clock in _output_delays(
+            after, clock_port, output_delay_ns, output_delays
+        )
+    )
+    return [
+        f"set klt_derived [list {rows}]",
+        f"set klt_derived_outputs [list {outputs}]",
+        *_BLOCK,
+    ]
+
+
+def _output_delays(
+    port: str,
+    clock_port: str,
+    scalar: float | None,
+    mapping: IoDelayMap | None,
+) -> list[tuple[str, float | str, str]]:
+    """``(flag, value, clock)`` of each ``set_output_delay`` the session's
+    I/O-delay lines applied to ``port``: its map entry's bounds against the
+    entry's clock, else the flag-less scalar default against the primary."""
+    entry = (mapping or {}).get(port)
+    if entry is None:
+        return [] if scalar is None else [("", scalar, clock_port)]
+    return [
+        (flag, entry[bound], entry_clock(entry, clock_port))
+        for bound, flag in (("min_ns", "-min"), ("max_ns", "-max"))
+        if bound in entry
+    ]
 
 
 def session(
     multicycle_lines: list[str] | None,
     parasitics: list[str],
-    input_delays: IoDelayMap | None,
+    delays: Delays,
     clock_port: str,
 ) -> list[str]:
     """The parasitic, derived and multicycle lines of one session, in engine
@@ -197,7 +289,7 @@ def session(
     follows the parasitics directly and precedes the multicycle measurement,
     so a measured path that starts at a derived input sees its delay whether
     or not a SPEF was read."""
-    derived = lines(input_delays, clock_port)
+    derived = lines(delays, clock_port)
     if not derived:
         return multicycle_session_lines(multicycle_lines, parasitics)
     block = multicycle_lines or []
@@ -271,6 +363,11 @@ def _problem(row: list[str]) -> str:
             f"{where}: a combinational path runs from input port {detail[0]!r} "
             "to this output -- a derived input delay cannot feed its own or "
             "another entry's output"
+        )
+    if problem == "constrained":
+        return (
+            f"{where}: its {detail[0]} arrival cannot be measured: this output "
+            "stays a constrained endpoint with its output delays lifted"
         )
     if problem == "no_arrival":
         return f"{where}: no {detail[0]} path arrives at this output"

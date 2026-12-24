@@ -73,6 +73,8 @@ def validate_port_delay_maps(
     constraints: dict[str, Any],
     clock_port: str,
     declared_clocks: set[str] | None = None,
+    *,
+    derived_inputs: bool = False,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
     """``constraints.input_delays``/``.output_delays`` (issue #2740):
     optional per-port, per-bound I/O delay maps. Returns ``(input_delays,
@@ -106,13 +108,19 @@ def validate_port_delay_maps(
     are then emitted ``-clock`` that clock instead of the primary. ``clock``
     alone (no bound) is an error: it constrains nothing.
 
-    Issue #10952: an ``input_delays`` entry may instead derive its delay
-    from an output port -- ``{"after_port": "<out>", "delay_ns": n}`` with no
-    bound; :func:`_derived_entry` owns that form's rules.
+    Issue #10952: with ``derived_inputs`` an ``input_delays`` entry may
+    instead derive its delay from an output port -- ``{"after_port": "<out>",
+    "delay_ns": n}`` with no bound; :func:`_derived_entry` owns that form's
+    rules. Opt-in, for a caller that emits the derivation: anywhere else such
+    an entry would take its port out of the scalar default and constrain
+    nothing, so without it (and always for ``output_delays``) the two keys are
+    unknown ones.
     """
     declared = {clock_port} if declared_clocks is None else declared_clocks
     return (
-        validate_port_delay_map(constraints, "input", clock_port, declared),
+        validate_port_delay_map(
+            constraints, "input", clock_port, declared, allow_after_port=derived_inputs
+        ),
         validate_port_delay_map(constraints, "output", clock_port, declared),
     )
 
@@ -122,6 +130,8 @@ def validate_port_delay_map(
     which: str,
     clock_port: str,
     declared_clocks: set[str],
+    *,
+    allow_after_port: bool = False,
 ) -> IoDelayMap | None:
     """Validate one of ``constraints.{input,output}_delays`` (see
     :func:`validate_port_delay_maps`)."""
@@ -137,7 +147,9 @@ def validate_port_delay_map(
     parsed: IoDelayMap = {}
     for port, entry in value.items():
         check_port_delay_key(field, which, port, clock_port)
-        parsed[port] = parse_port_delay_entry(field, port, entry, declared_clocks)
+        parsed[port] = parse_port_delay_entry(
+            field, port, entry, declared_clocks, allow_after_port=allow_after_port
+        )
     return parsed or None
 
 
@@ -177,22 +189,27 @@ def _declared_entry_clock(
     return given
 
 
-def _checked_entry(field: str, port: str, entry: Any) -> dict[str, Any]:
-    """The entry as a non-empty object over the keys both forms accept."""
+def _checked_entry(
+    field: str, port: str, entry: Any, allow_after_port: bool
+) -> dict[str, Any]:
+    """The entry as a non-empty object over the keys this caller accepts."""
     if not isinstance(entry, dict):
         raise PostRouteStaError(
             f"{field}[{port!r}] must be a JSON object with 'min_ns' and/or "
-            "'max_ns' (optionally 'clock'), or 'after_port' with 'delay_ns'"
+            "'max_ns' (optionally 'clock')"
+            + (", or 'after_port' with 'delay_ns'" if allow_after_port else "")
         )
-    unknown = sorted(
-        set(entry) - {"min_ns", "max_ns", "clock", "after_port", "delay_ns"}
-    )
+    known = ["min_ns", "max_ns", "clock"]
+    if allow_after_port:
+        known += ["after_port", "delay_ns"]
+    unknown = sorted(set(entry) - set(known))
     if unknown:
         raise PostRouteStaError(
             f"{field}[{port!r}] has unknown key(s) "
             + ", ".join(repr(k) for k in unknown)
-            + " -- only 'min_ns', 'max_ns', 'clock', 'after_port' and 'delay_ns'"
-            " are accepted"
+            + " -- only "
+            + ", ".join(repr(k) for k in known[:-1])
+            + f" and {known[-1]!r} are accepted"
         )
     if not entry:
         raise PostRouteStaError(
@@ -202,14 +219,19 @@ def _checked_entry(field: str, port: str, entry: Any) -> dict[str, Any]:
 
 
 def parse_port_delay_entry(
-    field: str, port: str, entry: Any, declared_clocks: set[str]
+    field: str,
+    port: str,
+    entry: Any,
+    declared_clocks: set[str],
+    *,
+    allow_after_port: bool = False,
 ) -> IoDelayEntry:
     """Validate one ``{"min_ns": n, "max_ns": n, "clock": c}`` entry of an
-    I/O delay map (issue #7399 added the optional ``clock``), or the derived
-    form ``{"after_port": p, "delay_ns": n, "clock": c}`` (issue #10952):
-    either ``after_port`` with a required finite ``delay_ns``, or at least one
-    literal bound, never both."""
-    entry = _checked_entry(field, port, entry)
+    I/O delay map (issue #7399 added the optional ``clock``), or -- only with
+    ``allow_after_port`` -- the derived form ``{"after_port": p,
+    "delay_ns": n, "clock": c}`` (issue #10952): either ``after_port`` with a
+    required finite ``delay_ns``, or at least one literal bound, never both."""
+    entry = _checked_entry(field, port, entry, allow_after_port)
     if set(entry) & {"after_port", "delay_ns"}:
         clock = _declared_entry_clock(field, port, entry, declared_clocks)
         return _derived_entry(field, port, entry, clock)

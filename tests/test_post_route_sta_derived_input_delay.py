@@ -66,6 +66,7 @@ def test_derived_entry_keeps_after_port_delay_and_optional_clock():
         "clk",
         {"clk", "dqs"},
     )
+    assert outputs is None
     assert inputs == {
         "d_in": {"after_port": "d_out", "delay_ns": 0.25},
         "b[0]": {
@@ -75,7 +76,6 @@ def test_derived_entry_keeps_after_port_delay_and_optional_clock():
         },
         "a": {"max_ns": 0.1},
     }
-    assert outputs is None
 
 
 @pytest.mark.parametrize(
@@ -128,31 +128,36 @@ def test_run_sta_derived_validation_precedes_engine(tmp_path, monkeypatch):
 
 
 def test_lines_empty_without_a_derived_entry():
-    assert derived.lines(None, "clk") == []
-    assert derived.lines({"a": {"min_ns": 0.1}}, "clk") == []
-    assert derived.lines({"a": {"clock": "clk", "max_ns": 0.1}}, "clk") == []
+    assert derived.lines((None, None, None), "clk") == []
+    assert derived.lines(({"a": {"min_ns": 0.1}}, 1.0, None), "clk") == []
+    assert (
+        derived.lines(({"a": {"clock": "clk", "max_ns": 0.1}}, None, None), "clk") == []
+    )
 
 
 def test_lines_carry_each_entry_as_data():
-    text = "\n".join(
-        derived.lines(
-            {
-                "d_in": dict(_DERIVED),
-                "b[0]": {
-                    **_DERIVED,
-                    "after_port": "q[1]",
-                    "clock": "dqs",
-                    "delay_ns": -0.5,
-                },
-            },
-            "clk",
-        )
-    )
+    entries = {
+        "d_in": dict(_DERIVED),
+        "b[0]": {**_DERIVED, "after_port": "q[1]", "clock": "dqs", "delay_ns": -0.5},
+    }
+    text = "\n".join(derived.lines((entries, None, None), "clk"))
     assert (
         "set klt_derived [list [list d_in d_out 0.25 clk] "
         r"[list b\[0\] q\[1\] -0.5 dqs]]" in text
     )
-    assert "-source_latency_included -network_latency_included" in text
+    # The two applied commands, exactly: each bound on its own side, both
+    # carrying both latency flags, measured from the clock's rising edge.
+    flags = "-source_latency_included -network_latency_included $klt_obj"
+    for side in ("min", "max"):
+        assert (
+            f"    set_input_delay -{side} $klt_{side} -clock $klt_want {flags}\n"
+            in text
+        )
+        assert (
+            f"    set klt_{side} [expr {{$klt_derived_bound($klt_port,{side}) "
+            "- $klt_rise + $klt_delay}]\n" in text
+        )
+    assert "set klt_derived_outputs [list ]" in text
     assert f'puts "{derived.DERIVED_BEGIN}"' in text
     assert text.count(f'puts "{derived.DERIVED_END}"') == 2
     assert "exit 3" in text
@@ -170,6 +175,38 @@ def _script(**session) -> str:
     return "\n".join(
         post_route_sta._sta_script_lines(def_path="top.def", **{**base, **session})
     )
+
+
+@pytest.mark.parametrize(
+    ("scalar", "outputs", "rows"),
+    [
+        (1.5, None, "[list d_out {} 1.5 clk]"),
+        (
+            1.5,
+            {"d_out": {"min_ns": 0.1, "max_ns": 0.9, "clock": "ext"}},
+            "[list d_out -min 0.1 ext] [list d_out -max 0.9 ext]",
+        ),
+        (None, {"d_out": {"max_ns": 0.9}}, "[list d_out -max 0.9 clk]"),
+        (1.5, {"other": {"max_ns": 0.9}}, "[list d_out {} 1.5 clk]"),
+        (None, {"other": {"max_ns": 0.9}}, ""),
+    ],
+)
+def test_the_output_delays_to_lift_are_spelled_as_applied(scalar, outputs, rows):
+    """Two entries follow one output, which is lifted and restored once."""
+    entries = {"a": dict(_DERIVED), "b": dict(_DERIVED)}
+    lines = derived.lines((entries, scalar, outputs), "clk")
+    assert f"set klt_derived_outputs [list {rows}]" in lines
+
+
+def test_output_delays_are_lifted_for_the_measurement_and_restored():
+    text = _script(output_delay_ns=1.0, input_delays={"d_in": dict(_DERIVED)})
+    applied = text.index("set_output_delay 1.0 -clock clk")
+    lifted = text.index("unset_output_delay -clock $klt_clock")
+    measured = text.index("find_timing_paths", lifted)
+    restored = text.index("set_output_delay {*}$klt_flag $klt_value -clock")
+    assert applied < lifted < measured < restored
+    assert restored < text.index("report_worst_slack_metric -setup")
+    assert "find_timing_paths" not in text[applied:lifted]
 
 
 def test_block_follows_read_spef_and_precedes_every_report():
@@ -203,10 +240,9 @@ def test_session_without_a_derived_entry_keeps_the_multicycle_arrangement():
     mcp = _multicycle_lines()
     for parasitics in ([], ["read_spef top.spef"], ["set_wire_load_mode top"]):
         plain = multicycle_session_lines(mcp, parasitics)
-        assert derived.session(mcp, parasitics, None, "clk") == plain
-        assert derived.session(None, parasitics, {"a": {"max_ns": 0.1}}, "clk") == (
-            parasitics
-        )
+        assert derived.session(mcp, parasitics, (None, 1.0, None), "clk") == plain
+        literal = ({"a": {"max_ns": 0.1}}, None, None)
+        assert derived.session(None, parasitics, literal, "clk") == parasitics
 
 
 def test_block_follows_the_wire_load_lines_in_verilog_mode():
@@ -335,6 +371,10 @@ def test_response_without_after_port_is_unchanged(tmp_path, monkeypatch, input_d
         (
             "DERIVEDERR\td_in\to\tlaunch_clock\tmax\tunreadable\tclk",
             "the launch clock of its max path could not be read",
+        ),
+        (
+            "DERIVEDERR\td_in\to\tconstrained\tmin",
+            "its min arrival cannot be measured: this output stays a constrained",
         ),
         (
             "DERIVEDERR\td_in\to\tpath_query\tboom",
