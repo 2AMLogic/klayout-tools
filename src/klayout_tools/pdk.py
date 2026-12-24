@@ -508,22 +508,22 @@ def _candidate_roots(root: str | None) -> list[tuple[str, str]]:
     ``resolved_via`` uses the unexpanded ``~``-form for stable, human-readable labels.
     """
     if root is not None:
-        return [(_abspath(root), "--pdk-root flag")]
+        return [(normalize_root(root), "--pdk-root flag")]
 
     candidates: list[tuple[str, str]] = []
     pdk_root = os.environ.get("PDK_ROOT")
     if pdk_root:
-        candidates.append((_abspath(pdk_root), "PDK_ROOT environment variable"))
+        candidates.append((normalize_root(pdk_root), "PDK_ROOT environment variable"))
     for store in STORE_DIRS:
-        candidates.append((_abspath(store), f"search root: {store}"))
+        candidates.append((normalize_root(store), f"search root: {store}"))
     for shared in SHARED_ROOTS:
-        candidates.append((_abspath(shared), f"search root: {shared}"))
+        candidates.append((normalize_root(shared), f"search root: {shared}"))
     for prefix in CONVENTIONAL_PREFIXES:
-        candidates.append((_abspath(prefix), f"search root: {prefix}"))
+        candidates.append((normalize_root(prefix), f"search root: {prefix}"))
     return candidates
 
 
-def _abspath(path: str) -> str:
+def normalize_root(path: str) -> str:  # the form `find_pdk` reports a root in
     return os.path.abspath(os.path.expanduser(path))
 
 
