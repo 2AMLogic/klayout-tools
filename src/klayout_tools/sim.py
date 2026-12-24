@@ -2452,8 +2452,7 @@ def _prepare_sim_request(
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
-    # Issue #3919: `.subckt` override of the include closure. Applied on top of
-    # the (possibly gated) netlist; refused up front on an off-host backend.
+    # Issue #3919: `.subckt` override of the (possibly gated) include closure.
     dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
@@ -2465,6 +2464,7 @@ def _prepare_sim_request(
         ),
         explicit_points=explicit_points_wire is not None,
         repo_root=repo_root,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
