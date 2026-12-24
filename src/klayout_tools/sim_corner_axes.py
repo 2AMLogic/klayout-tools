@@ -317,12 +317,15 @@ def _expand_corner_units(
     names the same coordinates as a crossed point yields an identical
     ``corner_id`` and checkpoint/``--resume`` reuse works across both forms.
 
-    Mutually exclusive with the crossed axes and with ``exclude`` (a unit
-    list is already the exact set wanted). A nonempty ``corners.params`` and
-    a ``corners.temperature_param`` are refused too: neither reaches a unit,
-    so every point would run the netlist default. Duplicates are judged on
-    ``corner_id``, so two records that differ only below its 3-decimal supply
-    formatting are refused rather than silently merged.
+    Mutually exclusive with the crossed axes, with a nonempty
+    ``corners.params``, with ``corners.temperature_param``, with a declared
+    ``corners.options`` and with ``exclude`` (a unit list is already the exact
+    set wanted). No top-level axis reaches a unit, so each would be dropped
+    without a word (issues #10667, #10685). An ``options`` of ``{}`` or
+    ``null`` declares no axis, exactly as in the crossed form; an empty
+    ``params`` map is accepted too. Duplicates are judged on ``corner_id``, so
+    two records that differ only below its 3-decimal supply formatting are
+    refused rather than silently merged.
     """
     for key in _CORNER_UNIT_CROSSED_KEYS:
         if key in corners_spec:
@@ -337,6 +340,12 @@ def _expand_corner_units(
             "unit's `params` instead"
         )
     _temperature_param_name(corners_spec)  # refuses any name beside units
+    if corners_spec.get("options") not in (None, {}):
+        raise SimError(
+            "corners.units cannot be combined with corners.options: units "
+            "are executed as given, not crossed; a solver setting shared by "
+            "every unit goes in options.ngspice_options"
+        )
     if exclude_spec:
         raise SimError(
             "corners.units cannot be combined with exclude: list only the units to run"

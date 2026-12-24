@@ -154,6 +154,7 @@ def _mos_array_ring_layout(
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
+        gate_contacts=params["gate_contacts"],
     )
 
 
