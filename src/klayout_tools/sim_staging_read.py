@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import spice_lib_tokens
+from ._spice_text import spice_lib_section, spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
     _MODE_MODEL,
@@ -130,7 +130,7 @@ def _scan(
             else:
                 tokens = _netlist_lib_tokens(stager, frame, index)
                 if len(tokens) == 1:
-                    scope = tokens[0][1].group().lower()
+                    scope = spice_lib_section(tokens[0][1].group())
                 elif len(tokens) == 2:
                     row, target = tokens[0]
                     deferred.append(
@@ -140,7 +140,7 @@ def _scan(
                             scope,
                             target,
                             row,
-                            tokens[1][1].group().lower(),
+                            spice_lib_section(tokens[1][1].group()),
                         )
                     )
                 elif tokens and stager.local_libraries:
