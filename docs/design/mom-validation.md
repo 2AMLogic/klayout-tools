@@ -1100,7 +1100,8 @@ Phase 3 of the layered-substrate epic
 [#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)): the
 reaction of a conductive substrate to a current, reported as an additive
 correction to the series impedance. The executable form is
-`native/mom/src/layered/tests/eddy.rs` (kernel),
+`native/mom/src/layered/tests/eddy.rs` and
+`native/mom/src/layered/tests/eddy_spectral.rs` (kernel),
 `native/mom/src/layered/tests/eddy_mesh.rs` (mesh path) and
 `tests/test_mom_layered_eddy.py` (`klt mom` path).
 
@@ -1120,7 +1121,12 @@ G = 0 on the ground plane
 gamma_j = sqrt(k^2 + j omega mu0 sigma_j)
 ```
 
-and the reflected field is `Int_0^inf G~(k) J0(k rho) dk`. This is the
+and the correction is `Int_0^inf G~(k) J0(k rho) dk`, with `G~` the field
+of the stack (scaled by `2k`) less the primary `exp(-k |z - z'|)` that the
+full-wave kernel already has. Besides the reflected waves that keeps what
+the direct-through wave differs from the primary by: the screening of a
+conductive layer between the two points, and the repeated bounces between
+reflectors on both sides of them. This is the
 vector-potential formulation of a coil over layered conductors (Dodd &
 Deeds, "Analytical solutions and characteristics of coil probes in the
 inspection of conducting plates and cylinders", IEEE Trans. Instrum. Meas.
@@ -1134,20 +1140,26 @@ reduces to `R(k) = (k - g) / (k + g)`. Literature only; no ASITIC source or
 derivative was consulted.
 
 The mutual correction of two axial mesh cells of the full-wave solve is
-`j omega mu0 / (4 pi)` times the reflected kernel times their `dl . dl'`,
+`j omega mu0 / (4 pi)` times this kernel times their `dl . dl'`,
 the static Neumann kernel of `fullwave.rs` with `exp(-kL)` replaced by the
-reflected spectrum. The kernel is integrated by 16-point Gauss-Legendre on
+correction's spectrum. The kernel is integrated by 16-point Gauss-Legendre on
 one flat panel below the lowest spectral transition, log-spaced panels
 (`ln k` = 1/2) across the layer and skin-depth transitions, then linear
 panels no longer than two decay lengths `1/L_min` and a half-period of
-`J0(k rho)`, out to `k = 30 / L_min`.
+`J0(k rho)`, out to `k = 30 / L_min`. Behind a screening layer `L_min` can
+be as short as the height difference of the two points.
 
 ### Closed-form limits
 
 | Check | Result | Tolerance |
 | --- | --- | --- |
 | Every conductivity zero, no ground plane | correction exactly 0, same- and cross-layer, 1 MHz to 100 GHz | exact |
-| Every conductivity zero, ground plane | `G = -1 / sqrt(rho^2 + L^2)`, the image current | 1e-10 on the default and the refined grid; closed form exact |
+| Every conductivity zero, ground plane | `G = -1 / sqrt(rho^2 + L^2)`, the image current, same- and cross-layer | 1e-10 on the default and the refined grid; closed form exact |
+| Plain linear solve of the interface conditions | the kernel's spectrum on six stacks (substrate, ground plane, cut dielectric, a conductive layer between two conductor levels, two cavities), every pair of lossless layers | 1e-9 |
+| Magnetically uniform oxide entered as one dielectric layer or two | the same kernel, and the same mutual between bars on two levels (mesh path) | 1e-8 |
+| Reciprocity and refinement across the six stacks | `G(z, z') = G(z', z)`; default grid against refined | 1e-9 and 1e-8 |
+| Perfect conductor between the two points | the correction cancels the primary, `G = -1 / abs(r - r')` | 1e-4 |
+| Ground plane and a perfect conductor above (cavity) | the two-plane image series | 1e-4 |
 | One half-space, `sigma` 1 to 1e12 S/m | monotone from 0 to the image, `Re G < 0`, `Im G < 0` | at 1e15 S/m within 1e-4 of the image |
 | Two identical conductive layers | equal one merged layer | 1e-9 |
 | Circular filament loop, Dodd & Deeds integral | `dR = w^2 mu0^2 sigma pi a^3 C / 4`, `C = Int J1(x)^2 exp(-2 h x / a) / x^2 dx`, a pure resistance | 1e-3 for `sigma` 1 and 3 S/m at 1 and 4 MHz (a = 50 um, h = 0.5 um); reactance below 1e-3 of it |

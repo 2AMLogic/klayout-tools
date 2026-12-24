@@ -37,7 +37,8 @@
 //! ```
 //!
 //! from Faraday's and Ampere's laws with the displacement current dropped.
-//! The reflected field back in the source layer is the Sommerfeld integral
+//! The correction -- the field of the stack less the primary `exp(-k |z -
+//! z'|)`, between points in any lossless layers -- is the Sommerfeld integral
 //! `Int_0^inf G~(k; z, z') J0(k rho) dk`; the mutual impedance of two
 //! horizontal current cells is `j omega mu0 / (4 pi)` times its double line
 //! integral, exactly the static Neumann kernel with `exp(-kL)` replaced by
@@ -54,15 +55,16 @@
 //! Same recursion as the scalar kernel, with `gamma_j` in place of `k` in
 //! every layer's exponentials and the local reflection `(g[a-1] - g[a]) /
 //! (g[a-1] + g[a])` -- `G` and `dG/dz` continuous instead of `G` and
-//! `eps~ dG/dz`. `tests::eddy` checks the assembled kernel against a plain
-//! linear solve of these interface conditions and against the limits above.
+//! `eps~ dG/dz`. `tests::eddy_spectral` checks the assembled spectrum
+//! against a plain linear solve of these interface conditions, and
+//! `tests::eddy` the limits above.
 //!
 //! ## Quadrature
 //!
 //! `G~(k)` is analytic for real `k >= 0` (its branch points sit at `k^2 =
 //! -j omega mu0 sigma_j`, off the real axis) and bounded by
-//! `exp(-k L_min)`, `L_min` the shortest reflected path. It is integrated
-//! with 16-point Gauss-Legendre on one panel below the lowest spectral
+//! `exp(-k L_min)`, `L_min` the shortest decay length of a wave. It is
+//! integrated with 16-point Gauss-Legendre on one panel below the lowest spectral
 //! transition (`sqrt(omega mu0 sigma_j)` of a layer, or `1 / (2 h_j)` of
 //! its thickness), log-spaced panels of width `ln k` = 1/2 while those
 //! transitions and the first zero of `J0(k rho)` are being crossed, then
@@ -73,7 +75,7 @@
 use num_complex::Complex64;
 
 use super::sommerfeld::{bessel_j0, gl16, J0_FIRST_ZERO};
-use super::LayeredMedium;
+use super::{Layer, LayeredMedium};
 
 mod fill;
 
@@ -126,7 +128,9 @@ pub(super) enum Flip {
     Top,
 }
 
-/// One reflected wave: the layers it crosses, each with its path in um.
+/// One wave: the layers it crosses, each with its path in um. `(None, None)`
+/// is the direct-through wave, of which only the difference from the primary
+/// belongs to the correction.
 #[derive(Debug, Clone)]
 pub(super) struct Wave {
     /// The bounce off the source layer's far face, if any.
@@ -134,10 +138,12 @@ pub(super) struct Wave {
     /// The bounce off the field layer's far face, if any.
     pub(super) field: Option<Flip>,
     pub(super) segments: Vec<(usize, f64)>,
+    /// `exp(-k decay_um)` bounds the wave.
+    pub(super) decay_um: f64,
 }
 
-/// The reflected waves from a source at `zs` (layer `s`) to `z` (layer
-/// `i`): `sum_m c_m(k) prod_j exp(-gamma_j p_mj)`.
+/// The waves from a source at `zs` (layer `s`) to `z` (layer `i`):
+/// `sum_m c_m(k) prod_j exp(-gamma_j p_mj)`.
 #[derive(Debug, Clone)]
 pub(super) struct Waves {
     pub(super) source_layer: usize,
@@ -155,8 +161,9 @@ struct Reflections {
 }
 
 impl LayeredMedium {
-    /// The reflected magnetic field of a horizontal current at `source`
-    /// on a horizontal current at `field` (um), at a positive finite
+    /// The stack's correction to the magnetic field of a horizontal current
+    /// at `source` on one at `field` (um, both in lossless layers), at a
+    /// positive finite
     /// `frequency_hz`: `Int_0^inf G~(k) J0(k rho) dk` in 1/um, the same
     /// as-if-metres convention as [`Self::greens_function`]. Its product
     /// with `j omega mu0 / (4 pi)` and a cell pair's `dl . dl'` is ohms.
@@ -214,7 +221,7 @@ impl LayeredMedium {
         let shortest = waves
             .waves
             .iter()
-            .map(|wave| wave.segments.iter().map(|&(_, path)| path).sum::<f64>())
+            .map(|wave| wave.decay_um)
             .fold(f64::INFINITY, f64::min);
         if shortest == 0.0 {
             return Err(format!(
@@ -305,18 +312,22 @@ impl LayeredMedium {
         Ok(())
     }
 
-    /// The reflected waves, the magnetic counterpart of `terms` without its
-    /// direct term: the primary field is `fullwave.rs`'s own kernel.
+    /// The waves of the correction: the reflections of `terms`, and what its
+    /// direct term differs from the primary field (`fullwave.rs`'s own
+    /// kernel) by.
     pub(super) fn eddy_waves(&self, zs: f64, z: f64) -> Waves {
         let (s, i) = (self.layer_of(zs), self.layer_of(z));
         let (dbot, dtop) = (self.layers[s].z0_um, self.layers[s].z1_um);
         let (u, v) = (zs - dbot, dtop - zs);
         let h = self.layers[s].thickness_um();
+        // The layers strictly between the source's and the field's.
+        let between = s.min(i) + 1..s.max(i);
         let mut waves = Vec::new();
         let mut push = |source: Option<Flip>, field: Option<Flip>, segments: Vec<(usize, f64)>| {
             waves.push(Wave {
                 source,
                 field,
+                decay_um: segments.iter().map(|&(_, path)| path).sum(),
                 segments,
             })
         };
@@ -336,32 +347,19 @@ impl LayeredMedium {
             }
         } else {
             let up = i > s;
-            let first = if up { v } else { u };
+            // The source layer's exit face, and its far one.
+            let (first, back) = if up { (v, u) } else { (u, v) };
             let source_flip = if up { Flip::Bottom } else { Flip::Top };
             let mut base = vec![(s, first)];
-            for (j, layer) in self.layers.iter().enumerate().take(i).skip(s + 1) {
-                base.push((j, layer.thickness_um()));
-            }
-            for (j, layer) in self.layers.iter().enumerate().take(s).skip(i + 1) {
-                base.push((j, layer.thickness_um()));
-            }
-            let far = self.layers[i].thickness_um().is_finite().then(|| {
-                self.layers[i].thickness_um()
-                    + if up {
-                        self.layers[i].z1_um - z
-                    } else {
-                        z - self.layers[i].z0_um
-                    }
-            });
-            let near = if up {
-                z - self.layers[i].z0_um
-            } else {
-                self.layers[i].z1_um - z
-            };
+            base.extend(between.clone().map(|j| (j, self.layers[j].thickness_um())));
+            let (below, above) = (z - self.layers[i].z0_um, self.layers[i].z1_um - z);
+            let (near, beyond) = if up { (below, above) } else { (above, below) };
+            let h_i = self.layers[i].thickness_um();
+            let far = h_i.is_finite().then_some(h_i + beyond);
             let far_flip = if up { Flip::Top } else { Flip::Bottom };
             let mut flipped = base.clone();
-            if first.is_finite() {
-                flipped[0].1 += 2.0 * first;
+            if back.is_finite() {
+                flipped[0].1 += 2.0 * back;
                 push(
                     Some(source_flip),
                     None,
@@ -371,9 +369,28 @@ impl LayeredMedium {
             if let Some(far) = far {
                 let field = Some(far_flip);
                 push(None, field, [base, vec![(i, far)]].concat());
-                if first.is_finite() {
+                if back.is_finite() {
                     push(Some(source_flip), field, [flipped, vec![(i, far)]].concat());
                 }
+            }
+        }
+        // The direct-through wave differs from the primary only behind a
+        // conductive layer, or when reflectors on both sides of the source
+        // layer make it bounce (`1 / M - 1`), which alone decays over a
+        // further round trip.
+        let conductive = |layer: &Layer| layer.conductivity_s_per_m > 0.0;
+        let screened = between.clone().any(|j| conductive(&self.layers[j]));
+        let cavity = self.layers[s + 1..].iter().any(conductive)
+            && (self.ground_z_um.is_some() || self.layers[..s].iter().any(conductive));
+        if screened || cavity {
+            let (lo, hi) = (zs.min(z), zs.max(z));
+            let through = (s.min(i)..=s.max(i)).map(|j| {
+                let layer = &self.layers[j];
+                (j, hi.min(layer.z1_um) - lo.max(layer.z0_um))
+            });
+            push(None, None, through.collect());
+            if let Some(wave) = waves.last_mut().filter(|_| !screened) {
+                wave.decay_um += 2.0 * h;
             }
         }
         Waves {
@@ -414,9 +431,16 @@ impl LayeredMedium {
                     Some(Flip::Top) => c *= r.ru[i + 1],
                     None => {}
                 }
-                wave.segments
+                let value = wave
+                    .segments
                     .iter()
-                    .fold(c, |value, &(j, path)| value * (-r.gamma[j] * path).exp())
+                    .fold(c, |value, &(j, path)| value * (-r.gamma[j] * path).exp());
+                if wave.source.is_some() || wave.field.is_some() {
+                    return value;
+                }
+                // Less the primary, which `fullwave.rs` already has.
+                let path: f64 = wave.segments.iter().map(|&(_, path)| path).sum();
+                value - (-k * path).exp()
             })
             .sum()
     }

@@ -8,7 +8,7 @@ use crate::layered::eddy::EddyQuadrature;
 
 pub(super) const LOOP_SIGMA: f64 = 1e4;
 
-fn conductive(z0_um: f64, z1_um: f64, sigma: f64) -> Layer {
+pub(super) fn conductive(z0_um: f64, z1_um: f64, sigma: f64) -> Layer {
     Layer {
         z0_um,
         z1_um,
@@ -65,10 +65,29 @@ fn zero_conductivity_without_a_ground_plane_is_exactly_zero() {
 
 #[test]
 fn lossless_ground_plane_matches_the_closed_form_image() {
-    // Conductors 0..1 and 2..3 in one lossless layer over the plane at 0.
-    let m = medium(vec![layer(0.0, f64::INFINITY, EPS_OX)], true);
-    for frequency_hz in [1e6, 1e9, 1e11] {
-        let points: [(f64, f64, f64); 6] = [
+    // One lossless layer over the plane at 0, then the same space cut at
+    // 6 and 12 um so that pairs cross layers.
+    let inf = f64::INFINITY;
+    let whole = medium(vec![layer(0.0, inf, EPS_OX)], true);
+    let cut = medium(
+        vec![
+            layer(0.0, 6.0, EPS_OX),
+            layer(6.0, 12.0, EPS_OX),
+            layer(12.0, inf, EPS_OX),
+        ],
+        true,
+    );
+    for (m, frequency_hz) in [&whole, &cut]
+        .into_iter()
+        .flat_map(|m| [1e6, 1e9, 1e11].map(|f| (m, f)))
+    {
+        let points: [(f64, f64, f64); 12] = [
+            (3.0_f64, 9.0, 0.0),
+            (1.0_f64, 9.0, 0.0),
+            (1.0_f64, 11.0, 0.0),
+            (5.0_f64, 7.0, 0.0),
+            (1.0_f64, 9.0, 20.0),
+            (13.0_f64, 1.0, 20.0),
             (0.5_f64, 0.5, 0.0),
             (0.5_f64, 2.5, 0.0),
             (0.5_f64, 2.5, 30.0),
@@ -79,14 +98,14 @@ fn lossless_ground_plane_matches_the_closed_form_image() {
         for (zs, z, rho) in points {
             // Opposite current mirrored in the plane, a distance 2z below.
             let image: f64 = -1.0 / rho.hypot(zs + z);
-            let value = kernel(&m, frequency_hz, zs, z, rho);
+            let value = kernel(m, frequency_hz, zs, z, rho);
             assert_eq!(value.im, 0.0);
             assert!(
                 (value.re - image).abs() < 1e-12 * image.abs(),
                 "{value} vs {image}"
             );
             for quadrature in [&EddyQuadrature::DEFAULT, &EddyQuadrature::REFINED] {
-                let value = numerical(&m, quadrature, frequency_hz, zs, z, rho);
+                let value = numerical(m, quadrature, frequency_hz, zs, z, rho);
                 assert!(
                     (value.re - image).abs() < 1e-10 * image.abs(),
                     "{value:?} vs {image} at rho = {rho}, z = {zs}..{z}"

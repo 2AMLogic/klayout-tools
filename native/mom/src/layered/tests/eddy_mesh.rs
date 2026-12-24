@@ -2,7 +2,7 @@
 
 use num_complex::Complex64;
 
-use super::eddy::{wafer, LOOP_SIGMA as SIGMA_SI};
+use super::eddy::{conductive, wafer, LOOP_SIGMA as SIGMA_SI};
 use super::{layer, medium, LayeredMedium, EPS_OX};
 use crate::contract::{BoxRequest, ConductorRequest, FullWavePoint};
 use crate::layered::eddy::attach_sweep;
@@ -194,4 +194,26 @@ fn vertical_bars_and_conductors_inside_a_conductive_layer_are_refused() {
         .eddy_greens_function(1e9, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
         .unwrap_err()
         .contains("singular"));
+}
+
+#[test]
+fn conductors_on_two_levels_ignore_a_cut_between_them() {
+    // Bars at 1..2 and 18..19 um over the wafer, in oxide 0..20 um as one
+    // dielectric entry and then as one entry per metal level.
+    let inf = f64::INFINITY;
+    let stack = |cuts: &[f64]| {
+        let mut layers = vec![conductive(-inf, 0.0, SIGMA_SI)];
+        layers.extend(cuts.windows(2).map(|w| layer(w[0], w[1], EPS_OX)));
+        layers.push(layer(20.0, inf, 1.0));
+        medium(layers, false)
+    };
+    let conductors = [
+        bar("low", [0.0, 0.0, 1.0, 100.0, 2.0, 2.0]),
+        bar("high", [0.0, 4.0, 18.0, 100.0, 6.0, 19.0]),
+    ];
+    let whole = sweep(&stack(&[0.0, 20.0]), &conductors, &[1e9], 10.0);
+    let split = sweep(&stack(&[0.0, 16.0, 20.0]), &conductors, &[1e9], 10.0);
+    for (a, b) in split[0].iter().flatten().zip(whole[0].iter().flatten()) {
+        assert!((a - b).norm() < 1e-8 * b.norm(), "{a} vs {b}");
+    }
 }
