@@ -63,28 +63,52 @@ def validate_clock_uncertainty(
     }
 
 
-def clock_uncertainty_lines(
-    clock_port: str, clock_uncertainty: dict[str, float | None] | None
+def uncertainty_clock_names(
+    clock_port: str, clock_extras: dict[str, Any] | None
 ) -> list[str]:
-    """``set_clock_uncertainty -setup/-hold`` (issue #4240) on the clock
-    :func:`_clock_lines` created; empty when none was requested. Orthogonal
-    to ``set_propagated_clock``."""
+    """Every clock one session creates, in the order the session creates
+    them (issue #10934): the primary port clock, the secondary
+    ``constraints.clocks`` ports, the ``virtual_clocks`` and the
+    ``generated_clocks`` (an explicit ``name`` or the default
+    ``klt_gen_clk_<i>``). Validation keeps the four kinds disjoint, so no
+    name repeats."""
+    extras = clock_extras or {}
+    return [
+        clock_port,
+        *(clock["port"] for clock in extras.get("clocks", ())),
+        *(clock["name"] for clock in extras.get("virtual_clocks", ())),
+        *(clock["name"] for clock in extras.get("generated_clocks", ())),
+    ]
+
+
+def clock_uncertainty_lines(
+    clock_port: str,
+    clock_uncertainty: dict[str, float | None] | None,
+    clock_extras: dict[str, Any] | None = None,
+) -> list[str]:
+    """``set_clock_uncertainty -setup/-hold`` (issue #4240) on every clock
+    the session created (issue #10934), primary first; empty when none was
+    requested. Orthogonal to ``set_propagated_clock``."""
     if not clock_uncertainty:
         return []
     return [
         f"set_clock_uncertainty -{key[:-3]} {clock_uncertainty[key]!r} "
-        f"[get_clocks {tcl_literal(clock_port)}]"  # issue #5708: literal word
+        f"[get_clocks {tcl_literal(clock)}]"  # issue #5708: literal word
+        for clock in uncertainty_clock_names(clock_port, clock_extras)
         for key in CLOCK_UNCERTAINTY_KEYS
         if clock_uncertainty.get(key) is not None
     ]
 
 
 def clock_uncertainty_block(
+    clock_port: str,
     clock_uncertainty: dict[str, float | None] | None,
+    clock_extras: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``clock_uncertainty`` response block (issue #4240): whether any
-    uncertainty was applied. A side not given is ``null`` (unconstrained),
-    never copied from the other."""
+    uncertainty was applied and -- when it was -- ``clocks`` (issue #10934),
+    the name of every clock it was applied to. A side not given is ``null``
+    (unconstrained), never copied from the other."""
     if not clock_uncertainty or all(
         value is None for value in clock_uncertainty.values()
     ):
@@ -93,4 +117,5 @@ def clock_uncertainty_block(
         "applied": True,
         "setup_ns": clock_uncertainty.get("setup_ns"),
         "hold_ns": clock_uncertainty.get("hold_ns"),
+        "clocks": uncertainty_clock_names(clock_port, clock_extras),
     }
