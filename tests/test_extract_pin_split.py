@@ -253,10 +253,19 @@ def test_other_modes_keep_the_joined_pin(tmp_path):
         ([PAD, ("AIN", 2500, 500)], "coincident_labels"),
         # The same cross section of the wire, 0.1 um apart.
         ([PAD, ("AIN", 2500, 600)], "coincident_labels"),
+        # 1 nm apart: two ports, which the solve puts 0 ohm apart (#10576).
+        ([PAD, ("AIN", 2501, 500)], "coincident_labels"),
         ([PAD, AIN, ("AIN", 9000, 500)], "repeated_label"),
         ([("PAD", 2500, 500), ("0", 21800, 500)], "name_unavailable"),
     ],
-    ids=["letter-case", "position", "cross-section", "drawn-twice", "ground"],
+    ids=[
+        "letter-case",
+        "position",
+        "cross-section",
+        "1nm-apart",
+        "drawn-twice",
+        "ground",
+    ],
 )
 def test_labels_that_cannot_be_separate_stay_on_one_pin(
     tmp_path, joined_deck, labels, reason

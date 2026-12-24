@@ -1,0 +1,115 @@
+"""Capture xschem's library path around the stock-library append (issue #10845)."""
+
+from __future__ import annotations
+
+import os
+from binascii import unhexlify
+from collections.abc import Sequence
+from pathlib import Path
+
+# Under the private -o directory, but outside the top-level files that klt
+# considers as candidate netlists. Tcl creates the directory inside its catch.
+REPORT_PATH = Path(".klt") / "symbol-search-path"
+REPORT_ENV = "KLT_XSCHEM_PATH_REPORT"
+
+
+#: ``error.symbol_search_path[i].source``: who put a search-path entry there
+#: (issue #10845). klt knows its own additions; everything else was set by
+#: xschem's default or by an rc file, and klt does not guess which line.
+SEARCH_SOURCE_RC_OR_DEFAULT = "xschem_default_or_rc_file"
+SEARCH_SOURCE_SYMBOL_PATH = "klt_symbol_path"
+SEARCH_SOURCE_WORKING_DIRECTORY = "klt_working_directory"
+SEARCH_SOURCE_STOCK_LIBRARY = "klt_stock_library"
+
+_SEARCH_SOURCE_LABELS = {
+    SEARCH_SOURCE_RC_OR_DEFAULT: "xschem default or rc file",
+    SEARCH_SOURCE_SYMBOL_PATH: "klt: --symbol-path",
+    SEARCH_SOURCE_WORKING_DIRECTORY: "klt: working directory",
+    SEARCH_SOURCE_STOCK_LIBRARY: "klt: stock devices library",
+}
+
+
+def report_tcl(mode: str) -> str:
+    """A best-effort snapshot. Tcl locals stay local to the reporting code."""
+    return (
+        "catch {apply {{mode path} {"
+        f"set report $::env({REPORT_ENV}); "
+        "file mkdir [file dirname $report]; "
+        "set channel [open $report $mode]; "
+        "try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} "
+        "finally {close $channel}"
+        "}} "
+        f"{mode} "
+        "[expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}"
+    )
+
+
+def _read_report(report_file: Path) -> tuple[list[str], list[str]] | None:
+    """Read two complete hex-encoded UTF-8 lines, including an empty path."""
+    try:
+        before, after, tail = report_file.read_bytes().split(b"\n")
+        if tail:
+            return None
+        return (
+            unhexlify(before).decode("utf-8").split(os.pathsep),
+            unhexlify(after).decode("utf-8").split(os.pathsep),
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def symbol_search_path(
+    report_file: Path, symbol_path: Sequence[str]
+) -> list[dict[str, str]] | None:
+    """The entries of xschem's symbol search path, in order, each with its
+    source; ``None`` when xschem reported no path (issue #10845).
+
+    Reads the two snapshots the forced ``--tcl`` saved. The second
+    is the first plus klt's own append, so an entry at or past the first
+    report's length is klt's (``.`` or the stock library), an entry equal to
+    a ``--symbol-path`` directory was exported by klt and placed by an rc
+    file, and every other entry is xschem's default or an rc file's. Empty
+    entries -- a leading or doubled separator -- are not directories and are
+    dropped. A directory that does not exist is kept: xschem searched for it
+    and skipped it, which is the thing to notice. ``--pdk`` is never a
+    source: it adds no entry, an rc file adds one through ``PDK_ROOT``/``PDK``.
+    """
+    report = _read_report(report_file)
+    if report is None:
+        return None
+    before, after = report
+    entries: list[dict[str, str]] = []
+    for index, path in enumerate(after):
+        if not path:
+            continue
+        if index >= len(before):
+            source = (
+                SEARCH_SOURCE_WORKING_DIRECTORY
+                if path == "."
+                else SEARCH_SOURCE_STOCK_LIBRARY
+            )
+        elif path in symbol_path:
+            source = SEARCH_SOURCE_SYMBOL_PATH
+        else:
+            source = SEARCH_SOURCE_RC_OR_DEFAULT
+        entries.append({"path": path, "source": source})
+    return entries
+
+
+def search_path_note(entries: list[dict[str, str]] | None) -> str:
+    """The search path as the ``unresolved_symbol`` message states it."""
+    if entries is None:
+        return "The symbol search path is unavailable: klt could not read it. "
+    if not entries:
+        return (
+            "Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): "
+            "empty, so xschem searched only its working directory. "
+        )
+    listed = "; ".join(
+        f"{number}. {entry['path']!r} ({_SEARCH_SOURCE_LABELS[entry['source']]})"
+        for number, entry in enumerate(entries, start=1)
+    )
+    return (
+        "Symbol search path (xschem's XSCHEM_LIBRARY_PATH, in search order): "
+        f"{listed}. "
+    )

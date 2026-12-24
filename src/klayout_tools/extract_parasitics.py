@@ -67,6 +67,7 @@ from .extract_base import (
 from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
+from .extract_cut_landings import CutLandingInventory, _net_port_regions
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
 from .extract_fragment_resistance import _region_n_squares
@@ -225,32 +226,6 @@ def _role_drawn_regions(
     return drawn
 
 
-def _net_port_regions(
-    l2n: kdb.LayoutToNetlist,
-    net: kdb.Net,
-    contact_layer_index: int | None,
-    via_index: list[int] | None,
-) -> tuple[kdb.Region | None, list[kdb.Region]]:
-    """``(contacts, vias)`` -- one net's own inter-layer landing geometry, as
-    the per-fragment square count consumes it (issue #2359).
-
-    ``contacts`` is the net's geometry on the contact layer (``None`` when
-    the deck registered none), joining poly/diffusion to ``metals[0]``;
-    ``vias[i]`` is its geometry on ``deck.vias[i]``, joining ``metals[i]`` to
-    ``metals[i + 1]``. Both are read through the same ``polygons_of_net``
-    Pass 1 already uses, once per net, and shared across every role they can
-    bound. An absent index simply yields no ports, leaving the affected
-    fragments on the whole-fragment fit.
-    """
-    contacts = (
-        None
-        if contact_layer_index is None
-        else l2n.polygons_of_net(net, contact_layer_index)
-    )
-    vias = [l2n.polygons_of_net(net, index) for index in via_index or ()]
-    return contacts, vias
-
-
 def _instance_drawn_mask(
     layout: kdb.Layout, top_cell: kdb.Cell, drawn_layer: tuple[int, int] | None
 ) -> kdb.Region:
@@ -392,6 +367,8 @@ class _GroundMeasurements:
     net_metal_r_ohm: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     # Dead-end share of a mixed net's poly R (issue #9918), only for nets measured.
     net_poly_dead_end_ohm: dict[kdb.Net, float] = field(default_factory=dict)
+    # `cut_landings`/`unlisted_cut_count` per net (issue #10571), never an R term.
+    net_cuts: dict[kdb.Net, dict[str, Any]] = field(default_factory=dict)
     # `--parasitics-top-cell-only` (issue #1704): each net's top-cell-drawn
     # share of its ground R/C. Both stay empty when the flag is off, so a
     # lookup misses rather than reporting a computed `0.0`.
@@ -584,6 +561,7 @@ def _measure_metal_roles(
     net_contacts: kdb.Region | None,
     net_vias: list[kdb.Region],
     graph_collector: ResistanceGraphCollector,
+    landing_inventory: CutLandingInventory,
     state: _GroundMeasurements,
     parasitics_top_cell_only: bool,
     top_c_ff: float,
@@ -623,6 +601,7 @@ def _measure_metal_roles(
         graph_collector.add_role(
             net, f"metal{i}", layer_rc.sheet_res_ohm_sq, region, metal_drawn
         )
+        landing_inventory.add_role(f"metal{i}", region)
         state.base_r_ohm[net] += metal_r_ohm
         state.metal_regions[i][net] = region
         # `--parasitics-top-cell-only` (issue #1704): the metal role's
@@ -700,6 +679,8 @@ def _measure_ground_roles(
         caps=resistance_graph_caps,
         pin_labels=pin_labels,
     )
+    # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
+    landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
 
     for net in nets:
         # This net's own inter-layer landings, fetched at most once each per
@@ -710,6 +691,7 @@ def _measure_ground_roles(
             l2n, net, contact_layer_index, via_index
         )
         graph_collector.begin_net(net, net_contacts, net_vias)
+        landing_inventory.begin_net(net, net_contacts, net_vias)
         c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,
@@ -735,11 +717,13 @@ def _measure_ground_roles(
             net_contacts,
             net_vias,
             graph_collector,
+            landing_inventory,
             state,
             parasitics_top_cell_only,
             top_c_ff,
             top_r_ohm,
         )
+        state.net_cuts[net] = landing_inventory.finish_net()
         if parasitics_top_cell_only:
             state.top_cell_c_ff[net] = top_c_ff
             state.top_cell_r_ohm[net] = top_r_ohm
@@ -785,7 +769,9 @@ def _compute_parasitics(
     - **series R** = sum over conductor roles of ``sheet_res * n_squares``
       (ohms), the net's lumped interconnect resistance. Unaffected by
       coupling: resistance is a property of the conductor's own geometry, not
-      of what does or does not sit above/below it.
+      of what does or does not sit above/below it. Contact and via
+      resistance is not part of it (issue #10571): the cuts are inventoried
+      per net in ``cut_landings`` instead, never added.
 
     **Squares are counted per connected fragment, not over a net's merged
     area/perimeter (issue #2359).** ``n_squares`` above is
@@ -908,7 +894,8 @@ def _compute_parasitics(
 
     - Ground list (sorted by ``(net name, net_id)`` for deterministic
       output): ``{"net", "net_id", "resistance_ohm", "capacitance_ff",
-      "by_layer", "resistance_ohm_top_cell", "capacitance_ff_top_cell"}`` for
+      "by_layer", "resistance_ohm_top_cell", "capacitance_ff_top_cell",
+      "cut_landings", "unlisted_cut_count"}`` for
       every net with non-zero *raw* (pre-coupling-deduction)
       ground-eligible geometry -- including a net whose ground capacitance
       was fully moved to coupling by the correction above (it still needs a
@@ -919,6 +906,12 @@ def _compute_parasitics(
       sum-equals-total invariant it satisfies.
       ``resistance_ohm_top_cell``/``capacitance_ff_top_cell`` (issue #1704)
       are ``None`` unless ``parasitics_top_cell_only`` was given.
+      ``cut_landings`` (issue #10571) inventories the contact/via landings
+      the series R above leaves unpriced -- ``resistance_ohm`` counts
+      conductor sheet resistance only -- as one ``{lower_role, upper_role,
+      cut_count, ohm_per_cut}`` entry per landing type on the net, and
+      ``unlisted_cut_count`` counts the net's other cuts; see
+      :mod:`klayout_tools.extract_cut_landings`.
     - Coupled-pair list (sorted by ``(net_a, net_b, net_a_id, net_b_id)``
       for deterministic output): ``{"net_a", "net_b", "net_a_id",
       "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` for every
@@ -1205,6 +1198,8 @@ def _build_ground_entries(
                     if net in state.top_cell_c_ff
                     else None
                 ),
+                # Additive (issue #10571): reported, never added to `resistance_ohm`.
+                **state.net_cuts[net],
             }
         )
         if net in state.net_poly_dead_end_ohm:
@@ -1874,6 +1869,9 @@ def _record_injected_net(
             # `--parasitics-top-cell-only`, else `None`.
             "resistance_ohm_top_cell": entry.get("resistance_ohm_top_cell"),
             "capacitance_ff_top_cell": entry.get("capacitance_ff_top_cell"),
+            # Additive fields (issue #10571): the cuts the star leaves out, verbatim.
+            "cut_landings": entry.get("cut_landings", []),
+            "unlisted_cut_count": entry.get("unlisted_cut_count", 0),
             # Additive field (issue #988): the `--mom-rlc-inductance-nh`
             # series inductor, `0.0` unless `--mom-rlc-net` named this net.
             "inductance_nh": emission.inductance_nh,

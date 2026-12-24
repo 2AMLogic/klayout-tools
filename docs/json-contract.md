@@ -163,6 +163,20 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
+`klt sta`'s selected paths are a fourth case (issue #10679): the additive
+request key `constraints.report_paths` (a list of path selections spelled with
+the `multicycle_paths[]` selector keys, without `setup`/`hold`) and the additive
+response key `selected_paths`, one record per entry with `setup` and `hold` in
+the `worst_*_path` record shape, on the single-corner response and on every
+`corners[]` entry. There is no `schema_version` bump. Every request without the
+key generates byte-identical Tcl and an unchanged response, and
+`multicycle_paths` is unchanged in `klt sta`, `klt synthesize` and `klt
+place-and-route`. An older `klt` silently ignores the key the same way, so a
+missing `selected_paths` means the query did not run, not that no path was
+found (that is `status: "no_paths"`). See
+[`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
+"Selected path queries".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
@@ -701,6 +715,12 @@ never timed. `worst_slack_ns` still reports `1e+39` verbatim; `timing_status`
 reports `"unconstrained"` alongside it, and neither command's
 `schema_version` moved. See `docs/cli/place-and-route.md`'s "I/O timing
 constraints ... and `timing_status`" section for the full derivation.
+`clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
+commands: `klt sta` has carried it since issue #2739, and `klt
+place-and-route` reports it at top level, on every `stages[]` entry and in
+`spef_sta` since issue #10681. The slack fields kept their type there, but
+their values moved for any run that builds a clock tree, because the sessions
+after `cts` now time propagated clocks.
 
 `klt gen res_array` additionally reports `drc_hints.length_snap` (issue #4666;
 additive, absent unless a poly-body `length_um` was changed): `{requested_um,
@@ -923,6 +943,30 @@ a net tie no longer needs a hand-derived copy whose report bound the copy.
 Every other request's report is byte-identical to before;
 `docs/schemas/lvs-response.schema.json` describes both fields. See
 `docs/cli/lvs.md`'s "Reference net ties: `hints.short_nets.nets`".
+
+`klt lvs` with `reference.form: "subckt-call"` gains one response field, one
+`mismatches[].category` value and one optional request field (issue #10538),
+all additive with no `schema_version` bump. `reference_parameter_coverage`
+lists, per converted device class, the instance parameters of the reference
+cards that the conversion read, ignored by a stated rule, or dropped. It is
+present for that reference form only, so every other report keeps the keys
+it had. Each class with a dropped parameter adds one
+`reference.parameter_dropped` entry: `severity: "warning"` by default, and
+`"error"` with a forced `status: "mismatch"` under
+`options.strict_reference_parameters: true`, which is echoed only when on.
+One upgrade-visible behaviour change rides along for an *existing* request
+shape. A `subckt-call` reference whose cards state a parameter the
+conversion neither uses nor ignores (`par=2` on a gf180mcu MIM capacitor,
+`pblow=0` on an `efuse`, `m=0.5` on a resistor) now carries that warning, so
+its `mismatch_count` and `category_counts` grow by one entry per such device class; `status`,
+`error_count` and the exit code are unchanged. `klt lvs --check --rerun` of a
+report committed before the change therefore reports `drifted` on
+`mismatch_count`, `mismatches` and
+`category_counts.reference.parameter_dropped` for such a reference, and
+replays unchanged for a reference that drops nothing: the new block itself
+is not compared against a report that lacks it.
+`docs/schemas/lvs-response.schema.json` describes the field. See
+`docs/cli/lvs.md`'s "`reference.parameter_dropped`".
 
 `klt lvs`'s `abstracted_cells[].resolution_source` value set grows by two
 (issue #9929), an additive widening with no `schema_version` bump. A cell
@@ -1406,6 +1450,15 @@ derive the outcome from the counts. Additive fields only; no `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md), "Failed jobs: output recovery and
 the diagnostic you get", for the recovery rules and what the record check
 covers.
+
+**Deck-list batch client timestamps (issue #10521).** For a single job,
+`environment.remote` records `client_submitted_at`, `client_launched_at`,
+`client_status_terminal_at` and `client_collected_at`. For a split run,
+each polled shard records its own four fields in
+`environment.remote.shards[i].remote`. Values are RFC3339 UTC timestamps
+or `null` for phases this client did not observe. A deck-list attach leaves
+submit and launch null. Best-effort recovery after a terminal failure leaves
+collection null.
 
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
@@ -3828,6 +3881,12 @@ the exit code alone is authoritative. If the stderr reader closes before the
 error envelope is delivered, the command keeps its exit code. An argparse
 usage error still exits `2`, and a PEX report with errored rows still reaches stdout
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
+Progress written to stderr while a command runs is dropped the same way once
+its reader has gone, and the command finishes with the exit code a connected
+reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
+slow-rule and checkpoint lines, the batch backends' job lines and notices,
+`klt signoff --attest` item 9 progress, `klt artifact verify` progress and
+forwarded native KLayout diagnostics (issue #10414).
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
@@ -4290,6 +4349,14 @@ is not `mixed-signal` is now `invalid_evidence`, and a cited report whose
 quoted switching card is provably static is now `digital_not_in_place`. See
 [`cli/signoff.md`](cli/signoff.md).
 
+Issue #10445 adds, removes and renames no field. A declared `klt pex` run
+now refuses a testbench whose request states no readable transient stop time
+(another analysis kind, `analysis_steps`, `commands` / `decks`, or a stop
+time that is not a plain positive number), so every
+`stimulus.cards[].tran_stop_s` it writes is a number. `null` stays readable
+on a report saved before then and grades in `klt signoff` as it did. **No
+`schema_version` bump**.
+
 ### `klt pex` schematic-side content digests (issue #2875)
 
 `klt pex` adds `testbenches[].{request_sha256,netlist_sha256,
@@ -4532,12 +4599,17 @@ internal to the reduction. The flag adds the following fields.
   `--mom-rlc-resistance-ohm` substitution won) and `parasitic_variant` (a
   `--parasitic-variant` drop kept the star) for emission-time overrides. A
   written reduced network reproduces the pair resistances between retained
-  terminals after applying their ownership ties, within 1e-6 relative tolerance. A disconnected filtered network reports
-  `pair_resistance_unavailable`, and an inaccurate connected reduction reports
-  `singular_system`. Both keep the existing fallback model. The net's ground
-  capacitance splits equally across its terminal nodes (the documented
-  first-increment rule; per-node capacitance from the graph itself is the
-  roadmap's open question).
+  terminals after applying their ownership ties, within 1e-6 relative tolerance.
+  Card terminals 0 ohm apart share one node (issue #10576): their
+  `parasitics.nets[].terminals[]` entries carry the same `leg_net`, and
+  `resistor_count` is `0` when the whole net is one node. A `null` pair does
+  not rule out `reduced`: a device face alone on its conductor is left out
+  when its card terminal has another, connected face. A disconnected filtered
+  network reports `pair_resistance_unavailable`, and an inaccurate connected
+  reduction reports `singular_system`. Both keep the existing fallback model.
+  The net's ground capacitance splits equally across its emitted nodes (the
+  documented first-increment rule; per-node capacitance from the graph itself
+  is the roadmap's open question).
 - `network.pin_labels` (issue #10720, additive): present only on a pin net
   with two or more labels that may name a pin. `{labels, separate_pins,
   reason, pins}`. `separate_pins` is `true` when the netlist has one

@@ -326,6 +326,22 @@ def _separate_pin_nets(circuit: Any, net: Any, names: tuple[str, ...]) -> list[A
     return pin_nets
 
 
+def _node_holders(
+    mapping: Any, coincident: tuple[tuple[int, ...], ...], hub_index: int
+) -> tuple[list[int], dict[int, int]]:
+    """The graph node of every leg (device legs, then pins), and the leg that
+    holds each node: the hub, else a pin, else the node's first device leg. A
+    pin comes before a device leg, so 0 ohm never leaves a pin unconnected."""
+    graph_of_leg = [*mapping.graph_indices, *mapping.pin_indices]
+    for group in coincident:
+        graph_of_leg = [group[0] if g in group else g for g in graph_of_leg]
+    first_pin = len(mapping.graph_indices)
+    leg_of_graph = {graph_of_leg[hub_index]: hub_index}
+    for i in (*range(first_pin, len(graph_of_leg)), *range(first_pin)):
+        leg_of_graph.setdefault(graph_of_leg[i], i)
+    return graph_of_leg, leg_of_graph
+
+
 def emit_reduced_network(
     circuit: Any,
     res_class: Any,
@@ -357,8 +373,10 @@ def emit_reduced_network(
     An explicitly mapped pin keeps the original net and its own node. A net
     with several pins gets one more pin net for each of the others (issue
     #10720). Otherwise the middle device terminal keeps the original net, which
-    also serves as the coupling attachment point. The net's
-    ground capacitance splits equally across the N terminal nodes (the
+    also serves as the coupling attachment point. Terminals the network
+    calls coincident (0 ohm apart, issue #10576) share one leg net, a pin's
+    net when a pin is among them. The net's ground capacitance splits equally
+    across the N emitted nodes (the
     documented first-increment rule; per-node capacitance from the graph
     itself is the roadmap's open question). Returns ``(hub, hub_name,
     leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
@@ -373,29 +391,32 @@ def emit_reduced_network(
     legs = [net] * terminal_count
     leg_names = [entry["net"]] * terminal_count
     leg_uids = [net_uid] * terminal_count
-    leg_of_graph = {graph: i for i, graph in enumerate(mapping.graph_indices)}
-    leg_of_graph.update((g, i) for i, g in enumerate(mapping.pin_indices, first_pin))
+    graph_of_leg, leg_of_graph = _node_holders(mapping, network.coincident, hub_index)
     if mapping.pin_names:
         legs[first_pin:] = _separate_pin_nets(circuit, net, mapping.pin_names)
         leg_names[first_pin:] = mapping.pin_names
         for i in range(first_pin + 1, terminal_count):
             _tag_slice_origin(legs[i], origin_id, record_slice_topology)
             leg_uids[i] = integ.add_node(spice_safe_net_name(leg_names[i]), origin_id)
-    node_c_farad = entry["capacitance_ff"] * 1e-15 / terminal_count
+    node_c_farad = entry["capacitance_ff"] * 1e-15 / len(leg_of_graph)
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []
     for i, term_ref in enumerate(terminal_refs):
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()
-        if i != hub_index:
-            leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
-            existing_names.add(leg_name)
-            legs[i] = circuit.create_net(leg_name)
-            leg_names[i] = leg_name
-            _tag_slice_origin(legs[i], origin_id, record_slice_topology)
+        holder = leg_of_graph[graph_of_leg[i]]
+        if holder != hub_index:
+            if holder == i:
+                leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
+                existing_names.add(leg_name)
+                legs[i] = circuit.create_net(leg_name)
+                leg_names[i] = leg_name
+                _tag_slice_origin(legs[i], origin_id, record_slice_topology)
+                leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
+            legs[i], leg_names[i] = legs[holder], leg_names[holder]
+            leg_uids[i] = leg_uids[holder]
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[i])
-            leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
         terminal_reports.append(
             {
                 "device": device.expanded_name(),
@@ -405,18 +426,16 @@ def emit_reduced_network(
                 "leg_net": spice_safe_net_name(leg_names[i]),
                 # The geometry-derived graph terminal this leg was matched
                 # to (issue #6899's terminal mapping).
-                "graph_terminal": graph_report["terminals"][
-                    mapping.device_groups[i][0]
-                ],
+                "graph_terminal": graph_report["terminals"][mapping.graph_indices[i]],
             }
         )
         if len(mapping.device_groups[i]) > 1:
             terminal_reports[-1]["graph_terminals"] = [
                 graph_report["terminals"][j] for j in mapping.device_groups[i]
             ]
-    for i, leg in enumerate(legs):
+    for i in sorted(leg_of_graph.values()):
         node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
-        node_cap.connect_terminal("A", leg)
+        node_cap.connect_terminal("A", legs[i])
         node_cap.connect_terminal("B", ground)
         node_cap.set_parameter("C", node_c_farad)
         device_count += 1
