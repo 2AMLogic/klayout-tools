@@ -3244,7 +3244,10 @@ All eight share one contract:
   is exit `1` with an error envelope. **A missing recorded value is never a
   pass**: `hash_check()` renders `expected: null` as `match: false`, so a
   report predating the field it would be checked against renders `"drifted"`,
-  never a false `"match"`.
+  never a false `"match"`. The cheap mode of a verb that re-hashes a file the
+  report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
+  value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
+  read, with no drift among the checks that could be made (issue #10946).
 - **A `{path, scope}` input field re-hashes from any checkout (issue
   #2659).** `drc`/`extract`'s `file` and `lvs`'s `layout` are the
   `{path, scope}` envelope, and both modes resolve `scope: "repo"` against
@@ -4146,6 +4149,9 @@ redefine `0`/`1`/`2`.
 `klt synthesize` exits `4` with `status: "inconclusive"` and
 `reason: "abc_timeout"` when its optional generic ABC budget expires.
 The `partial` block identifies the retained generic netlist and statistics.
+Under cheap `--check` it exits `4` with `status: "unverifiable"` when the
+report records a `netlist_sha256` whose netlist cannot be read and no check
+drifted (issue #10946).
 
 **The exit-code contract is additive, and a consumer must treat it that way.**
 A command may ship a new code above `2` in a later release for an outcome

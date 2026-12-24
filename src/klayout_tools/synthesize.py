@@ -243,15 +243,13 @@ from ._provenance import (
     build_provenance,
     combined_content_hash,
     content_hash,
-    sha256_file,
     yosys_version,
 )
 from ._report_verify import (
-    build_check_result,
+    build_input_check_result,
     get_path,
     hash_check,
     load_committed_report,
-    resolve_committed_path,
     strip_keys,
 )
 from ._sv2v import convert_sources, validate_sv_frontend
@@ -349,6 +347,7 @@ from .synthesize_modules import (
     _submodule_key as _submodule_key,
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
+from .synthesize_netlist_check import netlist_sha256_check
 from .synthesize_netlist_normalize import rewrite_netlist
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
@@ -3937,31 +3936,6 @@ def _parameters_check(recorded: Any, current: dict[str, int | str]) -> dict[str,
     }
 
 
-def _netlist_sha256_check(
-    committed: dict[str, Any], report_path: str, netlist_override: str | None
-) -> dict[str, Any]:
-    """Cheap-mode ``netlist_sha256`` entry (issue #4313): does the committed
-    gate-level netlist re-hash to the ``netlist_sha256`` the report recorded?
-
-    The file is ``netlist_override`` when given (it always wins), otherwise
-    the report's own ``netlist_path`` resolved from this checkout
-    (``scope: "repo"`` only). A netlist that cannot be located here, or a file
-    that does not exist, yields ``actual: null`` -- ``match: false``, never a
-    silent skip. The hash is :func:`sha256_file` of the file as it sits on
-    disk; the report hashed it after signed-qualifier stripping, which is what
-    was written, so no re-stripping is applied.
-    """
-    path = resolve_committed_path(
-        get_path(committed, ("netlist_path",)),
-        report_path=report_path,
-        override=netlist_override,
-    )
-    actual = sha256_file(path) if path and os.path.isfile(path) else None
-    return hash_check(
-        "netlist_sha256", get_path(committed, ("netlist_sha256",)), actual
-    )
-
-
 def check_synthesize_report(
     report_path: str,
     request_path: str,
@@ -3981,9 +3955,10 @@ def check_synthesize_report(
     ``sha256:``-prefixed digest the committed report already recorded in
     ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
     shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
-    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
-    contract ``klt drc --check`` established (issue #1106). For several sources the
+    :func:`klayout_tools._report_verify.build_input_check_result` --
+    ``status: "match"`` when every check agrees, ``"drifted"`` (naming which
+    one moved) otherwise -- exactly the contract ``klt drc --check``
+    established (issue #1106). For several sources the
     recorded input hash may instead be the pre-#9036 digest (paths sorted, as
     releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
@@ -3997,9 +3972,14 @@ def check_synthesize_report(
 
     A fifth check, ``netlist_sha256`` (issue #4313), re-hashes the committed
     gate-level netlist against the report's recorded ``netlist_sha256`` (see
-    :func:`_netlist_sha256_check`); ``netlist_override`` is the ``--netlist``
-    path. It proves the committed bytes are the ones the report recorded, not
-    that Yosys would still produce them -- that is ``--rerun``.
+    :func:`klayout_tools.synthesize_netlist_check.netlist_sha256_check`);
+    ``netlist_override`` is the ``--netlist`` path. It proves the committed
+    bytes are the ones the report recorded, not that Yosys would still
+    produce them -- that is ``--rerun``. A recorded digest whose netlist is
+    not on disk -- a fresh clone, an ``external`` or ``absent`` path, a
+    ``--netlist`` naming no file -- is neither match nor drift: that entry is
+    ``unverifiable`` with a ``reason``, and so is ``status`` (exit 4) when
+    nothing else moved (issue #10946). Drift anywhere still wins.
 
     ``skip_deck`` (``--skip-deck``, issue #4315) never resolves the liberty,
     so the check runs on a host with no PDK install. The
@@ -4045,20 +4025,19 @@ def check_synthesize_report(
             committed,
             synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
         ),
-        _netlist_sha256_check(committed, report_path, netlist_override),
+        netlist_sha256_check(committed, report_path, netlist_override),
     ]
-    if not skip_deck:
-        return build_check_result(report_path=report_path, checks=checks)
-    checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
-    return build_check_result(
-        report_path=report_path,
-        checks=checks,
-        skipped=[
+    skipped = None
+    if skip_deck:
+        checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
+        skipped = [
             {
                 "field": "provenance.deck.content_hash",
                 "reason": "--skip-deck: liberty not resolved",
             }
-        ],
+        ]
+    return build_input_check_result(
+        report_path=report_path, checks=checks, skipped=skipped
     )
 
 
