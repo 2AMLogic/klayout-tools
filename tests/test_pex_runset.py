@@ -8,9 +8,10 @@ runset extracts ``NMOS`` devices, whose KLayout parameters are
 exercised through ``--measure-command`` (a tiny Python harness), which the pex
 envelope grades exactly as it does testbench legs.
 
-The CLI surface lives in ``tests/test_pex_runset_cli.py`` and the ``klt
-signoff`` surfacing in ``tests/test_pex_runset_signoff.py`` (file-size ratchet:
-new files stay at or under 500 lines). One PDK-gated test at the end runs a
+The CLI surface lives in ``tests/test_pex_runset_cli.py``, the ``klt signoff``
+surfacing in ``tests/test_pex_runset_signoff.py`` and the body-bias rule in
+``tests/test_pex_runset_body_bias.py`` (file-size ratchet: new files stay at
+or under 500 lines). One PDK-gated test at the end runs a
 **single** local ``klt pex --extract-only`` on IHP's ``pnpMPA`` testcase; it
 skips without the ``ihp-sg13cmos5l`` install.
 """
@@ -153,16 +154,17 @@ def test_params_not_carried_is_empty_once_every_parameter_is_declared(
     assert report["extraction"]["params_not_carried"] == {}
 
 
-def test_body_bias_is_not_assessed_for_a_runset_leg(tmp_path, fake_klayout):
-    """The runset engine never runs the curated deck's floating-body check, so
-    `"biased"` would state a clean result nothing measured."""
+def test_body_bias_is_assessed_for_a_runset_leg(tmp_path, fake_klayout):
+    """Issue #11088: a runset leg's bodies are read off its own netlist. This
+    fixture's NMOS sits on an anonymous bulk net no tap reaches, so it reads
+    `unbiased` -- never the blanket `not_assessed` of issue #6559."""
     report = _extract_only(tmp_path)
 
     assert report["body_bias"] == {
-        "status": "not_assessed",
-        "unbiased_device_count": None,
-        "unbiased_nets": None,
-        "unbiased_pmos_body_nets": None,
+        "status": "unbiased",
+        "unbiased_device_count": 1,
+        "unbiased_nets": ["\\$2"],
+        "unbiased_pmos_body_nets": [{"device": "$1", "net": "\\$2"}],
     }
 
 

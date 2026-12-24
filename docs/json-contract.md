@@ -1037,10 +1037,16 @@ run go to stderr only; stdout stays the envelope.
 under that engine, so a default-engine envelope is byte-identical to before —
 and
 `body_bias.status` gains the value `"not_assessed"` (only ever emitted by that
-engine). `klt extract --engine klayout-runset` reports gain a top-level
-`params_not_carried` (`{class: [param, …]}`; `{}` when nothing is dropped),
-`instantiated_device_counts` (`{class: count}` across the instantiated
-hierarchy) and `extra_circuits` (`[circuit, …]`; `[]` when flat).
+engine: since issue #11088, when the leg's own netlist cannot decide every
+device body, with the additive `body_bias.reason` beside its `null` counts
+naming the limit — the same leg reports `"biased"`/`"unbiased"` with counts
+when its netlist decides). `klt extract --engine klayout-runset` reports gain
+a top-level `params_not_carried` (`{class: [param, …]}`; `{}` when nothing is
+dropped), `instantiated_device_counts` (`{class: count}` across the
+instantiated hierarchy), `extra_circuits` (`[circuit, …]`; `[]` when flat)
+and `device_class_kinds` (issue #11088: `{class: kind}`, sorted by class —
+the KLayout device-class type each runset class derives from, which `klt
+pex`'s DC-path rule for body bias reads).
 For `klt extract`, read the top-level `engine` field to identify the engine.
 A runset report has `engine: "klayout-runset"`. A curated report omits `engine`.
 `instantiated_device_counts` is always present under `klayout-runset`. On the
