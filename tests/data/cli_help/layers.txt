@@ -10,4 +10,5 @@ options:
   --flattened also report per-layer instantiated (hierarchy- and transform-flattened) shape counts, physical bounding boxes, and instance-weighted contributing cells
   --include-text also report per-layer flattened text occurrence counts and unique text strings (requires --flattened)
   --deck DECK built-in deck whose layer-name table fills each entry's name when the stream carries none; the report also records the deck's content_hash
+  --lyp LYP KLayout .lyp layer-properties file whose entries fill each entry's name when the stream carries none; the report also records the file's content_hash (cannot be combined with --deck)
   --format {text,json} output format (default: text)
